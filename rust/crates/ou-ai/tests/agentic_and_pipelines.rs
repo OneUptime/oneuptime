@@ -336,66 +336,19 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
     let (st, body) = send_json(
         &app,
         Method::POST,
-        "/ai-investigation/conversation/send-message",
-        Some(json!({"projectId": "proj-off", "message": "hello"})),
+        "/ai-investigation/code-fix-suggestion",
+        Some(json!({"projectId": "proj-off", "context": "hello"})),
     )
     .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(body["message"], json!(AI_DISABLED_MESSAGE));
 
-    // 1. A conversation about an investigation (Ask AI's own routes are covered by
-    //    tests/ask_ai.rs, on PostgreSQL, with a signed-in person).
-    let (st, chat_resp) = send_json(
-        &app,
-        Method::POST,
-        "/ai-investigation/conversation/send-message",
-        Some(json!({"projectId": "proj-1", "message": "Why is latency high?"})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    let conv_id = chat_resp["conversationId"]
-        .as_str()
-        .ok_or("convId")?
-        .to_string();
-    let run_id = chat_resp["runId"].as_str().ok_or("runId")?.to_string();
-
+    // 1. Ask AI's providers (its other routes are covered by tests/ask_ai.rs, on PostgreSQL,
+    //    with a signed-in person).
     assert_eq!(
         send_json(&app, Method::POST, "/ai-chat/providers", Some(json!({})))
             .await?
             .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/ai-investigation/conversation/respond-to-approval",
-            Some(json!({"approvalId": "ap-1", "decision": "approve"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/ai-investigation/conversation/respond-to-approval",
-            Some(json!({"approvalId": "ap-1", "decision": "invalid"}))
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/ai-investigation/conversation/cancel-run",
-            Some(json!({"runId": run_id}))
-        )
-        .await?
-        .0,
         StatusCode::OK
     );
 
