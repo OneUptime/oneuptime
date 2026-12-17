@@ -10,6 +10,7 @@
 //! check's does.
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_tz::{earlier, later};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -413,7 +414,10 @@ pub fn dbt_invocation_outcome(run_results: &DbtRunResults) -> DbtInvocationOutco
         .collect();
     let ended_at = run_results.generated_at;
     let elapsed_ms = (run_results.elapsed_time_in_seconds.unwrap_or(0.0) * 1000.0).round();
-    let started_at = ended_at - ChronoDuration::milliseconds(elapsed_ms as i64);
+    let started_at = earlier(
+        ended_at,
+        ChronoDuration::try_milliseconds(elapsed_ms as i64),
+    );
     if failed.is_empty() {
         return DbtInvocationOutcome {
             state: "COMPLETE",
@@ -632,7 +636,7 @@ pub fn build_check_metric_row(value: &CheckMetricValue<'_>) -> Value {
         "explicitBounds": [],
         "value": json_number(value.value),
         "retentionDate": clickhouse_date_time(
-            value.collected_at + ChronoDuration::days(value.retention_days)
+            later(value.collected_at, ChronoDuration::try_days(value.retention_days))
         ),
     })
 }
@@ -869,6 +873,27 @@ mod tests {
         assert_eq!(
             read_dbt_run_results(&object(json!({ "metadata": {} })), now),
             None
+        );
+    }
+
+    /// A run says how long it took: one that says longer than any run started as early as times go.
+    #[test]
+    fn a_run_of_any_length_has_a_start() {
+        let mut run = DbtRunResults {
+            invocation_id: None,
+            generated_at: Utc::now(),
+            elapsed_time_in_seconds: None,
+            results: Vec::new(),
+        };
+        for seconds in [1e12, 1e300, f64::MAX] {
+            run.elapsed_time_in_seconds = Some(seconds);
+            assert_eq!(dbt_invocation_outcome(&run).started_at, ou_tz::EARLIEST);
+        }
+        run.elapsed_time_in_seconds = Some(90.0);
+        let outcome = dbt_invocation_outcome(&run);
+        assert_eq!(
+            outcome.ended_at - outcome.started_at,
+            ChronoDuration::seconds(90)
         );
     }
 }

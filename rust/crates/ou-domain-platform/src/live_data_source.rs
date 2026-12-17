@@ -264,6 +264,20 @@ impl DataSourceExecutor for LiveDataSourceExecutor {
     }
 }
 
+/// How a PostgreSQL data source is connected to: with SSL on, its server's certificate is
+/// checked, its name included, unless the data source's settings switch that off
+/// (`PostgresConnector.buildClientConfig`).
+fn postgres_ssl_mode(additional_options: Option<&Value>) -> PgSslMode {
+    let is_enabled = option_bool(additional_options, "sslEnabled").unwrap_or(false);
+    let is_certificate_checked =
+        option_bool(additional_options, "sslRejectUnauthorized").unwrap_or(true);
+    match (is_enabled, is_certificate_checked) {
+        (true, true) => PgSslMode::VerifyFull,
+        (true, false) => PgSslMode::Require,
+        (false, _) => PgSslMode::Prefer,
+    }
+}
+
 enum NormalizedDataSourceType<'a> {
     Prometheus,
     Loki,
@@ -296,9 +310,13 @@ fn normalize_data_source_type(raw: &str) -> NormalizedDataSourceType<'_> {
 // Built-in Project Metrics PromQL (`ou-analytics-api` over ClickHouse)
 // ============================================================================
 
+/// The services a request's caller may read, which the route worked out
+/// ([`DataSourceQueryRequest`]), as the analytics API's caller: a role that reads every
+/// metric, narrowed to those services.
 struct ProjectPromCallerResolver {
     project_id: String,
     service_ids: Option<Vec<String>>,
+    excluded_service_ids: Vec<String>,
 }
 
 #[async_trait]
@@ -313,6 +331,7 @@ impl CallerResolver for ProjectPromCallerResolver {
             user_id: Some("platform-promql".to_string()),
             permissions: BTreeSet::from(["ProjectOwner".to_string()]),
             readable_resource_ids: self.service_ids.clone(),
+            blocked_resource_ids: self.excluded_service_ids.clone(),
             ..CallerContext::default()
         })
     }
@@ -343,6 +362,10 @@ impl LiveDataSourceExecutor {
         let resolver = Arc::new(ProjectPromCallerResolver {
             project_id: req.project_id.to_string(),
             service_ids: req.service_ids.map(|ids| ids.to_vec()),
+            excluded_service_ids: req
+                .excluded_service_ids
+                .map(|ids| ids.to_vec())
+                .unwrap_or_default(),
         });
         let api_state = Arc::new(AnalyticsApiState::new(ch.clone(), resolver));
         let router = build_promql_loki_router(api_state);
@@ -1021,16 +1044,10 @@ impl LiveDataSourceExecutor {
             .copied()
             .ok_or_else(|| "Could not resolve host for PostgreSQL.".to_string())?;
 
-        let ssl_enabled =
-            option_bool(source.additional_options.as_ref(), "sslEnabled").unwrap_or(false);
         let mut opts = PgConnectOptions::new()
             .host(&validated_ip.to_string())
             .port(port)
-            .ssl_mode(if ssl_enabled {
-                PgSslMode::Require
-            } else {
-                PgSslMode::Prefer
-            })
+            .ssl_mode(postgres_ssl_mode(source.additional_options.as_ref()))
             .options([
                 ("default_transaction_read_only", "on"),
                 ("statement_timeout", "30000"),
