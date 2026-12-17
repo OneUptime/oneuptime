@@ -1,0 +1,1327 @@
+//! Which incidents and alerts an AI rule speaks for (Node's `IncidentAlertRuleMatcher`,
+//! `RuleCriteriaMatcher` and `InvestigationRules`, #14462, #14466).
+//!
+//! An AI rule (`AutoRemediationRule`) says which incidents, or which alerts, OneUptime AI
+//! investigates and which it fixes. What it matches on is either its versioned `criteria`
+//! (what the rule form saves) or the columns that came before them: monitors, severities,
+//! labels, monitor labels, a title and a description pattern. Both are read here once, so
+//! the investigation's gate, the card, the fixing side and the AI context read a condition
+//! the same way.
+//!
+//! - A rule with no condition matches every incident (or alert).
+//! - A column that is empty is no condition; the ones that are set must all hold.
+//! - Conditions that cannot be read match nothing: a rule never widens by being malformed.
+//!
+//! The patterns are JavaScript regular expressions in Node. They run here on
+//! `regex-automata`, linear-time too, without regard to case, as the rest of the workspace
+//! runs a project's patterns; a pattern it cannot run matches nothing.
+
+use std::collections::HashSet;
+
+use regex_automata::meta::Regex;
+use regex_automata::util::syntax;
+use serde_json::{Map, Value};
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+use crate::ai_context::{read_ai_context, AiContextRule};
+use crate::external_mcp::toolkit::McpServerAllowance;
+
+/// The longest wait a rule may set, in minutes: a day (`MAX_INVESTIGATION_RULE_WAIT_MINUTES`).
+const MAX_INVESTIGATION_RULE_WAIT_MINUTES: i32 = 24 * 60;
+/// The most rules of one kind one evaluation reads (`MAX_RULES_EVALUATED_PER_PROJECT`).
+const MAX_RULES_EVALUATED_PER_PROJECT: i64 = 10_000;
+/// The version of the criteria (`RULE_CRITERIA_SCHEMA_VERSION`).
+const RULE_CRITERIA_SCHEMA_VERSION: f64 = 1.0;
+/// The most conditions a rule holds (`RULE_CRITERIA_MAX_FILTERS`).
+const RULE_CRITERIA_MAX_FILTERS: usize = 50;
+/// The longest text of a condition, in UTF-16 units (`RULE_CRITERIA_MAX_STRING_LENGTH`).
+const RULE_CRITERIA_MAX_STRING_LENGTH: usize = 500;
+/// The most records a condition names (`RULE_CRITERIA_MAX_RELATION_VALUES`).
+const RULE_CRITERIA_MAX_RELATION_VALUES: usize = 100;
+/// The longest pattern that is compiled, in UTF-16 units (`LinearRegExp`'s
+/// `MAX_PATTERN_LENGTH`).
+const MAX_PATTERN_LENGTH: usize = 20_000;
+
+/// What a rule is about (`AutoRemediationTriggerEntity`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleEntity {
+    /// Incidents.
+    Incident,
+    /// Alerts.
+    Alert,
+}
+
+impl RuleEntity {
+    /// The entity a subject's kind names (`"incident"` or `"alert"`, whatever the case).
+    pub fn of_kind(kind: &str) -> Option<Self> {
+        if kind.eq_ignore_ascii_case("incident") {
+            Some(Self::Incident)
+        } else if kind.eq_ignore_ascii_case("alert") {
+            Some(Self::Alert)
+        } else {
+            None
+        }
+    }
+
+    /// As `AutoRemediationRule.triggerEntityType` stores it, which is the table's name too.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Incident => "Incident",
+            Self::Alert => "Alert",
+        }
+    }
+
+    /// The criteria field, and the rule column, that holds the severities.
+    const fn severities_field(self) -> &'static str {
+        match self {
+            Self::Incident => "incidentSeverities",
+            Self::Alert => "alertSeverities",
+        }
+    }
+}
+
+/// A monitor of the incident or alert, with its labels.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SubjectMonitor {
+    /// The monitor.
+    pub id: Uuid,
+    /// Its labels.
+    pub label_ids: HashSet<Uuid>,
+}
+
+/// What an incident or an alert is matched on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleSubject {
+    /// Which of the two it is.
+    pub entity: RuleEntity,
+    /// Its title.
+    pub title: String,
+    /// Its description.
+    pub description: String,
+    /// Its severity.
+    pub severity_id: Option<Uuid>,
+    /// Its labels.
+    pub label_ids: HashSet<Uuid>,
+    /// Its monitors: any number for an incident, at most one for an alert.
+    pub monitors: Vec<SubjectMonitor>,
+}
+
+impl RuleSubject {
+    /// The incident or alert `id` of the project, or `None` when there is no such record.
+    pub async fn load(
+        pool: &PgPool,
+        project_id: Uuid,
+        entity: RuleEntity,
+        id: Uuid,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        let sql = match entity {
+            RuleEntity::Incident => {
+                r#"SELECT "title", "description", "incidentSeverityId" AS "severityId",
+                          ARRAY(SELECT "labelId" FROM "IncidentLabel"
+                                 WHERE "incidentId" = r."_id") AS "labelIds",
+                          ARRAY(SELECT "monitorId" FROM "IncidentMonitor"
+                                 WHERE "incidentId" = r."_id") AS "monitorIds"
+                     FROM "Incident" r
+                    WHERE r."_id" = $1 AND r."projectId" = $2 AND r."deletedAt" IS NULL"#
+            }
+            RuleEntity::Alert => {
+                r#"SELECT "title", "description", "alertSeverityId" AS "severityId",
+                          ARRAY(SELECT "labelId" FROM "AlertLabel"
+                                 WHERE "alertId" = r."_id") AS "labelIds",
+                          CASE WHEN r."monitorId" IS NULL THEN ARRAY[]::uuid[]
+                               ELSE ARRAY[r."monitorId"] END AS "monitorIds"
+                     FROM "Alert" r
+                    WHERE r."_id" = $1 AND r."projectId" = $2 AND r."deletedAt" IS NULL"#
+            }
+        };
+        let Some(row) = sqlx::query(sql)
+            .bind(id)
+            .bind(project_id)
+            .fetch_optional(pool)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let monitor_ids: Vec<Uuid> = row.try_get("monitorIds")?;
+        let mut monitors = Vec::with_capacity(monitor_ids.len());
+        if !monitor_ids.is_empty() {
+            let labelled = sqlx::query(
+                r#"SELECT m."_id",
+                          ARRAY(SELECT "labelId" FROM "MonitorLabel"
+                                 WHERE "monitorId" = m."_id") AS "labelIds"
+                     FROM "Monitor" m
+                    WHERE m."_id" = ANY($1) AND m."deletedAt" IS NULL"#,
+            )
+            .bind(&monitor_ids)
+            .fetch_all(pool)
+            .await?;
+            for id in monitor_ids {
+                let label_ids = labelled
+                    .iter()
+                    .find(|row| row.try_get::<Uuid, _>("_id").is_ok_and(|found| found == id))
+                    .map(|row| row.try_get::<Vec<Uuid>, _>("labelIds"))
+                    .transpose()?
+                    .unwrap_or_default();
+                monitors.push(SubjectMonitor {
+                    id,
+                    label_ids: label_ids.into_iter().collect(),
+                });
+            }
+        }
+        Ok(Some(Self {
+            entity,
+            title: row
+                .try_get::<Option<String>, _>("title")?
+                .unwrap_or_default(),
+            description: row
+                .try_get::<Option<String>, _>("description")?
+                .unwrap_or_default(),
+            severity_id: row.try_get("severityId")?,
+            label_ids: row
+                .try_get::<Vec<Uuid>, _>("labelIds")?
+                .into_iter()
+                .collect(),
+            monitors,
+        }))
+    }
+}
+
+/// What a rule matches on: its criteria, or the columns that came before them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RuleConditions {
+    /// The versioned criteria, when the rule holds them: then they alone decide.
+    pub criteria: Option<Value>,
+    /// The monitors it names.
+    pub monitor_ids: HashSet<Uuid>,
+    /// The severities it names (of incidents, or of alerts).
+    pub severity_ids: HashSet<Uuid>,
+    /// The labels of the incident or alert it names.
+    pub label_ids: HashSet<Uuid>,
+    /// The labels of its monitors it names.
+    pub monitor_label_ids: HashSet<Uuid>,
+    /// The title's pattern.
+    pub title_pattern: Option<String>,
+    /// The description's pattern.
+    pub description_pattern: Option<String>,
+}
+
+/// The SQL that reads a rule's [`RuleConditions`] from `AutoRemediationRule r`, with
+/// `severities` the join table and column of the rule's entity.
+fn conditions_sql(entity: RuleEntity) -> String {
+    let severity = match entity {
+        RuleEntity::Incident => {
+            r#"SELECT "incidentSeverityId" FROM "AutoRemediationRuleIncidentSeverity""#
+        }
+        RuleEntity::Alert => r#"SELECT "alertSeverityId" FROM "AutoRemediationRuleAlertSeverity""#,
+    };
+    format!(
+        r#"r."criteria", r."titlePattern", r."descriptionPattern",
+           ARRAY(SELECT "monitorId" FROM "AutoRemediationRuleMonitor"
+                  WHERE "autoRemediationRuleId" = r."_id") AS "monitorIds",
+           ARRAY({severity}
+                  WHERE "autoRemediationRuleId" = r."_id") AS "severityIds",
+           ARRAY(SELECT "labelId" FROM "AutoRemediationRuleLabel"
+                  WHERE "autoRemediationRuleId" = r."_id") AS "labelIds",
+           ARRAY(SELECT "labelId" FROM "AutoRemediationRuleMonitorLabel"
+                  WHERE "autoRemediationRuleId" = r."_id") AS "monitorLabelIds""#
+    )
+}
+
+impl RuleConditions {
+    /// The conditions of one rule.
+    pub async fn load(
+        pool: &PgPool,
+        entity: RuleEntity,
+        rule_id: Uuid,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        let sql = format!(
+            r#"SELECT {} FROM "AutoRemediationRule" r WHERE r."_id" = $1 AND r."deletedAt" IS NULL"#,
+            conditions_sql(entity)
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(rule_id)
+            .fetch_optional(pool)
+            .await?;
+        row.as_ref().map(Self::of_row).transpose()
+    }
+
+    fn of_row(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
+        let ids = |column: &str| -> Result<HashSet<Uuid>, sqlx::Error> {
+            Ok(row
+                .try_get::<Vec<Uuid>, _>(column)?
+                .into_iter()
+                .collect::<HashSet<_>>())
+        };
+        Ok(Self {
+            criteria: row
+                .try_get::<Option<Value>, _>("criteria")?
+                .filter(|criteria| !criteria.is_null()),
+            monitor_ids: ids("monitorIds")?,
+            severity_ids: ids("severityIds")?,
+            label_ids: ids("labelIds")?,
+            monitor_label_ids: ids("monitorLabelIds")?,
+            title_pattern: row.try_get("titlePattern")?,
+            description_pattern: row.try_get("descriptionPattern")?,
+        })
+    }
+
+    /// Whether the incident or alert matches (`IncidentAlertRuleMatcher`).
+    pub fn matches(&self, subject: &RuleSubject) -> bool {
+        match &self.criteria {
+            Some(criteria) => matches_criteria(criteria, subject),
+            None => self.matches_columns(subject),
+        }
+    }
+
+    /// The columns that came before the criteria: every one that is set must hold.
+    fn matches_columns(&self, subject: &RuleSubject) -> bool {
+        let shares = |named: &HashSet<Uuid>, held: &HashSet<Uuid>| {
+            named.is_empty() || named.iter().any(|id| held.contains(id))
+        };
+        if !self.monitor_ids.is_empty()
+            && !subject
+                .monitors
+                .iter()
+                .any(|monitor| self.monitor_ids.contains(&monitor.id))
+        {
+            return false;
+        }
+        if !self.severity_ids.is_empty()
+            && !subject
+                .severity_id
+                .is_some_and(|severity| self.severity_ids.contains(&severity))
+        {
+            return false;
+        }
+        if !shares(&self.label_ids, &subject.label_ids) {
+            return false;
+        }
+        if !self.monitor_label_ids.is_empty()
+            && !subject
+                .monitors
+                .iter()
+                .any(|monitor| shares(&self.monitor_label_ids, &monitor.label_ids))
+        {
+            return false;
+        }
+        holds_pattern(self.title_pattern.as_deref(), &subject.title)
+            && holds_pattern(self.description_pattern.as_deref(), &subject.description)
+    }
+}
+
+/// Whether `text` holds the rule's pattern; an empty pattern is no condition, and no text
+/// holds none.
+fn holds_pattern(pattern: Option<&str>, text: &str) -> bool {
+    match pattern.filter(|pattern| !pattern.is_empty()) {
+        None => true,
+        Some(pattern) => !text.is_empty() && matches_pattern(pattern, text),
+    }
+}
+
+/// A rule's pattern compiled as it runs: without regard to case.
+fn compile(pattern: &str) -> Option<Regex> {
+    if pattern.encode_utf16().count() > MAX_PATTERN_LENGTH {
+        return None;
+    }
+    Regex::builder()
+        .syntax(syntax::Config::new().case_insensitive(true))
+        .build(pattern)
+        .ok()
+}
+
+fn matches_pattern(pattern: &str, text: &str) -> bool {
+    compile(pattern).is_some_and(|pattern| pattern.is_match(text))
+}
+
+/// The operators that compare records (`RELATION_OPERATORS`).
+const RELATION_OPERATORS: [&str; 3] = ["HasAnyOf", "HasAllOf", "HasNoneOf"];
+/// The operators that compare text, each with whether it holds when the text does not match.
+const TEXT_OPERATORS: [(&str, bool); 8] = [
+    ("Equals", false),
+    ("NotEquals", true),
+    ("Contains", false),
+    ("DoesNotContain", true),
+    ("StartsWith", false),
+    ("EndsWith", false),
+    ("MatchesPattern", false),
+    ("DoesNotMatchPattern", true),
+];
+
+/// One condition of a rule, read.
+#[derive(Debug, Clone, PartialEq)]
+enum Condition<'a> {
+    /// A relation's records.
+    Records {
+        field: &'a str,
+        operator: &'a str,
+        ids: Vec<&'a str>,
+    },
+    /// A text, or a number or a boolean read as one.
+    Text {
+        field: &'a str,
+        operator: &'a str,
+        is_negated: bool,
+        expected: String,
+    },
+}
+
+impl<'a> Condition<'a> {
+    fn field(&self) -> &'a str {
+        match self {
+            Self::Records { field, .. } | Self::Text { field, .. } => field,
+        }
+    }
+
+    fn is_negated(&self) -> bool {
+        match self {
+            Self::Records { operator, .. } => *operator == "HasNoneOf",
+            Self::Text { is_negated, .. } => *is_negated,
+        }
+    }
+
+    /// One filter of the criteria, when it is valid (`getRuleCriteriaFilterValidationError`).
+    fn of_filter(filter: &'a Value) -> Option<Self> {
+        let filter = filter.as_object()?;
+        let is_text = |text: &str| {
+            !text.trim().is_empty()
+                && text.encode_utf16().count() <= RULE_CRITERIA_MAX_STRING_LENGTH
+        };
+        let is_known = |key: &String| matches!(key.as_str(), "field" | "operator" | "value");
+        if filter.len() != 3 || !filter.keys().all(is_known) {
+            return None;
+        }
+        let field = filter.get("field")?.as_str().filter(|text| is_text(text))?;
+        let operator = filter.get("operator")?.as_str()?;
+        let value = filter.get("value")?;
+        if RELATION_OPERATORS.contains(&operator) {
+            let items = value.as_array().filter(|items| {
+                !items.is_empty() && items.len() <= RULE_CRITERIA_MAX_RELATION_VALUES
+            })?;
+            let ids = items
+                .iter()
+                .map(|item| item.as_str().filter(|text| is_text(text)))
+                .collect::<Option<Vec<&str>>>()?;
+            return Some(Self::Records {
+                field,
+                operator,
+                ids,
+            });
+        }
+        let (_, is_negated) = TEXT_OPERATORS
+            .iter()
+            .find(|(known, _)| *known == operator)?;
+        let expected = match value {
+            Value::String(text) if is_text(text) => text.clone(),
+            Value::Number(number) => number.to_string(),
+            Value::Bool(flag) => flag.to_string(),
+            _ => return None,
+        };
+        let is_pattern = matches!(operator, "MatchesPattern" | "DoesNotMatchPattern");
+        if is_pattern && !(value.is_string() && is_supported_pattern(&expected)) {
+            return None;
+        }
+        Some(Self::Text {
+            field,
+            operator,
+            is_negated: *is_negated,
+            expected,
+        })
+    }
+}
+
+/// Whether a condition's pattern is one a rule may hold (`isSupportedPattern`): a regular
+/// expression, or a `*` wildcard (which, read as a regular expression, matches nothing).
+fn is_supported_pattern(pattern: &str) -> bool {
+    let trimmed = pattern.trim();
+    trimmed.is_empty() || trimmed.contains('*') || compile(trimmed).is_some()
+}
+
+/// The conditions of valid criteria and whether all of them must hold, or `None`
+/// (`isValidRuleCriteria`).
+fn conditions_of(criteria: &Value) -> Option<(Vec<Condition<'_>>, bool)> {
+    let criteria: &Map<String, Value> = criteria.as_object()?;
+    let is_known = |key: &String| {
+        matches!(
+            key.as_str(),
+            "schemaVersion" | "filterCondition" | "filters" | "isEnabled"
+        )
+    };
+    let version = criteria.get("schemaVersion")?.as_f64()?;
+    if (version - RULE_CRITERIA_SCHEMA_VERSION).abs() > f64::EPSILON
+        || !criteria.keys().all(is_known)
+        || criteria
+            .get("isEnabled")
+            .is_some_and(|enabled| !enabled.is_boolean())
+    {
+        return None;
+    }
+    let needs_all = match criteria.get("filterCondition")?.as_str()? {
+        "All" => true,
+        "Any" => false,
+        _ => return None,
+    };
+    let filters = criteria
+        .get("filters")?
+        .as_array()
+        .filter(|filters| filters.len() <= RULE_CRITERIA_MAX_FILTERS)?;
+    let conditions = filters
+        .iter()
+        .map(Condition::of_filter)
+        .collect::<Option<Vec<_>>>()?;
+    Some((conditions, needs_all))
+}
+
+/// Whether the incident or alert matches the criteria (`RuleCriteriaMatcher.matchesWithLegacy`,
+/// with the correlation `doesIncidentMatch` gives it: the conditions on monitor labels that
+/// say what must be there are about one and the same monitor; the ones that say what must not
+/// are about all of them).
+fn matches_criteria(criteria: &Value, subject: &RuleSubject) -> bool {
+    let Some((conditions, needs_all)) = conditions_of(criteria) else {
+        return false;
+    };
+    if conditions.is_empty() {
+        return true;
+    }
+    let is_of_one_monitor = |condition: &Condition<'_>| {
+        subject.entity == RuleEntity::Incident
+            && condition.field() == "monitorLabels"
+            && !condition.is_negated()
+    };
+    let of_monitor = |condition: &Condition<'_>, monitor: &SubjectMonitor| {
+        condition_holds(condition, subject, std::slice::from_ref(monitor))
+    };
+    if !needs_all {
+        return conditions.iter().any(|condition| {
+            if is_of_one_monitor(condition) {
+                subject
+                    .monitors
+                    .iter()
+                    .any(|monitor| of_monitor(condition, monitor))
+            } else {
+                condition_holds(condition, subject, &subject.monitors)
+            }
+        });
+    }
+    let (of_one_monitor, of_all): (Vec<_>, Vec<_>) = conditions
+        .iter()
+        .partition(|condition| is_of_one_monitor(condition));
+    if !of_all
+        .iter()
+        .all(|condition| condition_holds(condition, subject, &subject.monitors))
+    {
+        return false;
+    }
+    of_one_monitor.is_empty()
+        || subject.monitors.iter().any(|monitor| {
+            of_one_monitor
+                .iter()
+                .all(|condition| of_monitor(condition, monitor))
+        })
+}
+
+/// What a rule's conditions are asked of.
+trait Fields {
+    /// Whether the records of `field` include `id`, or `None` for a field the rules of this
+    /// kind do not have.
+    fn holds(&self, field: &str, id: Option<Uuid>) -> Option<bool>;
+
+    /// The text of `field`, or `None` for a field the rules of this kind do not have.
+    fn text(&self, field: &str) -> Option<&str>;
+}
+
+/// An incident or alert, seen with some of its monitors.
+struct SeenWith<'s> {
+    subject: &'s RuleSubject,
+    monitors: &'s [SubjectMonitor],
+}
+
+impl Fields for SeenWith<'_> {
+    fn holds(&self, field: &str, id: Option<Uuid>) -> Option<bool> {
+        match field {
+            "monitors" => Some(self.monitors.iter().any(|monitor| Some(monitor.id) == id)),
+            "labels" => Some(id.is_some_and(|id| self.subject.label_ids.contains(&id))),
+            "monitorLabels" => Some(id.is_some_and(|id| {
+                self.monitors
+                    .iter()
+                    .any(|monitor| monitor.label_ids.contains(&id))
+            })),
+            field if field == self.subject.entity.severities_field() => {
+                Some(id.is_some() && self.subject.severity_id == id)
+            }
+            _ => None,
+        }
+    }
+
+    fn text(&self, field: &str) -> Option<&str> {
+        match field {
+            "titlePattern" => Some(&self.subject.title),
+            "descriptionPattern" => Some(&self.subject.description),
+            _ => None,
+        }
+    }
+}
+
+/// Whether one condition holds for the incident or alert, seen with `monitors`.
+fn condition_holds(
+    condition: &Condition<'_>,
+    subject: &RuleSubject,
+    monitors: &[SubjectMonitor],
+) -> bool {
+    holds(condition, &SeenWith { subject, monitors })
+}
+
+/// Whether one condition holds; one on a field the rules of this kind do not have cannot.
+fn holds(condition: &Condition<'_>, fields: &dyn Fields) -> bool {
+    match condition {
+        Condition::Records {
+            field,
+            operator,
+            ids,
+        } => {
+            let held = ids
+                .iter()
+                .map(|id| fields.holds(field, Uuid::parse_str(id.trim()).ok()))
+                .collect::<Option<Vec<bool>>>();
+            let Some(held) = held else {
+                return false;
+            };
+            match *operator {
+                "HasAnyOf" => held.iter().any(|held| *held),
+                "HasAllOf" => held.iter().all(|held| *held),
+                _ => !held.iter().any(|held| *held),
+            }
+        }
+        Condition::Text {
+            field,
+            operator,
+            is_negated,
+            expected,
+        } => {
+            let Some(text) = fields.text(field) else {
+                return false;
+            };
+            if text.is_empty() {
+                *is_negated
+            } else {
+                text_matches(operator, text, expected) != *is_negated
+            }
+        }
+    }
+}
+
+/// Whether `text` answers the positive form of a text operator, without regard to case.
+fn text_matches(operator: &str, text: &str, expected: &str) -> bool {
+    if matches!(operator, "MatchesPattern" | "DoesNotMatchPattern") {
+        return matches_pattern(expected, text);
+    }
+    let text = text.to_lowercase();
+    let expected = expected.to_lowercase();
+    match operator {
+        "Equals" | "NotEquals" => text == expected,
+        "StartsWith" => text.starts_with(&expected),
+        "EndsWith" => text.ends_with(&expected),
+        _ => text.contains(&expected),
+    }
+}
+
+/// The service a problem of its telemetry was found in, as the rules of the Exceptions, Logs,
+/// Metrics, Traces and Profiles products match on it. A problem of no known service matches
+/// only rules without conditions.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RuleService {
+    /// The service.
+    pub id: Option<Uuid>,
+    /// Its name.
+    pub name: String,
+    /// Its labels.
+    pub label_ids: HashSet<Uuid>,
+}
+
+impl Fields for RuleService {
+    fn holds(&self, field: &str, id: Option<Uuid>) -> Option<bool> {
+        match field {
+            "services" => Some(id.is_some() && self.id == id),
+            "serviceLabels" => Some(id.is_some_and(|id| self.label_ids.contains(&id))),
+            _ => None,
+        }
+    }
+
+    fn text(&self, field: &str) -> Option<&str> {
+        (field == "serviceNamePattern").then_some(self.name.as_str())
+    }
+}
+
+/// An AI rule about the problems of one product's telemetry (`TelemetryAiRuleFacts`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TelemetryRule {
+    /// Whether what it matches is investigated.
+    pub investigates: bool,
+    /// How long a problem must have been there first, in minutes; 0 for not at all.
+    pub wait_minutes: i32,
+    /// The LLM provider it picks.
+    pub llm_provider_id: Option<Uuid>,
+    criteria: Option<Value>,
+    service_ids: HashSet<Uuid>,
+    service_label_ids: HashSet<Uuid>,
+    service_name_pattern: Option<String>,
+}
+
+impl TelemetryRule {
+    /// Whether the rule matches the service (`TelemetryAiRules.doesServiceMatch`).
+    fn matches(&self, service: &RuleService) -> bool {
+        if let Some(criteria) = &self.criteria {
+            return match conditions_of(criteria) {
+                None => false,
+                Some((conditions, _)) if conditions.is_empty() => true,
+                Some((conditions, true)) => conditions.iter().all(|one| holds(one, service)),
+                Some((conditions, false)) => conditions.iter().any(|one| holds(one, service)),
+            };
+        }
+        (self.service_ids.is_empty() || service.id.is_some_and(|id| self.service_ids.contains(&id)))
+            && (self.service_label_ids.is_empty()
+                || !self.service_label_ids.is_disjoint(&service.label_ids))
+            && holds_pattern(self.service_name_pattern.as_deref(), &service.name)
+    }
+}
+
+/// What the rules say of a service's problems (`decideTelemetryAiWork`, without the fixes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TelemetryWork {
+    /// Whether they are investigated.
+    pub investigate: bool,
+    /// How long one must have been there first, in minutes.
+    pub wait_minutes: i32,
+    /// The LLM provider picked.
+    pub llm_provider_id: Option<Uuid>,
+}
+
+/// The project's enabled rules about `trigger`'s problems (`Exception`, `Log`, ...), by name.
+pub async fn telemetry_rules(
+    pool: &PgPool,
+    project_id: Uuid,
+    trigger: &str,
+) -> Result<Vec<TelemetryRule>, sqlx::Error> {
+    let rows = sqlx::query(
+        r#"SELECT r."investigates", r."onlyIfOpenAfterMinutes", r."llmProviderId", r."criteria",
+                  r."serviceNamePattern",
+                  ARRAY(SELECT "serviceId" FROM "AutoRemediationRuleService"
+                         WHERE "autoRemediationRuleId" = r."_id") AS "serviceIds",
+                  ARRAY(SELECT "labelId" FROM "AutoRemediationRuleServiceLabel"
+                         WHERE "autoRemediationRuleId" = r."_id") AS "serviceLabelIds"
+             FROM "AutoRemediationRule" r
+            WHERE r."projectId" = $1 AND r."triggerEntityType" = $2
+              AND COALESCE(r."isEnabled", TRUE) AND r."deletedAt" IS NULL
+            ORDER BY r."name" ASC, r."_id" ASC"#,
+    )
+    .bind(project_id)
+    .bind(trigger)
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            let ids = |column: &str| -> Result<HashSet<Uuid>, sqlx::Error> {
+                Ok(row.try_get::<Vec<Uuid>, _>(column)?.into_iter().collect())
+            };
+            Ok(TelemetryRule {
+                investigates: row.try_get::<Option<bool>, _>("investigates")? == Some(true),
+                wait_minutes: wait_minutes_of(row.try_get("onlyIfOpenAfterMinutes")?),
+                llm_provider_id: row.try_get("llmProviderId")?,
+                criteria: row
+                    .try_get::<Option<Value>, _>("criteria")?
+                    .filter(|criteria| !criteria.is_null()),
+                service_ids: ids("serviceIds")?,
+                service_label_ids: ids("serviceLabelIds")?,
+                service_name_pattern: row.try_get("serviceNamePattern")?,
+            })
+        })
+        .collect()
+}
+
+/// What `rules` say of the problems of `service`, or `None` when none of them matches it. With
+/// no rule set up, every problem is investigated at once.
+pub fn telemetry_work(rules: &[TelemetryRule], service: &RuleService) -> Option<TelemetryWork> {
+    if rules.is_empty() {
+        return Some(TelemetryWork {
+            investigate: true,
+            wait_minutes: 0,
+            llm_provider_id: None,
+        });
+    }
+    let matching: Vec<&TelemetryRule> = rules.iter().filter(|rule| rule.matches(service)).collect();
+    Some(TelemetryWork {
+        wait_minutes: matching.iter().map(|rule| rule.wait_minutes).min()?,
+        investigate: matching.iter().any(|rule| rule.investigates),
+        llm_provider_id: matching.iter().find_map(|rule| rule.llm_provider_id),
+    })
+}
+
+/// An AI rule that investigates, with what it says of the incidents or alerts it matches.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct InvestigationRule {
+    /// The rule.
+    pub id: Uuid,
+    /// Its name.
+    pub name: String,
+    /// What it matches on.
+    pub conditions: RuleConditions,
+    /// How long it waits before it investigates, in minutes; 0 for not at all.
+    pub wait_minutes: i32,
+    /// The LLM provider it picks.
+    pub llm_provider_id: Option<Uuid>,
+    /// Its notes for OneUptime AI, when it has any.
+    pub ai_context: Option<String>,
+    /// The external MCP servers it names; none for all of the project's.
+    pub external_mcp_server_ids: HashSet<Uuid>,
+}
+
+/// What a project's AI rules that investigate say of one incident or alert
+/// (`InvestigationRuleScope`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InvestigationScope {
+    /// Whether OneUptime AI investigates it on its own.
+    pub is_in_scope: bool,
+    /// How many rules were read (0: none, and everything is in scope).
+    pub rules_checked: usize,
+    /// The shortest wait of the rules it matches, in minutes; 0 for none.
+    pub wait_minutes: i32,
+    /// The LLM provider of the first rule by name that it matches and that picks one.
+    pub llm_provider_id: Option<Uuid>,
+}
+
+impl InvestigationScope {
+    /// What holds with no rule set up, or none that could be read: everything is in scope, at
+    /// once, on the project's provider.
+    pub const fn without_rules() -> Self {
+        Self {
+            is_in_scope: true,
+            rules_checked: 0,
+            wait_minutes: 0,
+            llm_provider_id: None,
+        }
+    }
+}
+
+/// The order that decides between rules: by name, then by id, as typed in lower case.
+fn rule_order(rule: &InvestigationRule) -> (String, String) {
+    (rule.name.to_lowercase(), rule.id.to_string())
+}
+
+/// A stored wait as a rule keeps it (`getInvestigationRuleWaitMinutes`).
+fn wait_minutes_of(stored: Option<i32>) -> i32 {
+    stored
+        .unwrap_or(0)
+        .clamp(0, MAX_INVESTIGATION_RULE_WAIT_MINUTES)
+}
+
+/// The project's enabled rules of one kind that investigate (`InvestigationRules.readRules`).
+pub async fn investigation_rules(
+    pool: &PgPool,
+    project_id: Uuid,
+    entity: RuleEntity,
+) -> Result<Vec<InvestigationRule>, sqlx::Error> {
+    let sql = format!(
+        r#"SELECT r."_id", r."name", r."onlyIfOpenAfterMinutes", r."llmProviderId",
+                  r."aiContext",
+                  ARRAY(SELECT "externalMcpServerId" FROM "AutoRemediationRuleExternalMcpServer"
+                         WHERE "autoRemediationRuleId" = r."_id") AS "externalMcpServerIds",
+                  {}
+             FROM "AutoRemediationRule" r
+            WHERE r."projectId" = $1 AND r."triggerEntityType" = $2
+              AND COALESCE(r."isEnabled", TRUE) = TRUE
+              AND COALESCE(r."investigates", FALSE) = TRUE
+              AND r."deletedAt" IS NULL
+            ORDER BY r."createdAt" DESC, r."_id" ASC
+            LIMIT $3"#,
+        conditions_sql(entity)
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(project_id)
+        .bind(entity.name())
+        .bind(MAX_RULES_EVALUATED_PER_PROJECT)
+        .fetch_all(pool)
+        .await?;
+    let mut rules = rows
+        .iter()
+        .map(|row| {
+            let ai_context: Option<String> = row.try_get("aiContext")?;
+            Ok(InvestigationRule {
+                id: row.try_get("_id")?,
+                name: row
+                    .try_get::<Option<String>, _>("name")?
+                    .unwrap_or_default(),
+                conditions: RuleConditions::of_row(row)?,
+                wait_minutes: wait_minutes_of(row.try_get("onlyIfOpenAfterMinutes")?),
+                llm_provider_id: row.try_get("llmProviderId")?,
+                ai_context: read_ai_context(ai_context.as_deref()).map(str::to_string),
+                external_mcp_server_ids: row
+                    .try_get::<Vec<Uuid>, _>("externalMcpServerIds")?
+                    .into_iter()
+                    .collect(),
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+    rules.sort_by_cached_key(rule_order);
+    Ok(rules)
+}
+
+/// What the rules say of the incident or alert (`InvestigationRules.getScope`): with no rule,
+/// everything is in scope; else what matches at least one of them is, after the shortest wait
+/// of those it matches.
+pub fn investigation_scope(
+    rules: &[InvestigationRule],
+    subject: &RuleSubject,
+) -> InvestigationScope {
+    if rules.is_empty() {
+        return InvestigationScope::without_rules();
+    }
+    let matching: Vec<&InvestigationRule> = rules
+        .iter()
+        .filter(|rule| rule.conditions.matches(subject))
+        .collect();
+    InvestigationScope {
+        is_in_scope: !matching.is_empty(),
+        rules_checked: rules.len(),
+        wait_minutes: matching
+            .iter()
+            .map(|rule| rule.wait_minutes)
+            .min()
+            .unwrap_or(0),
+        llm_provider_id: matching.iter().find_map(|rule| rule.llm_provider_id),
+    }
+}
+
+/// The LLM provider the rules pick for the incident or alert, for a run no rule decided on
+/// (`InvestigationRules.getSubjectLlmProviderId`); `None` - the project's provider - when none
+/// picks one, or when they cannot be read.
+pub async fn picked_llm_provider_id(
+    pool: &PgPool,
+    project_id: Uuid,
+    entity: RuleEntity,
+    subject_id: Uuid,
+) -> Option<Uuid> {
+    let read = async {
+        let Some(subject) = RuleSubject::load(pool, project_id, entity, subject_id).await? else {
+            return Ok(None);
+        };
+        let rules = investigation_rules(pool, project_id, entity).await?;
+        Ok::<_, sqlx::Error>(
+            rules
+                .iter()
+                .filter(|rule| rule.llm_provider_id.is_some())
+                .find(|rule| rule.conditions.matches(&subject))
+                .and_then(|rule| rule.llm_provider_id),
+        )
+    };
+    read.await.unwrap_or_else(|error| {
+        tracing::error!(%project_id, "AI: could not read which LLM provider the AI rules pick for an investigation; using the project's provider: {error}");
+        None
+    })
+}
+
+/// The notes of the rules that investigate the incident or alert and match it
+/// (`AiContextReader.forIncident` and `forAlert`): what an investigation of it - or a question
+/// about one - reads after the project's. None when they cannot be read: notes only add to
+/// what a run knows.
+pub async fn ai_context_rules(
+    pool: &PgPool,
+    project_id: Uuid,
+    entity: RuleEntity,
+    subject_id: Uuid,
+) -> Vec<AiContextRule> {
+    let read = async {
+        let Some(subject) = RuleSubject::load(pool, project_id, entity, subject_id).await? else {
+            return Ok(Vec::new());
+        };
+        let rules = investigation_rules(pool, project_id, entity).await?;
+        Ok::<_, sqlx::Error>(
+            rules
+                .into_iter()
+                .filter(|rule| rule.ai_context.is_some() && rule.conditions.matches(&subject))
+                .map(|rule| AiContextRule {
+                    id: rule.id,
+                    name: rule.name,
+                    ai_context: rule.ai_context.unwrap_or_default(),
+                })
+                .collect(),
+        )
+    };
+    read.await.unwrap_or_else(|error: sqlx::Error| {
+        tracing::error!(%project_id, %subject_id, "AI: could not read which AI rules' AI context the subject matches; using the project's AI context alone: {error}");
+        Vec::new()
+    })
+}
+
+/// The external MCP servers an investigation of the incident or alert may use
+/// (`getIncidentMcpServerAllowance`): with no rule, no matching rule or a matching one that
+/// names none, all of the project's; else those the matching rules name.
+fn mcp_servers_of(rules: &[InvestigationRule], subject: &RuleSubject) -> McpServerAllowance {
+    let mut named = HashSet::new();
+    let mut matched = false;
+    for rule in rules.iter().filter(|rule| rule.conditions.matches(subject)) {
+        matched = true;
+        if rule.external_mcp_server_ids.is_empty() {
+            return McpServerAllowance::Every;
+        }
+        named.extend(rule.external_mcp_server_ids.iter().copied());
+    }
+    if matched {
+        McpServerAllowance::Only(named)
+    } else {
+        McpServerAllowance::Every
+    }
+}
+
+/// [`mcp_servers_of`] the project's rules, for an incident or alert. Rules that cannot be read
+/// allow none: one of them might have kept a server out.
+pub async fn mcp_server_allowance(
+    pool: &PgPool,
+    project_id: Uuid,
+    entity: RuleEntity,
+    subject_id: Uuid,
+) -> McpServerAllowance {
+    let read = async {
+        let subject = RuleSubject::load(pool, project_id, entity, subject_id).await?;
+        let rules = investigation_rules(pool, project_id, entity).await?;
+        Ok::<_, sqlx::Error>(subject.map(|subject| mcp_servers_of(&rules, &subject)))
+    };
+    match read.await {
+        Ok(allowance) => allowance.unwrap_or_else(|| McpServerAllowance::Only(HashSet::new())),
+        Err(error) => {
+            tracing::error!(%project_id, "AI: could not read which MCP servers the AI rules allow; the investigation uses none: {error}");
+            McpServerAllowance::Only(HashSet::new())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn id(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
+
+    /// An incident of two monitors: 11 (labels 21, 22) and 12 (label 23).
+    fn incident() -> RuleSubject {
+        RuleSubject {
+            entity: RuleEntity::Incident,
+            title: "Checkout API is down".to_string(),
+            description: "5xx from eu-west-1".to_string(),
+            severity_id: Some(id(1)),
+            label_ids: [id(31), id(32)].into(),
+            monitors: vec![
+                SubjectMonitor {
+                    id: id(11),
+                    label_ids: [id(21), id(22)].into(),
+                },
+                SubjectMonitor {
+                    id: id(12),
+                    label_ids: [id(23)].into(),
+                },
+            ],
+        }
+    }
+
+    fn with_criteria(condition: &str, filters: Value) -> RuleConditions {
+        RuleConditions {
+            criteria: Some(json!({
+                "schemaVersion": 1,
+                "filterCondition": condition,
+                "filters": filters,
+            })),
+            ..RuleConditions::default()
+        }
+    }
+
+    fn filter(field: &str, operator: &str, value: Value) -> Value {
+        json!({ "field": field, "operator": operator, "value": value })
+    }
+
+    #[test]
+    fn a_rule_without_conditions_matches_everything() {
+        assert!(RuleConditions::default().matches(&incident()));
+        assert!(with_criteria("All", json!([])).matches(&incident()));
+    }
+
+    #[test]
+    fn every_column_that_is_set_must_hold() {
+        let subject = incident();
+        let rule = |change: fn(&mut RuleConditions)| {
+            let mut conditions = RuleConditions::default();
+            change(&mut conditions);
+            conditions.matches(&subject)
+        };
+        assert!(rule(|c| c.monitor_ids = [id(12), id(99)].into()));
+        assert!(!rule(|c| c.monitor_ids = [id(99)].into()));
+        assert!(rule(|c| c.severity_ids = [id(1)].into()));
+        assert!(!rule(|c| c.severity_ids = [id(2)].into()));
+        assert!(rule(|c| c.label_ids = [id(32)].into()));
+        assert!(!rule(|c| c.label_ids = [id(21)].into()));
+        assert!(rule(|c| c.monitor_label_ids = [id(23)].into()));
+        assert!(!rule(|c| c.monitor_label_ids = [id(31)].into()));
+        assert!(rule(|c| c.title_pattern = Some("^checkout".to_string())));
+        assert!(!rule(|c| c.title_pattern = Some("payments".to_string())));
+        assert!(!rule(|c| c.title_pattern = Some("[unclosed".to_string())));
+        assert!(rule(
+            |c| c.description_pattern = Some("eu-(west|north)".to_string())
+        ));
+        // Two that hold and one that does not.
+        assert!(!rule(|c| {
+            c.severity_ids = [id(1)].into();
+            c.label_ids = [id(31)].into();
+            c.title_pattern = Some("payments".to_string());
+        }));
+    }
+
+    #[test]
+    fn criteria_decide_alone_and_the_form_saves_them() {
+        let subject = incident();
+        // The columns are read only without criteria: an old rule's column the form cleared.
+        let mut rule = with_criteria(
+            "All",
+            json!([filter("labels", "HasAnyOf", json!([id(31).to_string()]))]),
+        );
+        rule.title_pattern = Some("payments".to_string());
+        assert!(rule.matches(&subject));
+        for (field, operator, value, expected) in [
+            ("labels", "HasAnyOf", json!([id(99).to_string()]), false),
+            (
+                "labels",
+                "HasAllOf",
+                json!([id(31).to_string(), id(32).to_string()]),
+                true,
+            ),
+            (
+                "labels",
+                "HasAllOf",
+                json!([id(31).to_string(), id(99).to_string()]),
+                false,
+            ),
+            ("labels", "HasNoneOf", json!([id(99).to_string()]), true),
+            ("labels", "HasNoneOf", json!([id(32).to_string()]), false),
+            ("monitors", "HasAnyOf", json!([id(12).to_string()]), true),
+            (
+                "incidentSeverities",
+                "HasAnyOf",
+                json!([id(1).to_string()]),
+                true,
+            ),
+            (
+                "incidentSeverities",
+                "HasNoneOf",
+                json!([id(1).to_string()]),
+                false,
+            ),
+            // An alert's field says nothing of an incident.
+            (
+                "alertSeverities",
+                "HasAnyOf",
+                json!([id(1).to_string()]),
+                false,
+            ),
+            (
+                "alertSeverities",
+                "HasNoneOf",
+                json!([id(9).to_string()]),
+                false,
+            ),
+            (
+                "titlePattern",
+                "Equals",
+                json!("checkout api IS down"),
+                true,
+            ),
+            ("titlePattern", "Equals", json!("checkout"), false),
+            ("titlePattern", "NotEquals", json!("checkout"), true),
+            ("titlePattern", "Contains", json!("API"), true),
+            ("titlePattern", "DoesNotContain", json!("api"), false),
+            ("titlePattern", "StartsWith", json!("Check"), true),
+            ("titlePattern", "EndsWith", json!("DOWN"), true),
+            ("titlePattern", "MatchesPattern", json!("api.*down$"), true),
+            (
+                "titlePattern",
+                "DoesNotMatchPattern",
+                json!("api.*down$"),
+                false,
+            ),
+            ("descriptionPattern", "Contains", json!("eu-west"), true),
+            ("somethingElse", "Contains", json!("x"), false),
+            ("somethingElse", "DoesNotContain", json!("x"), false),
+        ] {
+            assert_eq!(
+                with_criteria("All", json!([filter(field, operator, value.clone())]))
+                    .matches(&subject),
+                expected,
+                "{field} {operator} {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn all_needs_every_condition_and_any_needs_one() {
+        let subject = incident();
+        let filters = json!([
+            filter("titlePattern", "Contains", json!("checkout")),
+            filter("labels", "HasAnyOf", json!([id(99).to_string()])),
+        ]);
+        assert!(!with_criteria("All", filters.clone()).matches(&subject));
+        assert!(with_criteria("Any", filters).matches(&subject));
+    }
+
+    #[test]
+    fn conditions_on_monitor_labels_are_about_one_monitor() {
+        let subject = incident();
+        let has = |label: u128| filter("monitorLabels", "HasAnyOf", json!([id(label).to_string()]));
+        assert!(with_criteria("All", json!([has(21), has(22)])).matches(&subject));
+        // Each label is on one of the monitors, but no monitor carries both.
+        assert!(!with_criteria("All", json!([has(21), has(23)])).matches(&subject));
+        assert!(with_criteria("Any", json!([has(99), has(23)])).matches(&subject));
+        assert!(!with_criteria(
+            "All",
+            json!([filter(
+                "monitorLabels",
+                "HasAllOf",
+                json!([id(21).to_string(), id(23).to_string()])
+            )])
+        )
+        .matches(&subject));
+        // "None of": of every monitor, not of one of them.
+        let none = |label: u128| {
+            json!([filter(
+                "monitorLabels",
+                "HasNoneOf",
+                json!([id(label).to_string()])
+            )])
+        };
+        assert!(!with_criteria("All", none(23)).matches(&subject));
+        assert!(with_criteria("All", none(99)).matches(&subject));
+    }
+
+    #[test]
+    fn malformed_criteria_match_nothing() {
+        let subject = incident();
+        for criteria in [
+            json!("x"),
+            json!({}),
+            json!({ "schemaVersion": 2, "filterCondition": "All", "filters": [] }),
+            json!({ "schemaVersion": 1, "filterCondition": "Some", "filters": [] }),
+            json!({ "schemaVersion": 1, "filterCondition": "All", "filters": {} }),
+            json!({ "schemaVersion": 1, "filterCondition": "All", "filters": [], "extra": 1 }),
+            json!({ "schemaVersion": 1, "filterCondition": "All", "filters": [], "isEnabled": "no" }),
+            json!({ "schemaVersion": 1, "filterCondition": "Any", "filters": [
+                filter("titlePattern", "Contains", json!("checkout")),
+                filter("labels", "HasAnyOf", json!([])),
+            ] }),
+            json!({ "schemaVersion": 1, "filterCondition": "All", "filters": [
+                filter("titlePattern", "MatchesPattern", json!("[unclosed")),
+            ] }),
+            json!({ "schemaVersion": 1, "filterCondition": "All", "filters": [
+                filter("titlePattern", "Sounds", json!("like")),
+            ] }),
+        ] {
+            let rule = RuleConditions {
+                criteria: Some(criteria.clone()),
+                ..RuleConditions::default()
+            };
+            assert!(!rule.matches(&subject), "{criteria}");
+        }
+        // With a logical state, as a rule that names only relations is saved.
+        let kept = json!({ "schemaVersion": 1, "filterCondition": "All", "filters": [], "isEnabled": true });
+        assert!(RuleConditions {
+            criteria: Some(kept),
+            ..RuleConditions::default()
+        }
+        .matches(&subject));
+    }
+
+    #[test]
+    fn the_rules_decide_the_scope_the_wait_and_the_provider() {
+        let subject = incident();
+        let rule = |n: u128, name: &str, title: Option<&str>, wait: i32, provider: Option<u128>| {
+            InvestigationRule {
+                id: id(n),
+                name: name.to_string(),
+                conditions: RuleConditions {
+                    title_pattern: title.map(str::to_string),
+                    ..RuleConditions::default()
+                },
+                wait_minutes: wait,
+                llm_provider_id: provider.map(id),
+                ai_context: None,
+                external_mcp_server_ids: HashSet::new(),
+            }
+        };
+        assert_eq!(
+            investigation_scope(&[], &subject),
+            InvestigationScope::without_rules()
+        );
+        let others = [rule(1, "a", Some("payments"), 0, Some(71))];
+        assert_eq!(
+            investigation_scope(&others, &subject),
+            InvestigationScope {
+                is_in_scope: false,
+                rules_checked: 1,
+                wait_minutes: 0,
+                llm_provider_id: None,
+            }
+        );
+        let rules = [
+            rule(1, "a", Some("payments"), 0, Some(71)),
+            rule(2, "b", Some("checkout"), 30, None),
+            rule(3, "c", None, 10, Some(73)),
+            rule(4, "d", None, 20, Some(74)),
+        ];
+        assert_eq!(
+            investigation_scope(&rules, &subject),
+            InvestigationScope {
+                is_in_scope: true,
+                rules_checked: 4,
+                wait_minutes: 10,
+                llm_provider_id: Some(id(73)),
+            }
+        );
+    }
+
+    #[test]
+    fn the_matching_rules_name_the_mcp_servers() {
+        let subject = incident();
+        let rule = |title: &str, servers: &[u128]| InvestigationRule {
+            conditions: RuleConditions {
+                title_pattern: Some(title.to_string()),
+                ..RuleConditions::default()
+            },
+            external_mcp_server_ids: servers.iter().map(|n| id(*n)).collect(),
+            ..InvestigationRule::default()
+        };
+        assert_eq!(mcp_servers_of(&[], &subject), McpServerAllowance::Every);
+        assert_eq!(
+            mcp_servers_of(&[rule("payments", &[81])], &subject),
+            McpServerAllowance::Every
+        );
+        assert_eq!(
+            mcp_servers_of(
+                &[
+                    rule("payments", &[81]),
+                    rule("checkout", &[82]),
+                    rule("down", &[83])
+                ],
+                &subject
+            ),
+            McpServerAllowance::Only([id(82), id(83)].into())
+        );
+        assert_eq!(
+            mcp_servers_of(&[rule("checkout", &[82]), rule("down", &[])], &subject),
+            McpServerAllowance::Every
+        );
+    }
+
+    #[test]
+    fn a_stored_wait_is_held_to_a_day() {
+        assert_eq!(wait_minutes_of(None), 0);
+        assert_eq!(wait_minutes_of(Some(-5)), 0);
+        assert_eq!(wait_minutes_of(Some(15)), 15);
+        assert_eq!(wait_minutes_of(Some(100_000)), 1_440);
+    }
+}
