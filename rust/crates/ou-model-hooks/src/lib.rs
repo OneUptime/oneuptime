@@ -378,6 +378,7 @@ mod tests {
         register_model_hooks(&mut registry, &ModelHookDeps::default())?;
         let mut tables = vec![
             // Cloud & budget hooks
+            "CloudAccount",
             "CloudCostLineItem",
             "CloudCostReport",
             "CloudCostSetting",
