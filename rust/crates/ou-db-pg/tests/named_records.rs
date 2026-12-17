@@ -38,7 +38,7 @@ const LISTED_AS_A_WHOLE_TABLE: [&str; 10] = [
 
 /// The same, of a field that names one record: the project's settings, and a person's own
 /// notification methods, which a rule of somebody else may not name.
-const NAMED_AS_A_WHOLE_TABLE: [&str; 44] = [
+const NAMED_AS_A_WHOLE_TABLE: [&str; 42] = [
     "AlertGroupingRule",
     "AlertSeverity",
     "AlertState",
@@ -81,9 +81,6 @@ const NAMED_AS_A_WHOLE_TABLE: [&str; 44] = [
     "UserTelegram",
     "UserWebhook",
     "UserWhatsApp",
-    // A person's other ways to be reached, and their two-factor methods, are theirs too.
-    "UserTotpAuth",
-    "UserWebAuthn",
 ];
 
 /// Every list (`true`) or field of `table` a write may name records in, but the parent it is read
@@ -152,12 +149,9 @@ fn every_list_and_field_a_write_names_records_in_is_weighed() {
         named_without_a_read(true),
         BTreeSet::from(LISTED_AS_A_WHOLE_TABLE)
     );
-    let fields = named_without_a_read(false);
-    let known = BTreeSet::from(NAMED_AS_A_WHOLE_TABLE);
     assert_eq!(
-        fields.difference(&known).collect::<Vec<_>>(),
-        Vec::<&&str>::new(),
-        "a write may name these without a read of them: weigh each"
+        named_without_a_read(false),
+        BTreeSet::from(NAMED_AS_A_WHOLE_TABLE)
     );
     for name in LISTED_AS_A_WHOLE_TABLE
         .into_iter()
@@ -356,6 +350,10 @@ async fn someone_who_reads_no_monitors_is_held_to_the_project_and_to_their_block
     };
     let blocked = block(&[SECRET_LABEL]);
     assert_eq!(names("Incident", incident(OPEN), &blocked).await?, None);
+    assert_eq!(
+        names("Incident", incident(ELSEWHERE), &blocked).await?,
+        refused(ELSEWHERE)
+    );
     assert_eq!(
         names("Incident", incident(BLOCKED), &blocked).await?,
         refused(BLOCKED)
