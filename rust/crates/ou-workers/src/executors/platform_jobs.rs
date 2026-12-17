@@ -345,7 +345,7 @@ pub async fn instance_check_in(
 }
 
 // ============================================================================
-// 3. Instance Health, Server Alerts & AI Jobs
+// 2. Instance Health, Server Alerts & AI Jobs
 // ============================================================================
 
 fn de_u64_from_str_or_num<'de, D>(deserializer: D) -> Result<u64, D::Error>
@@ -1642,7 +1642,7 @@ pub async fn scan_for_ai_insights(
 }
 
 // ============================================================================
-// 4. Integrations & Messaging Jobs (9 Jobs)
+// 3. Integrations & Messaging Jobs (9 Jobs)
 // ============================================================================
 
 /// `WorkspaceNotificationSummary:SendSummary`: keyset-pages due enabled
