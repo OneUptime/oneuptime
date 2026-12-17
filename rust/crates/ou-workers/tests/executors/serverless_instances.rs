@@ -1,11 +1,9 @@
 //! `Serverless:CleanupStaleResources` and the instances the ingest records again
-//! (#14502, Done-when 3): a function that scaled to zero keeps its last instances. Its
-//! warm environments stop being sighted when its invocations stop; the prune is
-//! anchored to the function's own `lastSeenAt` (Node's rule), a silent function is
-//! marked disconnected and keeps its inventory, and while nothing of a connected
-//! function is fresh - its row kept alive by telemetry that names no environment -
-//! the "never the whole inventory at once" guard keeps them all. A recycled
-//! environment of a function that runs still goes.
+//! (#14502, Done-when 3). The prune is anchored to the function's own `lastSeenAt`
+//! (Node's rule), so a function that goes silent - scaled to zero, and nothing else sends
+//! of it - keeps its last instances, also once it is marked disconnected. One whose
+//! platform still reports it has no environment left, and none is listed; nor is a
+//! recycled environment of a function that runs.
 //!
 //! The rows are made as the ingest's writer makes them
 //! (`ServerlessFunctionInstanceService.recordInstance`: version 1, created by
@@ -92,7 +90,8 @@ async fn after_sweep(
 }
 
 #[tokio::test]
-async fn a_function_that_scaled_to_zero_keeps_its_last_instances() -> TestResult {
+async fn a_silent_function_keeps_its_last_instances_and_a_reporting_one_only_warm_ones(
+) -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (deps, _cache) = deps(&pool, Vec::new());
     let project_id = create_project(&pool).await?;
@@ -110,8 +109,7 @@ async fn a_function_that_scaled_to_zero_keeps_its_last_instances() -> TestResult
     record_instance(&pool, project_id, long_idle, "env-c", minutes_ago(123)).await?;
 
     // Scaled to zero, while telemetry that names no environment (the platform's own
-    // metrics) keeps the function's row fresh: none of its instances is fresh, and the
-    // guard keeps them all.
+    // metrics) keeps the function's row fresh: its environments were all recycled.
     let kept_alive = create_function(&pool, project_id, "kept-alive", now).await?;
     record_instance(&pool, project_id, kept_alive, "env-d", minutes_ago(30)).await?;
     record_instance(&pool, project_id, kept_alive, "env-e", minutes_ago(40)).await?;
@@ -136,10 +134,7 @@ async fn a_function_that_scaled_to_zero_keeps_its_last_instances() -> TestResult
     );
     assert_eq!(
         after_sweep(&pool, kept_alive).await?,
-        (
-            vec!["env-d".to_string(), "env-e".to_string()],
-            "connected".to_string()
-        )
+        (Vec::new(), "connected".to_string())
     );
     assert_eq!(
         after_sweep(&pool, running).await?,
@@ -150,10 +145,7 @@ async fn a_function_that_scaled_to_zero_keeps_its_last_instances() -> TestResult
     run_job(&deps, JOB, JobDeadline::none()).await?;
     assert_eq!(
         after_sweep(&pool, kept_alive).await?,
-        (
-            vec!["env-d".to_string(), "env-e".to_string()],
-            "connected".to_string()
-        )
+        (Vec::new(), "connected".to_string())
     );
     assert_eq!(
         after_sweep(&pool, long_idle).await?,

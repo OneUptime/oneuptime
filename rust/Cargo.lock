@@ -3518,6 +3518,8 @@ dependencies = [
  "ou-db-pg",
  "ou-jobs",
  "ou-kubernetes",
+ "ou-markdown",
+ "ou-model-hooks",
  "ou-testkit",
  "ou-tz",
  "ou-workers",
