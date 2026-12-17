@@ -751,7 +751,7 @@ export const AI_INSIGHTS_SWITCHES: Array<
      * rising exceptions and error log spikes are (ou-ai's insight_scan).
      */
     note: translationKey(
-      "So far this server looks only for new and rising exceptions and error log spikes. It does not look for slowdowns, deploy or feature flag regressions, LLM problems, web vitals, frustration, funnel drops or drift yet.",
+      "So far this server looks only for new and rising exceptions and error log spikes, not yet for slowdowns, regressions, drift or other problems.",
     ),
   },
   {
