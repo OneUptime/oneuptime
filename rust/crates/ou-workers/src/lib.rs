@@ -13,6 +13,7 @@ pub mod consumers;
 pub mod cron;
 pub mod driver;
 pub mod execution;
+pub mod external_calendars;
 pub mod job_failures;
 pub mod kubernetes_compliance;
 pub mod monitor_destination;
@@ -74,6 +75,7 @@ pub mod executors {
     pub mod support;
     pub mod telemetry;
     pub mod user_on_call_log;
+    pub mod workspace_user_groups;
 }
 
 pub use crate::backlog::{
