@@ -866,14 +866,13 @@ async fn each_policys_feed_and_channels_are_told_a_hand_off_once() -> TestResult
         };
         (user.to_string(), WorkspaceType::Slack, account)
     };
-    let channels = Arc::new(RecordedChannels {
-        connected: vec![WorkspaceType::Slack, WorkspaceType::Mattermost],
-        accounts: vec![
+    let channels = Arc::new(RecordedChannels::connected_to(
+        vec![WorkspaceType::Slack, WorkspaceType::Mattermost],
+        vec![
             in_slack(ana, "U0ANA", "ana.lee"),
             in_slack(bob, "U0BOB", "bobby"),
         ],
-        ..RecordedChannels::default()
-    });
+    ));
     let deps = deps(pool, &Arc::new(Mailbox::default()))
         .with_workspace_messaging(Arc::clone(&channels) as Arc<dyn WorkspaceMessaging>);
     let (twilio, _texts) = start_twilio().await?;
