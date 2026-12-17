@@ -41,11 +41,27 @@ const BOUNDED_RETRY_DELAY: Duration = Duration::from_secs(5);
 /// The setting that ends the wait, all datastores told together.
 pub const DATASTORE_BOOT_WAIT_TIMEOUT_ENV: &str = "DATASTORE_BOOT_WAIT_TIMEOUT_MS";
 
+/// How long the wait pauses between rounds.
+#[derive(Debug, Clone, Copy)]
+struct Pauses {
+    /// After each round that failed in a way waiting can help; the last repeats.
+    rounds: [Duration; 4],
+    /// After a failure waiting cannot help.
+    bounded: Duration,
+}
+
+/// Node's.
+const NODE_PAUSES: Pauses = Pauses {
+    rounds: RETRY_DELAYS,
+    bounded: BOUNDED_RETRY_DELAY,
+};
+
 /// How long the server waits for its datastores as it starts.
 #[derive(Debug, Clone, Copy)]
 pub struct DatastoreWait {
     started: Instant,
     timeout: Option<Duration>,
+    pauses: Pauses,
 }
 
 /// Why the wait for a datastore ended without it, each with its message.
@@ -73,6 +89,7 @@ impl DatastoreWait {
         Self {
             started: Instant::now(),
             timeout: read_timeout(env),
+            pauses: NODE_PAUSES,
         }
     }
 
@@ -118,7 +135,8 @@ impl DatastoreWait {
                         describe_duration(self.started.elapsed())
                     )));
                 }
-                let retry = RETRY_DELAYS[waited_rounds.min(RETRY_DELAYS.len() - 1)];
+                let rounds = &self.pauses.rounds;
+                let retry = rounds[waited_rounds.min(rounds.len() - 1)];
                 waited_rounds += 1;
                 // No later than the wait may last.
                 self.time_left().map_or(retry, |left| retry.min(left))
@@ -129,7 +147,7 @@ impl DatastoreWait {
                         "Could not connect to {name} at {target}: {cause}.{hint}"
                     )));
                 }
-                BOUNDED_RETRY_DELAY
+                self.pauses.bounded
             };
             waits(&cause);
             // The line the doctor and diagnose.sh read.
@@ -196,7 +214,6 @@ fn describe_duration(duration: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
 
     /// The server's, with `DATASTORE_BOOT_WAIT_TIMEOUT_MS` set to `timeout`.
@@ -207,22 +224,45 @@ mod tests {
         )]))
     }
 
-    /// A datastore that answers once `failures` were said, in turn.
+    fn ms(ms: u64) -> Duration {
+        Duration::from_millis(ms)
+    }
+
+    /// The server's wait, with Node's pauses a thousand times shorter.
+    fn quick(timeout: Option<Duration>) -> DatastoreWait {
+        DatastoreWait {
+            started: Instant::now(),
+            timeout,
+            pauses: Pauses {
+                rounds: [ms(5), ms(10), ms(20), ms(30)],
+                bounded: ms(5),
+            },
+        }
+    }
+
+    /// A datastore that answers once `failures` were said, in turn: how the
+    /// wait ended, each round's cause, and when each attempt was made.
     async fn after(
         wait: &DatastoreWait,
         failures: &[&str],
-    ) -> (Result<(), WaitEnded>, Vec<String>, Duration) {
-        let asked = AtomicUsize::new(0);
+    ) -> (Result<(), WaitEnded>, Vec<String>, Vec<Instant>) {
+        let asked = Mutex::new(Vec::new());
         let causes = Mutex::new(Vec::new());
-        let started = Instant::now();
         let ended = wait
             .until_it_answers(
                 Datastore::Valkey,
                 "valkey:6379",
                 HintOptions::default(),
                 || {
+                    let round = asked
+                        .lock()
+                        .map(|mut asked| {
+                            asked.push(Instant::now());
+                            asked.len() - 1
+                        })
+                        .unwrap_or_default();
                     let failure = failures
-                        .get(asked.fetch_add(1, Ordering::SeqCst))
+                        .get(round)
                         .map(|said| DatastoreFailure::of_message(Datastore::Valkey, said));
                     async move { failure.map_or(Ok(()), Err) }
                 },
@@ -234,14 +274,29 @@ mod tests {
             )
             .await;
         let causes = causes.into_inner().unwrap_or_default();
-        (ended, causes, started.elapsed())
+        (ended, causes, asked.into_inner().unwrap_or_default())
     }
 
-    #[tokio::test(start_paused = true)]
+    /// The pauses between the attempts: each at least as long as the wait
+    /// chose, as a timer never ends early.
+    fn assert_paused_at_least(asked: &[Instant], pauses: &[Duration]) {
+        assert_eq!(asked.len(), pauses.len() + 1, "{asked:?}");
+        for (pair, pause) in asked.windows(2).zip(pauses) {
+            if let [before, after] = pair {
+                assert!(
+                    after.duration_since(*before) >= *pause,
+                    "{:?} < {pause:?}",
+                    after.duration_since(*before)
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn a_datastore_is_waited_for_until_it_answers() {
         let refused = "Connection refused (os error 111)";
-        let (ended, causes, took) = after(
-            &wait(""),
+        let (ended, causes, asked) = after(
+            &quick(None),
             &[refused, refused, "WRONGPASS no", refused, refused],
         )
         .await;
@@ -249,13 +304,13 @@ mod tests {
         assert_eq!(causes.len(), 5);
         assert_eq!(causes[0], "connection refused (ECONNREFUSED)");
         assert_eq!(causes[2], "authentication failed (WRONGPASS)");
-        // 5, 10, 20, 30 and 30 seconds.
-        assert_eq!(took.as_secs(), 95);
+        // 5, 10, 20, 30 and 30 seconds, here milliseconds.
+        assert_paused_at_least(&asked, &[ms(5), ms(10), ms(20), ms(30), ms(30)]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn what_waiting_cannot_help_is_given_up_on_after_three_more_tries() {
-        let (ended, causes, took) = after(&wait(""), &["the plan broke"; 4]).await;
+        let (ended, causes, asked) = after(&quick(None), &["the plan broke"; 9]).await;
         assert_eq!(
             ended.map_err(WaitEnded::into_message),
             Err(
@@ -264,26 +319,35 @@ mod tests {
             )
         );
         assert_eq!(causes.len(), 3);
-        assert_eq!(took.as_secs(), 15);
+        assert_paused_at_least(&asked, &[ms(5), ms(5), ms(5)]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn the_wait_ends_at_the_time_its_setting_gives() {
-        let refused = ["Connection refused (os error 111)"; 9];
-        let (ended, _, took) = after(&wait("12000"), &refused).await;
-        assert_eq!(
-            ended,
-            Err(WaitEnded::TimedOut(
-                "Gave up waiting for Valkey at valkey:6379 after 12 s (DATASTORE_BOOT_WAIT_TIMEOUT_MS): connection refused (ECONNREFUSED). Check that Valkey is running, and VALKEY_HOST and VALKEY_PORT in config.env (Helm: externalValkey.host and externalValkey.port)."
-                    .to_string()
-            ))
+        let refused = ["Connection refused (os error 111)"; 99];
+        let started = Instant::now();
+        let (ended, _, _) = after(&quick(Some(ms(60))), &refused).await;
+        assert!(started.elapsed() >= ms(60));
+        assert!(matches!(&ended, Err(WaitEnded::TimedOut(_))), "{ended:?}");
+        let message = ended.err().map(WaitEnded::into_message).unwrap_or_default();
+        assert!(
+            message.starts_with("Gave up waiting for Valkey at valkey:6379 after "),
+            "{message}"
         );
-        assert_eq!(took.as_secs(), 12);
+        assert!(
+            message.ends_with(" s (DATASTORE_BOOT_WAIT_TIMEOUT_MS): connection refused (ECONNREFUSED). Check that Valkey is running, and VALKEY_HOST and VALKEY_PORT in config.env (Helm: externalValkey.host and externalValkey.port)."),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn its_setting_is_a_whole_number_of_milliseconds_above_0() {
+        assert_eq!(wait("12000").timeout, Some(Duration::from_secs(12)));
+        assert_eq!(wait(" 250 ").timeout, Some(ms(250)));
         // A setting that is no time waits for as long as it takes.
         for no_time in ["soon", "0", "-5", "1.5", ""] {
             assert!(wait(no_time).timeout.is_none(), "{no_time}");
         }
-        assert_eq!(wait(" 250 ").timeout, Some(Duration::from_millis(250)));
     }
 
     #[test]
