@@ -18,7 +18,7 @@ use crate::state::{
     SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord, StatusPageContent,
     StatusPageDomainRecord, StatusPageMasterPageRecord, StatusPageRecord, StatusPageSubscriberFull,
     StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult, StoredFile,
-    ToolImportRunRecord, TopologyInventoryItemRecord, TopologyInventoryRelationshipRecord,
+    TopologyInventoryItemRecord, TopologyInventoryRelationshipRecord,
     UnsubscribedSubscriberOutcome,
 };
 use crate::topology::{
@@ -2237,35 +2237,6 @@ impl PlatformStore for TwinStore {
         match &self.postgres {
             Some(store) => store.delete_short_link(short_id).await,
             None => self.memory.delete_short_link(short_id).await,
-        }
-    }
-
-    async fn list_tool_import_runs(
-        &self,
-        project_id: &str,
-        limit: usize,
-    ) -> StoreResult<Vec<ToolImportRunRecord>> {
-        match &self.postgres {
-            Some(store) => store.list_tool_import_runs(project_id, limit).await,
-            None => self.memory.list_tool_import_runs(project_id, limit).await,
-        }
-    }
-
-    async fn get_tool_import_run(
-        &self,
-        project_id: &str,
-        run_id: &str,
-    ) -> StoreResult<Option<ToolImportRunRecord>> {
-        match &self.postgres {
-            Some(store) => store.get_tool_import_run(project_id, run_id).await,
-            None => self.memory.get_tool_import_run(project_id, run_id).await,
-        }
-    }
-
-    async fn upsert_tool_import_run(&self, record: ToolImportRunRecord) -> StoreResult<()> {
-        match &self.postgres {
-            Some(store) => store.upsert_tool_import_run(record).await,
-            None => self.memory.upsert_tool_import_run(record).await,
         }
     }
 
