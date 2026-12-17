@@ -77,7 +77,9 @@ mod tests {
             ("idle_in_transaction_session_timeout", "1min"),
             ("idle_session_timeout", "5min"),
             ("jit", "off"),
-            ("tcp_keepalives_idle", "10s"),
+            // 9.5 s, rounded up to whole seconds. PostgreSQL shows the socket's own
+            // value, in seconds and without a unit.
+            ("tcp_keepalives_idle", "10"),
         ] {
             let row = sqlx::query(sqlx::AssertSqlSafe(format!("SHOW {name}")))
                 .fetch_one(&pool)
