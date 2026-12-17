@@ -637,13 +637,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Filled a new SAML provider's defaults (signature and digest methods) and, when it was switched off, ended its dashboard sign-ins.",
     },
     NotPortedHook {
-        table: "DataAsset",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14524,
-        missing: "Recorded in the audit log the labels the project's label rules attached to a newly found table.",
-    },
-    NotPortedHook {
         table: "DataPipeline",
         when: &[When::Create],
         gap: Gap::NotRun,

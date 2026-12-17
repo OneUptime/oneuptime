@@ -11,8 +11,8 @@ use super::kinds::{family, kind, kind_info};
 use super::posture::{exposure, exposure_of, tls_version_number, Fact, Posture};
 use super::risk::{ResidencyViolation, Sensitivity, Severity};
 use crate::data_observability::data_type_catalog::DATA_TYPE_CATALOG;
-use chrono::{DateTime, Utc};
 use crate::data_observability::js::js_string;
+use chrono::{DateTime, Utc};
 use ou_database_agent::js::{utf16_len, utf16_prefix};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -74,13 +74,8 @@ const LEAKAGE_REQUIREMENTS: &[(&str, &str)] = &[
     ("SOC 2", "CC6.1"),
     ("NIST CSF", "PR.DS-01"),
 ];
-const CARD_CODE_REQUIREMENTS: &[(&str, &str)] = &[
-    ("PCI DSS", "3.3.1"),
-];
-const CARD_NUMBER_REQUIREMENTS: &[(&str, &str)] = &[
-    ("PCI DSS", "3.5.1"),
-    ("PCI DSS", "3.4.1"),
-];
+const CARD_CODE_REQUIREMENTS: &[(&str, &str)] = &[("PCI DSS", "3.3.1")];
+const CARD_NUMBER_REQUIREMENTS: &[(&str, &str)] = &[("PCI DSS", "3.5.1"), ("PCI DSS", "3.4.1")];
 const PASSWORD_REQUIREMENTS: &[(&str, &str)] = &[
     ("GDPR", "Art. 32"),
     ("PCI DSS", "8.3.2"),
@@ -106,10 +101,7 @@ const STALE_DATA_REQUIREMENTS: &[(&str, &str)] = &[
     ("LGPD", "Art. 6"),
     ("DPDP", "Sec. 8(7)"),
 ];
-const OWNERSHIP_REQUIREMENTS: &[(&str, &str)] = &[
-    ("ISO 27001", "A.5.9"),
-    ("NIST CSF", "ID.AM-07"),
-];
+const OWNERSHIP_REQUIREMENTS: &[(&str, &str)] = &[("ISO 27001", "A.5.9"), ("NIST CSF", "ID.AM-07")];
 const TELEMETRY_REQUIREMENTS: &[(&str, &str)] = &[
     ("GDPR", "Art. 5(1)(c)"),
     ("GDPR", "Art. 25"),
@@ -190,9 +182,9 @@ impl DataSecurityCheck {
         let info = kind_info(kind);
         !info.is_some_and(|info| info.is_declared)
             && self.kinds.is_none_or(|kinds| kinds.contains(&kind))
-            && self.families.is_none_or(|families| {
-                info.is_some_and(|info| families.contains(&info.family))
-            })
+            && self
+                .families
+                .is_none_or(|families| info.is_some_and(|info| families.contains(&info.family)))
     }
 }
 
@@ -220,7 +212,12 @@ pub const DATA_SECURITY_CHECKS: &[DataSecurityCheck] = &[
         id: "public-read",
         group: "Exposure",
         title: "Anyone on the internet can read it",
-        severities: [Some(Severity::Critical), Some(Severity::Critical), Some(Severity::High), Some(Severity::Low)],
+        severities: [
+            Some(Severity::Critical),
+            Some(Severity::Critical),
+            Some(Severity::High),
+            Some(Severity::Low),
+        ],
         families: Some(&[family::OBJECT_STORAGE, family::WAREHOUSE, family::SEARCH]),
         kinds: None,
         requirements: ACCESS_REQUIREMENTS,
@@ -229,7 +226,12 @@ pub const DATA_SECURITY_CHECKS: &[DataSecurityCheck] = &[
         id: "public-write",
         group: "Exposure",
         title: "Anyone on the internet can change it",
-        severities: [Some(Severity::Critical), Some(Severity::Critical), Some(Severity::Critical), Some(Severity::High)],
+        severities: [
+            Some(Severity::Critical),
+            Some(Severity::Critical),
+            Some(Severity::Critical),
+            Some(Severity::High),
+        ],
         families: Some(&[family::OBJECT_STORAGE, family::WAREHOUSE, family::SEARCH]),
         kinds: None,
         requirements: ACCESS_REQUIREMENTS,
@@ -238,7 +240,12 @@ pub const DATA_SECURITY_CHECKS: &[DataSecurityCheck] = &[
         id: "public-access-not-blocked",
         group: "Exposure",
         title: "Public access is not blocked",
-        severities: [Some(Severity::High), Some(Severity::Medium), Some(Severity::Low), None],
+        severities: [
+            Some(Severity::High),
+            Some(Severity::Medium),
+            Some(Severity::Low),
+            None,
+        ],
         families: None,
         kinds: Some(&[kind::AWS_S3_BUCKET]),
         requirements: ACCESS_REQUIREMENTS,
@@ -247,7 +254,12 @@ pub const DATA_SECURITY_CHECKS: &[DataSecurityCheck] = &[
         id: "internet-reachable",
         group: "Exposure",
         title: "The database accepts connections from the internet",
-        severities: [Some(Severity::High), Some(Severity::High), Some(Severity::Medium), Some(Severity::Low)],
+        severities: [
+            Some(Severity::High),
+            Some(Severity::High),
+            Some(Severity::Medium),
+            Some(Severity::Low),
+        ],
         families: Some(DATABASE_FAMILIES),
         kinds: None,
         requirements: ACCESS_REQUIREMENTS,
@@ -256,7 +268,12 @@ pub const DATA_SECURITY_CHECKS: &[DataSecurityCheck] = &[
         id: "open-to-all-addresses",
         group: "Exposure",
         title: "Its firewall lets in every address",
-        severities: [Some(Severity::Critical), Some(Severity::Critical), Some(Severity::High), Some(Severity::Medium)],
+        severities: [
+            Some(Severity::Critical),
+            Some(Severity::Critical),
+            Some(Severity::High),
+            Some(Severity::Medium),
+        ],
         families: Some(DATABASE_FAMILIES),
         kinds: None,
         requirements: ACCESS_REQUIREMENTS,
@@ -265,7 +282,12 @@ pub const DATA_SECURITY_CHECKS: &[DataSecurityCheck] = &[
         id: "snapshot-public",
         group: "Exposure",
         title: "A snapshot of it can be restored by anyone",
-        severities: [Some(Severity::Critical), Some(Severity::Critical), Some(Severity::Critical), Some(Severity::High)],
+        severities: [
+            Some(Severity::Critical),
+            Some(Severity::Critical),
+            Some(Severity::Critical),
+            Some(Severity::High),
+        ],
         families: Some(&[family::DATABASE, family::SNAPSHOT]),
         kinds: None,
         requirements: ACCESS_REQUIREMENTS,
@@ -274,7 +296,12 @@ pub const DATA_SECURITY_CHECKS: &[DataSecurityCheck] = &[
         id: "snapshot-shared-externally",
         group: "Exposure",
         title: "A snapshot of it is shared with other accounts",
-        severities: [Some(Severity::High), Some(Severity::High), Some(Severity::Medium), Some(Severity::Low)],
+        severities: [
+            Some(Severity::High),
+            Some(Severity::High),
+            Some(Severity::Medium),
+            Some(Severity::Low),
+        ],
         families: Some(&[family::DATABASE, family::SNAPSHOT]),
         kinds: None,
         requirements: ACCESS_REQUIREMENTS,
@@ -283,7 +310,12 @@ pub const DATA_SECURITY_CHECKS: &[DataSecurityCheck] = &[
         id: "shared-with-external-accounts",
         group: "Exposure",
         title: "Accounts outside your organization can reach it",
-        severities: [Some(Severity::High), Some(Severity::High), Some(Severity::Medium), Some(Severity::Low)],
+        severities: [
+            Some(Severity::High),
+            Some(Severity::High),
+            Some(Severity::Medium),
+            Some(Severity::Low),
+        ],
         families: Some(STORING_FAMILIES),
         kinds: None,
         requirements: ACCESS_REQUIREMENTS,
@@ -292,7 +324,12 @@ pub const DATA_SECURITY_CHECKS: &[DataSecurityCheck] = &[
         id: "readable-without-credentials",
         group: "Exposure",
         title: "Anyone who reaches it can read it without credentials",
-        severities: [Some(Severity::Critical), Some(Severity::High), Some(Severity::Medium), Some(Severity::Low)],
+        severities: [
+            Some(Severity::Critical),
+            Some(Severity::High),
+            Some(Severity::Medium),
+            Some(Severity::Low),
+        ],
         families: Some(&[family::SEARCH]),
         kinds: None,
         requirements: ACCESS_REQUIREMENTS,
@@ -301,7 +338,12 @@ pub const DATA_SECURITY_CHECKS: &[DataSecurityCheck] = &[
         id: "not-encrypted-at-rest",
         group: "Encryption",
         title: "Its data is not encrypted at rest",
-        severities: [Some(Severity::High), Some(Severity::Medium), Some(Severity::Low), None],
+        severities: [
+            Some(Severity::High),
+            Some(Severity::Medium),
+            Some(Severity::Low),
+            None,
+        ],
         families: Some(STORING_FAMILIES),
         kinds: None,
         requirements: AT_REST_REQUIREMENTS,
@@ -319,7 +361,12 @@ pub const DATA_SECURITY_CHECKS: &[DataSecurityCheck] = &[
         id: "encryption-in-transit-not-enforced",
         group: "Encryption",
         title: "Unencrypted connections are allowed",
-        severities: [Some(Severity::High), Some(Severity::Medium), Some(Severity::Low), None],
+        severities: [
+            Some(Severity::High),
+            Some(Severity::Medium),
+            Some(Severity::Low),
+            None,
+        ],
         families: Some(STORING_FAMILIES),
         kinds: None,
         requirements: IN_TRANSIT_REQUIREMENTS,
@@ -328,7 +375,12 @@ pub const DATA_SECURITY_CHECKS: &[DataSecurityCheck] = &[
         id: "weak-tls",
         group: "Encryption",
         title: "It accepts TLS older than 1.2",
-        severities: [Some(Severity::Medium), Some(Severity::Medium), Some(Severity::Low), None],
+        severities: [
+            Some(Severity::Medium),
+            Some(Severity::Medium),
+            Some(Severity::Low),
+            None,
+        ],
         families: Some(STORING_FAMILIES),
         kinds: None,
         requirements: IN_TRANSIT_REQUIREMENTS,
@@ -337,7 +389,12 @@ pub const DATA_SECURITY_CHECKS: &[DataSecurityCheck] = &[
         id: "no-backups",
         group: "Recovery",
         title: "It has no backups, or keeps them under 7 days",
-        severities: [Some(Severity::High), Some(Severity::Medium), Some(Severity::Low), None],
+        severities: [
+            Some(Severity::High),
+            Some(Severity::Medium),
+            Some(Severity::Low),
+            None,
+        ],
         families: Some(&[family::DATABASE, family::WAREHOUSE]),
         kinds: None,
         requirements: RECOVERY_REQUIREMENTS,
@@ -373,7 +430,12 @@ pub const DATA_SECURITY_CHECKS: &[DataSecurityCheck] = &[
         id: "access-not-logged",
         group: "Visibility",
         title: "Nobody would know who read it",
-        severities: [Some(Severity::High), Some(Severity::Medium), Some(Severity::Low), None],
+        severities: [
+            Some(Severity::High),
+            Some(Severity::Medium),
+            Some(Severity::Low),
+            None,
+        ],
         families: Some(STORING_FAMILIES),
         kinds: None,
         requirements: LOGGING_REQUIREMENTS,
@@ -418,7 +480,12 @@ pub const DATA_SECURITY_CHECKS: &[DataSecurityCheck] = &[
         id: "secrets-stored",
         group: "Data hygiene",
         title: "Secrets are stored in it",
-        severities: [Some(Severity::High), Some(Severity::High), Some(Severity::High), Some(Severity::High)],
+        severities: [
+            Some(Severity::High),
+            Some(Severity::High),
+            Some(Severity::High),
+            Some(Severity::High),
+        ],
         families: Some(STORING_FAMILIES),
         kinds: None,
         requirements: LEAKAGE_REQUIREMENTS,
@@ -427,7 +494,12 @@ pub const DATA_SECURITY_CHECKS: &[DataSecurityCheck] = &[
         id: "card-security-codes-stored",
         group: "Data hygiene",
         title: "Card security codes are stored",
-        severities: [Some(Severity::Critical), Some(Severity::Critical), Some(Severity::Critical), Some(Severity::Critical)],
+        severities: [
+            Some(Severity::Critical),
+            Some(Severity::Critical),
+            Some(Severity::Critical),
+            Some(Severity::Critical),
+        ],
         families: Some(STORING_FAMILIES),
         kinds: None,
         requirements: CARD_CODE_REQUIREMENTS,
@@ -436,7 +508,12 @@ pub const DATA_SECURITY_CHECKS: &[DataSecurityCheck] = &[
         id: "card-numbers-readable",
         group: "Data hygiene",
         title: "Card numbers are stored readable",
-        severities: [Some(Severity::High), Some(Severity::High), Some(Severity::High), Some(Severity::High)],
+        severities: [
+            Some(Severity::High),
+            Some(Severity::High),
+            Some(Severity::High),
+            Some(Severity::High),
+        ],
         families: Some(STORING_FAMILIES),
         kinds: None,
         requirements: CARD_NUMBER_REQUIREMENTS,
@@ -445,7 +522,12 @@ pub const DATA_SECURITY_CHECKS: &[DataSecurityCheck] = &[
         id: "plaintext-passwords",
         group: "Data hygiene",
         title: "Passwords are stored in plain text",
-        severities: [Some(Severity::Critical), Some(Severity::Critical), Some(Severity::Critical), Some(Severity::Critical)],
+        severities: [
+            Some(Severity::Critical),
+            Some(Severity::Critical),
+            Some(Severity::Critical),
+            Some(Severity::Critical),
+        ],
         families: Some(STORING_FAMILIES),
         kinds: None,
         requirements: PASSWORD_REQUIREMENTS,
@@ -472,7 +554,12 @@ pub const DATA_SECURITY_CHECKS: &[DataSecurityCheck] = &[
         id: "new-personal-data-column",
         group: "Data hygiene",
         title: "A new column holds personal data",
-        severities: [Some(Severity::High), Some(Severity::High), Some(Severity::Medium), Some(Severity::Medium)],
+        severities: [
+            Some(Severity::High),
+            Some(Severity::High),
+            Some(Severity::Medium),
+            Some(Severity::Medium),
+        ],
         families: Some(STORING_FAMILIES),
         kinds: None,
         requirements: MINIMISATION_REQUIREMENTS,
@@ -490,7 +577,12 @@ pub const DATA_SECURITY_CHECKS: &[DataSecurityCheck] = &[
         id: "sensitive-data-in-telemetry",
         group: "Telemetry",
         title: "Sensitive data is reaching your telemetry",
-        severities: [Some(Severity::High), Some(Severity::Medium), Some(Severity::Low), None],
+        severities: [
+            Some(Severity::High),
+            Some(Severity::Medium),
+            Some(Severity::Low),
+            None,
+        ],
         families: Some(&[family::TELEMETRY]),
         kinds: None,
         requirements: TELEMETRY_REQUIREMENTS,
@@ -499,7 +591,12 @@ pub const DATA_SECURITY_CHECKS: &[DataSecurityCheck] = &[
         id: "secrets-in-telemetry",
         group: "Telemetry",
         title: "Secrets are reaching your telemetry",
-        severities: [Some(Severity::Critical), Some(Severity::Critical), Some(Severity::Critical), Some(Severity::Critical)],
+        severities: [
+            Some(Severity::Critical),
+            Some(Severity::Critical),
+            Some(Severity::Critical),
+            Some(Severity::Critical),
+        ],
         families: Some(&[family::TELEMETRY]),
         kinds: None,
         requirements: LEAKAGE_REQUIREMENTS,
@@ -508,7 +605,12 @@ pub const DATA_SECURITY_CHECKS: &[DataSecurityCheck] = &[
         id: "residency-violation",
         group: "Residency",
         title: "Data is stored outside the regions it may live in",
-        severities: [Some(Severity::High), Some(Severity::High), Some(Severity::Medium), None],
+        severities: [
+            Some(Severity::High),
+            Some(Severity::High),
+            Some(Severity::Medium),
+            None,
+        ],
         families: Some(STORING_FAMILIES),
         kinds: None,
         requirements: RESIDENCY_REQUIREMENTS,
@@ -517,7 +619,12 @@ pub const DATA_SECURITY_CHECKS: &[DataSecurityCheck] = &[
         id: "sensitive-data-to-ai",
         group: "AI",
         title: "Sensitive data is being sent to an AI provider",
-        severities: [Some(Severity::Critical), Some(Severity::High), Some(Severity::Low), None],
+        severities: [
+            Some(Severity::Critical),
+            Some(Severity::High),
+            Some(Severity::Low),
+            None,
+        ],
         families: None,
         kinds: Some(&[kind::TELEMETRY_AI_CONVERSATIONS]),
         requirements: AI_PROVIDER_REQUIREMENTS,
@@ -701,7 +808,10 @@ pub fn custom_data_type_id(id: &str) -> String {
 /// `DataTypeNamer.nameOf`: the catalog's name for a built-in type, the project's own for one of
 /// its own - and never such a one's id.
 pub fn data_type_name(data_type_id: &str, names: &HashMap<String, String>) -> String {
-    if let Some(info) = DATA_TYPE_CATALOG.iter().find(|info| info.id == data_type_id) {
+    if let Some(info) = DATA_TYPE_CATALOG
+        .iter()
+        .find(|info| info.id == data_type_id)
+    {
         return info.name.to_string();
     }
     if !data_type_id.starts_with("custom:") {
@@ -793,11 +903,9 @@ pub fn evaluate(check: &DataSecurityCheck, input: &CheckInput<'_>) -> CheckResul
         "snapshot-shared-externally" => shared_with(posture, "snapshotSharedWith"),
         "shared-with-external-accounts" => shared_with(posture, "sharedWithExternal"),
         "readable-without-credentials" => readable_without_credentials(input),
-        "not-encrypted-at-rest" => fact_is(
-            fact("encryptedAtRest"),
-            false,
-            "Encryption at rest is off.",
-        ),
+        "not-encrypted-at-rest" => {
+            fact_is(fact("encryptedAtRest"), false, "Encryption at rest is off.")
+        }
         "no-customer-managed-key" => fact_is(
             fact("customerManagedKey"),
             false,
@@ -831,14 +939,12 @@ pub fn evaluate(check: &DataSecurityCheck, input: &CheckInput<'_>) -> CheckResul
             false,
             "Deletion protection is off.",
         ),
-        "deleted-data-not-recoverable" => {
-            match (fact("versioning"), fact("softDelete")) {
-                (Fact::Absent, Fact::Absent) => CheckResult::NotApplicable,
-                (Fact::Is(true), _) | (_, Fact::Is(true)) => CheckResult::Pass,
-                (Fact::Unknown, _) | (_, Fact::Unknown) => CheckResult::Unknown,
-                _ => fail("Versioning and soft delete are off."),
-            }
-        }
+        "deleted-data-not-recoverable" => match (fact("versioning"), fact("softDelete")) {
+            (Fact::Absent, Fact::Absent) => CheckResult::NotApplicable,
+            (Fact::Is(true), _) | (_, Fact::Is(true)) => CheckResult::Pass,
+            (Fact::Unknown, _) | (_, Fact::Unknown) => CheckResult::Unknown,
+            _ => fail("Versioning and soft delete are off."),
+        },
         "access-not-logged" => fact_is(
             fact("accessLogging"),
             false,
@@ -861,12 +967,16 @@ pub fn evaluate(check: &DataSecurityCheck, input: &CheckInput<'_>) -> CheckResul
         },
         "unused-access" => unused_access(input),
         "secrets-stored" => secrets_stored(input),
-        "card-security-codes-stored" => {
-            holds(input, "card-verification-code", "Card security codes were found.")
-        }
-        "card-numbers-readable" => {
-            holds(input, "credit-card-number", "Readable card numbers were found.")
-        }
+        "card-security-codes-stored" => holds(
+            input,
+            "card-verification-code",
+            "Card security codes were found.",
+        ),
+        "card-numbers-readable" => holds(
+            input,
+            "credit-card-number",
+            "Readable card numbers were found.",
+        ),
         "plaintext-passwords" => {
             let fields = &input.plaintext_password_fields;
             if fields.is_empty() {
@@ -928,7 +1038,10 @@ pub fn evaluate(check: &DataSecurityCheck, input: &CheckInput<'_>) -> CheckResul
             } else if input.ai_providers_reached.is_empty() {
                 fail("Found in prompts or responses.")
             } else {
-                fail(format!("Sent to {}.", first(&input.ai_providers_reached, 3)))
+                fail(format!(
+                    "Sent to {}.",
+                    first(&input.ai_providers_reached, 3)
+                ))
             }
         }
         "sensitive-data-in-ai-store" if input.is_ai_data => fail("It is tagged for AI use."),

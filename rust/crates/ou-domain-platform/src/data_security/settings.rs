@@ -33,7 +33,8 @@ impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for Settings {
             open_cases_for_critical_issues: row.try_get("openCasesForCriticalIssues")?,
             raise_alerts_for_critical_issues: row.try_get("raiseAlertsForCriticalIssues")?,
             alert_severity_id: row.try_get("alertSeverityId")?,
-            declare_incidents_for_critical_issues: row.try_get("declareIncidentsForCriticalIssues")?,
+            declare_incidents_for_critical_issues: row
+                .try_get("declareIncidentsForCriticalIssues")?,
             incident_severity_id: row.try_get("incidentSeverityId")?,
             notify_owners: row.try_get("notifyOwners")?,
         })

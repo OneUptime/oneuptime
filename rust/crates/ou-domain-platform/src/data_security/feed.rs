@@ -138,16 +138,13 @@ pub async fn write_store_event(
                 "Database product" => {
                     " is no longer a database server in Databases, so it was archived."
                 }
-                "Service map" => {
-                    " is no longer seen in any service's traces, so it was archived."
-                }
-                "OneUptime" => {
-                    " no longer holds any of this project's data, so it was archived."
-                }
+                "Service map" => " is no longer seen in any service's traces, so it was archived.",
+                "OneUptime" => " no longer holds any of this project's data, so it was archived.",
                 _ => " is no longer listed by its source, so it was archived.",
             };
-            let after =
-                format!("{gone} Its history is kept, and it comes back on its own once it is found again.");
+            let after = format!(
+                "{gone} Its history is kept, and it comes back on its own once it is found again."
+            );
             (
                 "DataStoreArchived",
                 YELLOW_500,

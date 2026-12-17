@@ -228,7 +228,10 @@ async fn open_security_cases(deps: &ExecutorDeps, project_id: Uuid, issues: &[&O
             queue_exposure_assessment(&deps.pool, project_id, *case_id, issue.issue_id).await;
         }
     }
-    for issue in issues.iter().filter(|issue| case_of.contains_key(&issue.issue_id)) {
+    for issue in issues
+        .iter()
+        .filter(|issue| case_of.contains_key(&issue.issue_id))
+    {
         write_issue_line(
             &deps.service,
             project_id,
@@ -318,10 +321,7 @@ async fn link_issue(pool: &PgPool, issue_id: Uuid, link: IssueLink, record_id: U
 
 /// `matchOf`: what an alert or an incident for an issue says.
 fn match_of(issue: &OpenedOnStore, link: &str) -> AlertableMatch {
-    let title = format!(
-        "Data Security: {} ({})",
-        issue.title, issue.data_store_name
-    );
+    let title = format!("Data Security: {} ({})", issue.title, issue.data_store_name);
     let description = FeedMarkdown::template(
         &[
             "",
@@ -362,22 +362,28 @@ async fn raise(
     severity_id: Option<Uuid>,
     issues: &[&OpenedOnStore],
 ) {
-    let severity_id =
-        match resolve_severity_id(&deps.pool, kind, project_id, severity_id, "Critical", true)
-            .await
-        {
-            Ok(Some(severity_id)) => severity_id,
-            Ok(None) => {
-                tracing::warn!("DataSecurity: project {project_id} has no severity to raise a {kind:?} at; none was raised.");
-                return;
-            }
-            Err(error) => {
-                tracing::error!(
-                    "DataSecurity: could not raise a {kind:?} for project {project_id}: {error}"
-                );
-                return;
-            }
-        };
+    let severity_id = match resolve_severity_id(
+        &deps.pool,
+        kind,
+        project_id,
+        severity_id,
+        "Critical",
+        true,
+    )
+    .await
+    {
+        Ok(Some(severity_id)) => severity_id,
+        Ok(None) => {
+            tracing::warn!("DataSecurity: project {project_id} has no severity to raise a {kind:?} at; none was raised.");
+            return;
+        }
+        Err(error) => {
+            tracing::error!(
+                "DataSecurity: could not raise a {kind:?} for project {project_id}: {error}"
+            );
+            return;
+        }
+    };
     let dashboard = dashboard_of(deps);
     let matches: Vec<AlertableMatch> = issues
         .iter()
@@ -641,7 +647,10 @@ pub async fn notify_owners(
             .execute(&deps.pool)
             .await
             {
-                tracing::error!("DataSecurity: could not mark issue {} as told to its owners: {error}", issue.issue_id);
+                tracing::error!(
+                    "DataSecurity: could not mark issue {} as told to its owners: {error}",
+                    issue.issue_id
+                );
             }
             write_issue_line(
                 &deps.service,

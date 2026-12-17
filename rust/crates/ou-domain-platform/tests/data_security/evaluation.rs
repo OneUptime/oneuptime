@@ -85,8 +85,10 @@ async fn a_public_store_of_card_numbers_opens_issues_a_case_an_alert_and_an_emai
 
     // The store's lists read what was found: by the fresh finding alone.
     let summary = h
-        .read(r#"SELECT "sensitivity", "dataTypeIds", "exposure", "findingCount", "openIssueCount",
-                        "highestIssueSeverity", "riskScore" FROM "DataStore""#)
+        .read(
+            r#"SELECT "sensitivity", "dataTypeIds", "exposure", "findingCount", "openIssueCount",
+                        "highestIssueSeverity", "riskScore" FROM "DataStore""#,
+        )
         .await?;
     let worst = issues
         .iter()
@@ -116,12 +118,16 @@ async fn a_public_store_of_card_numbers_opens_issues_a_case_an_alert_and_an_emai
     assert_eq!(cases.len(), 1, "{cases:?}");
     assert_eq!(cases[0]["source"], "Data Security");
     assert!(
-        cases[0]["entities"].to_string().contains("data-store:cloud:aws:invoices"),
+        cases[0]["entities"]
+            .to_string()
+            .contains("data-store:cloud:aws:invoices"),
         "{cases:?}"
     );
     let linked = h
-        .read(r#"SELECT "checkId" FROM "DataSecurityIssue"
-                 WHERE "securityCaseId" IS NOT NULL AND "alertId" IS NOT NULL ORDER BY "checkId""#)
+        .read(
+            r#"SELECT "checkId" FROM "DataSecurityIssue"
+                 WHERE "securityCaseId" IS NOT NULL AND "alertId" IS NOT NULL ORDER BY "checkId""#,
+        )
         .await?;
     assert_eq!(linked.len(), critical.len());
 
@@ -164,7 +170,12 @@ async fn a_public_store_of_card_numbers_opens_issues_a_case_an_alert_and_an_emai
         .await?;
     assert_eq!(
         texts(&timeline, "type"),
-        ["IssueOpened", "SecurityCaseOpened", "AlertRaised", "OwnersNotified"]
+        [
+            "IssueOpened",
+            "SecurityCaseOpened",
+            "AlertRaised",
+            "OwnersNotified"
+        ]
     );
 
     // Nothing changed: nothing opens, nobody is mailed or paged again.
@@ -191,10 +202,12 @@ async fn a_public_store_of_card_numbers_opens_issues_a_case_an_alert_and_an_emai
         (&json!("Resolved"), &json!("CheckPassed"))
     );
     let state = h
-        .read(r#"SELECT state."name" FROM "Alert" alert
+        .read(
+            r#"SELECT state."name" FROM "Alert" alert
                  JOIN "AlertState" state ON state."_id" = alert."currentAlertStateId"
                  JOIN "DataSecurityIssue" issue ON issue."alertId" = alert."_id"
-                 WHERE issue."checkId" = 'public-read'"#)
+                 WHERE issue."checkId" = 'public-read'"#,
+        )
         .await?;
     assert_eq!(texts(&state, "name"), ["Resolved"]);
 
@@ -204,7 +217,11 @@ async fn a_public_store_of_card_numbers_opens_issues_a_case_an_alert_and_an_emai
     let issues = h.read(ISSUES).await?;
     let public = issue(&issues, "public-read")?;
     assert_eq!(
-        (&public["status"], &public["resolution"], &public["reopenCount"]),
+        (
+            &public["status"],
+            &public["resolution"],
+            &public["reopenCount"]
+        ),
         (&json!("Open"), &Value::Null, &json!(1))
     );
     Ok(())
@@ -299,11 +316,16 @@ async fn a_production_stores_copy_elsewhere_is_found_by_what_they_both_hold() ->
                  JOIN "DataStore" destination ON destination."_id" = flow."destinationDataStoreId"
                  WHERE flow."kind" = 'Copy' AND flow."deletedAt" IS NULL"#)
         .await?;
-    assert_eq!(copies, vec![json!({ "from": "orders", "to": "orders-copy" })]);
+    assert_eq!(
+        copies,
+        vec![json!({ "from": "orders", "to": "orders-copy" })]
+    );
     let issues = h
-        .read(r#"SELECT issue."evidence" FROM "DataSecurityIssue" issue
+        .read(
+            r#"SELECT issue."evidence" FROM "DataSecurityIssue" issue
                  JOIN "DataStore" store ON store."_id" = issue."dataStoreId"
-                 WHERE store."name" = 'orders-copy' AND issue."evidence" LIKE '%orders%'"#)
+                 WHERE store."name" = 'orders-copy' AND issue."evidence" LIKE '%orders%'"#,
+        )
         .await?;
     assert_eq!(issues.len(), 1, "{issues:?}");
     Ok(())
@@ -326,8 +348,10 @@ async fn a_held_notice_is_sent_about_the_issues_still_open() -> TestResult {
     let ids = h
         .read(r#"SELECT "_id" FROM "DataSecurityIssue" WHERE "checkId" IN ('public-read', 'no-owner') ORDER BY "checkId""#)
         .await?;
-    h.run(&[r#"UPDATE "DataSecurityIssue" SET "status" = 'Resolved' WHERE "checkId" = 'no-owner'"#])
-        .await?;
+    h.run(&[
+        r#"UPDATE "DataSecurityIssue" SET "status" = 'Resolved' WHERE "checkId" = 'no-owner'"#,
+    ])
+    .await?;
     let notice = json!({
         "projectId": h.project.to_string(),
         "dataStoreId": store.to_string(),

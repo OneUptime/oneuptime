@@ -3,7 +3,9 @@
 //! the project evaluated, and makes a probe's store due at once; and a deleted store's alerts end
 //! with it.
 
-use crate::support::{admin, new_id, oneuptime, person, refusal, Harness, TestResult, ADA, PROJECT};
+use crate::support::{
+    admin, new_id, oneuptime, person, refusal, Harness, TestResult, ADA, PROJECT,
+};
 use ou_cache::CacheBackend as _;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -27,9 +29,7 @@ async fn evaluations(h: &Harness) -> TestResult<usize> {
     Ok(h.jobs()
         .await?
         .iter()
-        .filter(|(key, ..)| {
-            key.as_deref() == Some(&format!("data-security-evaluate-{PROJECT}"))
-        })
+        .filter(|(key, ..)| key.as_deref() == Some(&format!("data-security-evaluate-{PROJECT}")))
         .count())
 }
 
@@ -101,7 +101,9 @@ async fn a_store_a_person_adds_is_checked_and_said_on_its_timeline() -> TestResu
     ] {
         assert_eq!(row[column], value, "{column}");
     }
-    assert!(row["storeKey"].as_str().is_some_and(|key| key.starts_with("manual:")));
+    assert!(row["storeKey"]
+        .as_str()
+        .is_some_and(|key| key.starts_with("manual:")));
     assert!(!row["firstSeenAt"].is_null() && !row["lastSeenAt"].is_null());
     let feed = feed_of(&h, &id).await?;
     assert_eq!(feed.len(), 1);
@@ -169,11 +171,12 @@ async fn a_new_store_takes_its_labels_and_owners_from_the_projects_rules() -> Te
     let other = h
         .create("DataStore", found("orders-archive", "data"), &oneuptime())
         .await?;
-    let labels: Vec<Uuid> =
-        sqlx::query_scalar(r#"SELECT "dataStoreId" FROM "DataStoreLabel" WHERE "labelId" = $1::uuid"#)
-            .bind(&label)
-            .fetch_all(&h.pool)
-            .await?;
+    let labels: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "dataStoreId" FROM "DataStoreLabel" WHERE "labelId" = $1::uuid"#,
+    )
+    .bind(&label)
+    .fetch_all(&h.pool)
+    .await?;
     assert_eq!(labels, vec![Uuid::parse_str(&orders)?]);
     let owned: Vec<Uuid> = sqlx::query_scalar(
         r#"SELECT "dataStoreId" FROM "DataStoreOwnerTeam" WHERE "teamId" = $1::uuid"#,
@@ -205,8 +208,13 @@ async fn what_a_person_changes_is_said_and_has_the_project_evaluated() -> TestRe
     let store = h.create("DataStore", added("Orders"), &admin()).await?;
     h.clear_jobs().await?;
     // A description decides no check.
-    h.update("DataStore", &store, json!({ "description": "Every order" }), &admin())
-        .await?;
+    h.update(
+        "DataStore",
+        &store,
+        json!({ "description": "Every order" }),
+        &admin(),
+    )
+    .await?;
     assert_eq!(evaluations(&h).await?, 0);
     h.update(
         "DataStore",
@@ -234,8 +242,13 @@ async fn what_a_person_changes_is_said_and_has_the_project_evaluated() -> TestRe
     assert!(!format!("{feed:?}").contains("hunter2"));
     // OneUptime's own writes are not a person's: said by what makes them, and evaluated by it.
     h.clear_jobs().await?;
-    h.update("DataStore", &store, json!({ "environment": "Test" }), &oneuptime())
-        .await?;
+    h.update(
+        "DataStore",
+        &store,
+        json!({ "environment": "Test" }),
+        &oneuptime(),
+    )
+    .await?;
     assert_eq!(feed_of(&h, &store).await?.len(), feed.len());
     assert_eq!(evaluations(&h).await?, 0);
 
@@ -288,8 +301,13 @@ async fn a_probes_store_is_due_at_once_and_its_probe_told() -> TestResult {
         &[&store],
     )
     .await?;
-    h.update("DataStore", &store, json!({ "isContentScanEnabled": true }), &admin())
-        .await?;
+    h.update(
+        "DataStore",
+        &store,
+        json!({ "isContentScanEnabled": true }),
+        &admin(),
+    )
+    .await?;
     let (scan, health): (bool, bool) = sqlx::query_as(
         r#"SELECT "nextContentScanAt" <= now(), "nextTableHealthCollectionAt" <= now() FROM "DataStore" WHERE "_id" = $1::uuid"#,
     )

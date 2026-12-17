@@ -112,12 +112,10 @@ async fn a_projects_stores_are_found_kept_in_step_archived_and_restored() -> Tes
     );
     let feed = h.read(FEED).await?;
     assert_eq!(feed.len(), stores.len());
-    assert!(feed
-        .iter()
-        .all(|item| item["type"] == "DataStoreCreated"
-            && item["line"]
-                .as_str()
-                .is_some_and(|line| line.ends_with(" was discovered by Data Security."))));
+    assert!(feed.iter().all(|item| item["type"] == "DataStoreCreated"
+        && item["line"]
+            .as_str()
+            .is_some_and(|line| line.ends_with(" was discovered by Data Security."))));
 
     // A quarter of an hour later nothing has changed: nothing is written, or queued.
     let again = discover_project(&h.deps, h.project, at("2026-12-17T08:15:00Z")).await?;
@@ -138,7 +136,10 @@ async fn a_projects_stores_are_found_kept_in_step_archived_and_restored() -> Tes
     let orders = h
         .read(r#"SELECT "environment", "posture"->'publicNetworkAccess' AS "public" FROM "DataStore" WHERE "name" = 'orders'"#)
         .await?;
-    assert_eq!(orders, vec![json!({ "environment": "Staging", "public": false })]);
+    assert_eq!(
+        orders,
+        vec![json!({ "environment": "Staging", "public": false })]
+    );
     assert_eq!(h.take_jobs().await?.len(), 1);
 
     // Gone from the inventory: archived, with its issues resolved - never deleted.
@@ -162,8 +163,10 @@ async fn a_projects_stores_are_found_kept_in_step_archived_and_restored() -> Tes
     let last = feed.last().ok_or("no feed")?;
     assert_eq!(last["type"], "DataStoreArchived");
     assert!(
-        last["line"].as_str().is_some_and(|line| line.contains("https://app.example.com/dashboard/")
-            && line.contains("is gone from its cloud account's inventory")),
+        last["line"]
+            .as_str()
+            .is_some_and(|line| line.contains("https://app.example.com/dashboard/")
+                && line.contains("is gone from its cloud account's inventory")),
         "{last}"
     );
 
@@ -241,7 +244,10 @@ async fn a_cloud_read_writes_the_posture_and_who_can_reach_each_store() -> TestR
     assert_eq!(stores[0]["exposure"], "Public");
     assert_eq!(stores[0]["sizeInBytes"], json!(5_000_000_000_i64));
     let access = r#"SELECT "principal" FROM "DataStoreAccess" WHERE "deletedAt" IS NULL ORDER BY "principal""#;
-    assert_eq!(texts(&h.read(access).await?, "principal"), ["role/app", "role/old"]);
+    assert_eq!(
+        texts(&h.read(access).await?, "principal"),
+        ["role/app", "role/old"]
+    );
 
     // Read again, private now, and one role gone: both are written.
     let later = at("2026-12-17T20:00:00Z");
@@ -329,11 +335,9 @@ async fn the_schedules_queue_the_projects_with_something_to_do() -> TestResult {
     assert_eq!(jobs[2].1, json!({ "projectId": scanned.to_string() }));
 
     // With both products a data store serves off on the server, neither queues anything.
-    h.run(&[
-        r#"UPDATE "GlobalConfig" SET "serverProducts" =
-             '{"off": ["data-security", "data-observability"]}'"#,
-    ])
-    .await?;
+    h.run(&[r#"UPDATE "GlobalConfig" SET "serverProducts" =
+             '{"off": ["data-security", "data-observability"]}'"#])
+        .await?;
     h.job("DataSecurity:Discover", Value::Null).await?;
     h.job("DataSecurity:EvaluateAll", Value::Null).await?;
     assert!(h.take_jobs().await?.is_empty());

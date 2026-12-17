@@ -176,33 +176,60 @@ mod tests {
     fn exposure_is_worked_out_from_the_facts_or_says_why_it_is_not_known() {
         let at = "2026-01-01T00:00:00.000Z";
         assert_eq!(
-            exposed(json!({ "readAt": at, "publicRead": true, "sharedWithExternal": ["1"] }), kind::AWS_S3_BUCKET),
+            exposed(
+                json!({ "readAt": at, "publicRead": true, "sharedWithExternal": ["1"] }),
+                kind::AWS_S3_BUCKET
+            ),
             exposure::PUBLIC
         );
         assert_eq!(
-            exposed(json!({ "readAt": at, "publicRead": false, "sharedWithExternal": ["1"] }), kind::AWS_S3_BUCKET),
+            exposed(
+                json!({ "readAt": at, "publicRead": false, "sharedWithExternal": ["1"] }),
+                kind::AWS_S3_BUCKET
+            ),
             exposure::OTHER_ACCOUNTS
         );
         assert_eq!(
-            exposed(json!({ "readAt": at, "publicNetworkAccess": true }), kind::AWS_RDS_INSTANCE),
+            exposed(
+                json!({ "readAt": at, "publicNetworkAccess": true }),
+                kind::AWS_RDS_INSTANCE
+            ),
             exposure::INTERNET_REACHABLE
         );
         assert_eq!(
-            exposed(json!({ "readAt": at, "publicRead": null, "blockPublicAccess": true }), kind::AWS_S3_BUCKET),
+            exposed(
+                json!({ "readAt": at, "publicRead": null, "blockPublicAccess": true }),
+                kind::AWS_S3_BUCKET
+            ),
             exposure::PRIVATE
         );
         assert_eq!(
-            exposed(json!({ "readAt": at, "publicRead": null }), kind::AWS_S3_BUCKET),
+            exposed(
+                json!({ "readAt": at, "publicRead": null }),
+                kind::AWS_S3_BUCKET
+            ),
             exposure::UNKNOWN
         );
         assert_eq!(
-            exposed(json!({ "readAt": at, "publicNetworkAccess": false, "openToAllAddresses": null }), kind::AWS_RDS_INSTANCE),
+            exposed(
+                json!({ "readAt": at, "publicNetworkAccess": false, "openToAllAddresses": null }),
+                kind::AWS_RDS_INSTANCE
+            ),
             exposure::PRIVATE
         );
-        assert_eq!(exposed(json!({}), kind::AWS_S3_BUCKET), exposure::NOT_CHECKED);
-        assert_eq!(exposed(json!({}), kind::POSTGRESQL), exposure::CANNOT_BE_CHECKED);
+        assert_eq!(
+            exposed(json!({}), kind::AWS_S3_BUCKET),
+            exposure::NOT_CHECKED
+        );
+        assert_eq!(
+            exposed(json!({}), kind::POSTGRESQL),
+            exposure::CANNOT_BE_CHECKED
+        );
         assert_eq!(exposed(json!({}), kind::TELEMETRY_LOGS), exposure::PRIVATE);
-        assert_eq!(exposure_of(&Posture::default(), None), exposure::NOT_CHECKED);
+        assert_eq!(
+            exposure_of(&Posture::default(), None),
+            exposure::NOT_CHECKED
+        );
     }
 
     #[test]
@@ -221,7 +248,8 @@ mod tests {
         assert!(!posture.is_from_cloud_api());
         assert!(Posture::of(Some(&json!({ "readAt": "x" }))).is_from_cloud_api());
         assert!(
-            !Posture::of(Some(&json!({ "readAt": "x", "readFrom": "network" }))).is_from_cloud_api()
+            !Posture::of(Some(&json!({ "readAt": "x", "readFrom": "network" })))
+                .is_from_cloud_api()
         );
     }
 }

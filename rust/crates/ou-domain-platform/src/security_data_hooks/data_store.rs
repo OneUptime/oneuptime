@@ -11,17 +11,13 @@
 //! what - never a secret. A store deleted takes its issues with it, and an alert an open one
 //! raised ends with it.
 
-use super::common::{
-    date_text, id_of, now, select, text_of, truthy_text_of, SecurityDataHookDeps,
-};
+use super::common::{date_text, id_of, now, select, text_of, truthy_text_of, SecurityDataHookDeps};
 use super::data_rows::{project_ids_of, rows_deleted};
 use super::data_security_jobs::queue_data_security_evaluations;
 use super::label_owner_rules::{apply_rules, label_ids_of, RuledRecords, RuledTable};
 use super::probe_stores::{make_due_now, tell_probes, DueColumn, ProbeStores};
 use super::rule_criteria::RuleFacts;
-use crate::data_security::feed::{
-    store_markdown_link, BLUE_500, DATA_STORE_FEED, GRAY_500,
-};
+use crate::data_security::feed::{store_markdown_link, BLUE_500, DATA_STORE_FEED, GRAY_500};
 use crate::data_security::issue_alerts::{resolve_for_closed_issues, ClosedIssue};
 use crate::data_security::kinds::{environment, kind, kind_info, provider, SEARCH_ENGINE_KINDS};
 use crate::data_security::posture::{exposure, exposure_of, Posture};
@@ -251,7 +247,11 @@ fn normalized_watched_tables(value: &Value) -> Result<Value, DbError> {
         _ => Vec::new(),
     };
     let (mut tables, mut invalid): (Vec<String>, Vec<&str>) = (Vec::new(), Vec::new());
-    for name in written.into_iter().map(js_trim).filter(|name| !name.is_empty()) {
+    for name in written
+        .into_iter()
+        .map(js_trim)
+        .filter(|name| !name.is_empty())
+    {
         let table = name.to_lowercase();
         if !is_dataverse_logical_name(&table) {
             let said = utf16_prefix(name, 60);
@@ -308,13 +308,29 @@ const ON_THE_TIMELINE: [(&[&str], &str, Shown); 19] = [
     (&["name"], "Name", Shown::Named),
     (&["description"], "Description", Shown::Named),
     (&["environment"], "Environment", Shown::Value),
-    (&["sensitivityOverride"], "Sensitivity Override", Shown::Value),
+    (
+        &["sensitivityOverride"],
+        "Sensitivity Override",
+        Shown::Value,
+    ),
     (&["isPublicByDesign"], "Public By Design", Shown::Switch),
     (&["isAiData"], "Used For AI", Shown::Switch),
     (&["isContentScanEnabled"], "Scan Content", Shown::Switch),
-    (&["isTableHealthEnabled"], "Watch Table Health", Shown::Switch),
-    (&["scanProbe", "scanProbeId"], "Scan From Probe", Shown::Named),
-    (&["probeConnectionVariable"], "Probe Connection Variable", Shown::Named),
+    (
+        &["isTableHealthEnabled"],
+        "Watch Table Health",
+        Shown::Switch,
+    ),
+    (
+        &["scanProbe", "scanProbeId"],
+        "Scan From Probe",
+        Shown::Named,
+    ),
+    (
+        &["probeConnectionVariable"],
+        "Probe Connection Variable",
+        Shown::Named,
+    ),
     // A secret: that it changed, never what to.
     (&["connectionString"], "Connection String", Shown::Named),
     (&["scanExclusions"], "Scan Exclusions", Shown::Named),
@@ -349,9 +365,7 @@ fn changes_on_the_timeline(data: &PgRow) -> Vec<MarkdownText> {
                     &["**", "**: ", ""],
                     &[MarkdownArg::Text(title), MarkdownArg::Text(shown)],
                 ),
-                None => {
-                    FeedMarkdown::template(&["**", "** changed"], &[MarkdownArg::Text(title)])
-                }
+                None => FeedMarkdown::template(&["**", "** changed"], &[MarkdownArg::Text(title)]),
             })
         })
         .collect()
@@ -435,9 +449,14 @@ impl DataStoreHooks {
             let project = project_id.to_string();
             let by_whom = match user_id {
                 Some(user_id) => Some(
-                    user_markdown(ctx.service, &self.deps.dashboard_url, user_id, Some(&project))
-                        .await
-                        .map_err(|error| error.to_string())?,
+                    user_markdown(
+                        ctx.service,
+                        &self.deps.dashboard_url,
+                        user_id,
+                        Some(&project),
+                    )
+                    .await
+                    .map_err(|error| error.to_string())?,
                 ),
                 None => None,
             };
@@ -847,10 +866,15 @@ mod tests {
         ));
         assert!(refusal(read("mysql://reader:p@db/app", kind::POSTGRESQL))
             .starts_with("Enter a PostgreSQL connection string"));
-        assert!(refusal(read("postgres://reader:p@db/app", kind::OPENSEARCH))
-            .starts_with("Start the cluster's address with https://"));
+        assert!(
+            refusal(read("postgres://reader:p@db/app", kind::OPENSEARCH))
+                .starts_with("Start the cluster's address with https://")
+        );
         // Data Observability's engine reads its own.
-        assert!(matches!(read("{\"account\": \"x\"}", kind::SNOWFLAKE), Ok(Some(_))));
+        assert!(matches!(
+            read("{\"account\": \"x\"}", kind::SNOWFLAKE),
+            Ok(Some(_))
+        ));
         assert_eq!(
             refusal(read("redis://cache", kind::REDIS)),
             "OneUptime cannot sample a Redis store's content yet, so it takes no connection string. Leave it empty: the store is still tracked."
@@ -896,7 +920,10 @@ mod tests {
             normalized_watched_tables(&json!("Account, contact;account\r\nmsdyn_workorder")),
             Ok(tables) if tables == json!(["account", "contact", "msdyn_workorder"])
         ));
-        assert!(matches!(normalized_watched_tables(&json!([])), Ok(Value::Null)));
+        assert!(matches!(
+            normalized_watched_tables(&json!([])),
+            Ok(Value::Null)
+        ));
         assert_eq!(
             refusal(normalized_watched_tables(&json!(["Work Order"]))),
             "\"Work Order\" is not a table's logical name. Name each table by its logical name, as Power Apps shows it, such as msdyn_workorder."

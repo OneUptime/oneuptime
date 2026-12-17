@@ -8,8 +8,8 @@
 //! does not run yet (`ou_workers::not_ported`).
 
 use crate::security_data_hooks::common::{enqueue, worker_job};
-pub use crate::security_data_hooks::data_security_jobs::DATA_SECURITY_EVALUATE_PROJECT_JOB as EVALUATE_PROJECT_JOB;
 use crate::security_data_hooks::data_security_jobs::queue_data_security_evaluation;
+pub use crate::security_data_hooks::data_security_jobs::DATA_SECURITY_EVALUATE_PROJECT_JOB as EVALUATE_PROJECT_JOB;
 use chrono::{DateTime, Utc};
 use ou_database_agent::js::js_trim;
 use ou_database_agent::rows::js_date_parse;

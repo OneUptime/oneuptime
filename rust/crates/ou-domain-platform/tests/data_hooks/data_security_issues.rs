@@ -2,7 +2,9 @@
 //! or says it is none - through the columns they may write, OneUptime recording the rest - and the
 //! timeline, the issue's alert and the project's evaluation follow.
 
-use crate::support::{admin, new_id, oneuptime, person, refusal, Harness, TestResult, ADA, PROJECT};
+use crate::support::{
+    admin, new_id, oneuptime, person, refusal, Harness, TestResult, ADA, PROJECT,
+};
 use chrono::{Duration, SecondsFormat, Utc};
 use serde_json::{json, Value};
 
@@ -91,12 +93,20 @@ async fn a_risk_is_accepted_by_who_says_why_and_until_when() -> TestResult {
     // Opened again: who accepted it is nobody's to keep, and the store is checked again.
     change(&h, &id, json!({ "status": "Open" })).await?;
     let row = h.row("DataSecurityIssue", &id).await?;
-    for column in ["acceptedReason", "acceptedUntil", "acceptedByUserId", "resolution"] {
+    for column in [
+        "acceptedReason",
+        "acceptedUntil",
+        "acceptedByUserId",
+        "resolution",
+    ] {
         assert!(row[column].is_null(), "{column}");
     }
     assert_eq!(h.jobs().await?.len(), 1);
     assert_eq!(
-        timeline(&h, &id).await?.last().map(|(_, line)| line.clone()),
+        timeline(&h, &id)
+            .await?
+            .last()
+            .map(|(_, line)| line.clone()),
         Some("Status changed from **Accepted** to **Open**.".to_string())
     );
     Ok(())

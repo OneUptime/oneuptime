@@ -113,7 +113,12 @@ pub fn merge_entries(entries: &[AccessEntry]) -> BTreeMap<String, AccessEntry> {
                 merged.insert(entry.key(), entry.clone());
             }
             Some(seen) => {
-                if seen.principal_name.as_deref().unwrap_or_default().is_empty() {
+                if seen
+                    .principal_name
+                    .as_deref()
+                    .unwrap_or_default()
+                    .is_empty()
+                {
                     seen.principal_name.clone_from(&entry.principal_name);
                 }
                 seen.is_external |= entry.is_external;
@@ -321,9 +326,7 @@ fn plan_traced(uses: &[TracedUse], current: &[AccessRow], not_seen_since: DateTi
     let mut writes = Writes::default();
     for ((store_id, key), entry) in &wanted {
         let Some(row) = rows.get(&(*store_id, key.as_str())) else {
-            writes
-                .creates
-                .push((*store_id, key.clone(), entry.clone()));
+            writes.creates.push((*store_id, key.clone(), entry.clone()));
             continue;
         };
         let moved = match (entry.last_used_at, row.last_used_at) {
@@ -439,13 +442,11 @@ async fn write(
     }
     // Grants their source no longer reports are gone.
     for chunk in writes.removed.chunks(ROWS_PER_STATEMENT) {
-        sqlx::query(
-            r#"DELETE FROM "DataStoreAccess" WHERE "projectId" = $1 AND "_id" = ANY($2)"#,
-        )
-        .bind(project_id)
-        .bind(chunk)
-        .execute(pool)
-        .await?;
+        sqlx::query(r#"DELETE FROM "DataStoreAccess" WHERE "projectId" = $1 AND "_id" = ANY($2)"#)
+            .bind(project_id)
+            .bind(chunk)
+            .execute(pool)
+            .await?;
     }
     Ok(())
 }
@@ -612,7 +613,10 @@ mod tests {
         };
         let merged = merge_entries(&[used, external, entry("role/b")]);
         assert_eq!(merged.len(), 2);
-        let a = merged.get("role/a|Read|Bucket policy").cloned().unwrap_or_default();
+        let a = merged
+            .get("role/a|Read|Bucket policy")
+            .cloned()
+            .unwrap_or_default();
         assert_eq!(a.principal_name.as_deref(), Some("A"));
         assert_eq!(a.last_used_at, Some(at(5)));
         assert!(a.is_external && !a.is_unused);

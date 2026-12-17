@@ -351,7 +351,15 @@ impl Reconciler<'_> {
         let evidence = utf16_prefix(evidence, MAX_EVIDENCE_LENGTH).to_string();
         let Some(issue) = issue else {
             return self
-                .open(input, evaluated, severity, &evidence, &risk.factors, risk.score, output)
+                .open(
+                    input,
+                    evaluated,
+                    severity,
+                    &evidence,
+                    &risk.factors,
+                    risk.score,
+                    output,
+                )
                 .await;
         };
         if issue.status == status::NOT_AN_ISSUE {
@@ -519,9 +527,9 @@ impl Reconciler<'_> {
 
     /// Notes that the check still fails, at most hourly, with no hook and no new version.
     async fn touch(&self, issue: &ExistingIssue, now: DateTime<Utc>) -> Result<(), String> {
-        let is_fresh = issue.last_detected_at.is_some_and(|at| {
-            now - at < Duration::minutes(LAST_DETECTED_REFRESH_IN_MINUTES)
-        });
+        let is_fresh = issue
+            .last_detected_at
+            .is_some_and(|at| now - at < Duration::minutes(LAST_DETECTED_REFRESH_IN_MINUTES));
         if is_fresh {
             return Ok(());
         }
@@ -543,9 +551,7 @@ impl Reconciler<'_> {
         issue: &ExistingIssue,
         output: &mut ReconcileOutput,
     ) -> Result<(), String> {
-        let is_contained = input
-            .contained_check_ids
-            .contains(issue.check_id.as_str());
+        let is_contained = input.contained_check_ids.contains(issue.check_id.as_str());
         let regression = ResolutionDetails::read(issue.resolution_details.as_ref()).regression();
         if issue.status == status::RESOLVED {
             let Some(regression) = regression else {

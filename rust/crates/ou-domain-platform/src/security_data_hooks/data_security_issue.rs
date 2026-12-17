@@ -373,15 +373,23 @@ mod tests {
         );
         for (until, refusal) in [
             (json!(null), "Choose the date the accepted risk expires on."),
-            (json!("soon"), "Choose the date the accepted risk expires on."),
-            (json!("2025-12-01"), "An accepted risk expires in the future."),
+            (
+                json!("soon"),
+                "Choose the date the accepted risk expires on.",
+            ),
+            (
+                json!("2025-12-01"),
+                "An accepted risk expires in the future.",
+            ),
             (
                 json!("2027-01-03"),
                 "A risk can be accepted for at most a year; accept it again when it expires.",
             ),
         ] {
             assert_eq!(
-                read(json!({ "status": "Accepted", "acceptedReason": "x", "acceptedUntil": until })),
+                read(
+                    json!({ "status": "Accepted", "acceptedReason": "x", "acceptedUntil": until })
+                ),
                 Err(refusal.to_string())
             );
         }

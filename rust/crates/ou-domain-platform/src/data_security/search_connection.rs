@@ -59,7 +59,9 @@ fn refuse<T>(sentence: impl Into<String>) -> Result<T, String> {
 }
 
 fn enter_the_address() -> String {
-    format!("Enter the cluster's address with a read-only user, such as {SEARCH_CONNECTION_EXAMPLE}.")
+    format!(
+        "Enter the cluster's address with a read-only user, such as {SEARCH_CONNECTION_EXAMPLE}."
+    )
 }
 
 fn first_64(name: &str) -> &str {
@@ -106,7 +108,10 @@ fn decoded(part: &str) -> String {
 /// The address as it is sent: no credentials, no parameters, no trailing slash.
 fn base_url(url: &Url) -> String {
     let path = url.path().trim_end_matches('/');
-    let port = url.port().map(|port| format!(":{port}")).unwrap_or_default();
+    let port = url
+        .port()
+        .map(|port| format!(":{port}"))
+        .unwrap_or_default();
     format!(
         "{}://{}{port}{path}",
         url.scheme(),
@@ -145,9 +150,10 @@ fn read_url(value: &str) -> Result<SearchConnection, String> {
                     _ => return refuse("Set verify_certificate to true or false."),
                 }
             }
-            name => {
-                return refuse(format!("OneUptime reads only api_key and verify_certificate after the address. Remove {}.", first_64(name)))
-            }
+            name => return refuse(format!(
+                "OneUptime reads only api_key and verify_certificate after the address. Remove {}.",
+                first_64(name)
+            )),
         }
     }
     let (username, password) = (
@@ -181,23 +187,31 @@ fn is_pem_certificate(text: &str) -> bool {
 
 fn read_json(value: &str) -> Result<SearchConnection, String> {
     let Ok(parsed) = serde_json::from_str::<Value>(value) else {
-        return refuse(r#"The connection is not valid JSON. Write it as {"url": "https://search.internal:9200", "username": "reader", "password": "..."}."#);
+        return refuse(
+            r#"The connection is not valid JSON. Write it as {"url": "https://search.internal:9200", "username": "reader", "password": "..."}."#,
+        );
     };
     let Value::Object(object) = parsed else {
-        return refuse(r#"Write the connection as one JSON object, such as {"url": "https://search.internal:9200", "username": "reader", "password": "..."}."#);
+        return refuse(
+            r#"Write the connection as one JSON object, such as {"url": "https://search.internal:9200", "username": "reader", "password": "..."}."#,
+        );
     };
     if let Some(unknown) = object.keys().find(|key| !JSON_KEYS.contains(&key.as_str())) {
         return refuse(format!("OneUptime reads only url, username, password, apiKey, caCertificate and verifyCertificate. Remove {}.", first_64(unknown)));
     }
     let Some(address) = text_of(&object, "url")?.filter(|url| !url.is_empty()) else {
-        return refuse(r#"Give the cluster's address as "url", such as "https://search.internal:9200"."#);
+        return refuse(
+            r#"Give the cluster's address as "url", such as "https://search.internal:9200"."#,
+        );
     };
     let url = read_address(address)?;
     if !url.username().is_empty()
         || url.password().is_some_and(|password| !password.is_empty())
         || url.query().is_some_and(|query| !query.is_empty())
     {
-        return refuse(r#"Give the user, password and API key as "username", "password" and "apiKey", not in the url."#);
+        return refuse(
+            r#"Give the user, password and API key as "username", "password" and "apiKey", not in the url."#,
+        );
     }
     let username = text_of(&object, "username")?.unwrap_or_default();
     let password = text_of(&object, "password")?.unwrap_or_default();
@@ -255,9 +269,7 @@ mod tests {
             })
         );
         assert_eq!(
-            read_search_connection(
-                "https://search.internal:9200?api_key=abc&verify_certificate=0"
-            ),
+            read_search_connection("https://search.internal:9200?api_key=abc&verify_certificate=0"),
             Ok(SearchConnection {
                 base_url: "https://search.internal:9200".to_string(),
                 authorization: Some("ApiKey abc".to_string()),
@@ -287,15 +299,24 @@ mod tests {
         for (written, refusal) in [
             ("", "Enter the cluster's address"),
             ("search.internal", "Enter the cluster's address"),
-            ("postgres://u:secret@db/app", "Start the cluster's address with https://"),
+            (
+                "postgres://u:secret@db/app",
+                "Start the cluster's address with https://",
+            ),
             ("https://u:secret@s/#x", "Remove the #"),
             ("https://u:secret@s/?sniff=1", "Remove sniff."),
             ("https://u:secret@s/?api_key=secret", "not both"),
-            ("https://s/?verify_certificate=maybe", "Set verify_certificate"),
+            (
+                "https://s/?verify_certificate=maybe",
+                "Set verify_certificate",
+            ),
             ("{", "The connection is not valid JSON"),
             (r#"{"host": "secret"}"#, "Remove host."),
             (r#"{"url": 5}"#, "Write url as text"),
-            (r#"{"username": "secret"}"#, r#"Give the cluster's address as "url""#),
+            (
+                r#"{"username": "secret"}"#,
+                r#"Give the cluster's address as "url""#,
+            ),
             (r#"{"url": "https://u:secret@s"}"#, "not in the url"),
             (
                 r#"{"url": "https://s", "caCertificate": "secret"}"#,

@@ -20,9 +20,9 @@ use super::issue_alerts::resolve_for_closed_issues;
 use super::jobs::queue_evaluation;
 use super::kinds::{
     cloud_store_key, database_server_store_key, environment, infer_environment, kind,
-    kind_for_cloud_resource_type, kind_info, kind_of_database_engine, source,
-    telemetry_store_key, traced_database_store_key, DATA_STORE_KINDS, DECLARED_KINDS,
-    SWEEP_STORE_SOURCES, TELEMETRY_KINDS,
+    kind_for_cloud_resource_type, kind_info, kind_of_database_engine, source, telemetry_store_key,
+    traced_database_store_key, DATA_STORE_KINDS, DECLARED_KINDS, SWEEP_STORE_SOURCES,
+    TELEMETRY_KINDS,
 };
 use super::reconciler::Reconciler;
 use super::row_changes::{changed_columns, is_seen_since};
@@ -118,7 +118,10 @@ pub fn posture_from_inventory(
                 Some(Value::Null) => 0.0,
                 _ => f64::NAN,
             };
-            keep("encryptedAtRest", boolean_of(properties, "StorageEncrypted"));
+            keep(
+                "encryptedAtRest",
+                boolean_of(properties, "StorageEncrypted"),
+            );
             keep(
                 "publicNetworkAccess",
                 boolean_of(properties, "PubliclyAccessible"),
@@ -317,7 +320,10 @@ async fn update_columns(
     store_id: Uuid,
     changed: &Map<String, Value>,
 ) -> Result<(), sqlx::Error> {
-    let columns: Vec<String> = changed.keys().map(|column| format!("\"{column}\"")).collect();
+    let columns: Vec<String> = changed
+        .keys()
+        .map(|column| format!("\"{column}\""))
+        .collect();
     let from: Vec<String> = columns
         .iter()
         .map(|column| format!("wanted.{column}"))
@@ -632,7 +638,8 @@ fn store_of_resource(
 ) -> Option<DiscoveredStore> {
     let some = |text: &Option<String>| text.clone().filter(|text| !text.is_empty());
     let of_kind = kind_for_cloud_resource_type(resource.resource_type.as_deref()?)?;
-    let id = some(&resource.provider_resource_id).or_else(|| some(&resource.resource_identifier))?;
+    let id =
+        some(&resource.provider_resource_id).or_else(|| some(&resource.resource_identifier))?;
     let provider = some(&resource.provider)?;
     let account = resource.account.clone().unwrap_or_default();
     let name = some(&resource.name).unwrap_or_else(|| id.clone());
@@ -1182,7 +1189,10 @@ mod tests {
             posture_from_inventory(kind::AWS_S3_BUCKET, Some(&properties), now),
             None
         );
-        assert_eq!(posture_from_inventory(kind::AWS_RDS_INSTANCE, None, now), None);
+        assert_eq!(
+            posture_from_inventory(kind::AWS_RDS_INSTANCE, None, now),
+            None
+        );
     }
 
     fn known(row: Value) -> KnownStore {
@@ -1230,7 +1240,8 @@ mod tests {
             posture_is_full: true,
             ..store
         };
-        assert!(store_changes(&full, &row(json!("2026-12-16T08:00:00+00:00")))
-            .contains_key("posture"));
+        assert!(
+            store_changes(&full, &row(json!("2026-12-16T08:00:00+00:00"))).contains_key("posture")
+        );
     }
 }

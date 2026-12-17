@@ -68,17 +68,26 @@ async fn issues_one_module_made_are_one_group_to_the_end() -> TestResult {
         })
     );
     assert_eq!(
-        (&made["issueCount"], &made["openIssueCount"], &made["isFixed"]),
+        (
+            &made["issueCount"],
+            &made["openIssueCount"],
+            &made["isFixed"]
+        ),
         (&json!(3), &json!(3), &json!(false))
     );
     // A check that judges what a store holds, or whose it is, is no group's; nor is a bucket the
     // module did not make.
     let held = h
-        .read(r#"SELECT store."name" FROM "DataSecurityIssue" issue
+        .read(
+            r#"SELECT store."name" FROM "DataSecurityIssue" issue
                  JOIN "DataStore" store ON store."_id" = issue."dataStoreId"
-                 WHERE issue."dataSecurityIssueGroupId" IS NOT NULL ORDER BY store."name""#)
+                 WHERE issue."dataSecurityIssueGroupId" IS NOT NULL ORDER BY store."name""#,
+        )
         .await?;
-    assert_eq!(texts(&held, "name"), ["acme-site-01", "acme-site-02", "acme-site-03"]);
+    assert_eq!(
+        texts(&held, "name"),
+        ["acme-site-01", "acme-site-02", "acme-site-03"]
+    );
 
     // Two fixed: the group is the same one, and says one is left.
     fix(&h, "'acme-site-01', 'acme-site-02'").await?;
@@ -108,7 +117,8 @@ async fn issues_one_module_made_are_one_group_to_the_end() -> TestResult {
         (&json!(0), &json!(true))
     );
     assert_eq!(
-        h.read(r#"SELECT "status" FROM "DataSecurityAiProposal""#).await?,
+        h.read(r#"SELECT "status" FROM "DataSecurityAiProposal""#)
+            .await?,
         vec![json!({ "status": "Expired" })]
     );
     let told: Vec<Value> = h

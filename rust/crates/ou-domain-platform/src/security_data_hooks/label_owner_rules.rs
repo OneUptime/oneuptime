@@ -518,9 +518,11 @@ impl Run<'_> {
         let credited: Vec<String> = matched
             .iter()
             .filter(|rule| {
-                OwnerKind::ALL
-                    .into_iter()
-                    .any(|kind| ids_of(rule, kind.list()).iter().any(|id| added.contains(id)))
+                OwnerKind::ALL.into_iter().any(|kind| {
+                    ids_of(rule, kind.list())
+                        .iter()
+                        .any(|id| added.contains(id))
+                })
             })
             .map(|rule| rule_name(rule))
             .collect();

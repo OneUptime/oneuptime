@@ -106,7 +106,8 @@ async fn resolve(
     .await
     .map_err(|e| e.to_string())?
     .ok_or("the project has no resolved alert state")?;
-    let timelines = find_table("AlertStateTimeline").ok_or("the AlertStateTimeline table is unknown")?;
+    let timelines =
+        find_table("AlertStateTimeline").ok_or("the AlertStateTimeline table is unknown")?;
     let mut resolved = 0;
     for (alert_id, fingerprint) in alerts {
         let Some(issue) = fingerprint.and_then(|key| by_fingerprint.get(&key).copied()) else {

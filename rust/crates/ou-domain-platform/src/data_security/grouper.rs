@@ -147,7 +147,10 @@ impl Grouper<'_> {
             .map(|group| (group.id, group))
             .collect();
         let issues = self.read_open_issues(project_id).await.map_err(failed)?;
-        let stores = self.read_stores(project_id, &issues).await.map_err(failed)?;
+        let stores = self
+            .read_stores(project_id, &issues)
+            .await
+            .map_err(failed)?;
         let grouped: Vec<GroupIssue> = issues
             .iter()
             .map(|(id, check_id, store_id, group_id)| GroupIssue {
@@ -691,13 +694,10 @@ fn match_creators(stores: &[Uncredited], rows: &[Value]) -> HashMap<String, Stri
                 .or_insert_with(|| creator.clone());
         }
         if !provider.is_empty() {
-            by_provider
-                .entry(provider.to_string())
-                .or_insert(creator);
+            by_provider.entry(provider.to_string()).or_insert(creator);
         }
     }
-    let provider_id =
-        |store: &Uncredited| store.provider_resource_id.clone().unwrap_or_default();
+    let provider_id = |store: &Uncredited| store.provider_resource_id.clone().unwrap_or_default();
     let mut named: HashMap<String, usize> = HashMap::new();
     for store in stores {
         *named
@@ -744,9 +744,7 @@ mod tests {
             store("c", None, Some("arn:aws:rds:eu-west-1:1:db:same")),
             store("d", None, Some("arn:aws:rds:us-east-1:1:db:same")),
         ];
-        let row = |resource: &str, provider: &str, creator: &str| {
-            json!({ "cloudResourceId": resource, "providerResourceId": provider, "creator": creator })
-        };
+        let row = |resource: &str, provider: &str, creator: &str| json!({ "cloudResourceId": resource, "providerResourceId": provider, "creator": creator });
         let creators = match_creators(
             &stores,
             &[

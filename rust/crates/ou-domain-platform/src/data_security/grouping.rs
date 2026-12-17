@@ -435,8 +435,12 @@ fn name_words(name: &str) -> Vec<NameWord> {
 fn is_distinctive(word: &str) -> bool {
     let is_hash = word.len() >= 8 && word.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'));
     let is_number = {
-        let inner = word.strip_prefix(|c: char| c.is_ascii_lowercase()).unwrap_or(word);
-        let inner = inner.strip_suffix(|c: char| c.is_ascii_lowercase()).unwrap_or(inner);
+        let inner = word
+            .strip_prefix(|c: char| c.is_ascii_lowercase())
+            .unwrap_or(word);
+        let inner = inner
+            .strip_suffix(|c: char| c.is_ascii_lowercase())
+            .unwrap_or(inner);
         inner.len() >= 4 && inner.chars().all(|c| c.is_ascii_digit())
     };
     word.encode_utf16().count() >= 3
@@ -454,7 +458,11 @@ fn name_patterns(name: &str) -> Vec<(String, String)> {
     if words.len() < 2 {
         return found;
     }
-    for (index, entry) in words.iter().enumerate().filter(|(_, e)| is_distinctive(&e.word)) {
+    for (index, entry) in words
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| is_distinctive(&e.word))
+    {
         let before = index
             .checked_sub(1)
             .map_or("", |index| words[index].after.as_str());
@@ -913,9 +921,9 @@ const IAC_TOOLS: [(&str, &str); 7] = [
 /// order PostgreSQL keeps a `jsonb` object's keys - the first that names a tool names it, and
 /// CloudFormation's own tag over any.
 pub fn managed_as_code(tags: &Tags) -> Option<String> {
-    let stack = tags.iter().find(|(key, _)| {
-        js_trim(key).eq_ignore_ascii_case(CLOUDFORMATION_STACK_TAG_KEY)
-    });
+    let stack = tags
+        .iter()
+        .find(|(key, _)| js_trim(key).eq_ignore_ascii_case(CLOUDFORMATION_STACK_TAG_KEY));
     if let Some((_, name)) = stack {
         let shown = utf16_prefix(name, 128);
         return Some(format!("CloudFormation stack \"{shown}\""));
@@ -997,11 +1005,19 @@ mod tests {
         assert!(name_patterns("prod-data-bucket").is_empty());
         assert!(name_patterns("exports").is_empty());
         assert_eq!(
-            refine_pattern(&["acme-exports-01", "acme-exports-02"], "*-exports-*", "exports"),
+            refine_pattern(
+                &["acme-exports-01", "acme-exports-02"],
+                "*-exports-*",
+                "exports"
+            ),
             "acme-exports-*"
         );
         assert_eq!(
-            refine_pattern(&["billing-exports-eu", "acme-exports-01"], "*-exports-*", "exports"),
+            refine_pattern(
+                &["billing-exports-eu", "acme-exports-01"],
+                "*-exports-*",
+                "exports"
+            ),
             "*-exports-*"
         );
         assert!(matches_pattern("a-web-site", "a-*-site"));
@@ -1012,7 +1028,10 @@ mod tests {
     fn the_tool_that_declares_a_store_is_read_from_its_tags() {
         for (pairs, tool) in [
             (
-                vec![("aws:cloudformation:stack-name", "web"), ("terraform", "true")],
+                vec![
+                    ("aws:cloudformation:stack-name", "web"),
+                    ("terraform", "true"),
+                ],
                 Some("CloudFormation stack \"web\""),
             ),
             (vec![("terraform", "true")], Some("Terraform")),
@@ -1040,7 +1059,10 @@ mod tests {
         let facts = GroupFacts::read(Some(&stored));
         let code = facts.as_ref().and_then(|facts| facts.code.clone());
         assert_eq!(
-            facts.as_ref().and_then(|facts| facts.region.clone()).as_deref(),
+            facts
+                .as_ref()
+                .and_then(|facts| facts.region.clone())
+                .as_deref(),
             Some("eu-west-1")
         );
         let fresh = GroupFacts {
@@ -1053,7 +1075,10 @@ mod tests {
             Cause::DeclaredCode
         );
         assert_eq!(fresh.with_declared_code(None).cause, Cause::Tags);
-        assert_eq!(GroupFacts::read(Some(&json!({ "cause": "Whim", "checkId": "x" }))), None);
+        assert_eq!(
+            GroupFacts::read(Some(&json!({ "cause": "Whim", "checkId": "x" }))),
+            None
+        );
         assert_eq!(GroupFacts::read(Some(&json!(["x"]))), None);
     }
 }

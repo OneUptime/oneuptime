@@ -17,17 +17,21 @@
 
 use super::access::{read_access, AccessRow};
 use super::checks::{
-    custom_data_type_id, evaluate_checks, telemetry_check_of_data_type, CheckInput,
-    CheckedFinding, FINDING_FRESHNESS_IN_DAYS,
+    custom_data_type_id, evaluate_checks, telemetry_check_of_data_type, CheckInput, CheckedFinding,
+    FINDING_FRESHNESS_IN_DAYS,
 };
 use super::flows::{compute_project_flows, flow_kind};
 use super::identities::{build_identities, write_identities, IdentityStore};
-use super::integrations::{on_issues_opened, OpenedOnStore, DATA_SECURITY_DETECTION_SOURCE, DATA_STORE_ENTITY_TYPE};
+use super::integrations::{
+    on_issues_opened, OpenedOnStore, DATA_SECURITY_DETECTION_SOURCE, DATA_STORE_ENTITY_TYPE,
+};
 use super::issue_alerts::{resolve_for_closed_issues, ClosedIssue};
 use super::jobs::queue_issue_grouping;
 use super::kinds::{data_store_entity_value, family, kind_info};
 use super::posture::exposure_of;
-use super::reconciler::{ExistingIssue, ReconcileInput, ReconcileOutput, Reconciler, ISSUE_COLUMNS};
+use super::reconciler::{
+    ExistingIssue, ReconcileInput, ReconcileOutput, Reconciler, ISSUE_COLUMNS,
+};
 use super::risk::{
     residency_violations, store_sensitivity, subject_countries, ResidencyRule, ResidencyStore,
     Sensitivity, SensitivityFinding, Severity, StoreSensitivity,
@@ -109,9 +113,7 @@ pub async fn evaluate_project(
     if let Err(error) =
         compute_project_flows(pool, deps.clickhouse.as_ref(), project_id, &stores, now).await
     {
-        tracing::error!(
-            "DataSecurity: could not work out flows of project {project_id}: {error}"
-        );
+        tracing::error!("DataSecurity: could not work out flows of project {project_id}: {error}");
     }
     let mut facts: Facts = stores
         .iter()
@@ -141,7 +143,9 @@ pub async fn evaluate_project(
     read_security_activity(pool, project_id, &stores, now, &mut facts)
         .await
         .map_err(failed)?;
-    let checks = read_check_settings(pool, project_id).await.map_err(failed)?;
+    let checks = read_check_settings(pool, project_id)
+        .await
+        .map_err(failed)?;
     let residency = read_residency_rules(pool, project_id)
         .await
         .map_err(failed)?;
@@ -190,7 +194,10 @@ pub async fn evaluate_project(
                 closed.extend(output.closed);
             }
             Err(error) => {
-                tracing::error!("DataSecurity: could not evaluate store {}: {error}", store.id);
+                tracing::error!(
+                    "DataSecurity: could not evaluate store {}: {error}",
+                    store.id
+                );
             }
         }
     }

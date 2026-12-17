@@ -462,7 +462,11 @@ mod tests {
         assert_eq!(etl.principal, "role/etl");
         assert_eq!(etl.principal_name.as_deref(), Some("ETL"));
         assert_eq!(
-            (etl.store_count, etl.sensitive_store_count, etl.restricted_store_count),
+            (
+                etl.store_count,
+                etl.sensitive_store_count,
+                etl.restricted_store_count
+            ),
             (2, 1, 1)
         );
         assert_eq!(etl.highest_access_level.as_deref(), Some("Write"));

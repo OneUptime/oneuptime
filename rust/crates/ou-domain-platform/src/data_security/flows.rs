@@ -19,7 +19,9 @@ use super::risk::Sensitivity;
 use super::store::Store;
 use chrono::{DateTime, Duration, Utc};
 use ou_database_agent::js::utf16_prefix;
-use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, Statement, format_clickhouse_datetime64};
+use ou_db_ch::{
+    format_clickhouse_datetime64, ChParamType, ClickHouseClient, QuerySettings, Statement,
+};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -344,10 +346,8 @@ async fn service_map_flows(
         .collect();
     let mut drafts = Vec::new();
     for edge in &edges {
-        let (Some(from), Some(to)) = (
-            by_key.get(edge.from.as_str()),
-            by_key.get(edge.to.as_str()),
-        ) else {
+        let (Some(from), Some(to)) = (by_key.get(edge.from.as_str()), by_key.get(edge.to.as_str()))
+        else {
             continue;
         };
         if from.entity_type != "service" {
@@ -379,10 +379,7 @@ async fn service_map_flows(
                 source: Some(store.id),
                 service_id,
                 destination_store: None,
-                destination: from
-                    .display_name
-                    .clone()
-                    .filter(|name| !name.is_empty()),
+                destination: from.display_name.clone().filter(|name| !name.is_empty()),
                 data_type_ids: store.first_data_types(MAX_FLOW_DATA_TYPES),
                 sensitivity: store.held_sensitivity(),
                 is_confirmed: false,
@@ -453,7 +450,9 @@ async fn ai_provider_flows(
         };
         let key = telemetry_store_key(&service_id.to_string(), kind::TELEMETRY_AI_CONVERSATIONS);
         let store = by_store_key.get(key.as_str());
-        let sensitivity = store.map(|store| store.held_sensitivity()).unwrap_or_default();
+        let sensitivity = store
+            .map(|store| store.held_sensitivity())
+            .unwrap_or_default();
         drafts.push(FlowDraft {
             flow_key: format!("ai:{service_id}:{}", provider.to_lowercase()),
             kind: flow_kind::AI_PROVIDER,

@@ -423,7 +423,10 @@ mod tests {
             is_production: false,
         });
         assert_eq!(low.score, 0);
-        assert_eq!(low.factors, json!([{ "label": "Low severity", "points": 0 }]));
+        assert_eq!(
+            low.factors,
+            json!([{ "label": "Low severity", "points": 0 }])
+        );
     }
 
     #[test]

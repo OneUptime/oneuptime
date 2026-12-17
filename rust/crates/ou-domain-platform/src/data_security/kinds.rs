@@ -173,7 +173,11 @@ const fn cloud(
     }
 }
 
-const fn own(kind: &'static str, family: &'static str, content_scannable: bool) -> DataStoreKindInfo {
+const fn own(
+    kind: &'static str,
+    family: &'static str,
+    content_scannable: bool,
+) -> DataStoreKindInfo {
     DataStoreKindInfo {
         kind,
         provider: provider::SELF_MANAGED,
@@ -208,27 +212,153 @@ const fn declared(kind: &'static str) -> DataStoreKindInfo {
 
 /// `DATA_STORE_KINDS`.
 pub const DATA_STORE_KINDS: &[DataStoreKindInfo] = &[
-    cloud(kind::AWS_S3_BUCKET, provider::AWS, family::OBJECT_STORAGE, "AWS::S3::Bucket", true),
-    cloud(kind::AWS_RDS_INSTANCE, provider::AWS, family::DATABASE, "AWS::RDS::DBInstance", false),
-    cloud(kind::AWS_RDS_CLUSTER, provider::AWS, family::DATABASE, "AWS::RDS::DBCluster", false),
-    cloud(kind::AWS_RDS_SNAPSHOT, provider::AWS, family::SNAPSHOT, "AWS::RDS::DBSnapshot", false),
-    cloud(kind::AWS_DYNAMODB_TABLE, provider::AWS, family::DATABASE, "AWS::DynamoDB::Table", false),
-    cloud(kind::AWS_REDSHIFT_CLUSTER, provider::AWS, family::WAREHOUSE, "AWS::Redshift::Cluster", false),
-    cloud(kind::AWS_DOCUMENTDB_CLUSTER, provider::AWS, family::DATABASE, "AWS::DocDB::DBCluster", false),
-    cloud(kind::AWS_OPENSEARCH_DOMAIN, provider::AWS, family::SEARCH, "AWS::OpenSearchService::Domain", false),
-    cloud(kind::AWS_ELASTICACHE_CLUSTER, provider::AWS, family::CACHE, "AWS::ElastiCache::ReplicationGroup", false),
-    cloud(kind::AWS_EFS_FILE_SYSTEM, provider::AWS, family::FILE_SYSTEM, "AWS::EFS::FileSystem", false),
-    cloud(kind::AZURE_STORAGE_ACCOUNT, provider::AZURE, family::OBJECT_STORAGE, "Microsoft.Storage/storageAccounts", true),
-    cloud(kind::AZURE_SQL_DATABASE, provider::AZURE, family::DATABASE, "Microsoft.Sql/servers/databases", false),
-    cloud(kind::AZURE_COSMOSDB_ACCOUNT, provider::AZURE, family::DATABASE, "Microsoft.DocumentDB/databaseAccounts", false),
-    cloud(kind::AZURE_POSTGRESQL_SERVER, provider::AZURE, family::DATABASE, "Microsoft.DBforPostgreSQL/flexibleServers", false),
-    cloud(kind::AZURE_MYSQL_SERVER, provider::AZURE, family::DATABASE, "Microsoft.DBforMySQL/flexibleServers", false),
-    cloud(kind::GCP_STORAGE_BUCKET, provider::GCP, family::OBJECT_STORAGE, "gcs_bucket", true),
-    cloud(kind::GCP_CLOUDSQL_INSTANCE, provider::GCP, family::DATABASE, "cloudsql_database", false),
-    cloud(kind::GCP_BIGQUERY_DATASET, provider::GCP, family::WAREHOUSE, "bigquery_dataset", true),
-    cloud(kind::GCP_FIRESTORE_DATABASE, provider::GCP, family::DATABASE, "firestore_instance", false),
-    cloud(kind::GCP_SPANNER_INSTANCE, provider::GCP, family::DATABASE, "spanner_instance", false),
-    cloud(kind::GCP_BIGTABLE_INSTANCE, provider::GCP, family::DATABASE, "bigtable_table", false),
+    cloud(
+        kind::AWS_S3_BUCKET,
+        provider::AWS,
+        family::OBJECT_STORAGE,
+        "AWS::S3::Bucket",
+        true,
+    ),
+    cloud(
+        kind::AWS_RDS_INSTANCE,
+        provider::AWS,
+        family::DATABASE,
+        "AWS::RDS::DBInstance",
+        false,
+    ),
+    cloud(
+        kind::AWS_RDS_CLUSTER,
+        provider::AWS,
+        family::DATABASE,
+        "AWS::RDS::DBCluster",
+        false,
+    ),
+    cloud(
+        kind::AWS_RDS_SNAPSHOT,
+        provider::AWS,
+        family::SNAPSHOT,
+        "AWS::RDS::DBSnapshot",
+        false,
+    ),
+    cloud(
+        kind::AWS_DYNAMODB_TABLE,
+        provider::AWS,
+        family::DATABASE,
+        "AWS::DynamoDB::Table",
+        false,
+    ),
+    cloud(
+        kind::AWS_REDSHIFT_CLUSTER,
+        provider::AWS,
+        family::WAREHOUSE,
+        "AWS::Redshift::Cluster",
+        false,
+    ),
+    cloud(
+        kind::AWS_DOCUMENTDB_CLUSTER,
+        provider::AWS,
+        family::DATABASE,
+        "AWS::DocDB::DBCluster",
+        false,
+    ),
+    cloud(
+        kind::AWS_OPENSEARCH_DOMAIN,
+        provider::AWS,
+        family::SEARCH,
+        "AWS::OpenSearchService::Domain",
+        false,
+    ),
+    cloud(
+        kind::AWS_ELASTICACHE_CLUSTER,
+        provider::AWS,
+        family::CACHE,
+        "AWS::ElastiCache::ReplicationGroup",
+        false,
+    ),
+    cloud(
+        kind::AWS_EFS_FILE_SYSTEM,
+        provider::AWS,
+        family::FILE_SYSTEM,
+        "AWS::EFS::FileSystem",
+        false,
+    ),
+    cloud(
+        kind::AZURE_STORAGE_ACCOUNT,
+        provider::AZURE,
+        family::OBJECT_STORAGE,
+        "Microsoft.Storage/storageAccounts",
+        true,
+    ),
+    cloud(
+        kind::AZURE_SQL_DATABASE,
+        provider::AZURE,
+        family::DATABASE,
+        "Microsoft.Sql/servers/databases",
+        false,
+    ),
+    cloud(
+        kind::AZURE_COSMOSDB_ACCOUNT,
+        provider::AZURE,
+        family::DATABASE,
+        "Microsoft.DocumentDB/databaseAccounts",
+        false,
+    ),
+    cloud(
+        kind::AZURE_POSTGRESQL_SERVER,
+        provider::AZURE,
+        family::DATABASE,
+        "Microsoft.DBforPostgreSQL/flexibleServers",
+        false,
+    ),
+    cloud(
+        kind::AZURE_MYSQL_SERVER,
+        provider::AZURE,
+        family::DATABASE,
+        "Microsoft.DBforMySQL/flexibleServers",
+        false,
+    ),
+    cloud(
+        kind::GCP_STORAGE_BUCKET,
+        provider::GCP,
+        family::OBJECT_STORAGE,
+        "gcs_bucket",
+        true,
+    ),
+    cloud(
+        kind::GCP_CLOUDSQL_INSTANCE,
+        provider::GCP,
+        family::DATABASE,
+        "cloudsql_database",
+        false,
+    ),
+    cloud(
+        kind::GCP_BIGQUERY_DATASET,
+        provider::GCP,
+        family::WAREHOUSE,
+        "bigquery_dataset",
+        true,
+    ),
+    cloud(
+        kind::GCP_FIRESTORE_DATABASE,
+        provider::GCP,
+        family::DATABASE,
+        "firestore_instance",
+        false,
+    ),
+    cloud(
+        kind::GCP_SPANNER_INSTANCE,
+        provider::GCP,
+        family::DATABASE,
+        "spanner_instance",
+        false,
+    ),
+    cloud(
+        kind::GCP_BIGTABLE_INSTANCE,
+        provider::GCP,
+        family::DATABASE,
+        "bigtable_table",
+        false,
+    ),
     own(kind::POSTGRESQL, family::DATABASE, true),
     own(kind::MYSQL, family::DATABASE, true),
     own(kind::MONGODB, family::DATABASE, false),
@@ -240,7 +370,13 @@ pub const DATA_STORE_KINDS: &[DataStoreKindInfo] = &[
     own(kind::SNOWFLAKE, family::WAREHOUSE, false),
     own(kind::CLICKHOUSE, family::WAREHOUSE, false),
     own(kind::DATABRICKS, family::WAREHOUSE, false),
-    cloud(kind::AWS_ATHENA, provider::AWS, family::WAREHOUSE, "AWS::Glue::Database", false),
+    cloud(
+        kind::AWS_ATHENA,
+        provider::AWS,
+        family::WAREHOUSE,
+        "AWS::Glue::Database",
+        false,
+    ),
     own(kind::DATAVERSE, family::DATABASE, false),
     telemetry(kind::TELEMETRY_LOGS),
     telemetry(kind::TELEMETRY_TRACES),
@@ -412,7 +548,10 @@ pub fn declared_store_key(kind: &str) -> String {
 
 /// `tracedDatabaseDataStoreKey`: a database seen only in traces.
 pub fn traced_database_store_key(system: &str, address: &str, namespace: Option<&str>) -> String {
-    let key = format!("traced:{system}:{address}:{}", namespace.unwrap_or_default());
+    let key = format!(
+        "traced:{system}:{address}:{}",
+        namespace.unwrap_or_default()
+    );
     utf16_prefix(&key.to_lowercase(), MAX_KEY_LENGTH).to_string()
 }
 
@@ -476,7 +615,10 @@ const TAG_KEYS: [&str; 8] = [
 ];
 
 const ENVIRONMENT_WORDS: [(&str, &[&str]); 4] = [
-    (environment::PRODUCTION, &["prod", "production", "prd", "live"]),
+    (
+        environment::PRODUCTION,
+        &["prod", "production", "prd", "live"],
+    ),
     (
         environment::STAGING,
         &["staging", "stage", "stg", "preprod", "uat"],
@@ -588,10 +730,7 @@ mod tests {
             );
         }
         assert_eq!(exposure_check_of(kind::POSTGRESQL), ExposureCheck::None);
-        assert_eq!(
-            exposure_check_of(kind::OPENSEARCH),
-            ExposureCheck::Endpoint
-        );
+        assert_eq!(exposure_check_of(kind::OPENSEARCH), ExposureCheck::Endpoint);
         assert_eq!(
             kind_for_cloud_resource_type("AWS::S3::Bucket"),
             Some(kind::AWS_S3_BUCKET)

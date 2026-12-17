@@ -27,11 +27,11 @@ use ou_domain_platform::data_observability::store_scanner::{
     classify_sensitive_value, scan_due_data_stores, scan_single_data_store,
     server_database_host_guard, SCAN_STATUS_FAILED, SCAN_STATUS_SKIPPED, SCAN_STATUS_SUCCEEDED,
 };
+use ou_domain_platform::data_security::evaluator::evaluate_project;
 use ou_domain_platform::privacy_erasure::{
     process_security_user_erasure_requests, requeue_falsely_completed_user_erasure_requests,
 };
 use ou_domain_platform::security_data_hooks::security_record_hooks::get_erasure_tokens;
-use ou_domain_platform::data_security::evaluator::evaluate_project;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::slo_evaluator::evaluate_single_slo;
 use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};

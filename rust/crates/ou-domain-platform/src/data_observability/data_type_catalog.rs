@@ -1154,7 +1154,15 @@ pub const DATA_TYPE_CATALOG: &[DataTypeInfo] = &[
 /// number - as its ISO code (`DataTypeInfo.country`); none for one about anybody's.
 pub fn country_of_data_type(id: &str) -> Option<&'static str> {
     Some(match id {
-        "us-ssn" | "us-itin" | "us-ein" | "us-passport" | "us-drivers-license" | "us-bank-routing-number" | "us-medicare-mbi" | "us-dea-number" | "us-npi" => "US",
+        "us-ssn"
+        | "us-itin"
+        | "us-ein"
+        | "us-passport"
+        | "us-drivers-license"
+        | "us-bank-routing-number"
+        | "us-medicare-mbi"
+        | "us-dea-number"
+        | "us-npi" => "US",
         "uk-nino" | "uk-passport" | "uk-driving-licence" | "uk-sort-code" | "uk-nhs-number" => "GB",
         "ca-sin" => "CA",
         "mx-curp" | "mx-rfc" => "MX",

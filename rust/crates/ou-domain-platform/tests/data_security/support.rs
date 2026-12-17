@@ -227,10 +227,9 @@ impl Harness {
 
     /// The jobs queued so far, by name and what they are about; none of them any more.
     pub async fn take_jobs(&self) -> TestResult<Vec<(String, Value)>> {
-        let jobs: Vec<Value> =
-            sqlx::query_scalar(r#"DELETE FROM "ou_jobs" RETURNING "payload""#)
-                .fetch_all(&self.pool)
-                .await?;
+        let jobs: Vec<Value> = sqlx::query_scalar(r#"DELETE FROM "ou_jobs" RETURNING "payload""#)
+            .fetch_all(&self.pool)
+            .await?;
         let mut jobs: Vec<(String, Value)> = jobs
             .into_iter()
             .map(|job| {

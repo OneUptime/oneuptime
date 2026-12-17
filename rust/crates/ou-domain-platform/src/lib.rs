@@ -694,8 +694,9 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         registry.register_job(job_name, Arc::clone(&data_stores));
     }
 
-    let data_security: Arc<dyn DomainJobExecutor> =
-        Arc::new(data_security::executor::DataSecurityExecutor::new(deps.clone()));
+    let data_security: Arc<dyn DomainJobExecutor> = Arc::new(
+        data_security::executor::DataSecurityExecutor::new(deps.clone()),
+    );
     for job_name in data_security::executor::JOBS {
         registry.register_job(job_name, Arc::clone(&data_security));
     }

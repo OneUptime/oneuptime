@@ -60,7 +60,10 @@ pub fn is_same_posture_facts(wanted: &Value, stored: &Value) -> bool {
 
 /// `getChangedColumns`: the columns of `wanted` whose value `row` does not hold already. A
 /// posture is compared by its facts.
-pub fn changed_columns(wanted: &Map<String, Value>, row: &Map<String, Value>) -> Map<String, Value> {
+pub fn changed_columns(
+    wanted: &Map<String, Value>,
+    row: &Map<String, Value>,
+) -> Map<String, Value> {
     wanted
         .iter()
         .filter(|(column, value)| {
@@ -94,7 +97,10 @@ mod tests {
             &json!("2026-01-01T00:00:00.000Z"),
             &json!("2026-01-01T01:00:00+01:00")
         ));
-        assert!(!is_same_stored_value(&json!("eu-west-1"), &json!("eu-west-2")));
+        assert!(!is_same_stored_value(
+            &json!("eu-west-1"),
+            &json!("eu-west-2")
+        ));
         assert!(is_same_stored_value(
             &json!({ "a": [1, { "b": null }], "c": "x" }),
             &json!({ "c": "x", "a": [1.0, { "b": null }] })

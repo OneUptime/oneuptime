@@ -7,7 +7,9 @@ use ou_domain_platform::data_security::checks::{
     check_of, evaluate_checks, CheckInput, CheckResult, DATA_SECURITY_CHECKS,
 };
 use ou_domain_platform::data_security::grouping::{group_issues, GroupIssue, GroupStore};
-use ou_domain_platform::data_security::kinds::{exposure_check_of, infer_environment, ExposureCheck};
+use ou_domain_platform::data_security::kinds::{
+    exposure_check_of, infer_environment, ExposureCheck,
+};
 use ou_domain_platform::data_security::posture::{exposure_of, Posture};
 use ou_domain_platform::data_security::risk::{
     region_matches, residency_violations, risk_score, store_sensitivity, subject_countries,
@@ -113,9 +115,7 @@ fn a_store_is_judged_as_node_judges_it() -> TestResult {
                 is_ai_data: input["isAiData"] == json!(true),
                 residency_violations: violations(&input["residencyViolations"]),
                 plaintext_password_fields: strings(&input["plaintextPasswordFields"]),
-                new_personal_data_columns: input
-                    .get("newPersonalDataColumns")
-                    .map(strings),
+                new_personal_data_columns: input.get("newPersonalDataColumns").map(strings),
                 now,
             },
             &HashSet::new(),
@@ -230,7 +230,11 @@ fn names_and_regions_are_read_as_node_reads_them() -> TestResult {
     let node = node()?;
     for case in list(&node, "environments") {
         let tags = case[1].as_object().cloned().unwrap_or_default();
-        assert_eq!(infer_environment(text(&case[0]), &tags), text(&case[2]), "{case}");
+        assert_eq!(
+            infer_environment(text(&case[0]), &tags),
+            text(&case[2]),
+            "{case}"
+        );
     }
     for case in list(&node, "regions") {
         assert_eq!(
@@ -257,7 +261,11 @@ fn names_and_regions_are_read_as_node_reads_them() -> TestResult {
             data_categories: strings(&case[1]["dataCategories"]),
             subject_countries: strings(&case[1]["subjectCountries"]),
         };
-        assert_eq!(residency_violations(&rules, &store), violations(&case[2]), "{case}");
+        assert_eq!(
+            residency_violations(&rules, &store),
+            violations(&case[2]),
+            "{case}"
+        );
     }
     Ok(())
 }

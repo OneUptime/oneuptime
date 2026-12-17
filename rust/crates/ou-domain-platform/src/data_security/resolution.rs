@@ -244,10 +244,8 @@ impl ResolutionDetails {
 
     /// The same, naming the response action that fixed it and who took it.
     pub fn by_response_action(mut self, pending: &PendingResolution) -> Self {
-        self.fields.insert(
-            "responseAction".to_string(),
-            json!(pending.response_action),
-        );
+        self.fields
+            .insert("responseAction".to_string(), json!(pending.response_action));
         if let Some(user_id) = &pending.user_id {
             self.fields.insert("userId".to_string(), json!(user_id));
         }
@@ -369,7 +367,10 @@ mod tests {
             })
         );
         assert!(details.regression().is_none());
-        assert_eq!(ResolutionDetails::read(Some(&json!([1]))), ResolutionDetails::default());
+        assert_eq!(
+            ResolutionDetails::read(Some(&json!([1]))),
+            ResolutionDetails::default()
+        );
     }
 
     #[test]

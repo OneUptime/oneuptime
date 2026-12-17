@@ -320,8 +320,7 @@ fn matches_filter(record: &RuleFacts, filter: &Map<String, Value>) -> bool {
             return matches_legacy(record, &with_only(field, Value::Array(ids))).unwrap_or(false);
         }
         for id in ids {
-            let Some(matches) =
-                matches_legacy(record, &with_only(field, Value::Array(vec![id])))
+            let Some(matches) = matches_legacy(record, &with_only(field, Value::Array(vec![id])))
             else {
                 return false;
             };
@@ -396,10 +395,7 @@ mod tests {
     #[test]
     fn a_legacy_rule_matches_on_every_column_it_sets() {
         let asset = asset();
-        assert_eq!(
-            rule_matches(&asset, &rule(json!({}))),
-            Some(true)
-        );
+        assert_eq!(rule_matches(&asset, &rule(json!({}))), Some(true));
         assert_eq!(
             rule_matches(&asset, &rule(json!({"nameRegexPattern": "^ORD"}))),
             Some(true)
@@ -441,9 +437,15 @@ mod tests {
         };
         let matches = |value: Value| rule_matches(&store, &rule(value));
         assert_eq!(matches(json!({"cloudTagPattern": "^team="})), Some(true));
-        assert_eq!(matches(json!({"cloudTagPattern": "=staging$"})), Some(false));
+        assert_eq!(
+            matches(json!({"cloudTagPattern": "=staging$"})),
+            Some(false)
+        );
         // Nothing to match a pattern with: no match, but for a rule that asks nothing of it.
-        assert_eq!(matches(json!({"descriptionRegexPattern": "a"})), Some(false));
+        assert_eq!(
+            matches(json!({"descriptionRegexPattern": "a"})),
+            Some(false)
+        );
         assert_eq!(matches(json!({"descriptionRegexPattern": ""})), Some(true));
     }
 

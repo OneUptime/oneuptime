@@ -99,12 +99,20 @@ pub fn classify_sensitive_value(value: &str, column_name: &str) -> Vec<Sensitive
 
     // 1. Private key material
     if trimmed.contains("-----BEGIN ") && trimmed.contains("PRIVATE KEY-----") {
-        hit(&mut hits, "private-key", "-----BEGIN *** PRIVATE KEY-----".to_string());
+        hit(
+            &mut hits,
+            "private-key",
+            "-----BEGIN *** PRIVATE KEY-----".to_string(),
+        );
     }
 
     // 2. AWS Access Key ID (`AKIA` / `ASIA` + 16 uppercase alnum)
     if let Some(key) = find_aws_access_key(trimmed) {
-        hit(&mut hits, "aws-access-key-id", format!("{}************{}", &key[..4], &key[16..]));
+        hit(
+            &mut hits,
+            "aws-access-key-id",
+            format!("{}************{}", &key[..4], &key[16..]),
+        );
     }
 
     // 3. JWT (`eyJ...eyJ...sig`)
@@ -115,7 +123,11 @@ pub fn classify_sensitive_value(value: &str, column_name: &str) -> Vec<Sensitive
     // 4. Credit card number (13-19 digits passing Luhn)
     if let Some(cc) = find_credit_card(trimmed) {
         let last4 = &cc[cc.len() - 4..];
-        hit(&mut hits, "credit-card-number", format!("****-****-****-{last4}"));
+        hit(
+            &mut hits,
+            "credit-card-number",
+            format!("****-****-****-{last4}"),
+        );
     }
 
     // 5. US Social Security Number (`NNN-NN-NNNN`, or 9 digits in an ssn-named column)

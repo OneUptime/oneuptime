@@ -17,8 +17,8 @@ use super::evaluator::evaluate_project;
 use super::grouper::Grouper;
 use super::integrations::send_held_notice;
 use super::jobs::{
-    queue_discovery, queue_evaluation, HeldOwnerNotice, DISCOVER_PROJECT_JOB,
-    EVALUATE_PROJECT_JOB, GROUP_ISSUES_JOB, NOTIFY_OWNERS_JOB,
+    queue_discovery, queue_evaluation, HeldOwnerNotice, DISCOVER_PROJECT_JOB, EVALUATE_PROJECT_JOB,
+    GROUP_ISSUES_JOB, NOTIFY_OWNERS_JOB,
 };
 use super::schedules::{discovery_projects, evaluation_projects};
 use async_trait::async_trait;
@@ -124,7 +124,10 @@ impl DomainJobExecutor for DataSecurityExecutor {
         match spec.name {
             DISCOVER_JOB => {
                 if self.are_data_stores_off().await {
-                    return Ok(done(0, "Data Security and Data Observability are off".into()));
+                    return Ok(done(
+                        0,
+                        "Data Security and Data Observability are off".into(),
+                    ));
                 }
                 let projects = discovery_projects(pool)
                     .await
@@ -133,7 +136,10 @@ impl DomainJobExecutor for DataSecurityExecutor {
                     queue_discovery(&pool, id).await
                 })
                 .await;
-                Ok(done(queued, format!("Queued the discovery of {queued} projects")))
+                Ok(done(
+                    queued,
+                    format!("Queued the discovery of {queued} projects"),
+                ))
             }
             EVALUATE_ALL_JOB => {
                 if self.is_data_security_off().await {
