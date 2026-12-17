@@ -23,6 +23,11 @@ const AGGREGATIONS: [&str; 10] = [
     "Max", "Min", "Sum", "Avg", "Count", "P50", "P75", "P90", "P95", "P99",
 ];
 
+/// Whether `name` is one of [`AGGREGATIONS`].
+pub(super) fn is_aggregation(name: &str) -> bool {
+    AGGREGATIONS.contains(&name)
+}
+
 /// The most series one grouped read hands back, the highest peak first.
 const MAX_SERIES: usize = 10;
 
@@ -74,7 +79,7 @@ pub(super) async fn query_metrics(
         .ok_or_else(|| ToolError::bad_data(METRIC_NAME_REQUIRED))?;
     let window = args.time_range(24, 30)?;
     let requested = args.string("aggregationType");
-    if let Some(requested) = requested.filter(|requested| !AGGREGATIONS.contains(requested)) {
+    if let Some(requested) = requested.filter(|requested| !is_aggregation(requested)) {
         return Err(ToolError::bad_data(format!(
             "Invalid aggregationType: {requested}"
         )));
@@ -103,17 +108,33 @@ pub(super) async fn query_metrics(
         .collect();
 
     if !plan.group_by.is_empty() {
-        return grouped(
+        let grouped = read_grouped(
             read,
-            metric,
             &chosen.aggregation,
             &query,
-            &plan.group_by,
+            plan.group_by,
             interval,
             window,
-            plan_note,
         )
-        .await;
+        .await?;
+        let mut result = serialize_rows(&grouped.rows(), HIDE_ALL);
+        let notes: Vec<String> = plan_note
+            .into_iter()
+            .chain([grouped.description()])
+            .chain(interval.calendar_note())
+            .collect();
+        result.text = format!("{}\n{}", result.text, notes.join("\n"));
+        result.is_truncated |= grouped.is_cut;
+        return Ok(ToolOutput::of(
+            result,
+            format!(
+                "{}({metric}) by {}, {}",
+                chosen.aggregation,
+                grouped.by(),
+                window_words(window.start, window.end)
+            ),
+            CitationTarget::page("Metrics"),
+        ));
     }
 
     let answer = aggregate(read, &chosen.aggregation, &query, window, Value::Null).await?;
@@ -151,7 +172,7 @@ pub(super) async fn query_metrics(
 /// One series of a grouped read: the attributes it is of, and its value in each bucket; none in a
 /// bucket without data.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Series {
+struct Series {
     attributes: Vec<String>,
     label: String,
     points: Vec<(DateTime<Utc>, Option<f64>)>,
@@ -208,7 +229,7 @@ fn short_number(value: Option<f64>) -> String {
 
 /// The series of a read's rows (`toSeries`), the highest peak first: a bucket no data point was
 /// counted in is one without data, whatever it was filled with.
-pub(super) fn series_of(
+fn series_of(
     values: &[Map<String, Value>],
     counts: &[Map<String, Value>],
     group_by: &[String],
@@ -280,18 +301,30 @@ pub(super) fn series_of(
     all
 }
 
-/// A read of one series per value of `group_by` (`readGroupedQueryMetrics`), each a line.
-#[allow(clippy::too_many_arguments)]
-async fn grouped(
-    read: Reader<'_>,
-    metric: &str,
-    aggregation: &str,
-    query: &Map<String, Value>,
-    group_by: &[String],
+/// A metric read as one series for each value of some attributes (`GroupedMetricRead`).
+#[derive(Debug)]
+pub(super) struct GroupedRead {
+    /// The series with the highest peaks, the highest first.
+    series: Vec<Series>,
+    /// How many series there are.
+    total: usize,
+    /// Whether some of them, or some of their buckets, are left out.
+    pub(super) is_cut: bool,
+    group_by: Vec<String>,
     interval: Interval,
     window: TimeRange,
-    plan_note: Vec<String>,
-) -> Result<ToolOutput, ToolError> {
+}
+
+/// Reads what `query` matches as one series for each value of `group_by`
+/// (`GroupedMetricSeries.read`).
+pub(super) async fn read_grouped(
+    read: Reader<'_>,
+    aggregation: &str,
+    query: &Map<String, Value>,
+    group_by: Vec<String>,
+    interval: Interval,
+    window: TimeRange,
+) -> Result<GroupedRead, ToolError> {
     let limit = MAX_SERIES as i64 * (interval.buckets_in(window) + 1);
     let request = json!({
         "aggregationInterval": interval.name(),
@@ -308,7 +341,7 @@ async fn grouped(
     let mut series = series_of(
         &rows_of(&values, "data"),
         &rows_of(&counts, "data"),
-        group_by,
+        &group_by,
     );
     series.truncate(MAX_SERIES);
     let total = values
@@ -321,77 +354,66 @@ async fn grouped(
     let hit_limit = [&values, &counts]
         .iter()
         .any(|answer| answer.get("truncated").and_then(Value::as_bool) == Some(true));
-    let is_cut = total > series.len() || hit_limit;
-
-    let rows: Vec<Row> = series.iter().map(Series::row).collect();
-    let mut result = serialize_rows(&rows, HIDE_ALL);
-    let notes: Vec<String> = plan_note
-        .into_iter()
-        .chain([describe_read(
-            series.len(),
-            total,
-            is_cut,
-            group_by,
-            interval,
-            window,
-        )])
-        .chain(interval.calendar_note())
-        .collect();
-    result.text = format!("{}\n{}", result.text, notes.join("\n"));
-    result.is_truncated |= is_cut;
-
-    // The keys the series differ in: "state", not "state, cpu.mode".
-    let differs: Vec<&str> = group_by
-        .iter()
-        .enumerate()
-        .filter(|(at, _)| {
-            series
-                .iter()
-                .any(|series| !series.attributes[*at].is_empty())
-        })
-        .map(|(_, key)| key.as_str())
-        .collect();
-    let by = match differs.is_empty() {
-        true => group_by.join(", "),
-        false => differs.join(", "),
-    };
-    Ok(ToolOutput::of(
-        result,
-        format!(
-            "{aggregation}({metric}) by {by}, {}",
-            window_words(window.start, window.end)
-        ),
-        CitationTarget::page("Metrics"),
-    ))
+    Ok(GroupedRead {
+        is_cut: total > series.len() || hit_limit,
+        series,
+        total,
+        group_by,
+        interval,
+        window,
+    })
 }
 
-/// What an agent is told of a grouped read (`describeRead`): which series these are, and what
-/// each value of a trend is.
-fn describe_read(
-    shown: usize,
-    total: usize,
-    is_cut: bool,
-    group_by: &[String],
-    interval: Interval,
-    window: TimeRange,
-) -> String {
-    let by = group_by.join(", ");
-    if shown == 0 {
-        return format!("No data points matched, so there is no series by {by}. Missing data is not evidence of health.");
+impl GroupedRead {
+    /// A line for each series.
+    pub(super) fn rows(&self) -> Vec<Row> {
+        self.series.iter().map(Series::row).collect()
     }
-    let mut said = format!("{shown} series by {by}, the highest peak first.");
-    if total > shown {
-        said.push_str(&format!(" {total} matched; these are the {shown} with the highest peak - filter attributes to see the others."));
+
+    /// The attributes the series differ in (`getShownGroupBy`): "state", not "state, cpu.mode".
+    pub(super) fn by(&self) -> String {
+        let differs: Vec<&str> = self
+            .group_by
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| {
+                self.series
+                    .iter()
+                    .any(|series| !series.attributes[*at].is_empty())
+            })
+            .map(|(_, key)| key.as_str())
+            .collect();
+        match differs.is_empty() {
+            true => self.group_by.join(", "),
+            false => differs.join(", "),
+        }
     }
-    said.push_str(&format!(
-        " Each trend lists one value per {} bucket from {}, oldest first ({TREND_GAP} = no data in that bucket).",
-        interval.words(),
-        iso(window.start)
-    ));
-    if is_cut && total <= shown {
-        said.push_str(" The read reached its row limit, so some buckets may be missing: use a shorter window.");
+
+    /// What an agent is told of them (`describeRead`): which series these are, and what each
+    /// value of one is.
+    pub(super) fn description(&self) -> String {
+        let by = self.group_by.join(", ");
+        let shown = self.series.len();
+        if shown == 0 {
+            return format!("No data points matched, so there is no series by {by}. Missing data is not evidence of health.");
+        }
+        let mut said = format!("{shown} series by {by}, the highest peak first.");
+        if self.total > shown {
+            said.push_str(&format!(" {} matched; these are the {shown} with the highest peak - filter attributes to see the others.", self.total));
+        }
+        said.push_str(&match self.interval {
+            Interval::Total => " Each value covers the whole window.".to_owned(),
+            interval => format!(
+                " Each trend lists one value per {} bucket from {}, oldest first ({TREND_GAP} = no data in that bucket).",
+                interval.words(),
+                iso(self.window.start)
+            ),
+        });
+        if self.is_cut && self.total <= shown {
+            said.push_str(" The read reached its row limit, so some buckets may be missing: use a shorter window.");
+        }
+        said
     }
-    said
 }
 
 #[cfg(test)]
