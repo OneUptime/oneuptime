@@ -21,7 +21,7 @@ use crate::network_controller_device_add::{
     DEVICE_ADD_PROBE_NOT_ATTACHABLE,
 };
 use crate::network_import::model::ImportSource;
-use crate::network_import::routes::NetworkWork;
+use crate::network_import::routes::{assert_can_run_rule, NetworkWork};
 use crate::network_parity::{
     has_appliance_reported_in_7d, host_log_file_name, ip_matches_cidr, matches_network_pattern,
     parse_delete_empty_site_ids, query_host_log_session_lines_from_clickhouse,
@@ -30,6 +30,7 @@ use crate::network_parity::{
     validate_appliance_serial, TrafficUsageApplianceRow, DELETE_EMPTY_SITES_REFUSED_MESSAGE,
     NETWORK_SITE_DELETE_PERMISSIONS,
 };
+use crate::shown_image_access::{build_pg_service, enrich_props_for_project};
 use crate::state::{CoreDomainState, NetworkDiscoveryImportRecord, ResourceAiAgentRecord};
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
@@ -697,6 +698,130 @@ fn asks_for_monitors(payload: &Map<String, Value>) -> bool {
         == Some("MonitorTemplate")
 }
 
+/// Refuses a caller who may read no record of `table_name`, as a read with the caller's props
+/// refuses them in Node (`TablePermission.checkTableLevelPermissions`).
+fn assert_can_read(table_name: &str, props: &InteractionProps) -> Result<(), DomainError> {
+    let table = find_table(table_name)
+        .ok_or_else(|| DomainError::Internal(format!("No table {table_name} is known.")))?;
+    let permissions = ModelPermissions::for_table(table);
+    Ok(check_table_level_permissions(
+        &permissions,
+        props,
+        DatabaseRequestType::Read,
+    )?)
+}
+
+/// Refuses a caller who may not see the record `id` of `table_name`: `not_found`, as Node's
+/// read of it with the caller's props has it, its labels and owners narrowing who may. A store
+/// with no Postgres asks for the table alone.
+async fn assert_can_see(
+    state: &CoreDomainState,
+    table_name: &str,
+    id: &str,
+    project_id: &str,
+    props: &InteractionProps,
+    not_found: &str,
+) -> Result<(), DomainError> {
+    assert_can_read(table_name, props)?;
+    let (Some(pool), Some(table)) = (state.store.pg_pool(), find_table(table_name)) else {
+        return Ok(());
+    };
+    let enriched = enrich_props_for_project(pool, props, project_id).await?;
+    let config = &state.config;
+    let service = build_pg_service(
+        pool,
+        &config.encryption_secret,
+        config.previous_encryption_secret.as_deref(),
+        config.billing_enabled,
+    );
+    let mut query = Map::new();
+    query.insert("_id".to_string(), json!(id));
+    query.insert("projectId".to_string(), json!(project_id));
+    let mut select = Map::new();
+    select.insert("_id".to_string(), Value::Bool(true));
+    let found = service
+        .find_by(table, query, Some(&select), None, 0, 1, &enriched, false)
+        .await?;
+    if found.rows.is_empty() {
+        return Err(DomainError::NotFound(not_found.to_string()));
+    }
+    Ok(())
+}
+
+/// The kinds of resource an AI agent runs for (`AiResourceType`), each with its table.
+const RESOURCE_AI_TABLES: &[(&str, &str)] = &[
+    ("dockerhost", "DockerHost"),
+    ("podmanhost", "PodmanHost"),
+    ("dockerswarmcluster", "DockerSwarmCluster"),
+    ("proxmoxcluster", "ProxmoxCluster"),
+    ("vmwarevcenter", "VMwareVCenter"),
+    ("cephcluster", "CephCluster"),
+    ("databaseserver", "DatabaseServer"),
+    ("host", "Host"),
+    ("awsaccount", "CloudAccount"),
+    ("azuresubscription", "CloudAccount"),
+    ("googlecloudproject", "CloudAccount"),
+    ("cloudaccount", "CloudAccount"),
+    ("openstackcloud", "OpenStackCloud"),
+    ("xcpngpool", "XcpNgPool"),
+];
+
+/// The table of a kind of resource, whichever way the kind was spelled.
+fn resource_ai_table(resource_type: &str) -> Option<&'static str> {
+    let wanted = resource_type.replace(['-', '_', ' '], "").to_lowercase();
+    RESOURCE_AI_TABLES
+        .iter()
+        .find(|(kind, _)| *kind == wanted)
+        .map(|(_, table)| *table)
+}
+
+/// Refuses a caller who may not see the resource an AI agent runs for, or may not change it
+/// when they ask for what changes it (`ResourceAiAccessAPI`).
+async fn assert_can_reach_resource(
+    state: &CoreDomainState,
+    resource_type: &str,
+    resource_id: &str,
+    project_id: &str,
+    props: &InteractionProps,
+    op: DatabaseRequestType,
+) -> Result<(), DomainError> {
+    let table = resource_ai_table(resource_type).ok_or_else(|| {
+        DomainError::BadData("OneUptime runs no AI agent for this kind of resource.".to_string())
+    })?;
+    check_dynamic_model_permission(table, props, op)?;
+    assert_can_see(
+        state,
+        table,
+        resource_id,
+        project_id,
+        props,
+        "This resource was not found.",
+    )
+    .await
+}
+
+/// Refuses a person who may not hide discovered devices from the topology map, or show hidden
+/// ones again (`DiscoveredDevices.assertCanChangeMap`).
+fn assert_can_change_map(props: &InteractionProps, hides: bool) -> Result<(), DomainError> {
+    let table = find_table("NetworkTopologySuppression")
+        .ok_or_else(|| DomainError::Internal("No hidden devices are kept here.".to_string()))?;
+    let (op, refusal) = if hides {
+        (
+            DatabaseRequestType::Create,
+            "You may not hide devices from this project's topology map.",
+        )
+    } else {
+        (
+            DatabaseRequestType::Delete,
+            "You may not show hidden devices on this project's topology map again.",
+        )
+    };
+    refused_as(
+        check_table_level_permissions(&ModelPermissions::for_table(table), props, op),
+        refusal,
+    )
+}
+
 /// A person of the project who may connect, test and read its cloud accounts.
 fn assert_can_operate_cloud(props: &InteractionProps, project_id: &str) -> Result<(), DomainError> {
     let update = CLOUD_CONNECTION.names(DatabaseRequestType::Update);
@@ -762,7 +887,22 @@ async fn network_device_refresh(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let did = parse_uuid(&device_id, "Invalid networkDeviceId.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        &NETWORK_DEVICE.names(DatabaseRequestType::Update),
+        "Refreshing a network device needs permission to edit network devices.",
+    )?;
+    assert_can_see(
+        &state,
+        "NetworkDevice",
+        &did,
+        &project_id,
+        &props,
+        "This network device does not exist.",
+    )
+    .await?;
 
     if let (Some(pool), Ok(pid), Ok(dev_uuid)) = (
         state.store.pg_pool(),
@@ -906,7 +1046,17 @@ async fn network_device_untied_monitors(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let did = parse_uuid(&device_id, "Invalid networkDeviceId.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_see(
+        &state,
+        "NetworkDevice",
+        &did,
+        &project_id,
+        &props,
+        "This network device does not exist.",
+    )
+    .await?;
+    assert_can_read("Monitor", &props)?;
     let _device = state
         .store
         .get_network_device(&project_id, &did)
@@ -929,7 +1079,17 @@ async fn network_device_watching_monitors(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let did = parse_uuid(&device_id, "Invalid networkDeviceId.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_see(
+        &state,
+        "NetworkDevice",
+        &did,
+        &project_id,
+        &props,
+        "This network device does not exist.",
+    )
+    .await?;
+    assert_can_read("Monitor", &props)?;
     let _device = state
         .store
         .get_network_device(&project_id, &did)
@@ -954,7 +1114,8 @@ async fn network_device_topology(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("NetworkDevice", &props)?;
     let devices = state.store.list_network_devices(&project_id).await?;
     let mut edges = Vec::new();
     for d in &devices {
@@ -975,7 +1136,8 @@ async fn network_device_latency_matrix(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("NetworkDevice", &props)?;
     let matrix = state.store.get_network_latency_matrix(&project_id).await?;
     Ok(Json(matrix))
 }
@@ -986,7 +1148,8 @@ async fn network_device_summary(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("NetworkDevice", &props)?;
     let devices = state.store.list_network_devices(&project_id).await?;
     let devices_up = devices.iter().filter(|d| d.status == "Up").count();
     let devices_down = devices.iter().filter(|d| d.status == "Down").count();
@@ -1029,7 +1192,8 @@ async fn network_device_overview(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("NetworkDevice", &props)?;
 
     if let (Some(pool), Ok(pid)) = (state.store.pg_pool(), Uuid::parse_str(&project_id)) {
         let device_rows = sqlx::query(
@@ -1237,7 +1401,9 @@ async fn network_site_children(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("NetworkSite", &props)?;
     let parent_id_raw = payload
         .get("siteId")
         .or_else(|| payload.get("parentSiteId"))
@@ -1528,7 +1694,9 @@ async fn network_site_map(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("NetworkSite", &props)?;
     let mode = payload
         .get("mode")
         .and_then(Value::as_str)
@@ -1677,7 +1845,9 @@ async fn network_site_search(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("NetworkSite", &props)?;
     let q = payload
         .get("query")
         .and_then(Value::as_str)
@@ -1812,7 +1982,8 @@ async fn network_site_maintenance_windows(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("NetworkSite", &props)?;
     let sites = state.store.list_network_sites(&project_id).await?;
     let active: Vec<Value> = sites
         .into_iter()
@@ -1828,7 +1999,8 @@ async fn network_site_summary(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("NetworkSite", &props)?;
 
     if let (Some(pool), Ok(pid)) = (state.store.pg_pool(), Uuid::parse_str(&project_id)) {
         let rows = sqlx::query(
@@ -1899,7 +2071,8 @@ async fn network_site_device_counts(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("NetworkSite", &props)?;
 
     if let (Some(pool), Ok(pid)) = (state.store.pg_pool(), Uuid::parse_str(&project_id)) {
         let rows: Vec<(Uuid, i64)> = sqlx::query_as(
@@ -1944,7 +2117,8 @@ async fn network_site_empty_sites(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("NetworkSite", &props)?;
     let empty: Vec<Value> = state
         .store
         .list_empty_network_sites(&project_id)
@@ -2375,7 +2549,8 @@ async fn discovered_device_list(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read_discovered_devices(&props)?;
     let devices = state.store.list_discovered_devices(&project_id).await?;
     Ok(Json(json!({ "devices": devices })))
 }
@@ -2386,7 +2561,8 @@ async fn discovered_device_ids(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read_discovered_devices(&props)?;
     let ids: Vec<String> = state
         .store
         .list_discovered_devices(&project_id)
@@ -2405,7 +2581,10 @@ async fn discovered_device_set_hidden(
     hidden: bool,
     all: bool,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_can_read_discovered_devices(&props)?;
+    assert_can_change_map(&props, hidden)?;
     let target_ids: HashSet<String> = payload
         .get("ids")
         .and_then(Value::as_array)
@@ -2645,7 +2824,10 @@ async fn traffic_usage_appliances(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("NetworkDevice", &props)?;
+    assert_can_read("NetworkControllerConnection", &props)?;
     let target_device_id = payload
         .get("networkDeviceId")
         .and_then(Value::as_str)
@@ -2748,6 +2930,16 @@ async fn traffic_link_appliance(
         .unwrap_or("");
     let serial = validate_appliance_serial(raw_serial)?;
 
+    check_model_permissions(&NETWORK_DEVICE, &props, DatabaseRequestType::Update)?;
+    assert_can_see(
+        &state,
+        "NetworkDevice",
+        &device_id,
+        &project_id,
+        &props,
+        "Network device not found",
+    )
+    .await?;
     let mut device = state
         .store
         .get_network_device(&project_id, &device_id)
@@ -2834,7 +3026,8 @@ async fn traffic_unlink_appliance(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, true).await?;
     let device_id = parse_uuid(
         payload
             .get("networkDeviceId")
@@ -2842,6 +3035,16 @@ async fn traffic_unlink_appliance(
             .ok_or_else(|| DomainError::BadData("networkDeviceId is required.".to_string()))?,
         "Invalid networkDeviceId.",
     )?;
+    check_model_permissions(&NETWORK_DEVICE, &props, DatabaseRequestType::Update)?;
+    assert_can_see(
+        &state,
+        "NetworkDevice",
+        &device_id,
+        &project_id,
+        &props,
+        "Network device not found",
+    )
+    .await?;
     let mut device = state
         .store
         .get_network_device(&project_id, &device_id)
@@ -2913,7 +3116,14 @@ async fn run_site_assignment_rule(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let rid = parse_uuid(&rule_id, "Invalid ruleId.")?;
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_can_run_rule(
+        &props,
+        "NetworkSiteAssignmentRule",
+        "site assignment rules",
+        false,
+    )?;
     let overwrite_existing = read_boolean_flag(&payload, "overwriteExisting")?;
 
     if let (Some(pool), Ok(pid), Ok(rule_uuid)) = (
@@ -3093,7 +3303,13 @@ async fn run_label_rule(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let rid = parse_uuid(&rule_id, "Invalid ruleId.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_can_run_rule(
+        &props,
+        "NetworkDeviceLabelRule",
+        "network device label rules",
+        false,
+    )?;
 
     if let (Some(pool), Ok(pid), Ok(rule_uuid)) = (
         state.store.pg_pool(),
@@ -3234,6 +3450,12 @@ async fn run_auto_import_rule(
     let rid = parse_uuid(&rule_id, "Invalid Rule ID.")?;
     let (project_id, props, payload) =
         auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_can_run_rule(
+        &props,
+        "NetworkDeviceAutoImportRule",
+        "auto-import rules",
+        true,
+    )?;
     let dry_run = read_boolean_flag(&payload, "dryRun")?;
 
     if let Some(work) = NetworkWork::of(&state, &project_id, &props).await? {
@@ -3276,7 +3498,8 @@ async fn inventory_overview(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("InventoryItem", &props)?;
     let hosts = state.store.list_hosts(&project_id).await?;
     let devices = state.store.list_network_devices(&project_id).await?;
     let sites = state.store.list_network_sites(&project_id).await?;
@@ -3391,7 +3614,8 @@ async fn inventory_placement_options(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("InventoryItem", &props)?;
     let sites = state.store.list_network_sites(&project_id).await?;
     let options: Vec<Value> = sites
         .into_iter()
@@ -3406,7 +3630,8 @@ async fn host_needs_attention(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("Host", &props)?;
     let (hosts, is_truncated) = state
         .store
         .list_hosts_needing_attention(&project_id)
@@ -3425,7 +3650,9 @@ async fn host_cloud_machine(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let hid = parse_uuid(&id, "Invalid host ID.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_see(&state, "Host", &hid, &project_id, &props, "Host not found.").await?;
+    assert_can_read("CloudResource", &props)?;
     let _host = state
         .store
         .get_host(&project_id, &hid)
@@ -3472,7 +3699,9 @@ async fn host_of_cloud_resource(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let crid = parse_uuid(&cloud_resource_id, "Invalid cloudResourceId.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    assert_can_read("CloudResource", &props)?;
+    assert_can_read("Host", &props)?;
     let host = state
         .store
         .get_host_of_cloud_resource(&project_id, &crid)
@@ -3487,8 +3716,17 @@ async fn host_log_session_lines(
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     let sid = parse_uuid(&id, "Invalid host log session ID.")?;
-    let (project_id, _, _) =
+    let (project_id, props, _) =
         auth_project_request(&state, &headers, qp, &Bytes::new(), false).await?;
+    assert_can_see(
+        &state,
+        "HostLogSession",
+        &sid,
+        &project_id,
+        &props,
+        "Host log session not found.",
+    )
+    .await?;
     let session = state
         .store
         .get_host_log_session(&project_id, &sid)
@@ -4003,7 +4241,8 @@ async fn k8s_ai_access_status(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, false).await?;
     let cluster_id = parse_uuid(
         payload
             .get("clusterId")
@@ -4011,6 +4250,15 @@ async fn k8s_ai_access_status(
             .ok_or_else(|| DomainError::BadData("clusterId is required.".to_string()))?,
         "Invalid clusterId.",
     )?;
+    assert_can_see(
+        &state,
+        "KubernetesCluster",
+        &cluster_id,
+        &project_id,
+        &props,
+        "Kubernetes cluster not found.",
+    )
+    .await?;
     if let Some(pool) = state.store.pg_pool() {
         let pid = Uuid::parse_str(&project_id)
             .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
@@ -4113,7 +4361,8 @@ async fn k8s_ai_access_test(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, true).await?;
     let cluster_id = parse_uuid(
         payload
             .get("clusterId")
@@ -4121,6 +4370,16 @@ async fn k8s_ai_access_test(
             .ok_or_else(|| DomainError::BadData("clusterId is required.".to_string()))?,
         "Invalid clusterId.",
     )?;
+    assert_can_see(
+        &state,
+        "KubernetesCluster",
+        &cluster_id,
+        &project_id,
+        &props,
+        "Kubernetes cluster not found.",
+    )
+    .await?;
+    check_dynamic_model_permission("KubernetesCluster", &props, DatabaseRequestType::Update)?;
     let results = state
         .cloud_client
         .run_ai_access_test(&project_id, "kubernetes-cluster", &cluster_id)
@@ -4189,7 +4448,8 @@ async fn k8s_ai_access_logs(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, false).await?;
     let cluster_id = parse_uuid(
         payload
             .get("clusterId")
@@ -4197,6 +4457,15 @@ async fn k8s_ai_access_logs(
             .ok_or_else(|| DomainError::BadData("clusterId is required.".to_string()))?,
         "Invalid clusterId.",
     )?;
+    assert_can_see(
+        &state,
+        "KubernetesCluster",
+        &cluster_id,
+        &project_id,
+        &props,
+        "Kubernetes cluster not found.",
+    )
+    .await?;
     let (investigations, fixes) = if let Some(pool) = state.store.pg_pool() {
         let pid = Uuid::parse_str(&project_id)
             .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
@@ -4217,7 +4486,8 @@ async fn k8s_ai_access_insights(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, false).await?;
     let cluster_id = parse_uuid(
         payload
             .get("clusterId")
@@ -4225,6 +4495,15 @@ async fn k8s_ai_access_insights(
             .ok_or_else(|| DomainError::BadData("clusterId is required.".to_string()))?,
         "Invalid clusterId.",
     )?;
+    assert_can_see(
+        &state,
+        "KubernetesCluster",
+        &cluster_id,
+        &project_id,
+        &props,
+        "Kubernetes cluster not found.",
+    )
+    .await?;
     let insights = if let Some(pool) = state.store.pg_pool() {
         let pid = Uuid::parse_str(&project_id)
             .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
@@ -6836,7 +7115,16 @@ async fn storage_array_summary(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let sid = parse_uuid(&id, "Invalid resource scope ID.")?;
-    let (project_id, _, _) = auth_project_request(&st, &headers, qp, &body, false).await?;
+    let (project_id, props, _) = auth_project_request(&st, &headers, qp, &body, false).await?;
+    assert_can_see(
+        &st,
+        "StorageArray",
+        &sid,
+        &project_id,
+        &props,
+        "Storage Array not found",
+    )
+    .await?;
 
     let mut counts_by_kind = Map::new();
     let mut unhealthy_hardware_count: i64 = 0;
@@ -7464,8 +7752,18 @@ async fn resource_ai_status(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, false).await?;
     let (rtype, rid) = extract_resource_ai_target(&payload)?;
+    assert_can_reach_resource(
+        &state,
+        &rtype,
+        &rid,
+        &project_id,
+        &props,
+        DatabaseRequestType::Read,
+    )
+    .await?;
     if let Some(pool) = state.store.pg_pool() {
         let pid = Uuid::parse_str(&project_id)
             .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
@@ -7575,8 +7873,18 @@ async fn resource_ai_test(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, true).await?;
     let (rtype, rid) = extract_resource_ai_target(&payload)?;
+    assert_can_reach_resource(
+        &state,
+        &rtype,
+        &rid,
+        &project_id,
+        &props,
+        DatabaseRequestType::Update,
+    )
+    .await?;
     let results = state
         .cloud_client
         .run_ai_access_test(&project_id, &rtype, &rid)
@@ -7710,8 +8018,18 @@ async fn resource_ai_organization(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, false).await?;
     let (rtype, rid) = extract_resource_ai_target(&payload)?;
+    assert_can_reach_resource(
+        &state,
+        &rtype,
+        &rid,
+        &project_id,
+        &props,
+        DatabaseRequestType::Read,
+    )
+    .await?;
     let mut accounts = Vec::new();
     if let Some(pool) = state.store.pg_pool() {
         let pid = Uuid::parse_str(&project_id)
@@ -7837,8 +8155,18 @@ async fn resource_ai_logs(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, false).await?;
     let (rtype, rid) = extract_resource_ai_target(&payload)?;
+    assert_can_reach_resource(
+        &state,
+        &rtype,
+        &rid,
+        &project_id,
+        &props,
+        DatabaseRequestType::Read,
+    )
+    .await?;
     let (investigations, fixes) = if let Some(pool) = state.store.pg_pool() {
         let pid = Uuid::parse_str(&project_id)
             .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;
@@ -7862,8 +8190,18 @@ async fn resource_ai_insights(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, false).await?;
     let (rtype, rid) = extract_resource_ai_target(&payload)?;
+    assert_can_reach_resource(
+        &state,
+        &rtype,
+        &rid,
+        &project_id,
+        &props,
+        DatabaseRequestType::Read,
+    )
+    .await?;
     let insights = if let Some(pool) = state.store.pg_pool() {
         let pid = Uuid::parse_str(&project_id)
             .map_err(|_| DomainError::BadData("Invalid projectId.".to_string()))?;

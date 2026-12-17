@@ -3953,6 +3953,85 @@ async fn a_route_that_acts_as_a_person_refuses_every_project_key() -> TestResult
     Ok(())
 }
 
+/// Every route asks what its caller may do to what it reads or changes: a member whose teams may
+/// read status pages and nothing else is refused by each of them.
+#[tokio::test]
+async fn every_route_asks_what_its_caller_may_do() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_everything(&fx).await?;
+    fx.make_member(&["ReadProjectStatusPage"]);
+    let mut answered = Vec::new();
+    for route in every_route() {
+        let reply = route.call(&fx).by_member().send().await?;
+        if reply.status != StatusCode::UNPROCESSABLE_ENTITY {
+            answered.push(format!("{} {}: {}", route.uri, reply.status, reply.json));
+        }
+    }
+    assert!(answered.is_empty(), "{answered:#?}");
+    Ok(())
+}
+
+/// Running a network rule over every device takes what it does to them: a Viewer, and a member
+/// who may change devices and not the rules, may not run one.
+#[tokio::test]
+async fn running_a_network_rule_takes_changing_the_rules_and_the_devices() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_everything(&fx).await?;
+    for (rule, kind, may_change_the_rules) in [
+        (
+            "network-site-assignment-rule",
+            "site assignment rules",
+            "EditNetworkSiteAssignmentRule",
+        ),
+        (
+            "network-device-label-rule",
+            "network device label rules",
+            "EditNetworkDeviceLabelRule",
+        ),
+        (
+            "network-device-auto-import-rule",
+            "auto-import rules",
+            "EditNetworkDeviceAutoImportRule",
+        ),
+    ] {
+        let uri = format!("/api/{rule}/{RULE}/run");
+        let run = || {
+            fx.post(&uri)
+                .by_member()
+                .json(json!({ "dryRun": true }))
+                .send()
+        };
+        for permissions in [
+            &["Viewer"][..],
+            &["EditNetworkDevice", "CreateNetworkDevice"],
+        ] {
+            fx.make_member(permissions);
+            let reply = run().await?;
+            let refusal = reply.json["message"].as_str().unwrap_or_default();
+            assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+            assert!(
+                refusal.starts_with(&format!("You do not have permission to run {kind}.")),
+                "{refusal}"
+            );
+        }
+        fx.make_member(&[may_change_the_rules]);
+        let reply = run().await?;
+        let refusal = reply.json["message"].as_str().unwrap_or_default();
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+        assert!(
+            refusal.contains(&format!("in this project, which running {kind} does.")),
+            "{refusal}"
+        );
+        fx.make_member(&[
+            may_change_the_rules,
+            "EditNetworkDevice",
+            "CreateNetworkDevice",
+        ]);
+        run().await?.assert_ok();
+    }
+    Ok(())
+}
+
 /// A Viewer, and a key that holds no more, may not run a discovery scan,
 /// which edits it.
 #[tokio::test]
