@@ -1915,7 +1915,7 @@ Si cela se reproduit, vérifiez que l'autovacuum est activé, pour PostgreSQL et
 
 PostgreSQL peut répondre alors que les requêtes de OneUptime échouent : chaque connexion du propre pool de OneUptime est occupée, par des requêtes lentes ou bloquées, si bien que chaque requête en attend une et échoue. Santé OneUptime ouvre alors une connexion à lui, hors du pool, et indique que le pool est plein alors que PostgreSQL répond. Ses attentes de verrous et ses transactions longues PostgreSQL nomment les sessions qui gênent : mettez-y fin d'abord. Un pool qui était plein au début et à la fin de la vérification, avec des requêtes en attente, mérite un coup d'œil même si ses requêtes passent encore.
 
-Le pool de chaque conteneur contient `DATABASE_MAX_OPEN_CONNECTIONS` connexions, 20 par défaut. Si OneUptime en a besoin de plus, augmentez-le dans `config.env` dans la limite de `max_connections` de PostgreSQL (`POSTGRES_MAX_CONNECTIONS`, 500 par défaut), avec de la place pour le pool de chaque conteneur, puis exécutez `npm start`.
+Le pool de chaque conteneur contient `DATABASE_MAX_OPEN_CONNECTIONS` connexions, 50 par défaut. Si OneUptime en a besoin de plus, augmentez-le dans `config.env` dans la limite de `max_connections` de PostgreSQL (`POSTGRES_MAX_CONNECTIONS`, 500 par défaut), avec de la place pour le pool de chaque conteneur, puis exécutez `npm start`.
 :::
 
 :::details Le disque de PostgreSQL se remplit

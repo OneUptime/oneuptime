@@ -172,7 +172,7 @@ Veja quais contêineres ocupam conexões, em que estado, e as consultas que est�
 echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Se o OneUptime precisar de mais conexões, defina `DATABASE_MAX_OPEN_CONNECTIONS` no `config.env` acima de 20, o padrão, mantendo o pool de cada contêiner dentro do `max_connections` do PostgreSQL (`POSTGRES_MAX_CONNECTIONS`). Depois execute `npm start`.
+Se o OneUptime precisar de mais conexões, defina `DATABASE_MAX_OPEN_CONNECTIONS` no `config.env` acima de 50, o padrão, mantendo o pool de cada contêiner dentro do `max_connections` do PostgreSQL (`POSTGRES_MAX_CONNECTIONS`). Depois execute `npm start`.
 @tab Kubernetes
 Veja quais pods ocupam conexões, em que estado, e as consultas que estão rodando há mais tempo:
 

@@ -741,15 +741,15 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "DATABASE_MAX_OPEN_CONNECTIONS",
       type: SettingType.Integer,
-      defaultValue: "20",
+      defaultValue: "50",
       min: 1,
     },
     {
       name: "DATABASE_MAX_QUEUE_JOB_CONNECTIONS",
       type: SettingType.Integer,
-      min: 0,
-      isMinExcluded: true,
-      isAnyNumberForm: true,
+      description:
+        "How many of its PostgreSQL connections a server's queue jobs hold at once, never more than DATABASE_MAX_OPEN_CONNECTIONS. Unset, what a fifth of the pool for requests and the probes' shares leave: 28 of 50. On a server that takes no ingress traffic (RECEIVES_INGRESS_TRAFFIC=false), the whole pool.",
+      min: 1,
     },
     {
       name: "DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES",

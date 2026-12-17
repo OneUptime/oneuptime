@@ -339,8 +339,8 @@ På Kubernetes visas en inställning som är satt olika för olika delar av OneU
 | `DATABASE_IDLE_TIMEOUT_MS` | How long the server keeps a PostgreSQL connection it is not using; 0 keeps it. | a whole number of milliseconds, 0 or more | `600000` |  | npm start / helm upgrade |
 | `DATABASE_KEEPALIVE_INITIAL_DELAY_MS` | PostgreSQL probes a connection of the server once it has been idle this long (tcp_keepalives_idle, in whole seconds), so the session of a server that died is closed. Unset or 0, the operating system decides. | a whole number of milliseconds, 0 or more |  |  | npm start / helm upgrade |
 | `DATABASE_LOCK_TIMEOUT_MS` | How long a statement of the server waits for a lock before PostgreSQL gives up on it (lock_timeout). Unset or 0, as long as it takes. | a whole number of milliseconds, 0 or more |  |  | npm start / helm upgrade |
-| `DATABASE_MAX_OPEN_CONNECTIONS` |  | a whole number, 1 or more | `20` |  | npm start / helm upgrade |
-| `DATABASE_MAX_QUEUE_JOB_CONNECTIONS` |  | a whole number, more than 0 |  |  | npm start / helm upgrade |
+| `DATABASE_MAX_OPEN_CONNECTIONS` |  | a whole number, 1 or more | `50` |  | npm start / helm upgrade |
+| `DATABASE_MAX_QUEUE_JOB_CONNECTIONS` | How many of its PostgreSQL connections a server's queue jobs hold at once, never more than DATABASE_MAX_OPEN_CONNECTIONS. Unset, what a fifth of the pool for requests and the probes' shares leave: 28 of 50. On a server that takes no ingress traffic (RECEIVES_INGRESS_TRAFFIC=false), the whole pool. | a whole number, 1 or more |  |  | npm start / helm upgrade |
 | `DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES` | How long the migrations of an upgrade wait for the backup taken before them, in minutes, with the Enterprise Edition's backups set up. | a whole number, 1 or more | `60` | `migrate.preUpgradeBackup.timeoutMinutes` | npm start / helm upgrade |
 | `DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS` | How long a schema migration that ran out of DATABASE_MIGRATION_LOCK_TIMEOUT_MS keeps being tried again before the migrations fail; 0 never tries again. | a whole number of milliseconds, 0 or more | `600000` |  | npm start / helm upgrade |
 | `DATABASE_MIGRATION_LOCK_TIMEOUT_MS` | How long a statement of a schema migration waits for a lock before the migration rolls back and is tried again. Unset or 0, as long as it takes. | a whole number of milliseconds, 0 or more |  |  | npm start / helm upgrade |
@@ -489,8 +489,8 @@ På Kubernetes visas en inställning som är satt olika för olika delar av OneU
 | `PROBE_AUTOSCALER_MAX_REPLICAS` |  | text |  |  | npm start / helm upgrade |
 | `PROBE_DEPLOYED_BY` |  | text |  |  | npm start / helm upgrade |
 | `PROBE_HELM_VALUES_PATH` |  | text |  |  | npm start / helm upgrade |
-| `PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS` |  | a whole number, more than 0 |  |  | npm start / helm upgrade |
-| `PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS` |  | a whole number, more than 0 |  |  | npm start / helm upgrade |
+| `PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS` | How many Test Monitor runs a server hands to the probes at once, about a PostgreSQL connection each. Unset, 2, or 1 where DATABASE_MAX_OPEN_CONNECTIONS is less than 30. | a whole number, 1 or more |  |  | npm start / helm upgrade |
+| `PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS` | How many of the probes' requests for monitors, for network devices and for their other work a server runs at once, of each kind, about a PostgreSQL connection each. Unset, a fifth of DATABASE_MAX_OPEN_CONNECTIONS. | a whole number, 1 or more |  |  | npm start / helm upgrade |
 
 ## Sign-in and sign-up
 

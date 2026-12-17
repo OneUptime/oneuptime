@@ -757,7 +757,7 @@ verification, rollback, and cleanup), lives in its own doc:
 
 Every OneUptime process that talks to Postgres (the `app`, the `worker`, and the
 `nginx`/ingress gateway) keeps its own PostgreSQL pool — up to
-`DATABASE_MAX_OPEN_CONNECTIONS` (default **20**) server connections per pod. With
+`DATABASE_MAX_OPEN_CONNECTIONS` (default **50**) server connections per pod. With
 HPA/KEDA autoscaling, the fleet can open far more connections than Postgres's
 `max_connections` (the chart default is **500**). On a **managed/external**
 Postgres (RDS, Cloud SQL, Aurora, Neon, Azure) you usually cannot raise
@@ -840,13 +840,13 @@ the captures to stop, and the probe's running captures still count as heard
 from. What probes report back - results, collections, captures - is never
 held to the bound. A pending count the server cannot make in time is
 the last count made for that probe in the last 15 minutes, never 0, so KEDA
-does not scale probes down for a busy server. A queue job past its bound waits
-without a connection, in arrival order, and fails after
-`DATABASE_CONNECTION_TIMEOUT_MS` as a checkout from a full pool does: a job
-waits for a connection as long as a request does. The Node.js releases let a
-job wait longer (`DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS`, which nothing
-reads since 18.8.0): a pod runs far more jobs at once than it has
-connections for them, and a slow database makes them wait their turn. Raise
+does not scale probes down for a busy server. A pod takes no more queue jobs
+than its share has connections for, less the two the queue itself uses: a job
+past that stays in its queue, where another pod may take it. A job that needs
+a second connection asks the pool for it as a request does, and fails after
+`DATABASE_CONNECTION_TIMEOUT_MS`. The Node.js releases let a job wait longer
+(`DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS`, which nothing reads since
+18.8.0), as a pod ran far more jobs at once than it had connections for. Raise
 `DATABASE_CONNECTION_TIMEOUT_MS` through `extraEnv` when jobs fail for want
 of a connection.
 
@@ -858,8 +858,7 @@ many monitors" in
 [the production checklist](../Public/oneuptime/docs/production-checklist.md#running-many-monitors).
 
 Worker pods (`worker.enabled: true`) set `RECEIVES_INGRESS_TRAFFIC=false`:
-they serve no requests and no probes, so their jobs keep the whole pool, and
-wait as long for it. That
+they serve no requests and no probes, so their jobs keep the whole pool. That
 split is the answer for a large install; the shares are what keep a single
 `app` deployment usable when its database is slow.
 

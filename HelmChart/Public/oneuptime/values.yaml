@@ -528,10 +528,10 @@ deployment:
   replicaCount: 1
   # Global default for the per-pod Postgres connection-pool ceiling
   # (DATABASE_MAX_OPEN_CONNECTIONS) on the Postgres-connecting deployments
-  # (app, worker, nginx). Empty = use the app's built-in default (20). Each
+  # (app, worker, nginx). Empty = use the app's built-in default (50). Each
   # service can override via <service>.databaseMaxOpenConnections. Lower this
   # when fronting Postgres with pgbouncer (session mode) or a connection-capped
-  # managed DB, so pods don't each hold 20 server connections.
+  # managed DB, so pods don't each hold 50 server connections.
   databaseMaxOpenConnections:
   # Update strategy type for all deployments
   updateStrategy:

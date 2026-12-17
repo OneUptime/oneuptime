@@ -24,7 +24,8 @@ use ou_cache::{
     LockLease, PubSubBackend, ValkeyCacheBackend, ValkeyTimeouts, ValkeyTls,
 };
 use ou_config::{
-    ClickHouseSettings, DatastoreConfig, EnvSource, PostgresSessionSettings, PostgresSettings,
+    ClickHouseSettings, ConnectionShares, DatastoreConfig, EnvSource, PostgresSessionSettings,
+    PostgresSettings,
 };
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseInsertSettings};
 use ou_http_kit::process_extra_certificates_pem;
@@ -37,7 +38,7 @@ use crate::AppError;
 
 /// How many connections the app's PostgreSQL pool opens at most when
 /// `DATABASE_MAX_OPEN_CONNECTIONS` does not say ([`ou_config::postgres_pool_size`]).
-pub const POSTGRES_POOL_SIZE: u32 = 20;
+pub const POSTGRES_POOL_SIZE: u32 = 50;
 
 /// How long a ClickHouse request may take.
 pub const CLICKHOUSE_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
@@ -242,6 +243,8 @@ impl Datastores {
         let mut settings = DatastoreConfig::from_env(env);
         let pool_size =
             ou_config::postgres_pool_size(env, POSTGRES_POOL_SIZE, &mut settings.warnings);
+        // What is wrong with a share's setting is said here, once.
+        ConnectionShares::from_env(env, pool_size, &mut settings.warnings);
         // The session settings and timings of Node's pool, and how long
         // Valkey may take, when they are set (#14400).
         let session = PostgresSessionSettings::from_env(env, &mut settings.warnings);
@@ -284,6 +287,13 @@ impl Datastores {
             blob,
             local_cache,
         })
+    }
+
+    /// How this process shares its PostgreSQL pool between its queue jobs, the
+    /// probes' requests for work and everything else (#14723).
+    pub fn connection_shares(&self, env: &EnvSource) -> ConnectionShares {
+        let pool_size = self.postgres.options().get_max_connections();
+        ConnectionShares::from_env(env, pool_size, &mut Vec::new())
     }
 
     /// Unified cache/lock/pubsub handle: Valkey when configured, otherwise

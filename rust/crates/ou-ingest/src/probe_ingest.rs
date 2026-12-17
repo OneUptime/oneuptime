@@ -5,6 +5,7 @@
 
 use crate::auth::{JobEnqueuer, MemoryJobEnqueuer, REDACTED};
 use crate::probe_heartbeat::ProbeHeartbeatStores;
+use crate::probe_pending_count::{PendingCountFailure, PendingCounts};
 use crate::probe_scheduling::{
     hold_until_answered, while_answering, PROBE_SCHEDULING_BUSY_MESSAGE,
     PROBE_SCHEDULING_BUSY_RETRY_AFTER_SECS,
@@ -406,6 +407,8 @@ pub struct ProbeIngestState {
     pub scheduling_limiter: Arc<ProbeSchedulingLimiter>,
     /// When the answer to a scheduling request asks the probe's connection to reconnect.
     pub scheduling_reconnect: Arc<ProbeSchedulingReconnect>,
+    /// The last pending counts, which a busy server answers with.
+    pub pending_counts: PendingCounts,
     /// Wrong-key brute-force limiter.
     pub wrong_key_limiter: Arc<WrongKeyLimiter>,
     /// Who a wrong key is counted for (`TRUSTED_PROXY_HOPS`).
@@ -461,6 +464,7 @@ impl ProbeIngestState {
             ingest_buffer,
             scheduling_limiter,
             scheduling_reconnect: Arc::new(ProbeSchedulingReconnect::default()),
+            pending_counts: PendingCounts::default(),
             wrong_key_limiter: Arc::new(WrongKeyLimiter::new(5, Duration::from_secs(60))),
             client_ip: ClientIpResolver::default(),
             last_alive_stamps: Arc::new(Mutex::new(HashMap::new())),
@@ -530,6 +534,12 @@ impl ProbeIngestState {
         let limiter = Arc::new(limiter);
         observe_scheduling_lanes(&limiter);
         self.scheduling_limiter = limiter;
+        self
+    }
+
+    /// Answers a probe's autoscaler from `counts` while this server is too busy to count.
+    pub fn with_pending_counts(mut self, counts: PendingCounts) -> Self {
+        self.pending_counts = counts;
         self
     }
 
@@ -1605,6 +1615,8 @@ async fn probe_metrics_queue_size(
     }
 }
 
+/// How much work waits for the probe, which its autoscaler reads: counted in the work lane,
+/// and while this server is too busy to count in time, its last count ([`PendingCounts`]).
 async fn monitor_pending_count(
     State(state): State<ProbeIngestState>,
     ClientPeer(peer): ClientPeer,
@@ -1612,11 +1624,25 @@ async fn monitor_pending_count(
     body: Bytes,
 ) -> Result<Response, Response> {
     let (probe, _) = state.authorize_json_request(&headers, peer, &body).await?;
-    let count = match &state.probe_store {
-        Some(store) => store
-            .count_pending_work(&probe.id, Utc::now())
-            .await
-            .map_err(|err| store_failure(&err))?,
+    let count = match state.probe_store.clone() {
+        Some(store) => {
+            let probe_id = probe.id.clone();
+            let counting = async move { store.count_pending_work(&probe_id, Utc::now()).await };
+            state
+                .pending_counts
+                .get(&state.scheduling_limiter, &probe.id, counting)
+                .await
+                .map_err(|failure| match failure {
+                    PendingCountFailure::Failed(err) => store_failure(&err),
+                    // No last count to give either: an error, which the autoscaler reads as
+                    // no reading and keeps the replicas it has, never a 0.
+                    PendingCountFailure::Busy(_) => json_error_with_retry_after(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        PROBE_SCHEDULING_BUSY_MESSAGE,
+                        PROBE_SCHEDULING_BUSY_RETRY_AFTER_SECS,
+                    ),
+                })?
+        }
         None => 0,
     };
     Ok((StatusCode::OK, Json(json!({ "count": count }))).into_response())

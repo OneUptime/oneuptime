@@ -2,12 +2,14 @@
 //! parity, and `APP_ROLE` / `ENABLED_FEATURES` resolution for OneUptime Rust
 //! binaries.
 
+pub mod connection_shares;
 pub mod datastores;
 pub mod js;
 pub mod limits;
 pub mod settings_read;
 pub mod setup;
 
+pub use connection_shares::ConnectionShares;
 pub use datastores::{
     postgres_pool_size, ClickHouseSettings, ClickHouseTls, DatastoreConfig,
     PostgresSessionSettings, PostgresSettings, PostgresTls,
