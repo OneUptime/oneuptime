@@ -772,13 +772,13 @@ function canConnect(host, port) {
   });
 }
 
-function getThrough(host, port, hostHeader) {
+function getThrough(host, port, hostHeader, requestPath = "/api/status") {
   return new Promise((resolve, reject) => {
     const request = http.request(
       {
         host,
         port,
-        path: "/api/status",
+        path: requestPath,
         method: "GET",
         headers: {
           Host: hostHeader,
@@ -891,11 +891,18 @@ test(
       assert.ok(listening, `nginx did not start: ${output}`);
 
       // The primary server (the installation's own HOST) and the default one.
-      for (const hostHeader of [
-        "oneuptime.example.com",
-        "status.example.org",
+      // Custom-domain servers block control-plane /api/* routes (#14866), so
+      // probe status.example.org at "/" where public status pages live.
+      for (const [hostHeader, requestPath] of [
+        ["oneuptime.example.com", "/api/status"],
+        ["status.example.org", "/"],
       ]) {
-        const overIpv6 = await getThrough("::1", httpPort, hostHeader);
+        const overIpv6 = await getThrough(
+          "::1",
+          httpPort,
+          hostHeader,
+          requestPath,
+        );
 
         assert.equal(overIpv6.status, 200, overIpv6.body);
         assert.deepEqual(JSON.parse(overIpv6.body), {
@@ -903,7 +910,12 @@ test(
           realIp: "::1",
         });
 
-        const overIpv4 = await getThrough("127.0.0.1", httpPort, hostHeader);
+        const overIpv4 = await getThrough(
+          "127.0.0.1",
+          httpPort,
+          hostHeader,
+          requestPath,
+        );
 
         assert.equal(overIpv4.status, 200, overIpv4.body);
         assert.deepEqual(JSON.parse(overIpv4.body), {

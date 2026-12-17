@@ -14,20 +14,23 @@ use crate::cloud_parity::{
     AZURE_ONLY_STREAMING_MESSAGE, CLOUD_RESOURCE_NOT_FOUND_MESSAGE,
     HOST_SUBSCRIPTION_REQUIRED_MESSAGE,
 };
-use crate::infra_inventory::{self, HostRetry, InventoryPlatform, KubernetesView};
+use crate::infra_inventory::{self, HostRetry, InventoryPlatform};
 use crate::live_clients::{enqueue_device_management_read_now, test_device_management_connection};
 use crate::network_parity::{
-    auto_import_rule_row_matches_host, discovery_import_row_to_view,
-    evaluate_naming_rules_for_candidate, has_appliance_reported_in_7d, host_log_file_name,
-    ip_matches_cidr, load_discovery_import_view, load_enabled_naming_rules,
-    matches_network_pattern, normalize_mac_address, parse_delete_empty_site_ids,
-    query_host_log_session_lines_from_clickhouse, query_usage_appliances_from_clickhouse,
-    rank_and_filter_usage_appliances, recompute_network_site_rollup,
-    reconcile_project_alert_policies, redact_naming_preview_items,
-    refile_appliance_traffic_in_clickhouse, run_discovery_import_job, validate_appliance_serial,
+    discovery_import_row_to_view, evaluate_naming_rules_for_candidate,
+    has_appliance_reported_in_7d, host_log_file_name, ip_matches_cidr, load_discovery_import_view,
+    load_enabled_naming_rules, matches_network_pattern, normalize_mac_address,
+    parse_delete_empty_site_ids, query_host_log_session_lines_from_clickhouse,
+    query_usage_appliances_from_clickhouse, rank_and_filter_usage_appliances,
+    redact_naming_preview_items, refile_appliance_traffic_in_clickhouse,
+    request_network_site_rollups, run_discovery_import_job, validate_appliance_serial,
     NamingCandidate, SavedNamingRule, TrafficUsageApplianceRow, DELETE_EMPTY_SITES_REFUSED_MESSAGE,
     MAX_NETWORK_DEVICE_NAME_LEN, NETWORK_SITE_DELETE_PERMISSIONS,
 };
+use crate::network_rule_matching::{
+    auto_import_rule_matches_host, AutoImportRuleCandidate, DiscoveredHostFacts,
+};
+use crate::openstack_notices::{is_notice_armed, NoticeAddress, NoticeChannel};
 use crate::state::{CoreDomainState, NetworkDiscoveryImportRecord, ResourceAiAgentRecord};
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
@@ -52,6 +55,7 @@ use ou_db_pg::{DatabaseRequestType, InteractionProps};
 use rand::RngCore;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -4088,11 +4092,11 @@ async fn run_site_assignment_rule(
             }
         }
 
+        // The devices' alert policies converge at the next five-minute sweep, as Node's bulk
+        // device writes leave them to (`MAX_INLINE_RECONCILE_DEVICES`).
         if devices_assigned > 0 {
-            reconcile_project_alert_policies(pool, pid).await;
-            for sid in touched_sites {
-                let _ = recompute_network_site_rollup(pool, pid, sid).await;
-            }
+            let touched: Vec<Uuid> = touched_sites.into_iter().collect();
+            request_network_site_rollups(pool, pid, &touched).await;
         }
 
         return Ok(Json(json!({
@@ -4235,9 +4239,8 @@ async fn run_label_rule(
             }
         }
 
-        if labels_attached > 0 {
-            reconcile_project_alert_policies(pool, pid).await;
-        }
+        // The devices' alert policies converge at the next five-minute sweep, as Node's bulk
+        // label writes leave them to (`MAX_INLINE_RECONCILE_DEVICES`).
 
         return Ok(Json(json!({
             "devicesEvaluated": devices_evaluated,
@@ -4277,7 +4280,7 @@ async fn run_auto_import_rule(
         Uuid::parse_str(&rid),
     ) {
         let rule_row = sqlx::query(
-            r#"SELECT "_id", "ipMatchTarget", "sysNamePattern", "sysDescrPattern",
+            r#"SELECT "_id", "criteria", "ipMatchTarget", "sysNamePattern", "sysDescrPattern",
                       "sysObjectIdPattern", "includePingOnlyHosts", "isExclusion",
                       "monitorTemplateId", "pollingIntervalInMinutes"
                FROM "NetworkDeviceAutoImportRule"
@@ -4299,8 +4302,8 @@ async fn run_auto_import_rule(
             .unwrap_or(5);
 
         let exclusion_rules = sqlx::query(
-            r#"SELECT "_id", "ipMatchTarget", "sysNamePattern", "sysDescrPattern",
-                      "sysObjectIdPattern", "includePingOnlyHosts"
+            r#"SELECT "_id", "criteria", "ipMatchTarget", "sysNamePattern", "sysDescrPattern",
+                      "sysObjectIdPattern", "includePingOnlyHosts", "isExclusion"
                FROM "NetworkDeviceAutoImportRule"
                WHERE "projectId" = $1
                  AND "isEnabled" = TRUE
@@ -4328,6 +4331,11 @@ async fn run_auto_import_rule(
         .await
         .map_err(|e| DomainError::Internal(format!("Failed reading completed scans: {e}")))?;
 
+        let rule_candidate = AutoImportRuleCandidate::of_row(&rule_row);
+        let exclusion_candidates: Vec<AutoImportRuleCandidate> = exclusion_rules
+            .iter()
+            .map(AutoImportRuleCandidate::of_row)
+            .collect();
         let has_more_scans = scans.len() > 50;
         let scans_to_eval = &scans[..scans.len().min(50)];
         let has_unevaluated_scans = scans_to_eval.iter().any(|s| {
@@ -4383,13 +4391,14 @@ async fn run_auto_import_rule(
                     continue;
                 }
                 hosts_evaluated += 1;
-                if !auto_import_rule_row_matches_host(&rule_row, &host) {
+                let facts = DiscoveredHostFacts::of(&host);
+                if !auto_import_rule_matches_host(&rule_candidate, &facts) {
                     continue;
                 }
                 if !is_exclusion
-                    && exclusion_rules
+                    && exclusion_candidates
                         .iter()
-                        .any(|ex| auto_import_rule_row_matches_host(ex, &host))
+                        .any(|ex| auto_import_rule_matches_host(ex, &facts))
                 {
                     hosts_excluded += 1;
                     continue;
@@ -4800,19 +4809,6 @@ async fn k8s_inventory_summary(
     ))
 }
 
-async fn k8s_view_not_served(
-    st: &CoreDomainState,
-    view: KubernetesView,
-    cid: &str,
-    headers: &HeaderMap,
-    qp: HashMap<String, String>,
-    body: &Bytes,
-) -> Result<Json<Value>, DomainError> {
-    Ok(Json(
-        infra_inventory::kubernetes_view_not_served(st, view, cid, headers, qp, body).await?,
-    ))
-}
-
 async fn k8s_needs_attention(
     State(st): State<Arc<CoreDomainState>>,
     Path(cid): Path<String>,
@@ -4820,8 +4816,9 @@ async fn k8s_needs_attention(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let view = KubernetesView::NeedsAttention;
-    k8s_view_not_served(&st, view, &cid, &headers, qp, &body).await
+    Ok(Json(
+        infra_inventory::kubernetes_needs_attention(&st, &cid, &headers, qp, &body).await?,
+    ))
 }
 
 async fn k8s_part(
@@ -4831,7 +4828,9 @@ async fn k8s_part(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    k8s_view_not_served(&st, KubernetesView::Part, &cid, &headers, qp, &body).await
+    Ok(Json(
+        infra_inventory::kubernetes_part(&st, &cid, &headers, qp, &body).await?,
+    ))
 }
 
 async fn k8s_compliance(
@@ -4841,8 +4840,9 @@ async fn k8s_compliance(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let view = KubernetesView::Compliance;
-    k8s_view_not_served(&st, view, &cid, &headers, qp, &body).await
+    Ok(Json(
+        infra_inventory::kubernetes_compliance_not_served(&st, &cid, &headers, qp, &body).await?,
+    ))
 }
 
 async fn k8s_latest_pod_metrics_by_namespace(
@@ -7243,6 +7243,13 @@ async fn handle_openstack_resource_action(
     }
 }
 
+/// Who the notice of `row` tells, its webhook's address read with the server's secrets.
+fn notice_address_of(state: &CoreDomainState, row: &PgRow) -> Result<NoticeAddress, DomainError> {
+    NoticeAddress::of_row(row, &|stored| state.config.read_stored_value(stored)).map_err(|e| {
+        DomainError::ServiceUnavailable(format!("Could not read who the notice tells: {e}"))
+    })
+}
+
 async fn openstack_notice_preview(
     State(state): State<Arc<CoreDomainState>>,
     Path(notice_id): Path<String>,
@@ -7278,24 +7285,7 @@ async fn openstack_notice_preview(
             DomainError::ServiceUnavailable("Notice missing openStackCloudId.".to_string())
         })?;
         let os_proj: String = row.try_get("openStackProjectId").unwrap_or_default();
-        let email: Option<String> = row.try_get("email").unwrap_or(None);
-        let webhook_url: Option<String> = row.try_get("webhookUrl").unwrap_or(None);
-        let status_page_id: Option<Uuid> = row.try_get("statusPageId").unwrap_or(None);
-
-        let (channel, address) =
-            if let Some(e) = email.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                (Some("email"), e.to_string())
-            } else if let Some(w) = webhook_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                (Some("webhook"), w.to_string())
-            } else if let Some(sp) = status_page_id {
-                (Some("statusPage"), sp.to_string())
-            } else {
-                (None, String::new())
-            };
+        let tells = notice_address_of(&state, &row)?;
 
         let preview_token = Uuid::new_v4().to_string();
         sqlx::query(
@@ -7347,8 +7337,8 @@ async fn openstack_notice_preview(
 
         return Ok(Json(json!({
             "previewToken": preview_token,
-            "channel": channel,
-            "address": address,
+            "channel": tells.channel().map(NoticeChannel::name),
+            "address": tells.address(),
             "projectId": os_proj,
             "projectName": project_name,
             "isProjectInCloud": is_project_in_cloud,
@@ -7442,28 +7432,16 @@ async fn openstack_notice_turn_on(
             DomainError::ServiceUnavailable("Notice missing openStackCloudId.".to_string())
         })?;
         let os_proj: String = row.try_get("openStackProjectId").unwrap_or_default();
-        let email: Option<String> = row.try_get("email").unwrap_or(None);
-        let webhook_url: Option<String> = row.try_get("webhookUrl").unwrap_or(None);
-        let status_page_id: Option<Uuid> = row.try_get("statusPageId").unwrap_or(None);
-
-        let recipient = if let Some(e) = email.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            e.to_string()
-        } else if let Some(w) = webhook_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            validate_outbound_http_url(w, "webhookUrl", true)
-                .map_err(|e| DomainError::BadData(e.to_string()))?;
-            w.to_string()
-        } else if let Some(sp) = status_page_id {
-            sp.to_string()
-        } else {
+        let tells = notice_address_of(&state, &row)?;
+        let Some(recipient) = tells.recipient() else {
             return Err(DomainError::BadData(
-                "Add an email address, webhook URL, or status page before turning this notice on."
-                    .to_string(),
+                "A notice tells one email, one webhook or one status page.".to_string(),
             ));
         };
+        if let Some(url) = &tells.webhook_url {
+            validate_outbound_http_url(url, "webhookUrl", true)
+                .map_err(|e| DomainError::BadData(e.to_string()))?;
+        }
 
         let proj_exists: i64 = sqlx::query_scalar(
             r#"SELECT COUNT(*)::bigint FROM "OpenStackResource"
@@ -7497,7 +7475,11 @@ async fn openstack_notice_turn_on(
         )
         .bind(notice_uuid)
         .bind(caller_user_id)
-        .bind(&recipient)
+        // It holds a copy of the webhook's address, so it is kept encrypted at rest as it is.
+        .bind(ou_crypto::encrypt(
+            &recipient,
+            &state.config.encryption_secret,
+        ))
         .execute(pool)
         .await
         .map_err(|e| {
@@ -7928,7 +7910,7 @@ async fn handle_openstack_notice_cloud_action(
             } else {
                 sqlx::query(
                     r#"SELECT "_id", "openStackProjectId", "email", "webhookUrl", "statusPageId",
-                              "isEnabled", "previewedRecipient"
+                              "isEnabled", "previewSeenAt", "previewedRecipient"
                        FROM "OpenStackProjectNotice"
                        WHERE "openStackCloudId" = $1
                          AND "projectId" = $2
@@ -7945,25 +7927,20 @@ async fn handle_openstack_notice_cloud_action(
 
             let mut told: Vec<Value> = Vec::new();
             let mut told_projects: HashSet<String> = HashSet::new();
-            for n in notices {
-                let is_en: bool = n.try_get("isEnabled").unwrap_or(false);
-                let os_p: String = n.try_get("openStackProjectId").unwrap_or_default();
-                let email: Option<String> = n.try_get("email").unwrap_or(None);
-                let webhook: Option<String> = n.try_get("webhookUrl").unwrap_or(None);
-                let sp: Option<Uuid> = n.try_get("statusPageId").unwrap_or(None);
-                let previewed: Option<String> = n.try_get("previewedRecipient").unwrap_or(None);
-                let recipient = email
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| webhook.filter(|s| !s.trim().is_empty()))
-                    .or_else(|| sp.map(|u| u.to_string()));
-                if is_en && recipient.is_some() && previewed == recipient {
-                    told_projects.insert(os_p.clone());
-                    told.push(json!({
-                        "noticeId": n.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
-                        "projectId": os_p,
-                        "recipient": recipient,
-                    }));
+            for notice in &notices {
+                let read = |stored: &str| state.config.read_stored_value(stored);
+                if !is_notice_armed(notice, &read).unwrap_or(false) {
+                    continue;
                 }
+                let tells = notice_address_of(&state, notice)?;
+                let os_p: String = notice.try_get("openStackProjectId").unwrap_or_default();
+                told_projects.insert(os_p.clone());
+                told.push(json!({
+                    "noticeId": notice.try_get::<Uuid, _>("_id").map(|u| u.to_string()).unwrap_or_default(),
+                    "projectId": os_p,
+                    "channel": tells.channel().map(NoticeChannel::name),
+                    "address": tells.address(),
+                }));
             }
             let not_told: Vec<Value> = affected_projects
                 .iter()

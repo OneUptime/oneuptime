@@ -17,8 +17,8 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use http::{HeaderName, StatusCode};
 use md5::Md5;
 use ou_http_kit::{
-    is_forbidden_hostname, sign_oneuptime_webhook, trusting_only, trusting_process_roots,
-    verify_sha256_signature, PinnedDnsResolver, SsrfPolicy,
+    sign_oneuptime_webhook, trusting_only, trusting_process_roots, verify_sha256_signature,
+    PinnedDnsResolver, SsrfPolicy,
 };
 use ou_markdown::{
     fit_text_to_length, fit_texts_to_budget, utf16_len, MAX_CALL_AND_SMS_GATEWAY_MESSAGE_LENGTH,
@@ -3089,12 +3089,11 @@ async fn build_pinned_telephony_client_with_tls(
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(host);
-    let host_allowlisted = policy.allowlist.iter().any(|e| e.matches_host(bare_host));
-    if is_forbidden_hostname(bare_host) && !host_allowlisted {
-        return Err(TelephonyError::Validation(format!(
-            "telephony provider URL blocked by SSRF policy: forbidden host '{bare_host}'"
-        )));
-    }
+    policy.validate_hostname(bare_host).map_err(|e| {
+        TelephonyError::Validation(format!(
+            "telephony provider URL blocked by SSRF policy: {e}"
+        ))
+    })?;
     let port = parsed.port_or_known_default().unwrap_or(443);
     let resolved_ips: Vec<IpAddr> = if let Ok(ip) = bare_host.parse::<IpAddr>() {
         vec![ip]

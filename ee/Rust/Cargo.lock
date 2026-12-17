@@ -2071,6 +2071,7 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-jobs",
+ "ou-log-redaction",
  "ou-ops",
  "ou-runtime",
  "ou-security",
@@ -2097,18 +2098,23 @@ version = "18.8.0"
 dependencies = [
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "fred",
+ "futures",
  "hex",
  "http",
+ "hyper",
  "ou-base-api",
  "ou-cache",
  "ou-code-host",
  "ou-config",
  "ou-crypto",
+ "ou-db-ch",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-kubectl-policy",
  "ou-markdown",
  "ou-model-hooks",
  "ou-schema-ir",
@@ -2117,9 +2123,11 @@ dependencies = [
  "parking_lot",
  "rand 0.8.8",
  "regex-automata",
+ "reqwest",
  "serde",
  "serde_json",
  "sha1 0.10.7",
+ "sha2 0.10.9",
  "sqlx",
  "thiserror",
  "tokio",
@@ -2139,12 +2147,15 @@ dependencies = [
  "futures",
  "hex",
  "http",
+ "md-5 0.10.6",
  "ou-ai",
  "ou-base-api",
  "ou-cache",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-model-hooks",
  "ou-schema-ir",
+ "ou-security",
  "ou-tz",
  "ou-wire",
  "parking_lot",
@@ -2403,6 +2414,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-database-agent"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "ou-db-ch"
 version = "18.8.0"
 dependencies = [
@@ -2480,6 +2503,7 @@ dependencies = [
  "ou-base-api",
  "ou-billing",
  "ou-cache",
+ "ou-code-host",
  "ou-config",
  "ou-crypto",
  "ou-db-ch",
@@ -2487,6 +2511,7 @@ dependencies = [
  "ou-http-kit",
  "ou-i18n",
  "ou-jobs",
+ "ou-kubernetes",
  "ou-markdown",
  "ou-model-hooks",
  "ou-notifications",
@@ -2576,6 +2601,7 @@ dependencies = [
  "ou-cache",
  "ou-config",
  "ou-crypto",
+ "ou-database-agent",
  "ou-db-ch",
  "ou-db-pg",
  "ou-http-kit",
@@ -2588,11 +2614,13 @@ dependencies = [
  "ou-sandbox",
  "ou-schema-ir",
  "ou-security",
+ "ou-security-connectors",
  "ou-telemetry",
  "ou-tz",
  "ou-wire",
  "ou-workers",
  "parking_lot",
+ "percent-encoding",
  "rand 0.8.8",
  "serde",
  "serde_json",
@@ -2643,6 +2671,7 @@ dependencies = [
  "ou-notifications",
  "ou-schema-ir",
  "ou-security",
+ "ou-telemetry-jobs",
  "ou-testkit",
  "ou-wire",
  "ou-workers",
@@ -2843,6 +2872,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-kubernetes"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ou-log-redaction"
 version = "18.8.0"
 dependencies = [
@@ -2922,9 +2960,11 @@ dependencies = [
  "ou-tz",
  "ou-wire",
  "rand 0.8.8",
+ "regex-automata",
  "serde_json",
  "sha2 0.10.9",
  "sqlx",
+ "tokio",
  "tracing",
  "url",
  "uuid",
@@ -3087,6 +3127,7 @@ dependencies = [
  "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
+ "socket2 0.6.7",
  "sqlx",
  "subtle",
  "thiserror",
@@ -3149,6 +3190,7 @@ dependencies = [
  "ou-http-kit",
  "ou-jobs",
  "ou-kubectl-policy",
+ "ou-markdown",
  "ou-runtime",
  "ou-sandbox",
  "ou-security",
@@ -3255,6 +3297,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-security-connectors"
+version = "18.8.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "chrono",
+ "http",
+ "ou-http-kit",
+ "ou-log-redaction",
+ "ou-security",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "ou-setup"
 version = "18.8.0"
 dependencies = [
@@ -3298,6 +3360,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-kubernetes",
  "ou-tz",
  "ou-workers",
  "parking_lot",
@@ -3329,6 +3392,7 @@ dependencies = [
  "ou-db-ch",
  "ou-db-pg",
  "ou-notifications",
+ "ou-telemetry",
  "ou-workers",
  "serde_json",
  "sha2 0.10.9",

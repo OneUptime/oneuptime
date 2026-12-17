@@ -1,0 +1,322 @@
+//! OpenShift's own objects, from the kubernetes-agent chart's openshift preset (Node's
+//! `OpenShiftObjectParser`): Routes, DeploymentConfigs, ClusterOperators and
+//! ClusterVersions, and the state each one is in.
+
+use crate::js::parse_int_or_zero;
+use crate::object_parser::{
+    parse_conditions, parse_metadata, read_pod_template_security, ParsedObject, POD_TEMPLATE_PATH,
+};
+use crate::otlp_kv::{array_items, kv_node, kv_record, kv_string};
+use serde_json::{json, Map, Value};
+
+/// `OPENSHIFT_KIND_BY_RESOURCE_TYPE`.
+pub const OPENSHIFT_KIND_BY_RESOURCE_TYPE: [(&str, &str); 4] = [
+    ("routes", "Route"),
+    ("deploymentconfigs", "DeploymentConfig"),
+    ("clusteroperators", "ClusterOperator"),
+    ("clusterversions", "ClusterVersion"),
+];
+
+/// `MAX_CLUSTER_VERSION_HISTORY`.
+pub const MAX_CLUSTER_VERSION_HISTORY: usize = 10;
+
+fn kv_array<'a>(kv_list: Option<&'a Value>, key: &str) -> Vec<&'a Value> {
+    kv_node(kv_list, key).map_or_else(Vec::new, |node| array_items(Some(node)))
+}
+
+fn kv_integer(kv_list: Option<&Value>, key: &str) -> i64 {
+    parse_int_or_zero(&kv_string(kv_list, key))
+}
+
+fn read_conditions(status: Option<&Value>) -> Vec<Value> {
+    parse_conditions(kv_node(status, "conditions"))
+}
+
+fn read_backend(kv_list: Option<&Value>) -> Value {
+    let weight = kv_string(kv_list, "weight");
+    json!({
+        "kind": kv_string(kv_list, "kind"),
+        "name": kv_string(kv_list, "name"),
+        "weight": if weight.is_empty() { Value::Null } else { json!(parse_int_or_zero(&weight)) },
+    })
+}
+
+fn metadata_of(object: &Value) -> Option<crate::object_parser::Metadata> {
+    kv_node(Some(object), "metadata").map(parse_metadata)
+}
+
+fn parse_route(object: &Value) -> Option<ParsedObject> {
+    let metadata = metadata_of(object)?;
+    let spec = kv_node(Some(object), "spec");
+    let status = kv_node(Some(object), "status");
+    let tls = kv_node(spec, "tls");
+    let port = kv_node(spec, "port");
+    let ingress: Vec<Value> = kv_array(status, "ingress")
+        .into_iter()
+        .map(|router| {
+            json!({
+                "host": kv_string(Some(router), "host"),
+                "routerName": kv_string(Some(router), "routerName"),
+                "routerCanonicalHostname": kv_string(Some(router), "routerCanonicalHostname"),
+                "conditions": read_conditions(Some(router)),
+            })
+        })
+        .collect();
+    Some(ParsedObject {
+        metadata,
+        spec: Some(json!({
+            "host": kv_string(spec, "host"),
+            "path": kv_string(spec, "path"),
+            "to": read_backend(kv_node(spec, "to")),
+            "alternateBackends": kv_array(spec, "alternateBackends")
+                .into_iter()
+                .map(|backend| read_backend(Some(backend)))
+                .collect::<Vec<_>>(),
+            "targetPort": kv_string(port, "targetPort"),
+            "tlsTermination": kv_string(tls, "termination"),
+            "insecureEdgeTerminationPolicy": kv_string(tls, "insecureEdgeTerminationPolicy"),
+            "wildcardPolicy": kv_string(spec, "wildcardPolicy"),
+        })),
+        status: Some(json!({ "ingress": ingress })),
+    })
+}
+
+fn parse_deployment_config(object: &Value) -> Option<ParsedObject> {
+    let metadata = metadata_of(object)?;
+    let spec = kv_node(Some(object), "spec");
+    let status = kv_node(Some(object), "status");
+    let selector = kv_node(spec, "selector");
+    let triggers: Vec<Value> = kv_array(spec, "triggers")
+        .into_iter()
+        .map(|trigger| kv_string(Some(trigger), "type"))
+        .filter(|kind| !kind.is_empty())
+        .map(Value::String)
+        .collect();
+    let mut spec_value = json!({
+        "replicas": kv_integer(spec, "replicas"),
+        "strategy": kv_string(kv_node(spec, "strategy"), "type"),
+        "selector": selector.map_or_else(Map::new, |selector| kv_record(Some(selector))),
+        "triggers": triggers,
+        "paused": kv_string(spec, "paused") == "true",
+    });
+    if let (Some(map), Some(security)) = (
+        spec_value.as_object_mut(),
+        read_pod_template_security(spec, POD_TEMPLATE_PATH),
+    ) {
+        map.insert("security".into(), security);
+    }
+    Some(ParsedObject {
+        metadata,
+        spec: Some(spec_value),
+        status: Some(json!({
+            "latestVersion": kv_integer(status, "latestVersion"),
+            "replicas": kv_integer(status, "replicas"),
+            "readyReplicas": kv_integer(status, "readyReplicas"),
+            "availableReplicas": kv_integer(status, "availableReplicas"),
+            "unavailableReplicas": kv_integer(status, "unavailableReplicas"),
+            "updatedReplicas": kv_integer(status, "updatedReplicas"),
+            "conditions": read_conditions(status),
+        })),
+    })
+}
+
+fn parse_cluster_operator(object: &Value) -> Option<ParsedObject> {
+    let metadata = metadata_of(object)?;
+    let status = kv_node(Some(object), "status");
+    let versions: Vec<Value> = kv_array(status, "versions")
+        .into_iter()
+        .map(|version| {
+            json!({
+                "name": kv_string(Some(version), "name"),
+                "version": kv_string(Some(version), "version"),
+            })
+        })
+        .collect();
+    Some(ParsedObject {
+        metadata,
+        spec: None,
+        status: Some(json!({
+            "conditions": read_conditions(status),
+            "versions": versions,
+        })),
+    })
+}
+
+fn parse_cluster_version(object: &Value) -> Option<ParsedObject> {
+    let metadata = metadata_of(object)?;
+    let spec = kv_node(Some(object), "spec");
+    let status = kv_node(Some(object), "status");
+    let history: Vec<Value> = kv_array(status, "history")
+        .into_iter()
+        .map(|update| {
+            json!({
+                "version": kv_string(Some(update), "version"),
+                "state": kv_string(Some(update), "state"),
+                "startedTime": kv_string(Some(update), "startedTime"),
+                "completionTime": kv_string(Some(update), "completionTime"),
+            })
+        })
+        .filter(|update| {
+            update
+                .get("version")
+                .and_then(Value::as_str)
+                .is_some_and(|version| !version.is_empty())
+        })
+        .collect();
+    let current_version = history
+        .iter()
+        .find(|update| update.get("state").and_then(Value::as_str) == Some("Completed"))
+        .and_then(|update| update.get("version").cloned())
+        .unwrap_or_else(|| Value::String(String::new()));
+    Some(ParsedObject {
+        metadata,
+        spec: Some(json!({
+            "channel": kv_string(spec, "channel"),
+            "clusterID": kv_string(spec, "clusterID"),
+            "desiredUpdate": kv_string(kv_node(spec, "desiredUpdate"), "version"),
+        })),
+        status: Some(json!({
+            "desiredVersion": kv_string(kv_node(status, "desired"), "version"),
+            "currentVersion": current_version,
+            "history": history.into_iter().take(MAX_CLUSTER_VERSION_HISTORY).collect::<Vec<_>>(),
+            "conditions": read_conditions(status),
+            "availableUpdateCount": kv_array(status, "availableUpdates").len(),
+        })),
+    })
+}
+
+/// `parseOpenShiftObject`.
+pub fn parse_openshift_object(resource_type: &str, object: &Value) -> Option<ParsedObject> {
+    match resource_type.trim().to_lowercase().as_str() {
+        "routes" => parse_route(object),
+        "deploymentconfigs" => parse_deployment_config(object),
+        "clusteroperators" => parse_cluster_operator(object),
+        "clusterversions" => parse_cluster_version(object),
+        _ => None,
+    }
+}
+
+/// `getConditionStatus`: the status of the condition of `kind`, or `""`.
+pub fn condition_status(conditions: &[Value], kind: &str) -> String {
+    conditions
+        .iter()
+        .find(|condition| condition.get("type").and_then(Value::as_str) == Some(kind))
+        .and_then(|condition| condition.get("status").and_then(Value::as_str))
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// `getClusterOperatorState`.
+pub fn cluster_operator_state(conditions: &[Value]) -> &'static str {
+    if condition_status(conditions, "Available") == "False" {
+        "Unavailable"
+    } else if condition_status(conditions, "Degraded") == "True" {
+        "Degraded"
+    } else if condition_status(conditions, "Progressing") == "True" {
+        "Progressing"
+    } else if condition_status(conditions, "Available") == "True" {
+        "Available"
+    } else {
+        "Unknown"
+    }
+}
+
+/// `getClusterVersionState`.
+pub fn cluster_version_state(conditions: &[Value]) -> &'static str {
+    if condition_status(conditions, "Failing") == "True" {
+        "Failing"
+    } else if condition_status(conditions, "Progressing") == "True" {
+        "Updating"
+    } else if condition_status(conditions, "Available") == "True" {
+        "Available"
+    } else {
+        "Unknown"
+    }
+}
+
+/// `getRouteState`.
+pub fn route_state(ingress: &[Value]) -> &'static str {
+    let answers: Vec<String> = ingress
+        .iter()
+        .map(|router| {
+            let conditions = router
+                .get("conditions")
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice);
+            condition_status(conditions, "Admitted")
+        })
+        .collect();
+    if answers.iter().any(|answer| answer == "True") {
+        "Admitted"
+    } else if answers.iter().any(|answer| answer == "False") {
+        "Rejected"
+    } else {
+        "Pending"
+    }
+}
+
+/// `getDeploymentConfigState`.
+pub fn deployment_config_state(spec: &Value, status: &Value) -> &'static str {
+    let number = |value: &Value, key: &str| value.get(key).and_then(Value::as_f64).unwrap_or(0.0);
+    let replicas = number(spec, "replicas");
+    let available = number(status, "availableReplicas");
+    if spec.get("paused").and_then(Value::as_bool) == Some(true) {
+        "Paused"
+    } else if replicas == 0.0 {
+        "Scaled to zero"
+    } else if available >= replicas {
+        "Available"
+    } else if available > 0.0 {
+        "Progressing"
+    } else {
+        "Unavailable"
+    }
+}
+
+/// `getOpenShiftInventoryState`: an OpenShift object's state as its row's phase, and
+/// whether it is healthy as its `isReady`.
+pub fn openshift_inventory_state(kind: &str, object: &ParsedObject) -> Option<(String, bool)> {
+    let empty = Value::Null;
+    let status = object.status.as_ref().unwrap_or(&empty);
+    let conditions = || {
+        status
+            .get("conditions")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+    };
+    match kind {
+        "ClusterOperator" => {
+            let conditions = conditions();
+            Some((
+                cluster_operator_state(conditions).to_string(),
+                condition_status(conditions, "Available") == "True"
+                    && condition_status(conditions, "Degraded") != "True",
+            ))
+        }
+        "ClusterVersion" => {
+            let conditions = conditions();
+            Some((
+                cluster_version_state(conditions).to_string(),
+                condition_status(conditions, "Available") == "True"
+                    && condition_status(conditions, "Failing") != "True",
+            ))
+        }
+        "Route" => {
+            let ingress = status
+                .get("ingress")
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice);
+            let state = route_state(ingress);
+            Some((state.to_string(), state == "Admitted"))
+        }
+        "DeploymentConfig" => {
+            let spec = object.spec.as_ref().unwrap_or(&empty);
+            let state = deployment_config_state(spec, status);
+            Some((
+                state.to_string(),
+                state == "Available" || state == "Scaled to zero",
+            ))
+        }
+        _ => None,
+    }
+}
