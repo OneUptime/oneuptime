@@ -679,10 +679,19 @@ pub async fn create_meeting_for_connection(
         "GoogleMeet" => {
             let base = endpoints.google_meet_api_base_url.trim_end_matches('/');
             let url = format!("{base}/spaces");
+            let access_type = non_empty_str(&config, "accessType")
+                .filter(|access| ["TRUSTED", "OPEN"].contains(access))
+                .unwrap_or("TRUSTED");
+            let mut space = json!({ "accessType": access_type, "entryPointAccess": "ALL" });
+            if record_and_transcribe {
+                // Every time people meet in it is transcribed, on Workspace editions that can.
+                space["artifactConfig"] =
+                    json!({ "transcriptionConfig": { "autoTranscriptionGeneration": "ON" } });
+            }
             let resp = client
                 .post(&url)
                 .bearer_auth(&access_token)
-                .json(&json!({}))
+                .json(&json!({ "config": space }))
                 .send()
                 .await
                 .map_err(|e| e.to_string())?;

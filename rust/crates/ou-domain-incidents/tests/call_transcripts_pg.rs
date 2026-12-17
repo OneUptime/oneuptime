@@ -49,9 +49,11 @@ const VTT: &str = "WEBVTT\n\n1\n00:00:05.000 --> 00:00:09.000\nPriya Shah: The d
 const KEPT: &str =
     "00:00:05\tPriya Shah\tThe database pool is full.\n00:01:10\tSam Lee\tRaising it.";
 
-/// Zoom's answer about the meeting's recording, and what Slack was asked to delete.
+/// Zoom's answer about the meeting's recording, the Google Meet spaces asked for, and what
+/// Slack was asked to delete.
 struct Outside {
     recording: (u16, Value),
+    spaces: Vec<Value>,
     slack_answer: Value,
     deleted: Vec<Value>,
 }
@@ -64,6 +66,11 @@ async fn recording(State(outside): State<Fake>) -> (StatusCode, Json<Value>) {
         StatusCode::from_u16(status).unwrap_or(StatusCode::IM_A_TEAPOT),
         Json(body),
     )
+}
+
+async fn space(State(outside): State<Fake>, body: Json<Value>) -> Json<Value> {
+    outside.lock().spaces.push(body.0);
+    Json(json!({ "name": "spaces/abc", "meetingUri": "https://meet.google.com/abc" }))
 }
 
 async fn slack(
@@ -85,6 +92,7 @@ async fn start(outside: &Fake) -> TestResult<String> {
             "/api/users/{user}/meetings",
             post(|| async { Json(json!({ "id": 812, "join_url": "https://zoom.us/j/812" })) }),
         )
+        .route("/api/spaces", post(space))
         .route("/zoom/v2/meetings/812/recordings", any(recording))
         .route(
             "/zoom/v2/meetings/812/transcript",
@@ -239,6 +247,7 @@ struct World {
     project: Uuid,
     incident: Uuid,
     connection: Uuid,
+    meet: Uuid,
     ana: Uuid,
 }
 
@@ -250,6 +259,7 @@ async fn world() -> TestResult<Option<(ou_testkit::TestPgDatabase, World)>> {
     };
     let outside: Fake = Arc::new(Mutex::new(Outside {
         recording: (404, json!({ "code": 3301 })),
+        spaces: Vec::new(),
         slack_answer: json!({ "ok": true }),
         deleted: Vec::new(),
     }));
@@ -257,6 +267,7 @@ async fn world() -> TestResult<Option<(ou_testkit::TestPgDatabase, World)>> {
     let mut hooks = PgHookRegistry::new();
     let endpoints = VideoCallProviderEndpoints {
         zoom_api_base_url: format!("{origin}/api"),
+        google_meet_api_base_url: format!("{origin}/api"),
         ..VideoCallProviderEndpoints::default()
     };
     hooks.register(
@@ -322,6 +333,13 @@ async fn world() -> TestResult<Option<(ou_testkit::TestPgDatabase, World)>> {
         "connectedAccountId": ACCOUNT, "config": {}, "secrets": secrets.to_string()
     }));
     let connection = create(&service, "VideoCallConnection", connection).await?;
+    let meet = row(json!({
+        "projectId": project.to_string(), "name": "Meet", "provider": "GoogleMeet",
+        "authMethod": "OAuth", "connectedAccount": "ana@acme.test",
+        "connectedAccountId": "google-1", "config": { "accessType": "OPEN" },
+        "secrets": secrets.to_string()
+    }));
+    let meet = create(&service, "VideoCallConnection", meet).await?;
     let slack = row(json!({
         "projectId": project.to_string(), "workspaceType": "Slack",
         "workspaceProjectId": "T1", "authToken": "xoxb-1",
@@ -338,6 +356,7 @@ async fn world() -> TestResult<Option<(ou_testkit::TestPgDatabase, World)>> {
         project,
         incident,
         connection,
+        meet,
         ana,
     };
     Ok(Some((db, world)))
@@ -378,11 +397,15 @@ impl World {
         self.transcripts_read_by(Arc::new(ReferenceAiDraftProvider))
     }
 
-    /// Starts a call on the incident, as the Dashboard does.
+    /// Starts a Zoom call on the incident, as the Dashboard does.
     async fn call(&self) -> TestResult<Uuid> {
+        self.call_on(self.connection).await
+    }
+
+    async fn call_on(&self, connection: Uuid) -> TestResult<Uuid> {
         let call = row(json!({
             "projectId": self.project.to_string(), "incidentId": self.incident.to_string(),
-            "videoCallConnectionId": self.connection.to_string()
+            "videoCallConnectionId": connection.to_string()
         }));
         create(&self.service, "IncidentVideoCall", call).await
     }
@@ -503,6 +526,32 @@ async fn a_recorded_call_has_its_transcript_got_read_and_posted_by_itself() -> T
         .fetch_due(now + minutes(60), always)
         .await?
         .is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_call_waits_for_a_transcript_only_where_the_project_records_its_calls() -> TestResult {
+    let (_db, w) = ou_testkit::or_skip!(world().await?);
+    let meet = w.read(w.call_on(w.meet).await?).await?;
+    assert_eq!(meet["transcriptFetchStatus"], "Waiting");
+    assert_eq!(meet["externalMeetingId"], "spaces/abc");
+    sqlx::query(r#"UPDATE "Project" SET "recordAndTranscribeIncidentCalls" = FALSE"#)
+        .execute(&w.pool)
+        .await?;
+    for connection in [w.meet, w.connection] {
+        let call = w.read(w.call_on(connection).await?).await?;
+        assert_eq!(call["transcriptFetchStatus"], Value::Null);
+        assert_eq!(call["transcriptFetchNextAttemptAt"], Value::Null);
+    }
+    // Google transcribes a space only when it is asked to as it is made.
+    let space = json!({ "accessType": "OPEN", "entryPointAccess": "ALL" });
+    let mut recorded = space.clone();
+    recorded["artifactConfig"] =
+        json!({ "transcriptionConfig": { "autoTranscriptionGeneration": "ON" } });
+    assert_eq!(
+        w.outside.lock().spaces,
+        [json!({ "config": recorded }), json!({ "config": space })]
+    );
     Ok(())
 }
 
