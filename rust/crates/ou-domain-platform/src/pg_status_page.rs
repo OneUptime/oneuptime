@@ -6,6 +6,7 @@ use crate::state::{
     StatusPageContent, StatusPageMasterPageForm, StatusPageMasterPageImage,
     StatusPageMasterPageLink, StatusPageMasterPageRecord, StoreResult,
 };
+use crate::status_page_content::MAX_HISTORY_IN_DAYS;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::PlanType;
 use serde_json::{json, Value};
@@ -84,23 +85,21 @@ impl PgPlatformStore {
         let show_announcements: bool = page_row
             .try_get("showAnnouncementsOnStatusPage")
             .map_err(failed)?;
-        let incident_history_days: i32 = page_row
-            .try_get("showIncidentHistoryInDays")
-            .map_err(failed)?;
-        let episode_history_days: i32 = page_row
-            .try_get("showEpisodeHistoryInDays")
-            .map_err(failed)?;
-        let maintenance_history_days: i32 = page_row
-            .try_get("showScheduledEventHistoryInDays")
-            .map_err(failed)?;
-        let announcement_history_days: i32 = page_row
-            .try_get("showAnnouncementHistoryInDays")
-            .map_err(failed)?;
+        let history_days = |column: &str| {
+            page_row
+                .try_get::<i32, _>(column)
+                .map(|days| days.clamp(1, MAX_HISTORY_IN_DAYS))
+                .map_err(failed)
+        };
+        let incident_history_days = history_days("showIncidentHistoryInDays")?;
+        let episode_history_days = history_days("showEpisodeHistoryInDays")?;
+        let maintenance_history_days = history_days("showScheduledEventHistoryInDays")?;
+        let announcement_history_days = history_days("showAnnouncementHistoryInDays")?;
         let report_days: i32 = page_row
             .try_get::<Option<i32>, _>("reportDataInDays")
             .map_err(failed)?
             .unwrap_or(30)
-            .max(1);
+            .clamp(1, MAX_HISTORY_IN_DAYS);
         let only_show_scoped_incidents: bool = page_row
             .try_get("onlyShowScopedIncidents")
             .map_err(failed)?;
@@ -291,7 +290,7 @@ impl PgPlatformStore {
 
         // 3. Incidents
         let incidents = if show_incidents {
-            let since = now - Duration::days(i64::from(incident_history_days.max(1)));
+            let since = now - Duration::days(i64::from(incident_history_days));
             let rows = sqlx::query(
                 r#"SELECT i."_id", i."title", i."description", i."declaredAt",
                           i."incidentNumber", i."incidentNumberWithPrefix",
@@ -358,7 +357,7 @@ impl PgPlatformStore {
 
         // 4. Episodes
         let episodes = if show_episodes {
-            let since = now - Duration::days(i64::from(episode_history_days.max(1)));
+            let since = now - Duration::days(i64::from(episode_history_days));
             let rows = sqlx::query(
                 r#"SELECT e."_id", e."title", e."description",
                           COALESCE(e."declaredAt", e."createdAt") AS "declaredAt",
@@ -440,7 +439,7 @@ impl PgPlatformStore {
 
         // 5. Scheduled maintenances
         let scheduled_maintenances = if show_maintenances {
-            let since = now - Duration::days(i64::from(maintenance_history_days.max(1)));
+            let since = now - Duration::days(i64::from(maintenance_history_days));
             let rows = sqlx::query(
                 r#"SELECT m."_id", m."title", m."description", m."startsAt", m."endsAt",
                           m."scheduledMaintenanceNumber", m."scheduledMaintenanceNumberWithPrefix",
@@ -509,7 +508,7 @@ impl PgPlatformStore {
 
         // 6. Announcements (join table is "AnnouncementStatusPage")
         let announcements = if show_announcements {
-            let since = now - Duration::days(i64::from(announcement_history_days.max(1)));
+            let since = now - Duration::days(i64::from(announcement_history_days));
             let rows = sqlx::query(
                 r#"SELECT a."_id", a."title", a."description",
                           a."showAnnouncementAt", a."endAnnouncementAt"

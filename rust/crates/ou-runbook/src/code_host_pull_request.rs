@@ -7,14 +7,20 @@
 //! Runner reaches - on its private network - is the Runner's to open it on, with the token
 //! it pushed with: a merge request on GitLab (`POST /projects/{id}/merge_requests`), a pull
 //! request on Forgejo and Gitea (`POST /repos/{owner}/{repo}/pulls`), called through the
-//! egress guard, with the token in a header.
+//! egress guard, with the token in a header. Who owns the code it changes is asked to review
+//! it, by the CODEOWNERS of the clone ([`ask_code_owners`]).
 //!
 //! A plain Git repository has no pull request API OneUptime knows: the branch is pushed,
 //! and the run says where - and where to open the pull request when the server's pages are
 //! known - instead of claiming a pull request it does not have.
 
+use std::path::Path;
 use std::sync::Arc;
 
+use ou_code_host::code_owners::{
+    code_owners_search_paths, parse_code_owners, reviewers_of_paths, ReviewersAsk,
+    MAX_CODE_OWNERS_FILE_LENGTH,
+};
 use ou_code_host::hosts::address::{encode_path, trim_trailing_slashes};
 use ou_code_host::hosts::forgejo::ForgejoApi;
 use ou_code_host::hosts::gitlab::GitLabApi;
@@ -166,6 +172,10 @@ pub struct RunnerPullRequestAsk<'a> {
     pub body: String,
     /// How the build and test of the change went.
     pub verification: &'a VerificationOutcome,
+    /// The clone the change was made in, whose CODEOWNERS says who is asked to review it.
+    pub repository_path: &'a Path,
+    /// The files it changes.
+    pub changed_files: &'a [String],
 }
 
 /// A merge or pull request the Runner opened itself, and how its record went.
@@ -199,7 +209,7 @@ pub async fn open_and_record_on_code_host(
     log.info(format!("Opening the {term}..."));
     let opened = open_on_code_host(
         token,
-        transport,
+        Arc::clone(&transport),
         head_branch,
         ask.base_branch,
         &ask.title,
@@ -220,6 +230,19 @@ pub async fn open_and_record_on_code_host(
     }
     let url = hide(opened.html_url.clone());
     log.info(format!("Opened the {term}: {url}"));
+    if let Err(err) = ask_code_owners(
+        token,
+        transport,
+        opened.number,
+        ask.repository_path,
+        ask.changed_files,
+    )
+    .await
+    {
+        log.warning(hide(format!(
+            "The {term} is open, but its code owners could not be asked to review it: {err}"
+        )));
+    }
     let record = RecordPullRequestRequest {
         task_id: ask.task_id.to_string(),
         code_repository_id: ask.code_repository_id.to_string(),
@@ -252,6 +275,73 @@ pub async fn open_and_record_on_code_host(
         number: opened.number,
         unrecorded,
     })
+}
+
+/// The CODEOWNERS of the clone at `repository_path`, where `kind`'s host looks for it: read
+/// inside the clone alone, whatever a link in it points at.
+fn local_code_owners(repository_path: &Path, kind: CodeRepositoryType) -> Option<String> {
+    let root = std::fs::canonicalize(repository_path).ok()?;
+    code_owners_search_paths(kind).iter().find_map(|path| {
+        let file = std::fs::canonicalize(root.join(path)).ok()?;
+        if !file.starts_with(&root) || !file.is_file() {
+            return None;
+        }
+        let text = std::fs::read(&file).ok()?;
+        let text = String::from_utf8_lossy(&text);
+        Some(text.chars().take(MAX_CODE_OWNERS_FILE_LENGTH).collect())
+    })
+}
+
+/// Asks who owns the code a pull (or merge) request changes to review it
+/// (`requestCodeHostReviewers`), by the CODEOWNERS of the clone: nobody where there is none.
+/// The token's own account opened it, so it is never asked.
+async fn ask_code_owners(
+    token: &CodeFixRepositoryToken,
+    transport: Arc<dyn CodeHostTransport>,
+    number: i64,
+    repository_path: &Path,
+    changed_files: &[String],
+) -> Result<(), String> {
+    let Some(code_host) = token.code_host.as_ref() else {
+        return Ok(());
+    };
+    let Some(text) = local_code_owners(repository_path, code_host.kind) else {
+        return Ok(());
+    };
+    let owner = token.organization_name.clone().unwrap_or_default();
+    let name = token.repository_name.clone().unwrap_or_default();
+    let asked = reviewers_of_paths(
+        &parse_code_owners(&text),
+        &ReviewersAsk {
+            kind: code_host.kind,
+            organization_name: &owner,
+            file_paths: changed_files,
+            author_login: code_host.username.as_deref(),
+        },
+    );
+    if asked.is_empty() {
+        return Ok(());
+    }
+    if code_host.kind == CodeRepositoryType::GitLab {
+        let project = code_host
+            .project_id
+            .clone()
+            .unwrap_or_else(|| format!("{owner}/{name}"));
+        GitLabApi::new(&code_host.host_url, &token.token, transport)
+            .request_reviewers(&project, number, &asked.reviewers)
+            .await
+            .map(|_| ())
+    } else {
+        ForgejoApi::new(
+            &code_host.host_url,
+            &token.token,
+            transport,
+            Some(code_host.kind.as_str()),
+        )
+        .request_reviewers(&owner, &name, number, &asked)
+        .await
+    }
+    .map_err(|error| error.message)
 }
 
 /// Whose web pages a repository's address follows (`CodeHostWebFlavor`).

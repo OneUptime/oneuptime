@@ -7,8 +7,7 @@
 //!
 //! Pure: [`super::grouper`] reads the issues and their stores, and keeps the groups.
 
-use ou_analytics_api::cloud_cost::numbers::locale_compare;
-use ou_database_agent::js::{js_trim, utf16_prefix};
+use ou_database_agent::js::{js_trim, locale_compare, utf16_prefix};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -878,7 +877,7 @@ fn group_partition(
                 .filter_map(|issue| Some((*by_id.get(issue.data_store_id.as_str())?, issue)))
                 .collect();
             held.sort_by(|(a, _), (b, _)| {
-                locale_compare(&a.name, &b.name).then_with(|| a.id.cmp(&b.id))
+                locale_compare(&a.name, &b.name).then_with(|| locale_compare(&a.id, &b.id))
             });
             let stores: Vec<&GroupStore> = held.iter().map(|(store, _)| *store).collect();
             GroupDraft {

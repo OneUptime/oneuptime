@@ -221,8 +221,8 @@ async fn a_cloud_read_writes_the_posture_and_who_can_reach_each_store() -> TestR
         last_activity_at: None,
     };
     let connection_row = format!(
-        r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider", "isEnabled")
-           VALUES ('{connection}', 1, '{{project}}', 'AWS', 'aws', true)"#
+        r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider", "secrets", "isEnabled")
+           VALUES ('{connection}', 1, '{{project}}', 'AWS', 'aws', '', true)"#
     );
     h.run(&[&connection_row]).await?;
     let first = at("2026-12-17T08:00:00Z");

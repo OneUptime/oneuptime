@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_incidents::hooks::IncidentsHookDeps;
 use ou_domain_platform::data_security::executor::DataSecurityExecutor;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_jobs::PgJobQueue;
@@ -103,6 +104,12 @@ impl Harness {
             &mut hooks,
             &SecurityDataHookDeps::new(Some(pool.clone()), None)
                 .with_dashboard_url(DashboardUrl::new(true, "app.example.com")),
+        )?;
+        // The alerts and incidents an issue raises are made as the server makes them: numbered,
+        // in their first state.
+        ou_domain_incidents::hooks::register_model_hooks(
+            &mut hooks,
+            &IncidentsHookDeps::default().with_postgres(pool.clone()),
         )?;
         let service = Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
