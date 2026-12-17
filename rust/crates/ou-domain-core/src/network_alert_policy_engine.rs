@@ -55,6 +55,14 @@ const SUBSCRIPTION_PLAN_VARS: [&str; 5] = [
     "SUBSCRIPTION_PLAN_ENTERPRISE",
 ];
 
+/// What a project's plan has against another monitor.
+enum PlanRefusal {
+    /// The subscription is unpaid.
+    Unpaid,
+    /// It has as many as its plan allows: the refusal.
+    Limit(String),
+}
+
 /// Whether a project's plan has room for another monitor (`ActiveMonitorLimit`), as a server
 /// that bills its projects asks it.
 #[derive(Debug, Clone, Default)]
@@ -100,9 +108,36 @@ impl MonitorPlanCheck {
         }
     }
 
-    /// Why `project_id` may not have another monitor, or `None` when it may. `Err` when its
-    /// plan could not be read: no plan refusal, a failure of the run.
+    /// Why `project_id` may not have another monitor, as its alert policies say it, or `None`
+    /// when it may. `Err` when its plan could not be read: no plan refusal, a failure of the
+    /// run.
     pub async fn refusal(&self, pool: &PgPool, project_id: Uuid) -> Result<Option<String>, String> {
+        Ok(self.ask(pool, project_id).await?.map(|refusal| match refusal {
+            PlanRefusal::Unpaid => UNPAID_SUBSCRIPTION_MESSAGE.to_string(),
+            PlanRefusal::Limit(refusal) => format!(
+                "{refusal} Alert policies provision the rest of their monitors on the next sync once there is room."
+            ),
+        }))
+    }
+
+    /// Why the plan has no room for another monitor (`ActiveMonitorLimit.getRefusal`). Whether
+    /// the subscription is paid is not asked: what a person may create says that.
+    pub async fn limit_refusal(
+        &self,
+        pool: &PgPool,
+        project_id: Uuid,
+    ) -> Result<Option<String>, String> {
+        Ok(match self.ask(pool, project_id).await? {
+            Some(PlanRefusal::Limit(refusal)) => Some(refusal),
+            Some(PlanRefusal::Unpaid) | None => None,
+        })
+    }
+
+    async fn ask(
+        &self,
+        pool: &PgPool,
+        project_id: Uuid,
+    ) -> Result<Option<PlanRefusal>, String> {
         if !self.billing_enabled {
             return Ok(None);
         }
@@ -132,7 +167,7 @@ impl MonitorPlanCheck {
         if !active(text("paymentProviderSubscriptionStatus"))
             || !active(text("paymentProviderMeteredSubscriptionStatus"))
         {
-            return Ok(Some(UNPAID_SUBSCRIPTION_MESSAGE.to_string()));
+            return Ok(Some(PlanRefusal::Unpaid));
         }
         let plan = self
             .plans
@@ -159,11 +194,7 @@ impl MonitorPlanCheck {
             usize::try_from(count).unwrap_or(usize::MAX),
             1,
         )
-        .map(|refusal| {
-            format!(
-                "{refusal} Alert policies provision the rest of their monitors on the next sync once there is room."
-            )
-        }))
+        .map(PlanRefusal::Limit))
     }
 }
 

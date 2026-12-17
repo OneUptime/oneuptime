@@ -18,7 +18,7 @@ use ou_db_ch::{
 };
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, ModelHooks,
-    OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
+    OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PgService, UpdateBy,
 };
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
@@ -2747,7 +2747,7 @@ struct NetworkDeviceUpdateCarry {
 }
 
 /// What alert policies cover a device by (`isAlertPolicyRelevantWrite`).
-const ALERT_POLICY_COLUMNS: [&str; 10] = [
+const ALERT_POLICY_COLUMNS: [&str; 9] = [
     "siteId",
     "site",
     "networkDeviceRoleId",
@@ -2755,14 +2755,13 @@ const ALERT_POLICY_COLUMNS: [&str; 10] = [
     "labels",
     "isArchived",
     "monitoringMethod",
-    "isPollingEnabled",
     "probeId",
     "probe",
 ];
 
 /// The devices one write reconciles with the policies at once; more are left to the sweep
 /// (`MAX_INLINE_RECONCILE_DEVICES`).
-const MAX_INLINE_RECONCILE_DEVICES: usize = 50;
+const MAX_INLINE_RECONCILE_DEVICES: usize = 5;
 
 /// What the site assignment rules look at of a device (`SITE_RULE_IDENTITY_COLUMNS`).
 const SITE_RULE_COLUMNS: [&str; 4] = ["hostname", "name", "sysName", "dnsName"];

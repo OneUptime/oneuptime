@@ -626,7 +626,7 @@ pub const ADD_CONTROLLER_DEVICES_NOT_SERVED_MESSAGE: &str =
 pub const DISCOVERY_IMPORT_NOT_SERVED_MESSAGE: &str =
     "Starting a discovery import is not served by this OneUptime server yet.";
 
-fn assert_can_see_imports(props: &InteractionProps) -> Result<(), DomainError> {
+pub(crate) fn assert_can_see_imports(props: &InteractionProps) -> Result<(), DomainError> {
     let read = DatabaseRequestType::Read;
     refused_as(
         check_table_level_permissions(&NETWORK_DEVICE_DISCOVERY_SCAN, props, read),
@@ -634,7 +634,7 @@ fn assert_can_see_imports(props: &InteractionProps) -> Result<(), DomainError> {
     )
 }
 
-fn assert_can_read_discovered_devices(props: &InteractionProps) -> Result<(), DomainError> {
+pub(crate) fn assert_can_read_discovered_devices(props: &InteractionProps) -> Result<(), DomainError> {
     let read = DatabaseRequestType::Read;
     refused_as(
         check_table_level_permissions(&NETWORK_ENDPOINT, props, read),
@@ -642,7 +642,7 @@ fn assert_can_read_discovered_devices(props: &InteractionProps) -> Result<(), Do
     )
 }
 
-fn assert_can_read_devices(props: &InteractionProps) -> Result<(), DomainError> {
+pub(crate) fn assert_can_read_devices(props: &InteractionProps) -> Result<(), DomainError> {
     let read = DatabaseRequestType::Read;
     refused_as(
         check_table_level_permissions(&NETWORK_DEVICE, props, read),
@@ -650,7 +650,7 @@ fn assert_can_read_devices(props: &InteractionProps) -> Result<(), DomainError> 
     )
 }
 
-fn assert_can_create_devices(props: &InteractionProps) -> Result<(), DomainError> {
+pub(crate) fn assert_can_create_devices(props: &InteractionProps) -> Result<(), DomainError> {
     let create = DatabaseRequestType::Create;
     refused_as(
         check_model_permissions(&NETWORK_DEVICE, props, create),
@@ -658,7 +658,7 @@ fn assert_can_create_devices(props: &InteractionProps) -> Result<(), DomainError
     )
 }
 
-fn assert_can_create_monitors(props: &InteractionProps) -> Result<(), DomainError> {
+pub(crate) fn assert_can_create_monitors(props: &InteractionProps) -> Result<(), DomainError> {
     let create = DatabaseRequestType::Create;
     refused_as(
         check_model_permissions(&MONITOR, props, create),
