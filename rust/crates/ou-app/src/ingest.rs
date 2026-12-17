@@ -58,6 +58,7 @@ use ou_ingest::replay_artifacts::RecorderArtifacts;
 use ou_ingest::replay_liveness::{ApplicationLiveness, RumApplicationLiveness};
 use ou_ingest::replay_policy::{PgSessionReplayPolicySource, SessionReplayGate};
 use ou_ingest::replay_valkey::{ReplayValkey, ValkeyError, ValkeyReplay};
+use ou_ingest::rum_metrics::{IngestRumMetricStore, RumMetrics};
 use ou_ingest::secondary;
 pub use ou_ingest::secondary::{MqttBroker, MqttTcpConfig, MqttTcpServerHandle};
 use ou_ingest::session_replay::{
@@ -956,7 +957,21 @@ pub fn session_replay_router(context: &Context<'_>) -> Router {
         artifacts,
         settings,
     );
-    session_replay::router(state)
+    session_replay::router(match context.rum_metrics {
+        Some(metrics) => state.with_rum_metrics(Arc::clone(metrics)),
+        None => state,
+    })
+}
+
+/// What the recorders' ingest writes to the metric store of RUM applications:
+/// inserted as it comes, kept as long as `runtime`'s ingest keeps metrics, and
+/// named in its catalog.
+pub fn rum_metrics(datastores: &Datastores, runtime: &ProductionOtlpRuntime) -> RumMetrics {
+    let inserts = ClickHouseInserts::new(datastores.clickhouse.clone());
+    RumMetrics::new(Arc::new(IngestRumMetricStore::new(
+        Arc::new(inserts),
+        Some(Arc::clone(&runtime.service)),
+    )))
 }
 
 /// The `ServerMonitorIngest` and `IncomingRequestIngest` routes backed by

@@ -5,7 +5,7 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use fred::prelude::{Client, ClientLike, Expiration, KeysInterface, SetOptions};
+use fred::prelude::{Client, ClientLike, Expiration, KeysInterface, LuaInterface, SetOptions};
 use fred::types::{ClusterHash, CustomCommand};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -53,7 +53,26 @@ pub trait ReplayValkey: Send + Sync + fmt::Debug {
     async fn delete(&self, key: &str) -> Result<u64, ValkeyError>;
     /// `SISMEMBER key member`: whether the set holds it.
     async fn is_member(&self, key: &str, member: &str) -> Result<bool, ValkeyError>;
+    /// `INCRBY key by`, the counter expiring `seconds` after its first count:
+    /// what it counts now.
+    async fn increment(&self, key: &str, by: i64, seconds: u64) -> Result<i64, ValkeyError>;
+    /// `SADD key member`, the set expiring `seconds` from now: which of the
+    /// members it did not hold yet.
+    async fn add_members(
+        &self,
+        key: &str,
+        members: &[String],
+        seconds: u64,
+    ) -> Result<Vec<bool>, ValkeyError>;
 }
+
+/// Counts and sets the expiry in one step, as Node does
+/// (`ATOMIC_INCRBY_WITH_EXPIRE_SCRIPT`), so a server that dies in between
+/// leaves no counter that never ends.
+const INCREMENT_SCRIPT: &str = "local total = redis.call('INCRBY', KEYS[1], ARGV[1]); if total == tonumber(ARGV[1]) then redis.call('EXPIRE', KEYS[1], ARGV[2]); end; return total";
+
+/// Adds the members and answers which were new, in one step.
+const ADD_MEMBERS_SCRIPT: &str = "local added = {}; for i = 2, #ARGV do added[i - 1] = redis.call('SADD', KEYS[1], ARGV[i]); end; redis.call('EXPIRE', KEYS[1], ARGV[1]); return added";
 
 /// The commands, run on the App's Valkey client.
 #[derive(Clone)]
@@ -124,6 +143,33 @@ impl ReplayValkey for ValkeyReplay {
             )
             .await?;
         Ok(held == 1)
+    }
+
+    async fn increment(&self, key: &str, by: i64, seconds: u64) -> Result<i64, ValkeyError> {
+        let total: i64 = self
+            .connected()?
+            .eval(
+                INCREMENT_SCRIPT,
+                key,
+                vec![by.to_string(), seconds.to_string()],
+            )
+            .await?;
+        Ok(total)
+    }
+
+    async fn add_members(
+        &self,
+        key: &str,
+        members: &[String],
+        seconds: u64,
+    ) -> Result<Vec<bool>, ValkeyError> {
+        let mut arguments = vec![seconds.to_string()];
+        arguments.extend(members.iter().cloned());
+        let added: Vec<i64> = self
+            .connected()?
+            .eval(ADD_MEMBERS_SCRIPT, key, arguments)
+            .await?;
+        Ok(added.into_iter().map(|count| count == 1).collect())
     }
 }
 

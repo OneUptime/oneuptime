@@ -65,6 +65,7 @@ use ou_frontend_host::api_reference::ApiReferenceEngine;
 use ou_frontend_host::docs::{load_docs_locales, DocsContentStore, DocsEngine, DocsNavGroup};
 use ou_frontend_host::pg_resolver::{PgFrontendResolver, PgFrontendSettings};
 use ou_frontend_host::spa::InstallScriptHost;
+use ou_ingest::rum_metrics::RumMetrics;
 use ou_mcp::event_broadcaster::McpEventBroadcaster;
 use ou_mcp::{
     CimdResolver, McpApiClient, McpApiResponse, McpCatalog, McpOAuthConfig, McpOAuthServer,
@@ -152,6 +153,9 @@ pub struct Context<'a> {
     /// The production OTLP HTTP/gRPC runtime, started with background WAL flushing
     /// and queue-shedder refreshes when Telemetry is enabled.
     pub otlp: Option<&'a Arc<ProductionOtlpRuntime>>,
+    /// What the recorders' ingest writes to the metric store of RUM applications,
+    /// its minutes written as they end, when Telemetry is enabled.
+    pub rum_metrics: Option<&'a Arc<RumMetrics>>,
     /// The shared MCP closed-loop event broadcaster wired to Valkey cache & Pub/Sub (`#13949`).
     pub mcp_broadcaster: Option<&'a Arc<McpEventBroadcaster>>,
     /// Global email delivery event webhook verification secrets loaded from `GlobalConfig` (`#13848`).
@@ -254,6 +258,9 @@ pub struct Started {
     /// The production OTLP HTTP/gRPC runtime, with background WAL flusher
     /// and queue-shedder refresher running; `None` without Telemetry or Valkey.
     otlp: OnceCell<Option<Arc<ProductionOtlpRuntime>>>,
+    /// The per-minute counts of the RUM applications, written as each minute
+    /// ends and, all of them, as the server stops; `None` without Telemetry.
+    rum_metrics: OnceCell<Option<Arc<RumMetrics>>>,
     /// The production MQTT v3.1.1 broker backed by PostgreSQL ingestion keys
     /// and the shared [`OtlpIngestService`]; `None` without Telemetry (`#14435`).
     mqtt_broker: OnceCell<Option<Arc<ingest::MqttBroker>>>,
@@ -454,6 +461,18 @@ impl Composition {
                 }
             })
             .await?;
+        let rum_metrics = self
+            .started
+            .rum_metrics
+            .get_or_init(|| async {
+                let metrics = Arc::new(ingest::rum_metrics(&self.datastores, otlp.as_ref()?));
+                let mut background = self.started.background.lock().await;
+                let shutdown = background.otlp_shutdown.as_ref()?.subscribe();
+                let writing = tokio::spawn(Arc::clone(&metrics).run(shutdown));
+                background.otlp_tasks.push(writing);
+                Some(metrics)
+            })
+            .await;
         let context = Context {
             config: &self.config,
             env: &self.env,
@@ -467,6 +486,7 @@ impl Composition {
             workers: background_jobs.as_ref(),
             realtime: realtime.as_ref(),
             otlp: otlp.as_ref(),
+            rum_metrics: rum_metrics.as_ref(),
             mcp_broadcaster: mcp_broadcaster.as_ref(),
             email_event_secrets,
             log_levels,
