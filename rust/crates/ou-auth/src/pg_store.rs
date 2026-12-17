@@ -178,19 +178,27 @@ impl PgIdentityStore {
     /// (`ended`) are refused at once on every server, and the live updates opened with them
     /// end. None ended, nothing is said. Each end then goes into the audit log.
     async fn end_sessions_everywhere(&self, ended: Vec<Uuid>) {
-        if ended.is_empty() {
+        self.announce_ended(&ended).await;
+        self.record_ended(&ended).await;
+    }
+
+    /// The announcement of [`Self::end_sessions_everywhere`] alone.
+    async fn announce_ended(&self, ended: &[Uuid]) {
+        let Some(announcer) = self.access_changes.as_ref().filter(|_| !ended.is_empty()) else {
             return;
-        }
-        if let Some(announcer) = &self.access_changes {
-            let session_ids = ended.iter().map(Uuid::to_string).collect();
-            let change = AccessChange::SessionsEnded {
-                user_id: None,
-                session_ids: Some(session_ids),
-            };
-            announcer.announce(change).await;
-        }
-        if let Some(audit) = &self.session_audit {
-            audit.ended(SessionKind::User, &ended, None).await;
+        };
+        let session_ids = ended.iter().map(Uuid::to_string).collect();
+        let change = AccessChange::SessionsEnded {
+            user_id: None,
+            session_ids: Some(session_ids),
+        };
+        announcer.announce(change).await;
+    }
+
+    /// The audit log entries of [`Self::end_sessions_everywhere`] alone.
+    async fn record_ended(&self, ended: &[Uuid]) {
+        if let (Some(audit), false) = (&self.session_audit, ended.is_empty()) {
+            audit.ended(SessionKind::User, ended, None).await;
         }
     }
 
@@ -1770,12 +1778,18 @@ impl IdentityStore for PgIdentityStore {
         reason: &str,
         last_active_at: Option<DateTime<Utc>>,
     ) -> Result<(), AuthError> {
-        let ended: Vec<Uuid> = sqlx::query_scalar(
-            r#"UPDATE "UserSession" SET "isRevoked" = true, "revokedAt" = now(),
-               "revokedReason" = $2, "lastActiveAt" = COALESCE($3, "lastActiveAt"),
-               "updatedAt" = now(), "version" = "version" + 1
-               WHERE "_id" = $1::uuid AND "isRevoked" = false AND "deletedAt" IS NULL
-               RETURNING "_id""#,
+        // Node's `revokeSessionById` reads no `isRevoked`: a session that had ended already is
+        // written and announced again, and its end goes into the audit log once - Node records
+        // the ends of the sessions it read as live before the write (`recordSessionEnds`).
+        let ended: Vec<(Uuid, bool)> = sqlx::query_as(
+            r#"UPDATE "UserSession" AS "session" SET "isRevoked" = true, "revokedAt" = now(),
+               "revokedReason" = $2,
+               "lastActiveAt" = COALESCE($3, "session"."lastActiveAt"),
+               "updatedAt" = now(), "version" = "session"."version" + 1
+               FROM (SELECT "_id", "isRevoked" FROM "UserSession"
+                     WHERE "_id" = $1::uuid AND "deletedAt" IS NULL FOR UPDATE) AS "before"
+               WHERE "session"."_id" = "before"."_id"
+               RETURNING "session"."_id", "before"."isRevoked""#,
         )
         .bind(session_id)
         .bind(reason)
@@ -1783,7 +1797,14 @@ impl IdentityStore for PgIdentityStore {
         .fetch_all(&self.pool)
         .await
         .map_err(failed)?;
-        self.end_sessions_everywhere(ended).await;
+        let written: Vec<Uuid> = ended.iter().map(|(id, _)| *id).collect();
+        self.announce_ended(&written).await;
+        let newly: Vec<Uuid> = ended
+            .iter()
+            .filter(|(_, had_ended)| !had_ended)
+            .map(|(id, _)| *id)
+            .collect();
+        self.record_ended(&newly).await;
         Ok(())
     }
 
