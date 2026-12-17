@@ -3,15 +3,21 @@
 //! passed, or was still going past its time limit and grace; failed when it
 //! failed otherwise; succeeded else.
 
+use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
+use ou_jobs::{EnqueueJob, NackOutcome};
 use ou_workers::cron::{CronOptions, FnJobHandler, HandlerError, WorkerJobContext};
 use ou_workers::execution::{
     execute_scheduled_job, CronLeaseStore, CronLockConfig, InMemoryCronLeaseStore,
-    InMemoryRunRecorder, NoopBootMigrationHooks, ScheduledExecutionParams, ScheduledJobOutcome,
-    ScheduledJobRunRecorder,
+    InMemoryProcessRegistry, InMemoryRunRecorder, NoopBootMigrationHooks, ScheduledExecutionParams,
+    ScheduledJobOutcome, ScheduledJobRunRecorder,
 };
+use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::queues::QueueName;
-use ou_workers::{JobProcessOutcome, NamedJobRequest, WorkerConfig, WorkerRuntime};
+use ou_workers::{
+    InMemoryQueueBackend, JobProcessOutcome, NamedJobRequest, WorkerConfig, WorkerQueueBackend,
+    WorkerRuntime,
+};
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
@@ -242,5 +248,73 @@ async fn a_catalog_runs_record_keeps_what_its_executor_did() -> TestResult {
         done.summary,
         format!("executed {} ({})", job.name, job.domain)
     );
+    Ok(())
+}
+
+/// A job queued with a wait of its own before its second try (Node's `addJob` option
+/// `backoffDelayInMs`) waits that long after its first failure, and twice as long after
+/// its second, as BullMQ's exponential backoff does; one queued without waits its queue's.
+#[tokio::test]
+async fn a_job_queued_with_its_own_backoff_is_tried_again_after_it() -> TestResult {
+    let config = WorkerConfig::from_env(&EnvSource::from_pairs([
+        ("APP_VERSION", "18.7.0"),
+        ("WORKER_QUEUES", "all"),
+    ]));
+    let queue = Arc::new(InMemoryQueueBackend::new());
+    let runtime = WorkerRuntime::new(
+        config,
+        Arc::clone(&queue) as Arc<dyn WorkerQueueBackend>,
+        Arc::new(InMemoryCronLeaseStore::new()),
+        Arc::new(LocalCacheBackend::new(1_000)),
+        Arc::new(InMemoryProcessRegistry::new()),
+        Arc::new(InMemoryRunRecorder::new()),
+        Arc::new(OwnerNotificationDispatcher::with_default_jobs(Arc::new(
+            InMemoryOwnerProbeRunner::new(),
+        ))),
+    );
+    runtime.dictionary().register_handler(
+        "Job:RefusedByTheMailServer",
+        None,
+        FnJobHandler::new("refused", |_| async {
+            Err(HandlerError::Failed(
+                "the mail server refused it".to_string(),
+            ))
+        }),
+    );
+    runtime
+        .boot(true, true, &NoopBootMigrationHooks, &[])
+        .await?;
+    for (backoff, waits) in [
+        (
+            Some(30_000),
+            [Duration::from_secs(30), Duration::from_secs(60)],
+        ),
+        (None, [Duration::from_secs(5), Duration::from_secs(10)]),
+    ] {
+        let mut payload = json!({ "jobName": "Job:RefusedByTheMailServer", "data": {} });
+        if let Some(backoff) = backoff {
+            payload[ou_workers::JOB_BACKOFF_DELAY_FIELD] = json!(backoff);
+        }
+        let mut job = EnqueueJob::new(QueueName::Worker.as_str(), payload);
+        job.max_attempts = 6;
+        let id = queue.enqueue(&job).await?.ok_or("not queued")?;
+        for wait in waits {
+            match runtime.process_next_job(QueueName::Worker).await? {
+                Some(JobProcessOutcome::OneOff {
+                    succeeded: false,
+                    nack: Some(NackOutcome::ScheduledRetry { retry_delay }),
+                    ..
+                }) => assert_eq!(retry_delay, wait, "{backoff:?}"),
+                other => return Err(format!("expected a retry, got {other:?}").into()),
+            }
+            queue.make_due_now(id);
+        }
+        // Done with: the next job is tried by itself.
+        let claimed = queue
+            .claim_next(QueueName::Worker, "test", Duration::from_secs(60))
+            .await?
+            .ok_or("not claimed")?;
+        queue.ack(claimed.id, "test").await?;
+    }
     Ok(())
 }
