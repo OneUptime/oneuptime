@@ -3,6 +3,7 @@
 //! certificate order throttling, `CertificateOrderFailures` cache, and
 //! `CustomDomainCertificates` (#13944, #14163, #13889).
 
+use crate::custom_domain_certificates::orders;
 use crate::shown_image_access::{build_pg_service, enrich_props_for_project};
 use crate::state::{
     CoreDomainState, CustomDomainKind, CustomDomainRecord, DnsChecker, DnsVerificationOutcome,
@@ -190,12 +191,18 @@ pub struct CustomDomainCertificateRow {
     pub last_order_failed_at: Option<String>,
 }
 
-/// Cached failed certificate order record (Node's `CertificateOrderFailure`).
+/// Cached failed certificate order record (Node's `CertificateOrderFailure`), as
+/// [`crate::custom_domain_certificates::orders::parse_failure`] reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CertificateOrderFailure {
     /// Human-readable error message.
     pub error: String,
+    /// What OneUptime read in the failure
+    /// ([`crate::custom_domain_certificates::orders::CertificateOrderFailureCause`]); `None` for
+    /// a failure recorded without one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
     /// ISO-8601 timestamp of the latest failure.
     pub failed_at: String,
     /// ISO-8601 timestamp of the first failure in the streak.
@@ -1185,8 +1192,9 @@ pub async fn take_project_on_demand_slot(state: &CoreDomainState, project_id: &s
     }
 }
 
-/// Consumes one slot from the installation's 15-minute new-certificate budget
-/// (max `INSTALLATION_NEW_CERT_ORDERS_PER_WINDOW = 12`).
+/// Consumes one order from the installation's Let's Encrypt allowance for a new certificate
+/// (`CertificateOrderBudget.takeSlot` for a `FirstCertificate` order: 12 of the window's 20,
+/// and a refused one adds nothing, so renewals keep theirs).
 pub async fn take_installation_order_slot(state: &CoreDomainState) -> bool {
     let Some(atomic) = state.atomic_cache.as_ref() else {
         return false;
@@ -1194,56 +1202,31 @@ pub async fn take_installation_order_slot(state: &CoreDomainState) -> bool {
     let idx = window_index(state.now_ms());
     let key = format!("{LETS_ENCRYPT_BUDGET_KEY_PREFIX}window-{idx}");
     let ttl = Duration::from_secs(ON_DEMAND_ORDER_WINDOW_IN_MINUTES * 2 * 60);
-    match atomic.increment_with_expiry(&key, ttl).await {
-        Ok(taken) => taken <= INSTALLATION_NEW_CERT_ORDERS_PER_WINDOW,
-        Err(_) => false,
-    }
+    matches!(
+        atomic
+            .increment_if_below(&key, INSTALLATION_NEW_CERT_ORDERS_PER_WINDOW, ttl)
+            .await,
+        Ok(Some(_))
+    )
 }
 
-/// Records a failed certificate order in Valkey/cache (`CertificateOrderFailures.record`).
+/// Records a failed certificate order in Valkey/cache (`CertificateOrderFailures.record`), as
+/// the sweeps record theirs ([`orders::record_failure`]).
 pub async fn record_certificate_order_failure(state: &CoreDomainState, domain: &str, error: &str) {
     let Some(cache) = state.cache.as_ref() else {
         return;
     };
-    let name = normalize_dns_name(domain);
-    if name.is_empty() {
+    if normalize_dns_name(domain).is_empty() {
         return;
     }
-    let key = format!("{ORDER_FAILURE_KEY_PREFIX}{name}");
-    let now_iso = iso_now_from_ms(state.now_ms());
-    let prior: Option<CertificateOrderFailure> = cache
-        .get(&key)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|raw| serde_json::from_str(&raw).ok());
-
-    let entry = CertificateOrderFailure {
-        error: if error.trim().is_empty() {
-            "We could not order an SSL certificate for this domain.".to_string()
-        } else {
-            error.trim().to_string()
-        },
-        failed_at: now_iso.clone(),
-        first_failed_at: prior
-            .as_ref()
-            .and_then(|p| {
-                p.first_failed_at
-                    .clone()
-                    .or_else(|| Some(p.failed_at.clone()))
-            })
-            .or(Some(now_iso)),
-        failures: prior.map_or(1, |p| p.failures.saturating_add(1)),
-    };
-    if let Ok(serialized) = serde_json::to_string(&entry) {
-        let _ = cache
-            .set(
-                &key,
-                serialized,
-                Duration::from_secs(FAILURE_KEEP_FOR_IN_DAYS * 24 * 3600),
-            )
-            .await;
-    }
+    orders::record_failure(
+        cache.as_ref(),
+        domain,
+        error,
+        None,
+        orders::at_ms(state.now_ms()),
+    )
+    .await;
 }
 
 /// Clears any stored failed certificate order after an order succeeds.
@@ -1251,12 +1234,10 @@ pub async fn clear_certificate_order_failure(state: &CoreDomainState, domain: &s
     let Some(cache) = state.cache.as_ref() else {
         return;
     };
-    let name = normalize_dns_name(domain);
-    if name.is_empty() {
+    if normalize_dns_name(domain).is_empty() {
         return;
     }
-    let key = format!("{ORDER_FAILURE_KEY_PREFIX}{name}");
-    let _ = cache.delete(&key).await;
+    orders::clear_failure(cache.as_ref(), domain).await;
 }
 
 /// Reads recorded failed certificate orders for `domains` (by normalized name).
@@ -1264,26 +1245,10 @@ pub async fn get_certificate_order_failures(
     state: &CoreDomainState,
     domains: &[String],
 ) -> HashMap<String, CertificateOrderFailure> {
-    let mut out = HashMap::new();
-    let Some(cache) = state.cache.as_ref() else {
-        return out;
-    };
-    let mut seen = HashSet::new();
-    for raw in domains {
-        let name = normalize_dns_name(raw);
-        if name.is_empty() || !seen.insert(name.clone()) {
-            continue;
-        }
-        let key = format!("{ORDER_FAILURE_KEY_PREFIX}{name}");
-        if let Ok(Some(val)) = cache.get(&key).await {
-            if let Ok(failure) = serde_json::from_str::<CertificateOrderFailure>(&val) {
-                if !failure.error.trim().is_empty() {
-                    out.insert(name, failure);
-                }
-            }
-        }
+    match state.cache.as_ref() {
+        Some(cache) => orders::failures_of(cache.as_ref(), domains).await,
+        None => HashMap::new(),
     }
-    out
 }
 
 // ============================================================================

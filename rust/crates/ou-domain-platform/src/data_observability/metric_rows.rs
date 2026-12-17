@@ -13,9 +13,15 @@
 use crate::data_observability::js::json_number;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
+use ou_cache::ValkeyCacheBackend;
+use ou_db_ch::ClickHouseClient;
+use ou_db_pg::PgService;
+use ou_telemetry::metric_catalog::{index_metric_name_service_name_map, MetricTypeEntry};
 use serde_json::{json, Map, Value};
+use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// The most rows one insert carries where a check cuts them (`5_000`).
@@ -140,6 +146,84 @@ pub async fn write_metric_rows(
     }
     writer.index_metrics(project_id, metrics).await;
     Ok(())
+}
+
+/// The project's metric catalog, where the metric names a check writes are listed.
+#[derive(Clone)]
+pub struct MetricCatalog {
+    /// The primary database.
+    pub pool: PgPool,
+    /// The records' service, through which a new metric type is made.
+    pub service: Arc<PgService>,
+    /// Valkey, which fences the catalog's steady state off PostgreSQL.
+    pub valkey: Option<Arc<ValkeyCacheBackend>>,
+}
+
+impl fmt::Debug for MetricCatalog {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MetricCatalog")
+            .field("has_valkey", &self.valkey.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The `Metric` table in ClickHouse, with the project's metric catalog when one is given.
+#[derive(Debug, Clone)]
+pub struct ClickHouseMetricRowsWriter {
+    clickhouse: ClickHouseClient,
+    catalog: Option<MetricCatalog>,
+}
+
+impl ClickHouseMetricRowsWriter {
+    /// Rows to `clickhouse`, metric names to `catalog`.
+    pub fn new(clickhouse: ClickHouseClient, catalog: Option<MetricCatalog>) -> Self {
+        Self {
+            clickhouse,
+            catalog,
+        }
+    }
+}
+
+#[async_trait]
+impl MetricRowsWriter for ClickHouseMetricRowsWriter {
+    async fn insert_rows(&self, rows: &[Value]) -> Result<(), MetricWriteError> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut buf = Vec::with_capacity(rows.len() * 192);
+        for row in rows {
+            let line = serde_json::to_vec(row).map_err(|e| MetricWriteError(e.to_string()))?;
+            buf.extend_from_slice(&line);
+            buf.push(b'\n');
+        }
+        self.clickhouse
+            .insert_json_each_row_bytes("MetricItemV3", &buf)
+            .await
+            .map_err(|e| MetricWriteError(e.to_string()))
+    }
+
+    async fn index_metrics(&self, project_id: Uuid, metrics: &[MetricDefinition]) {
+        let Some(catalog) = &self.catalog else {
+            return;
+        };
+        let entries: Vec<MetricTypeEntry> = metrics
+            .iter()
+            .map(|metric| MetricTypeEntry {
+                name: metric.name.to_string(),
+                description: Some(metric.description.to_string()),
+                unit: Some(metric.unit.to_string()),
+                ..MetricTypeEntry::default()
+            })
+            .collect();
+        index_metric_name_service_name_map(
+            &catalog.pool,
+            &catalog.service,
+            catalog.valkey.as_deref(),
+            &project_id.to_string(),
+            &entries,
+        )
+        .await;
+    }
 }
 
 /// Rows kept by project, in the order each project was first seen, as Node's

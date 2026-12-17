@@ -438,6 +438,9 @@ pub struct SelectPlan {
 /// - Always includes `_id`
 /// - Coerces relation `true` -> `{"_id": true}`
 /// - Rejects relation nesting depth `>= 3`
+///
+/// No select at all (`None`) is every column of the row, which only OneUptime's own reads
+/// ask for. A select that names nothing, or nothing a table still has, is the `_id` alone.
 pub fn sanitize_select(
     table: &PgTableDescriptor,
     raw_select: Option<&Map<String, Value>>,
@@ -455,8 +458,7 @@ pub fn sanitize_select(
     scalar_set.insert("_id".to_string());
     select_map.insert("_id".to_string(), Value::Bool(true));
 
-    if without_retired.is_empty() {
-        // Default projection selects all non-relation scalar columns except secret/hashed when empty.
+    if raw_select.is_none() {
         for col in table.columns() {
             scalar_set.insert(col.name.to_string());
             select_map.insert(col.name.to_string(), Value::Bool(true));
@@ -827,6 +829,23 @@ pub enum ScopePredicate {
         /// The labels the block takes away.
         label_ids: Vec<Uuid>,
     },
+    /// The rows `join_table` links to nothing: a metric type no service reports.
+    LinkedToNothing {
+        /// The join table (`"MetricTypeService"`).
+        join_table: String,
+        /// Its column naming the row (`"metricTypeId"`).
+        source_fk: String,
+    },
+    /// Every row, when the project has a record of `table` that meets `predicates`, whichever row
+    /// it is; none, when it has not. Asked once of the project, not of each row.
+    ProjectHasRecord {
+        /// The records' table (`"Host"`).
+        table: String,
+        /// The project.
+        project_id: Uuid,
+        /// What the record meets, against its table's alias.
+        predicates: Vec<ScopePredicate>,
+    },
     /// Logical OR of two or more predicates (e.g. Label Grant OR Owned Grant).
     Or(Vec<ScopePredicate>),
     /// Logical AND of predicates.
@@ -1043,6 +1062,36 @@ impl ScopePredicate {
                 }
                 Ok(format!(
                     "EXISTS (SELECT 1 FROM {pt} {sub} WHERE {})",
+                    conds.join(" AND ")
+                ))
+            }
+            Self::LinkedToNothing {
+                join_table,
+                source_fk,
+            } => {
+                let (jt, sfk) = (quote_ident(join_table)?, quote_ident(source_fk)?);
+                let sub = binder.next_alias("ln");
+                Ok(format!(
+                    "NOT EXISTS (SELECT 1 FROM {jt} {sub} WHERE {sub}.{sfk} = {alias}.\"_id\")"
+                ))
+            }
+            Self::ProjectHasRecord {
+                table,
+                project_id,
+                predicates,
+            } => {
+                let table = quote_ident(table)?;
+                let sub = binder.next_alias("ph");
+                let project = binder.push(SqlParam::Uuid(*project_id));
+                let mut conds = vec![
+                    format!("{sub}.\"projectId\" = {project}"),
+                    format!("{sub}.\"deletedAt\" IS NULL"),
+                ];
+                for pred in predicates {
+                    conds.push(pred.compile(&sub, binder)?);
+                }
+                Ok(format!(
+                    "EXISTS (SELECT 1 FROM {table} {sub} WHERE {})",
                     conds.join(" AND ")
                 ))
             }

@@ -3,6 +3,8 @@
 //! (`#13756`, `#13767`).
 
 pub mod acme;
+#[cfg(feature = "testing")]
+pub mod acme_testing;
 pub mod api_reference;
 pub mod docs;
 pub mod feeds;

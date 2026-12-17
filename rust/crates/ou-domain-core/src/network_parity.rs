@@ -3,6 +3,7 @@
 //! (`#14157`), and Network Naming preview redaction (`#13942`).
 
 use crate::monitors_parity::{is_device_address_monitor_type, is_device_url_monitor_type};
+use crate::network_alert_policy_engine::{MonitorPlanCheck, PolicyEngine, PolicyRunContext};
 use crate::state::NetworkDeviceRecord;
 use crate::DomainError;
 use async_trait::async_trait;
@@ -31,9 +32,6 @@ pub const MAX_NETWORK_DEVICE_CUSTOM_OIDS: usize = 100;
 
 /// Maximum custom SNMP tables allowed on a single `NetworkDevice`.
 pub const MAX_NETWORK_DEVICE_CUSTOM_TABLES: usize = 20;
-
-/// Maximum monitors a single policy sync run creates per project (`MAX_MONITORS_PER_POLICY_SYNC`).
-pub const MAX_MONITORS_PER_POLICY_SYNC: usize = 500;
 
 /// Maximum length of a `NetworkDevice.name` column (`varchar(100)`).
 pub const MAX_NETWORK_DEVICE_NAME_LEN: usize = 100;
@@ -1451,402 +1449,6 @@ fn parse_uuid_list(val: Option<&Value>) -> Vec<Uuid> {
     out
 }
 
-/// Summary of reconciling one `NetworkAlertPolicy`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PolicySyncResult {
-    pub covered_devices: usize,
-    pub monitors_created: usize,
-    pub monitors_adopted: usize,
-    pub monitors_updated: usize,
-    pub monitors_deleted: usize,
-    pub error: Option<String>,
-}
-
-/// Reconciles one `NetworkAlertPolicy` against its project's devices (`#14429`):
-/// - Computes exact matching provisionable devices (not archived, not monitor-backed, with probe).
-/// - Adopts existing unowned `(autoProvisionedNetworkDeviceId, monitorTemplateId)` monitors.
-/// - Creates monitors from the policy's `MonitorTemplate` for newly matched devices.
-/// - Pauses monitors when policy is disabled, or deletes policy-owned monitors for devices
-///   that no longer match the policy's scope.
-/// - Stamps exact `coveredDeviceCount`, `lastSyncAt`, and `lastSyncError`.
-pub async fn sync_network_alert_policy(
-    pool: &PgPool,
-    policy_id: Uuid,
-) -> Result<PolicySyncResult, DbError> {
-    let policy_row = sqlx::query(
-        r#"SELECT "_id", "projectId", "name", "isEnabled", "monitorTemplateId", "scope"
-           FROM "NetworkAlertPolicy"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(policy_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-
-    let Some(policy) = policy_row else {
-        return Ok(PolicySyncResult::default());
-    };
-
-    let project_id: Uuid = policy
-        .try_get("projectId")
-        .map_err(|e| DbError::Database(e.to_string()))?;
-    let policy_name: String = policy.try_get("name").unwrap_or_default();
-    let is_enabled: bool = policy.try_get("isEnabled").unwrap_or(true);
-    let template_id: Option<Uuid> = policy.try_get("monitorTemplateId").ok().flatten();
-    let scope_val: Option<Value> = policy.try_get("scope").ok().flatten();
-    let scope = NormalizedAlertPolicyScope::from_json(scope_val.as_ref());
-
-    let Some(template_id) = template_id else {
-        let msg = "Policy has no monitor template configured.".to_string();
-        stamp_policy_sync(pool, policy_id, 0, Some(&msg)).await;
-        return Ok(PolicySyncResult {
-            error: Some(msg),
-            ..PolicySyncResult::default()
-        });
-    };
-
-    let template_row = sqlx::query(
-        r#"SELECT "_id", "templateName", "monitorType", "monitorSteps", "monitoringInterval",
-                  "minimumProbeAgreement"
-           FROM "MonitorTemplate"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(template_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-
-    let Some(tpl) = template_row else {
-        let msg = "Referenced monitor template no longer exists in this project.".to_string();
-        stamp_policy_sync(pool, policy_id, 0, Some(&msg)).await;
-        return Ok(PolicySyncResult {
-            error: Some(msg),
-            ..PolicySyncResult::default()
-        });
-    };
-
-    let tpl_name: String = tpl.try_get("templateName").unwrap_or_default();
-    let tpl_type: String = tpl
-        .try_get("monitorType")
-        .unwrap_or_else(|_| "Network Device".to_string());
-    let tpl_steps: Option<Value> = tpl.try_get("monitorSteps").ok().flatten();
-    let tpl_interval: String = tpl
-        .try_get::<Option<String>, _>("monitoringInterval")
-        .ok()
-        .flatten()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "*/5 * * * *".to_string());
-    let tpl_min_agreement: Option<i32> = tpl.try_get("minimumProbeAgreement").ok().flatten();
-
-    // Load provisionable devices and their labels.
-    let device_rows = sqlx::query(
-        r#"SELECT "_id", "name", "hostname", "siteId", "networkDeviceRoleId", "probeId",
-                  COALESCE("monitoringMethod", 'Probe') AS "monitoringMethod"
-           FROM "NetworkDevice"
-           WHERE "projectId" = $1
-             AND "deletedAt" IS NULL
-             AND COALESCE("isArchived", FALSE) = FALSE"#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-
-    let label_rows = sqlx::query(
-        r#"SELECT "networkDeviceId", "labelId"
-           FROM "NetworkDeviceLabel"
-           WHERE "networkDeviceId" IN (
-               SELECT "_id" FROM "NetworkDevice"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           )"#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    let mut labels_by_device: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
-    for lr in label_rows {
-        if let (Ok(did), Ok(lid)) = (
-            lr.try_get::<Uuid, _>("networkDeviceId"),
-            lr.try_get::<Uuid, _>("labelId"),
-        ) {
-            labels_by_device.entry(did).or_default().insert(lid);
-        }
-    }
-
-    struct MatchedDevice {
-        id: Uuid,
-        name: String,
-        hostname: String,
-        probe_id: Uuid,
-    }
-
-    let mut matched: Vec<MatchedDevice> = Vec::new();
-    let mut matched_ids: HashSet<Uuid> = HashSet::new();
-    for dr in device_rows {
-        let Ok(did) = dr.try_get::<Uuid, _>("_id") else {
-            continue;
-        };
-        let method: String = dr
-            .try_get("monitoringMethod")
-            .unwrap_or_else(|_| "Probe".to_string());
-        if method.eq_ignore_ascii_case("Monitor") {
-            continue;
-        }
-        let probe_id: Option<Uuid> = dr.try_get("probeId").ok().flatten();
-        let Some(probe_id) = probe_id else {
-            continue;
-        };
-        let site_id: Option<Uuid> = dr.try_get("siteId").ok().flatten();
-        let role_id: Option<Uuid> = dr.try_get("networkDeviceRoleId").ok().flatten();
-        let empty = HashSet::new();
-        let dev_labels = labels_by_device.get(&did).unwrap_or(&empty);
-        if scope.matches_device(site_id, role_id, dev_labels) {
-            matched_ids.insert(did);
-            matched.push(MatchedDevice {
-                id: did,
-                name: dr.try_get("name").unwrap_or_default(),
-                hostname: dr.try_get("hostname").unwrap_or_default(),
-                probe_id,
-            });
-        }
-    }
-
-    // Existing monitors owned by this policy.
-    let owned_rows = sqlx::query(
-        r#"SELECT "_id", "autoProvisionedNetworkDeviceId", "disableActiveMonitoring"
-           FROM "Monitor"
-           WHERE "projectId" = $1
-             AND "networkAlertPolicyId" = $2
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(policy_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-
-    let mut owned_by_device: HashMap<Uuid, (Uuid, bool)> = HashMap::new();
-    let mut result = PolicySyncResult {
-        covered_devices: matched.len(),
-        ..PolicySyncResult::default()
-    };
-
-    for row in owned_rows {
-        let Ok(mid) = row.try_get::<Uuid, _>("_id") else {
-            continue;
-        };
-        let dev_id: Option<Uuid> = row.try_get("autoProvisionedNetworkDeviceId").ok().flatten();
-        let disabled: bool = row.try_get("disableActiveMonitoring").unwrap_or(false);
-        if let Some(did) = dev_id {
-            if !matched_ids.contains(&did) {
-                // Scope shrank away from this device — soft-delete policy-owned monitor.
-                let _ = sqlx::query(
-                    r#"UPDATE "Monitor"
-                       SET "deletedAt" = NOW(), "updatedAt" = NOW()
-                       WHERE "_id" = $1 AND "networkAlertPolicyId" = $2 AND "deletedAt" IS NULL"#,
-                )
-                .bind(mid)
-                .bind(policy_id)
-                .execute(pool)
-                .await;
-                result.monitors_deleted += 1;
-            } else {
-                owned_by_device.insert(did, (mid, disabled));
-            }
-        }
-    }
-
-    if !is_enabled {
-        // Policy paused — pause all monitors owned by this policy.
-        for &(mid, disabled) in owned_by_device.values() {
-            if !disabled {
-                let _ = sqlx::query(
-                    r#"UPDATE "Monitor"
-                       SET "disableActiveMonitoring" = TRUE, "updatedAt" = NOW()
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(mid)
-                .execute(pool)
-                .await;
-                result.monitors_updated += 1;
-            }
-        }
-        stamp_policy_sync(pool, policy_id, matched.len(), None).await;
-        return Ok(result);
-    }
-
-    let default_status_id = load_default_operational_status_id(pool, project_id).await;
-
-    for dev in &matched {
-        if let Some(&(mid, disabled)) = owned_by_device.get(&dev.id) {
-            if disabled {
-                let _ = sqlx::query(
-                    r#"UPDATE "Monitor"
-                       SET "disableActiveMonitoring" = FALSE, "updatedAt" = NOW()
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(mid)
-                .execute(pool)
-                .await;
-                result.monitors_updated += 1;
-            }
-            continue;
-        }
-
-        // Check if an unowned (device, template) monitor exists and adopt it.
-        let unowned: Option<Uuid> = sqlx::query_scalar(
-            r#"SELECT "_id" FROM "Monitor"
-               WHERE "projectId" = $1
-                 AND "autoProvisionedNetworkDeviceId" = $2
-                 AND "monitorTemplateId" = $3
-                 AND "networkAlertPolicyId" IS NULL
-                 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(project_id)
-        .bind(dev.id)
-        .bind(template_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten();
-
-        if let Some(existing_mid) = unowned {
-            let _ = sqlx::query(
-                r#"UPDATE "Monitor"
-                   SET "networkAlertPolicyId" = $2,
-                       "disableActiveMonitoring" = FALSE,
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(existing_mid)
-            .bind(policy_id)
-            .execute(pool)
-            .await;
-            result.monitors_adopted += 1;
-            continue;
-        }
-
-        if result.monitors_created >= MAX_MONITORS_PER_POLICY_SYNC {
-            break;
-        }
-
-        let monitor_name = format_policy_monitor_name(&dev.name, &tpl_name, &policy_name);
-        let monitor_steps =
-            customize_steps_for_device(tpl_steps.as_ref(), &tpl_type, &dev.hostname);
-        if create_device_monitor_row(
-            pool,
-            CreateDeviceMonitorParams {
-                project_id,
-                device_id: dev.id,
-                probe_id: Some(dev.probe_id),
-                name: &monitor_name,
-                monitor_type: &tpl_type,
-                monitor_steps: monitor_steps.as_ref(),
-                monitoring_interval: &tpl_interval,
-                minimum_probe_agreement: tpl_min_agreement,
-                default_status_id,
-                template_id: Some(template_id),
-                policy_id: Some(policy_id),
-            },
-        )
-        .await
-        .is_ok()
-        {
-            result.monitors_created += 1;
-        }
-    }
-
-    stamp_policy_sync(pool, policy_id, matched.len(), None).await;
-    Ok(result)
-}
-
-async fn stamp_policy_sync(
-    pool: &PgPool,
-    policy_id: Uuid,
-    covered_count: usize,
-    error: Option<&str>,
-) {
-    let err_truncated: Option<String> = error.map(|e| e.chars().take(500).collect());
-    let _ = sqlx::query(
-        r#"UPDATE "NetworkAlertPolicy"
-           SET "coveredDeviceCount" = $2,
-               "lastSyncAt" = NOW(),
-               "lastSyncError" = $3,
-               "updatedAt" = NOW()
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(policy_id)
-    .bind(i32::try_from(covered_count).unwrap_or(i32::MAX))
-    .bind(&err_truncated)
-    .execute(pool)
-    .await;
-}
-
-/// Reconciles every active `NetworkAlertPolicy` across all projects (for
-/// `NetworkAlertPolicy:ReconcilePolicies`, `#14429`).
-pub async fn reconcile_network_alert_policies(pool: &PgPool) -> Result<u64, DbError> {
-    let policy_ids: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "NetworkAlertPolicy"
-           WHERE "deletedAt" IS NULL
-           ORDER BY "lastSyncAt" ASC NULLS FIRST, "createdAt" ASC
-           LIMIT 500"#,
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-
-    let mut count = 0u64;
-    for pid in policy_ids {
-        if let Err(err) = sync_network_alert_policy(pool, pid).await {
-            tracing::warn!(policy_id = %pid, error = %err, "failed reconciling NetworkAlertPolicy");
-        } else {
-            count += 1;
-        }
-    }
-    Ok(count)
-}
-
-/// Reconciles all `NetworkAlertPolicy` rows in `project_id` after a device changes.
-pub async fn reconcile_project_alert_policies(pool: &PgPool, project_id: Uuid) {
-    let policy_ids: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "NetworkAlertPolicy"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    for pid in policy_ids {
-        if let Err(err) = sync_network_alert_policy(pool, pid).await {
-            tracing::warn!(
-                project_id = %project_id,
-                policy_id = %pid,
-                error = %err,
-                "failed reconciling project NetworkAlertPolicy after device change"
-            );
-        }
-    }
-}
-
-/// Soft-deletes all monitors owned by `policy_id`.
-pub async fn delete_monitors_owned_by_policy(pool: &PgPool, policy_id: Uuid) -> u64 {
-    sqlx::query(
-        r#"UPDATE "Monitor"
-           SET "deletedAt" = NOW(), "updatedAt" = NOW()
-           WHERE "networkAlertPolicyId" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(policy_id)
-    .execute(pool)
-    .await
-    .map(|r| r.rows_affected())
-    .unwrap_or(0)
-}
-
 struct CreateDeviceMonitorParams<'a> {
     project_id: Uuid,
     device_id: Uuid,
@@ -2228,480 +1830,27 @@ pub async fn on_monitor_status_changed_for_network(
         distinct_sites.extend(extra.into_iter().flatten());
     }
 
-    for sid in distinct_sites {
-        if let Err(err) = recompute_network_site_rollup(pool, project_id, sid).await {
-            tracing::warn!(
-                project_id = %project_id,
-                site_id = %sid,
-                error = %err,
-                "failed recomputing NetworkSite status rollup"
-            );
-        }
-    }
+    let sites: Vec<Uuid> = distinct_sites.into_iter().collect();
+    request_network_site_rollups(pool, project_id, &sites).await;
 }
 
-/// Recomputes rolled-up status for `site_id` (and walks up its `parentSiteId` chain),
-/// updating `currentMonitorStatusId`, `lastRollupAt`, `nextRollupDueAt` (never NULL),
-/// `NetworkSiteStatusTimeline`, and opening/resolving unhealthy site alerts (`#14429`).
-pub async fn recompute_network_site_rollup(
-    pool: &PgPool,
-    project_id: Uuid,
-    site_id: Uuid,
-) -> Result<Option<Uuid>, DbError> {
-    let mut current_site = Some(site_id);
-    let mut visited = HashSet::new();
-    let mut first_status: Option<Uuid> = None;
-
-    while let Some(sid) = current_site {
-        if !visited.insert(sid) || visited.len() > (MAX_NETWORK_SITE_DEPTH as usize + 2) {
-            break;
-        }
-        let site_row = sqlx::query(
-            r#"SELECT "_id", "name", "parentSiteId", "currentMonitorStatusId",
-                      COALESCE("healthRollupPolicy", 'WorstStatus') AS "healthRollupPolicy",
-                      COALESCE("offlineThresholdPercent", 50) AS "offlineThresholdPercent",
-                      COALESCE("shouldAlertWhenUnhealthy", FALSE) AS "shouldAlertWhenUnhealthy",
-                      "alertSeverityId", "currentActiveAlertId"
-               FROM "NetworkSite"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(sid)
-        .bind(project_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-
-        let Some(sr) = site_row else {
-            break;
-        };
-
-        let site_name: String = sr.try_get("name").unwrap_or_default();
-        let parent_site_id: Option<Uuid> = sr.try_get("parentSiteId").ok().flatten();
-        let prev_status_id: Option<Uuid> = sr.try_get("currentMonitorStatusId").ok().flatten();
-        let policy: String = sr
-            .try_get("healthRollupPolicy")
-            .unwrap_or_else(|_| "WorstStatus".to_string());
-        let offline_threshold: i32 = sr.try_get("offlineThresholdPercent").unwrap_or(50);
-        let should_alert: bool = sr.try_get("shouldAlertWhenUnhealthy").unwrap_or(false);
-        let alert_severity_id: Option<Uuid> = sr.try_get("alertSeverityId").ok().flatten();
-        let active_alert_id: Option<Uuid> = sr.try_get("currentActiveAlertId").ok().flatten();
-
-        // Gather status IDs from direct active devices + direct child sites.
-        let device_statuses: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT "currentMonitorStatusId"
-               FROM "NetworkDevice"
-               WHERE "projectId" = $1
-                 AND "siteId" = $2
-                 AND "deletedAt" IS NULL
-                 AND COALESCE("isArchived", FALSE) = FALSE
-                 AND "currentMonitorStatusId" IS NOT NULL"#,
-        )
-        .bind(project_id)
-        .bind(sid)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-
-        let child_statuses: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT "currentMonitorStatusId"
-               FROM "NetworkSite"
-               WHERE "projectId" = $1
-                 AND "parentSiteId" = $2
-                 AND "deletedAt" IS NULL
-                 AND "currentMonitorStatusId" IS NOT NULL"#,
-        )
-        .bind(project_id)
-        .bind(sid)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-
-        let mut all_member_statuses = device_statuses;
-        all_member_statuses.extend(child_statuses);
-
-        // Load project MonitorStatus metadata (priority + isOperationalState + name).
-        let status_meta = sqlx::query(
-            r#"SELECT "_id", "name", COALESCE("priority", 0) AS "priority",
-                      COALESCE("isOperationalState", FALSE) AS "isOperationalState"
-               FROM "MonitorStatus"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-
-        let mut meta_by_id: HashMap<Uuid, (String, i32, bool)> = HashMap::new();
-        let mut operational_id: Option<Uuid> = None;
-        for row in status_meta {
-            if let Ok(id) = row.try_get::<Uuid, _>("_id") {
-                let name: String = row.try_get("name").unwrap_or_default();
-                let prio: i32 = row.try_get("priority").unwrap_or(0);
-                let is_op: bool = row.try_get("isOperationalState").unwrap_or(false);
-                if is_op && operational_id.is_none() {
-                    operational_id = Some(id);
-                }
-                meta_by_id.insert(id, (name, prio, is_op));
-            }
-        }
-
-        let computed_status: Option<Uuid> = if all_member_statuses.is_empty() {
-            None
-        } else if policy.eq_ignore_ascii_case("ThresholdPercent") {
-            let total = all_member_statuses.len();
-            let unhealthy: Vec<Uuid> = all_member_statuses
-                .iter()
-                .copied()
-                .filter(|id| !meta_by_id.get(id).is_some_and(|(_, _, is_op)| *is_op))
-                .collect();
-            let pct = (unhealthy.len() * 100) / total;
-            if pct >= usize::try_from(offline_threshold.max(1)).unwrap_or(50) {
-                pick_worst_status(&unhealthy, &meta_by_id)
-            } else {
-                operational_id.or_else(|| pick_worst_status(&all_member_statuses, &meta_by_id))
-            }
-        } else {
-            pick_worst_status(&all_member_statuses, &meta_by_id)
-        };
-
-        if sid == site_id {
-            first_status = computed_status;
-        }
-
-        // Update NetworkSite (nextRollupDueAt is NOT NULL!).
-        sqlx::query(
-            r#"UPDATE "NetworkSite"
-               SET "currentMonitorStatusId" = $2,
-                   "lastRollupAt" = NOW(),
-                   "nextRollupDueAt" = NOW() + INTERVAL '5 minutes',
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(sid)
-        .bind(computed_status)
-        .execute(pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-
-        // Append NetworkSiteStatusTimeline if status changed.
-        if computed_status != prev_status_id {
-            if let Some(new_st) = computed_status {
-                let _ = sqlx::query(
-                    r#"UPDATE "NetworkSiteStatusTimeline"
-                       SET "endsAt" = NOW(), "updatedAt" = NOW()
-                       WHERE "siteId" = $1 AND "endsAt" IS NULL AND "deletedAt" IS NULL"#,
-                )
-                .bind(sid)
-                .execute(pool)
-                .await;
-                let _ = sqlx::query(
-                    r#"INSERT INTO "NetworkSiteStatusTimeline" (
-                           "_id", "projectId", "siteId", "monitorStatusId",
-                           "startsAt", "version", "createdByActorType", "createdAt", "updatedAt"
-                       ) VALUES ($1, $2, $3, $4, NOW(), 1, 'System', NOW(), NOW())"#,
-                )
-                .bind(Uuid::new_v4())
-                .bind(project_id)
-                .bind(sid)
-                .bind(new_st)
-                .execute(pool)
-                .await;
-            }
-        }
-
-        // Unhealthy site alert management (`shouldAlertWhenUnhealthy`).
-        if should_alert {
-            let status_info = computed_status.and_then(|id| meta_by_id.get(&id));
-            let is_unhealthy = status_info.is_some_and(|(_, _, is_op)| !*is_op);
-            if is_unhealthy && active_alert_id.is_none() {
-                let status_label = status_info
-                    .map(|(n, _, _)| n.as_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("Unhealthy");
-                if let Ok(Some(alert_id)) = open_network_site_alert(
-                    pool,
-                    project_id,
-                    sid,
-                    &site_name,
-                    status_label,
-                    alert_severity_id,
-                )
-                .await
-                {
-                    let _ = sqlx::query(
-                        r#"UPDATE "NetworkSite"
-                           SET "currentActiveAlertId" = $2, "updatedAt" = NOW()
-                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(sid)
-                    .bind(alert_id)
-                    .execute(pool)
-                    .await;
-                }
-            } else if !is_unhealthy {
-                if let Some(alert_id) = active_alert_id {
-                    resolve_network_site_alert(pool, project_id, alert_id, &site_name).await;
-                    let _ = sqlx::query(
-                        r#"UPDATE "NetworkSite"
-                           SET "currentActiveAlertId" = NULL, "updatedAt" = NOW()
-                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(sid)
-                    .execute(pool)
-                    .await;
-                }
-            }
-        }
-
-        current_site = parent_site_id;
-    }
-
-    Ok(first_status)
-}
-
-fn pick_worst_status(
-    candidates: &[Uuid],
-    meta: &HashMap<Uuid, (String, i32, bool)>,
-) -> Option<Uuid> {
-    candidates.iter().copied().max_by_key(|id| {
-        let (_, prio, is_op) = meta
-            .get(id)
-            .cloned()
-            .unwrap_or_else(|| (String::new(), 0, true));
-        // Non-operational always ranks worse than operational; then higher priority wins.
-        (!is_op, prio)
-    })
-}
-
-async fn open_network_site_alert(
-    pool: &PgPool,
-    project_id: Uuid,
-    site_id: Uuid,
-    site_name: &str,
-    status_label: &str,
-    preferred_severity: Option<Uuid>,
-) -> Result<Option<Uuid>, sqlx::Error> {
-    let created_state: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "AlertState"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY COALESCE("isCreatedState", FALSE) DESC, "order" ASC NULLS LAST, "_id" ASC
-           LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await?;
-    let Some(state_id) = created_state else {
-        return Ok(None);
-    };
-
-    let severity_id = match preferred_severity {
-        Some(sid) => Some(sid),
-        None => {
-            sqlx::query_scalar::<_, Uuid>(
-                r#"SELECT "_id" FROM "AlertSeverity"
-                   WHERE "projectId" = $1 AND "deletedAt" IS NULL AND COALESCE("isArchived", FALSE) = FALSE
-                   ORDER BY "order" ASC NULLS LAST, "_id" ASC
-                   LIMIT 1"#,
-            )
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await?
-        }
-    };
-    let Some(sev_id) = severity_id else {
-        return Ok(None);
-    };
-
-    let next_num: i32 = sqlx::query_scalar(
-        r#"SELECT COALESCE(MAX("alertNumber"), 0) + 1 FROM "Alert" WHERE "projectId" = $1"#,
-    )
-    .bind(project_id)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(1);
-
-    let alert_id = Uuid::new_v4();
-    let title = format!("Network site {site_name} is {status_label}");
-    let root_cause = format!(
-        "Rolled-up status of network site \"{site_name}\" ({site_id}) changed to {status_label}."
-    );
-    sqlx::query(
-        r#"INSERT INTO "Alert" (
-               "_id", "projectId", "title", "description", "rootCause",
-               "currentAlertStateId", "alertSeverityId", "alertNumber",
-               "alertNumberWithPrefix", "isCreatedAutomatically",
-               "version", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES (
-               $1, $2, $3, $4, $4,
-               $5, $6, $7,
-               $8, TRUE,
-               1, 'System', NOW(), NOW()
-           )"#,
-    )
-    .bind(alert_id)
-    .bind(project_id)
-    .bind(&title)
-    .bind(&root_cause)
-    .bind(state_id)
-    .bind(sev_id)
-    .bind(next_num)
-    .bind(format!("#{next_num}"))
-    .execute(pool)
-    .await?;
-
-    let _ = sqlx::query(
-        r#"INSERT INTO "AlertStateTimeline" (
-               "_id", "projectId", "alertId", "alertStateId", "rootCause",
-               "startsAt", "isOwnerNotified",
-               "version", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, $2, $3, $4, $5, NOW(), FALSE, 1, 'System', NOW(), NOW())"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(alert_id)
-    .bind(state_id)
-    .bind(&root_cause)
-    .execute(pool)
-    .await;
-
-    Ok(Some(alert_id))
-}
-
-async fn resolve_network_site_alert(
-    pool: &PgPool,
-    project_id: Uuid,
-    alert_id: Uuid,
-    site_name: &str,
-) {
-    let resolved_state: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "AlertState"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND COALESCE("isResolvedState", FALSE) = TRUE
-           ORDER BY "order" ASC NULLS LAST, "_id" ASC
-           LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-
-    let Some(res_state) = resolved_state else {
-        return;
-    };
-    let root_cause = format!("Network site \"{site_name}\" recovered to an operational status.");
-    let updated = sqlx::query(
-        r#"UPDATE "Alert"
-           SET "currentAlertStateId" = $2, "updatedAt" = NOW()
-           WHERE "_id" = $1 AND "projectId" = $3 AND "deletedAt" IS NULL
-             AND "currentAlertStateId" IS DISTINCT FROM $2"#,
-    )
-    .bind(alert_id)
-    .bind(res_state)
-    .bind(project_id)
-    .execute(pool)
-    .await;
-
-    if updated.is_ok_and(|r| r.rows_affected() > 0) {
-        let _ = sqlx::query(
-            r#"UPDATE "AlertStateTimeline"
-               SET "endsAt" = NOW(), "updatedAt" = NOW()
-               WHERE "alertId" = $1 AND "endsAt" IS NULL AND "deletedAt" IS NULL"#,
-        )
-        .bind(alert_id)
-        .execute(pool)
+/// Has `site_ids` of `project_id`, and every site above them, rolled up by the project's
+/// rollup job (Node's `requestRollupsForSitesAndAncestors`, `crate::network_site_rollup`): they
+/// are made due now, and `NetworkSite:RecomputeDueRollups` is queued. Never fails: the
+/// stale-rollup sweep is the backstop.
+pub async fn request_network_site_rollups(pool: &PgPool, project_id: Uuid, site_ids: &[Uuid]) {
+    crate::network_site_rollup::request_rollups_for_sites_and_ancestors(pool, project_id, site_ids)
         .await;
-        let _ = sqlx::query(
-            r#"INSERT INTO "AlertStateTimeline" (
-                   "_id", "projectId", "alertId", "alertStateId", "rootCause",
-                   "startsAt", "isOwnerNotified",
-                   "version", "createdByActorType", "createdAt", "updatedAt"
-               ) VALUES ($1, $2, $3, $4, $5, NOW(), FALSE, 1, 'System', NOW(), NOW())"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(alert_id)
-        .bind(res_state)
-        .bind(&root_cause)
-        .execute(pool)
-        .await;
-    }
 }
 
-/// Recomputes all `NetworkSite` rows whose `nextRollupDueAt <= NOW()`, leaf-first
-/// (`depth DESC NULLS LAST`) so parent sites see fresh child statuses (`#14429`).
-pub async fn recompute_due_network_site_rollups(pool: &PgPool) -> Result<u64, DbError> {
-    let rows = sqlx::query(
-        r#"SELECT "_id", "projectId"
-           FROM "NetworkSite"
-           WHERE "deletedAt" IS NULL
-             AND "nextRollupDueAt" <= NOW()
-           ORDER BY "depth" DESC NULLS LAST, "nextRollupDueAt" ASC
-           LIMIT 500"#,
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-
-    let mut count = 0u64;
-    for r in rows {
-        if let (Ok(sid), Ok(pid)) = (
-            r.try_get::<Uuid, _>("_id"),
-            r.try_get::<Uuid, _>("projectId"),
-        ) {
-            if recompute_network_site_rollup(pool, pid, sid).await.is_ok() {
-                count += 1;
-            }
-        }
-    }
-    Ok(count)
+/// [`request_network_site_rollups`] of one site.
+pub async fn request_network_site_rollup(pool: &PgPool, project_id: Uuid, site_id: Uuid) {
+    request_network_site_rollups(pool, project_id, &[site_id]).await;
 }
 
 // ============================================================================
 // #14429 — Discovery Scan Requeue, Auto-Import & Discovery Import Runner
 // ============================================================================
-
-/// Rescues stuck `Running` discovery scans (>30 min without completion) and
-/// requeues due recurring discovery scans (`status = 'Pending'`, `#14429`).
-pub async fn requeue_recurring_discovery_scans(pool: &PgPool) -> Result<u64, DbError> {
-    let timed_out = sqlx::query(
-        r#"UPDATE "NetworkDeviceDiscoveryScan"
-           SET "status" = 'Failed',
-               "statusMessage" = 'Discovery scan timed out after 30 minutes without a probe response.',
-               "completedAt" = NOW(),
-               "nextScanAt" = CASE
-                   WHEN "isRecurring" = TRUE THEN NOW() + make_interval(mins => GREATEST(COALESCE("rescanIntervalInMinutes", 60), 5))
-                   ELSE "nextScanAt"
-               END,
-               "updatedAt" = NOW()
-           WHERE "deletedAt" IS NULL
-             AND "status" = 'Running'
-             AND "startedAt" IS NOT NULL
-             AND "startedAt" < NOW() - INTERVAL '30 minutes'"#,
-    )
-    .execute(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-
-    let requeued = sqlx::query(
-        r#"UPDATE "NetworkDeviceDiscoveryScan"
-           SET "status" = 'Pending',
-               "statusMessage" = NULL,
-               "startedAt" = NULL,
-               "completedAt" = NULL,
-               "nextScanAt" = NOW() + make_interval(mins => GREATEST(COALESCE("rescanIntervalInMinutes", 60), 5)),
-               "updatedAt" = NOW()
-           WHERE "deletedAt" IS NULL
-             AND "isRecurring" = TRUE
-             AND "status" IN ('Completed', 'Failed')
-             AND "nextScanAt" IS NOT NULL
-             AND "nextScanAt" <= NOW()"#,
-    )
-    .execute(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-
-    Ok(timed_out.rows_affected() + requeued.rows_affected())
-}
 
 /// Executes one `NetworkDeviceDiscoveryImport` job (`Queued` -> `Running` -> `Completed`/`Failed`),
 /// creating `NetworkDevice` rows (applying enabled naming rules) and optional `Monitor` rows
@@ -2831,8 +1980,31 @@ pub async fn run_discovery_import_job(pool: &PgPool, import_id: Uuid) -> Result<
     let mut monitors_created = 0usize;
     let mut monitors_failed = 0usize;
     let mut result_items: Vec<Value> = Vec::with_capacity(total);
+    let mut last_beat = std::time::Instant::now();
 
     for host in &hosts {
+        // A live import says so as it goes, so the sweep never takes it for one whose worker
+        // died (`DISCOVERY_IMPORT_STALE_RUNNING_MS`).
+        if last_beat.elapsed() >= std::time::Duration::from_secs(15) {
+            last_beat = std::time::Instant::now();
+            let _ = sqlx::query(
+                r#"UPDATE "NetworkDeviceDiscoveryImport"
+                   SET "progress" = $2, "updatedAt" = NOW()
+                   WHERE "_id" = $1 AND "status" = 'Running' AND "deletedAt" IS NULL"#,
+            )
+            .bind(import_id)
+            .bind(json!({
+                "total": total,
+                "processed": processed,
+                "devicesCreated": devices_created,
+                "devicesSkipped": devices_skipped,
+                "devicesFailed": devices_failed,
+                "monitorsCreated": monitors_created,
+                "monitorsFailed": monitors_failed,
+            }))
+            .execute(pool)
+            .await;
+        }
         processed += 1;
         let ip = host
             .get("ipAddress")
@@ -2962,7 +2134,26 @@ pub async fn run_discovery_import_job(pool: &PgPool, import_id: Uuid) -> Result<
         };
 
         let mut created_monitor_id: Option<Uuid> = None;
-        if let (Some(did), Some(tpl)) = (device_id_opt, template_meta.as_ref()) {
+        // A device the template has given a monitor already - by this import before its worker
+        // stopped, or otherwise - keeps it: an import picked up again makes nothing twice.
+        let existing_monitor: Option<Uuid> = match (device_id_opt, template_id) {
+            (Some(did), Some(tid)) if template_meta.is_some() => sqlx::query_scalar(
+                r#"SELECT "_id" FROM "Monitor"
+                   WHERE "projectId" = $1 AND "monitorTemplateId" = $2 AND "deletedAt" IS NULL
+                     AND ("autoProvisionedNetworkDeviceId" = $3 OR "networkDeviceId" = $3)
+                   LIMIT 1"#,
+            )
+            .bind(project_id)
+            .bind(tid)
+            .bind(did)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?,
+            _ => None,
+        };
+        if existing_monitor.is_some() {
+            created_monitor_id = existing_monitor;
+        } else if let (Some(did), Some(tpl)) = (device_id_opt, template_meta.as_ref()) {
             let tpl_name: String = tpl.try_get("templateName").unwrap_or_default();
             let tpl_type: String = tpl
                 .try_get("monitorType")
@@ -3132,205 +2323,6 @@ pub fn discovery_import_row_to_view(row: &sqlx::postgres::PgRow) -> Value {
     })
 }
 
-/// Executes all queued `NetworkDeviceDiscoveryImport` jobs (`NetworkDeviceDiscovery:RunDiscoveryImports`).
-pub async fn process_queued_discovery_imports(pool: &PgPool) -> Result<u64, DbError> {
-    let ids: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "NetworkDeviceDiscoveryImport"
-           WHERE "status" = 'Queued' AND "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC
-           LIMIT 50"#,
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-
-    let mut count = 0u64;
-    for id in ids {
-        if run_discovery_import_job(pool, id).await.is_ok() {
-            count += 1;
-        }
-    }
-    Ok(count)
-}
-
-/// Evaluates enabled `NetworkDeviceAutoImportRule` rules against finished scans
-/// where `autoImportProcessedAt IS NULL` (`NetworkDeviceDiscovery:ProcessAutoImportRules`, `#14429`).
-pub async fn process_auto_import_rules(pool: &PgPool) -> Result<u64, DbError> {
-    let scans = sqlx::query(
-        r#"SELECT "_id", "projectId", "probeId", "discoveredDevices"
-           FROM "NetworkDeviceDiscoveryScan"
-           WHERE "deletedAt" IS NULL
-             AND "status" = 'Completed'
-             AND "autoImportProcessedAt" IS NULL
-           ORDER BY "completedAt" ASC NULLS LAST
-           LIMIT 50"#,
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-
-    let mut processed = 0u64;
-    for scan in scans {
-        let Ok(scan_id) = scan.try_get::<Uuid, _>("_id") else {
-            continue;
-        };
-        let Ok(project_id) = scan.try_get::<Uuid, _>("projectId") else {
-            continue;
-        };
-        let probe_id: Option<Uuid> = scan.try_get("probeId").ok().flatten();
-        let discovered: Vec<Value> = scan
-            .try_get::<Option<Value>, _>("discoveredDevices")
-            .ok()
-            .flatten()
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default();
-
-        if !discovered.is_empty() {
-            let rules = sqlx::query(
-                r#"SELECT "_id", "ipMatchTarget", "sysNamePattern", "sysDescrPattern",
-                          "sysObjectIdPattern", "includePingOnlyHosts", "isExclusion",
-                          "monitorTemplateId", "pollingIntervalInMinutes"
-                   FROM "NetworkDeviceAutoImportRule"
-                   WHERE "projectId" = $1
-                     AND "isEnabled" = TRUE
-                     AND "deletedAt" IS NULL
-                   ORDER BY "isExclusion" DESC, "createdAt" ASC"#,
-            )
-            .bind(project_id)
-            .fetch_all(pool)
-            .await
-            .unwrap_or_default();
-
-            let (exclusions, inclusions): (Vec<_>, Vec<_>) = rules
-                .into_iter()
-                .partition(|r| r.try_get::<bool, _>("isExclusion").unwrap_or(false));
-
-            for inc in &inclusions {
-                let matched_hosts: Vec<Value> = discovered
-                    .iter()
-                    .filter(|host| {
-                        auto_import_rule_row_matches_host(inc, host)
-                            && !exclusions
-                                .iter()
-                                .any(|ex| auto_import_rule_row_matches_host(ex, host))
-                    })
-                    .cloned()
-                    .collect();
-
-                if matched_hosts.is_empty() {
-                    continue;
-                }
-
-                let tpl_id: Option<Uuid> = inc.try_get("monitorTemplateId").ok().flatten();
-                let poll_interval: i32 = inc
-                    .try_get::<Option<i32>, _>("pollingIntervalInMinutes")
-                    .ok()
-                    .flatten()
-                    .unwrap_or(5);
-                let import_id = Uuid::new_v4();
-                let settings = json!({
-                    "source": "scan",
-                    "alerting": if tpl_id.is_some() { "MonitorTemplate" } else { "None" },
-                    "monitorTemplateId": tpl_id.map(|u| u.to_string()),
-                    "probeId": probe_id.map(|u| u.to_string()),
-                    "pollingIntervalInMinutes": poll_interval,
-                });
-                let total = matched_hosts.len();
-                let inserted = sqlx::query(
-                    r#"INSERT INTO "NetworkDeviceDiscoveryImport" (
-                           "_id", "projectId", "networkDeviceDiscoveryScanId", "status",
-                           "settings", "hosts", "results", "progress",
-                           "resumeCount", "version", "createdByActorType", "createdAt", "updatedAt"
-                       ) VALUES (
-                           $1, $2, $3, 'Queued',
-                           $4, $5, '{}'::jsonb, $6,
-                           0, 1, 'System', NOW(), NOW()
-                       )"#,
-                )
-                .bind(import_id)
-                .bind(project_id)
-                .bind(scan_id)
-                .bind(&settings)
-                .bind(Value::Array(matched_hosts))
-                .bind(json!({ "total": total, "processed": 0 }))
-                .execute(pool)
-                .await;
-
-                if inserted.is_ok() {
-                    let _ = run_discovery_import_job(pool, import_id).await;
-                }
-            }
-        }
-
-        let _ = sqlx::query(
-            r#"UPDATE "NetworkDeviceDiscoveryScan"
-               SET "autoImportProcessedAt" = NOW(), "updatedAt" = NOW()
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(scan_id)
-        .execute(pool)
-        .await;
-        processed += 1;
-    }
-    Ok(processed)
-}
-
-/// Checks if a `NetworkDeviceAutoImportRule` row matches one discovered scan host JSON object.
-pub fn auto_import_rule_row_matches_host(rule: &sqlx::postgres::PgRow, host: &Value) -> bool {
-    let include_ping_only: bool = rule.try_get("includePingOnlyHosts").unwrap_or(false);
-    let snmp_responded = host
-        .get("snmpResponded")
-        .or_else(|| host.get("isSnmpReachable"))
-        .and_then(Value::as_bool)
-        .unwrap_or_else(|| {
-            host.get("sysName").is_some_and(|v| !v.is_null())
-                || host.get("sysDescr").is_some_and(|v| !v.is_null())
-                || host.get("sysObjectId").is_some_and(|v| !v.is_null())
-        });
-    if !include_ping_only && !snmp_responded {
-        return false;
-    }
-
-    let ip = host
-        .get("ipAddress")
-        .or_else(|| host.get("hostname"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let sys_name = host
-        .get("sysName")
-        .or_else(|| host.get("discoveredName"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let sys_descr = host.get("sysDescr").and_then(Value::as_str).unwrap_or("");
-    let sys_oid = host
-        .get("sysObjectId")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-
-    if let Ok(Some(target)) = rule.try_get::<Option<String>, _>("ipMatchTarget") {
-        let t = target.trim();
-        if !t.is_empty() && !ip_matches_cidr(ip, t) && !matches_network_pattern(ip, t) {
-            return false;
-        }
-    }
-    if let Ok(Some(pat)) = rule.try_get::<Option<String>, _>("sysNamePattern") {
-        if !pat.trim().is_empty() && !matches_network_pattern(sys_name, &pat) {
-            return false;
-        }
-    }
-    if let Ok(Some(pat)) = rule.try_get::<Option<String>, _>("sysDescrPattern") {
-        if !pat.trim().is_empty() && !matches_network_pattern(sys_descr, &pat) {
-            return false;
-        }
-    }
-    if let Ok(Some(pat)) = rule.try_get::<Option<String>, _>("sysObjectIdPattern") {
-        if !pat.trim().is_empty() && !matches_network_pattern(sys_oid, &pat) {
-            return false;
-        }
-    }
-    true
-}
-
 // ============================================================================
 // #14429 — ModelHooks for NetworkSite, NetworkDevice, NetworkAlertPolicy, Scan
 // ============================================================================
@@ -3344,9 +2336,23 @@ pub fn auto_import_rule_row_matches_host(rule: &sqlx::postgres::PgRow, host: &Va
 /// Wire into `ou-domain-core/src/hooks.rs::register_model_hooks_with_billing`:
 /// `crate::network_parity::register_network_hooks(registry)?;`
 pub fn register_network_hooks(registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
+    register_network_hooks_with_plans(registry, Arc::new(MonitorPlanCheck::off()))
+}
+
+/// [`register_network_hooks`], the alert policies' monitors held to the plans `plans` checks.
+pub fn register_network_hooks_with_plans(
+    registry: &mut PgHookRegistry,
+    plans: Arc<MonitorPlanCheck>,
+) -> Result<(), HookRegistryError> {
     registry.register("NetworkSite", Arc::new(NetworkSiteHooks))?;
-    registry.register("NetworkDevice", Arc::new(NetworkDeviceHooks))?;
-    registry.register("NetworkAlertPolicy", Arc::new(NetworkAlertPolicyHooks))?;
+    registry.register(
+        "NetworkDevice",
+        Arc::new(NetworkDeviceHooks::new(Arc::clone(&plans))),
+    )?;
+    registry.register(
+        "NetworkAlertPolicy",
+        Arc::new(NetworkAlertPolicyHooks::new(plans)),
+    )?;
     registry.register(
         "NetworkDeviceDiscoveryScan",
         Arc::new(NetworkDiscoveryScanHooks),
@@ -3639,10 +2645,10 @@ impl ModelHooks for NetworkSiteHooks {
         }
 
         if let Some(old_p) = carry.old_parent_id {
-            let _ = recompute_network_site_rollup(pool, carry.project_id, old_p).await;
+            request_network_site_rollup(pool, carry.project_id, old_p).await;
         }
         if let Some(new_p) = carry.new_parent_id {
-            let _ = recompute_network_site_rollup(pool, carry.project_id, new_p).await;
+            request_network_site_rollup(pool, carry.project_id, new_p).await;
         }
         Ok(())
     }
@@ -3714,7 +2720,16 @@ async fn validate_site_type_pairing(
 /// inheritance, OID/table limits, monitor-backed rules, immediate poll reschedule,
 /// alert policy sync, and policy monitor cleanup on delete (`#14429`).
 #[derive(Debug, Default)]
-pub struct NetworkDeviceHooks;
+pub struct NetworkDeviceHooks {
+    plans: Arc<MonitorPlanCheck>,
+}
+
+impl NetworkDeviceHooks {
+    /// The hooks of a server whose plans `plans` checks.
+    pub fn new(plans: Arc<MonitorPlanCheck>) -> Self {
+        Self { plans }
+    }
+}
 
 struct NetworkDeviceUpdateCarry {
     project_id: Uuid,
@@ -3799,9 +2814,11 @@ impl ModelHooks for NetworkDeviceHooks {
             return Ok(created_row);
         };
         if let Some(project_id) = json_uuid_field(&created_row, "projectId") {
-            reconcile_project_alert_policies(pool, project_id).await;
+            PolicyEngine::new(ctx.service, pool, &self.plans)
+                .sync_project(project_id)
+                .await;
             if let Some(site_id) = json_uuid_field(&created_row, "siteId") {
-                let _ = recompute_network_site_rollup(pool, project_id, site_id).await;
+                request_network_site_rollup(pool, project_id, site_id).await;
             }
         }
         Ok(created_row)
@@ -3921,12 +2938,14 @@ impl ModelHooks for NetworkDeviceHooks {
         let Some(pool) = ctx.service.primary_pool() else {
             return Ok(());
         };
-        reconcile_project_alert_policies(pool, carry.project_id).await;
+        PolicyEngine::new(ctx.service, pool, &self.plans)
+            .sync_project(carry.project_id)
+            .await;
         if let Some(old_s) = carry.old_site_id {
-            let _ = recompute_network_site_rollup(pool, carry.project_id, old_s).await;
+            request_network_site_rollup(pool, carry.project_id, old_s).await;
         }
         if let Some(new_s) = carry.new_site_id.filter(|s| Some(*s) != carry.old_site_id) {
-            let _ = recompute_network_site_rollup(pool, carry.project_id, new_s).await;
+            request_network_site_rollup(pool, carry.project_id, new_s).await;
         }
         Ok(())
     }
@@ -3988,7 +3007,7 @@ impl ModelHooks for NetworkDeviceHooks {
             .await;
 
             if let Some(sid) = site_id {
-                let _ = recompute_network_site_rollup(pool, project_id, sid).await;
+                request_network_site_rollup(pool, project_id, sid).await;
             }
         }
         Ok(())
@@ -4016,7 +3035,16 @@ fn enforce_device_oid_limits(data: &PgRow) -> Result<(), DbError> {
 /// `ModelHooks` for `"NetworkAlertPolicy"` keeping policy-owned monitors and
 /// `coveredDeviceCount` continuously synchronized (`#14429`).
 #[derive(Debug, Default)]
-pub struct NetworkAlertPolicyHooks;
+pub struct NetworkAlertPolicyHooks {
+    plans: Arc<MonitorPlanCheck>,
+}
+
+impl NetworkAlertPolicyHooks {
+    /// The hooks of a server whose plans `plans` checks.
+    pub fn new(plans: Arc<MonitorPlanCheck>) -> Self {
+        Self { plans }
+    }
+}
 
 #[async_trait]
 impl ModelHooks for NetworkAlertPolicyHooks {
@@ -4036,11 +3064,15 @@ impl ModelHooks for NetworkAlertPolicyHooks {
         _on_create: &mut OnCreate,
         created_row: PgRow,
     ) -> Result<PgRow, DbError> {
-        if let (Some(pool), Some(pid)) = (
+        if let (Some(pool), Some(pid), Some(project_id)) = (
             ctx.service.primary_pool(),
             json_uuid_field(&created_row, "_id"),
+            json_uuid_field(&created_row, "projectId"),
         ) {
-            let _ = sync_network_alert_policy(pool, pid).await;
+            let mut run = PolicyRunContext::new(project_id);
+            let _ = PolicyEngine::new(ctx.service, pool, &self.plans)
+                .sync_policy(pid, &mut run)
+                .await;
         }
         Ok(created_row)
     }
@@ -4066,8 +3098,10 @@ impl ModelHooks for NetworkAlertPolicyHooks {
         let Some(pool) = ctx.service.primary_pool() else {
             return Ok(());
         };
+        let engine = PolicyEngine::new(ctx.service, pool, &self.plans);
+        let mut run = PolicyRunContext::new(Uuid::nil());
         for &pid in updated_ids {
-            let _ = sync_network_alert_policy(pool, pid).await;
+            let _ = engine.sync_policy(pid, &mut run).await;
         }
         Ok(())
     }
@@ -4081,8 +3115,9 @@ impl ModelHooks for NetworkAlertPolicyHooks {
         let Some(pool) = ctx.service.primary_pool() else {
             return Ok(());
         };
+        let engine = PolicyEngine::new(ctx.service, pool, &self.plans);
         for &pid in deleted_ids {
-            delete_monitors_owned_by_policy(pool, pid).await;
+            engine.delete_monitors_of_policy(pid).await;
         }
         Ok(())
     }

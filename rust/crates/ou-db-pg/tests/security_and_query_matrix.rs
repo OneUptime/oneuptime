@@ -1342,10 +1342,13 @@ fn rbac_column_level_create_and_update_blocks_and_missing_permissions(
     let repo = find_table("CodeRepository").ok_or("CodeRepository")?;
     let member = tenant_user(U1, P1, vec![UserPermission::allow("CodeMember")]);
     let create_secret = json!({ "name": "repo", "secretToken": "tok" });
-    assert!(matches!(
-        rbac.check_create_permission(repo, create_secret.as_object().ok_or("o")?, &member, vec![]),
-        Err(DbError::NotAuthorized(_))
-    ));
+    let refused =
+        rbac.check_create_permission(repo, create_secret.as_object().ok_or("o")?, &member, vec![]);
+    let words = "User is not allowed to create on secretToken column of Code Repository. You need one of these permissions: ";
+    assert!(
+        matches!(&refused, Err(DbError::BadData(said)) if said.starts_with(words)),
+        "{refused:?}"
+    );
 
     // Column-level table-wide block WITH team name on create
     let blocked_with_team = tenant_user(

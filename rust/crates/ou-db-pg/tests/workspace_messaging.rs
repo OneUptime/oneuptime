@@ -6,11 +6,12 @@
 
 use async_trait::async_trait;
 use ou_db_pg::workspace_messaging::{
-    ChannelMembersNotAdded, PlaybookApproval, SloChanges, WorkspaceChannelNameSource,
-    WorkspaceChannelToSkip, WorkspaceChannelsCreated, WorkspaceEventType, WorkspaceInviteReason,
-    WorkspaceMention, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessageOfMany,
-    WorkspaceMessaging, WorkspaceMessagingRelay, WorkspacePostedMessage, WorkspaceRecord,
-    WorkspaceRecordChannel, WorkspaceType, WorkspaceUpdateKind,
+    ChannelMembersNotAdded, PlaybookApproval, SloChanges, WorkspaceAccount,
+    WorkspaceChannelNameSource, WorkspaceChannelToSkip, WorkspaceChannelsCreated,
+    WorkspaceEventType, WorkspaceInviteReason, WorkspaceMention, WorkspaceMessage,
+    WorkspaceMessageBlocks, WorkspaceMessageOfMany, WorkspaceMessaging, WorkspaceMessagingRelay,
+    WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel, WorkspaceType,
+    WorkspaceUpdateKind,
 };
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -130,6 +131,21 @@ impl WorkspaceMessaging for Recording {
         self.ask(format!("together {}", messages.len()));
     }
 
+    async fn connected_workspaces(&self, project_id: &str) -> Vec<WorkspaceType> {
+        self.ask(format!("connected {project_id}"));
+        vec![WorkspaceType::Matrix]
+    }
+
+    async fn account_in_workspace(
+        &self,
+        _project_id: &str,
+        user_id: &str,
+        workspace_type: WorkspaceType,
+    ) -> Option<WorkspaceAccount> {
+        self.ask(format!("account {user_id} {}", workspace_type.as_str()));
+        Some(WorkspaceAccount::default())
+    }
+
     async fn invite_users(
         &self,
         record: &WorkspaceRecord,
@@ -196,6 +212,7 @@ async fn a_relay_hands_every_call_to_the_engine_it_is_filled_with() -> TestResul
     // Before the app fills it, nothing is posted.
     assert!(!relay.is_filled());
     assert!(relay.post_message(&message).await.is_empty());
+    assert!(relay.connected_workspaces(PROJECT).await.is_empty());
 
     let engine = Arc::new(Recording::default());
     assert!(shared.fill(engine.clone()));
@@ -226,6 +243,16 @@ async fn a_relay_hands_every_call_to_the_engine_it_is_filled_with() -> TestResul
             say_together_as: "declared".to_string(),
         }])
         .await;
+    assert_eq!(
+        relay.connected_workspaces(PROJECT).await,
+        vec![WorkspaceType::Matrix]
+    );
+    assert_eq!(
+        relay
+            .account_in_workspace(PROJECT, "user-1", WorkspaceType::Slack)
+            .await,
+        Some(WorkspaceAccount::default())
+    );
     relay
         .invite_users(
             &record,
@@ -254,6 +281,8 @@ async fn a_relay_hands_every_call_to_the_engine_it_is_filled_with() -> TestResul
             "not added incident-7 1",
             "post **Incident 7** was declared.",
             "together 1",
+            "connected 11111111-1111-4111-8111-111111111111",
+            "account user-1 Slack",
             "invite incident-7 [\"user-1\"] OnCall",
             "teams incident-7 [\"team-1\"]",
             "archive incident-7 Resolved.",
