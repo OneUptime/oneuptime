@@ -14,6 +14,7 @@ mod runner_status;
 mod scheduled_maintenance;
 mod served_certificate;
 mod server_alerts;
+mod shown_images;
 mod stored_checks;
 mod support;
 mod update_check;
