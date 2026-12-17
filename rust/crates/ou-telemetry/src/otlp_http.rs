@@ -41,7 +41,7 @@ use crate::otlp_codec::{
     decode_profiles_json, decode_profiles_protobuf, decode_traces_json, decode_traces_protobuf,
     format_retention_date, log_record_to_row, metric_to_rows, profile_to_rows, span_to_row,
     CodecError, OtlpLogRecord, OtlpLogsRequest, OtlpMetricData, OtlpMetricsRequest,
-    OtlpProfilesRequest, OtlpResource, OtlpTracesRequest, RowMaterializeContext,
+    OtlpProfilesRequest, OtlpResource, OtlpTracesRequest, ResourceMetrics, RowMaterializeContext,
     TABLE_EXCEPTION_V3, TABLE_LOG_V3, TABLE_METRIC_V3, TABLE_PROFILE_SAMPLE_V3,
     TABLE_PROFILE_STACK_V1, TABLE_PROFILE_V3, TABLE_SCRUB_RULE_VALUE_COUNT_V1,
     TABLE_SECURITY_ADDRESS_VAULT_V1, TABLE_SECURITY_USER_VAULT_V1, TABLE_SPAN_V3,
@@ -54,8 +54,8 @@ use crate::pipelines::{
 };
 use crate::service_resolution::{
     log_severity_retention_bucket, resolve_telemetry_retention_days, service_name_header,
-    span_status_retention_bucket, RequestFiling, ResolvedPrimaryEntity, ServiceResolutionError,
-    TelemetryPillar, TelemetryServiceResolver, SERVICE_ENTITY_TYPE,
+    span_status_retention_bucket, NonServiceResourceKind, RequestFiling, ResolvedPrimaryEntity,
+    ServiceResolutionError, TelemetryPillar, TelemetryServiceResolver, SERVICE_ENTITY_TYPE,
 };
 use crate::span_repair::apply_span_repairs;
 use crate::special_logs::{apply_special_log_parsers, K8sSnapshotDedupCache};
@@ -70,6 +70,7 @@ use chrono::{DateTime, Utc};
 use http_body_util::BodyExt as _;
 use parking_lot::Mutex;
 use serde::Serialize;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -287,6 +288,14 @@ fn resource_attr_map(
         map.insert("service.name".to_string(), pinned.to_string());
     }
     map
+}
+
+/// What the rows of a vCenter object's swap rates are made with: its resource and their
+/// context (Node's `VMwareSwapRateRowContext`).
+#[derive(Debug, Clone)]
+struct SwapRateRows {
+    resource: Option<OtlpResource>,
+    ctx: RowMaterializeContext,
 }
 
 impl OtlpIngestService {
@@ -692,7 +701,19 @@ impl OtlpIngestService {
         let mut catalog_map: HashMap<String, MetricTypeEntry> = HashMap::new();
         let mut metric_inventory = MetricInventoryBatch::new();
 
-        for rm in &req.resource_metrics {
+        // The vCenter objects whose swap rates are stored as metrics, with what their rows
+        // are made with.
+        let mut swap_rate_rows: HashMap<(String, String, String), SwapRateRows> = HashMap::new();
+
+        for sent in &req.resource_metrics {
+            let mut rm = Cow::Borrowed(sent);
+            // Proxmox VE's own push is given the agent's series, and its cluster's name,
+            // before anything reads it.
+            let is_proxmox_push =
+                inventory::proxmox_native::is_native_push(inventory::attributes_of(&rm));
+            if is_proxmox_push {
+                inventory::proxmox_native::normalize(rm.to_mut());
+            }
             let (mut ctx, resolved) = self
                 .row_context(
                     project_id,
@@ -703,6 +724,37 @@ impl OtlpIngestService {
                     now,
                 )
                 .await?;
+            if let Some(pool) = self.service_resolver.pg_pool() {
+                if let Some(cluster_id) = resolved
+                    .infra_ids
+                    .get(&NonServiceResourceKind::ProxmoxCluster)
+                    .filter(|_| is_proxmox_push)
+                {
+                    inventory::proxmox_native::append_silent_node_reports(
+                        pool,
+                        project_id,
+                        cluster_id,
+                        rm.to_mut(),
+                        &mut metric_inventory.proxmox.silent_nodes,
+                    )
+                    .await;
+                }
+                if let Some(pool_id) = resolved.infra_ids.get(&NonServiceResourceKind::XcpNgPool) {
+                    if let Some(identifier) =
+                        inventory::xcp_ng::pool_identifier(inventory::attributes_of(&rm))
+                    {
+                        inventory::xcp_ng::normalize_series(
+                            pool,
+                            project_id,
+                            pool_id,
+                            &identifier,
+                            rm.to_mut(),
+                        )
+                        .await;
+                    }
+                }
+            }
+            let rm: &ResourceMetrics = &rm;
             // A generic ephemeral volume's usage names its claim before its rows are
             // built, as the receiver names any other claim's volume (Node's
             // `KubernetesEphemeralVolumeClaims.nameClaim`).
@@ -742,6 +794,27 @@ impl OtlpIngestService {
                 volume_claim.as_deref(),
                 now,
             );
+            if let Some(vcenter_id) = resolved
+                .infra_ids
+                .get(&NonServiceResourceKind::VMwareVCenter)
+            {
+                if let Some(object) =
+                    inventory::vmware::resolve_identity(inventory::attributes_of(rm))
+                        .filter(inventory::vmware::has_swap_rate_metrics)
+                {
+                    swap_rate_rows
+                        .entry((
+                            vcenter_id.clone(),
+                            object.kind.to_string(),
+                            object.external_id,
+                        ))
+                        .or_insert_with(|| SwapRateRows {
+                            resource: rm.resource.clone(),
+                            ctx: ctx.clone(),
+                        });
+                }
+            }
+            let iot_fleet_id = resolved.infra_ids.get(&NonServiceResourceKind::IoTFleet);
 
             let catalog_service_id = (ctx.primary_entity_type == SERVICE_ENTITY_TYPE
                 && !ctx.primary_entity_id.is_empty())
@@ -790,8 +863,24 @@ impl OtlpIngestService {
                         _ => None,
                     };
 
-                    for raw_row in metric_to_rows(m, rm.resource.as_ref(), sm.scope.as_ref(), &ctx)
-                    {
+                    // Node stored a metric under its name in lower case, whatever case it
+                    // was sent in.
+                    let metric_name = m.name.to_lowercase();
+                    let iot_points = iot_fleet_id
+                        .filter(|_| inventory::iot::is_snapshot_metric(&metric_name))
+                        .and_then(|fleet_id| match &m.data {
+                            OtlpMetricData::Gauge(points)
+                            | OtlpMetricData::Sum {
+                                data_points: points,
+                                ..
+                            } => Some((fleet_id, points)),
+                            _ => None,
+                        });
+                    let rows = metric_to_rows(m, rm.resource.as_ref(), sm.scope.as_ref(), &ctx);
+                    for (index, mut raw_row) in rows.into_iter().enumerate() {
+                        if raw_row.name != metric_name {
+                            raw_row.name.clone_from(&metric_name);
+                        }
                         let Some(mut row) = MetricPipelineRuleService::apply_rules(
                             raw_row,
                             &cfg.metric_rules,
@@ -800,6 +889,12 @@ impl OtlpIngestService {
                             stats.dropped_rows += 1;
                             continue;
                         };
+                        // One row is made of each point, in their order.
+                        if let Some((fleet_id, point)) = iot_points
+                            .and_then(|(fleet_id, points)| Some((fleet_id, points.get(index)?)))
+                        {
+                            metric_inventory.observe_iot_point(fleet_id, &metric_name, point, now);
+                        }
                         db_keys.append_to_metric(&mut row);
                         msg_keys.append_to_metric(&mut row);
                         cloud_collector.observe_metric(&row);
@@ -864,10 +959,71 @@ impl OtlpIngestService {
             )
             .await;
             if !metric_inventory.is_empty() {
-                metric_inventory.flush(pool, project_id).await;
+                let swap_rates = metric_inventory.flush(pool, project_id).await;
+                self.store_swap_rates(project_id, &swap_rates, &swap_rate_rows)
+                    .await;
             }
         }
         Ok(stats)
+    }
+
+    /// `writeVMwareSwapRateMetrics`: the swap rates worked out between two reports of a
+    /// vCenter, stored beside the vCenter's own metrics. Never fails: a failure is logged,
+    /// and the next report's rates are stored.
+    async fn store_swap_rates(
+        &self,
+        project_id: &str,
+        swap_rates: &[inventory::vmware::SwapRate],
+        rows_of: &HashMap<(String, String, String), SwapRateRows>,
+    ) {
+        let mut rows = Vec::new();
+        let mut catalog: Vec<MetricTypeEntry> = Vec::new();
+        for rate in swap_rates {
+            let Some(made_with) = rows_of.get(&(
+                rate.vcenter_id.clone(),
+                rate.kind.clone(),
+                rate.external_id.clone(),
+            )) else {
+                continue;
+            };
+            for metric in rate.metrics() {
+                rows.extend(metric_to_rows(
+                    &metric,
+                    made_with.resource.as_ref(),
+                    None,
+                    &made_with.ctx,
+                ));
+                if !catalog.iter().any(|entry| entry.name == metric.name) {
+                    catalog.push(MetricTypeEntry {
+                        name: metric.name,
+                        description: Some(metric.description),
+                        unit: Some(metric.unit),
+                        is_monotonic: None,
+                        aggregation_temporality: None,
+                        service_ids: Vec::new(),
+                    });
+                }
+            }
+        }
+        if rows.is_empty() {
+            return;
+        }
+        let mut batches = Vec::new();
+        let stored = match push_ndjson_batch(&mut batches, TABLE_METRIC_V3, &rows) {
+            Ok(()) => {
+                self.commit_batches_with_sidecars(project_id, batches, &ScrubSidecars::default())
+                    .await
+            }
+            Err(err) => Err(IngestProcessError::from(err)),
+        };
+        match stored {
+            Ok(()) => {
+                self.service_resolver
+                    .index_metrics(project_id, &catalog)
+                    .await
+            }
+            Err(err) => tracing::warn!("VMware swap rate metrics were not written: {err}"),
+        }
     }
 
     /// Processes and durably commits a typed [`OtlpProfilesRequest`] through service
