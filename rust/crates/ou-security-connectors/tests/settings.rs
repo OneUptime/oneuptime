@@ -46,6 +46,7 @@ async fn settings_are_held_to_the_catalog_and_the_products_own_rules() {
         (falcon(json!({ "clientId": id, "cloud": "us-1" }), json!({ "clientSecret": "  " })), Some("Client secret is required for CrowdStrike Falcon.")),
         (falcon(json!({ "clientId": id, "cloud": "us-1" }), json!({ "clientSecret": "x", "token": "y" })), Some("Credentials contains an unknown setting \"token\" for CrowdStrike Falcon.")),
         // The product's own rules, past the catalog's.
+        (falcon(json!({ "clientId": "no good", "cloud": "us-1" }), secret), Some("Client ID must be the Falcon API client ID shown under API clients and keys in the Falcon console.")),
         (settings(Provider::OktaSystemLog, json!({ "orgUrl": "https://user:pass@acme.okta.com" }), json!({ "apiToken": "x" })), Some("Okta organization URL must not embed credentials in the URL.")),
         (settings(Provider::OktaSystemLog, json!({ "orgUrl": "acme" }), json!({ "apiToken": "x" })), Some("Okta organization URL must be an absolute https URL.")),
         (settings(Provider::OktaSystemLog, json!({ "orgUrl": "ftp://acme.okta.com" }), json!({ "apiToken": "x" })), Some("Okta organization URL must be an http or https URL.")),

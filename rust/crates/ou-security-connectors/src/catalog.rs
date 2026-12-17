@@ -713,11 +713,24 @@ mod tests {
     /// A normalizer names its product as the product's events are stored.
     #[test]
     fn each_normalizer_names_its_product_as_the_catalog_does() {
-        use ou_security::connector_normalizers::okta;
-        let definition = Provider::OktaSystemLog.definition();
-        assert_eq!(
-            (definition.vendor_name, definition.product_name),
-            (okta::VENDOR_NAME, okta::PRODUCT_NAME)
-        );
+        use ou_security::connector_normalizers::{crowdstrike_falcon, okta};
+        for (provider, vendor, product) in [
+            (
+                Provider::OktaSystemLog,
+                okta::VENDOR_NAME,
+                okta::PRODUCT_NAME,
+            ),
+            (
+                Provider::CrowdStrikeFalcon,
+                crowdstrike_falcon::VENDOR_NAME,
+                crowdstrike_falcon::PRODUCT_NAME,
+            ),
+        ] {
+            let definition = provider.definition();
+            assert_eq!(
+                (definition.vendor_name, definition.product_name),
+                (vendor, product)
+            );
+        }
     }
 }
