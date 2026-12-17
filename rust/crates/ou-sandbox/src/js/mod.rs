@@ -97,13 +97,18 @@ async fn run_script(
     evaluator.cancel_all_timers();
 
     match res {
-        Ok(Ok(js_val)) => match js_val.to_json(&host.memory) {
+        Ok(Ok(js_val)) => match host
+            .memory
+            .check()
+            .and_then(|()| js_val.to_json(&host.memory))
+        {
             Ok(json_opt) => Ok(json_opt),
             // Node's VMRunner.serializeReturnValue catches JSON.stringify failure on
-            // circular return values and resolves with `undefined` (no script error,
-            // `#14459` Finding 2).
+            // circular return values, and on values too deep for its stack, and
+            // resolves with `undefined` (no script error, `#14459` Finding 2).
             Err(SandboxError::RuntimeError(ref msg))
-                if msg.contains("Converting circular structure to JSON") =>
+                if msg.contains("Converting circular structure to JSON")
+                    || msg == value::TOO_DEEP_TO_COPY =>
             {
                 Ok(None)
             }

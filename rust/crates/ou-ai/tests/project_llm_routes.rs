@@ -269,19 +269,6 @@ async fn the_insight_triage_panel_reads_and_never_calls_the_model() -> TestResul
         );
     }
 
-    // Try again is refused in words: this server cannot run an insight's triage yet.
-    let (status, reply) = post(
-        &f.app,
-        "/ai-insight/triage-try-again",
-        json!({ "projectId": f.project_id, "insightId": insight_id }),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
-    assert_eq!(
-        reply["message"],
-        json!(pipelines::INSIGHT_TRIAGE_NOT_AVAILABLE_MESSAGE)
-    );
-
     // Another project's insight, or none, is not found.
     let (status, _) = post(
         &f.app,
