@@ -16,10 +16,10 @@
 //! holds it ("customer_email"), and those the client's address is sent under, for an IP Address
 //! rule.
 //!
-//! Walked so far: monitors, saved views, recording rules and request SLOs
-//! ([`crate::telemetry_field_readers`]). Dashboards are not walked yet (#14411): their kind is
-//! answered as not checked, which the form says, so the answer never claims that nothing reads
-//! what the rule hides.
+//! Every kind Node's lookup walks is walked ([`crate::telemetry_field_readers`]): monitors,
+//! dashboards, saved views, recording rules and request SLOs. A kind whose records could not be
+//! read is answered as not checked, which the form says, so the answer never claims that nothing
+//! reads what the rule hides.
 
 use crate::dashboards_integrations::dashboard_pg_service;
 use crate::data_observability::personal_data_columns::hinted_data_types;
@@ -27,8 +27,8 @@ use crate::drop_filter_impact::{security_events_sources, Signal};
 use crate::service_map_details::{ok, read_body, server_failure, thrown, PROJECT_NOT_FOUND};
 use crate::state::PlatformDomainState;
 use crate::telemetry_field_readers::{
-    monitor_readers, recording_rule_readers, saved_view_readers, slo_readers, FieldPart,
-    FieldReference, FieldUse, ReaderQuestion, ReadersOfKind,
+    dashboard_readers, monitor_readers, recording_rule_readers, saved_view_readers, slo_readers,
+    FieldPart, FieldReference, FieldUse, ReaderQuestion, ReadersOfKind,
 };
 use crate::unserved::{Check, Permissions, Unserved};
 use crate::RequestHeaders;
@@ -763,17 +763,12 @@ pub async fn read_keys_holding_data_type(
 // The answer (`findScrubRuleReaders`)
 // ============================================================================
 
-/// The readers of each kind, in the order a page lists them: dashboards, not walked yet, are not
-/// checked.
-fn kinds(
-    monitors: ReadersOfKind,
-    saved_views: ReadersOfKind,
-    recording_rules: ReadersOfKind,
-    slos: ReadersOfKind,
-) -> Value {
+/// The readers of each kind, in the order a page lists them.
+fn kinds(readers: [ReadersOfKind; 5]) -> Value {
+    let [monitors, dashboards, saved_views, recording_rules, slos] = readers;
     json!({
         "Monitor": monitors,
-        "Dashboard": ReadersOfKind::unchecked(),
+        "Dashboard": dashboards,
         "SavedView": saved_views,
         "RecordingRule": recording_rules,
         "ServiceLevelObjective": slos,
@@ -814,8 +809,9 @@ pub async fn find_scrub_rule_readers(
             None => None,
         }
     };
-    let (monitors, saved_views, recording_rules, slos, sources) = tokio::join!(
+    let (monitors, dashboards, saved_views, recording_rules, slos, sources) = tokio::join!(
         monitor_readers(&service, props, project_id, question),
+        dashboard_readers(&service, props, project_id, question),
         saved_view_readers(&service, props, project_id, question),
         recording_rule_readers(&service, props, project_id, question),
         slo_readers(pool, &service, props, project_id, question),
@@ -828,7 +824,7 @@ pub async fn find_scrub_rule_readers(
         .map(SecurityEventsNeed::name)
         .collect();
     json!({
-        "kinds": kinds(monitors, saved_views, recording_rules, slos),
+        "kinds": kinds([monitors, dashboards, saved_views, recording_rules, slos]),
         "securityEvents": {
             "isChecked": is_checked,
             "sources": sources,

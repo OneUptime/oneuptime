@@ -15,10 +15,10 @@
 //! person asking may read them; the rest are a count, never a name. A kind that cannot be read is
 //! said to be unchecked, never empty.
 //!
-//! Walked here so far: monitors (their Logs, Traces and Exceptions steps), saved views (Logs,
-//! Traces and Exceptions), log and trace recording rules, and request SLOs (their services' entry
-//! spans, by their request filters). Dashboards are not walked yet (#14411): their kind is
-//! answered as not checked.
+//! Walked here: monitors (their Logs, Traces and Exceptions steps), dashboards (their Log Stream,
+//! Log Chart, Trace Chart and Trace Table widgets and their telemetry attribute variables), saved
+//! views (Logs, Traces and Exceptions), log and trace recording rules, and request SLOs (their
+//! services' entry spans, by their request filters).
 //!
 //! Every walker reads its query as it is stored, defensively - JSON a person or the API wrote, an
 //! older shape, a value of the wrong type - and never fails: a part it cannot read is left out,
@@ -27,12 +27,16 @@
 
 use crate::drop_filter_impact::Signal;
 use crate::slo_request_filter::{
-    parse_search_query, parse_slo_request_filter, SearchToken, SearchTokenType,
-    SearchValueOperator, SearchValuePredicate, SLO_REQUEST_FILTER_EXPLORER_FIELDS,
+    parse_search_query, parse_slo_request_filter, predicate_to_wire_value, SearchToken,
+    SearchTokenType, SearchValueOperator, SearchValuePredicate, SLO_REQUEST_FILTER_EXPLORER_FIELDS,
     SLO_REQUEST_FILTER_NAME_FIELD,
 };
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
-use ou_telemetry::pipelines::{CompiledFilter, FilterComparison, FilterOp};
+use ou_model_hooks::dashboard::{
+    dashboard_component_entries, dashboard_component_ids, unwrap_dashboard_view_config,
+    with_dashboard_arguments_read,
+};
+use ou_telemetry::pipelines::{normalize_log_severity, CompiledFilter, FilterComparison, FilterOp};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -790,8 +794,32 @@ pub struct Reader {
     /// Which list a saved view or a recording rule is in (`TelemetryFieldReaderList`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub list: Option<&'static str>,
+    /// A dashboard's: the widgets on it that read the field, in their order on it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub widgets: Option<Vec<ReaderWidget>>,
     /// What of the field it reads: the first few, each once.
     pub reads: Vec<FieldRead>,
+}
+
+/// A dashboard's widget, as its dashboard names it (`TelemetryFieldReaderWidget`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReaderWidget {
+    /// The id the board draws it under: a link opens the dashboard at it.
+    pub id: String,
+    /// Its title; `""` when it has none.
+    pub title: String,
+    /// Its component type.
+    #[serde(rename = "type")]
+    pub widget_type: String,
+}
+
+/// A part of a record that reads fields (`ReadingPart`): the fields it reads, the queries it keeps
+/// records by, and the widget it is, for a dashboard's.
+#[derive(Debug, Clone, Default)]
+struct ReadingPart {
+    references: Vec<FieldReference>,
+    queries: Vec<ReadQuery>,
+    widget: Option<ReaderWidget>,
 }
 
 /// The readers of one kind of record (`TelemetryFieldReadersOfKind`).
@@ -871,9 +899,9 @@ fn reading_of<'r>(
     Some(reading)
 }
 
-/// A record as a reader of what is asked about (`asReader`): what of it reads what the change
-/// takes, the first few, each once - or `None` when nothing of it does. `references` are every
-/// field the record reads, `queries` the queries it keeps records by.
+/// A record read whole as a reader of what is asked about (`asReader` of `wholeRecord`): what of
+/// it reads what the change takes, the first few, each once - or `None` when nothing of it does.
+/// `references` are every field the record reads, `queries` the queries it keeps records by.
 fn as_reader(
     id: String,
     name: String,
@@ -881,30 +909,60 @@ fn as_reader(
     queries: &[ReadQuery],
     question: ReaderQuestion<'_>,
 ) -> Option<Reader> {
-    let reading = reading_of(references, queries, question)?;
+    let whole = ReadingPart {
+        references: references.to_vec(),
+        queries: queries.to_vec(),
+        widget: None,
+    };
+    as_reader_of_parts(id, name, std::slice::from_ref(&whole), question)
+}
+
+/// A record as a reader of what is asked about (`asReader`): its parts that read it, with the
+/// widgets among them and what each reads, the first few fields each once - or `None` when none
+/// does.
+fn as_reader_of_parts(
+    id: String,
+    name: String,
+    parts: &[ReadingPart],
+    question: ReaderQuestion<'_>,
+) -> Option<Reader> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut reads: Vec<FieldRead> = Vec::new();
-    for reference in reading {
-        let read = FieldRead {
-            part: reference.part,
-            key: reference.key.clone(),
-            field_use: reference.field_use,
-        };
-        let key = format!(
-            "{:?}|{}|{:?}",
-            read.part,
-            read.key.as_deref().unwrap_or_default().to_lowercase(),
-            read.field_use
-        );
-        if seen.insert(key) {
-            reads.push(read);
+    let mut widgets: Vec<ReaderWidget> = Vec::new();
+    let mut is_reading = false;
+    let reading = parts.iter().filter_map(|part| {
+        let reading = reading_of(&part.references, &part.queries, question)?;
+        Some((part, reading))
+    });
+    for (part, reading) in reading {
+        is_reading = true;
+        widgets.extend(part.widget.iter().cloned());
+        for reference in reading {
+            let read = FieldRead {
+                part: reference.part,
+                key: reference.key.clone(),
+                field_use: reference.field_use,
+            };
+            let key = format!(
+                "{:?}|{}|{:?}",
+                read.part,
+                read.key.as_deref().unwrap_or_default().to_lowercase(),
+                read.field_use
+            );
+            if seen.insert(key) {
+                reads.push(read);
+            }
         }
+    }
+    if !is_reading {
+        return None;
     }
     reads.truncate(MAX_READS_PER_READER);
     Some(Reader {
         id,
         name,
         list: None,
+        widgets: (!widgets.is_empty()).then_some(widgets),
         reads,
     })
 }
@@ -2243,6 +2301,411 @@ pub async fn saved_view_readers(
     merged(vec![logs, traces, exceptions])
 }
 
+// ============================================================================
+// Dashboards
+// ============================================================================
+
+/// What a widget is titled by, by kind (`WIDGET_TITLE_ARGUMENTS`).
+const WIDGET_TITLE_ARGUMENTS: [&str; 5] = [
+    "title",
+    "chartTitle",
+    "widgetTitle",
+    "tableTitle",
+    "gaugeTitle",
+];
+
+/// The longest widget title an answer says, in characters (`MAX_WIDGET_TITLE_LENGTH`).
+const MAX_WIDGET_TITLE_LENGTH: usize = 200;
+
+/// A dashboard variable that lists one attribute's values (`DashboardVariableType.TelemetryAttribute`).
+const TELEMETRY_ATTRIBUTE_VARIABLE: &str = "Telemetry Attribute";
+
+/// The log search bar's field names, and the column each is (`LOG_FIELD_ALIASES`).
+const LOG_FIELD_ALIASES: [(&str, &str); 13] = [
+    ("severity", "severityText"),
+    ("severitytext", "severityText"),
+    ("level", "severityText"),
+    ("service", "primaryEntityId"),
+    ("primaryentityid", "primaryEntityId"),
+    ("trace", "traceId"),
+    ("traceid", "traceId"),
+    ("span", "spanId"),
+    ("spanid", "spanId"),
+    ("message", "body"),
+    ("msg", "body"),
+    ("log", "body"),
+    ("body", "body"),
+];
+
+/// The log columns a bare `field:value` names; anything else is an attribute (`TOP_LEVEL_FIELDS`).
+const LOG_TOP_LEVEL_FIELDS: [&str; 5] = [
+    "severityText",
+    "primaryEntityId",
+    "traceId",
+    "spanId",
+    "body",
+];
+
+/// Two filters on one key of a log search, both kept (`assign`): a text already there, or a text
+/// added, keeps the first.
+fn assign_filter(target: &mut Map<String, Value>, key: &str, value: Value) {
+    match target.get_mut(key) {
+        None => {
+            target.insert(key.to_string(), value);
+        }
+        Some(Value::String(_)) => {}
+        Some(_) if value.is_string() => {}
+        Some(Value::Array(existing)) => existing.push(value),
+        Some(existing) => {
+            let first = existing.take();
+            *existing = Value::Array(vec![first, value]);
+        }
+    }
+}
+
+/// The attribute filters of a log search (`queryStringToFilter(...).attributes`): every `@k:v`,
+/// and every `k:v` whose key names no column. `Null` when it filters none.
+fn log_query_attributes(query: &str) -> Value {
+    let known: Vec<&str> = LOG_FIELD_ALIASES.iter().map(|(name, _)| *name).collect();
+    let mut attributes = Map::new();
+    for token in parse_search_query(query, &known) {
+        if token.token_type == SearchTokenType::FreeText {
+            continue;
+        }
+        let key = if token.token_type == SearchTokenType::Field {
+            let lower = token.key.to_lowercase();
+            LOG_FIELD_ALIASES
+                .iter()
+                .find(|(name, _)| *name == lower)
+                .map_or(token.key.clone(), |(_, column)| (*column).to_string())
+        } else {
+            token.key.clone()
+        };
+        // An `@`-prefixed token is always an attribute, even one that spells a column.
+        if token.token_type == SearchTokenType::Field
+            && LOG_TOP_LEVEL_FIELDS.contains(&key.as_str())
+        {
+            continue;
+        }
+        let mut predicate = token.predicate.clone();
+        // Severity is matched as ingest reads a level (`canonicalizeToken`).
+        if key == "severityText" {
+            let normalize = |value: &str| {
+                normalize_log_severity(value)
+                    .map_or_else(|| value.to_string(), |(text, _)| text.to_string())
+            };
+            predicate.value = normalize(&predicate.value);
+            predicate.values = predicate
+                .values
+                .iter()
+                .map(|value| normalize(value))
+                .collect();
+        }
+        assign_filter(&mut attributes, &key, predicate_to_wire_value(&predicate));
+    }
+    if attributes.is_empty() {
+        Value::Null
+    } else {
+        Value::Object(attributes)
+    }
+}
+
+/// A trace widget's attribute filters (`readTraceWidgetFilters`): a map, or the older
+/// `k=v; k2=v2` text.
+fn trace_widget_filters(value: &Value) -> Value {
+    let Some(text) = value.as_str() else {
+        return if value.is_object() {
+            value.clone()
+        } else {
+            Value::Object(Map::new())
+        };
+    };
+    let mut filters = Map::new();
+    for pair in text.split(';') {
+        let Some(equals) = pair.find('=').filter(|equals| *equals > 0) else {
+            continue;
+        };
+        let key = pair[..equals].trim();
+        let filter_value = pair[equals + 1..].trim();
+        if !key.is_empty() && !filter_value.is_empty() {
+            filters.insert(key.to_string(), json!(filter_value));
+        }
+    }
+    Value::Object(filters)
+}
+
+/// A log widget's attribute filters (`readLogWidgetFilters`): the map, or the search text it was
+/// saved with.
+fn log_widget_filters(arguments: &Map<String, Value>) -> Value {
+    if let Some(filters) = arguments
+        .get("attributeFilters")
+        .and_then(Value::as_object)
+        .filter(|filters| !filters.is_empty())
+    {
+        return Value::Object(filters.clone());
+    }
+    let query = read_text(
+        arguments
+            .get("attributeFilterQuery")
+            .unwrap_or(&Value::Null),
+    );
+    if query.is_empty() {
+        return Value::Null;
+    }
+    log_query_attributes(&query)
+}
+
+/// What a widget reads (`widgetReferences`): a Log Stream's or Log Chart's body search and
+/// attribute filters, a Trace Chart's or Trace Table's span name search, attribute filters and
+/// group. Another widget reads no log or span.
+fn widget_references(widget_type: &str, arguments: &Map<String, Value>) -> Vec<FieldReference> {
+    let argument = |key: &str| arguments.get(key).unwrap_or(&Value::Null);
+    match widget_type {
+        "LogStream" | "LogChart" => {
+            let mut references = search_reference(
+                Signal::Log,
+                &None,
+                FieldPart::Body,
+                argument("bodyContains"),
+            );
+            references.extend(attribute_filter_references(
+                Signal::Log,
+                &None,
+                FieldPart::Attributes,
+                &log_widget_filters(arguments),
+            ));
+            references
+        }
+        "TraceChart" | "TraceTable" => {
+            let mut references = search_reference(
+                Signal::Trace,
+                &None,
+                FieldPart::SpanName,
+                argument("spanNameContains"),
+            );
+            references.extend(attribute_filter_references(
+                Signal::Trace,
+                &None,
+                FieldPart::Attributes,
+                &trace_widget_filters(argument("attributeFilters")),
+            ));
+            references.extend(span_group_by_references(
+                argument("groupByAttribute"),
+                &None,
+            ));
+            references
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// A log widget's severities (`readWidgetSeverities`): none for every severity.
+fn widget_severities(arguments: &Map<String, Value>) -> Option<Vec<String>> {
+    read_text_list(arguments.get("severityFilters").unwrap_or(&Value::Null)).or_else(|| {
+        let severity = read_text(arguments.get("severityFilter").unwrap_or(&Value::Null));
+        if severity.is_empty() {
+            None
+        } else {
+            read_pinned_values(&Value::String(severity))
+        }
+    })
+}
+
+/// The query a widget reads by (`widgetQueries`): a log widget's of its severities, a trace
+/// widget's of every span. A widget's attribute filters pin nothing: a board's variables fill them
+/// in when it is viewed.
+fn widget_queries(
+    widget_type: &str,
+    arguments: &Map<String, Value>,
+    references: &[FieldReference],
+) -> Vec<ReadQuery> {
+    let query = |signal: Signal, pinned: BTreeMap<String, Vec<String>>| ReadQuery {
+        signal,
+        service_ids: None,
+        pinned,
+        references: references.to_vec(),
+    };
+    match widget_type {
+        "LogStream" | "LogChart" => {
+            let mut pinned = BTreeMap::new();
+            pin(&mut pinned, "severityText", widget_severities(arguments));
+            vec![query(Signal::Log, pinned)]
+        }
+        "TraceChart" | "TraceTable" => vec![query(Signal::Trace, BTreeMap::new())],
+        _ => Vec::new(),
+    }
+}
+
+/// A dashboard's telemetry attribute variables (`variableReferences`): each lists the values of
+/// one attribute, and filters the board's log and trace widgets by the one a viewer picks.
+fn variable_references(config: &Map<String, Value>) -> Vec<FieldReference> {
+    let variables = config
+        .get("variables")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    variables
+        .iter()
+        .filter_map(Value::as_object)
+        .filter(|variable| {
+            variable.get("type").and_then(Value::as_str) == Some(TELEMETRY_ATTRIBUTE_VARIABLE)
+        })
+        .map(|variable| read_text(variable.get("attributeKey").unwrap_or(&Value::Null)))
+        .filter(|key| !key.is_empty())
+        .flat_map(|key| {
+            [Signal::Log, Signal::Trace].map(|signal| {
+                reference(
+                    signal,
+                    &None,
+                    FieldPart::Attributes,
+                    Some(key.clone()),
+                    FieldUse::Filter,
+                    Vec::new(),
+                )
+            })
+        })
+        .collect()
+}
+
+/// A dashboard's log and trace readings, widget by widget, as the board draws its widgets
+/// (`findDashboardFieldReferences`, `findDashboardTelemetryQueries`): each Log Stream, Log Chart,
+/// Trace Chart and Trace Table with the fields it reads and the query it reads by, named by the id
+/// the board draws it under, and the fields its variables read apart.
+#[derive(Debug, Default)]
+pub struct DashboardReadings {
+    /// Each widget that reads logs or spans, in its order on the dashboard.
+    pub widgets: Vec<WidgetReading>,
+    /// What the dashboard reads outside its widgets: its telemetry attribute variables.
+    pub variables: Vec<FieldReference>,
+}
+
+/// One widget of a dashboard that reads logs or spans.
+#[derive(Debug)]
+pub struct WidgetReading {
+    /// The widget, as its dashboard names it.
+    pub widget: ReaderWidget,
+    /// The fields it reads.
+    pub references: Vec<FieldReference>,
+    /// The query it reads by.
+    pub queries: Vec<ReadQuery>,
+}
+
+/// What a dashboard reads, from its config in whatever shape it was stored.
+pub fn dashboard_readings(dashboard_view_config: &Value) -> DashboardReadings {
+    let config = unwrap_dashboard_view_config(&as_stored(dashboard_view_config));
+    let entries = dashboard_component_entries(&config);
+    let ids = dashboard_component_ids(&entries);
+    let mut readings = DashboardReadings {
+        widgets: Vec::new(),
+        variables: variable_references(&config),
+    };
+    for (entry, id) in entries.iter().zip(ids) {
+        let (Some(id), Some(entry)) = (id, entry.as_object()) else {
+            continue;
+        };
+        let component = with_dashboard_arguments_read(entry);
+        let widget_type = read_text(component.get("componentType").unwrap_or(&Value::Null));
+        let empty = Map::new();
+        let arguments = component
+            .get("arguments")
+            .and_then(Value::as_object)
+            .unwrap_or(&empty);
+        let references = widget_references(&widget_type, arguments);
+        let queries = widget_queries(&widget_type, arguments, &references);
+        if queries.is_empty() {
+            continue;
+        }
+        let title = WIDGET_TITLE_ARGUMENTS
+            .iter()
+            .map(|key| read_text(arguments.get(*key).unwrap_or(&Value::Null)))
+            .find(|title| !title.is_empty())
+            .unwrap_or_default();
+        readings.widgets.push(WidgetReading {
+            widget: ReaderWidget {
+                id: id.to_lowercase(),
+                title: title.chars().take(MAX_WIDGET_TITLE_LENGTH).collect(),
+                widget_type,
+            },
+            references,
+            queries,
+        });
+    }
+    readings
+}
+
+/// A dashboard's parts, as the question reads them (`dashboardRecord`): of fields, each widget
+/// that reads one and the variables; of queries, every log and trace widget, one that filters
+/// nothing too - it reads every record of its signal.
+fn dashboard_parts(
+    dashboard_view_config: &Value,
+    question: ReaderQuestion<'_>,
+) -> Vec<ReadingPart> {
+    let readings = dashboard_readings(dashboard_view_config);
+    match question {
+        ReaderQuestion::Field(_) => readings
+            .widgets
+            .into_iter()
+            .filter(|reading| !reading.references.is_empty())
+            .map(|reading| ReadingPart {
+                references: reading.references,
+                queries: Vec::new(),
+                widget: Some(reading.widget),
+            })
+            .chain([ReadingPart {
+                references: readings.variables,
+                queries: Vec::new(),
+                widget: None,
+            }])
+            .collect(),
+        ReaderQuestion::Query(_) => readings
+            .widgets
+            .into_iter()
+            .map(|reading| ReadingPart {
+                references: reading.references,
+                queries: reading.queries,
+                widget: Some(reading.widget),
+            })
+            .collect(),
+    }
+}
+
+/// The project's dashboards whose widgets or variables read what a change takes (`findReaders` of
+/// the Dashboard kind), each with the widgets that read it.
+pub async fn dashboard_readers(
+    service: &PgService,
+    props: &InteractionProps,
+    project_id: &str,
+    question: ReaderQuestion<'_>,
+) -> ReadersOfKind {
+    let Some(rows) = read_project_rows(
+        service,
+        project_id,
+        "Dashboard",
+        &["_id", "name", "dashboardViewConfig"],
+    )
+    .await
+    else {
+        return ReadersOfKind::unchecked();
+    };
+    let found: Vec<Reader> = rows
+        .iter()
+        .filter_map(|row| {
+            let id = id_of(row)?;
+            let name = row
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let parts = dashboard_parts(
+                row.get("dashboardViewConfig").unwrap_or(&Value::Null),
+                question,
+            );
+            as_reader_of_parts(id, name, &parts, question)
+        })
+        .collect();
+    named_or_counted(service, props, project_id, "Dashboard", found).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2814,6 +3277,7 @@ mod tests {
             id: name.to_lowercase(),
             name: name.to_string(),
             list: Some("logs"),
+            widgets: None,
             reads: Vec::new(),
         };
         let kind = merged(vec![
@@ -2834,6 +3298,191 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&kind.readers[0]).ok(),
             Some(json!({ "id": "a", "name": "A", "list": "logs", "reads": [] }))
+        );
+    }
+
+    /// A dashboard of a log stream, a trace table, a text widget and a variable of an attribute.
+    fn a_dashboard() -> Value {
+        json!({
+            "_type": "DashboardViewConfig",
+            "value": {
+                "components": [
+                    {
+                        "componentType": "LogStream", "componentId": "LOGS",
+                        "arguments": {
+                            "title": "Failed payments", "bodyContains": "timeout",
+                            "attributeFilterQuery": "@user.email:alice* severity:error env:prod",
+                            "severityFilters": ["Error"],
+                        },
+                    },
+                    {
+                        "componentType": "TraceTable",
+                        "arguments": "{\"tableTitle\":\"Checkout\",\"attributeFilters\":\"http.route=/checkout; env = prod; =x; bare\",\"groupByAttribute\":\"name\"}",
+                    },
+                    { "componentType": "Text", "arguments": { "text": "hello" } },
+                ],
+                "variables": [
+                    { "type": "Telemetry Attribute", "attributeKey": " tenant " },
+                    { "type": "Custom", "attributeKey": "region" },
+                ],
+            },
+        })
+    }
+
+    #[test]
+    fn a_dashboard_reads_its_log_and_trace_widgets_and_its_variables() {
+        let readings = dashboard_readings(&json!(a_dashboard().to_string()));
+        let widgets: Vec<&ReaderWidget> = readings.widgets.iter().map(|w| &w.widget).collect();
+        assert_eq!(
+            widgets,
+            vec![
+                &ReaderWidget {
+                    id: "logs".to_string(),
+                    title: "Failed payments".to_string(),
+                    widget_type: "LogStream".to_string(),
+                },
+                &ReaderWidget {
+                    id: "00000000-0000-4000-8000-000000000001".to_string(),
+                    title: "Checkout".to_string(),
+                    widget_type: "TraceTable".to_string(),
+                },
+            ]
+        );
+        // The search text's attributes, not its columns.
+        assert_eq!(
+            reads_of(&readings.widgets[0].references),
+            sorted(vec![
+                (Signal::Log, FieldPart::Body, None, FieldUse::Search),
+                (
+                    Signal::Log,
+                    FieldPart::Attributes,
+                    Some("user.email"),
+                    FieldUse::Search
+                ),
+                (
+                    Signal::Log,
+                    FieldPart::Attributes,
+                    Some("env"),
+                    FieldUse::Filter
+                ),
+            ])
+        );
+        assert_eq!(
+            readings.widgets[0].queries[0].pinned.get("severityText"),
+            Some(&vec!["Error".to_string()])
+        );
+        assert_eq!(
+            reads_of(&readings.widgets[1].references),
+            sorted(vec![
+                (
+                    Signal::Trace,
+                    FieldPart::Attributes,
+                    Some("http.route"),
+                    FieldUse::Filter
+                ),
+                (
+                    Signal::Trace,
+                    FieldPart::Attributes,
+                    Some("env"),
+                    FieldUse::Filter
+                ),
+                (Signal::Trace, FieldPart::SpanName, None, FieldUse::GroupBy),
+            ])
+        );
+        // A trace widget's filters pin nothing: the board's variables fill them in.
+        assert!(readings.widgets[1].queries[0].pinned.is_empty());
+        assert_eq!(
+            reads_of(&readings.variables),
+            sorted(vec![
+                (
+                    Signal::Log,
+                    FieldPart::Attributes,
+                    Some("tenant"),
+                    FieldUse::Filter
+                ),
+                (
+                    Signal::Trace,
+                    FieldPart::Attributes,
+                    Some("tenant"),
+                    FieldUse::Filter
+                ),
+            ])
+        );
+        assert!(dashboard_readings(&json!("not json")).widgets.is_empty());
+    }
+
+    #[test]
+    fn two_filters_of_one_key_in_a_log_search_are_both_kept() {
+        let both = log_query_attributes("@k:a* @k:*b");
+        assert_eq!(both["k"].as_array().map(Vec::len), Some(2), "{both}");
+        assert!(is_partial_filter_value(&both["k"]));
+        // A text already there, or one added, keeps the first.
+        assert_eq!(log_query_attributes("k:v @k:w*"), json!({ "k": "v" }));
+        assert_eq!(log_query_attributes("@k:w* k:v")["k"].as_str(), None);
+        assert_eq!(
+            log_query_attributes("severity:error trace:abc words"),
+            Value::Null
+        );
+        assert_eq!(
+            log_query_attributes("@severityText:crit"),
+            json!({ "severityText": "Error" })
+        );
+    }
+
+    #[test]
+    fn a_dashboard_names_the_widgets_that_read_what_a_change_takes() {
+        let config = a_dashboard();
+        let of_env = |reference: &FieldReference| reference.key.as_deref() == Some("env");
+        let parts = dashboard_parts(&config, ReaderQuestion::Field(&of_env));
+        let reader = as_reader_of_parts(
+            "d".to_string(),
+            "Board".to_string(),
+            &parts,
+            ReaderQuestion::Field(&of_env),
+        );
+        let reader = reader.map(|reader| (reader.widgets, reader.reads));
+        let widgets = |ids: &[&str]| {
+            dashboard_readings(&config)
+                .widgets
+                .into_iter()
+                .map(|reading| reading.widget)
+                .filter(|widget| ids.contains(&widget.widget_type.as_str()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            reader,
+            Some((
+                Some(widgets(&["LogStream", "TraceTable"])),
+                vec![FieldRead {
+                    part: FieldPart::Attributes,
+                    key: Some("env".to_string()),
+                    field_use: FieldUse::Filter,
+                }],
+            ))
+        );
+        // A variable reads its attribute outside every widget: the board is named, no widget.
+        let of_tenant = |reference: &FieldReference| reference.key.as_deref() == Some("tenant");
+        let parts = dashboard_parts(&config, ReaderQuestion::Field(&of_tenant));
+        let reader = as_reader_of_parts(
+            "d".to_string(),
+            "Board".to_string(),
+            &parts,
+            ReaderQuestion::Field(&of_tenant),
+        );
+        assert_eq!(reader.map(|reader| reader.widgets), Some(None));
+        // Of queries: the widgets whose query is reached, one with no filter too.
+        let of_spans = |query: &ReadQuery| query.signal == Signal::Trace;
+        let parts = dashboard_parts(&config, ReaderQuestion::Query(&of_spans));
+        assert_eq!(parts.len(), 2);
+        let reader = as_reader_of_parts(
+            "d".to_string(),
+            "Board".to_string(),
+            &parts,
+            ReaderQuestion::Query(&of_spans),
+        );
+        assert_eq!(
+            reader.and_then(|reader| reader.widgets),
+            Some(widgets(&["TraceTable"]))
         );
     }
 

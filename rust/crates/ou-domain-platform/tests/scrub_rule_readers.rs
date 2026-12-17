@@ -100,11 +100,6 @@ async fn seed_status(store: &TwinStore, project: &str) -> TestResult<String> {
     Ok(status)
 }
 
-/// The kind no walker reads yet: not checked, never empty.
-fn unchecked() -> Value {
-    json!({ "readers": [], "hiddenCount": 0, "isChecked": false })
-}
-
 #[tokio::test]
 async fn the_monitors_and_slos_that_read_what_a_rule_hides_are_named_or_counted() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -174,7 +169,7 @@ async fn the_monitors_and_slos_that_read_what_a_rule_hides_are_named_or_counted(
                     "hiddenCount": 0,
                     "isChecked": true,
                 },
-                "Dashboard": unchecked(),
+                "Dashboard": { "readers": [], "hiddenCount": 0, "isChecked": true },
                 "SavedView": { "readers": [], "hiddenCount": 0, "isChecked": true },
                 "RecordingRule": { "readers": [], "hiddenCount": 0, "isChecked": true },
                 "ServiceLevelObjective": { "readers": [], "hiddenCount": 0, "isChecked": true },
@@ -399,7 +394,7 @@ async fn who_may_ask_and_what_a_request_says() -> TestResult {
     )
     .await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    assert_eq!(answer["kinds"]["Dashboard"], unchecked());
+    assert_eq!(answer["kinds"]["Dashboard"]["isChecked"], true);
     Ok(())
 }
 
@@ -479,5 +474,68 @@ async fn the_saved_views_and_recording_rules_that_read_what_a_rule_hides_are_nam
         }])
     );
     assert_eq!(answer["kinds"]["RecordingRule"]["readers"], json!([]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_dashboards_that_read_what_a_rule_hides_are_named_with_their_widgets() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (router, store) = platform_over(&pool);
+    let project = Uuid::new_v4().to_string();
+    let (board, variables_board) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+    let stream = Uuid::new_v4().to_string();
+    store
+        .seed_row(
+            "Dashboard",
+            json!({
+                "_id": board, "projectId": project, "name": "Sign-ins", "slug": "sign-ins",
+                "dashboardViewConfig": { "components": [{
+                    "componentType": "LogStream", "componentId": stream,
+                    "arguments": { "title": "Alice", "attributeFilterQuery": "@actor:alice@example.com" },
+                }] },
+            }),
+        )
+        .await?;
+    store
+        .seed_row(
+            "Dashboard",
+            json!({
+                "_id": variables_board, "projectId": project, "name": "By customer",
+                "slug": "by-customer",
+                "dashboardViewConfig": {
+                    "components": [],
+                    "variables": [{ "type": "Telemetry Attribute", "attributeKey": "customer_email" }],
+                },
+            }),
+        )
+        .await?;
+    let owner = user_headers("scrub-dashboards-owner", &project);
+    let (code, answer) = post(
+        &router,
+        &owner,
+        json!({ "signal": "log", "patternType": "email" }),
+    )
+    .await?;
+    assert_eq!(code, StatusCode::OK, "{answer}");
+    // The board whose stream filters on an address the rule hides, with that widget; the board
+    // whose variable lists an attribute named for email addresses, with no widget.
+    assert_eq!(
+        answer["kinds"]["Dashboard"],
+        json!({
+            "readers": [
+                {
+                    "id": variables_board, "name": "By customer",
+                    "reads": [{ "part": "attributes", "key": "customer_email", "use": "filter" }],
+                },
+                {
+                    "id": board, "name": "Sign-ins",
+                    "widgets": [{ "id": stream, "title": "Alice", "type": "LogStream" }],
+                    "reads": [{ "part": "attributes", "key": "actor", "use": "filter" }],
+                },
+            ],
+            "hiddenCount": 0,
+            "isChecked": true,
+        })
+    );
     Ok(())
 }
