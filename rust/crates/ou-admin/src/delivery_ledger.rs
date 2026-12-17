@@ -7,9 +7,11 @@
 //! hash an hour by the hour. This release keeps the same keys and fields,
 //! so what a Node release counted is read too, and counts each on-call
 //! page's notification as its send result is written
-//! (`ou_workers::user_notifications`): sent, or failed. A count never fails
-//! or slows a send: nothing waits for it, and one that cannot be written is
-//! dropped and said at debug only.
+//! (`ou_workers::user_notifications`): sent, failed, or deliberately not sent
+//! (its project blocked, the channel turned off, too little balance), which
+//! is no failure of the server's. A count never fails or slows a send:
+//! nothing waits for it, and one that cannot be written is dropped and said
+//! at debug only.
 //!
 //! OneUptime Health reads the last hour by the minute and says when on-call
 //! pages fail: at least [`ON_CALL_PAGES_FAILING_MIN_COUNT`] failed in the
@@ -18,10 +20,11 @@
 //! server failing - with their reasons.
 //!
 //! Not counted yet, so not looked for: why a page failed, as a provider's
-//! code (each is counted with none, "no error code"); what the providers say
-//! later (delivered, undelivered, answered); the messages that are no
-//! on-call page; on-call policy runs that never started; and the mail
-//! service's bounces and complaints.
+//! code (each is counted with none, "no error code"); whose account sent it
+//! (each is counted as the server's); what the providers say later
+//! (delivered, undelivered, answered); the messages that are no on-call
+//! page; on-call policy runs that never started; the projects a failure
+//! affects; and the mail service's bounces and complaints.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};

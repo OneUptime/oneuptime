@@ -28,7 +28,9 @@ use ou_notifications::custom_channel::{
 };
 use ou_notifications::email::EmailFileAttachment;
 use ou_notifications::email_log::{clip_text, redact_subscription_credentials, EmailAbout};
-use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
+use ou_notifications::email_service::{
+    EmailSendError, EmailSendOptions, MailService, OutgoingEmail,
+};
 use ou_notifications::email_store::STUCK_NOTIFICATION_STATUS_MESSAGE;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::messaging_push::{
@@ -530,11 +532,43 @@ pub async fn record_timeline_send_result(
 
 /// [`record_timeline_send_result`], saying the status it moved the notification from when it
 /// wrote it (`Sending`, or `Error` of the stuck check's verdict), and none when it did not.
+///
+/// A result it writes is counted for OneUptime Health (#14998) by its status: `Sent` as sent,
+/// `Error` as failed.
 pub async fn record_timeline_send_result_from(
     pool: &PgPool,
     timeline_id: Uuid,
     new_status: &str,
     status_message: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    write_timeline_send_result(
+        pool,
+        timeline_id,
+        new_status,
+        status_message,
+        counted_by_status(new_status),
+    )
+    .await
+}
+
+/// How an on-call page's result written as `status` is counted for OneUptime Health: sent, or
+/// failed (the Node release's `measureDispatch`).
+fn counted_by_status(status: &str) -> Option<DeliveryOutcome> {
+    match status {
+        "Sent" => Some(DeliveryOutcome::Sent),
+        "Error" => Some(DeliveryOutcome::Failed),
+        _ => None,
+    }
+}
+
+/// [`record_timeline_send_result_from`], the result counted as `counted_as` once it is written
+/// (none: not counted here, as by a sender that counts it itself).
+async fn write_timeline_send_result(
+    pool: &PgPool,
+    timeline_id: Uuid,
+    new_status: &str,
+    status_message: &str,
+    counted_as: Option<DeliveryOutcome>,
 ) -> Result<Option<String>, sqlx::Error> {
     let clipped = clip_text(status_message, MAX_STATUS_MSG_LEN);
     for _ in 0..3 {
@@ -549,8 +583,18 @@ pub async fn record_timeline_send_result_from(
         .fetch_optional(pool)
         .await?;
 
-        let Some((current_status, current_msg, version, email, sms, call, push, whatsapp, telegram, custom)) =
-            row
+        let Some((
+            current_status,
+            current_msg,
+            version,
+            email,
+            sms,
+            call,
+            push,
+            whatsapp,
+            telegram,
+            custom,
+        )) = row
         else {
             return Ok(None);
         };
@@ -593,12 +637,7 @@ pub async fn record_timeline_send_result_from(
             ]
             .into_iter()
             .find_map(|(id, channel)| id.map(|_| channel));
-            let outcome = match new_status {
-                "Sent" => Some(DeliveryOutcome::Sent),
-                "Error" => Some(DeliveryOutcome::Failed),
-                _ => None,
-            };
-            if let (Some(channel), Some(outcome)) = (channel, outcome) {
+            if let (Some(channel), Some(outcome)) = (channel, counted_as) {
                 record_on_call_page(channel, outcome);
             }
             return Ok(Some(current_status));
@@ -1124,8 +1163,43 @@ impl ChannelDispatcher {
         status: &str,
         status_message: &str,
     ) -> Result<bool, sqlx::Error> {
+        self.write_send_result(
+            timeline_id,
+            status,
+            status_message,
+            counted_by_status(status),
+        )
+        .await
+    }
+
+    /// [`Self::record_send_result`] of a notification deliberately not sent - its project
+    /// blocked or not found, the channel turned off, too little balance - which OneUptime
+    /// Health counts as not sent, never as failed (the Node release's `markNotSent`): the
+    /// server did not fail it.
+    async fn record_not_sent(
+        &self,
+        timeline_id: Uuid,
+        status_message: &str,
+    ) -> Result<bool, sqlx::Error> {
+        self.write_send_result(
+            timeline_id,
+            "Error",
+            status_message,
+            Some(DeliveryOutcome::NotSent),
+        )
+        .await
+    }
+
+    /// Writes the send result, counted as `counted_as` once written, and tells the observer.
+    async fn write_send_result(
+        &self,
+        timeline_id: Uuid,
+        status: &str,
+        status_message: &str,
+        counted_as: Option<DeliveryOutcome>,
+    ) -> Result<bool, sqlx::Error> {
         let before =
-            record_timeline_send_result_from(&self.pool, timeline_id, status, status_message)
+            write_timeline_send_result(&self.pool, timeline_id, status, status_message, counted_as)
                 .await?;
         if let (Some(observer), Some(before)) = (&self.send_results, &before) {
             observer
@@ -1358,18 +1432,32 @@ impl ChannelDispatcher {
             about: about.to_email_about(),
             ..EmailSendOptions::default()
         };
+        // The mail service writes the page's notification itself: its result is counted for
+        // OneUptime Health here, once its answer is known (#14998).
         match mail.send(&outgoing, &options).await {
-            Ok(()) => ChannelDeliveryOutcome {
-                sent: true,
-                log_status: "Success".to_string(),
-                status_message: "Email sent successfully.".to_string(),
-                provider_id: None,
-                cost_cents: 0,
-            },
+            Ok(()) => {
+                if about.user_on_call_log_timeline_id.is_some() {
+                    record_on_call_page(DeliveryChannel::Email, DeliveryOutcome::Sent);
+                }
+                ChannelDeliveryOutcome {
+                    sent: true,
+                    log_status: "Success".to_string(),
+                    status_message: "Email sent successfully.".to_string(),
+                    provider_id: None,
+                    cost_cents: 0,
+                }
+            }
             Err(err) => {
                 let msg = clip_text(&err.to_string(), MAX_STATUS_MSG_LEN);
                 if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = self.record_send_result(tid, "Error", &msg).await;
+                    let _ = self.write_send_result(tid, "Error", &msg, None).await;
+                    // A project a master admin blocked is refused before anything is sent.
+                    let outcome = if matches!(err, EmailSendError::ProjectBlocked(_)) {
+                        DeliveryOutcome::NotSent
+                    } else {
+                        DeliveryOutcome::Failed
+                    };
+                    record_on_call_page(DeliveryChannel::Email, outcome);
                 }
                 ChannelDeliveryOutcome {
                     sent: false,
@@ -1648,7 +1736,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = self.record_send_result(tid, "Error", &msg).await;
+                        let _ = self.record_not_sent(tid, &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -1675,7 +1763,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = self.record_send_result(tid, "Error", &msg).await;
+                        let _ = self.record_not_sent(tid, &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -1703,7 +1791,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = self.record_send_result(tid, "Error", &msg).await;
+                        let _ = self.record_not_sent(tid, &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -2194,7 +2282,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = self.record_send_result(tid, "Error", &msg).await;
+                        let _ = self.record_not_sent(tid, &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -2212,7 +2300,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = self.record_send_result(tid, "Error", &msg).await;
+                        let _ = self.record_not_sent(tid, &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -2240,7 +2328,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = self.record_send_result(tid, "Error", &msg).await;
+                        let _ = self.record_not_sent(tid, &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -2924,7 +3012,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = self.record_send_result(tid, "Error", &msg).await;
+                        let _ = self.record_not_sent(tid, &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -2949,7 +3037,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = self.record_send_result(tid, "Error", &msg).await;
+                        let _ = self.record_not_sent(tid, &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -2975,7 +3063,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = self.record_send_result(tid, "Error", &msg).await;
+                        let _ = self.record_not_sent(tid, &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -3291,7 +3379,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = self.record_send_result(tid, "Error", &msg).await;
+                        let _ = self.record_not_sent(tid, &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -3316,7 +3404,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = self.record_send_result(tid, "Error", &msg).await;
+                        let _ = self.record_not_sent(tid, &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -3342,7 +3430,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = self.record_send_result(tid, "Error", &msg).await;
+                        let _ = self.record_not_sent(tid, &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
