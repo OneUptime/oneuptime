@@ -274,6 +274,7 @@ describe("nginx's and Docker Compose's reads", () => {
       rust: new Map([
         ["PROBE_NAME", new Set(["rust/crates/ou-probe/src/config.rs"])],
       ]),
+      enterprise: new Set(),
       nginx: new Set(),
       programs: new Map([
         ["packages/BrowserRunner/src", new Set(["MAX_DISK"])],

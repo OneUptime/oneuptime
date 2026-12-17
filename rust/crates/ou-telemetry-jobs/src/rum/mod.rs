@@ -5,9 +5,11 @@
 //! - [`tombstone`][]: the erased sessions every writer of a recording checks.
 //! - [`user_keys`][]: the keys a person is recorded under.
 //! - [`product_analytics_erasure`][]: what an erasure deletes of product analytics.
+//! - [`replay_budget_metrics`][]: `Rum:PublishSessionReplayBudgetMetrics`.
 
 pub mod erasure;
 pub mod product_analytics_erasure;
+pub mod replay_budget_metrics;
 pub mod tombstone;
 pub mod user_keys;
 
@@ -21,5 +23,9 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     registry.register_job(
         erasure::PROCESS_SESSION_ERASURE_REQUESTS,
         Arc::new(erasure::ProcessSessionErasureRequests::new(deps.clone())),
+    );
+    registry.register_job(
+        replay_budget_metrics::PUBLISH_SESSION_REPLAY_BUDGET_METRICS,
+        Arc::new(replay_budget_metrics::PublishSessionReplayBudgetMetrics::new(deps.clone())),
     );
 }
