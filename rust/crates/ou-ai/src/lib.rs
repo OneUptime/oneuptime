@@ -47,6 +47,8 @@ pub mod import_query;
 pub mod insight_scan;
 pub mod insights_api;
 pub mod investigation;
+pub mod investigation_card;
+pub mod investigation_report;
 pub mod llm;
 pub mod notifications;
 pub mod pipelines;

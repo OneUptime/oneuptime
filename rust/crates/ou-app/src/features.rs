@@ -1875,7 +1875,7 @@ fn ai(
         Arc::clone(&resolver),
         context.database.service(),
         block_private,
-        products,
+        products.clone(),
         billing_enabled,
     );
     builder.mount(
@@ -1945,6 +1945,9 @@ fn ai(
                 .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string()),
         )),
     );
+    // The investigation card's buttons refuse while the incident's or alert's product is
+    // switched off on this server, as Node's `ServerProductRoutes` refuse them (#14462).
+    state_builder = state_builder.with_server_products(products);
     if let Some(ch_client) =
         ai_clickhouse_query_client(context.env, context.datastores.clickhouse.database())
     {

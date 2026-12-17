@@ -1701,6 +1701,12 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
         None
     }
 
+    /// The model service the store reads records through as a person (Node's services with
+    /// the caller's props), if it holds one.
+    fn pg_service(&self) -> Option<std::sync::Arc<ou_db_pg::PgService>> {
+        None
+    }
+
     /// Returns `(encryption_secret, previous_encryption_secret)` if configured on this store.
     fn encryption_keys(&self) -> Option<(&str, Option<&str>)> {
         None

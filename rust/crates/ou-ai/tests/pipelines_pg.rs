@@ -2077,23 +2077,41 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     .await?;
     assert_eq!(st, StatusCode::OK);
 
-    let (st, conv_get) = send_json(
-        &app,
-        Method::POST,
-        "/ai-investigation/conversation",
-        Some(json!({"conversationId": conv_id})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(conv_get["conversation"]["title"], json!("Timeout triage"));
-    assert_eq!(
-        conv_get["conversation"]["messages"]
-            .as_array()
-            .map(Vec::len),
-        Some(2)
-    );
+    let conversation = pg_store
+        .get_conversation(&conv_id)
+        .await?
+        .ok_or("missing conversation")?;
+    assert_eq!(conversation.title.as_deref(), Some("Timeout triage"));
 
-    // 2. SRE Investigation + PG AutoRemediationDecision settle-once handoff + active PG lock.
+    // 2. The investigation card and its buttons are read and pressed by a signed-in person
+    // (`tests/investigation_card.rs`): on this harness, with no one signed in, each says so.
+    for (path, body) in [
+        (
+            "/ai-investigation/conversation",
+            json!({"subjectType": "incident", "subjectId": incident_id.to_string()}),
+        ),
+        (
+            "/ai-investigation/investigate-now",
+            json!({"subjectType": "incident", "subjectId": incident_id.to_string()}),
+        ),
+        (
+            "/ai-investigation/try-again",
+            json!({"subjectType": "alert", "subjectId": alert_id.to_string()}),
+        ),
+        (
+            "/ai-investigation/incident",
+            json!({"incidentId": incident_id.to_string()}),
+        ),
+        (
+            "/ai-investigation/alert",
+            json!({"alertId": alert_id.to_string()}),
+        ),
+    ] {
+        let (st, answer) = send_json(&app, Method::POST, path, Some(body)).await?;
+        assert_eq!(st, StatusCode::UNAUTHORIZED, "{path}: {answer}");
+    }
+
+    // A WaitingForInvestigation decision settles once, in its own project only.
     let decision_id = Uuid::new_v4().to_string();
     pg_store
         .create_remediation_decision(AutoRemediationDecisionRecord {
@@ -2107,85 +2125,26 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
             updated_at: Utc::now(),
         })
         .await?;
-
-    let (st, inv_resp) = send_json(
-        &app,
-        Method::POST,
-        "/ai-investigation/investigate-now",
-        Some(json!({
-            "projectId": project_id.to_string(),
-            "incidentId": incident_id.to_string(),
-            "title": "Primary DB saturation"
-        })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "{inv_resp}");
-    assert_eq!(inv_resp["remediationHandoffSettled"], json!(true));
-    let inv_id = inv_resp["investigation"]["id"]
-        .as_str()
-        .ok_or("inv_id")?
-        .to_string();
-
+    assert!(
+        !pg_store
+            .try_settle_remediation_decision(&decision_id, &Uuid::new_v4().to_string(), None)
+            .await?
+    );
+    assert!(
+        pg_store
+            .try_settle_remediation_decision(&decision_id, &project_id.to_string(), None)
+            .await?
+    );
+    assert!(
+        !pg_store
+            .try_settle_remediation_decision(&decision_id, &project_id.to_string(), None)
+            .await?
+    );
     let settled_dec = pg_store
         .get_remediation_decision(&decision_id)
         .await?
         .ok_or("missing decision")?;
     assert_eq!(settled_dec.stage, "Evaluated");
-
-    // Pre-seed an active Running investigation in PG for alert -> HTTP returns 409 Conflict.
-    let active_alert_run = pg_store
-        .try_begin_investigation(BeginInvestigationInput {
-            id: None,
-            project_id: project_id.to_string(),
-            subject_kind: "alert".to_string(),
-            subject_id: alert_id.to_string(),
-            title: Some("In-flight alert investigation".to_string()),
-        })
-        .await?
-        .ok_or("expected active alert run")?;
-    let (st_conflict, _) = send_json(
-        &app,
-        Method::POST,
-        "/ai-investigation/investigate-now",
-        Some(json!({
-            "projectId": project_id.to_string(),
-            "alertId": alert_id.to_string()
-        })),
-    )
-    .await?;
-    assert_eq!(st_conflict, StatusCode::CONFLICT);
-    pg_store
-        .fail_investigation(&active_alert_run.id, "cleanup")
-        .await?;
-
-    let (st, ev_resp) = send_json(
-        &app,
-        Method::POST,
-        "/ai-investigation/evidence",
-        Some(json!({"investigationId": inv_id})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(ev_resp["evidence"].as_array().map(Vec::len), Some(1));
-
-    let (st, _) = send_json(
-        &app,
-        Method::POST,
-        "/ai-investigation/verdict",
-        Some(json!({"investigationId": inv_id, "verdict": "Confirmed"})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-
-    let (st, inc_lookup) = send_json(
-        &app,
-        Method::POST,
-        "/ai-investigation/incident",
-        Some(json!({"incidentId": incident_id.to_string()})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(inc_lookup["investigation"]["verdict"], json!("Confirmed"));
 
     // 3. Auto-Remediation HTTP routes persisted to AutoRemediationSuggestion (#14463 #2:
     //    must require an existing suggestionId and never insert a stray row).
