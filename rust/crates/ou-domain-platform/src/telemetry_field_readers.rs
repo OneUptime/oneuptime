@@ -15,9 +15,9 @@
 //! person asking may read them; the rest are a count, never a name. A kind that cannot be read is
 //! said to be unchecked, never empty.
 //!
-//! Walked here so far: monitors (their Logs, Traces and Exceptions steps). Dashboards, saved
-//! views, recording rules and SLOs are not walked yet (#14411): their kinds are answered as not
-//! checked.
+//! Walked here so far: monitors (their Logs, Traces and Exceptions steps) and request SLOs (their
+//! services' entry spans, by their request filters). Dashboards, saved views and recording rules
+//! are not walked yet (#14411): their kinds are answered as not checked.
 //!
 //! Every walker reads its query as it is stored, defensively - JSON a person or the API wrote, an
 //! older shape, a value of the wrong type - and never fails: a part it cannot read is left out,
@@ -25,10 +25,12 @@
 //! they were written: the first few a reader is said to read may differ, never whether it reads.)
 
 use crate::drop_filter_impact::Signal;
+use crate::slo_request_filter::{parse_slo_request_filter, SearchValueOperator, SearchValuePredicate};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
 use ou_telemetry::pipelines::{CompiledFilter, FilterComparison, FilterOp};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
+use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use uuid::Uuid;
 
@@ -863,6 +865,73 @@ fn selecting(columns: &[&str]) -> Map<String, Value> {
         .collect()
 }
 
+/// The records of one table that a change reaches, named where the person asking may read them
+/// and counted where they may not (`findReaders`, `findVisibleIds`). A table whose records the
+/// person may not read at all names none of them; one that could not be asked is unchecked.
+async fn named_or_counted(
+    service: &PgService,
+    props: &InteractionProps,
+    project_id: &str,
+    table_name: &str,
+    found: Vec<Reader>,
+) -> ReadersOfKind {
+    let Some(table) = find_table(table_name) else {
+        return ReadersOfKind::unchecked();
+    };
+    let mut visible: HashSet<String> = HashSet::new();
+    if !found.is_empty() {
+        let ids: Vec<&str> = found.iter().map(|reader| reader.id.as_str()).collect();
+        let mut query = Map::new();
+        query.insert("projectId".to_string(), json!(project_id));
+        query.insert(
+            "_id".to_string(),
+            json!({ "_type": "Includes", "value": ids }),
+        );
+        let limit = u32::try_from(ids.len()).unwrap_or(LIMIT_PER_PROJECT);
+        match service
+            .find_by(
+                table,
+                query,
+                Some(&selecting(&["_id"])),
+                None,
+                0,
+                limit,
+                props,
+                false,
+            )
+            .await
+        {
+            Ok(rows) => visible = rows.rows.iter().filter_map(id_of).collect(),
+            Err(error) if is_permission_refusal(&error) => {}
+            Err(error) => {
+                tracing::warn!(%project_id, table = table_name, %error, "telemetry field readers: which records the person asking may read could not be told");
+                return ReadersOfKind::unchecked();
+            }
+        }
+    }
+    let mut readers: Vec<Reader> = Vec::new();
+    let mut hidden_count = 0u64;
+    for reader in found {
+        if visible.contains(&reader.id) {
+            readers.push(reader);
+        } else {
+            hidden_count += 1;
+        }
+    }
+    // By name, as `localeCompare` orders them: without regard to case first.
+    readers.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    ReadersOfKind {
+        readers,
+        hidden_count,
+        is_checked: true,
+    }
+}
+
 /// The project's monitors whose queries a change reaches, named where the person asking may read
 /// them and counted where they may not (`findReaders` of the Monitor kind). Read as the server:
 /// a monitor turned off still reads what it reads, and breaks when it is turned on.
@@ -910,58 +979,173 @@ pub async fn monitor_readers(
             as_reader(id, name, &queries, reaches)
         })
         .collect();
-    let mut visible: HashSet<String> = HashSet::new();
-    if !found.is_empty() {
-        let ids: Vec<&str> = found.iter().map(|reader| reader.id.as_str()).collect();
-        let mut query = Map::new();
-        query.insert("projectId".to_string(), json!(project_id));
-        query.insert(
-            "_id".to_string(),
-            json!({ "_type": "Includes", "value": ids }),
-        );
-        let limit = u32::try_from(ids.len()).unwrap_or(LIMIT_PER_PROJECT);
-        match service
-            .find_by(
-                table,
-                query,
-                Some(&selecting(&["_id"])),
-                None,
-                0,
-                limit,
-                props,
-                false,
+    named_or_counted(service, props, project_id, "Monitor", found).await
+}
+
+// ============================================================================
+// Request SLOs
+// ============================================================================
+
+/// The kinds of SLO that read spans (`SliType.RequestSuccess`, `SliType.RequestLatency`).
+const REQUEST_SLI_TYPES: [&str; 2] = ["Request Success", "Request Latency"];
+
+/// The search operators that look for part of a value, not the value.
+const PARTIAL_SEARCH_OPERATORS: [SearchValueOperator; 6] = [
+    SearchValueOperator::Contains,
+    SearchValueOperator::NotContains,
+    SearchValueOperator::StartsWith,
+    SearchValueOperator::EndsWith,
+    SearchValueOperator::Wildcard,
+    SearchValueOperator::NotWildcard,
+];
+
+/// The texts a parsed search term looks for (`predicateTexts`).
+fn predicate_texts(predicate: &SearchValuePredicate) -> Vec<String> {
+    let mut values = vec![Value::String(predicate.value.clone())];
+    values.extend(predicate.values.iter().cloned().map(Value::String));
+    read_filter_texts(&Value::Array(values))
+}
+
+/// How a parsed search term reads its field: a search for part of a value, or a filter
+/// (`useOfPredicate`).
+fn use_of_predicate(predicate: &SearchValuePredicate) -> FieldUse {
+    if PARTIAL_SEARCH_OPERATORS.contains(&predicate.operator) {
+        FieldUse::Search
+    } else {
+        FieldUse::Filter
+    }
+}
+
+/// What a search term keeps records by exactly: `Equals` and `In`, else nothing
+/// (`pinnedOfPredicate`).
+fn pinned_of_predicate(predicate: &SearchValuePredicate) -> Option<Vec<String>> {
+    match predicate.operator {
+        SearchValueOperator::Equals => read_pinned_values(&Value::String(predicate.value.clone())),
+        SearchValueOperator::In => read_text_list(&json!(predicate.values)),
+        _ => None,
+    }
+}
+
+/// A request SLO, as its walk reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestSlo {
+    /// Its SLI type, as stored.
+    pub sli_type: String,
+    /// Its request filter, as stored.
+    pub request_filter: Option<String>,
+    /// The services it measures.
+    pub service_ids: Vec<String>,
+}
+
+/// What a request SLO reads of its services' entry spans (`findSloFieldReferences`): each term of
+/// its filter, `@k:v` an attribute filter and `name:` the span's name. An SLO of another kind reads
+/// no span, and one of no service counts nothing.
+pub fn slo_field_references(slo: &RequestSlo) -> Vec<FieldReference> {
+    let ids: Vec<Value> = slo.service_ids.iter().cloned().map(Value::String).collect();
+    let service_ids = read_service_scope(&Value::Array(ids));
+    if !REQUEST_SLI_TYPES.contains(&slo.sli_type.as_str()) || service_ids.is_none() {
+        return Vec::new();
+    }
+    parse_slo_request_filter(slo.request_filter.as_deref())
+        .unwrap_or_default()
+        .iter()
+        .map(|term| {
+            reference(
+                Signal::Trace,
+                &service_ids,
+                if term.is_attribute {
+                    FieldPart::Attributes
+                } else {
+                    FieldPart::SpanName
+                },
+                term.is_attribute.then(|| term.key.clone()),
+                use_of_predicate(&term.predicate),
+                predicate_texts(&term.predicate),
             )
-            .await
-        {
-            Ok(rows) => visible = rows.rows.iter().filter_map(id_of).collect(),
-            Err(error) if is_permission_refusal(&error) => {}
-            Err(error) => {
-                tracing::warn!(%project_id, %error, "telemetry field readers: which monitors the person asking may read could not be told");
-                return ReadersOfKind::unchecked();
-            }
-        }
+        })
+        .collect()
+}
+
+/// A request SLO's query (`findSloTelemetryQueries`): the entry spans of its services, by its
+/// filter's terms. None for an SLO that reads no span.
+pub fn slo_telemetry_queries(slo: &RequestSlo) -> Vec<ReadQuery> {
+    let ids: Vec<Value> = slo.service_ids.iter().cloned().map(Value::String).collect();
+    let service_ids = read_service_scope(&Value::Array(ids));
+    if !REQUEST_SLI_TYPES.contains(&slo.sli_type.as_str()) || service_ids.is_none() {
+        return Vec::new();
     }
-    let mut readers: Vec<Reader> = Vec::new();
-    let mut hidden_count = 0u64;
-    for reader in found {
-        if visible.contains(&reader.id) {
-            readers.push(reader);
+    let mut pinned = BTreeMap::new();
+    pinned.insert("isEntrySpan".to_string(), vec!["true".to_string()]);
+    for term in parse_slo_request_filter(slo.request_filter.as_deref()).unwrap_or_default() {
+        let field = if term.is_attribute {
+            format!("{PINNED_ATTRIBUTE_PREFIX}{}", term.key)
         } else {
-            hidden_count += 1;
+            "name".to_string()
+        };
+        pin(&mut pinned, &field, pinned_of_predicate(&term.predicate));
+    }
+    vec![ReadQuery {
+        signal: Signal::Trace,
+        service_ids,
+        pinned,
+        references: slo_field_references(slo),
+    }]
+}
+
+/// An SLO as read: its id, name, SLI type, request filter and services.
+type SloRow = (String, Option<String>, Option<String>, Option<String>, Vec<String>);
+
+/// The project's request SLOs whose spans a change reaches (`findReaders` of the
+/// ServiceLevelObjective kind): an archived SLO is measured no more, and is left out.
+pub async fn slo_readers(
+    pool: &PgPool,
+    service: &PgService,
+    props: &InteractionProps,
+    project_id: &str,
+    reaches: &(dyn Fn(&ReadQuery) -> bool + Sync),
+) -> ReadersOfKind {
+    let Ok(project) = Uuid::try_parse(project_id) else {
+        return ReadersOfKind::unchecked();
+    };
+    let read: Result<Vec<SloRow>, sqlx::Error> =
+        sqlx::query_as(
+            r#"SELECT s."_id"::text, s."name", s."sliType", s."requestFilter",
+                      COALESCE(array_agg(j."serviceId"::text) FILTER (WHERE j."serviceId" IS NOT NULL), '{}')
+               FROM "ServiceLevelObjective" s
+               LEFT JOIN "ServiceLevelObjectiveService" j ON j."serviceLevelObjectiveId" = s."_id"
+               WHERE s."projectId" = $1 AND s."deletedAt" IS NULL AND s."isArchived" = FALSE
+                 AND s."sliType" = ANY($2)
+               GROUP BY s."_id"
+               LIMIT 10000"#,
+        )
+        .bind(project)
+        .bind(REQUEST_SLI_TYPES.map(str::to_string).to_vec())
+        .fetch_all(pool)
+        .await;
+    let slos = match read {
+        Ok(slos) => slos,
+        Err(error) => {
+            tracing::warn!(%project_id, %error, "telemetry field readers: the project's SLOs could not be read");
+            return ReadersOfKind::unchecked();
         }
-    }
-    // By name, as `localeCompare` orders them: without regard to case first.
-    readers.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then_with(|| a.name.cmp(&b.name))
-    });
-    ReadersOfKind {
-        readers,
-        hidden_count,
-        is_checked: true,
-    }
+    };
+    let found: Vec<Reader> = slos
+        .into_iter()
+        .filter_map(|(id, name, sli_type, request_filter, service_ids)| {
+            let slo = RequestSlo {
+                sli_type: sli_type.unwrap_or_default(),
+                request_filter,
+                service_ids,
+            };
+            as_reader(
+                id.to_lowercase(),
+                name.unwrap_or_default(),
+                &slo_telemetry_queries(&slo),
+                reaches,
+            )
+        })
+        .collect();
+    named_or_counted(service, props, project_id, "ServiceLevelObjective", found).await
 }
 
 #[cfg(test)]
@@ -1108,6 +1292,58 @@ mod tests {
             row_fields: &row_fields,
         };
         assert!(!does_drop_filter_reach_query(&spans, &errors_of_prod[0]));
+    }
+
+    #[test]
+    fn a_request_slo_reads_its_services_entry_spans_by_its_filter() {
+        let slo = |sli_type: &str, filter: Option<&str>, services: &[&str]| RequestSlo {
+            sli_type: sli_type.to_string(),
+            request_filter: filter.map(str::to_string),
+            service_ids: services.iter().map(|id| (*id).to_string()).collect(),
+        };
+        let checkout = slo(
+            "Request Success",
+            Some(r#"@http.route:/checkout* name:"POST /checkout""#),
+            &[SERVICE],
+        );
+        let queries = slo_telemetry_queries(&checkout);
+        assert_eq!(queries.len(), 1);
+        let query = &queries[0];
+        assert_eq!(query.signal, Signal::Trace);
+        assert_eq!(query.service_ids, Some(vec![SERVICE.to_string()]));
+        assert_eq!(query.pinned.get("isEntrySpan"), Some(&vec!["true".to_string()]));
+        assert_eq!(query.pinned.get("name"), Some(&vec!["POST /checkout".to_string()]));
+        assert!(!query.pinned.contains_key("attributes.http.route"));
+        let reads: Vec<(FieldPart, Option<&str>, FieldUse)> = query
+            .references
+            .iter()
+            .map(|r| (r.part, r.key.as_deref(), r.field_use))
+            .collect();
+        assert_eq!(
+            reads,
+            vec![
+                (FieldPart::Attributes, Some("http.route"), FieldUse::Search),
+                (FieldPart::SpanName, None, FieldUse::Filter),
+            ]
+        );
+        // Another kind of SLO, or one of no service, reads no span.
+        assert!(slo_telemetry_queries(&slo("Metric", None, &[SERVICE])).is_empty());
+        assert!(slo_telemetry_queries(&slo("Request Latency", None, &[])).is_empty());
+
+        let row_fields: BTreeSet<&'static str> =
+            ["name", "isEntrySpan", "primaryEntityId"].into_iter().collect();
+        let reaches = |filter: &str| {
+            let filter = ou_telemetry::pipelines::compile_filter(filter, false);
+            let reading = DropFilterReading {
+                signal: Signal::Trace,
+                filter: &filter,
+                row_fields: &row_fields,
+            };
+            does_drop_filter_reach_query(&reading, query)
+        };
+        assert!(!reaches("name = 'GET /health'"));
+        assert!(reaches("name = 'POST /checkout'"));
+        assert!(!reaches("isEntrySpan = 'false'"));
     }
 
     #[test]

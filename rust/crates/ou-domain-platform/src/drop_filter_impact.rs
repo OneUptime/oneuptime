@@ -18,14 +18,14 @@
 //!
 //! It reads; it changes nothing, and it never refuses a filter for what it would take.
 //!
-//! - the monitors whose queries can keep the same records (`findTelemetryQueryReaders`, through
-//!   [`crate::telemetry_field_readers`]): named where the person may read them, counted where
-//!   they may not.
+//! - the monitors and request SLOs whose queries can keep the same records
+//!   (`findTelemetryQueryReaders`, through [`crate::telemetry_field_readers`]): named where the
+//!   person may read them, counted where they may not.
 //!
 //! Not worked out here yet, and answered as not checked, which the form says, so the answer
 //! never claims that nothing reads them:
 //!
-//! - the dashboards, saved views, recording rules and SLOs whose queries keep the same records
+//! - the dashboards, saved views and recording rules whose queries keep the same records
 //!   (#14411);
 //! - how many of a trace filter's spans Security Events' Traces source reads, and its rules that
 //!   fire at a count, whose scan is not ported (#14511).
@@ -35,7 +35,7 @@ use crate::security_log_scan::prefilter_condition;
 use crate::service_map_details::{ok, read_body, server_failure, thrown};
 use crate::state::PlatformDomainState;
 use crate::telemetry_field_readers::{
-    does_drop_filter_reach_query, monitor_readers, DropFilterReading, ReadQuery,
+    does_drop_filter_reach_query, monitor_readers, slo_readers, DropFilterReading, ReadQuery,
 };
 use crate::unserved::{holds_any_of, Check, Unserved};
 use crate::{PlatformError, RequestHeaders};
@@ -1053,16 +1053,19 @@ async fn find_impact(
     };
     let service = dashboard_pg_service(pool, state);
     let reaches = |query: &ReadQuery| does_drop_filter_reach_query(&reading, query);
-    let (count, monitors) = tokio::join!(
+    let (count, monitors, slos) = tokio::join!(
         count_records(state, pool, props, &asked),
         monitor_readers(&service, props, project_id, &reaches),
+        slo_readers(pool, &service, props, project_id, &reaches),
     );
     impact["count"] = count.to_json();
-    impact["readers"]["Monitor"] = json!({
-        "readers": monitors.readers,
-        "hiddenCount": monitors.hidden_count,
-        "isChecked": monitors.is_checked,
-    });
+    for (kind, readers) in [("Monitor", monitors), ("ServiceLevelObjective", slos)] {
+        impact["readers"][kind] = json!({
+            "readers": readers.readers,
+            "hiddenCount": readers.hidden_count,
+            "isChecked": readers.is_checked,
+        });
+    }
     if request.action == Action::Sample && reads_unknown_spans {
         impact["securityEvents"]["thresholdRules"] =
             json!({ "rules": [], "hiddenCount": 0, "isChecked": false });

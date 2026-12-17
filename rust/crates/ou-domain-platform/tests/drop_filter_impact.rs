@@ -126,13 +126,14 @@ fn count_of(answer: &Value) -> (Value, Value, Value, Value, Value) {
     )
 }
 
-/// The readers of a project with no monitor: monitors checked, the kinds not walked yet not.
+/// The readers of a project with no monitor and no SLO: those kinds checked, the kinds not walked
+/// yet not.
 fn readers_without_monitors() -> Value {
     let unchecked = json!({ "readers": [], "hiddenCount": 0, "isChecked": false });
+    let none = json!({ "readers": [], "hiddenCount": 0, "isChecked": true });
     json!({
-        "Monitor": { "readers": [], "hiddenCount": 0, "isChecked": true },
-        "Dashboard": unchecked, "SavedView": unchecked,
-        "RecordingRule": unchecked, "ServiceLevelObjective": unchecked,
+        "Monitor": none, "Dashboard": unchecked, "SavedView": unchecked,
+        "RecordingRule": unchecked, "ServiceLevelObjective": none,
     })
 }
 
@@ -662,6 +663,85 @@ async fn the_monitors_whose_queries_a_filter_reaches_are_named_or_counted() -> T
     assert_eq!(
         answer["readers"]["Monitor"],
         json!({ "readers": [], "hiddenCount": 2, "isChecked": true })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_request_slos_whose_entry_spans_a_trace_filter_takes_are_named() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (ch_db, _ch) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let (router, store) = platform_over(&pool, &ch_db);
+    let project = Uuid::new_v4().to_string();
+    let checkout = Uuid::new_v4().to_string();
+    store
+        .seed_row(
+            "Service",
+            json!({ "_id": checkout, "projectId": project, "name": "checkout" }),
+        )
+        .await?;
+    let slo = |id: &str, name: &str, sli_type: &str, archived: bool| {
+        json!({
+            "_id": id, "projectId": project, "name": name, "sliType": sli_type,
+            "targetPercentage": 99.9, "isArchived": archived,
+            "requestFilter": "name:\"POST /checkout\"",
+        })
+    };
+    let (checkout_slo, archived, metric) = (
+        Uuid::new_v4().to_string(),
+        Uuid::new_v4().to_string(),
+        Uuid::new_v4().to_string(),
+    );
+    for (id, name, sli_type, is_archived) in [
+        (&checkout_slo, "Checkout succeeds", "Request Success", false),
+        (&archived, "Old checkout", "Request Success", true),
+        (&metric, "Queue depth", "Metric", false),
+    ] {
+        store
+            .seed_row("ServiceLevelObjective", slo(id, name, sli_type, is_archived))
+            .await?;
+        store
+            .seed_row(
+                "ServiceLevelObjectiveService",
+                json!({ "serviceLevelObjectiveId": id, "serviceId": checkout }),
+            )
+            .await?;
+    }
+    let owner = user_headers("slo-readers-owner", &project);
+    let ask = |query: &str| json!({ "filterQuery": query });
+
+    let (status, answer) = post(&router, TRACES, &owner, ask("name = 'POST /checkout'")).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        answer["readers"]["ServiceLevelObjective"],
+        json!({
+            "readers": [{
+                "id": checkout_slo, "name": "Checkout succeeds",
+                "reads": [{ "part": "spanName", "use": "filter" }],
+            }],
+            "hiddenCount": 0,
+            "isChecked": true,
+        })
+    );
+    // Other spans, spans that are no request's entry, or logs: no SLO.
+    for (uri, query) in [
+        (TRACES, "name = 'GET /health'"),
+        (TRACES, "isEntrySpan = 'false'"),
+        (LOGS, "severityText = 'Debug'"),
+    ] {
+        let (_, answer) = post(&router, uri, &owner, ask(query)).await?;
+        assert_eq!(
+            answer["readers"]["ServiceLevelObjective"]["readers"],
+            json!([]),
+            "{query}"
+        );
+    }
+    // Someone who may write trace filters but not read SLOs sees how many, not which.
+    let writer = member_headers("slo-readers-writer", &project, "CreateProjectTraceDropFilter");
+    let (_, answer) = post(&router, TRACES, &writer, ask("name = 'POST /checkout'")).await?;
+    assert_eq!(
+        answer["readers"]["ServiceLevelObjective"],
+        json!({ "readers": [], "hiddenCount": 1, "isChecked": true })
     );
     Ok(())
 }
