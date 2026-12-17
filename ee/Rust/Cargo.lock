@@ -2863,6 +2863,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "url",
  "uuid",
  "yaml-rust2",
