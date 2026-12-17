@@ -42,6 +42,7 @@ pub mod closed_loop;
 pub mod code_connect;
 pub mod code_fix;
 pub mod code_task;
+pub mod code_webhooks;
 pub mod daily_limits;
 pub mod daily_usage;
 pub mod external_mcp;

@@ -13,6 +13,16 @@ pub(crate) async fn joined<T>(task: tokio::task::JoinHandle<T>) -> std::io::Resu
         .map_err(std::io::Error::other)
 }
 
+/// Polls `done` every few milliseconds, failing after ten seconds instead of hanging.
+pub(crate) async fn wait_until(done: &dyn Fn() -> bool) -> Result<(), tokio::time::error::Elapsed> {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !done() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+}
+
 /// Items recorded by a fake ingest endpoint.
 pub(crate) type Collected = Arc<Mutex<Vec<serde_json::Value>>>;
 
@@ -88,6 +98,23 @@ pub(crate) async fn spawn_ingest_collector(
         listener, app,
     )));
     Ok((base_url, items))
+}
+
+/// A port free for UDP and TCP on 127.0.0.1 and on ::1, for a receiver that listens on both, or
+/// `None` on a host without IPv6 loopback.
+pub(crate) fn port_free_on_both_loopbacks() -> Option<u16> {
+    std::net::UdpSocket::bind("[::1]:0").ok()?;
+    for _ in 0..20 {
+        let v4 = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+        let port = v4.local_addr().ok()?.port();
+        let free = std::net::UdpSocket::bind(("127.0.0.1", port)).is_ok()
+            && std::net::UdpSocket::bind(("::1", port)).is_ok()
+            && std::net::TcpListener::bind(("::1", port)).is_ok();
+        if free {
+            return Some(port);
+        }
+    }
+    None
 }
 
 /// Serves `app` on an ephemeral loopback port for the rest of the test.

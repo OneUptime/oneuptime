@@ -474,6 +474,20 @@ fn crud_update_uses_large_body_limit(crud_path: &str) -> bool {
 // HTTP Handlers & Wire Helpers
 // ============================================================================
 
+/// What the keys begin with under which a hook keeps, in a write's `misc_data_props`, what one of
+/// its stages read for a later one (`__ou_subscriber_update_notification_cols`, say). Only hooks
+/// write them, and each drops its own in its first stage; Node's clients never send one.
+const HOOK_STATE_KEY_PREFIX: &str = "__";
+
+/// A request's `miscDataProps`, as a create, an update or a delete hands them to the table's
+/// hooks: without the keys hooks keep their own state under ([`HOOK_STATE_KEY_PREFIX`]).
+fn request_misc_data_props(misc: &Map<String, Value>) -> Map<String, Value> {
+    misc.iter()
+        .filter(|(key, _)| !key.starts_with(HOOK_STATE_KEY_PREFIX))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
 fn parse_sanitized_body(bytes: &Bytes) -> Result<Map<String, Value>, DbError> {
     if bytes.is_empty() {
         return Ok(Map::new());
@@ -804,8 +818,9 @@ async fn handle_create(
 
     let mut create_by = CreateBy::new(data, props);
     create_by.fields_left_out = initial_left_out;
+    // What the request sends beside the record, never what a hook keeps between its stages.
     if let Some(misc) = body.get("miscDataProps").and_then(Value::as_object) {
-        create_by.misc_data_props = misc.clone();
+        create_by.misc_data_props = request_misc_data_props(misc);
     }
 
     match state.service.create_with(table, create_by).await {
@@ -1164,8 +1179,9 @@ async fn handle_update_item(
 
     let mut update_by = UpdateBy::by_id(id, data, props.clone());
     update_by.list_changes = list_changes;
+    // What the request sends beside the change, never what a hook keeps between its stages.
     if let Some(misc) = body.get("miscDataProps").and_then(Value::as_object) {
-        update_by.misc_data_props = misc.clone();
+        update_by.misc_data_props = request_misc_data_props(misc);
     }
 
     match state.service.update_by(table, update_by).await {
@@ -1198,10 +1214,11 @@ async fn handle_delete_item(
         Ok(b) => b,
         Err(e) => return error_response(&e, req_id.as_deref()),
     };
+    // What the request sends beside the delete, never what a hook keeps between its stages.
     let misc_data_props = body
         .get("miscDataProps")
         .and_then(Value::as_object)
-        .cloned();
+        .map(request_misc_data_props);
     let props = match auth_for(state, headers, qp, Some(body)).await {
         Ok(p) => p,
         Err(e) => return refusal_response(&e, req_id.as_deref()),
@@ -1796,6 +1813,33 @@ mod tests {
     const L1: &str = "77777777-7777-4777-8777-777777777777";
     const L2: &str = "88888888-8888-4888-8888-888888888888";
 
+    #[test]
+    fn a_request_s_misc_data_keeps_its_own_keys_and_never_a_hook_s() {
+        let sent = json!({
+            "ownerUsers": [{"_id": U1}],
+            "notifySubscribersOfIncidentCreatedOnPublish": true,
+            "__ou_subscriber_update_notification_cols": {"title": "x"},
+            "__incidentRoleChange": {},
+            "_id": "one underscore is not a hook's",
+        });
+        let Some(sent) = sent.as_object() else {
+            return;
+        };
+        let handed = request_misc_data_props(sent);
+        let mut keys: Vec<&str> = handed.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec![
+                "_id",
+                "notifySubscribersOfIncidentCreatedOnPublish",
+                "ownerUsers"
+            ]
+        );
+        assert_eq!(handed.get("ownerUsers"), sent.get("ownerUsers"));
+        assert!(request_misc_data_props(&Map::new()).is_empty());
+    }
+
     struct StubMarkdownResolver;
 
     #[async_trait]
@@ -2019,13 +2063,13 @@ mod tests {
         assert_eq!(list_json["count"], json!(1));
         assert_eq!(list_json["data"][0]["deletedByUserId"], Value::Null);
 
-        // GET /api/incident/get-list?output-type=csv&skipCount=true
+        // POST /api/incident/get-list?output-type=csv&skipCount=true
         let (st, hdrs, raw) = send_req(
             &app,
-            Method::GET,
+            Method::POST,
             "/api/incident/get-list?output-type=csv&skipCount=true",
             &user_hdrs,
-            None,
+            Some(json!({"select": {"title": true}})),
         )
         .await?;
         assert_eq!(st, StatusCode::OK);
@@ -2969,10 +3013,10 @@ mod tests {
         let (test_app, headers) = app_with_incidents(&["=HYPERLINK(\"http://x\")"]).await?;
         let (status, answer_headers, raw) = send_req(
             &test_app.app,
-            Method::GET,
+            Method::POST,
             "/api/incident/get-list?output-type=csv&skipCount=true",
             &borrowed(&headers),
-            None,
+            Some(json!({"select": {"title": true}})),
         )
         .await?;
         assert_eq!(status, StatusCode::OK);
@@ -3205,7 +3249,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn readable_columns_only_without_a_select_reads_every_readable_column(
+    async fn readable_columns_only_without_a_select_reads_the_id(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (test_app, user) = app_with_incidents(&["one"]).await?;
         let (status, list) = post_json(
@@ -3220,6 +3264,7 @@ mod tests {
             .as_str()
             .ok_or("no incident")?
             .to_string();
+        assert_eq!(list["data"], json!([{ "_id": id }]));
         let (status, item) = post_json(
             &test_app.app,
             &format!("/api/incident/{id}/get-item"),
@@ -3228,7 +3273,7 @@ mod tests {
         )
         .await?;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(item["_id"], json!(id));
+        assert_eq!(item, json!({ "_id": id }));
 
         // An update whose list changes are not an object is refused before anything is written.
         let (status, answer) = post_json(
