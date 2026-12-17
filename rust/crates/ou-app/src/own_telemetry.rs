@@ -340,6 +340,12 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+    /// A client made as the app makes its own, trusting this process's roots:
+    /// ou-http-kit's `app_clients_trust_process_roots` reads tests too.
+    fn app_client() -> Result<reqwest::Client, reqwest::Error> {
+        ou_http_kit::trusting_process_roots(reqwest::Client::builder()).build()
+    }
+
     fn env(pairs: &[(&str, &str)]) -> EnvSource {
         EnvSource::from_pairs(pairs.iter().copied())
     }
@@ -540,7 +546,7 @@ mod tests {
             ),
         ]);
         probe::SCHEDULING_REFUSED_COUNT.add(1.0, &[("lane", "work"), ("reason", "queue-full")]);
-        let client = reqwest::Client::new();
+        let client = app_client()?;
         telemetry
             .send_once(&client, &mut DeltaTemporality::default())
             .await?;
@@ -577,7 +583,7 @@ mod tests {
             ("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "delta"),
         ]);
         let reconnects = [("lane", "monitor-tests")];
-        let client = reqwest::Client::new();
+        let client = app_client()?;
         let mut delta = DeltaTemporality::default();
         probe::SCHEDULING_RECONNECT_COUNT.add(2.0, &reconnects);
         telemetry.send_once(&client, &mut delta).await?;
@@ -624,9 +630,10 @@ mod tests {
         let running = tokio::spawn(telemetry.run(runtime.clone(), routes, shutdown.subscribe()));
 
         let url = format!("http://127.0.0.1:{port}/metrics");
+        let scraper = app_client()?;
         let mut scraped = String::new();
         for _ in 0..200 {
-            if let Ok(answer) = reqwest::get(&url).await {
+            if let Ok(answer) = scraper.get(&url).send().await {
                 scraped = answer.text().await?;
                 break;
             }
@@ -647,7 +654,11 @@ mod tests {
         let requests = collector.requests();
         assert_eq!(requests.len(), 1);
         assert!(!points_of(&requests[0].1, "probe.scheduling.refused.count").is_empty());
-        assert!(reqwest::get(&url).await.is_err(), "it stops serving too");
+        // A new client, as no connection it kept open may answer for the server.
+        assert!(
+            app_client()?.get(&url).send().await.is_err(),
+            "it stops serving too"
+        );
         Ok(())
     }
 }

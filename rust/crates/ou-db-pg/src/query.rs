@@ -453,6 +453,9 @@ pub struct SelectPlan {
 /// - Always includes `_id`
 /// - Coerces relation `true` -> `{"_id": true}`
 /// - Rejects relation nesting depth `>= 3`
+///
+/// No select at all (`None`) is every column of the row, which only OneUptime's own reads
+/// ask for. A select that names nothing, or nothing a table still has, is the `_id` alone.
 pub fn sanitize_select(
     table: &PgTableDescriptor,
     raw_select: Option<&Map<String, Value>>,
@@ -470,8 +473,7 @@ pub fn sanitize_select(
     scalar_set.insert("_id".to_string());
     select_map.insert("_id".to_string(), Value::Bool(true));
 
-    if without_retired.is_empty() {
-        // Default projection selects all non-relation scalar columns except secret/hashed when empty.
+    if raw_select.is_none() {
         for col in table.columns() {
             scalar_set.insert(col.name.to_string());
             select_map.insert(col.name.to_string(), Value::Bool(true));
