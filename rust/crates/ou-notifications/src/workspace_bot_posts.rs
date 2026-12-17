@@ -23,7 +23,9 @@ use chrono::Utc;
 use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_db_pg::PgService;
 use ou_http_kit::{trusting_process_roots, SsrfPolicy};
-use ou_markdown::{FeedMarkdown, MarkdownArg, MicrosoftTeamsMessageSize};
+use ou_markdown::{
+    FeedMarkdown, MarkdownArg, MicrosoftTeamsMessageSize, SLACK_MAX_BLOCKS_PER_MESSAGE,
+};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use reqwest::{redirect, Client, Method};
 use serde_json::{json, Map, Value};
@@ -37,7 +39,6 @@ use crate::blocked_projects::not_sent_reason;
 use crate::custom_channel::webhook_ssrf_policy_from_process_env;
 use crate::slack::{
     slack_blocks_of_long_message, BuiltSlackBlocks, SlackBlockInput, SlackClient, SlackError,
-    SLACK_MAX_BLOCKS_PER_MESSAGE,
 };
 use crate::teams::{
     validate_graph_next_link, MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsError,
