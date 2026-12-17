@@ -41,6 +41,7 @@ mod routes;
 pub(crate) mod runner;
 mod runners;
 mod source_links;
+pub mod telemetry;
 mod writes;
 
 pub(crate) use present::is_valid_branch_name;
@@ -72,6 +73,7 @@ use crate::code_fix::live::CodeTaskLive;
 use crate::code_fix::pull_request_opener::CodeHosts;
 use crate::store::{LlmProviderStore, ProjectAiStore};
 use crate::usage::AiUsage;
+use telemetry::TelemetryReads;
 
 pub use access::{
     CODE_TASK_ASK_REFUSED_MESSAGE, CODE_TASK_NOT_FOUND_MESSAGE,
@@ -140,6 +142,8 @@ pub struct CodeTaskApiState {
     trees: Arc<host::TreeCache>,
     /// What tells a run's open pages that it changed.
     live: Option<CodeTaskLive>,
+    /// What reads the traces and logs a person adds to a request, as they may read them.
+    telemetry: Option<Arc<dyn TelemetryReads>>,
 }
 
 impl CodeTaskApiState {
@@ -171,12 +175,20 @@ impl CodeTaskApiState {
             code_hosts: None,
             trees: Arc::default(),
             live: None,
+            telemetry: None,
         }
     }
 
     /// Announces a turn someone stops to the pages open on it, with `live`.
     pub fn with_live(mut self, live: CodeTaskLive) -> Self {
         self.live = Some(live);
+        self
+    }
+
+    /// Reads the traces and logs a person adds to a request with `telemetry`; without it, both
+    /// are refused, saying so.
+    pub fn with_telemetry(mut self, telemetry: Arc<dyn TelemetryReads>) -> Self {
+        self.telemetry = Some(telemetry);
         self
     }
 

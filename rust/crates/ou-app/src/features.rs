@@ -1879,7 +1879,14 @@ fn ai(
         context.datastores.postgres.clone(),
         context.database.emitters().realtime,
     );
-    code_state = code_state.with_live(live.clone());
+    // The traces and logs a person adds to a request, as their own pages show them.
+    let telemetry = crate::code_task_telemetry::AnalyticsTelemetryReads::new(analytics_state(
+        context,
+        Arc::clone(&resolver),
+    ));
+    code_state = code_state
+        .with_live(live.clone())
+        .with_telemetry(Arc::new(telemetry));
     let code_state = Arc::new(code_state);
     builder.mount(
         feature_set,

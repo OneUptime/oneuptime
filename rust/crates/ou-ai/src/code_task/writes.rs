@@ -685,6 +685,7 @@ async fn read_context(
         db: &state.db,
         props,
         project_id,
+        telemetry: state.telemetry.as_deref(),
     }
     .build(&inputs)
     .await

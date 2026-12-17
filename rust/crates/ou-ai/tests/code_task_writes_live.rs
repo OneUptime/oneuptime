@@ -16,6 +16,7 @@ use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::code_fix::live::CodeTaskLive;
+use ou_ai::code_task::telemetry::{LogLine, LogSearch, TelemetryReads, TraceSpan};
 use ou_ai::code_task::{
     build_code_task_router, context_not_served_message, CodeTaskApiState,
     CODE_TASK_ASK_REFUSED_MESSAGE, CODE_TASK_BRANCHES_UNREADABLE_MESSAGE,
@@ -40,13 +41,14 @@ use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEA
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
-    PgService, PgServiceConfig, PlanType, RecordingRealtimeEmitter, SqlxPgExecutor,
-    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+    DbError, InteractionProps, PgService, PgServiceConfig, PlanType, RecordingRealtimeEmitter,
+    SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use tower::ServiceExt;
+use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1227,6 +1229,150 @@ async fn stopping_a_task_stops_its_turns_at_work() -> TestResult {
         Some("Cancelled")
     );
     assert_eq!(h.claim().await?, None);
+    Ok(())
+}
+
+/// Telemetry of the test's own: what it was asked, and as whom. One trace, one log line, and
+/// nothing to a person it is told may read none.
+#[derive(Default)]
+struct FakeTelemetry {
+    asked: parking_lot::Mutex<Vec<(Option<String>, String)>>,
+    refuses: std::sync::atomic::AtomicBool,
+}
+
+impl FakeTelemetry {
+    fn read(&self, props: &InteractionProps, what: String) -> Result<(), DbError> {
+        self.asked.lock().push((props.user_id.clone(), what));
+        match self.refuses.load(std::sync::atomic::Ordering::SeqCst) {
+            true => Err(DbError::NotAuthorized("not for you".to_string())),
+            false => Ok(()),
+        }
+    }
+}
+
+#[async_trait]
+impl TelemetryReads for FakeTelemetry {
+    async fn trace_spans(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        trace_id: &str,
+        _limit: u32,
+    ) -> Result<Vec<TraceSpan>, DbError> {
+        self.read(props, format!("{project_id} trace {trace_id}"))?;
+        if trace_id != "4bf92f3577b34da6a3ce929d0e0e4736" {
+            return Ok(Vec::new());
+        }
+        Ok(vec![TraceSpan {
+            span_id: "a".to_string(),
+            name: "POST /checkout by ada@example.com".to_string(),
+            duration_unix_nano: 2_500_000.0,
+            is_error: true,
+            ..TraceSpan::default()
+        }])
+    }
+
+    async fn log_lines(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        search: &LogSearch,
+    ) -> Result<Vec<LogLine>, DbError> {
+        let hours = (search.until - search.since).num_hours();
+        self.read(
+            props,
+            format!(
+                "{project_id} logs {} {hours} {:?}",
+                search.text, search.service_id
+            ),
+        )?;
+        Ok(vec![LogLine {
+            severity: "Error".to_string(),
+            body: "payment declined".to_string(),
+            ..LogLine::default()
+        }])
+    }
+}
+
+#[tokio::test]
+async fn a_trace_and_a_log_search_go_with_a_request_as_the_person_may_read_them() -> TestResult {
+    let telemetry = Arc::new(FakeTelemetry::default());
+    let reads = Arc::clone(&telemetry) as Arc<dyn TelemetryReads>;
+    let h = ou_testkit::or_skip!(
+        harness_with(move |state, _, _| state.with_telemetry(Arc::clone(&reads))).await?
+    );
+    let ask = |context: Value| json!({ "repositoryId": REPO_WEB, "message": "Make it faster", "context": context });
+    let trace = "4BF92F3577B34DA6A3CE929D0E0E4736";
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            ask(json!([
+                { "type": "Trace", "traceId": trace },
+                { "type": "Logs", "search": "declined", "hours": 1 },
+            ])),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let row = h.run(body["taskId"].as_str().ok_or("no taskId")?).await?;
+    let context = json_at(&row, "taskContext")["request"]["context"].clone();
+    assert_eq!(context[0]["label"], json!("Trace 4bf92f35…"));
+    assert_eq!(context[0]["traceId"], json!(trace.to_lowercase()));
+    assert_eq!(
+        context[0]["snapshot"],
+        json!("Trace 4bf92f3577b34da6a3ce929d0e0e4736 (span tree):\n- POST /checkout by [redacted-email] (2.5ms) [ERROR]")
+    );
+    assert_eq!(context[1]["label"], json!("Logs matching \"declined\""));
+    assert_eq!(context[1]["hours"], json!(1));
+    assert_eq!(
+        context[1]["snapshot"],
+        json!("The latest log lines whose body contains \"declined\", from the last 1 hour(s), newest first:\n- severity=Error | body=payment declined")
+    );
+    // Read as the person who asks, never as the server.
+    let asked = telemetry.asked.lock().clone();
+    assert_eq!(
+        asked,
+        vec![
+            (
+                Some(OWNER.to_string()),
+                format!("{PROJ} trace {}", trace.to_lowercase())
+            ),
+            (
+                Some(OWNER.to_string()),
+                format!("{PROJ} logs declined 1 None")
+            ),
+        ]
+    );
+
+    for (context, said) in [
+        (
+            json!([{ "type": "Trace", "traceId": "00000000000000000000000000000001" }]),
+            "No spans were found for that trace ID in this project. It may be mistyped, or older than your trace retention.",
+        ),
+        (
+            json!([{ "type": "Logs", "search": "declined", "hours": 5 }]),
+            "Logs can look back the last hour, day or week.",
+        ),
+    ] {
+        let (status, body) = h.post("/code-task/create", &h.owner, ask(context)).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], json!(said));
+    }
+    telemetry
+        .refuses
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            ask(json!([{ "type": "Trace", "traceId": trace }])),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["error"],
+        json!("That trace could not be read. You may not have access to traces.")
+    );
     Ok(())
 }
 

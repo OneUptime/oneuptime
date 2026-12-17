@@ -9,10 +9,13 @@
 //! An exception's stack trace is as it was reported: Node's also named the original lines of a
 //! minified one, from the release's source maps, which this route does not read yet.
 //!
-//! A trace, a log search and a profile are not added yet: Node reads them through the AI
-//! toolbox's telemetry reads, held to what the person may read, which this route does not hold.
-//! They are refused, saying so ([`context_not_served_message`]) - never added without what Node
-//! would have read of them.
+//! A trace and a log search are read the same way ([`super::telemetry`]): as the person's own
+//! Traces and Logs pages show them.
+//!
+//! A profile is not added yet: Node reads one through the AI toolbox's analysis of a function,
+//! which has no port. It is refused, saying so ([`context_not_served_message`]) - never added
+//! without what Node would have read of it - as a trace and a log search are on a server that
+//! reads no telemetry.
 
 use std::collections::HashSet;
 
@@ -24,6 +27,7 @@ use uuid::Uuid;
 use super::access::{select_of, table, uuid_at};
 use super::brief::{sanitize_exception_message, sanitize_stack_trace};
 use super::present::{is_js_space, js_trim, utf16_len, utf16_prefix};
+use super::telemetry::{self, TelemetryReads};
 use crate::daily_limits::to_iso_string;
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 
@@ -48,10 +52,16 @@ const MAX_LINK_LENGTH: usize = 2000;
 const MAX_LINK_TITLE_LENGTH: usize = 200;
 const MAX_PATH_LENGTH: usize = 500;
 const MAX_SNAPSHOT_LENGTH: usize = 8000;
+const MAX_LOG_SEARCH_LENGTH: usize = 200;
+
+/// How far back a log search may look (`CODE_TASK_LOG_WINDOWS_IN_HOURS`), and does when nobody
+/// says (`DEFAULT_CODE_TASK_LOG_WINDOW_IN_HOURS`).
+const LOG_WINDOWS_IN_HOURS: [i64; 3] = [1, 24, 168];
+const DEFAULT_LOG_WINDOW_IN_HOURS: i64 = 24;
 
 /// How long a label is (`NOTE_LABEL_LENGTH`, `RECORD_LABEL_LENGTH`).
 const NOTE_LABEL_LENGTH: usize = 60;
-const RECORD_LABEL_LENGTH: usize = 90;
+pub(crate) const RECORD_LABEL_LENGTH: usize = 90;
 
 /// How much of an exception's stack trace is kept (`STACK_TRACE_LINES`).
 const STACK_TRACE_LINES: usize = 60;
@@ -69,10 +79,28 @@ pub fn context_not_served_message(kind: &str) -> String {
 /// One piece of context as the Dashboard sends it (`CodeTaskContextInput`), read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ContextInput {
-    Note { text: String },
-    Link { url: String, title: Option<String> },
-    File { path: String },
-    Record { kind: &'static str, id: Uuid },
+    Note {
+        text: String,
+    },
+    Link {
+        url: String,
+        title: Option<String>,
+    },
+    File {
+        path: String,
+    },
+    Record {
+        kind: &'static str,
+        id: Uuid,
+    },
+    Trace {
+        trace_id: String,
+    },
+    Logs {
+        search: String,
+        hours: i64,
+        service_id: Option<Uuid>,
+    },
 }
 
 impl ContextInput {
@@ -83,6 +111,15 @@ impl ContextInput {
             Self::Link { url, .. } => format!("Link||||{url}"),
             Self::File { path } => format!("File|||{path}"),
             Self::Record { kind, id } => format!("{kind}|{id}"),
+            Self::Trace { trace_id } => format!("Trace||||{trace_id}"),
+            Self::Logs {
+                search,
+                hours,
+                service_id,
+            } => format!(
+                "Logs||||||{search}|{}|{hours}",
+                service_id.map(|id| id.to_string()).unwrap_or_default()
+            ),
         }
     }
 }
@@ -143,6 +180,10 @@ fn read_item(raw: &Value) -> Result<ContextInput, DbError> {
             kind,
             id: read_record_id(entry.get("id"), kind)?,
         }),
+        "Trace" => Ok(ContextInput::Trace {
+            trace_id: read_trace_id(entry.get("traceId"))?,
+        }),
+        "Logs" => read_logs(entry),
         other => Err(bad(context_not_served_message(other))),
     }
 }
@@ -236,6 +277,47 @@ fn read_record_id(raw: Option<&Value>, kind: &str) -> Result<Uuid, DbError> {
         .filter(|text| text.len() == 36)
         .and_then(|text| Uuid::parse_str(text).ok())
         .ok_or_else(|| bad(format!("Pick the {} to add.", kind.to_lowercase())))
+}
+
+/// `readTraceId`: 32 (or 16) hexadecimal characters.
+fn read_trace_id(raw: Option<&Value>) -> Result<String, DbError> {
+    raw.and_then(Value::as_str)
+        .map(|text| js_trim(text).to_lowercase())
+        .filter(|id| {
+            matches!(id.len(), 16 | 32) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+        .ok_or_else(|| {
+            bad("A trace ID is 32 (or 16) hexadecimal characters, as it appears on the trace's page.")
+        })
+}
+
+/// `readLogs`: what the lines contain, how far back, and the service they are from.
+fn read_logs(entry: &Map<String, Value>) -> Result<ContextInput, DbError> {
+    let search = read_text(entry.get("search"), "A log search", MAX_LOG_SEARCH_LENGTH)?;
+    let hours = match entry.get("hours").filter(|hours| !hours.is_null()) {
+        None => DEFAULT_LOG_WINDOW_IN_HOURS,
+        Some(hours) => {
+            // A number, or the text of one, as JavaScript's `Number` reads it.
+            let hours = hours
+                .as_f64()
+                .or_else(|| hours.as_str()?.trim().parse().ok());
+            LOG_WINDOWS_IN_HOURS
+                .into_iter()
+                .find(|window| hours == Some(*window as f64))
+                .ok_or_else(|| bad("Logs can look back the last hour, day or week."))?
+        }
+    };
+    let service_id = entry
+        .get("serviceId")
+        .filter(|id| !id.is_null() && id.as_str() != Some(""));
+    Ok(ContextInput::Logs {
+        search,
+        hours,
+        service_id: match service_id {
+            Some(id) => Some(read_record_id(Some(id), "service")?),
+            None => None,
+        },
+    })
 }
 
 /// `shorten`: one line, at most `max` characters, cut with "…".
@@ -368,6 +450,8 @@ pub(crate) struct ContextBuilder<'a> {
     pub(crate) db: &'a PgService,
     pub(crate) props: &'a InteractionProps,
     pub(crate) project_id: Uuid,
+    /// What reads the traces and logs the person may read: none on a server without them.
+    pub(crate) telemetry: Option<&'a dyn TelemetryReads>,
 }
 
 impl ContextBuilder<'_> {
@@ -403,7 +487,35 @@ impl ContextBuilder<'_> {
                 "Exception" => self.exception(*id).await?,
                 _ => self.monitor(*id).await?,
             },
+            ContextInput::Trace { trace_id } => {
+                telemetry::trace_item(
+                    self.telemetry("Trace")?,
+                    self.props,
+                    self.project_id,
+                    trace_id,
+                )
+                .await?
+            }
+            ContextInput::Logs {
+                search,
+                hours,
+                service_id,
+            } => {
+                telemetry::logs_item(
+                    self.telemetry("Logs")?,
+                    self.props,
+                    self.project_id,
+                    (search, *hours, *service_id),
+                )
+                .await?
+            }
         })
+    }
+
+    /// What reads telemetry for a piece of `kind`, or why none is added here.
+    fn telemetry(&self, kind: &str) -> Result<&dyn TelemetryReads, DbError> {
+        self.telemetry
+            .ok_or_else(|| bad(context_not_served_message(kind)))
     }
 
     /// The record `id` of `table_name`, read as the person may read it.
@@ -733,7 +845,7 @@ mod tests {
         );
         assert_eq!(
             refusal(json!([{ "type": "Trace", "traceId": "abc" }])),
-            context_not_served_message("Trace")
+            "A trace ID is 32 (or 16) hexadecimal characters, as it appears on the trace's page."
         );
         let eleven: Vec<Value> = (0..11)
             .map(|n| json!({ "type": "Note", "text": format!("note {n}") }))
