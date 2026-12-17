@@ -55,7 +55,13 @@ fn as_written(target: &ColumnToEncrypt, credential: &str) -> Value {
 fn required(table: &str) -> &'static [(&'static str, &'static str)] {
     const PROJECT: (&str, &str) = ("projectId", "gen_random_uuid()");
     match table {
-        "GlobalConfig" => &[],
+        // Node's columns of the server's one row are each unique, and a new installation holds
+        // that row already: the rows a test adds hold none of the defaults it holds.
+        "GlobalConfig" => &[
+            ("disableSignup", "NULL"),
+            ("isMasterApiKeyEnabled", "NULL"),
+            ("disableUserProjectCreation", "NULL"),
+        ],
         "ProjectCallSMSConfig" => &[PROJECT, ("name", "'Twilio'"), ("slug", "'twilio'")],
         "StatusPageDomain" => &[
             PROJECT,
@@ -122,10 +128,11 @@ fn required(table: &str) -> &'static [(&'static str, &'static str)] {
             ("openStackProjectId", "'os-1'"),
         ],
         "CustomNotificationChannel" => &[("name", "'Pager'")],
+        // A device's slug is unique among the devices not deleted.
         "NetworkDevice" => &[
             PROJECT,
             ("name", "'core-1'"),
-            ("slug", "'core-1'"),
+            ("slug", "'core-' || gen_random_uuid()"),
             ("hostname", "'10.0.0.1'"),
         ],
         "NetworkDeviceDiscoveryScan" => &[
@@ -520,14 +527,13 @@ async fn the_webhook_addresses_logged_whole_while_the_upgrade_rolled_out_are_mas
             .fetch_all(&pool)
             .await?;
     lines.sort();
-    assert_eq!(
-        lines,
-        [
-            format!("Sending webhook to {ADDRESS}. (old)"),
-            "Sending webhook to Pager bridge.".to_string(),
-            "Sending webhook.".to_string(),
-        ]
-    );
+    let mut expected = vec![
+        format!("Sending webhook to {ADDRESS}. (old)"),
+        "Sending webhook to Pager bridge.".to_string(),
+        "Sending webhook.".to_string(),
+    ];
+    expected.sort();
+    assert_eq!(lines, expected);
     assert!(markers(&pool)
         .await?
         .contains(&protected_marker("MaskWebhookAddressesInLogs")));
