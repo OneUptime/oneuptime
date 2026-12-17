@@ -12,6 +12,7 @@ use ou_model_hooks::runbook_variable::{
 };
 use ou_model_hooks::service_ai_note::EMPTY_NOTE_PROBLEM;
 use serde_json::{json, Map, Value};
+use uuid::Uuid;
 
 /// A budget is a number above zero, however the form sends it, and one that counts provider
 /// accounts is for no service.
@@ -256,8 +257,9 @@ async fn a_status_pages_lists_are_deleted_from_by_id() -> TestResult {
         );
         let answer = api.remove(path, first).await?;
         assert_eq!(answer.0, StatusCode::OK, "{table}: {answer:?}");
-        assert_eq!(api.saved(table, first, "deletedAt").await?.is_null(), false);
-        assert!(api.saved(table, second, "deletedAt").await?.is_null());
+        let left = sqlx::AssertSqlSafe(format!(r#"SELECT "_id" FROM "{table}""#));
+        let left: Vec<Uuid> = sqlx::query_scalar(left).fetch_all(&api.pool).await?;
+        assert_eq!(left, [second], "{table}");
     }
     Ok(())
 }
@@ -272,6 +274,9 @@ async fn an_slo_rules_patterns_can_match() -> TestResult {
             json!({ "name": "Payments", "slug": "payments", "color": "#ff0000" }),
         )
         .await?;
+    let team = api
+        .written("Team", json!({ "name": "Payments", "slug": "payments" }))
+        .await?;
     let adds = [
         (
             "service-level-objective-label-rule",
@@ -279,7 +284,7 @@ async fn an_slo_rules_patterns_can_match() -> TestResult {
         ),
         (
             "service-level-objective-owner-rule",
-            json!({ "ownerUsers": [api.owner] }),
+            json!({ "ownerTeams": [team] }),
         ),
     ];
     for (path, adds) in adds {

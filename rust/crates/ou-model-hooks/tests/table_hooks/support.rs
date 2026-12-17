@@ -61,7 +61,7 @@ pub type Answer = (StatusCode, Value);
 
 /// The refusal an answer gives: its status and what it says.
 pub fn refusal(answer: &Answer) -> (StatusCode, &str) {
-    (answer.0, answer.1["message"].as_str().unwrap_or_default())
+    (answer.0, answer.1["error"].as_str().unwrap_or_default())
 }
 
 /// `data`, refused as bad data in these words.

@@ -51,16 +51,17 @@ impl Site {
 
     /// What the page shows, by name: whether a rule put it there, and the group it is in.
     async fn shown(&self) -> TestResult<Vec<(String, bool, Option<Uuid>)>> {
-        Ok(sqlx::query_as(
+        let mut shown: Vec<(String, bool, Option<Uuid>)> = sqlx::query_as(
             r#"SELECT "displayName",
                       COALESCE("statusPageMonitorRuleId", "statusPageMonitorGroupRuleId") IS NOT NULL,
                       "statusPageGroupId"
-               FROM "StatusPageResource" WHERE "statusPageId" = $1 AND "deletedAt" IS NULL
-               ORDER BY 1"#,
+               FROM "StatusPageResource" WHERE "statusPageId" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(self.page)
         .fetch_all(&self.api.pool)
-        .await?)
+        .await?;
+        shown.sort();
+        Ok(shown)
     }
 
     /// The names of what the page shows by its rules.
@@ -245,7 +246,7 @@ async fn a_status_page_shows_the_monitor_groups_its_rules_match() -> TestResult 
         .await?;
     assert_eq!(site.by_rule().await?, ["Sandbox"]);
     site.deleted("label", site.staging).await?;
-    assert_eq!(site.by_rule().await?, [String::new(); 0]);
+    assert!(site.by_rule().await?.is_empty());
     Ok(())
 }
 

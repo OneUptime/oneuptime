@@ -27,7 +27,7 @@ use ou_db_pg::{
 };
 use ou_model_hooks::project_default_row::ProjectDefaultRow;
 use ou_schema_ir::PgTableDescriptor;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::daily_limits::apply_ai_daily_limit_rules;

@@ -267,11 +267,6 @@ impl PageRules {
         columns
     }
 
-    /// The list naming a rule's labels.
-    pub(super) fn label_column(&self) -> &'static str {
-        self.matched_by.labels
-    }
-
     fn rule_select(&self) -> serde_json::Map<String, Value> {
         let fields: Vec<&str> = [
             "_id",

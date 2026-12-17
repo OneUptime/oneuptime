@@ -80,12 +80,10 @@ async fn sync_first_number(ctx: &HookContext<'_>, policy_id: Uuid) -> Result<(),
     let query: Map<String, Value> = [("incomingCallPolicyId".to_string(), json!(policy_id))]
         .into_iter()
         .collect();
-    let sort: Map<String, Value> = [
-        ("createdAt".to_string(), json!("ASC")),
-        ("_id".to_string(), json!("ASC")),
-    ]
-    .into_iter()
-    .collect();
+    // Two of one moment are told apart by their ids, as every list of rows is.
+    let sort: Map<String, Value> = [("createdAt".to_string(), json!("ASC"))]
+        .into_iter()
+        .collect();
     let numbers = ctx
         .service
         .find_by(
