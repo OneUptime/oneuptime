@@ -219,44 +219,27 @@ async fn rules_on(
     column: &str,
     severity: Uuid,
 ) -> TestResult<BTreeSet<(Uuid, String, String, i32)>> {
-    let rows: Vec<(
-        Uuid,
-        String,
-        i32,
-        bool,
-        String,
-        i32,
-        Option<Uuid>,
-        Option<Uuid>,
-        Option<Uuid>,
-    )> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+    // The severity's method is the one way to be reached the rule names.
+    type RuleOnSeverity = (Uuid, String, i32, bool, Option<String>);
+    let rows: Vec<RuleOnSeverity> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         r#"SELECT "userId", "ruleType", "notifyAfterMinutes", COALESCE("isOptOut", FALSE),
-                      "pushNotificationLevel", "repeatEveryMinutes",
-                      "userEmailId", "userCallId", "userPushId"
-               FROM "UserNotificationRule"
-               WHERE "{column}" = $1 AND "deletedAt" IS NULL"#
+                  COALESCE('email:' || "userEmailId", 'call:' || "userCallId",
+                           'push:' || "userPushId" || ':' || "pushNotificationLevel" || ':'
+                               || "repeatEveryMinutes")
+           FROM "UserNotificationRule"
+           WHERE "{column}" = $1 AND "deletedAt" IS NULL"#
     )))
     .bind(severity)
     .fetch_all(pool)
     .await?;
     Ok(rows
         .into_iter()
-        .map(
-            |(user, rule_type, wait, opt_out, level, repeat, email, call, push)| {
-                let method = if opt_out {
-                    "opt-out".to_string()
-                } else if let Some(id) = email {
-                    format!("email:{id}")
-                } else if let Some(id) = call {
-                    format!("call:{id}")
-                } else if let Some(id) = push {
-                    format!("push:{id}:{level}:{repeat}")
-                } else {
-                    "none".to_string()
-                };
-                (user, rule_type, method, wait)
-            },
-        )
+        .map(|(user, rule_type, wait, opt_out, method)| {
+            let method = method.filter(|_| !opt_out);
+            let none = if opt_out { "opt-out" } else { "none" };
+            let method = method.unwrap_or_else(|| none.to_string());
+            (user, rule_type, method, wait)
+        })
         .collect())
 }
 
