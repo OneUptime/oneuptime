@@ -710,11 +710,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14440,
         "Sent per-project notices when an incident opened and closed; the job here matched none and marked status pages sent without posting.",
     ),
-    not_run(
-        "Probe:NotifyMajorReleaseBehind",
-        14514,
-        "Told probe owners, or else project owners, about custom probes a major release behind; the job here only counted probes.",
-    ),
     partial(
         "Rum:FinalizeEndedSessions",
         14517,

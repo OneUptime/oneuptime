@@ -48,6 +48,7 @@ pub mod executors {
     pub mod owner_added;
     pub mod owner_notifications;
     pub mod platform_jobs;
+    pub mod probe_major_release;
     pub mod retention;
     pub mod runner_status;
     pub mod scheduled_maintenance;

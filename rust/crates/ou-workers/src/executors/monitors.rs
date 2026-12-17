@@ -9,6 +9,7 @@ use crate::execution::JobDeadline;
 use crate::executors::monitor_status_follow_up;
 use crate::executors::monitor_status_timelines;
 use crate::executors::owner_notifications::resolve_project_owner_user_ids;
+use crate::executors::probe_major_release;
 use crate::executors::stored_checks::{self, StoredCheckLimits};
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::queues::QueueName;
@@ -146,8 +147,8 @@ impl DomainJobExecutor for MonitorsExecutor {
                     spec.name
                 )));
             }
-            "Probe:NotifyMajorReleaseBehind" => {
-                notify_probe_major_release_behind(&self.deps, &ctx.deadline).await?
+            probe_major_release::PROBE_MAJOR_RELEASE_JOB_NAME => {
+                return probe_major_release::run(&self.deps, ctx).await;
             }
             "TelemetryMonitor:MonitorTelemetryMonitor" => {
                 monitor_telemetry_monitors(&self.deps, &ctx.deadline).await?
@@ -2883,27 +2884,6 @@ async fn update_probe_connection_status(
     }
 
     Ok(updated_count)
-}
-
-/// Audits probes running behind the current major release.
-async fn notify_probe_major_release_behind(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM "Probe"
-           WHERE "deletedAt" IS NULL
-             AND "connectionStatus" = 'connected'
-             AND "reportedVersion" IS NOT NULL"#,
-    )
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
 }
 
 /// All 19 telemetry, metric, and infrastructure monitor types scheduled by the telemetry sweep.

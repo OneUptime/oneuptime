@@ -11,6 +11,7 @@ mod llm_connections;
 mod monitor_status_follow_up;
 mod monitor_status_timelines;
 mod monitor_template_sweep;
+mod probe_major_release;
 mod registry;
 mod retention;
 mod runner_status;
