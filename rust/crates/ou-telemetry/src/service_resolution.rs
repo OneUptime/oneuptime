@@ -12,9 +12,9 @@
 //!    `x-oneuptime-service-name`, or Docker/Podman container name) are filed
 //!    under their `Service` row (`OpenTelemetry`), behind L1 + shared L2 caches
 //!    (`service-resolution`).
-//! 3. Non-service infrastructure resources are filed under their `KubernetesCluster`,
-//!    `DockerHost`, `PodmanHost`, or `Host` row (with Node's `getNotAHostReason`
-//!    phantom-host gates), inheriting that resource's retention overrides.
+//! 3. Others are filed under the first of the resources their attributes name that can own
+//!    telemetry ([`crate::discovery::discover`]), inheriting that resource's retention
+//!    overrides. Every resource they name is kept, whoever owns them.
 //! 4. Telemetry with no service or discoverable resource falls back to the
 //!    project as `Unknown`.
 
@@ -1102,9 +1102,8 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
     }
 }
 
-/// Files each resource's telemetry under its entity, finding or creating its service
-/// or non-service resource (`Host`, `DockerHost`, `PodmanHost`, `KubernetesCluster`,
-/// `RumApplication`) with retention overrides and fenced maintenance.
+/// Files each resource's telemetry under its entity, finding or making its service and the
+/// resources it names, with retention overrides and fenced maintenance.
 pub struct TelemetryServiceResolver {
     store: Arc<dyn TelemetryServiceStore>,
     shared: Arc<dyn CacheBackend>,
@@ -1306,10 +1305,9 @@ impl TelemetryServiceResolver {
         kept
     }
 
-    /// Resolves the primary entity (`Service`, `RumApplication`, `KubernetesCluster`,
-    /// `DockerHost`, `PodmanHost`, `Host`, or `Unknown`) together with its retention
-    /// overrides, and runs fenced best-effort `lastSeenAt` + `oneuptime.label.*` maintenance,
-    /// and records the serverless function instance the resource names (#14502).
+    /// The entity a resource's telemetry is filed under, with its retention overrides. Keeps
+    /// every resource the attributes name ([`Self::keep_resources`]), and the serverless
+    /// function's instance among them.
     pub async fn resolve_primary_entity(
         &self,
         project_id: &str,

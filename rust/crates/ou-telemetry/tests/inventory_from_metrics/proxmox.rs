@@ -106,8 +106,8 @@ async fn an_agent_s_scrape_lists_the_cluster_and_counts_it() -> TestResult {
         &resource(&h, "qemu/100").await?,
         &json!({
             "kind": "Guest", "name": "web", "vmid": 100, "guestType": "qemu",
-            "parentNodeName": "pve1", "isUp": true, "latestCpuPercent": 25.0, "cpuCount": 4,
-            "latestMemoryBytes": 256, "maxMemoryBytes": 1024, "latestMemoryPercent": 25.0,
+            "parentNodeName": "pve1", "isUp": true, "latestCpuPercent": 25, "cpuCount": 4,
+            "latestMemoryBytes": 256, "maxMemoryBytes": 1024, "latestMemoryPercent": 25,
             "isBackedUp": true, "isTemplate": false, "tags": "prod;web", "lockState": "backup",
         }),
     );
@@ -211,7 +211,7 @@ async fn proxmox_ve_s_own_push_fills_the_same_inventory() -> TestResult {
     );
     says(
         &resource(&h, "node/pve1").await?,
-        &json!({"kind": "Node", "isUp": true, "latestCpuPercent": 50.0, "cpuCount": 8}),
+        &json!({"kind": "Node", "isUp": true, "latestCpuPercent": 50, "cpuCount": 8}),
     );
     says(
         &resource(&h, "qemu/200").await?,

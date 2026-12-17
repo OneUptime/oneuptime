@@ -71,7 +71,7 @@ async fn a_fleet_s_devices_are_listed_and_counted() -> TestResult {
         &devices[0],
         &json!({
             "kind": "Device", "name": "Dock 4", "deviceType": "thermometer", "isUp": true,
-            "latestBatteryPercent": 81.5, "latestSignalStrengthDbm": -67.0,
+            "latestBatteryPercent": 81.5, "latestSignalStrengthDbm": -67,
         }),
     );
     says(&devices[1], &json!({"isUp": false}));

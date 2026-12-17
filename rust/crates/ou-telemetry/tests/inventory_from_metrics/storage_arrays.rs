@@ -89,7 +89,7 @@ async fn an_array_s_objects_are_listed_and_counted_by_endpoint() -> TestResult {
             "name": "fa-prod-01", "storageSystem": "purestorage.flasharray",
             "reportedName": "FA-01", "osName": "Purity//FA", "osVersion": "6.4.10",
             "otelCollectorStatus": "connected", "capacityBytes": 10_485_760,
-            "usedBytes": 3_145_728, "capacityUsedPercent": 30.0, "volumeCount": 2, "hostCount": 1,
+            "usedBytes": 3_145_728, "capacityUsedPercent": 30, "volumeCount": 2, "hostCount": 1,
             "hardwareComponentCount": 1, "unhealthyHardwareCount": 1, "openAlertCount": 0,
             "healthStatus": 2, "agentVersion": "18.8.0",
             "countsByKind": {"Hardware": 1, "Host": 1, "Volume": 2},
