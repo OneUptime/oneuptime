@@ -4717,7 +4717,7 @@ async fn pg_admin_health_failed_jobs(
         .map_err(gov_db_error)?;
     let failed_jobs = admin_health::failed_jobs_for_queue(pool, queue)
         .await
-        .map_err(gov_db_error)?;
+        .map_err(|ou_jobs::JobError::Sqlx(err)| gov_db_error(err))?;
     let stats = counts.get(queue).copied().unwrap_or_default().to_json();
     Ok(Json(serde_json::json!({
         "name": queue,
