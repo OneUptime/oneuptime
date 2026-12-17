@@ -447,19 +447,8 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
         assert_eq!(st, StatusCode::OK, "{path} failed: {body}");
     }
 
-    // 10. Network Traffic (4 routes)
-    for (path, payload) in [
-        ("/network-traffic/summary", window.clone()),
-        (
-            "/network-traffic/find-address",
-            json!({"address": "10.0.0.1", "startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z"}),
-        ),
-        ("/network-traffic/usage-summary", window.clone()),
-        ("/network-traffic/usage-list", window.clone()),
-    ] {
-        let (st, body) = send_json(&router, Method::POST, path, &hdrs, Some(payload)).await?;
-        assert_eq!(st, StatusCode::OK, "{path} failed: {body}");
-    }
+    // The four Traffic routes read PostgreSQL too: `tests/network_traffic.rs` and
+    // `tests/wave4d_telemetry_and_exceptions.rs` ask them on real servers.
 
     // Validation & scope edge cases
     let (st_missing_key, _) = send_json(
@@ -753,13 +742,6 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
     )
     .await?;
     assert!(!sent().contains("ILIKE"), "{}", sent());
-    read(
-        &router,
-        "/network-traffic/find-address",
-        json!({"query": " 10.0 "}),
-    )
-    .await?;
-    assert!(sent().contains("srcIp"), "{}", sent());
     for (by, sql) in [
         ("osName", "max(osName) AS dimVal"),
         ("browserName", "max(browserName) AS dimVal"),
