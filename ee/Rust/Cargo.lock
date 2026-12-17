@@ -2071,6 +2071,7 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-jobs",
+ "ou-log-redaction",
  "ou-ops",
  "ou-runtime",
  "ou-security",
