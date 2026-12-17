@@ -1,16 +1,14 @@
 //! Deep end-to-end tests for `ou_frontend_host::tls`, `ou_frontend_host::ingress`,
 //! and live HTTP/HTTPS listeners in `ou_frontend_host::lib`.
 
-use async_trait::async_trait;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode, Uri};
-use axum::routing::{delete, get, post};
+use axum::routing::get;
 use axum::Router;
 use bytes::Bytes;
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
-use ou_cache::{DistributedLock, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_frontend_host::ingress::{
     accepted_encodings, apply_static_asset_headers, classify_ingress_route,
@@ -22,16 +20,15 @@ use ou_frontend_host::ingress::{
     StatusPageMicroCache, UpstreamTarget, BODY_LIMIT_16_MIB, BODY_LIMIT_4_MIB, BODY_LIMIT_50_MIB,
 };
 use ou_frontend_host::tls::{
-    acme_dns01_record_name, acme_dns01_txt_value, certificate_covers_host, compile_certified_key,
-    fetch_certificates_ndjson, generate_self_signed_placeholder, generate_self_signed_with_window,
-    is_valid_cert_domain, named_group_display, parse_certificate_ndjson, parse_pem_blocks,
-    parse_proxy_protocol, parse_ssl_ecdh_curve, parse_x509_der, summarize_tls_policy,
-    validate_own_cert_files, validate_own_cert_pem, AcmeChallengeStore, AcmeClient, AcmeConfig,
-    AcmeOrderDecision, CertFindingLevel, CertificateSource, CertificateSyncResult, CidrEntry,
-    CloudflareDns01Provider, Dns01Provider, IngressReadiness, KeyExchangeGroup, ListenerRole,
-    ListenerTopology, NdjsonCertRecord, ParsedX509Info, ProxyProtocolVersion, Route53Dns01Provider,
-    SniCertResolver, TlsError, TlsPolicy, TlsProtocolPolicy, TrustedProxyAllowlist,
-    MAXIMUM_CERT_FILE_BYTES, NAMED_GROUP_SECP384R1_MLKEM1024, SECP384R1MLKEM1024, SECP521R1,
+    certificate_covers_host, compile_certified_key, fetch_certificates_ndjson,
+    generate_self_signed_placeholder, generate_self_signed_with_window, is_valid_cert_domain,
+    named_group_display, parse_certificate_ndjson, parse_pem_blocks, parse_proxy_protocol,
+    parse_ssl_ecdh_curve, parse_x509_der, summarize_tls_policy, validate_own_cert_files,
+    validate_own_cert_pem, AcmeConfig, CertFindingLevel, CertificateSource, CertificateSyncResult,
+    CidrEntry, IngressReadiness, KeyExchangeGroup, ListenerRole, ListenerTopology,
+    NdjsonCertRecord, ParsedX509Info, ProxyProtocolVersion, SniCertResolver, TlsPolicy,
+    TlsProtocolPolicy, TrustedProxyAllowlist, MAXIMUM_CERT_FILE_BYTES,
+    NAMED_GROUP_SECP384R1_MLKEM1024, SECP384R1MLKEM1024, SECP521R1,
 };
 use ou_frontend_host::{
     build_ingress_router, build_otlp_grpc_h2c_router, FrontendHostServer, FrontendHostState,
@@ -43,7 +40,6 @@ use rustls::{ClientConfig, DigitallySignedStruct, NamedGroup, SignatureScheme};
 use serde_json::json;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
