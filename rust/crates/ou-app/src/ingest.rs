@@ -125,6 +125,30 @@ impl ReplayValkey for CacheReplayValkey {
     async fn is_member(&self, _key: &str, _member: &str) -> Result<bool, ValkeyError> {
         Ok(false)
     }
+
+    async fn increment(&self, key: &str, by: i64, seconds: u64) -> Result<i64, ValkeyError> {
+        let by = u64::try_from(by).map_err(|err| ValkeyError(err.to_string()))?;
+        self.0
+            .increment_by_with_expiry(key, by, Duration::from_secs(seconds))
+            .await
+            .map(|total| i64::try_from(total).unwrap_or(i64::MAX))
+            .map_err(|err| ValkeyError(err.to_string()))
+    }
+
+    /// The cache keeps no sets: each member is a key of its own.
+    async fn add_members(
+        &self,
+        key: &str,
+        members: &[String],
+        seconds: u64,
+    ) -> Result<Vec<bool>, ValkeyError> {
+        let mut is_new = Vec::with_capacity(members.len());
+        for member in members {
+            let member = format!("{key}:{member}");
+            is_new.push(self.set_if_absent(&member, "1", seconds).await?);
+        }
+        Ok(is_new)
+    }
 }
 
 fn billing_service(
