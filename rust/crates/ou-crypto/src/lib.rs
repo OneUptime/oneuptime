@@ -244,6 +244,26 @@ pub fn decrypt_with_rotation(
     decrypt(ciphertext_b64, current_secret)
 }
 
+/// A value kept encrypted at rest as its readers see it (`DatabaseService.decrypt`): our
+/// ciphertext decrypted, with `previous_secret` too while one is set, and anything else as it is
+/// - it was stored before its column was kept encrypted. `None` for a ciphertext neither reads.
+pub fn read_stored_value(
+    stored: &str,
+    current_secret: &str,
+    previous_secret: Option<&str>,
+) -> Option<String> {
+    if !stored.starts_with(ENCRYPTED_VALUE_PREFIX) {
+        return Some(stored.to_string());
+    }
+    if current_secret.is_empty() {
+        return None;
+    }
+    // Nothing is never encrypted: a ciphertext that reads as nothing was read with another key.
+    decrypt_with_rotation(stored, current_secret, previous_secret)
+        .ok()
+        .filter(|read| !read.is_empty())
+}
+
 // ============================================================================
 // 2. Password Hashing & Legacy HashedString Parity (PasswordHash.ts / HashedString.ts)
 // ============================================================================
@@ -527,6 +547,22 @@ mod tests {
     use serde_json::{json, Value};
 
     const GOLDEN_CRYPTO_JSON: &str = include_str!("../fixtures/golden_crypto.json");
+
+    #[test]
+    fn a_stored_value_is_read_whether_it_is_ours_or_as_written() {
+        // A salt of the test's own: reading it with another secret goes the same way each run.
+        let stored = encrypt_with_salt("https://hooks.example.com/secret", "now", b"a-salt-1");
+        let read = Some("https://hooks.example.com/secret".to_string());
+        assert_eq!(read_stored_value(&stored, "now", None), read);
+        assert_eq!(read_stored_value(&stored, "next", Some("now")), read);
+        assert_eq!(read_stored_value(&stored, "next", None), None);
+        assert_eq!(read_stored_value(&stored, "", None), None);
+        assert_eq!(
+            read_stored_value("https://hooks.example.com/secret", "now", None),
+            read
+        );
+        assert_eq!(read_stored_value("", "now", None), Some(String::new()));
+    }
 
     #[test]
     fn golden_node_crypto_fixtures_match_byte_for_byte() -> Result<(), Box<dyn std::error::Error>> {

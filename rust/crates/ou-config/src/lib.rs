@@ -57,6 +57,10 @@ pub enum ConfigError {
 /// The key stored secrets are encrypted with (`EnvSource::encryption_secret`).
 pub const ENCRYPTION_SECRET: &str = "ENCRYPTION_SECRET";
 
+/// What stored secrets are encrypted with where `ENCRYPTION_SECRET` is not set, as Node's
+/// `EncryptionSecret` was (`EnvSource::encryption_secret_or_default`).
+pub const DEFAULT_ENCRYPTION_SECRET: &str = "secret";
+
 /// The key a rotation of `ENCRYPTION_SECRET` replaces (`EnvSource::previous_encryption_secret`).
 pub const PREVIOUS_ENCRYPTION_SECRET: &str = "ENCRYPTION_SECRET_PREVIOUS";
 
@@ -260,6 +264,13 @@ impl EnvSource {
     /// key reads it here, so one key opens every stored secret.
     pub fn encryption_secret(&self) -> Option<String> {
         self.get_as_set(ENCRYPTION_SECRET)
+    }
+
+    /// The key stored secrets are encrypted with, and read by: [`Self::encryption_secret`], or
+    /// [`DEFAULT_ENCRYPTION_SECRET`] on an installation that never set one.
+    pub fn encryption_secret_or_default(&self) -> String {
+        self.encryption_secret()
+            .unwrap_or_else(|| DEFAULT_ENCRYPTION_SECRET.to_string())
     }
 
     /// `ENCRYPTION_SECRET_PREVIOUS`, the key a rotation replaces while it is
@@ -1218,6 +1229,9 @@ mod tests {
             EnvSource::from_pairs([(ENCRYPTION_SECRET, ""), (PREVIOUS_ENCRYPTION_SECRET, "")]);
         assert_eq!(empty.encryption_secret(), None);
         assert_eq!(empty.previous_encryption_secret(), None);
+        // What is stored is encrypted with Node's own key then.
+        assert_eq!(empty.encryption_secret_or_default(), "secret");
+        assert_eq!(env.encryption_secret_or_default(), " key with spaces \n");
         let blank = EnvSource::from_pairs([(ENCRYPTION_SECRET, " ")]);
         assert_eq!(blank.encryption_secret().as_deref(), Some(" "));
 
