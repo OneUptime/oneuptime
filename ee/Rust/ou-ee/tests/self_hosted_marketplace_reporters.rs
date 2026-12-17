@@ -7,8 +7,9 @@
 
 #[path = "support/fake_marketplace.rs"]
 mod fake_marketplace;
+#[path = "support/google_service_account.rs"]
+mod google_service_account;
 
-use aws_lc_rs::encoding::AsDer;
 use aws_lc_rs::rsa::KeySize;
 use aws_lc_rs::signature::{
     KeyPair as _, RsaKeyPair, RsaPublicKeyComponents, RSA_PKCS1_2048_8192_SHA256,
@@ -17,6 +18,7 @@ use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDateTime, Utc};
 use fake_marketplace::{closed_origin, FakeMarketplace, Seen};
+use google_service_account::service_account_key;
 use ou_config::EnvSource;
 use ou_ee::marketplace::{
     hour_start_of, read_batch_result, HttpSelfHostedUsageTransport, SelfHostedMarketplaceConfig,
@@ -708,29 +710,6 @@ struct Google {
     key: RsaKeyPair,
 }
 
-/// A service account key as a GKE deployment's reporting secret holds it.
-fn reporting_key(key: &RsaKeyPair) -> Result<String, Box<dyn std::error::Error>> {
-    let der = key.as_der().map_err(|_| "pkcs8")?;
-    let body = BASE64_STD.encode(der.as_ref());
-    let lines: Vec<String> = body
-        .as_bytes()
-        .chunks(64)
-        .map(|line| String::from_utf8_lossy(line).into_owned())
-        .collect();
-    let pem = format!(
-        "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
-        lines.join("\n"),
-        label = "PRIVATE KEY"
-    );
-    Ok(json!({
-        "type": "service_account",
-        "client_email": "reporter@acme-prod.iam.gserviceaccount.com",
-        "private_key": pem,
-        "token_uri": "https://oauth2.googleapis.com/token",
-    })
-    .to_string())
-}
-
 async fn google_fake(service_name: &str) -> Result<Google, Box<dyn std::error::Error>> {
     let key = RsaKeyPair::generate(KeySize::Rsa2048)?;
     let endpoints = FakeMarketplace::default();
@@ -739,7 +718,11 @@ async fn google_fake(service_name: &str) -> Result<Google, Box<dyn std::error::E
         SelfHostedMarketplaceConfig::GoogleCloud {
             service_name: service_name.to_string(),
             consumer_id: "project_number:1234567890".to_string(),
-            reporting_key: BASE64_STD.encode(reporting_key(&key)?),
+            // As a GKE deployment's reporting secret holds it.
+            reporting_key: BASE64_STD.encode(service_account_key(
+                &key,
+                "reporter@acme-prod.iam.gserviceaccount.com",
+            )?),
             entitlement_id: None,
         },
         &EnvSource::new(),

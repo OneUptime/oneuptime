@@ -2,6 +2,8 @@
 //! matching `ServerTranslation.ts`, `Translator.ts`, `ReaderLanguage.ts`, and
 //! `EmailLanguage.ts`.
 
+pub mod dates;
+pub mod figures;
 pub mod intl;
 
 use serde::{Deserialize, Serialize};
