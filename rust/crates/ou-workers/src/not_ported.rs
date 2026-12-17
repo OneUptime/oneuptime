@@ -159,11 +159,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Reminds the owners and the alert's channels; moving a reminder on starts none of the workflows that watch it.",
     ),
     partial(
-        "AuditLogExport:ExportAuditLogs",
-        14512,
-        "Exports one batch per export per run, without the license check; Node sent up to 20 batches and emailed admins about failures and expiring entries.",
-    ),
-    partial(
         "AutoRemediation:SettleStrandedSuggestions",
         14507,
         "Settles stranded suggestions with a generic reason and posts no incident or alert feed item as Node did.",
@@ -392,16 +387,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "DeviceManagementConnection:Read",
         14515,
         "Makes one call to Esper, Intune, Workspace ONE or SOTI and records a device count; Node read the fleet's devices, groups, apps and check-ins.",
-    ),
-    partial(
-        "EnterpriseLicense:SendCustomerLicenseEmails",
-        14512,
-        "Sends license-ready emails only; renewals are not told, and a failure is retried every minute without limit.",
-    ),
-    partial(
-        "EnterpriseLicense:SendLicenseNotificationEmails",
-        14512,
-        "Sends expiry reminders only; Node also sent weekly emails when the user limit was exceeded.",
     ),
     partial(
         "IncidentOwner:SendUnresolvedReminderNotification",
