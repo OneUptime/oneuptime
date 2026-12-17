@@ -460,6 +460,8 @@ pub enum RunStopReason {
     ToolCalls,
     /// The project's tokens per run.
     Tokens,
+    /// The run kept repeating itself ([`crate::AgentLoopDetector`]).
+    Loop,
 }
 
 /// A run's stop, and whether the model may still answer once, without tools.
@@ -610,6 +612,7 @@ impl CodeAgentRunLimits {
                     "This run is about to reach the project's limit of {} per run.",
                     plural(self.max_tokens.unwrap_or(0), "token", "tokens")
                 ),
+                RunStopReason::Loop => "Your recent tool calls keep returning what you have already seen, so this run is going in circles.".to_string(),
             };
         format!("{sentence} {CODE_AGENT_ANSWER_NOW}")
     }
@@ -634,12 +637,18 @@ impl CodeAgentRunLimits {
                 "Skipped: this run has reached the project's limit of {} per run. Answer with the data you already have.",
                 plural(self.max_tokens.unwrap_or(0), "token", "tokens")
             ),
+            RunStopReason::Loop => "Skipped: this run is going in circles. Answer with the data you already have.".to_string(),
         }
     }
 
     /// The note a stopped run's summary ends with (Node's `getStopNote`).
     pub fn stop_note(&self, reason: RunStopReason) -> String {
         let sentence = match reason {
+            // Not a limit anybody set, so there is nowhere to change it.
+            RunStopReason::Loop => {
+                return "_This run stopped early: it kept repeating calls that showed it nothing new._"
+                    .to_string()
+            }
             RunStopReason::TimeLimit => {
                 let minutes = plural(self.time_limit_minutes(), "minute", "minutes");
                 if self.time_limit_source.as_deref() == Some("Project") {

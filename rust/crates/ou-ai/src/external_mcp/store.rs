@@ -1,0 +1,429 @@
+//! What Test connection reads and writes (Node's `ExternalMcpServerService`, `RunnerService`
+//! and `RunnerJobService` as `ExternalMcpServerAPI` and `McpRunnerProxyClient` use them): the
+//! server the caller may update, what the test found, the Runner a server is reached through,
+//! and the Runner jobs its MCP operations are sent as.
+
+use std::fmt;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
+use ou_db_pg::{DbError, InteractionProps, PgRow, PgService, UpdateBy};
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+/// The table of a project's MCP servers.
+const EXTERNAL_MCP_SERVER_TABLE: &str = "ExternalMcpServer";
+
+/// The columns a connection is made from (`EXTERNAL_MCP_SERVER_CONNECTION_SELECT`).
+const CONNECTION_SELECT: [&str; 15] = [
+    "_id",
+    "projectId",
+    "name",
+    "description",
+    "url",
+    "authType",
+    "bearerToken",
+    "headers",
+    "oauthTokenUrl",
+    "oauthClientId",
+    "oauthClientSecret",
+    "oauthScope",
+    "oauthAudience",
+    "toolCallTimeoutInSeconds",
+    "isEnabled",
+];
+
+/// A project's MCP server, as a connection is made from it, its secrets decrypted.
+#[derive(Clone, PartialEq)]
+pub struct StoredMcpServer {
+    /// Its id.
+    pub id: Uuid,
+    /// Its project.
+    pub project_id: Option<Uuid>,
+    /// Its name.
+    pub name: Option<String>,
+    /// Its URL.
+    pub url: Option<String>,
+    /// How OneUptime signs in to it, as stored.
+    pub auth_type: Option<Value>,
+    /// Its bearer token.
+    pub bearer_token: Option<String>,
+    /// Its headers, each value decrypted, and its Runner proxy settings.
+    pub headers: Option<Value>,
+    /// Its OAuth token URL.
+    pub oauth_token_url: Option<String>,
+    /// Its OAuth client ID.
+    pub oauth_client_id: Option<String>,
+    /// Its OAuth client secret.
+    pub oauth_client_secret: Option<String>,
+    /// Its OAuth scope.
+    pub oauth_scope: Option<String>,
+    /// Its OAuth audience.
+    pub oauth_audience: Option<String>,
+    /// Its own tool call timeout.
+    pub tool_call_timeout_in_seconds: Option<Value>,
+    /// Whether it is turned on.
+    pub is_enabled: Option<bool>,
+}
+
+impl fmt::Debug for StoredMcpServer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StoredMcpServer")
+            .field("id", &self.id)
+            .field("project_id", &self.project_id)
+            .field("url", &self.url)
+            .field("auth_type", &self.auth_type)
+            .finish_non_exhaustive()
+    }
+}
+
+impl StoredMcpServer {
+    /// The server a stored row describes.
+    pub fn from_row(row: &PgRow) -> Option<Self> {
+        let text = |name: &str| row.get(name).and_then(Value::as_str).map(str::to_string);
+        let id = |name: &str| {
+            row.get(name)
+                .and_then(Value::as_str)
+                .and_then(|id| Uuid::parse_str(id).ok())
+        };
+        Some(Self {
+            id: id("_id")?,
+            project_id: id("projectId"),
+            name: text("name"),
+            url: text("url"),
+            auth_type: row.get("authType").filter(|v| !v.is_null()).cloned(),
+            bearer_token: text("bearerToken"),
+            headers: row.get("headers").filter(|v| !v.is_null()).cloned(),
+            oauth_token_url: text("oauthTokenUrl"),
+            oauth_client_id: text("oauthClientId"),
+            oauth_client_secret: text("oauthClientSecret"),
+            oauth_scope: text("oauthScope"),
+            oauth_audience: text("oauthAudience"),
+            tool_call_timeout_in_seconds: row
+                .get("toolCallTimeoutInSeconds")
+                .filter(|v| !v.is_null())
+                .cloned(),
+            is_enabled: row.get("isEnabled").and_then(Value::as_bool),
+        })
+    }
+}
+
+/// The Runner a server is reached through, as the proxy checks it (`McpProxyTargetRunner`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct McpProxyRunner {
+    /// Its project; a global Runner has none.
+    pub project_id: Option<Uuid>,
+    /// Whether it is one of OneUptime's global Runners.
+    pub is_global_runner: bool,
+    /// Its name.
+    pub name: Option<String>,
+    /// What it says of its host.
+    pub host_info: Option<Value>,
+    /// Whether it runs jobs.
+    pub can_run_runbooks: Option<bool>,
+}
+
+/// An `McpProxy` Runner job to save (`RunnerJobService.enqueueMcpProxyJob`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct McpProxyJob {
+    /// Its id.
+    pub id: Uuid,
+    /// Its project.
+    pub project_id: Uuid,
+    /// The Runner that is to pick it up.
+    pub runner_id: Uuid,
+    /// `mcp-proxy-<operation>-<request>`.
+    pub step_id: String,
+    /// The proxied request.
+    pub payload: Value,
+    /// How long the Runner may take.
+    pub timeout_in_ms: i32,
+    /// By when the Runner must pick it up.
+    pub claim_deadline_at: DateTime<Utc>,
+}
+
+/// A Runner job as its waiter reads it.
+#[derive(Clone, PartialEq)]
+pub struct RunnerJobState {
+    /// `Pending`, `Claimed`, `Running`, `Succeeded`, `Failed`, `TimedOut` or `Cancelled`.
+    pub status: String,
+    /// What the Runner answered.
+    pub output: Option<String>,
+    /// Why it failed.
+    pub error_message: Option<String>,
+    /// By when a Runner must pick it up.
+    pub claim_deadline_at: Option<DateTime<Utc>>,
+    /// Until when its Runner holds it.
+    pub lease_expires_at: Option<DateTime<Utc>>,
+}
+
+impl fmt::Debug for RunnerJobState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RunnerJobState")
+            .field("status", &self.status)
+            .field("error_message", &self.error_message)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What Test connection reads and writes.
+#[async_trait]
+pub trait ExternalMcpServerStore: Send + Sync + fmt::Debug {
+    /// Node's `findOneUpdatableById`: the server `id` that `props` may update - `None` when
+    /// there is none they may (another project's, or none at all); a credential that only
+    /// reads, or a plan without the feature, is refused as the update would be.
+    async fn server_to_test(
+        &self,
+        id: Uuid,
+        props: &InteractionProps,
+    ) -> Result<Option<StoredMcpServer>, DbError>;
+
+    /// `recordConnection`: what a test found, written as OneUptime.
+    async fn record_connection(&self, id: Uuid, data: Map<String, Value>) -> Result<(), DbError>;
+
+    /// The Runner `id`, read as OneUptime.
+    async fn find_runner(&self, id: Uuid) -> Result<Option<McpProxyRunner>, String>;
+
+    /// Saves `job` for its Runner to pick up.
+    async fn insert_mcp_proxy_job(&self, job: &McpProxyJob) -> Result<(), String>;
+
+    /// The Runner job `id`.
+    async fn read_runner_job(&self, id: Uuid) -> Result<Option<RunnerJobState>, String>;
+
+    /// `RunnerJobService.timeoutJob`: the job `id` timed out for `reason`, unless it has
+    /// ended; then read again.
+    async fn time_out_runner_job(
+        &self,
+        id: Uuid,
+        reason: &str,
+    ) -> Result<Option<RunnerJobState>, String>;
+}
+
+/// [`ExternalMcpServerStore`] on PostgreSQL: the server read through the CRUD service, so it
+/// is held to the caller's permissions as an update is; the Runner and its jobs read and
+/// written as Node's services write them.
+#[derive(Clone)]
+pub struct PgExternalMcpServerStore {
+    pool: PgPool,
+    service: Arc<PgService>,
+    encryption_secret: String,
+    previous_encryption_secret: Option<String>,
+}
+
+impl fmt::Debug for PgExternalMcpServerStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgExternalMcpServerStore")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PgExternalMcpServerStore {
+    /// The store on `pool`, the CRUD service `service`, decrypting with the deployment's
+    /// `ENCRYPTION_SECRET` (and the one it replaced).
+    pub fn new(
+        pool: PgPool,
+        service: Arc<PgService>,
+        encryption_secret: impl Into<String>,
+        previous_encryption_secret: Option<String>,
+    ) -> Self {
+        Self {
+            pool,
+            service,
+            encryption_secret: encryption_secret.into(),
+            previous_encryption_secret,
+        }
+    }
+
+    /// A stored secret, decrypted when it is encrypted.
+    fn decrypted(&self, text: &str) -> String {
+        match text.trim().starts_with(ENCRYPTED_VALUE_PREFIX) {
+            true => decrypt_with_rotation(
+                text.trim(),
+                &self.encryption_secret,
+                self.previous_encryption_secret.as_deref(),
+            )
+            .unwrap_or_else(|_| text.to_string()),
+            false => text.to_string(),
+        }
+    }
+
+    /// The headers column as Node reads it: each value decrypted (Node encrypts every value
+    /// and keeps the names readable); a column encrypted whole holds their JSON; a value saved
+    /// before that, or by this server's CRUD (#14588), is read as it is.
+    fn decrypted_headers(&self, stored: Option<Value>) -> Option<Value> {
+        match stored? {
+            Value::String(text) => serde_json::from_str::<Value>(&self.decrypted(&text))
+                .ok()
+                .map(|parsed| self.decrypted_headers(Some(parsed)))
+                .unwrap_or_default(),
+            Value::Object(headers) => Some(Value::Object(
+                headers
+                    .into_iter()
+                    .map(|(name, value)| match value {
+                        Value::String(text) => (name, Value::String(self.decrypted(&text))),
+                        other => (name, other),
+                    })
+                    .collect(),
+            )),
+            other => Some(other),
+        }
+    }
+
+    fn job_state(row: &sqlx::postgres::PgRow) -> Result<RunnerJobState, sqlx::Error> {
+        Ok(RunnerJobState {
+            status: row
+                .try_get::<Option<String>, _>("status")?
+                .unwrap_or_default(),
+            output: row.try_get("output")?,
+            error_message: row.try_get("errorMessage")?,
+            claim_deadline_at: row.try_get("claimDeadlineAt")?,
+            lease_expires_at: row.try_get("leaseExpiresAt")?,
+        })
+    }
+}
+
+/// A database failure, in words a log can hold.
+fn database_failure(error: sqlx::Error) -> String {
+    format!("The database could not be read: {error}")
+}
+
+#[async_trait]
+impl ExternalMcpServerStore for PgExternalMcpServerStore {
+    async fn server_to_test(
+        &self,
+        id: Uuid,
+        props: &InteractionProps,
+    ) -> Result<Option<StoredMcpServer>, DbError> {
+        let table = ou_db_pg::metadata::find_table(EXTERNAL_MCP_SERVER_TABLE)
+            .ok_or_else(|| DbError::BadData(format!("no table {EXTERNAL_MCP_SERVER_TABLE}")))?;
+        let select: Map<String, Value> = CONNECTION_SELECT
+            .iter()
+            .map(|column| (column.to_string(), Value::Bool(true)))
+            .collect();
+        let mut query = Map::new();
+        query.insert("_id".to_string(), json!(id.to_string()));
+        let mut update_by = UpdateBy::new(query, PgRow::new(), props.clone());
+        let read = self
+            .service
+            .find_one_row_and_hold_update_to_it(table, &mut update_by, &select)
+            .await;
+        let row = match read {
+            Ok(read) => read.row,
+            // Node's `findOneUpdatableById` answers "none" for a row the caller cannot reach.
+            Err(DbError::NotFound(_)) => None,
+            Err(error) => return Err(error),
+        };
+        let Some(mut row) = row else {
+            return Ok(None);
+        };
+        let headers = self.decrypted_headers(row.remove("headers"));
+        if let Some(headers) = headers {
+            row.insert("headers".to_string(), headers);
+        }
+        Ok(StoredMcpServer::from_row(&row))
+    }
+
+    async fn record_connection(&self, id: Uuid, data: Map<String, Value>) -> Result<(), DbError> {
+        let table = ou_db_pg::metadata::find_table(EXTERNAL_MCP_SERVER_TABLE)
+            .ok_or_else(|| DbError::BadData(format!("no table {EXTERNAL_MCP_SERVER_TABLE}")))?;
+        self.service
+            .update_one_by_id(table, id, data, None, &InteractionProps::root())
+            .await
+            .map(|_| ())
+    }
+
+    async fn find_runner(&self, id: Uuid) -> Result<Option<McpProxyRunner>, String> {
+        let row = sqlx::query(
+            r#"SELECT "projectId", "isGlobalRunner", "name", "hostInfo", "canRunRunbooks"
+               FROM "Runner"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(database_failure)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let read = || -> Result<McpProxyRunner, sqlx::Error> {
+            Ok(McpProxyRunner {
+                project_id: row.try_get("projectId")?,
+                is_global_runner: row
+                    .try_get::<Option<bool>, _>("isGlobalRunner")?
+                    .unwrap_or(false),
+                name: row.try_get("name")?,
+                host_info: row.try_get("hostInfo")?,
+                can_run_runbooks: row.try_get("canRunRunbooks")?,
+            })
+        };
+        read().map(Some).map_err(database_failure)
+    }
+
+    async fn insert_mcp_proxy_job(&self, job: &McpProxyJob) -> Result<(), String> {
+        sqlx::query(
+            r#"INSERT INTO "RunnerJob" (
+                   "_id", "createdAt", "updatedAt", "version", "projectId",
+                   "origin", "stepId", "stepType", "targetAgentId", "runsOnGlobalRunner",
+                   "script", "payload", "timeoutInMs", "status", "claimDeadlineAt"
+               )
+               VALUES (
+                   $1, NOW(), NOW(), 1, $2,
+                   'Runbook', $3, 'McpProxy', $4, FALSE,
+                   '', $5, $6, 'Pending', $7
+               )"#,
+        )
+        .bind(job.id)
+        .bind(job.project_id)
+        .bind(&job.step_id)
+        .bind(job.runner_id)
+        .bind(&job.payload)
+        .bind(job.timeout_in_ms)
+        .bind(job.claim_deadline_at)
+        .execute(&self.pool)
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("Could not enqueue the MCP proxy job on the Runner: {error}"))
+    }
+
+    async fn read_runner_job(&self, id: Uuid) -> Result<Option<RunnerJobState>, String> {
+        let row = sqlx::query(
+            r#"SELECT "status", "output", "errorMessage", "claimDeadlineAt", "leaseExpiresAt"
+               FROM "RunnerJob"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(database_failure)?;
+        row.as_ref()
+            .map(Self::job_state)
+            .transpose()
+            .map_err(database_failure)
+    }
+
+    async fn time_out_runner_job(
+        &self,
+        id: Uuid,
+        reason: &str,
+    ) -> Result<Option<RunnerJobState>, String> {
+        sqlx::query(
+            r#"UPDATE "RunnerJob"
+               SET "status" = 'TimedOut',
+                   "errorMessage" = $1,
+                   "completedAt" = NOW(),
+                   "updatedAt" = NOW(),
+                   "version" = "version" + 1
+               WHERE "_id" = $2
+                 AND "status" NOT IN ('Succeeded', 'Failed', 'TimedOut', 'Cancelled')"#,
+        )
+        .bind(reason)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(database_failure)?;
+        self.read_runner_job(id).await
+    }
+}
