@@ -272,11 +272,10 @@ struct ColumnPass {
 ///
 /// # Errors
 ///
-/// When the markers cannot be read or written, or a group has values to encrypt and there is no
-/// `secret` to encrypt them with.
+/// When the markers cannot be read or written.
 pub async fn run(
     pool: &PgPool,
-    secret: Option<&str>,
+    secret: &str,
     now: DateTime<Utc>,
     deadline: &JobDeadline,
 ) -> Result<Vec<(&'static str, CredentialsAtRestOutcome, u64)>, HandlerError> {
@@ -292,7 +291,7 @@ pub async fn run(
 /// One group's turn in a run (`runGroup`).
 async fn run_group(
     pool: &PgPool,
-    secret: Option<&str>,
+    secret: &str,
     now: DateTime<Utc>,
     deadline: &JobDeadline,
     group: &CredentialsAtRestGroup,
@@ -317,11 +316,6 @@ async fn run_group(
     }
     let pass = match group.kept {
         Kept::Columns(columns) => {
-            let secret = secret.ok_or_else(|| {
-                HandlerError::Failed(format!(
-                    "{CREDENTIALS_AT_REST_JOB_NAME}: ENCRYPTION_SECRET is not set, so nothing can be encrypted with it."
-                ))
-            })?;
             encrypt_columns(pool, secret, group.migration, columns, deadline).await
         }
         // What was logged since the day before the logs were masked: a server of the release
@@ -691,8 +685,8 @@ pub async fn encrypt_credentials_at_rest(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
 ) -> Result<u64, HandlerError> {
-    let secret = deps.env.encryption_secret();
-    let runs = run(&deps.pool, secret.as_deref(), Utc::now(), deadline).await?;
+    let secret = deps.env.encryption_secret_or_default();
+    let runs = run(&deps.pool, &secret, Utc::now(), deadline).await?;
     Ok(runs.iter().map(|(_, _, written)| written).sum())
 }
 

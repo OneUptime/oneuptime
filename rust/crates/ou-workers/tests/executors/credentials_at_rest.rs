@@ -346,8 +346,8 @@ async fn a_ciphertext_is_never_encrypted_again_and_two_runs_at_once_encrypt_a_va
 
     let (now, deadline) = (Utc::now(), JobDeadline::none());
     let (one, two) = tokio::join!(
-        run(&pool, Some(SECRET), now, &deadline),
-        run(&pool, Some(SECRET), now, &deadline)
+        run(&pool, SECRET, now, &deadline),
+        run(&pool, SECRET, now, &deadline)
     );
     (one?, two?);
     for (target, was) in columns().iter().zip(&as_stored) {
@@ -376,7 +376,7 @@ async fn a_run_that_cannot_go_on_records_nothing_and_the_next_goes_on() -> TestR
         .execute(&pool)
         .await?;
     let deadline = JobDeadline::none();
-    for (_, outcome, written) in run(&pool, Some(SECRET), now, &deadline).await? {
+    for (_, outcome, written) in run(&pool, SECRET, now, &deadline).await? {
         assert_eq!(
             (outcome, written),
             (CredentialsAtRestOutcome::NotUpgradedYet, 0)
@@ -392,13 +392,10 @@ async fn a_run_that_cannot_go_on_records_nothing_and_the_next_goes_on() -> TestR
         .execute(&pool)
         .await?;
     }
-    // Without the secret to encrypt with, it says so and leaves every value readable.
-    let refused = run(&pool, None, now, &deadline).await;
-    assert!(refused.is_err_and(|error| error.to_string().contains("ENCRYPTION_SECRET is not set")));
     // A run out of time reads nothing.
     let passed = JobDeadline::none();
     passed.end(DeadlineReason::Timeout("its time is up".to_string()));
-    for (_, outcome, _) in run(&pool, Some(SECRET), now, &passed).await? {
+    for (_, outcome, _) in run(&pool, SECRET, now, &passed).await? {
         assert_eq!(outcome, CredentialsAtRestOutcome::NotDoneYet);
     }
     for target in columns() {
@@ -426,7 +423,7 @@ async fn a_run_that_cannot_go_on_records_nothing_and_the_next_goes_on() -> TestR
         .await?;
     }
     for _ in 0..2 {
-        run(&pool, Some(SECRET), now, &deadline).await?;
+        run(&pool, SECRET, now, &deadline).await?;
     }
     for target in columns() {
         let value = stored(&pool, &target, left[target.table]).await?;
