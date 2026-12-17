@@ -1074,6 +1074,8 @@ Kubernetes पर, OneUptime के अलग-अलग हिस्सों �
 | `INSTALLED_WITH` | How this server was installed, for the guides it links to: the compose files and the Helm chart each set it. | text |  |  | npm start / helm upgrade |
 | `NGINX_PROXY_PROTOCOL` |  | true or false |  |  | npm start / helm upgrade |
 | `NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES` |  | text |  |  | npm start / helm upgrade |
+| `NGINX_TRUSTED_EDGE_ADDRESSES` |  | text |  |  | npm start / helm upgrade |
+| `NGINX_TRUSTED_EDGE_ONLY` |  | true or false |  |  | npm start / helm upgrade |
 | `NODE_ENV` |  | text | `production` |  | npm start / helm upgrade |
 | `NODE_EXTRA_CA_CERTS` |  | text |  |  | npm start / helm upgrade |
 | `ONEUPTIME_URL` |  | text |  |  | npm start / helm upgrade |

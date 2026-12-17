@@ -3425,11 +3425,12 @@ mod tests {
             .ok_or("AIConversationMessage.ts")?;
         assert!(!message.contains("createdByUser"));
 
-        // The table whose name has a space is exported under its class name.
+        // A table is named as PostgreSQL holds it, and called in a page by its own words.
         let plan = first
             .get_text("src/generated/DatabaseModels/ResellerPlan.ts")
             .ok_or("ResellerPlan.ts")?;
-        assert!(plan.contains("  tableName: \"Reseller Plan\",\n"));
+        assert!(plan.contains("  tableName: \"ResellerPlan\",\n"));
+        assert!(plan.contains("  singularName: \"Reseller Plan\",\n"));
 
         let log = first
             .get_text("src/generated/AnalyticsModels/Log.ts")

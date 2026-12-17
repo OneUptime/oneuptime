@@ -26,6 +26,7 @@ ou-http-kit.workspace = true
 ou-i18n.workspace = true
 ou-markdown.workspace = true
 ou-security.workspace = true
+ou-setup.workspace = true
 ou-tz.workspace = true
 ou-wire.workspace = true
 parking_lot.workspace = true
