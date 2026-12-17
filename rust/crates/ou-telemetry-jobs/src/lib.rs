@@ -13,11 +13,13 @@
 //!   database discovery sweeps (`#14440` Finding 4).
 //! - [`measurement_backfill`][]: `Measurement:Backfill` (`#14438` Finding 2) and
 //!   post-cutover `TelemetryException` backfill helper (`#14436`).
+//! - [`rum`][]: session replay's erasure (`Jobs/Rum`).
 
 pub mod clock;
 pub mod entity_jobs;
 pub mod liveness_sweeps;
 pub mod measurement_backfill;
+pub mod rum;
 pub mod telemetry_usage;
 
 use ou_workers::catalog::DomainExecutorRegistry;
@@ -30,4 +32,5 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     entity_jobs::register_executors(registry, deps);
     liveness_sweeps::register_executors(registry, deps);
     measurement_backfill::register_executors(registry, deps);
+    rum::register_executors(registry, deps);
 }
