@@ -723,7 +723,8 @@ pub struct AiState {
     /// reviews as; without one, both are refused, saying so.
     github_app: Option<Arc<GitHubApp>>,
     /// The products the server has switched off (Node's `ServerProducts`): Ask AI's routes are
-    /// refused while Ask AI is; without it, every product is on.
+    /// refused while Ask AI is, and the investigation card's buttons while the incident's or
+    /// alert's product is; without it, every product is on.
     server_products: Option<ServerProducts>,
     /// What GitLab, Forgejo and Gitea are reached with, to open a fix's merge or pull
     /// request there through the repository's connection; none on a server that reaches
@@ -736,9 +737,6 @@ pub struct AiState {
     /// `AIRunLimitsReader`): set whenever the pipelines are on PostgreSQL, and given to the
     /// agentic runner and every investigation (#14466).
     run_limits: Option<Arc<dyn AiRunLimitsSource>>,
-    /// The products this server switches off (Node's `ServerProducts`): the investigation
-    /// card's buttons refuse while the incident's or alert's product is off. Unset, none is.
-    pub(crate) server_products: Option<ServerProducts>,
     /// The projects' own MCP servers, read with their secrets, and the Runner jobs a server
     /// behind a Runner is reached with, for `POST /external-mcp-server/test`; without them no
     /// server is found.
@@ -877,17 +875,9 @@ impl AiState {
             code_hosts: None,
             keeps_connection_tokens_off_global_runners: false,
             run_limits,
-            server_products: None,
             external_mcp_store: None,
             external_mcp_settings: ExternalMcpSettings::default(),
         }
-    }
-
-    /// The products this server switches off (Node's `ServerProducts`), which the
-    /// investigation card's buttons refuse while off.
-    pub fn with_server_products(mut self, server_products: ServerProducts) -> Self {
-        self.server_products = Some(server_products);
-        self
     }
 
     /// Reads the projects' own MCP servers (and sends the Runner jobs of those behind a
@@ -1043,7 +1033,8 @@ impl AiState {
     }
 
     /// Refuses Ask AI's routes while the server has switched Ask AI off, in Node's words
-    /// (`ServerProductRoutes.refuseWhileOff(ProductKey.AIChat)`).
+    /// (`ServerProductRoutes.refuseWhileOff(ProductKey.AIChat)`), and the investigation card's
+    /// buttons while the incident's or alert's product is off.
     pub fn with_server_products(mut self, products: ServerProducts) -> Self {
         self.server_products = Some(products);
         self
@@ -2118,14 +2109,9 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
             post(exception_create_task),
         )
         .route(
-            "/telemetry-exception/ai-explanation/{id}",
-            post(exception_ai_explanation),
-        )
-        .route(
             "/telemetry-exception/get-ai-agent-task/{id}",
             get(exception_get_task),
         )
-        .route("/telemetry-exception/ai-digest", post(exception_summary))
         // Auto-Remediation (all 10 Node AutoRemediationAPI routes)
         .route("/auto-remediation/approve", post(auto_remediation_approve))
         .route("/auto-remediation/dry-run", post(auto_remediation_dry_run))
@@ -2404,14 +2390,9 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
             post(exception_create_task),
         )
         .route(
-            "/telemetry-exception/ai-explanation/{id}",
-            post(exception_ai_explanation),
-        )
-        .route(
             "/telemetry-exception/get-ai-agent-task/{id}",
             get(exception_get_task),
         )
-        .route("/telemetry-exception/ai-digest", post(exception_summary))
         // Auto-Remediation (all 10 Node AutoRemediationAPI routes)
         .route("/auto-remediation/approve", post(auto_remediation_approve))
         .route("/auto-remediation/dry-run", post(auto_remediation_dry_run))
@@ -3026,28 +3007,6 @@ async fn exception_create_task(
     Ok(Json(json!({ "exceptionId": id, "task": saved })))
 }
 
-async fn exception_ai_explanation(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-    let explanation = state
-        .generate_text(
-            &project_id,
-            "Telemetry Exception Explanation",
-            &format!("Explain telemetry exception {id}"),
-            None,
-            None,
-        )
-        .await?;
-    Ok(Json(
-        json!({ "exceptionId": id, "explanation": explanation }),
-    ))
-}
-
 async fn exception_get_task(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
@@ -3068,25 +3027,6 @@ async fn exception_get_task(
         )?;
     }
     Ok(Json(json!({ "exceptionId": id, "task": found })))
-}
-
-async fn exception_summary(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Read)?;
-    let summary = state
-        .generate_text(
-            &project_id,
-            "Telemetry Exception Digest",
-            "Summarize top telemetry exceptions",
-            None,
-            None,
-        )
-        .await?;
-    Ok(Json(json!({ "summary": summary })))
 }
 
 // --- Auto-Remediation handlers (all 10 Node AutoRemediationAPI routes, #14463 #2 & #3) ---

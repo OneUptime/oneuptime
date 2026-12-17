@@ -1,8 +1,11 @@
 //! An exception's values as a prompt and a page may hold them, and the JSON object in a model's
 //! answer.
 
+use std::sync::OnceLock;
+
 use ou_telemetry::normalize_exception_text;
 use ou_telemetry::pipelines::trim_js;
+use regex_automata::meta::Regex;
 use serde_json::{Map, Value};
 
 use crate::redaction::ToolResultSerializer;
@@ -29,6 +32,46 @@ pub fn sanitize_exception_message(message: &str) -> String {
         return String::new();
     }
     ToolResultSerializer::redact(&normalize_exception_text(message)).text
+}
+
+/// A stack trace with its values scrubbed for a prompt (`sanitizeStackTrace`): the header and
+/// message lines are normalized as a message is, while frame lines - indented, or a Firefox
+/// or Safari frame flush against the margin - keep their exact files and lines; secrets and
+/// personal data are hidden everywhere.
+pub fn sanitize_stack_trace(stack_trace: &str) -> String {
+    if stack_trace.is_empty() {
+        return String::new();
+    }
+    let normalized: Vec<String> = stack_trace
+        .split('\n')
+        .map(|line| {
+            let is_frame = line
+                .chars()
+                .next()
+                .is_some_and(ou_telemetry::pipelines::is_js_whitespace)
+                || is_browser_frame_line(line);
+            if is_frame {
+                line.to_string()
+            } else {
+                normalize_exception_text(line)
+            }
+        })
+        .collect();
+    ToolResultSerializer::redact(&normalized.join("\n")).text
+}
+
+/// A Firefox or Safari frame, `fn@source:line:col` with no indent (`BROWSER_FRAME_LINE_REGEX`).
+fn is_browser_frame_line(line: &str) -> bool {
+    static PATTERN: OnceLock<Option<Regex>> = OnceLock::new();
+    PATTERN
+        .get_or_init(|| {
+            Regex::new(
+                r"^[^@:\n]{0,256}@(?:\[(?:native|wasm) code\]|self-hosted:[0-9]{1,9}(?::[0-9]{1,9})?|[A-Za-z][A-Za-z0-9+.-]{0,31}:\S{1,2048}:[0-9]{1,9}(?::[0-9]{1,9})?)\r?$",
+            )
+            .ok()
+        })
+        .as_ref()
+        .is_some_and(|pattern| pattern.is_match(line))
 }
 
 /// `value` trimmed and held to `max` characters, cut with "…" (`boundedSimilarText`); text
@@ -136,6 +179,25 @@ mod tests {
         );
         assert_eq!(extract_json_object("[1, 2]"), None);
         assert_eq!(extract_json_object("no json"), None);
+    }
+
+    #[test]
+    fn a_stack_trace_keeps_its_frames_and_scrubs_its_message() {
+        let trace = "TypeError: user 3f2c1a9e-7b4d-4c1e-9a2b-1c2d3e4f5a6b has no cart\n    at calcTotal (/app/src/cart.ts:42:7)\nrender@https://app.example.com/entry.a1b2c3d4.js:1:98217";
+        let scrubbed = sanitize_stack_trace(trace);
+        assert!(
+            scrubbed.starts_with("TypeError: user <UUID> has no cart"),
+            "{scrubbed}"
+        );
+        assert!(
+            scrubbed.contains("    at calcTotal (/app/src/cart.ts:42:7)"),
+            "{scrubbed}"
+        );
+        assert!(
+            scrubbed.contains("render@https://app.example.com/entry.a1b2c3d4.js:1:98217"),
+            "{scrubbed}"
+        );
+        assert_eq!(sanitize_stack_trace(""), "");
     }
 
     #[test]

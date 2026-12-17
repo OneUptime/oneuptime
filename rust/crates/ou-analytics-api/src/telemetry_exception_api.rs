@@ -183,7 +183,7 @@ pub(crate) fn service_allowed(filter: &TelemetryServiceFilter, entity_id: &str) 
     filter.allows(entity_id)
 }
 
-fn push_pg_service_filter(
+pub(crate) fn push_pg_service_filter(
     qb: &mut QueryBuilder<Postgres>,
     col_sql: &str,
     filter: &TelemetryServiceFilter,
@@ -778,6 +778,41 @@ async fn exception_group_fingerprints(
         return Ok((StatusCode::OK, Json(json!({ "exceptions": [] }))).into_response());
     }
 
+    let merged_by_survivor = read_merged_fingerprints(pool, &project_id, &readable_ids).await?;
+
+    let mut exceptions_out = Vec::with_capacity(readable_by_lower.len());
+    for req_id in &requested_ids {
+        let lower = req_id.to_ascii_lowercase();
+        let Some((canonical_id, own_fp)) = readable_by_lower.get(&lower) else {
+            continue;
+        };
+        let fps = group_of(
+            own_fp,
+            merged_by_survivor
+                .get(&lower)
+                .map_or(&[][..], Vec::as_slice),
+        );
+        exceptions_out.push(json!({
+            "telemetryExceptionId": canonical_id,
+            "fingerprints": fps,
+        }));
+    }
+
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "exceptions": exceptions_out })),
+    )
+        .into_response())
+}
+
+/// The fingerprints of the exceptions merged into each of `survivor_ids`, the most recently
+/// seen first, at most [`MAX_MERGED_FINGERPRINTS_PER_EXCEPTION`] of each
+/// (`TelemetryExceptionService.readMergedFingerprints`): by each survivor's id in lower case.
+async fn read_merged_fingerprints(
+    pool: &PgPool,
+    project_id: &str,
+    survivor_ids: &[String],
+) -> Result<HashMap<String, Vec<String>>, AnalyticsApiError> {
     let merged_rows: Vec<(String, Option<String>)> = sqlx::query_as(
         r#"SELECT "survivorId", "fingerprint"
            FROM (
@@ -797,8 +832,8 @@ async fn exception_group_fingerprints(
            ORDER BY "lastSeenAt" DESC NULLS LAST, "fingerprint" ASC
            LIMIT 10000"#,
     )
-    .bind(&project_id)
-    .bind(&readable_ids)
+    .bind(project_id)
+    .bind(survivor_ids)
     .bind(MAX_MERGED_FINGERPRINTS_PER_EXCEPTION)
     .fetch_all(pool)
     .await
@@ -813,32 +848,44 @@ async fn exception_group_fingerprints(
                 .push(fp);
         }
     }
+    Ok(merged_by_survivor)
+}
 
-    let mut exceptions_out = Vec::with_capacity(readable_by_lower.len());
-    for req_id in &requested_ids {
-        let lower = req_id.to_ascii_lowercase();
-        let Some((canonical_id, own_fp)) = readable_by_lower.get(&lower) else {
-            continue;
-        };
-        let mut fps = vec![own_fp.clone()];
-        if let Some(extra) = merged_by_survivor.get(&lower) {
-            for fp in extra {
-                if !fps.contains(fp) {
-                    fps.push(fp.clone());
-                }
-            }
+/// An exception's group (`toExceptionGroupFingerprints`): its own fingerprint, then those
+/// merged into it, each once.
+fn group_of(own: &str, merged: &[String]) -> Vec<String> {
+    let mut fingerprints = vec![own.to_string()];
+    for fingerprint in merged {
+        if !fingerprints.contains(fingerprint) {
+            fingerprints.push(fingerprint.clone());
         }
-        exceptions_out.push(json!({
-            "telemetryExceptionId": canonical_id,
-            "fingerprints": fps,
-        }));
     }
+    fingerprints
+}
 
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "exceptions": exceptions_out })),
-    )
-        .into_response())
+/// The fingerprints an exception's occurrences carry (`getGroupFingerprintsOf`): its own,
+/// then those of the exceptions merged into it, which count on it. Read as what the data
+/// means: who may read the occurrences is up to the read they are read with. When they cannot
+/// be read, its own alone, as before any merge.
+pub(crate) async fn group_fingerprints_of(
+    pool: &PgPool,
+    project_id: &str,
+    exception_id: &str,
+    fingerprint: &str,
+) -> Vec<String> {
+    let merged = match read_merged_fingerprints(pool, project_id, &[exception_id.to_string()]).await
+    {
+        Ok(mut merged) => merged
+            .remove(&exception_id.to_ascii_lowercase())
+            .unwrap_or_default(),
+        Err(error) => {
+            tracing::error!(
+                "Could not read the exceptions merged into 1 exception(s); their occurrences are read by their own fingerprints: {error}"
+            );
+            Vec::new()
+        }
+    };
+    group_of(fingerprint, &merged)
 }
 
 // ============================================================================
