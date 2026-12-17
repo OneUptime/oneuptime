@@ -578,7 +578,7 @@ impl AzureResourceId {
             .skip(2)
             .filter(|(_, segment)| segment.eq_ignore_ascii_case("providers"))
             .map(|(index, _)| index)
-            .last()?;
+            .next_back()?;
         let namespace = *segments.get(providers + 1)?;
         let types_and_names = segments.get(providers + 2..)?;
         if types_and_names.len() < 2 || types_and_names.len() % 2 != 0 {

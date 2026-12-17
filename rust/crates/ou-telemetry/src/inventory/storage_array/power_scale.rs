@@ -221,8 +221,8 @@ fn read_quota(reading: &Reading<'_>, array: &mut ArraySnapshot) {
 fn read_quota_usage(reading: &Reading<'_>, row: &mut Entry) {
     let is_yes = |label: &str| reading.label(label) == Some("1");
     let limit = |defined: &str, limit: &str| {
-        Some(limit)
-            .filter(|_| is_yes(defined))
+        is_yes(defined)
+            .then_some(limit)
             .and_then(|limit| digits(reading, limit))
     };
     let hard = limit("hard_defined", "hard_limit");
