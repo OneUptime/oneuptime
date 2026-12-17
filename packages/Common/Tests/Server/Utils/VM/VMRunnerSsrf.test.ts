@@ -233,9 +233,50 @@ describe("VMRunner sandbox axios bridge — SSRF guard", () => {
     ["loopback", "http://127.0.0.1:8080/"],
     ["localhost", "http://localhost:9200/_cluster/health"],
     ["RFC-1918", "http://10.0.0.5/internal"],
+    ["GKE ClusterIP API server", "https://34.118.224.1/healthz"],
+    ["GKE ClusterIP ClickHouse", "http://34.118.234.15:9009/ping"],
+    ["Kubernetes .svc FQDN", "https://kubernetes.default.svc/healthz"],
+    [
+      "Kubernetes .cluster.local FQDN",
+      "http://oneuptime-clickhouse.default.svc.cluster.local:9009/ping",
+    ],
     ["IPv6 loopback", "http://[::1]:5432/"],
     ["IPv4-mapped metadata endpoint", "http://[::ffff:169.254.169.254]/"],
   ];
+
+  test("refuses a single-label internal Kubernetes hostname inside the sandbox even if DNS resolves", async () => {
+    jest
+      .spyOn(dns.promises, "lookup")
+      .mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
+
+    const message: string = await errorFromSandbox(
+      `return await axios.get('http://oneuptime-clickhouse:9009/ping');`,
+    );
+    expect(message).toMatch(REFUSAL);
+  });
+
+  test("refuses KUBERNETES_SERVICE_HOST inside the sandbox even when private-network flags are enabled", async () => {
+    const previousHost: string | undefined =
+      process.env["KUBERNETES_SERVICE_HOST"];
+    process.env["KUBERNETES_SERVICE_HOST"] = "34.118.224.1";
+
+    try {
+      const message: string = await errorFromSandbox(
+        `return await axios.get('https://34.118.224.1/healthz');`,
+        {
+          allowPrivateNetworkRequests: true,
+          privateNetworkAccessIsAllowed: true,
+        },
+      );
+      expect(message).toMatch(REFUSAL);
+    } finally {
+      if (previousHost === undefined) {
+        delete process.env["KUBERNETES_SERVICE_HOST"];
+      } else {
+        process.env["KUBERNETES_SERVICE_HOST"] = previousHost;
+      }
+    }
+  });
 
   test.each(internalTargets)(
     "refuses axios.get to the %s",
