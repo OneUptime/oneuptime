@@ -163,7 +163,7 @@ npm run upgrade
 | `DATABASE_BACKUP_DIRECTORY`、`DATABASE_RESTORE_DIRECTORY` | `/Backups`，至 18.0.0 為止 | `./Backups` | `./Backups` 是 `config.env` 旁邊的 `Backups` 資料夾；除非伺服器的根目錄下存在 `/Backups` 資料夾，否則 `/Backups` 指的也是它。 | 說明這一點，並保留這些設定 |
 | `DATABASE_RESTORE_FILENAME` | `db-31.backup`，至 18.4.0 為止 | 空白 | 留空時，`npm run restore` 會還原最新的備份，並在詢問之前顯示該備份的建立時間。 | 設定新的預設值 |
 | `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY`、`GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` 和 `1610612736`，至 18.4.0 為止 | 空白 | `probe-1` 會依其記憶體限制調整合成檢查；當兩者都留空時，`npm start` 會在記憶體少於 16 GB 的伺服器上為它設定此限制。 | 說明這一點，並保留這些設定 |
-| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY`、`GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` 和 `1610612736`，至 18.4.0 為止 | 空白 | `probe-2` 會依您為它設定的記憶體限制調整合成檢查；沒有限制時則與以前一樣執行。 | 設定新的預設值 |
+| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY` | `4`，至 18.4.0 為止 | 空白 | `probe-2` 會依您為它設定的記憶體限制調整合成檢查；沒有限制時則與以前一樣執行。 | 設定新的預設值 |
 | `DATABASE_SSL_REJECT_UNAUTHORIZED` | `false`，至 18.4.0 為止 | `true` | 透過 TLS 連線時，OneUptime 只接受由 `DATABASE_SSL_CA` 中的 CA 或公開 CA 為 `DATABASE_HOST` 簽發的憑證。 | 設定新的預設值；但若 `config.env` 開啟了連往 PostgreSQL 的 TLS，則說明這一點，並保留該設定 |
 | `VALKEY_HOST` | `valkey`, up to 18.8.0 | empty | Empty runs single-node in-process cache and pub/sub without a Valkey container; set `COMPOSE_PROFILES=ha` and `VALKEY_HOST=valkey` for multi-replica HA. | Sets the new default, unless `config.env` runs a Compose HA or scale profile that starts Valkey: then says so, and leaves it |
 

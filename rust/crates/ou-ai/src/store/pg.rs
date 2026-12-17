@@ -447,6 +447,22 @@ impl LlmProviderStore for PgAiStore {
         self.providers(json!({"isGlobalLlm": true}), None, LIMIT_MAX)
             .await
     }
+
+    async fn project_owned_provider(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Option<LlmProviderRecord>, DbError> {
+        if let Some(provider) = self.project_default_provider(project_id).await? {
+            return Ok(Some(provider));
+        }
+        let query = json!({"projectId": project_id.to_string()});
+        let sort = json!({"createdAt": "ASC"});
+        Ok(self
+            .providers(query, Some(sort), 1)
+            .await?
+            .into_iter()
+            .next())
+    }
 }
 
 /// `log` as the row `LlmLogService.create` writes: only what the call set.

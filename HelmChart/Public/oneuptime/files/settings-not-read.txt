@@ -56,8 +56,8 @@ EXTERNAL_MCP_CONNECT_TIMEOUT_MS	Nothing in this release of OneUptime reads it.
 EXTERNAL_MCP_LIST_TIMEOUT_MS	Nothing in this release of OneUptime reads it.
 EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS	Nothing in this release of OneUptime reads it.
 FLUENT_LOGS_CONCURRENCY	Nothing in OneUptime read it.
-GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES	Nothing in this release of OneUptime reads it.
-GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES	Nothing in this release of OneUptime reads it.
+GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES	Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.
+GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES	Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.
 GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET	OneUptime does not send billing conversions to Google Analytics yet (#14695).
 GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY	OneUptime does not approve Google Cloud Marketplace accounts or entitlements, or report usage to Google Cloud, yet (#14512).
 GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME	OneUptime does not report usage to Google Cloud Marketplace yet (#14512).
