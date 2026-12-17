@@ -295,10 +295,11 @@ impl World {
             .await?;
         sqlx::query(
             r#"INSERT INTO "Domain" ("_id", "projectId", "domain", "domainVerificationText", "isVerified", "slug", "version")
-               VALUES ($1, $2, 'acme.test', 'verify', true, $3, 1)"#,
+               VALUES ($1, $2, 'acme.test', $3, true, $4, 1)"#,
         )
         .bind(self.apex_id)
         .bind(self.project_id)
+        .bind(format!("verify-{suffix}"))
         .bind(format!("domain-{suffix}"))
         .execute(&self.pool)
         .await?;
