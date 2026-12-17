@@ -25,9 +25,7 @@ use ou_domain_platform::security_data::{
     DATA_OBSERVABILITY_NOT_SERVED, DATA_PRODUCT_BADGE_NOT_SERVED, DATA_SECURITY_NOT_SERVED,
 };
 use ou_domain_platform::service_map_details::SERVICE_NAMES_READ;
-use ou_domain_platform::workspace_routes::{
-    ASK_TO_CONNECT_PERMISSION_MESSAGE, UNKNOWN_WORKSPACE,
-};
+use ou_domain_platform::workspace_routes::{ASK_TO_CONNECT_PERMISSION_MESSAGE, UNKNOWN_WORKSPACE};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use uuid::Uuid;
