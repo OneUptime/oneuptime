@@ -1065,11 +1065,13 @@ impl PgMonitorEvaluator {
         evaluated
     }
 
-    /// Applies a Probe Status evaluation (`connectedProbesCount`, `disconnectedProbesCount`,
-    /// `probesBehindCount`) to a `Probe Status` monitor.
-    pub async fn evaluate_probe_status(
+    /// Applies a Probe Status evaluation of one step - the step's probes and their counts
+    /// (`connectedProbeCount`, `disconnectedProbeCount`, `behindProbeCount`) - to a
+    /// `Probe Status` monitor, judged by that step's criteria (`MonitorResourceUtil.monitorResource`).
+    pub async fn evaluate_probe_status_step(
         &self,
         monitor_id: Uuid,
+        step_id: &str,
         response: &Value,
         now: DateTime<Utc>,
     ) -> Result<Evaluation, EvaluationError> {
@@ -1078,7 +1080,7 @@ impl PgMonitorEvaluator {
             .evaluate_typed_held(
                 monitor_id,
                 Some(monitor_type::PROBE_STATUS),
-                None,
+                Some(step_id),
                 response,
                 now,
                 &guard,

@@ -23,6 +23,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use ou_ai::{ProjectLlm, ProjectLlmRelay};
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
 use ou_billing::{
     BillingError, BillingProvider, BillingService, BillingSettings, BillingSubscription, Invoice,
@@ -1206,6 +1207,7 @@ pub fn register_model_hooks(
         workflow,
         ProjectBillingConfig::default(),
         keys::DEFAULT_ENCRYPTION_SECRET,
+        &ProjectLlmRelay::new(),
     )
 }
 
@@ -1215,11 +1217,13 @@ fn register_model_hooks_inner(
     workflow: &WorkflowHookDeps,
     project_billing: ProjectBillingConfig,
     encryption_secret: &str,
+    project_llm: &ProjectLlmRelay,
 ) -> Result<(), HookRegistryError> {
     ou_model_hooks::register_model_hooks(registry, deps)?;
     let mut incidents = ou_domain_incidents::hooks::IncidentsHookDeps::new(deps.billing_enabled)
         .with_encryption_secret(encryption_secret)
-        .with_workspace_messaging(deps.workspace_messaging.clone());
+        .with_workspace_messaging(deps.workspace_messaging.clone())
+        .with_project_llm(project_llm.clone());
     if let Some(pool) = &deps.postgres {
         incidents = incidents.with_postgres(pool.clone());
     }
@@ -1328,6 +1332,7 @@ pub struct AppDatabase {
     licensing: LicensingRelay,
     billing_provider: BillingProviderRelay,
     workspace_messaging: WorkspaceMessagingRelay,
+    project_llm: ProjectLlmRelay,
 }
 
 impl AppDatabase {
@@ -1386,12 +1391,14 @@ impl AppDatabase {
         let previous_encryption_secret = env.previous_encryption_secret();
         let mut hooks = PgHookRegistry::new();
         let workflow = workflow_hook_deps(env, &datastores.postgres);
+        let project_llm = ProjectLlmRelay::new();
         register_model_hooks_inner(
             &mut hooks,
             &deps,
             &workflow,
             project_billing,
             &encryption_secret,
+            &project_llm,
         )?;
         if billing_enabled {
             let billing_service = Arc::new(BillingService::new(
@@ -1505,6 +1512,7 @@ impl AppDatabase {
             licensing,
             billing_provider: billing_relay,
             workspace_messaging,
+            project_llm,
         })
     }
 
@@ -1558,6 +1566,12 @@ impl AppDatabase {
     /// relay used by `ProjectHooks` and pay-as-you-go CRUD gates.
     pub fn set_billing_provider(&self, provider: Arc<dyn BillingProvider>) {
         self.billing_provider.set(provider);
+    }
+
+    /// Hands the project's AI service to the model hooks: a new incident's or alert's
+    /// automatic investigation asks it whether today's AI budget still lets one be queued.
+    pub fn set_project_llm(&self, llm: Arc<dyn ProjectLlm>) {
+        self.project_llm.set(llm);
     }
 
     /// The shared [`WorkspaceMessagingRelay`] filled with [`LiveWorkspaceMessaging`]
