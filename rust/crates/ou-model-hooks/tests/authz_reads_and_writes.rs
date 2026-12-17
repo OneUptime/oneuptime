@@ -22,7 +22,9 @@ use http::{Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{BaseApiConfig, BaseApiRouter, PgAuthResolver, PgAuthSettings};
-use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+};
 use ou_model_hooks::email_rollup::{EMAIL_ROLLUP_BATCH_REFUSAL, EMAIL_ROLLUP_ITEM_REFUSAL};
 use ou_model_hooks::telemetry_exception_activity::NAME_THE_EXCEPTION_MESSAGE;
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
@@ -1124,15 +1126,27 @@ async fn an_slo_owner_is_of_the_slos_project_and_its_adding_and_removing_is_in_t
         assert_eq!(body["error"], json!(message), "{body}");
     };
 
-    // Another project's SLO, someone who is not a member, another project's team.
+    // Another project's SLO: a person is told as of any record they may not read, before the
+    // owners' own check, which holds what OneUptime itself writes.
+    let on_foreign_slo = json!({ "projectId": project.to_string(), "serviceLevelObjectiveId": foreign_slo.to_string(), "userId": owner.to_string() });
     refused(
-        create(
-            users,
-            json!({ "projectId": project.to_string(), "serviceLevelObjectiveId": foreign_slo.to_string(), "userId": owner.to_string() }),
-        )
-        .await?,
-        format!("This SLO owner user references Service Level Objectives that do not exist in this project: \"{foreign_slo}\". Please pick SLOs from this project and try again."),
+        create(users, on_foreign_slo.clone()).await?,
+        format!("This service level objective user owner references records that are not in this project: Service Level Objective \"{foreign_slo}\". Please pick values from this project and try again."),
     );
+    let by_oneuptime = api
+        .service
+        .create(
+            table("ServiceLevelObjectiveOwnerUser")?,
+            row(on_foreign_slo),
+            &InteractionProps::root(),
+            vec![],
+        )
+        .await;
+    assert_eq!(
+        by_oneuptime.map(|created| created.record),
+        Err(DbError::BadData(format!("This SLO owner user references Service Level Objectives that do not exist in this project: \"{foreign_slo}\". Please pick SLOs from this project and try again.")))
+    );
+    // Someone who is not a member, another project's team.
     refused(
         create(
             users,
