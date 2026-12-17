@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_ai::code_fix::github_deliveries::GitHubDeliveries;
 use ou_ai::code_fix::github_run_outcome_sweep::{self, GitHubRunOutcomeSweep};
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::code_fix::pull_request_sync::{PullRequestSync, SYNC_PULL_REQUEST_STATES_JOB_NAME};
@@ -413,13 +414,8 @@ pub async fn start_with_auth(
     // run no longer needs them, through the repository's connection and the egress guard,
     // as the server reaches GitLab (private addresses kept out where it keeps them out).
     let mut egress_warnings = Vec::new();
-    let block_private = crate::billing_enabled(env)
-        || env.parse_switch(
-            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
-            false,
-            false,
-            &mut egress_warnings,
-        );
+    let block_private =
+        crate::features::code_hosts_block_private_addresses(env, &mut egress_warnings);
     for warning in &egress_warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
@@ -1092,6 +1088,10 @@ fn pull_request_sync(composition: &Composition) -> PullRequestSync {
     .with_code_hosts(CodeHosts::guarded(
         composition.database.service(),
         block_private,
+    ))
+    // Where the GitHub App's webhooks arrive, its pull requests are read once a day.
+    .with_deliveries(GitHubDeliveries::new(
+        composition.datastores.cache_backend(),
     ));
     if let Some(github_app) = ou_ai::GitHubApp::from_settings(
         env.get_non_empty("GITHUB_APP_ID").as_deref(),

@@ -25,6 +25,7 @@ pub mod ai_events;
 pub mod assets;
 pub mod auth;
 pub mod boot;
+pub mod code_webhooks;
 pub mod core_domain;
 pub mod database;
 pub mod datastores;

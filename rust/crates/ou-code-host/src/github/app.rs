@@ -227,6 +227,27 @@ impl fmt::Debug for InstallationToken {
     }
 }
 
+/// GitHub's own slug rule, applied to an App's display name (`slugifyAppName`): lower case,
+/// every run of other characters than letters and digits one hyphen, none at the ends. None
+/// for a name that says nothing.
+pub fn slugify_app_name(name: &str) -> Option<String> {
+    let mut slug = String::new();
+    for character in name.trim().chars() {
+        if character.is_ascii_alphanumeric() {
+            slug.push(character.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    (!slug.is_empty()).then(|| slug.to_string())
+}
+
+/// The login GitHub attributes the App's own comments to (`toBotLogin`).
+pub fn bot_login(app_slug: &str) -> String {
+    format!("{}[bot]", app_slug.to_lowercase())
+}
+
 /// The OneUptime GitHub App, as this server signs and asks as it.
 #[derive(Clone)]
 pub struct GitHubApp {
@@ -280,6 +301,33 @@ impl GitHubApp {
     pub fn with_api_base(mut self, api_base: impl Into<String>) -> Self {
         self.api_base = api_base.into().trim_end_matches('/').to_string();
         self
+    }
+
+    /// The name GitHub knows the App by (`GET /app`'s `slug`): what people type after the
+    /// "@", and what its bot login is named after. Asked of GitHub rather than read from
+    /// `GITHUB_APP_NAME`, which holds the App's display name.
+    pub async fn read_slug(&self) -> Result<Option<String>, GitHubAppError> {
+        let jwt = self.app_jwt()?;
+        let answer = self
+            .send(
+                self.http()?
+                    .get(format!("{}/app", self.api_base))
+                    .bearer_auth(jwt),
+                "OneUptime asked GitHub for its GitHub App's name, and",
+            )
+            .await?;
+        if !answer.is_success() {
+            return Err(GitHubAppError::Failed(format!(
+                "GitHub did not answer the GitHub App's name. {}",
+                answer.describe()
+            )));
+        }
+        Ok(answer
+            .body
+            .get("slug")
+            .and_then(Value::as_str)
+            .filter(|slug| !slug.is_empty())
+            .map(str::to_string))
     }
 
     fn http(&self) -> Result<&reqwest::Client, GitHubAppError> {

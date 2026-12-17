@@ -52,6 +52,7 @@ use super::{
     answer, assert_authenticated_project_member, body_of, caller, next_err, read_id, request_id_of,
     wire, CodeTaskApiState,
 };
+use crate::code_fix::task_number::next_task_number;
 
 /// `CODE_TASK_BUSY_MESSAGE`.
 pub const CODE_TASK_BUSY_MESSAGE: &str =
@@ -331,30 +332,6 @@ impl TaskRuns<'_> {
         })
     }
 
-    /// The project's next task number (`ProjectService.incrementAndGetAIRunCounter`), in one
-    /// statement. Best-effort, as Node's: a task that cannot be numbered is created
-    /// unnumbered, and stays fully usable.
-    async fn next_task_number(&self) -> Option<i32> {
-        let counted: Result<Option<i32>, sqlx::Error> = sqlx::query_scalar(
-            "UPDATE \"Project\" SET \"aiRunCounter\" = COALESCE(\"aiRunCounter\", 0) + 1 \
-             WHERE \"_id\" = $1 RETURNING \"aiRunCounter\"",
-        )
-        .bind(self.project_id)
-        .fetch_optional(&self.state.pool)
-        .await;
-        match counted {
-            Ok(number) => number,
-            Err(error) => {
-                tracing::error!(
-                    project_id = %self.project_id,
-                    error = %error,
-                    "could not allocate a task number for a code-fix run; creating it unnumbered"
-                );
-                None
-            }
-        }
-    }
-
     /// Adds what a reply carries to its task (`addCarriedRecords`): appended in one statement,
     /// only those the task does not carry yet.
     async fn carry_on_task(
@@ -441,7 +418,7 @@ impl TaskRuns<'_> {
                 self.carry_on_task(task_id, &incidents, &alerts).await?;
                 None
             }
-            None => self.next_task_number().await,
+            None => next_task_number(&self.state.pool, self.project_id).await,
         };
         let id = Uuid::new_v4();
         let list = |ids: &[String]| (!ids.is_empty()).then(|| SqlJson(json!(ids)));
