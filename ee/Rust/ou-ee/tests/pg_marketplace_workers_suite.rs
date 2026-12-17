@@ -1476,10 +1476,11 @@ async fn execute_all_21_enterprise_worker_jobs_and_product_branding() -> TestRes
     };
     assert!(mp_exec.execute(&UNKNOWN_SPEC, &wctx_mp).await.is_err());
 
+    // OneUptime Cloud, where the license notifications run, with a database that is gone.
     let closed_job_ctx = Arc::new(EnterpriseJobContext::new(
         closed_pool().await,
         None,
-        EnvSource::new(),
+        EnvSource::from_pairs([("BILLING_ENABLED", "true")]),
         mp_ctx.license.clone(),
         mp_ctx.session_lengths.clone(),
         mp_ctx.audit_recorder.clone(),

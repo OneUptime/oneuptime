@@ -13,10 +13,12 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use base64::Engine as _;
+use ou_ai::code_fix::github_deliveries::GitHubDeliveries;
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::code_fix::pull_request_sync::{PullRequestSync, SyncReport};
 use ou_ai::store::{AiPipelineStore, AiRunRecord, PgAiPipelinesStore, PullRequestRecord};
 use ou_ai::GitHubApp;
+use ou_cache::LocalCacheBackend;
 use ou_code_host::hosts::http::UnguardedTransportForTests;
 use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use parking_lot::Mutex;
@@ -803,6 +805,42 @@ async fn ci_red_green_and_pending_are_written_with_the_line_the_runs_activity_sh
     for (id, run_id) in pull_requests.iter().filter(|(id, _)| id != pending_id) {
         assert_eq!(h.progress_lines(run_id).await?.len(), 1, "{id}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn where_githubs_webhooks_arrive_a_pull_request_is_read_once_a_day() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let github = FakeGitHub::default();
+    let deliveries = GitHubDeliveries::new(Arc::new(LocalCacheBackend::new(100)));
+    let sync = h
+        .sync(Some(github.serve().await?))
+        .with_deliveries(deliveries.clone());
+    let repository = h.github_repository("web", INSTALLATION).await?;
+    let run_id = h.run("FixException", None).await?;
+    let id = h
+        .opened(Uuid::new_v4(), &run_id, repository, "web", 41)
+        .await?;
+    github.pull_request(
+        "acme/web",
+        41,
+        json!({ "state": "open", "merged_at": null }),
+    );
+    github.checks(&branch_of(&run_id), vec![completed("success")]);
+
+    // None came from the installation: read on every run.
+    assert_eq!(h.sweep(&sync).await?.read, 1);
+    let next = h.row(id).await?.next_sync_at;
+    assert!(next.is_some_and(|at| at < chrono::Utc::now() + chrono::Duration::hours(1)));
+
+    // One did: a day later, as the webhook says when it changes.
+    deliveries.mark_pull_request(INSTALLATION).await;
+    h.half_an_hour_later().await?;
+    assert_eq!(h.sweep(&sync).await?.read, 1);
+    let next = h.row(id).await?.next_sync_at;
+    assert!(next.is_some_and(|at| at > chrono::Utc::now() + chrono::Duration::hours(23)));
     Ok(())
 }
 

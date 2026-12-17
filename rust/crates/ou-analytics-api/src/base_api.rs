@@ -1254,15 +1254,6 @@ async fn resolve_metric_routing_hints(
     if req.aggregate_column_name != "value" || req.aggregation_type.percentile_level().is_some() {
         return MetricRoutingHints::default();
     }
-    // Skip lookup when top_k disables distribution-scalar routing and MVs aren't eligible.
-    let mv_possible = req.group_by_attribute_keys.is_empty()
-        && req.aggregation_timestamp_column_name == "time"
-        && !(req.top_k.is_some() && !req.group_by.is_empty())
-        && req.query.contains_key("time");
-    if req.top_k.is_some() && !mv_possible {
-        return MetricRoutingHints::default();
-    }
-
     let Some(project_id) = extract_project_id_from_query(&req.query) else {
         return MetricRoutingHints::default();
     };

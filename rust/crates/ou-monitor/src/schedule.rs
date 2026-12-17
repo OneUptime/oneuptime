@@ -442,6 +442,26 @@ fn parse_num_part(part: &str, min: u32, max: u32) -> Option<BTreeSet<u32>> {
     Some(out)
 }
 
+/// How long a monitor with this interval goes between checks, at most, in ms: the longest
+/// gap between its next six runs from `now` (`CronTab.getIntervalInSeconds`, as
+/// `MonitorProbeSchedules.getIntervalInMs` reads an interval). `None` for an interval no
+/// run can be read from.
+pub fn interval_in_ms(monitoring_interval: &str, now: DateTime<Utc>) -> Option<i64> {
+    let cron = normalize_interval(monitoring_interval)
+        .unwrap_or_else(|| monitoring_interval.trim().to_string());
+    let mut runs = Vec::with_capacity(6);
+    let mut at = now;
+    for _ in 0..6 {
+        at = next_execution(&cron, at)?;
+        runs.push(at);
+    }
+    let longest = runs
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).num_milliseconds())
+        .max()?;
+    (longest > 0).then_some(longest)
+}
+
 /// `value` as the cron expression it stands for, or `None` when it is empty or
 /// no cadence OneUptime reads (`MonitoringIntervalUtil.toCronOrNull`).
 pub fn normalize_interval(value: &str) -> Option<String> {
@@ -682,6 +702,16 @@ impl MonitorProbeSchedules {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_interval_is_the_longest_gap_between_its_next_runs() {
+        let now = Utc::now();
+        assert_eq!(interval_in_ms("* * * * *", now), Some(60_000));
+        assert_eq!(interval_in_ms("*/5 * * * *", now), Some(300_000));
+        // Twice an hour, unevenly: the longer gap.
+        assert_eq!(interval_in_ms("0,10 * * * *", now), Some(50 * 60_000));
+        assert_eq!(interval_in_ms("not a cadence", now), None);
+    }
     use chrono::TimeZone;
 
     fn at(h: u32, m: u32, s: u32) -> DateTime<Utc> {
