@@ -24,7 +24,7 @@ use ou_auth::session_length::{SessionEndReason, SessionLengthRule, SessionLength
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::session_audit::{SessionAuditAction, SessionAuditEvent, SessionOwner};
 use ou_db_pg::{
-    find_table, AuditEvent, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
+    find_table, AuditEmitter, AuditEvent, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
     SqlxPgExecutor, UpdateBy,
 };
 use ou_ee::governance::{
@@ -571,7 +571,7 @@ async fn audit_log_enrichment_redaction_project_hook_and_sso_session_timeout() -
     let license = make_license(true)?;
     let recorder = Arc::new(PgAuditLogRecorder::new(
         pool.clone(),
-        ch,
+        ch.clone(),
         Arc::clone(&license),
         false,
     ));

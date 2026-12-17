@@ -1008,13 +1008,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked the match criteria and patterns, published matching monitors on the page on save, and on delete handed them to the remaining rules.",
     },
     NotPortedHook {
-        table: "StatusPagePrivateUserSession",
-        when: &[When::Update],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Recorded each revoked status page reader session's end, with reason and address, in the project's audit log.",
-    },
-    NotPortedHook {
         table: "StatusPageSubscriberNotificationTemplate",
         when: &[When::Create, When::Update],
         gap: Gap::NotRun,
@@ -1083,13 +1076,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14525,
         missing: "Wrote feed lines for failed, unanswered or repeated notifications, kept the step's channel list, refreshed the chat message and re-checked undelivered levels.",
-    },
-    NotPortedHook {
-        table: "UserSession",
-        when: &[When::Update],
-        gap: Gap::Partial,
-        issue: 14521,
-        missing: "Wrote the audit log entries of sessions revoked through the API, saying whose each was, how it signed in, why and when it ended.",
     },
     NotPortedHook {
         table: "VMwareHealthRuleOverride",
