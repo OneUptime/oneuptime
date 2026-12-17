@@ -82,6 +82,14 @@ pub const ONEUPTIME_LABEL_ATTRIBUTE_PREFIX: &str = "oneuptime.label.";
 pub const SERVICE_RESOLUTION_CACHE_NAMESPACE: &str = "service-resolution";
 /// The namespace of the shared cache's non-service resource resolutions.
 pub const RESOURCE_RESOLUTION_CACHE_NAMESPACE: &str = "resource-resolution";
+/// `INSTANCE_RESIGHTING_WINDOW_MINUTES`: a serverless function's instance seen again
+/// within this many minutes is not written again. Below the maintenance fence's 5
+/// minutes, so every sighting the fence lets through moves `lastSeenAt` on; it holds back
+/// only what a fence that lets more through would add (the shared cache unavailable, a
+/// second replica). Far inside the stale threshold (`SERVERLESS_INSTANCE_STALE_MINUTES`,
+/// at least 10), so it never ages a live instance out.
+pub const SERVERLESS_INSTANCE_RESIGHTING_WINDOW_MINUTES: i32 = 4;
+
 /// Maintenance fence TTL for per-entity `lastSeenAt` and label promotion (5 minutes).
 const MAINTENANCE_FENCE_TTL: Duration = Duration::from_secs(5 * 60);
 const MAINTENANCE_FENCE_MAX_ENTRIES: u64 = 20_000;
@@ -651,6 +659,16 @@ pub trait TelemetryServiceStore: Send + Sync {
     /// (`TelemetryUtil.indexMetricNameServiceNameMap`).
     async fn index_metrics(&self, _project_id: &str, _metrics: &[MetricTypeEntry]) {}
 
+    /// Best-effort: a serverless function's instance was seen now
+    /// (`ServerlessFunctionInstanceService.recordInstance`).
+    async fn record_serverless_instance(
+        &self,
+        _project_id: &str,
+        _serverless_function_id: &str,
+        _instance_name: &str,
+    ) {
+    }
+
     /// Underlying PostgreSQL pool when this store is backed by PostgreSQL.
     fn pg_pool(&self) -> Option<&PgPool> {
         None
@@ -751,6 +769,38 @@ fn store_error(err: sqlx::Error) -> ServiceResolutionError {
 
 #[async_trait]
 impl TelemetryServiceStore for PgTelemetryServiceStore {
+    async fn record_serverless_instance(
+        &self,
+        project_id: &str,
+        serverless_function_id: &str,
+        instance_name: &str,
+    ) {
+        // A row seen again within the resighting window is not written again.
+        let result = sqlx::query(
+            r#"INSERT INTO "ServerlessFunctionInstance" AS i
+                 ("projectId", "serverlessFunctionId", "instanceName", "lastSeenAt",
+                  "version", "createdByActorType")
+               VALUES ($1::uuid, $2::uuid, $3, now(), 1, 'System')
+               ON CONFLICT ("projectId", "serverlessFunctionId", "instanceName")
+               DO UPDATE SET "lastSeenAt" = EXCLUDED."lastSeenAt",
+                 "updatedAt" = now(),
+                 "version" = i."version" + 1
+               WHERE i."lastSeenAt" < EXCLUDED."lastSeenAt" - make_interval(mins => $4::int)"#,
+        )
+        .bind(project_id)
+        .bind(serverless_function_id)
+        .bind(crate::inventory::short_text(instance_name))
+        .bind(SERVERLESS_INSTANCE_RESIGHTING_WINDOW_MINUTES)
+        .execute(&self.pool)
+        .await;
+        if let Err(err) = result {
+            tracing::warn!(
+                error = %err,
+                "ServerlessFunctionInstanceService.recordInstance failed"
+            );
+        }
+    }
+
     async fn find_service(
         &self,
         project_id: &str,
@@ -1404,8 +1454,56 @@ impl TelemetryServiceResolver {
 
     /// Resolves the primary entity (`Service`, `RumApplication`, `KubernetesCluster`,
     /// `DockerHost`, `PodmanHost`, `Host`, or `Unknown`) together with its retention
-    /// overrides, and runs fenced best-effort `lastSeenAt` + `oneuptime.label.*` maintenance.
+    /// overrides, and runs fenced best-effort `lastSeenAt` + `oneuptime.label.*` maintenance,
+    /// and records the serverless function instance the resource names (#14502).
     pub async fn resolve_primary_entity(
+        &self,
+        project_id: &str,
+        attributes: &[KeyValue],
+        filing: &RequestFiling<'_>,
+        signal: Option<TelemetryPillar>,
+    ) -> Result<ResolvedPrimaryEntity, ServiceResolutionError> {
+        let resolved = self
+            .resolve_primary_entity_and_parents(project_id, attributes, filing, signal)
+            .await?;
+        self.record_serverless_instance(project_id, attributes, &resolved.infra_ids)
+            .await;
+        Ok(resolved)
+    }
+
+    /// Node's live inventory of a function's instances (`autoDiscoverServerless`): the
+    /// instance a resource names (`faas.instance`, trimmed) is recorded under the
+    /// function the resolver found, at most once a fence window per instance
+    /// (`serverless-fn-instance`).
+    async fn record_serverless_instance(
+        &self,
+        project_id: &str,
+        attributes: &[KeyValue],
+        infra_ids: &std::collections::BTreeMap<NonServiceResourceKind, String>,
+    ) {
+        let Some(function_id) = infra_ids
+            .get(&NonServiceResourceKind::ServerlessFunction)
+            .filter(|id| !id.is_empty())
+        else {
+            return;
+        };
+        let Some(instance) = string_attribute(attributes, "faas.instance") else {
+            return;
+        };
+        let fence_id = format!("{function_id}:{instance}");
+        if !self
+            .claim_maintenance_fence("serverless-fn-instance", &fence_id, None)
+            .await
+        {
+            return;
+        }
+        self.store
+            .record_serverless_instance(project_id, function_id, instance)
+            .await;
+    }
+
+    /// [`Self::resolve_primary_entity`] without the instances it records.
+    async fn resolve_primary_entity_and_parents(
         &self,
         project_id: &str,
         attributes: &[KeyValue],
