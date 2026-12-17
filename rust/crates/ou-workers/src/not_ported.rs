@@ -398,11 +398,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14399,
         "Emails the week's findings, scores and a newer release when there is something to say; Node also said what runs out within 30 days at its rate.",
     ),
-    partial(
-        "Kubernetes:CleanupStaleResources",
-        14440,
-        "Archives stale resources, but does not mark the inventory changed, so compliance is not scored again.",
-    ),
     not_run(
         "Kubernetes:RefreshComplianceSummaries",
         14503,
