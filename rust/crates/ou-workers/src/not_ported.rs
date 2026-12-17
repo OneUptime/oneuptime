@@ -644,29 +644,9 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Told probe owners, or else project owners, about custom probes a major release behind; the job here only counted probes.",
     ),
     partial(
-        "Rum:FinalizeEndedSessions",
-        14517,
-        "Seals ended sessions without their trace and exception links and without checking erasures, under a seal reason Node did not use.",
-    ),
-    partial(
-        "Rum:FinalizeSessions",
-        14517,
-        "Seals idle sessions without their trace and exception links and without checking erasures.",
-    ),
-    partial(
-        "Rum:ProcessSessionErasureRequests",
-        14517,
-        "Rejects every erasure request the dashboard makes, by session, user, date range or app, as unsupported.",
-    ),
-    partial(
         "Rum:PublishSessionReplayBudgetMetrics",
         14517,
         "Posts app monthly use under its own metric names; Node posted project daily and app monthly use and percent from the ingest counters.",
-    ),
-    partial(
-        "Rum:SweepNeverFinalizedSessions",
-        14517,
-        "Seals abandoned sessions, but labels those with recordings with a seal reason Node did not use.",
     ),
     partial(
         "ScheduledMaintenance:RefreshExternalCalendars",
@@ -837,11 +817,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "ServerSending:CheckServerCredentials",
         14399,
         "Checks the Twilio, Telegram and WhatsApp credentials only, every run; Node also checked each email provider, when due, and kept the results apart from sends.",
-    ),
-    not_run(
-        "ShownImages:RecordMissedDuringUpgrade",
-        14508,
-        "Recorded the images shown by every record updated during the upgrade, page by page; the job here read 500 rows per table and then marked the work done.",
     ),
     not_run(
         "SignInSettingsCleared:SendEmail",
