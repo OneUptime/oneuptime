@@ -1,8 +1,8 @@
 //! Live PostgreSQL + ClickHouse + Valkey integration tests for Wave 3E:
 //! - `#14477`: Real Data Security content scanning (live PG PII detection, finding &
 //!   issue creation, `Succeeded` status, skipping probe-owned stores & disabled settings,
-//!   honest `Failed` status for unsupported engines) and Data Observability table health
-//!   collection (real PG `DataAsset` rowCount/sizeInBytes, `Collected` status).
+//!   honest `Failed` status for unsupported engines). Data Observability's collection is
+//!   `tests/data_observability/collection.rs`.
 //! - `#14461`: Unified SLO evaluator across Monitor Uptime (with non-operational
 //!   Degraded downtime fallback), Request Success/Latency (`SpanItemV3` -> `SloHistory`),
 //!   Metric (`MetricItemV3`), Calendar Month timezone, multi-window burn-rate alert
@@ -13,6 +13,7 @@
 //!   erasure (`RumSessionErasureRequest`) is `ou-telemetry-jobs`' (`rum::erasure`),
 //!   tested there.
 
+use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_crypto::encrypt;
@@ -21,10 +22,13 @@ use ou_db_ch::{
     ClickHouseBaseline, ClickHouseClient, ClickHouseConfig, ClusterTarget,
 };
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_incidents::hooks::{
+    register_model_hooks as register_record_hooks, IncidentsHookDeps,
+};
+use ou_domain_platform::data_observability::collection::DatabaseHostGuard;
 use ou_domain_platform::data_observability::store_scanner::{
-    classify_sensitive_value, collect_due_table_health_stores, collect_single_table_health_store,
-    scan_due_data_stores, scan_single_data_store, SCAN_STATUS_FAILED, SCAN_STATUS_SKIPPED,
-    SCAN_STATUS_SUCCEEDED, TABLE_HEALTH_STATUS_COLLECTED, TABLE_HEALTH_STATUS_FAILED,
+    classify_sensitive_value, scan_due_data_stores, scan_single_data_store,
+    server_database_host_guard, SCAN_STATUS_FAILED, SCAN_STATUS_SKIPPED, SCAN_STATUS_SUCCEEDED,
 };
 use ou_domain_platform::privacy_erasure::{
     process_security_user_erasure_requests, requeue_falsely_completed_user_erasure_requests,
@@ -32,6 +36,8 @@ use ou_domain_platform::privacy_erasure::{
 use ou_domain_platform::security_data_hooks::security_record_hooks::get_erasure_tokens;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::slo_evaluator::evaluate_single_slo;
+use ou_jobs::PgJobQueue;
+use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
 use ou_workers::ExecutorDeps;
 use serde_json::json;
@@ -42,6 +48,18 @@ use uuid::Uuid;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const TEST_SECRET: &str = "wave3e-secret-key-0123456789abcdef";
+
+/// The test's customer database is on the loopback the egress guard keeps every worker off: a
+/// test lets it through, as a probe's network would.
+#[derive(Debug)]
+struct ThisMachine;
+
+#[async_trait]
+impl DatabaseHostGuard for ThisMachine {
+    async fn refusal(&self, _host: &str) -> Option<String> {
+        None
+    }
+}
 
 fn ch_client_for(db: &TestClickHouseDatabase) -> TestResult<ClickHouseClient> {
     let srv = db.server();
@@ -173,6 +191,37 @@ fn build_deps(pool: PgPool, ch: Option<ClickHouseClient>) -> TestResult<Executor
     Ok(deps)
 }
 
+/// [`build_deps`], with the hooks the server composes ahead of this crate's: the base model
+/// hooks and the incidents' and alerts' own, through which the SLO evaluation raises what its
+/// burn rate rules and policy tiers raise.
+async fn build_slo_deps(pool: PgPool, ch: ClickHouseClient) -> TestResult<ExecutorDeps> {
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let mut hooks = PgHookRegistry::new();
+    register_base_model_hooks(
+        &mut hooks,
+        &ModelHookDeps::default().with_postgres(pool.clone()),
+    )?;
+    register_record_hooks(
+        &mut hooks,
+        &IncidentsHookDeps::default()
+            .with_postgres(pool.clone())
+            .with_encryption_secret(TEST_SECRET),
+    )?;
+    register_model_hooks(
+        &mut hooks,
+        &SecurityDataHookDeps::new(Some(pool.clone()), None),
+    )?;
+    let svc = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: TEST_SECRET.to_string(),
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ));
+    Ok(ExecutorDeps::new(pool, svc, Arc::new(LocalCacheBackend::new(1024))).with_clickhouse(ch))
+}
+
 async fn seed_project(pool: &PgPool) -> TestResult<Uuid> {
     let pid = Uuid::new_v4();
     sqlx::query(
@@ -264,8 +313,21 @@ async fn wave3e_data_security_and_observability_live_pg_scan_and_guards() -> Tes
     .execute(&pool)
     .await?;
 
+    // The server never connects to its own machine: the scan says why, and reads nothing.
+    let server_guard = server_database_host_guard(&deps);
+    let refused = scan_single_data_store(&deps, &server_guard, project_id, live_store_id).await?;
+    assert_eq!(refused.status, SCAN_STATUS_FAILED);
+    assert!(
+        refused
+            .message
+            .as_deref()
+            .is_some_and(|why| why.contains("is not allowed")),
+        "{refused:?}"
+    );
+    assert_eq!((refused.objects_read, refused.findings_found), (0, 0));
+
     // 1. Live PG content scan finds real email + SSN + credit card and sets `Succeeded` (never `Completed`)!
-    let scan_out = scan_single_data_store(&deps, project_id, live_store_id).await?;
+    let scan_out = scan_single_data_store(&deps, &ThisMachine, project_id, live_store_id).await?;
     assert_eq!(scan_out.status, SCAN_STATUS_SUCCEEDED);
     assert!(scan_out.findings_found >= 3);
 
@@ -285,31 +347,14 @@ async fn wave3e_data_security_and_observability_live_pg_scan_and_guards() -> Tes
     assert!(store_after.try_get::<i32, _>("openIssueCount")? >= 1);
 
     // 2. Probe-owned store MUST be skipped (never hijacked!)
-    let probe_scan = scan_single_data_store(&deps, project_id, probe_store_id).await?;
+    let probe_scan =
+        scan_single_data_store(&deps, &ThisMachine, project_id, probe_store_id).await?;
     assert_eq!(probe_scan.status, SCAN_STATUS_SKIPPED);
-    let probe_health = collect_single_table_health_store(&deps, project_id, probe_store_id).await?;
-    assert_eq!(probe_health.status, SCAN_STATUS_SKIPPED);
 
     // 3. Unsupported store (S3 without connector) MUST mark `Failed` (never fake `Completed` / `Healthy`)!
-    let s3_scan = scan_single_data_store(&deps, project_id, unsupported_store_id).await?;
+    let s3_scan =
+        scan_single_data_store(&deps, &ThisMachine, project_id, unsupported_store_id).await?;
     assert_eq!(s3_scan.status, SCAN_STATUS_FAILED);
-    let s3_health =
-        collect_single_table_health_store(&deps, project_id, unsupported_store_id).await?;
-    assert_eq!(s3_health.status, TABLE_HEALTH_STATUS_FAILED);
-
-    // 4. Live PG table health collection reads real `customer_records` into `DataAsset` and sets `Collected`!
-    let health_out = collect_single_table_health_store(&deps, project_id, live_store_id).await?;
-    assert_eq!(health_out.status, TABLE_HEALTH_STATUS_COLLECTED);
-    assert!(health_out.assets_collected >= 1);
-    let asset_row = sqlx::query(
-        r#"SELECT "columnCount", "sizeInBytes" FROM "DataAsset"
-           WHERE "dataStoreId" = $1 AND "name" = 'customer_records'"#,
-    )
-    .bind(live_store_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(asset_row.try_get::<i32, _>("columnCount")?, 4);
-    assert!(asset_row.try_get::<i64, _>("sizeInBytes")? > 0);
 
     // 5. Project DataSecuritySetting.isContentScanEnabled = false skips cleanly
     sqlx::query(
@@ -322,12 +367,12 @@ async fn wave3e_data_security_and_observability_live_pg_scan_and_guards() -> Tes
     .bind(project_id)
     .execute(&pool)
     .await?;
-    let disabled_scan = scan_single_data_store(&deps, project_id, live_store_id).await?;
+    let disabled_scan =
+        scan_single_data_store(&deps, &ThisMachine, project_id, live_store_id).await?;
     assert_eq!(disabled_scan.status, SCAN_STATUS_SKIPPED);
 
     // Verify due sweeps execute without error
-    let _ = scan_due_data_stores(&deps).await?;
-    let _ = collect_due_table_health_stores(&deps).await?;
+    let _ = scan_due_data_stores(&deps, &server_guard).await?;
     Ok(())
 }
 
@@ -343,7 +388,7 @@ async fn wave3e_unified_slo_evaluator_all_sli_types_burn_alerts_and_policy_tiers
     };
     let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
     let project_id = seed_project(&pool).await?;
-    let deps = build_deps(pool.clone(), Some(ch.clone()))?;
+    let deps = build_slo_deps(pool.clone(), ch.clone()).await?;
 
     // Seed AlertStates (Created, Resolved) + AlertSeverity + MonitorStatuses (Operational, Degraded)
     let alert_created_state = Uuid::new_v4();

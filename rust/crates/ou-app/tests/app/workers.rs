@@ -109,6 +109,17 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
             "{ported}: {info}"
         );
     }
+    // So do the custom domains' fifteen certificate jobs (#14509).
+    for ported in ou_domain_core::custom_domain_certificates::jobs::job_names() {
+        assert!(
+            !jobs
+                .runtime
+                .unported_jobs()
+                .iter()
+                .any(|job| job.job_name == ported),
+            "{ported}: {info}"
+        );
+    }
     // MonitorIngest, TelemetryMonitorEvaluation, Workflow, Runbook, and all 6
     // background consumer queues are worked via also_work and registered.
     for queue_name in [
