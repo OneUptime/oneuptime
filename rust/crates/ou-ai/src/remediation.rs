@@ -1,19 +1,21 @@
 //! Auto-Remediation execution, plan fingerprinting, two-approver policy,
-//! zero-LLM & AI-assisted rule engine (`AutoRemediationRuleEngineService.ts`),
-//! and adaptive autonomy policy (`#14463` Findings 2, 3, 5, 7).
+//! and zero-LLM & AI-assisted rule engine (`AutoRemediationRuleEngineService.ts`)
+//! (`#14463` Findings 2, 3, 5).
 
-use crate::pipelines::GitOpsInspector;
-use crate::toolbox::{
-    enqueue_kubectl_job, enqueue_resource_command_job, EnqueueKubectlJobRequest,
-    EnqueueResourceCommandJobRequest,
-};
+use crate::auto_remediation::approval::{fix_not_found, Approver};
+use crate::auto_remediation::command_access::denied;
+use crate::auto_remediation::command_plan::CommandPlan;
+use crate::auto_remediation::runbook_start::{start_runbook, RunbookStart};
+use crate::auto_remediation::suggestion::Subject;
+use crate::AiError;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_db_pg::DbError;
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_telemetry::exception::sha256_hex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
-use std::collections::HashMap;
 use uuid::Uuid;
 
 /// Exact hex length of Node's `REMEDIATION_PLAN_FINGERPRINT_LENGTH`.
@@ -34,13 +36,6 @@ pub const PLAN_CHANGED_MESSAGE: &str = "This fix changed since it was shown to y
 /// Node's message when the same user attempts to be both first and second approver.
 pub const ALREADY_APPROVED_FIRST_MESSAGE: &str =
     "You already gave the first approval for this fix. A different team member must give the second approval.";
-
-/// Node's adaptive autonomy thresholds (`AdaptiveAutonomyPolicy.ts:52-63`).
-pub const ADAPTIVE_AUTONOMY_MIN_SETTLED_RUNS: u64 = 5;
-/// Demote when verified share is strictly below 60%.
-pub const ADAPTIVE_AUTONOMY_MIN_VERIFIED_RATIO: f64 = 0.60;
-/// Cooldown after a demotion before evaluating again (24 hours).
-pub const ADAPTIVE_AUTONOMY_COOLDOWN_HOURS: i64 = 24;
 
 // ============================================================================
 // Plan Fingerprint & Two-Approver Policy
@@ -199,8 +194,8 @@ pub fn compute_approval_step(
 // Runbook Execution & Approved Plan Execution on PostgreSQL
 // ============================================================================
 
-/// Creates a real `"RunbookExecution"` row in PostgreSQL with snapshotted ordered
-/// `stepExecutions` and enqueues `"Runbook:Execute"` onto `"ou_jobs"` queue `"Runbook"`.
+/// Starts the runbook `runbook_id` of the project ([`start_runbook`]): its run, or why there is
+/// none.
 pub async fn start_runbook_execution_in_pg(
     pool: &PgPool,
     project_id: Uuid,
@@ -210,123 +205,25 @@ pub async fn start_runbook_execution_in_pg(
     trigger_type: &str,
     triggered_by_user_id: Option<Uuid>,
 ) -> Result<Uuid, String> {
-    let row = sqlx::query(
-        r#"SELECT "name", "steps", COALESCE("isEnabled", TRUE) AS "isEnabled"
-           FROM "Runbook"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(runbook_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| format!("failed to load runbook {runbook_id}: {e}"))?;
-
-    let Some(row) = row else {
-        return Err(format!("Runbook '{runbook_id}' not found in project."));
-    };
-    let name: String = row
-        .try_get::<Option<String>, _>("name")
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| "Runbook".to_string());
-    let steps: Option<Value> = row.try_get("steps").ok().flatten();
-    let step_executions = build_step_executions_snapshot(steps.as_ref());
-
-    let now = Utc::now();
-    let exec_id = Uuid::new_v4();
-    let name_snap: String = name.chars().take(100).collect();
-    let stuck_after = now + ChronoDuration::minutes(10);
-    let trigger_details = json!({
-        "incidentId": incident_id.map(|u| u.to_string()),
-        "alertId": alert_id.map(|u| u.to_string()),
-        "triggeredByUserId": triggered_by_user_id.map(|u| u.to_string()),
-    });
-
-    sqlx::query(
-        r#"INSERT INTO "RunbookExecution" (
-               "_id", "createdAt", "updatedAt", "version", "projectId", "runbookId",
-               "runbookNameSnapshot", "status", "stepExecutions",
-               "triggerType", "triggerDetails", "inputs", "stuckAfter",
-               "incidentId", "alertId", "triggeredByUserId", "requeueCount"
-           )
-           VALUES (
-               $1, $2, $2, 1, $3, $4,
-               $5, 'Scheduled', $6,
-               $7, $8, '{}'::jsonb, $9,
-               $10, $11, $12, 0
-           )"#,
-    )
-    .bind(exec_id)
-    .bind(now)
-    .bind(project_id)
-    .bind(runbook_id)
-    .bind(&name_snap)
-    .bind(&step_executions)
-    .bind(trigger_type)
-    .bind(&trigger_details)
-    .bind(stuck_after)
-    .bind(incident_id)
-    .bind(alert_id)
-    .bind(triggered_by_user_id)
-    .execute(pool)
-    .await
-    .map_err(|e| format!("failed to create RunbookExecution: {e}"))?;
-
-    enqueue_ou_job(
-        pool,
-        "Runbook",
-        &format!("runbook-execution:{exec_id}"),
-        json!({
-            "jobName": "Runbook:Execute",
-            "isScheduledRun": false,
-            "dueAt": now,
-            "runbookExecutionId": exec_id.to_string(),
-            "enqueuedAt": now,
-            "data": {
-                "runbookExecutionId": exec_id.to_string(),
-                "enqueuedAt": now,
-            },
+    let start = RunbookStart {
+        project_id,
+        runbook_id,
+        incident_id,
+        alert_id,
+        trigger_type,
+        trigger_details: json!({
+            "incidentId": incident_id.map(|u| u.to_string()),
+            "alertId": alert_id.map(|u| u.to_string()),
+            "triggeredByUserId": triggered_by_user_id.map(|u| u.to_string()),
         }),
-    )
-    .await?;
-
-    Ok(exec_id)
-}
-
-fn build_step_executions_snapshot(steps: Option<&Value>) -> Value {
-    let Some(Value::Array(items)) = steps else {
-        return json!([]);
+        triggered_by_user_id,
+        inputs: serde_json::Map::new(),
     };
-    let mut ordered: Vec<(i64, Value)> = items
-        .iter()
-        .enumerate()
-        .map(|(idx, step)| {
-            let ord = step
-                .get("order")
-                .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
-                .unwrap_or(i64::try_from(idx).unwrap_or(0));
-            (ord, step.clone())
-        })
-        .collect();
-    ordered.sort_by_key(|(ord, _)| *ord);
-    Value::Array(
-        ordered
-            .into_iter()
-            .map(|(_, step)| {
-                json!({
-                    "step": step,
-                    "status": "Pending",
-                    "runnerJobId": Value::Null,
-                    "output": Value::Null,
-                    "errorMessage": Value::Null,
-                    "exitCode": Value::Null,
-                    "note": Value::Null,
-                    "startedAt": Value::Null,
-                    "completedAt": Value::Null,
-                })
-            })
-            .collect(),
-    )
+    match start_runbook(pool, None, start, Utc::now()).await {
+        Ok(Ok(started)) => Ok(started.execution_id),
+        Ok(Err(refusal)) => Err(refusal.to_string()),
+        Err(error) => Err(format!("The runbook could not be started: {error}")),
+    }
 }
 
 /// Puts a job on the server's durable queue, where its workers take it from. A job whose
@@ -368,26 +265,26 @@ pub struct ApproveSuggestionOutcome {
     pub is_waiting_for_second_approval: bool,
     /// Created `RunbookExecution` UUID (for `Runbook` suggestions).
     pub runbook_execution_id: Option<Uuid>,
-    /// Dispatched `RunnerJob` UUIDs (for `CommandPlan` suggestions).
-    pub dispatched_job_ids: Vec<Uuid>,
 }
 
 /// Approves an existing `AutoRemediationSuggestion` in PostgreSQL with full Node parity:
 /// - Never creates a stray row; returns `Err` if missing or not `'Suggested'`.
+/// - Holds the approval to what `approver` may do ([`crate::auto_remediation::approval`]).
 /// - Validates `expectedPlanFingerprint`, `expectedApprovalStep`, and 2-approver rules.
 /// - Sets `verificationStatus = 'Pending'` and `verificationDeadlineAt`.
 /// - Actually executes the fix: starts `RunbookExecution` + `ou_jobs` for `Runbook`, or
-///   enqueues real `RunnerJob` rows for `CommandPlan` (kubectl / resource / runner).
+///   queues the run of a `CommandPlan`, whose commands run one after the other.
 #[allow(clippy::too_many_arguments)]
 pub async fn approve_and_execute_suggestion_pg(
     pool: &PgPool,
     project_id: Uuid,
     suggestion_id: Uuid,
-    approver_user_id: Option<Uuid>,
+    approver: Approver<'_>,
     expected_plan_fingerprint: Option<&str>,
     expected_approval_step: Option<&str>,
     approved_from: &str,
 ) -> Result<ApproveSuggestionOutcome, (http::StatusCode, String)> {
+    let approver_user_id = approver.user_id().map_err(refused)?;
     let row = sqlx::query(
         r#"SELECT s."_id", s."projectId", s."version", s."status", s."suggestionType",
                   s."incidentId", s."alertId", s."runbookId", s."runbookNameSnapshot",
@@ -405,22 +302,22 @@ pub async fn approve_and_execute_suggestion_pg(
     .await
     .map_err(|e| (http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
+    let row = row.filter(|row| row.try_get("projectId").ok() == Some(project_id));
     let Some(row) = row else {
         return Err((
             http::StatusCode::NOT_FOUND,
-            format!("Auto-remediation suggestion '{suggestion_id}' not found."),
+            fix_not_found(&suggestion_id.to_string()),
         ));
     };
-
-    let row_project_id: Uuid = row
-        .try_get("projectId")
-        .map_err(|e| (http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    if row_project_id != project_id {
-        return Err((
-            http::StatusCode::FORBIDDEN,
-            "You are not authorized to approve a suggestion in another project.".to_string(),
-        ));
-    }
+    let incident_id: Option<Uuid> = row.try_get("incidentId").ok().flatten();
+    let alert_id: Option<Uuid> = row.try_get("alertId").ok().flatten();
+    let subject = incident_id
+        .map(Subject::Incident)
+        .or_else(|| alert_id.map(Subject::Alert));
+    approver
+        .assert_may_approve(project_id, suggestion_id, subject)
+        .await
+        .map_err(refused)?;
 
     let enable_ai: bool = row.try_get("enableAi").unwrap_or(true);
     if !enable_ai {
@@ -446,8 +343,6 @@ pub async fn approve_and_execute_suggestion_pg(
         .ok()
         .flatten()
         .unwrap_or_else(|| "Runbook".to_string());
-    let incident_id: Option<Uuid> = row.try_get("incidentId").ok().flatten();
-    let alert_id: Option<Uuid> = row.try_get("alertId").ok().flatten();
     let runbook_id: Option<Uuid> = row.try_get("runbookId").ok().flatten();
     let ai_run_id: Option<Uuid> = row.try_get("aiRunId").ok().flatten();
     let command_plan: Option<Value> = row.try_get("commandPlan").ok().flatten();
@@ -477,12 +372,32 @@ pub async fn approve_and_execute_suggestion_pg(
         }
     }
 
-    // Validate CommandPlan commands through GitOpsInspector before approving.
     if suggestion_type == "CommandPlan" {
-        if let Some(plan) = command_plan.as_ref() {
-            validate_command_plan_gitops(plan)
-                .map_err(|reason| (http::StatusCode::FORBIDDEN, reason))?;
+        if let Some(reason) = refusal_of_plan(command_plan.as_ref()) {
+            return Err((http::StatusCode::FORBIDDEN, reason));
         }
+        // Its commands run as OneUptime: here is where the person's own permissions count.
+        if let Some(plan) = CommandPlan::parse(command_plan.as_ref()) {
+            approver
+                .assert_may_change_what(project_id, &plan)
+                .await
+                .map_err(refused)?;
+        }
+    }
+    match suggestion_type.as_str() {
+        "Runbook" if runbook_id.is_none() => {
+            return Err((
+                http::StatusCode::BAD_REQUEST,
+                "This suggestion has no runbook to start.".to_string(),
+            ));
+        }
+        "McpToolCalls" => {
+            return Err((
+                http::StatusCode::BAD_REQUEST,
+                MCP_FIX_NOT_MADE_HERE_MESSAGE.to_string(),
+            ));
+        }
+        _ => {}
     }
 
     let approvals_needed =
@@ -553,7 +468,6 @@ pub async fn approve_and_execute_suggestion_pg(
             suggestion_type,
             is_waiting_for_second_approval: true,
             runbook_execution_id: None,
-            dispatched_job_ids: Vec::new(),
         });
     }
 
@@ -649,12 +563,11 @@ pub async fn approve_and_execute_suggestion_pg(
 
     // Dispatch actual execution!
     let mut runbook_execution_id = None;
-    let mut dispatched_job_ids = Vec::new();
 
     match suggestion_type.as_str() {
         "Runbook" => {
             if let Some(rb_id) = runbook_id {
-                let exec_id = start_runbook_execution_in_pg(
+                let started = start_runbook_execution_in_pg(
                     pool,
                     project_id,
                     rb_id,
@@ -663,8 +576,17 @@ pub async fn approve_and_execute_suggestion_pg(
                     "AutoRemediation",
                     approver_user_id,
                 )
-                .await
-                .map_err(|e| (http::StatusCode::BAD_REQUEST, e))?;
+                .await;
+                let exec_id = match started {
+                    Ok(exec_id) => exec_id,
+                    Err(reason) => {
+                        give_approval_back(pool, suggestion_id).await;
+                        return Err((
+                            http::StatusCode::BAD_REQUEST,
+                            format!("The proposed runbook could not be started, so nothing was approved. {reason}"),
+                        ));
+                    }
+                };
                 let _ = sqlx::query(
                     r#"UPDATE "AutoRemediationSuggestion"
                        SET "runbookExecutionId" = $1, "updatedAt" = NOW()
@@ -678,26 +600,18 @@ pub async fn approve_and_execute_suggestion_pg(
             }
         }
         "CommandPlan" => {
-            if let Some(mut plan) = command_plan {
-                dispatched_job_ids = dispatch_command_plan_jobs(
-                    pool,
-                    project_id,
-                    suggestion_id,
-                    ai_run_id,
-                    &mut plan,
-                )
-                .await
-                .map_err(|e| (http::StatusCode::BAD_REQUEST, e))?;
-                let _ = sqlx::query(
-                    r#"UPDATE "AutoRemediationSuggestion"
-                       SET "commandPlan" = $1, "updatedAt" = NOW()
-                       WHERE "_id" = $2"#,
-                )
-                .bind(&plan)
-                .bind(suggestion_id)
-                .execute(pool)
-                .await;
-            }
+            // Its commands run one after the other, which takes minutes: the workers do it.
+            enqueue_ou_job(
+                pool,
+                "Worker",
+                &format!("{RUN_APPROVED_PLAN_JOB}:{suggestion_id}"),
+                json!({
+                    "jobName": RUN_APPROVED_PLAN_JOB,
+                    "data": { "suggestionId": suggestion_id.to_string() },
+                }),
+            )
+            .await
+            .map_err(|e| (http::StatusCode::INTERNAL_SERVER_ERROR, e))?;
         }
         _ => {}
     }
@@ -719,195 +633,55 @@ pub async fn approve_and_execute_suggestion_pg(
         suggestion_type,
         is_waiting_for_second_approval: false,
         runbook_execution_id,
-        dispatched_job_ids,
     })
 }
 
-fn validate_command_plan_gitops(plan: &Value) -> Result<(), String> {
-    let mut annotations = HashMap::new();
-    if let Some(Value::Object(ann)) = plan.get("annotations") {
-        for (k, v) in ann {
-            if let Some(s) = v.as_str() {
-                annotations.insert(k.clone(), s.to_string());
-            }
-        }
-    }
-    if let Some(cmd) = plan.get("command").and_then(Value::as_str) {
-        let verdict = GitOpsInspector::evaluate_command(cmd, &annotations);
-        if !verdict.allowed {
-            return Err(verdict
-                .reason
-                .unwrap_or_else(|| "Command blocked by policy.".to_string()));
-        }
-    }
-    if let Some(cmds) = plan.get("commands").and_then(Value::as_array) {
-        for c in cmds {
-            if let Some(cmd) = c.get("command").and_then(Value::as_str) {
-                let mut cmd_ann = annotations.clone();
-                if let Some(Value::Object(a)) = c.get("annotations") {
-                    for (k, v) in a {
-                        if let Some(s) = v.as_str() {
-                            cmd_ann.insert(k.clone(), s.to_string());
-                        }
-                    }
-                }
-                let verdict = GitOpsInspector::evaluate_command(cmd, &cmd_ann);
-                if !verdict.allowed {
-                    return Err(verdict
-                        .reason
-                        .unwrap_or_else(|| "Command blocked by policy.".to_string()));
-                }
-            }
-        }
-    }
-    Ok(())
+/// Why a fix through MCP servers is not approved here: nothing on this server makes one yet
+/// (#14877).
+pub const MCP_FIX_NOT_MADE_HERE_MESSAGE: &str = "This OneUptime server cannot make changes through MCP servers yet, so this fix cannot be approved. Make the changes yourself, or dismiss it.";
+
+/// What `error` says of an approval, as this module's answers say it.
+fn refused(error: DbError) -> (http::StatusCode, String) {
+    let reason = error.to_string();
+    let status = match AiError::from(error) {
+        AiError::BadData(_) => http::StatusCode::BAD_REQUEST,
+        AiError::NotFound(_) => http::StatusCode::NOT_FOUND,
+        AiError::Conflict(_) => http::StatusCode::CONFLICT,
+        AiError::Forbidden(_) | AiError::Unauthorized(_) => http::StatusCode::FORBIDDEN,
+        _ => http::StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (status, reason)
 }
 
-async fn dispatch_command_plan_jobs(
-    pool: &PgPool,
-    project_id: Uuid,
-    suggestion_id: Uuid,
-    ai_run_id: Option<Uuid>,
-    plan: &mut Value,
-) -> Result<Vec<Uuid>, String> {
-    let now = Utc::now();
-    let mut job_ids = Vec::new();
-
-    if let Some(cmds) = plan.get_mut("commands").and_then(Value::as_array_mut) {
-        for cmd_obj in cmds.iter_mut() {
-            let Some(command) = cmd_obj
-                .get("command")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-            else {
-                continue;
-            };
-            let tier = cmd_obj
-                .get("tier")
-                .and_then(Value::as_str)
-                .unwrap_or("SafeWrite")
-                .to_string();
-            let step_type = cmd_obj
-                .get("stepType")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-
-            let dispatched_id = if let Some(cluster_id) = cmd_obj
-                .get("kubernetesClusterId")
-                .and_then(Value::as_str)
-                .and_then(|s| Uuid::parse_str(s).ok())
-            {
-                let enq = enqueue_kubectl_job(
-                    pool,
-                    EnqueueKubectlJobRequest {
-                        project_id,
-                        cluster_id,
-                        command: command.clone(),
-                        origin: "AiRemediation".to_string(),
-                        tier,
-                        ai_run_id,
-                        suggestion_id: Some(suggestion_id),
-                        timeout_in_ms: cmd_obj.get("timeoutInMs").and_then(Value::as_i64),
-                        allow_writes: true,
-                    },
-                )
-                .await?;
-                enq.job_id
-            } else if let Some(resource_id) = cmd_obj
-                .get("resourceId")
-                .and_then(Value::as_str)
-                .and_then(|s| Uuid::parse_str(s).ok())
-            {
-                let resource_type = cmd_obj
-                    .get("resourceType")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let enq = enqueue_resource_command_job(
-                    pool,
-                    EnqueueResourceCommandJobRequest {
-                        project_id,
-                        resource_type,
-                        resource_id,
-                        command: command.clone(),
-                        origin: "AiRemediation".to_string(),
-                        tier,
-                        ai_run_id,
-                        suggestion_id: Some(suggestion_id),
-                        timeout_in_ms: cmd_obj.get("timeoutInMs").and_then(Value::as_i64),
-                        allow_writes: true,
-                    },
-                )
-                .await?;
-                enq.job_id
-            } else {
-                // Runner Bash job fallback.
-                let runner_id = cmd_obj
-                    .get("runnerId")
-                    .and_then(Value::as_str)
-                    .and_then(|s| Uuid::parse_str(s).ok());
-                let job_id = Uuid::new_v4();
-                let step_id = format!("ai-remediation-{job_id}");
-                let claim_deadline = now + ChronoDuration::seconds(120);
-                sqlx::query(
-                    r#"INSERT INTO "RunnerJob" (
-                           "_id", "createdAt", "updatedAt", "version", "projectId",
-                           "stepId", "runsOnGlobalRunner",
-                           "status", "stepType", "origin", "script", "payload",
-                           "timeoutInMs", "claimDeadlineAt",
-                           "aiRunId", "autoRemediationSuggestionId", "targetAgentId"
-                       )
-                       VALUES (
-                           $1, $2, $2, 1, $3,
-                           $11, FALSE,
-                           'Pending', $4, 'AiRemediation', $5, $6,
-                           60000, $7,
-                           $8, $9, $10
-                       )"#,
-                )
-                .bind(job_id)
-                .bind(now)
-                .bind(project_id)
-                .bind(if step_type.is_empty() {
-                    "Bash"
-                } else {
-                    step_type
-                })
-                .bind(&command)
-                .bind(json!({ "command": command, "tier": tier }))
-                .bind(claim_deadline)
-                .bind(ai_run_id)
-                .bind(suggestion_id)
-                .bind(runner_id)
-                .bind(&step_id)
-                .execute(pool)
-                .await
-                .map_err(|e| format!("failed to enqueue RunnerJob for CommandPlan: {e}"))?;
-                job_id
-            };
-
-            if let Some(obj) = cmd_obj.as_object_mut() {
-                obj.insert("runnerJobId".to_string(), json!(dispatched_id.to_string()));
-                obj.insert("status".to_string(), json!("Pending"));
-                obj.insert("executedAt".to_string(), json!(now.to_rfc3339()));
-            }
-            job_ids.push(dispatched_id);
-        }
+/// Gives back the approval of a fix whose runbook did not start, so that it waits for one again.
+async fn give_approval_back(pool: &PgPool, suggestion_id: Uuid) {
+    let given_back = sqlx::query(
+        r#"UPDATE "AutoRemediationSuggestion"
+           SET "status" = 'Suggested', "updatedAt" = NOW(), "version" = "version" + 1
+           WHERE "_id" = $1 AND "status" = 'Approved' AND "deletedAt" IS NULL"#,
+    )
+    .bind(suggestion_id)
+    .execute(pool)
+    .await;
+    if let Err(error) = given_back {
+        tracing::error!(%suggestion_id, %error, "the approval of a fix that did not start was not given back");
     }
+}
 
-    if let Some(obj) = plan.as_object_mut() {
-        obj.insert(
-            "executionStatus".to_string(),
-            json!(if job_ids.is_empty() {
-                "Completed"
-            } else {
-                "Running"
-            }),
-        );
-    }
-    Ok(job_ids)
+/// The job that runs the commands of a fix a person approved
+/// ([`crate::auto_remediation::approved_plan`]).
+pub const RUN_APPROVED_PLAN_JOB: &str = "AutoRemediation:RunApprovedPlan";
+
+/// Why the commands of a plan may not be approved: it is none this server can run, or one of
+/// them never runs, whoever approves it.
+pub(crate) fn refusal_of_plan(plan: Option<&Value>) -> Option<String> {
+    let Some(plan) = CommandPlan::parse(plan) else {
+        return Some("This fix's command plan is missing or cannot be run.".to_string());
+    };
+    plan.commands.iter().find_map(|command| {
+        let reason = denied(command, &command.command)?;
+        Some(format!("Command {} cannot run: {reason}", command.sequence))
+    })
 }
 
 /// Posts a markdown line onto `"IncidentFeed"` or `"AlertFeed"`.
@@ -954,90 +728,5 @@ pub async fn post_remediation_feed(
         .bind(ai_run_id)
         .execute(pool)
         .await;
-    }
-}
-
-// ============================================================================
-// Adaptive Autonomy Policy Helper (`AdaptiveAutonomyPolicy.ts`, #14463 #7)
-// ============================================================================
-
-/// Outcome of evaluating a `FullAuto` rule's verification history under Node's
-/// `AdaptiveAutonomyPolicy` (>= 5 settled runs, < 60% verified, 24h cooldown).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AdaptiveAutonomyEvaluation {
-    /// Whether the rule should be demoted from `FullAuto` to `Suggest`.
-    pub should_demote: bool,
-    /// Number of settled (`Verified` + `Failed`) runs considered.
-    pub settled_count: u64,
-    /// Number of `Verified` runs.
-    pub verified_count: u64,
-    /// Verified ratio (`0.0..=1.0`), `None` if `settled_count == 0`.
-    pub verified_ratio: Option<f64>,
-    /// Human-readable reason for audit log / feed / owner email.
-    pub reason: String,
-}
-
-/// Evaluates whether a `FullAuto` rule should be demoted to `Suggest` matching
-/// `packages/Common/Utils/AI/AdaptiveAutonomyPolicy.ts:52-63`.
-pub fn evaluate_adaptive_autonomy_policy(
-    verified_count: u64,
-    failed_count: u64,
-    last_demoted_at: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
-) -> AdaptiveAutonomyEvaluation {
-    let settled_count = verified_count.saturating_add(failed_count);
-    let verified_ratio = if settled_count > 0 {
-        Some(verified_count as f64 / settled_count as f64)
-    } else {
-        None
-    };
-
-    if let Some(last) = last_demoted_at {
-        if now - last < ChronoDuration::hours(ADAPTIVE_AUTONOMY_COOLDOWN_HOURS) {
-            return AdaptiveAutonomyEvaluation {
-                should_demote: false,
-                settled_count,
-                verified_count,
-                verified_ratio,
-                reason: "Within 24-hour adaptive autonomy demotion cooldown.".to_string(),
-            };
-        }
-    }
-
-    if settled_count < ADAPTIVE_AUTONOMY_MIN_SETTLED_RUNS {
-        return AdaptiveAutonomyEvaluation {
-            should_demote: false,
-            settled_count,
-            verified_count,
-            verified_ratio,
-            reason: format!(
-                "Only {settled_count} settled runs (minimum {ADAPTIVE_AUTONOMY_MIN_SETTLED_RUNS} required)."
-            ),
-        };
-    }
-
-    let ratio = verified_ratio.unwrap_or(1.0);
-    if ratio < ADAPTIVE_AUTONOMY_MIN_VERIFIED_RATIO {
-        let pct = (ratio * 100.0).round();
-        AdaptiveAutonomyEvaluation {
-            should_demote: true,
-            settled_count,
-            verified_count,
-            verified_ratio,
-            reason: format!(
-                "Demoted rule from FullAuto to Suggest: {verified_count}/{settled_count} ({pct}%) verified is below the 60% threshold."
-            ),
-        }
-    } else {
-        AdaptiveAutonomyEvaluation {
-            should_demote: false,
-            settled_count,
-            verified_count,
-            verified_ratio,
-            reason: format!(
-                "Rule kept in FullAuto: {verified_count}/{settled_count} verified meets the 60% threshold."
-            ),
-        }
     }
 }

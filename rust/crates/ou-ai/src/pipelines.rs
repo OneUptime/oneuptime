@@ -12,6 +12,8 @@ use crate::api::{
     AI_RECHARGE_PERMISSIONS, AUTHENTICATION_REQUIRED_MESSAGE, NOT_AUTHORIZED_FOR_PROJECT_MESSAGE,
 };
 use crate::ask_ai;
+use crate::auto_remediation::approval::{Approver, Decision, Person};
+use crate::auto_remediation::suggestion::Subject;
 use crate::billing::AiBilling;
 use crate::code_fix::agent_completion::{
     answer_limits, evaluate_run_limits, legacy_budget, CodeAgentLimitDecision, CodeAgentRunUsage,
@@ -348,76 +350,6 @@ impl PostmortemMemoryExtractor {
                 frame_memory_reference(&format!("pm-{incident_id}-{idx}"), lesson)
             })
             .collect()
-    }
-}
-
-/// Policy verdict for auto-remediation and kubectl/resource commands.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CommandPolicyVerdict {
-    /// True if command is allowed under policy.
-    pub allowed: bool,
-    /// Reason if refused or flagged as GitOps-managed.
-    pub reason: Option<String>,
-    /// True when the command targets a GitOps-managed resource (should open a PR instead of mutating live cluster).
-    pub gitops_managed: bool,
-}
-
-/// Inspects resource labels/annotations and command tokens for GitOps ownership & command safety.
-#[derive(Debug, Default)]
-pub struct GitOpsInspector;
-
-impl GitOpsInspector {
-    /// Detects ArgoCD / FluxCD ownership annotations or labels.
-    pub fn is_gitops_managed(annotations: &HashMap<String, String>) -> bool {
-        annotations.keys().any(|k| {
-            let lower = k.to_ascii_lowercase();
-            lower.contains("argocd.argoproj.io")
-                || lower.contains("kustomize.toolkit.fluxcd.io")
-                || lower.contains("helm.toolkit.fluxcd.io")
-        })
-    }
-
-    /// Evaluates a remediation command against safety denylist and GitOps posture.
-    pub fn evaluate_command(
-        command: &str,
-        annotations: &HashMap<String, String>,
-    ) -> CommandPolicyVerdict {
-        let lower = command.to_ascii_lowercase();
-        let forbidden = [
-            "rm -rf /",
-            "kubectl delete namespace",
-            "kubectl delete ns",
-            "kubectl drain",
-            "drop database",
-        ];
-        for bad in forbidden {
-            if lower.contains(bad) {
-                return CommandPolicyVerdict {
-                    allowed: false,
-                    reason: Some(format!(
-                        "command blocked by CommandPolicy: contains '{bad}'"
-                    )),
-                    gitops_managed: false,
-                };
-            }
-        }
-        let gitops = Self::is_gitops_managed(annotations);
-        if gitops {
-            return CommandPolicyVerdict {
-                allowed: false,
-                reason: Some(
-                    "Resource is GitOps-managed (ArgoCD/Flux); open a pull request instead of mutating live cluster state."
-                        .to_string(),
-                ),
-                gitops_managed: true,
-            };
-        }
-        CommandPolicyVerdict {
-            allowed: true,
-            reason: None,
-            gitops_managed: false,
-        }
     }
 }
 
@@ -2972,24 +2904,6 @@ fn require_suggestion_id(body: &Map<String, Value>) -> Result<&str, AiError> {
         .ok_or_else(|| AiError::BadData("suggestionId is required.".to_string()))
 }
 
-fn check_optional_command_policy(body: &Map<String, Value>) -> Result<(), AiError> {
-    if let Some(cmd) = opt_str(body, "command") {
-        let mut annotations = HashMap::new();
-        if let Some(Value::Object(ann)) = body.get("annotations") {
-            for (k, v) in ann {
-                if let Some(s) = v.as_str() {
-                    annotations.insert(k.clone(), s.to_string());
-                }
-            }
-        }
-        let verdict = GitOpsInspector::evaluate_command(cmd, &annotations);
-        if !verdict.allowed {
-            return Err(AiError::Forbidden(verdict.reason.unwrap_or_default()));
-        }
-    }
-    Ok(())
-}
-
 async fn auto_remediation_approve(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
@@ -3000,7 +2914,6 @@ async fn auto_remediation_approve(
     state
         .gate_ai_call(&project_id, AI_REMEDIATION_EXECUTION_FEATURE, None, None)
         .await?;
-    check_optional_command_policy(&body)?;
 
     // NEVER invent a UUID or insert an unrelated row! Require an existing suggestionId (`#14463` #2).
     let suggestion_id_str = require_suggestion_id(&body)?;
@@ -3013,12 +2926,20 @@ async fn auto_remediation_approve(
         Uuid::parse_str(&project_id),
         Uuid::parse_str(suggestion_id_str),
     ) {
-        let user_uuid = acting_user.as_deref().and_then(|s| Uuid::parse_str(s).ok());
+        let approver = match caller.as_ref() {
+            Some(props) => Approver::Person(Person {
+                service: permissions_service(&state)?,
+                props,
+            }),
+            None => {
+                Approver::NotSignedIn(acting_user.as_deref().and_then(|s| Uuid::parse_str(s).ok()))
+            }
+        };
         let outcome = approve_and_execute_suggestion_pg(
             pool,
             project_uuid,
             suggestion_uuid,
-            user_uuid,
+            approver,
             expected_fp,
             expected_step,
             "Dashboard",
@@ -3038,7 +2959,6 @@ async fn auto_remediation_approve(
             "suggestionType": outcome.suggestion_type,
             "isWaitingForSecondApproval": outcome.is_waiting_for_second_approval,
             "runbookExecutionId": outcome.runbook_execution_id.map(|u| u.to_string()),
-            "dispatchedJobIds": outcome.dispatched_job_ids.iter().map(Uuid::to_string).collect::<Vec<_>>(),
             "ok": true
         })));
     }
@@ -3076,20 +2996,9 @@ async fn auto_remediation_approve(
             return Err(AiError::Conflict(PLAN_CHANGED_MESSAGE.to_string()));
         }
     }
-    if let Some(plan) = existing.command_plan.as_ref() {
-        if let Some(cmd) = plan.get("command").and_then(Value::as_str) {
-            let mut annotations = HashMap::new();
-            if let Some(Value::Object(ann)) = plan.get("annotations") {
-                for (k, v) in ann {
-                    if let Some(s) = v.as_str() {
-                        annotations.insert(k.clone(), s.to_string());
-                    }
-                }
-            }
-            let verdict = GitOpsInspector::evaluate_command(cmd, &annotations);
-            if !verdict.allowed {
-                return Err(AiError::Forbidden(verdict.reason.unwrap_or_default()));
-            }
+    if existing.suggestion_type == "CommandPlan" {
+        if let Some(reason) = refusal_of_plan(existing.command_plan.as_ref()) {
+            return Err(AiError::Forbidden(reason));
         }
     }
     let now = Utc::now();
@@ -3130,7 +3039,6 @@ async fn auto_remediation_dry_run(
     state
         .gate_ai_call(&project_id, AI_REMEDIATION_EXECUTION_FEATURE, None, None)
         .await?;
-    check_optional_command_policy(&body)?;
 
     let suggestion_id = require_suggestion_id(&body)?;
     let existing = state
@@ -3169,6 +3077,16 @@ async fn auto_remediation_dry_run(
     })))
 }
 
+/// The service a person's permissions on a fix are read through. A server that has none decides
+/// about no fix.
+fn permissions_service(state: &AiState) -> Result<&ou_db_pg::PgService, AiError> {
+    state.pipeline_store.pg_service().ok_or_else(|| {
+        AiError::Internal(
+            "This server cannot tell who may decide about a fix, so nothing was done.".to_string(),
+        )
+    })
+}
+
 async fn auto_remediation_dismiss(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
@@ -3194,6 +3112,24 @@ async fn auto_remediation_dismiss(
         &existing.project_id,
         PipelineAccess::Write,
     )?;
+    if let (Some(props), Some(_), Ok(fix), Ok(project)) = (
+        caller.as_ref(),
+        state.pipeline_store.pg_pool(),
+        Uuid::parse_str(suggestion_id),
+        Uuid::parse_str(&existing.project_id),
+    ) {
+        let record = |id: &Option<String>| id.as_deref().and_then(|id| Uuid::parse_str(id).ok());
+        let subject = record(&existing.incident_id)
+            .map(Subject::Incident)
+            .or_else(|| record(&existing.alert_id).map(Subject::Alert));
+        let person = Person {
+            service: permissions_service(&state)?,
+            props,
+        };
+        person
+            .assert_may_decide(Decision::Dismiss, project, fix, subject)
+            .await?;
+    }
     if !matches!(existing.status.as_str(), "Suggested" | "Planning") {
         return Err(AiError::BadData(format!(
             "Only 'Suggested' or 'Planning' remediations can be dismissed (current status: '{}').",

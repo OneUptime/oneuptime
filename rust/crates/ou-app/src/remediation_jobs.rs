@@ -1,37 +1,101 @@
 //! The jobs over the fixes OneUptime AI proposes and makes (`ou_ai::auto_remediation`, #14507),
 //! as the background jobs run them: each tick reads and writes through the jobs' own stores,
 //! posts through the server's workspace engine, and names the product as the installation does.
+//! And the hourly look at how much OneUptime AI may do without asking
+//! (`ou_ai::adaptive_autonomy`), which emails a project's owners.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::Utc;
-use ou_ai::auto_remediation::{stranded, RemediationServices};
-use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
+use ou_ai::adaptive_autonomy::{self, AutonomyServices};
+use ou_ai::auto_remediation::approved_plan::run_approved_plan;
+use ou_ai::auto_remediation::{stranded, verifier, RemediationServices};
+use ou_ai::remediation::RUN_APPROVED_PLAN_JOB;
+use ou_ai::PgAiStore;
+use ou_db_pg::server_products::ServerProducts;
+use ou_workers::catalog::{
+    DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobKind, JobSpec,
+};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::queues::QueueName;
 use ou_workers::ExecutorDeps;
+use serde_json::Value;
+use uuid::Uuid;
 
-/// Registers the jobs over OneUptime AI's fixes, which read and write through `deps`.
-pub fn register_executors(executors: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
+/// The run of an approved fix's commands, queued once a person approved it. Node ran it in the
+/// process that took the approval; here a worker does, so a server that restarts does not lose
+/// it. Five commands, each with its minute to be taken, its five minutes to run and the reads
+/// around it, fit in its time.
+static QUEUED_JOBS: [JobSpec; 1] = [JobSpec {
+    name: RUN_APPROVED_PLAN_JOB,
+    domain: JobDomain::Ai,
+    kind: JobKind::OneOff,
+    queue: QueueName::Worker,
+    timeout_ms: 45 * 60 * 1000,
+    allow_overlap: false,
+    is_enterprise: false,
+}];
+
+/// How long before the hourly evaluation's time is over it starts no further project.
+const START_RESERVE_MS: u64 = 2 * 60 * 1000;
+
+/// Registers the jobs over OneUptime AI's fixes, which read and write through `deps`, on a
+/// server with the products `products` has on and its dashboard at `dashboard_url`.
+pub fn register_executors(
+    executors: &mut DomainExecutorRegistry,
+    deps: &ExecutorDeps,
+    products: ServerProducts,
+    dashboard_url: String,
+) {
+    executors.register_job(
+        adaptive_autonomy::JOB_NAME,
+        Arc::new(EvaluateAutonomy {
+            deps: deps.clone(),
+            dashboard_url,
+        }),
+    );
+    let stores = Stores {
+        deps: deps.clone(),
+        products,
+    };
     executors.register_job(
         stranded::JOB_NAME,
-        Arc::new(SettleStrandedFixes(deps.clone())),
+        Arc::new(SettleStrandedFixes(stores.clone())),
     );
+    executors.register_job(verifier::JOB_NAME, Arc::new(VerifyFixes(stores.clone())));
+    executors.register_extra_jobs(&QUEUED_JOBS);
+    executors.register_job(RUN_APPROVED_PLAN_JOB, Arc::new(RunApprovedPlan(stores)));
 }
 
-/// What a tick reads, writes and posts through, with the name the product goes by now.
-async fn services(deps: &ExecutorDeps) -> RemediationServices {
-    RemediationServices::new(
-        deps.pool.clone(),
-        Arc::clone(&deps.service),
-        Arc::clone(&deps.workspace_messaging),
-    )
-    .with_product_name(deps.branding.product_name().await)
+/// What the jobs read, write and post through.
+#[derive(Debug, Clone)]
+struct Stores {
+    deps: ExecutorDeps,
+    products: ServerProducts,
+}
+
+impl Stores {
+    /// The services of one tick, with the name the product goes by now.
+    async fn services(&self) -> RemediationServices {
+        let deps = &self.deps;
+        let telemetry = deps.clickhouse.as_ref().and_then(|clickhouse| {
+            crate::features::ai_clickhouse_query_client(&deps.env, clickhouse.database())
+        });
+        RemediationServices::new(
+            deps.pool.clone(),
+            Arc::clone(&deps.service),
+            Arc::clone(&deps.workspace_messaging),
+        )
+        .with_product_name(deps.branding.product_name().await)
+        .with_clickhouse(telemetry)
+        .with_server_products(self.products.clone())
+    }
 }
 
 /// `AutoRemediation:SettleStrandedSuggestions` ([`ou_ai::auto_remediation::stranded`]).
 #[derive(Debug)]
-struct SettleStrandedFixes(ExecutorDeps);
+struct SettleStrandedFixes(Stores);
 
 #[async_trait]
 impl DomainJobExecutor for SettleStrandedFixes {
@@ -42,7 +106,7 @@ impl DomainJobExecutor for SettleStrandedFixes {
     ) -> Result<JobExecutionResult, HandlerError> {
         let deadline = ctx.deadline.clone();
         let keep_going = move || !deadline.has_passed();
-        let services = services(&self.0).await;
+        let services = self.0.services().await;
         let report = stranded::settle_stranded_suggestions(&services, Utc::now(), &keep_going)
             .await
             .map_err(|error| {
@@ -58,6 +122,118 @@ impl DomainJobExecutor for SettleStrandedFixes {
         }
         Ok(JobExecutionResult {
             records_processed: report.settled(),
+            summary: format!("{}: {}", spec.name, report.summary()),
+        })
+    }
+}
+
+/// `AutoRemediation:VerifyRemediations` ([`ou_ai::auto_remediation::verifier`]).
+#[derive(Debug)]
+struct VerifyFixes(Stores);
+
+#[async_trait]
+impl DomainJobExecutor for VerifyFixes {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let deadline = ctx.deadline.clone();
+        let keep_going = move || !deadline.has_passed();
+        let services = self.0.services().await;
+        let report = verifier::verify_remediations(&services, Utc::now(), &keep_going)
+            .await
+            .map_err(|error| {
+                HandlerError::Failed(format!(
+                    "The fixes that are being watched could not be read: {error}"
+                ))
+            })?;
+        if report.errors > 0 {
+            ctx.report.partial(
+                "fixes",
+                report.errors,
+                report.settled() + report.waiting,
+                report.first_error.clone(),
+            );
+        }
+        Ok(JobExecutionResult {
+            records_processed: report.settled(),
+            summary: format!("{}: {}", spec.name, report.summary()),
+        })
+    }
+}
+
+/// The run of an approved fix's commands ([`ou_ai::auto_remediation::approved_plan`]).
+#[derive(Debug)]
+struct RunApprovedPlan(Stores);
+
+#[async_trait]
+impl DomainJobExecutor for RunApprovedPlan {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
+        let fix = data
+            .get("suggestionId")
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or_else(|| HandlerError::Failed("The job names no fix to run.".to_string()))?;
+        let services = self.0.services().await;
+        run_approved_plan(&services, fix).await;
+        Ok(JobExecutionResult {
+            records_processed: 1,
+            summary: format!("{}: ran the commands of fix {fix}", spec.name),
+        })
+    }
+}
+
+/// `AI:EvaluateAdaptiveAutonomy` ([`ou_ai::adaptive_autonomy`]).
+#[derive(Debug)]
+struct EvaluateAutonomy {
+    deps: ExecutorDeps,
+    dashboard_url: String,
+}
+
+#[async_trait]
+impl DomainJobExecutor for EvaluateAutonomy {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let deps = &self.deps;
+        let services = AutonomyServices {
+            pool: deps.pool.clone(),
+            db: Arc::clone(&deps.service),
+            cache: Arc::clone(&deps.cache),
+            projects: Arc::new(PgAiStore::new(deps.pool.clone(), Arc::clone(&deps.service))),
+            emails: crate::ai_billing::build_ai_notifier(deps.effective_mail_service()),
+            dashboard_url: self.dashboard_url.clone(),
+        };
+        let deadline = ctx.deadline.clone();
+        let has_time = move || {
+            !deadline.has_passed()
+                && deadline
+                    .remaining_ms(Utc::now())
+                    .is_none_or(|left| left >= START_RESERVE_MS)
+        };
+        let report = adaptive_autonomy::evaluate_all(&services, Utc::now(), &has_time)
+            .await
+            .map_err(|error| {
+                HandlerError::Failed(format!("The projects could not be listed: {error}"))
+            })?;
+        if report.failed > 0 {
+            ctx.report.partial(
+                "projects",
+                report.failed,
+                report.projects,
+                report.first_error.clone(),
+            );
+        }
+        Ok(JobExecutionResult {
+            records_processed: report.turned_down,
             summary: format!("{}: {}", spec.name, report.summary()),
         })
     }

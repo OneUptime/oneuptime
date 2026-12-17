@@ -32,9 +32,7 @@ use ou_ai::code_fix::github_deliveries::GitHubDeliveries;
 use ou_ai::code_fix::github_run_outcome_sweep::{self, GitHubRunOutcomeSweep};
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::code_fix::pull_request_sync::{PullRequestSync, SYNC_PULL_REQUEST_STATES_JOB_NAME};
-use ou_ai::{
-    evaluate_adaptive_autonomy_policy, execute_queued_ai_run, ProjectLlm, QueuedRunServices,
-};
+use ou_ai::{execute_queued_ai_run, ProjectLlm, QueuedRunServices};
 use ou_base_api::{AuthResolver, PgAuthResolver};
 use ou_cache::{CacheBackend, DistributedLock};
 use ou_config::EnvSource;
@@ -388,14 +386,12 @@ pub async fn start_with_auth(
         composition.database.service(),
         env.clone(),
     );
-    executors.register_job(
-        ADAPTIVE_AUTONOMY_JOB_NAME,
-        Arc::new(AdaptiveAutonomyExecutor {
-            pool: pool.clone(),
-            cache: Arc::clone(&cache),
-        }),
+    crate::remediation_jobs::register_executors(
+        &mut executors,
+        &deps,
+        server_products.clone(),
+        format!("{}/dashboard", composition.config.base_url()),
     );
-    crate::remediation_jobs::register_executors(&mut executors, &deps);
     // The queue of OneUptime AI's runs, and what waits for its turn in it.
     let run_queue: Arc<dyn DomainJobExecutor> = Arc::new(AiRunQueueExecutor {
         pool: pool.clone(),
@@ -899,114 +895,6 @@ fn register_data_observability_executors(
 // #14463: Adaptive Autonomy Policy Executor & Live AIInvestigation Consumer
 // ============================================================================
 
-/// Catalog job name for Adaptive Autonomy evaluation (`#14463` Finding 7).
-pub const ADAPTIVE_AUTONOMY_JOB_NAME: &str = "AI:EvaluateAdaptiveAutonomy";
-
-const ADAPTIVE_AUTONOMY_LOOKBACK_DAYS: i64 = 30;
-const ADAPTIVE_AUTONOMY_COOLDOWN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-
-fn adaptive_autonomy_cooldown_key(rule_id: Uuid) -> String {
-    format!("adaptive-autonomy:last-demoted:{rule_id}")
-}
-
-/// Evaluates all enabled `FullAuto` `AutoRemediationRule` rows against Node's
-/// `AdaptiveAutonomyPolicy` (`>= 5` settled runs in the last 30 days, `< 60%`
-/// verified, and 24-hour demotion cooldown) via
-/// [`ou_ai::evaluate_adaptive_autonomy_policy`] (`#14463` Finding 7).
-pub async fn run_adaptive_autonomy_evaluation(
-    pool: &PgPool,
-    cache: &dyn CacheBackend,
-    deadline: &JobDeadline,
-    now: DateTime<Utc>,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let cutoff = now - ChronoDuration::days(ADAPTIVE_AUTONOMY_LOOKBACK_DAYS);
-    let rows = sqlx::query(
-        r#"SELECT r."_id",
-                  COUNT(*) FILTER (WHERE s."verificationStatus" = 'Verified')::bigint AS "verifiedCount",
-                  COUNT(*) FILTER (WHERE s."verificationStatus" = 'Failed')::bigint AS "failedCount"
-           FROM "AutoRemediationRule" AS r
-           INNER JOIN "AutoRemediationSuggestion" AS s
-             ON s."autoRemediationRuleId" = r."_id"
-            AND s."deletedAt" IS NULL
-            AND s."createdAt" >= $1
-            AND s."verificationStatus" IN ('Verified', 'Failed')
-           WHERE r."deletedAt" IS NULL
-             AND COALESCE(r."isEnabled", TRUE) = TRUE
-             AND r."executionMode" = 'FullAuto'
-           GROUP BY r."_id""#,
-    )
-    .bind(cutoff)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| HandlerError::Failed(e.to_string()))?;
-
-    let mut demoted = 0u64;
-    for row in rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let rule_id: Uuid = row
-            .try_get("_id")
-            .map_err(|e| HandlerError::Failed(e.to_string()))?;
-        let verified_raw: i64 = row.try_get("verifiedCount").unwrap_or(0);
-        let failed_raw: i64 = row.try_get("failedCount").unwrap_or(0);
-        let verified = u64::try_from(verified_raw.max(0)).unwrap_or(0);
-        let failed = u64::try_from(failed_raw.max(0)).unwrap_or(0);
-
-        let cooldown_key = adaptive_autonomy_cooldown_key(rule_id);
-        let last_demoted_at = cache
-            .get(&cooldown_key)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|ts| DateTime::parse_from_rfc3339(&ts).ok())
-            .map(|dt| dt.with_timezone(&Utc));
-
-        let eval = evaluate_adaptive_autonomy_policy(verified, failed, last_demoted_at, now);
-        if !eval.should_demote {
-            continue;
-        }
-
-        let updated = sqlx::query(
-            r#"UPDATE "AutoRemediationRule"
-               SET "executionMode" = 'Suggest',
-                   "updatedAt" = $2,
-                   "version" = "version" + 1
-               WHERE "_id" = $1
-                 AND "executionMode" = 'FullAuto'
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(rule_id)
-        .bind(now)
-        .execute(pool)
-        .await
-        .map_err(|e| HandlerError::Failed(e.to_string()))?;
-
-        if updated.rows_affected() > 0 {
-            let _ = cache
-                .set(
-                    &cooldown_key,
-                    now.to_rfc3339(),
-                    ADAPTIVE_AUTONOMY_COOLDOWN_TTL,
-                )
-                .await;
-            tracing::info!(
-                %rule_id,
-                settled = eval.settled_count,
-                verified = eval.verified_count,
-                reason = %eval.reason,
-                "Adaptive autonomy demoted FullAuto rule to Suggest"
-            );
-            demoted = demoted.saturating_add(1);
-        }
-    }
-
-    Ok(demoted)
-}
-
 /// `AIAgent:ReportGitHubRunOutcomes`: each finished run started from GitHub answered in its
 /// thread (`ou_ai::code_fix::github_run_outcome_sweep`), then each started from a comment on
 /// GitLab, Forgejo or Gitea (`ou_ai::code_fix::code_host_run_reply`). A run it could not
@@ -1103,189 +991,6 @@ impl DomainJobExecutor for RevokeMintedTokensExecutor {
         Ok(JobExecutionResult {
             records_processed: u64::try_from(revoked).unwrap_or(u64::MAX),
             summary: format!("{}: {revoked} token(s) revoked or found ended", spec.name),
-        })
-    }
-}
-
-#[derive(Clone)]
-struct AdaptiveAutonomyExecutor {
-    pool: PgPool,
-    cache: Arc<dyn CacheBackend>,
-}
-
-impl std::fmt::Debug for AdaptiveAutonomyExecutor {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AdaptiveAutonomyExecutor")
-            .finish_non_exhaustive()
-    }
-}
-
-#[async_trait]
-impl DomainJobExecutor for AdaptiveAutonomyExecutor {
-    async fn execute(
-        &self,
-        spec: &'static JobSpec,
-        ctx: &WorkerJobContext,
-    ) -> Result<JobExecutionResult, HandlerError> {
-        let demoted = run_adaptive_autonomy_evaluation(
-            &self.pool,
-            self.cache.as_ref(),
-            &ctx.deadline,
-            Utc::now(),
-        )
-        .await?;
-        Ok(JobExecutionResult {
-            records_processed: demoted,
-            summary: format!("{}: demoted {demoted} FullAuto rule(s)", spec.name),
-        })
-    }
-}
-
-/// The jobs of the queue of OneUptime AI's runs (#14466).
-const AI_RUN_QUEUE_JOBS: [&str; 4] = [
-    "AIChat:InvestigateAfterDailyLimitReset",
-    "AIChat:InvestigateAfterRuleWait",
-    "AIChat:ProcessQueuedInvestigations",
-    "AIChat:TimeoutStuckRuns",
-];
-
-/// The queue of OneUptime AI's runs, every minute: due runs are sent to the workers and late
-/// ones expire, runs whose server or Runner went silent are tried again or ended, and the
-/// records that waited - for an AI rule's wait, or for the project's daily limit - are
-/// investigated after the checks a new one gets (`ou_ai::run_queue`,
-/// `ou_ai::investigation_start`). The postmortem drafts resolved incidents wait for are
-/// written beside it.
-#[derive(Debug)]
-struct AiRunQueueExecutor {
-    pool: PgPool,
-    project_llm: Arc<dyn ProjectLlm>,
-    server_products: ServerProducts,
-    drafter: Arc<PostmortemDrafter>,
-    /// Whether this server is writing drafts now.
-    is_drafting: Arc<AtomicBool>,
-}
-
-impl AiRunQueueExecutor {
-    /// Writes the postmortem drafts that are due, without keeping the queue waiting for the
-    /// model: one batch at a time on this server, and each draft by one server.
-    async fn write_postmortem_drafts(&self) {
-        let is_off = self
-            .server_products
-            .off_reason_of_server_work(ProductKey::Incidents)
-            .await
-            .is_some();
-        if is_off || self.is_drafting.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let drafter = Arc::clone(&self.drafter);
-        let is_drafting = Arc::clone(&self.is_drafting);
-        tokio::spawn(async move {
-            if let Err(error) = drafter.write_wanted().await {
-                tracing::error!("AI: could not write the postmortem drafts: {error}");
-            }
-            is_drafting.store(false, Ordering::SeqCst);
-        });
-    }
-}
-
-#[async_trait]
-impl DomainJobExecutor for AiRunQueueExecutor {
-    async fn execute(
-        &self,
-        spec: &'static JobSpec,
-        _ctx: &WorkerJobContext,
-    ) -> Result<JobExecutionResult, HandlerError> {
-        let starter = ou_ai::InvestigationStarter {
-            pool: &self.pool,
-            project_llm: Some(self.project_llm.as_ref()),
-            server_products: Some(&self.server_products),
-        };
-        let done = match spec.name {
-            "AIChat:TimeoutStuckRuns" => {
-                let now = Utc::now();
-                let silent_since =
-                    now - ChronoDuration::minutes(ou_ai::run_queue::HEARTBEAT_TIMEOUT_MINUTES);
-                // A code fix's Runner settles on its own terms: a branch may be pushed.
-                let code_fixes = ou_workers::executors::code_fix_queue::settle_stale_runs(
-                    &self.pool,
-                    now,
-                    silent_since,
-                )
-                .await?;
-                ou_ai::settle_stale_runs(&self.pool)
-                    .await
-                    .map(|settled| settled + code_fixes)
-            }
-            "AIChat:ProcessQueuedInvestigations" => {
-                self.write_postmortem_drafts().await;
-                ou_ai::process_queued_runs(&self.pool).await
-            }
-            "AIChat:InvestigateAfterRuleWait" => ou_ai::end_rule_waits(&starter).await,
-            "AIChat:InvestigateAfterDailyLimitReset" => {
-                ou_ai::catch_up_after_daily_limit(&starter).await
-            }
-            other => Err(format!("{other} is no job of the AI run queue.")),
-        }
-        .map_err(HandlerError::Failed)?;
-        Ok(JobExecutionResult {
-            records_processed: done,
-            summary: format!("{}: {done} record(s)", spec.name),
-        })
-    }
-}
-
-/// Catalog job name of AI Insights' scan (#14466 finding 6).
-pub const AI_INSIGHT_SCAN_JOB_NAME: &str = "AIInsight:ScanForInsights";
-
-/// How near its deadline the scan starts no further project (Node's
-/// `INSIGHT_SCAN_START_RESERVE_IN_MS`).
-const AI_INSIGHT_SCAN_START_RESERVE_MS: u64 = 2 * 60 * 1000;
-
-/// `AIInsight:ScanForInsights`: AI Insights' scan (`ou_ai::insight_scan`), in place of
-/// `ou-workers`', which cannot reach `ou-ai`.
-#[derive(Debug, Clone)]
-pub struct AiInsightScanExecutor {
-    /// The scan.
-    pub scanner: ou_ai::insight_scan::InsightScanner,
-}
-
-#[async_trait]
-impl DomainJobExecutor for AiInsightScanExecutor {
-    async fn execute(
-        &self,
-        spec: &'static JobSpec,
-        ctx: &WorkerJobContext,
-    ) -> Result<JobExecutionResult, HandlerError> {
-        let deadline = ctx.deadline.clone();
-        let out_of_time = move || {
-            deadline.has_passed()
-                || deadline
-                    .remaining_ms(Utc::now())
-                    .is_some_and(|remaining| remaining < AI_INSIGHT_SCAN_START_RESERVE_MS)
-        };
-        let summary = self.scanner.scan_all_projects(&out_of_time).await;
-        let text = match &summary.skipped {
-            Some(reason) => format!("{}: nothing scanned: {reason}", spec.name),
-            None => format!(
-                "{}: scanned {} projects{}; created {}, refreshed {}, routed {}, triages started {}, suppressed {}, dropped by the cap {}",
-                spec.name,
-                summary.projects_scanned,
-                if summary.stopped_early {
-                    " (out of time, the next run carries on)"
-                } else {
-                    ""
-                },
-                summary.created,
-                summary.refreshed,
-                summary.routed,
-                summary.triages,
-                summary.suppressed,
-                summary.dropped_by_cap
-            ),
-        };
-        Ok(JobExecutionResult {
-            records_processed: summary.created + summary.refreshed,
-            summary: text,
         })
     }
 }

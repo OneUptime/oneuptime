@@ -4129,6 +4129,10 @@ impl AiPipelineStore for PgAiPipelinesStore {
         self.service.clone()
     }
 
+    fn pg_service(&self) -> Option<&PgService> {
+        self.service.as_deref()
+    }
+
     fn encryption_keys(&self) -> Option<(&str, Option<&str>)> {
         Some((
             &self.encryption_secret,

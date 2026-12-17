@@ -1133,7 +1133,7 @@ const READ_ONLY_KUBECTL_VERBS: &[&str] = &[
     "auth",
 ];
 
-fn validate_command_tokens(command: &str) -> Result<Vec<String>, String> {
+pub(crate) fn validate_command_tokens(command: &str) -> Result<Vec<String>, String> {
     let trimmed = command.trim();
     if trimmed.is_empty() {
         return Err("Command cannot be empty.".to_string());

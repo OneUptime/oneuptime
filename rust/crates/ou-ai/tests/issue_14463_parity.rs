@@ -148,7 +148,7 @@ async fn post_json(
 }
 
 #[test]
-fn full_113_tool_registry_and_adaptive_autonomy_parity() {
+fn full_113_tool_registry_parity() {
     assert_eq!(ALL_AI_READ_TOOL_NAMES.len(), 66);
     assert_eq!(ALL_AI_WRITE_TOOL_NAMES.len(), 40);
     assert_eq!(RUN_ONLY_AI_TOOL_NAMES.len(), 7);
@@ -168,16 +168,6 @@ fn full_113_tool_registry_and_adaptive_autonomy_parity() {
         );
         assert!(!tool.description.trim().is_empty());
     }
-
-    // Adaptive autonomy policy: <5 settled -> no demote; 2/5 (40% < 60%) -> demote; cooldown -> no demote; 3/5 (60%) -> keep.
-    let now = Utc::now();
-    assert!(!evaluate_adaptive_autonomy_policy(1, 2, None, now).should_demote);
-    assert!(evaluate_adaptive_autonomy_policy(2, 3, None, now).should_demote);
-    assert!(
-        !evaluate_adaptive_autonomy_policy(2, 3, Some(now - ChronoDuration::hours(2)), now)
-            .should_demote
-    );
-    assert!(!evaluate_adaptive_autonomy_policy(3, 2, None, now).should_demote);
 }
 
 #[tokio::test]
@@ -440,8 +430,11 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
         "commands": [{
             "sequence": 1,
             "stepType": "Kubectl",
+            "runnerId": Uuid::new_v4().to_string(),
+            "runnerNameSnapshot": "production agent",
             "kubernetesClusterId": cluster_id.to_string(),
             "command": "kubectl rollout restart deployment/checkout -n default",
+            "policyVerdict": "RequiresApproval",
             "tier": "RiskyWrite"
         }]
     });
@@ -507,7 +500,7 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
     .await?;
     assert_eq!(st_same, StatusCode::BAD_REQUEST);
 
-    // Distinct 2nd approver approves AND dispatches real Kubectl RunnerJob!
+    // Distinct 2nd approver approves, and the plan waits for a worker to run it.
     let (st_second, body_second) = post_json(
         &app,
         "/auto-remediation/approve",
@@ -521,9 +514,17 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
     .await?;
     assert_eq!(st_second, StatusCode::OK, "{body_second}");
     assert_eq!(body_second["status"], json!("Approved"));
+    let queued: Value = sqlx::query_scalar(
+        r#"SELECT payload FROM "ou_jobs" WHERE queue = 'Worker' AND status = 'queued'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
     assert_eq!(
-        body_second["dispatchedJobIds"].as_array().map(Vec::len),
-        Some(1)
+        queued,
+        json!({
+            "jobName": "AutoRemediation:RunApprovedPlan",
+            "data": { "suggestionId": risky_sug_id.to_string() }
+        })
     );
 
     // 5. An investigation runs AgenticStepRunner + a real tool, and records what Node's engine

@@ -10,9 +10,7 @@ use chrono::{Duration as ChronoDuration, Utc};
 use ou_app::datastores::{blob_store_is_explicitly_configured, Datastores};
 use ou_app::edition::decide;
 use ou_app::enterprise::{EnterpriseBranding, EnterpriseModule};
-use ou_app::workers::{
-    self, requeue_waiting_workflows_on_boot, run_adaptive_autonomy_evaluation, ServerProductsGate,
-};
+use ou_app::workers::{self, requeue_waiting_workflows_on_boot, ServerProductsGate};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::server_products::ServerProducts;
@@ -576,125 +574,5 @@ async fn waiting_workflows_are_requeued_idempotently_on_boot_and_blob_durability
     .fetch_one(&pool)
     .await?;
     assert_eq!(queued_count, 1);
-    Ok(())
-}
-
-/// Verifies the real `AI:EvaluateAdaptiveAutonomy` executor (`#14463` Finding 7)
-/// enforces `ou-ai`'s `evaluate_adaptive_autonomy_policy`:
-/// - `< 5` settled runs are NOT demoted (overriding `ou-workers`'s old `>= 3` stub),
-/// - `>= 60%` verified (3/5) is NOT demoted,
-/// - `< 60%` verified (2/5) IS demoted from `FullAuto` to `Suggest`,
-/// - a demoted rule re-enabled within 24h is protected by the cooldown cache.
-#[tokio::test]
-async fn adaptive_autonomy_executor_enforces_five_runs_sixty_percent_and_cooldown() -> TestResult {
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let cache = LocalCacheBackend::new(1024);
-    let now = Utc::now();
-
-    let project_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Autonomy', $1) RETURNING _id"#,
-    )
-    .bind(format!("autonomy-{}", Uuid::new_v4().simple()))
-    .fetch_one(&pool)
-    .await?;
-
-    let make_rule = |name: &str| {
-        let pool = pool.clone();
-        let name = name.to_string();
-        async move {
-            sqlx::query_scalar::<_, Uuid>(
-                r#"INSERT INTO "AutoRemediationRule" (
-                       version, "projectId", name, "isEnabled", "executionMode", "triggerEntityType"
-                   ) VALUES (1, $1, $2, TRUE, 'FullAuto', 'Incident') RETURNING _id"#,
-            )
-            .bind(project_id)
-            .bind(name)
-            .fetch_one(&pool)
-            .await
-        }
-    };
-
-    let rule_few = make_rule("Rule Few Runs").await?;
-    let rule_passing = make_rule("Rule Passing 60%").await?;
-    let rule_failing = make_rule("Rule Failing 40%").await?;
-
-    let add_suggestions = |rule_id: Uuid, verified: usize, failed: usize| {
-        let pool = pool.clone();
-        async move {
-            for (count, status) in [(verified, "Verified"), (failed, "Failed")] {
-                for _ in 0..count {
-                    sqlx::query(
-                        r#"INSERT INTO "AutoRemediationSuggestion" (
-                               "_id", version, "projectId", "autoRemediationRuleId",
-                               "suggestionType", "status", "executionMode", "verificationStatus",
-                               "createdAt", "updatedAt"
-                           ) VALUES ($1, 1, $2, $3, 'Runbook', 'AutoExecuted', 'FullAuto', $4, $5, $5)"#,
-                    )
-                    .bind(Uuid::new_v4())
-                    .bind(project_id)
-                    .bind(rule_id)
-                    .bind(status)
-                    .bind(now - ChronoDuration::hours(1))
-                    .execute(&pool)
-                    .await?;
-                }
-            }
-            Ok::<_, sqlx::Error>(())
-        }
-    };
-
-    // 4 failed runs (< 5 minimum) -> must stay FullAuto.
-    add_suggestions(rule_few, 0, 4).await?;
-    // 3 verified + 2 failed (60%) -> must stay FullAuto.
-    add_suggestions(rule_passing, 3, 2).await?;
-    // 2 verified + 3 failed (40% < 60%) -> must be demoted to Suggest.
-    add_suggestions(rule_failing, 2, 3).await?;
-
-    let demoted =
-        run_adaptive_autonomy_evaluation(&pool, &cache, &JobDeadline::none(), now).await?;
-    assert_eq!(demoted, 1);
-
-    let mode_of = |rule_id: Uuid| {
-        let pool = pool.clone();
-        async move {
-            sqlx::query_scalar::<_, String>(
-                r#"SELECT "executionMode" FROM "AutoRemediationRule" WHERE "_id" = $1"#,
-            )
-            .bind(rule_id)
-            .fetch_one(&pool)
-            .await
-        }
-    };
-    assert_eq!(mode_of(rule_few).await?, "FullAuto");
-    assert_eq!(mode_of(rule_passing).await?, "FullAuto");
-    assert_eq!(mode_of(rule_failing).await?, "Suggest");
-
-    // Re-enabling FullAuto within 24h respects the cooldown and does not re-demote.
-    sqlx::query(
-        r#"UPDATE "AutoRemediationRule" SET "executionMode" = 'FullAuto' WHERE "_id" = $1"#,
-    )
-    .bind(rule_failing)
-    .execute(&pool)
-    .await?;
-    let within_cooldown = run_adaptive_autonomy_evaluation(
-        &pool,
-        &cache,
-        &JobDeadline::none(),
-        now + ChronoDuration::hours(12),
-    )
-    .await?;
-    assert_eq!(within_cooldown, 0);
-    assert_eq!(mode_of(rule_failing).await?, "FullAuto");
-
-    // After 25h (past 24h cooldown), it demotes again.
-    let after_cooldown = run_adaptive_autonomy_evaluation(
-        &pool,
-        &cache,
-        &JobDeadline::none(),
-        now + ChronoDuration::hours(25),
-    )
-    .await?;
-    assert_eq!(after_cooldown, 1);
-    assert_eq!(mode_of(rule_failing).await?, "Suggest");
     Ok(())
 }

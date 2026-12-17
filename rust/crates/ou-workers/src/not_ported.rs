@@ -98,11 +98,6 @@ pub const fn partial(job: &'static str, issue: u32, missing: &'static str) -> No
 
 /// The jobs this server does less of than Node did, sorted by name.
 pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
-    partial(
-        "AI:EvaluateAdaptiveAutonomy",
-        14507,
-        "Demotes failing full-auto rules only; Node also emailed owners, posted a timeline note and kept promotion recommendations and detector tuning.",
-    ),
     not_run(
         "AIAgent:FindPullRequestsToReviewInProduction",
         14464,
@@ -141,7 +136,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AutoRemediation:VerifyRemediations",
         14507,
-        "Settles verifications from execution only; no rollback on failure, no GitOps fix on success, and no telemetry or SLO recovery check.",
+        "Undoes a runbook's fix that did not help, and no fix of commands or of changes through MCP servers; looks for no change a GitOps controller put back, opens no lasting GitOps pull request and starts no follow-up round.",
     ),
     partial(
         "Backup:RunBackups",

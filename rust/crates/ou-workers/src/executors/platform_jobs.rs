@@ -1391,47 +1391,6 @@ pub async fn evaluate_clickhouse_pruning(
     Ok(u64::try_from(dropped_partitions.len()).unwrap_or(0))
 }
 
-/// `AI:EvaluateAdaptiveAutonomy`: evaluates 30-day rolling `AutoRemediationSuggestion`
-/// verification failure rates per `FullAuto` `AutoRemediationRule`, demoting
-/// chronically failing rules (>=3 executions and >=50% failed) to `'Suggest'`.
-pub async fn evaluate_adaptive_autonomy(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let cutoff = Utc::now() - ChronoDuration::days(30);
-    let res = sqlx::query(
-        r#"UPDATE "AutoRemediationRule" AS r
-           SET "executionMode" = 'Suggest',
-               "updatedAt" = NOW()
-           WHERE r."deletedAt" IS NULL
-             AND r."isEnabled" = TRUE
-             AND r."executionMode" = 'FullAuto'
-             AND r."_id" IN (
-                 SELECT s."autoRemediationRuleId"
-                 FROM "AutoRemediationSuggestion" AS s
-                 WHERE s."deletedAt" IS NULL
-                   AND s."autoRemediationRuleId" IS NOT NULL
-                   AND s."createdAt" >= $1
-                   AND s."verificationStatus" IN ('Verified', 'Failed')
-                 GROUP BY s."autoRemediationRuleId"
-                 HAVING COUNT(*) >= 3
-                    AND (COUNT(*) FILTER (WHERE s."verificationStatus" = 'Failed')) * 2 >= COUNT(*)
-             )"#,
-    )
-    .bind(cutoff)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-// ============================================================================
-// 4. Integrations & Messaging Jobs (9 Jobs)
-// ============================================================================
-
 /// `WorkspaceNotificationSummary:SendSummary`: keyset-pages due enabled
 /// `WorkspaceNotificationSummary` rows (`nextSendAt <= NOW()`), advances
 /// `nextSendAt`, queries open incidents/alerts/monitors, and records send timestamp.

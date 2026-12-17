@@ -61,7 +61,7 @@ pub struct KubectlPolicyResult {
 }
 
 const MAX_TOKENS: usize = 64;
-const NO_VERB_MESSAGE: &str = "The command names no kubectl verb.";
+pub(crate) const NO_VERB_MESSAGE: &str = "The command names no kubectl verb.";
 
 /// Node's `FlagArity`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,7 +81,8 @@ const VERB_FLAG_OVERRIDES: &[(&str, &str, FlagArity)] = &[
 /// Flags kubectl reads before the command is found.
 const GLOBAL_FLAGS: &[&str] = &["n", "namespace", "request-timeout", "match-server-version"];
 
-const SUBCOMMAND_VERBS: &[&str] = &["rollout", "set", "create", "auth", "cluster-info", "top"];
+pub(crate) const SUBCOMMAND_VERBS: &[&str] =
+    &["rollout", "set", "create", "auth", "cluster-info", "top"];
 
 const STREAMING_FLAGS: &[&str] = &["w", "watch", "watch-only", "follow"];
 
@@ -796,11 +797,11 @@ fn lookup<'a, T: Copy>(table: &'a [(&'a str, T)], key: &str) -> Option<T> {
 }
 
 /// The argv split into words and flags (`ParsedArgs`).
-struct ParsedArgs {
-    positionals: Vec<String>,
-    flags: HashMap<String, Vec<String>>,
+pub(crate) struct ParsedArgs {
+    pub(crate) positionals: Vec<String>,
+    pub(crate) flags: HashMap<String, Vec<String>>,
     /// The first problem met.
-    violation: Option<String>,
+    pub(crate) violation: Option<String>,
 }
 
 impl ParsedArgs {
@@ -814,6 +815,11 @@ impl ParsedArgs {
 
     fn positional(&self, index: usize) -> &str {
         self.positionals.get(index).map_or("", String::as_str)
+    }
+
+    /// Whether a flag has kubectl make other objects than the command names.
+    pub(crate) fn overrides_objects(&self) -> bool {
+        OBJECT_OVERRIDE_FLAGS.iter().any(|flag| self.has(flag))
     }
 }
 
@@ -857,7 +863,7 @@ fn record(flags: &mut HashMap<String, Vec<String>>, name: &str, value: &str) {
 
 /// `parseArgs`: the argv split exactly as kubectl's flag parser will split
 /// it, recording the first problem and reading on.
-fn parse_args(args: &[String]) -> ParsedArgs {
+pub(crate) fn parse_args(args: &[String]) -> ParsedArgs {
     let mut parsed = ParsedArgs {
         positionals: Vec::new(),
         flags: HashMap::new(),
@@ -1044,7 +1050,7 @@ fn find_output_format_problem(parsed: &ParsedArgs) -> Option<String> {
 }
 
 /// The objects an argv names (`NamedKinds`).
-struct NamedKinds {
+pub(crate) struct NamedKinds {
     /// The kinds, normalized, without repeats, in the order first named.
     kinds: Vec<String>,
     /// The kinds as written.
@@ -1056,6 +1062,15 @@ struct NamedKinds {
 impl NamedKinds {
     fn has(&self, kind: &str) -> bool {
         self.kinds.iter().any(|named| named == kind)
+    }
+
+    /// The kind as written and the name of the one object named, when there
+    /// is just one (`isOneNamedObject`).
+    pub(crate) fn only_object(&self) -> Option<(&str, &str)> {
+        match (&self.raw_kinds[..], &self.names[..], self.named_count) {
+            ([kind], [name], 1) if !kind.is_empty() && !name.is_empty() => Some((kind, name)),
+            _ => None,
+        }
     }
 
     /// `isOneNamedObject`.
@@ -1081,7 +1096,7 @@ impl NamedKinds {
 }
 
 /// `normalizeKind`: a written kind's head, through the aliases.
-fn normalize_kind(token: &str) -> String {
+pub(crate) fn normalize_kind(token: &str) -> String {
     let lower = token.to_lowercase();
     let head = lower
         .split('.')
@@ -1175,7 +1190,7 @@ fn object_tokens(verb: &str, positionals: &[String]) -> Vec<String> {
 }
 
 /// `commandTargets`.
-fn command_targets(verb: &str, positionals: &[String]) -> NamedKinds {
+pub(crate) fn command_targets(verb: &str, positionals: &[String]) -> NamedKinds {
     if verb == "delete" {
         return named_kinds(positionals.get(1..).unwrap_or_default());
     }
