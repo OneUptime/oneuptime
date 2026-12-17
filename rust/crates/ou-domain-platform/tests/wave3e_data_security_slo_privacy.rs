@@ -22,6 +22,9 @@ use ou_db_ch::{
     ClickHouseBaseline, ClickHouseClient, ClickHouseConfig, ClusterTarget,
 };
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_incidents::hooks::{
+    register_model_hooks as register_record_hooks, IncidentsHookDeps,
+};
 use ou_domain_platform::data_observability::collection::DatabaseHostGuard;
 use ou_domain_platform::data_observability::store_scanner::{
     classify_sensitive_value, scan_due_data_stores, scan_single_data_store,
@@ -33,6 +36,8 @@ use ou_domain_platform::privacy_erasure::{
 use ou_domain_platform::security_data_hooks::security_record_hooks::get_erasure_tokens;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::slo_evaluator::evaluate_single_slo;
+use ou_jobs::PgJobQueue;
+use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
 use ou_workers::ExecutorDeps;
 use serde_json::json;
@@ -184,6 +189,37 @@ fn build_deps(pool: PgPool, ch: Option<ClickHouseClient>) -> TestResult<Executor
         deps = deps.with_clickhouse(c);
     }
     Ok(deps)
+}
+
+/// [`build_deps`], with the hooks the server composes ahead of this crate's: the base model
+/// hooks and the incidents' and alerts' own, through which the SLO evaluation raises what its
+/// burn rate rules and policy tiers raise.
+async fn build_slo_deps(pool: PgPool, ch: ClickHouseClient) -> TestResult<ExecutorDeps> {
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let mut hooks = PgHookRegistry::new();
+    register_base_model_hooks(
+        &mut hooks,
+        &ModelHookDeps::default().with_postgres(pool.clone()),
+    )?;
+    register_record_hooks(
+        &mut hooks,
+        &IncidentsHookDeps::default()
+            .with_postgres(pool.clone())
+            .with_encryption_secret(TEST_SECRET),
+    )?;
+    register_model_hooks(
+        &mut hooks,
+        &SecurityDataHookDeps::new(Some(pool.clone()), None),
+    )?;
+    let svc = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: TEST_SECRET.to_string(),
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ));
+    Ok(ExecutorDeps::new(pool, svc, Arc::new(LocalCacheBackend::new(1024))).with_clickhouse(ch))
 }
 
 async fn seed_project(pool: &PgPool) -> TestResult<Uuid> {
@@ -352,7 +388,7 @@ async fn wave3e_unified_slo_evaluator_all_sli_types_burn_alerts_and_policy_tiers
     };
     let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
     let project_id = seed_project(&pool).await?;
-    let deps = build_deps(pool.clone(), Some(ch.clone()))?;
+    let deps = build_slo_deps(pool.clone(), ch.clone()).await?;
 
     // Seed AlertStates (Created, Resolved) + AlertSeverity + MonitorStatuses (Operational, Degraded)
     let alert_created_state = Uuid::new_v4();

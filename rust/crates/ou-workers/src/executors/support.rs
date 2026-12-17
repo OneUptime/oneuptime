@@ -52,21 +52,6 @@ pub trait RecordOnCallPolicyStarter: Send + Sync {
     ) -> Result<(), String>;
 }
 
-/// Why automatic AI work about an incident or an alert is not to be queued now: the cost gates
-/// of Node's `InvestigationQueue.enqueue`, which the server answers through the project's AI
-/// service. Kept as a trait here so `ou-workers` does not depend on `ou-ai`.
-#[async_trait]
-pub trait InvestigationAdmission: Send + Sync {
-    /// `Some((code, reason))` when nothing is to be queued: the record keeps them as its
-    /// `aiInvestigationDecision`.
-    async fn queueing_must_skip(
-        &self,
-        project_id: Uuid,
-        incident_id: Option<Uuid>,
-        alert_id: Option<Uuid>,
-    ) -> Option<(String, String)>;
-}
-
 /// Where `InstanceHealth:RecordFindings` reads what OneUptime Health finds:
 /// one check of it, now - the evaluator the Admin Dashboard's page answers
 /// from ([`PgInstallationHealthFindings`]), built with the server's settings.
@@ -139,9 +124,6 @@ pub struct ExecutorDeps {
     /// tags) in step: the server's, which keeps what it reads between runs;
     /// one made from these stores for each run where none is set.
     pub workspace_user_groups: Option<Arc<WorkspaceUserGroupSync>>,
-    /// What the jobs that queue an automatic investigation ask first: whether today's AI
-    /// budget lets one be queued. `None` where the server set none, and nothing is skipped.
-    pub investigation_admission: Option<Arc<dyn InvestigationAdmission>>,
 }
 
 impl fmt::Debug for ExecutorDeps {
@@ -166,10 +148,6 @@ impl fmt::Debug for ExecutorDeps {
             .field("branding", &self.branding)
             .field("billing_enabled", &self.billing_enabled)
             .field("is_enterprise_edition", &self.is_enterprise_edition)
-            .field(
-                "has_investigation_admission",
-                &self.investigation_admission.is_some(),
-            )
             .finish_non_exhaustive()
     }
 }
@@ -195,7 +173,6 @@ impl ExecutorDeps {
             is_enterprise_edition: false,
             workspace_messaging: Arc::new(NotPortedWorkspaceMessaging),
             workspace_user_groups: None,
-            investigation_admission: None,
         }
     }
 
@@ -301,16 +278,6 @@ impl ExecutorDeps {
         workspace_user_groups: Arc<WorkspaceUserGroupSync>,
     ) -> Self {
         self.workspace_user_groups = Some(workspace_user_groups);
-        self
-    }
-
-    /// The same stores, asking `admission` before an automatic investigation is queued.
-    #[must_use]
-    pub fn with_investigation_admission(
-        mut self,
-        admission: Arc<dyn InvestigationAdmission>,
-    ) -> Self {
-        self.investigation_admission = Some(admission);
         self
     }
 

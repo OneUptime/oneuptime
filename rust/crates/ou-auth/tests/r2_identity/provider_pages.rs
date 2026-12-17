@@ -19,6 +19,9 @@ use ou_auth::message_page;
 use ou_auth::oidc::{GoogleSignInConfig, MicrosoftSignInConfig, MICROSOFT_CONSUMER_TENANT_ID};
 use ou_auth::router::{GlobalAuthSettings, IdentityStore};
 use ou_auth::{AuthConfig, HttpProtocol};
+use ou_security::disposable_email::{
+    DISPOSABLE_EMAIL_SIGN_IN_TITLE, DISPOSABLE_EMAIL_SIGN_UP_MESSAGE,
+};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -39,8 +42,14 @@ struct Providers {
 
 impl Providers {
     fn new() -> Fallible<Self> {
+        Self::on(false)
+    }
+
+    /// The same, on OneUptime's cloud (`is_billing_enabled`) or not.
+    fn on(is_billing_enabled: bool) -> Fallible<Self> {
         let idp = Arc::new(Provider::default());
         let mut config = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
+        config.is_billing_enabled = is_billing_enabled;
         config.google_sign_in = Some(GoogleSignInConfig {
             client_id: "google-client".to_string(),
             client_secret: "google-secret".to_string(),
@@ -466,7 +475,106 @@ async fn a_sign_up_through_a_provider_is_marked_for_the_dashboard() -> TestResul
     Ok(())
 }
 
+/// Where a sign-in with a provider ended: the page its answer sends the
+/// browser to.
+fn location(headers: &HeaderMap) -> Option<&str> {
+    headers.get(header::LOCATION).and_then(|v| v.to_str().ok())
+}
+
+/// OneUptime Cloud makes no account at a disposable email service
+/// (`DisposableEmailDomain`), and a Google or Microsoft account can be made
+/// for any address: a first sign-in with one at a disposable address shows
+/// why on Node's page, and makes no account.
+async fn on_cloud_a_provider_makes_no_account_at_a_disposable_address() -> TestResult {
+    let providers = Providers::on(true)?;
+    let app = &providers.app;
+    for email in ["someone@euploading.com", "someone@mail.guerrillamail.com"] {
+        let answer = providers.google_sign_in(email, json!({})).await?;
+        assert_page(
+            &answer,
+            DISPOSABLE_EMAIL_SIGN_IN_TITLE,
+            DISPOSABLE_EMAIL_SIGN_UP_MESSAGE,
+        );
+        assert_eq!(set_cookies(&answer.1), spent("google"), "{email}");
+        assert!(
+            app.store.find_user_by_email(email).await?.is_none(),
+            "{email}"
+        );
+    }
+    let started = start(app, "/api/identity/microsoft/sign-in").await?;
+    providers.microsoft_answers(&started, json!({ "email": "someone@sharklasers.com" }))?;
+    let answer = finish_on_page(app, MICROSOFT_CALLBACK, &started).await?;
+    assert_page(
+        &answer,
+        DISPOSABLE_EMAIL_SIGN_IN_TITLE,
+        DISPOSABLE_EMAIL_SIGN_UP_MESSAGE,
+    );
+    assert!(app
+        .store
+        .find_user_by_email("someone@sharklasers.com")
+        .await?
+        .is_none());
+    assert!(app.outbox().await?.is_empty());
+    Ok(())
+}
+
+/// The rule is about making accounts: one a disposable address already has
+/// signs in with its provider as before.
+async fn on_cloud_an_account_at_a_disposable_address_still_signs_in_with_a_provider() -> TestResult
+{
+    let providers = Providers::on(true)?;
+    providers
+        .app
+        .store
+        .upsert_user(user("someone@euploading.com", "Someone-Password-1")?)
+        .await?;
+    let (status, headers, _) = providers
+        .google_sign_in("someone@euploading.com", json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::FOUND);
+    assert_eq!(location(&headers), Some("/dashboard"));
+    Ok(())
+}
+
+/// Any other address gets its account on OneUptime Cloud as before, and a
+/// self-hosted server, which makes its own rules about who signs up, makes
+/// one at a disposable address too.
+async fn a_provider_still_makes_an_account_at_any_other_address_or_server() -> TestResult {
+    let cloud = Providers::on(true)?;
+    let (status, headers, _) = cloud.google_sign_in("ada@example.com", json!({})).await?;
+    assert_eq!(status, StatusCode::FOUND);
+    assert_eq!(location(&headers), Some("/dashboard?signed_up_with=google"));
+    assert!(cloud
+        .app
+        .store
+        .find_user_by_email("ada@example.com")
+        .await?
+        .is_some());
+
+    let self_hosted = Providers::on(false)?;
+    self_hosted
+        .app
+        .store
+        .upsert_user(user("admin@example.com", "Admin-Password-1")?)
+        .await?;
+    let (status, headers, _) = self_hosted
+        .google_sign_in("someone@euploading.com", json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::FOUND);
+    assert_eq!(location(&headers), Some("/dashboard?signed_up_with=google"));
+    assert!(self_hosted
+        .app
+        .store
+        .find_user_by_email("someone@euploading.com")
+        .await?
+        .is_some());
+    Ok(())
+}
+
 ou_auth::twin_tests!(
+    on_cloud_a_provider_makes_no_account_at_a_disposable_address,
+    on_cloud_an_account_at_a_disposable_address_still_signs_in_with_a_provider,
+    a_provider_still_makes_an_account_at_any_other_address_or_server,
     a_provider_the_server_does_not_offer_is_shown_nodes_page,
     no_provider_signs_anyone_in_while_sso_is_required,
     a_sign_in_that_came_back_unfinished_is_told_why,

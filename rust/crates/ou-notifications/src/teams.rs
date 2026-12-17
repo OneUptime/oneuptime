@@ -8,6 +8,7 @@
 use aws_lc_rs::signature::{RsaPublicKeyComponents, RSA_PKCS1_2048_8192_SHA256};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
+use chrono::{DateTime, Utc};
 use ou_db_pg::workspace_messaging::WorkspaceMention;
 use ou_http_kit::trusting_process_roots;
 use ou_markdown::{
@@ -26,6 +27,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use url::Url;
+
+use crate::workspace_messaging::{ChannelMessage, MAX_CHANNEL_HISTORY_PAGES};
 
 /// Clock skew tolerance for Azure Bot Service JWT validation (`±300s`).
 pub const BOT_JWT_CLOCK_TOLERANCE_SECS: i64 = 300;
@@ -1551,6 +1554,77 @@ fn card_has_image(card: &Value) -> bool {
         .is_some_and(|body| body.iter().any(|element| element["type"] == "Image"))
 }
 
+/// The text of a Teams message body, which is HTML: every tag and comment taken out, and an
+/// unclosed one to the end (`removeHtmlMarkup`). A typed `<` stays the `&lt;` it was sent as.
+fn text_of_html(html: &str) -> String {
+    let mut text = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(open) = rest.find('<') {
+        text.push_str(&rest[..open]);
+        let markup = &rest[open..];
+        let end = if markup.starts_with("<!--") {
+            markup.find("-->").map(|end| end + 3)
+        } else {
+            let mut quote = None;
+            let mut is_value_next = false;
+            markup.char_indices().find_map(|(index, c)| {
+                match quote {
+                    Some(open) if c == open => quote = None,
+                    Some(_) => {}
+                    None if c == '>' => return Some(index + 1),
+                    None if is_value_next && matches!(c, '"' | '\'') => {
+                        quote = Some(c);
+                        is_value_next = false;
+                    }
+                    None if c == '=' => is_value_next = true,
+                    None if !c.is_whitespace() => is_value_next = false,
+                    None => {}
+                }
+                None
+            })
+        };
+        rest = end.map_or("", |end| &markup[end..]);
+    }
+    text.push_str(rest);
+    text.trim().to_owned()
+}
+
+/// What people and apps wrote on one page of a channel's messages, since `oldest`.
+fn teams_channel_messages(page: &Value, oldest: Option<DateTime<Utc>>) -> Vec<ChannelMessage> {
+    let mut messages = Vec::new();
+    for message in page
+        .get("value")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let at = |pointer: &str| -> Option<String> {
+            message
+                .pointer(pointer)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        let text = text_of_html(&at("/body/content").unwrap_or_default());
+        // "systemEventMessage": someone joined, a tab was added.
+        if at("/messageType").as_deref() != Some("message") || text.is_empty() {
+            continue;
+        }
+        let timestamp = at("/createdDateTime")
+            .and_then(|at| DateTime::parse_from_rfc3339(&at).ok())
+            .map_or_else(Utc::now, |at| at.with_timezone(&Utc));
+        if oldest.is_some_and(|oldest| timestamp < oldest) {
+            continue;
+        }
+        messages.push(ChannelMessage {
+            text,
+            user_id: at("/from/user/id"),
+            username: at("/from/user/displayName"),
+            timestamp,
+        });
+    }
+    messages
+}
+
 /// Microsoft Teams Bot Framework, Graph token exchange, and Incoming Webhook client.
 #[derive(Debug, Clone)]
 pub struct MicrosoftTeamsClient {
@@ -2216,6 +2290,67 @@ impl MicrosoftTeamsClient {
         })
     }
 
+    /// What was said in a channel since `oldest`, oldest first: its latest `limit` messages at
+    /// most (`MicrosoftTeamsUtil.getChannelMessages`). A page that fails keeps what was read
+    /// before it.
+    pub async fn channel_messages(
+        &self,
+        graph_token: &str,
+        team_id: &str,
+        channel_id: &str,
+        limit: usize,
+        oldest: Option<DateTime<Utc>>,
+    ) -> Result<Vec<ChannelMessage>, TeamsError> {
+        let mut url = format!(
+            "{}/v1.0/teams/{}/channels/{}/messages?$top={}",
+            self.cloud.hosts().graph_origin.trim_end_matches('/'),
+            team_id.trim(),
+            channel_id.trim(),
+            limit.clamp(1, 50)
+        );
+        let mut messages: Vec<ChannelMessage> = Vec::new();
+        for _ in 0..MAX_CHANNEL_HISTORY_PAGES {
+            let page = match self.graph_get(graph_token, &url).await {
+                Ok(page) => page,
+                Err(_) if !messages.is_empty() => break,
+                Err(error) => return Err(error),
+            };
+            messages.extend(teams_channel_messages(&page, oldest));
+            let next = page.get("@odata.nextLink").and_then(Value::as_str);
+            match next.map(|next| validate_graph_next_link(next, self.cloud)) {
+                Some(Ok(next)) if messages.len() < limit => url = next.to_string(),
+                _ => break,
+            }
+        }
+        messages.sort_by_key(|message| message.timestamp);
+        let surplus = messages.len().saturating_sub(limit);
+        Ok(messages.split_off(surplus))
+    }
+
+    async fn graph_get(&self, graph_token: &str, url: &str) -> Result<Value, TeamsError> {
+        let response = self
+            .client
+            .get(url)
+            .bearer_auth(graph_token)
+            .send()
+            .await
+            .map_err(|error| TeamsError::Transport(error.to_string()))?;
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if status.is_success() {
+            return Ok(parsed);
+        }
+        Err(TeamsError::Api {
+            status_code: status.as_u16(),
+            code: parsed
+                .pointer("/error/code")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            message: text,
+        })
+    }
+
     /// Archives a Microsoft Teams channel via Microsoft Graph.
     pub async fn archive_team_channel(
         &self,
@@ -2310,6 +2445,39 @@ impl MicrosoftTeamsClient {
                 message: text,
             });
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod channel_message_tests {
+    use super::*;
+
+    #[test]
+    fn a_channels_messages_are_read_as_text() -> Result<(), Box<dyn std::error::Error>> {
+        let page = json!({ "value": [
+            { "messageType": "message", "createdDateTime": "2026-03-05T05:20:00Z",
+              "from": { "user": { "id": "u1", "displayName": "Priya" } },
+              "body": { "content": "<div title=\"a > b\">Pool at <b>100%</b><!-- <x> --></div> &lt;3" } },
+            { "messageType": "systemEventMessage", "createdDateTime": "2026-03-05T05:21:00Z",
+              "body": { "content": "<systemEventMessage/>" } },
+            { "messageType": "message", "createdDateTime": "2026-03-05T05:22:00Z", "body": { "content": "<p></p>" } },
+            { "messageType": "message", "createdDateTime": "2026-03-04T05:20:00Z", "body": { "content": "Before it" } },
+            { "messageType": "message", "createdDateTime": "2026-03-05T05:23:00Z",
+              "from": { "application": { "displayName": "OneUptime" } }, "body": { "content": "cut <script" } },
+        ] });
+        let oldest = DateTime::parse_from_rfc3339("2026-03-05T00:00:00Z")?.with_timezone(&Utc);
+        let read: Vec<(String, Option<String>)> = teams_channel_messages(&page, Some(oldest))
+            .into_iter()
+            .map(|message| (message.text, message.username))
+            .collect();
+        assert_eq!(
+            read,
+            vec![
+                ("Pool at 100% &lt;3".to_owned(), Some("Priya".to_owned())),
+                ("cut".to_owned(), None),
+            ]
+        );
         Ok(())
     }
 }

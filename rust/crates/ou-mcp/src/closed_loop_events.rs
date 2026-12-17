@@ -1264,7 +1264,8 @@ fn scrub_known_token_prefixes(text: &str) -> String {
 
             // 2. OneUptime MCP OAuth tokens: `oumcp_(at|rt|ac|cs)_<16+>`
             if let Some(rest) = text[i..].strip_prefix("oumcp_") {
-                if rest.len() >= 19 && matches!(&rest[..3], "at_" | "rt_" | "ac_" | "cs_") {
+                if rest.len() >= 19 && matches!(rest.get(..3), Some("at_" | "rt_" | "ac_" | "cs_"))
+                {
                     let mut end = i + 9;
                     while end < bytes.len() && is_base64url_char(bytes[end]) {
                         end += 1;

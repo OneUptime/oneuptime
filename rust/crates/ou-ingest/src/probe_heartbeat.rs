@@ -1419,7 +1419,10 @@ pub fn probe_started_at(diagnostics: &Value) -> Option<String> {
         .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
         .map(|dt| dt.with_timezone(&Utc))?;
     let uptime_secs = diagnostics.get("uptimeSeconds").and_then(Value::as_u64)?;
-    let started = reported - ChronoDuration::seconds(i64::try_from(uptime_secs).unwrap_or(0));
+    let started = ou_tz::earlier(
+        reported,
+        ChronoDuration::try_seconds(i64::try_from(uptime_secs).unwrap_or(0)),
+    );
     Some(started.to_rfc3339_opts(SecondsFormat::Millis, true))
 }
 
@@ -2233,6 +2236,22 @@ mod tests {
                 assert!(merged.startup_settings.is_some());
                 assert_eq!(merged.disconnections.len(), 1);
             }
+        }
+    }
+
+    #[test]
+    fn a_probe_that_says_it_ran_for_ages_started_as_early_as_times_go() {
+        let started = |uptime: Value| {
+            probe_started_at(&json!({
+                "reportedAt": "2026-12-17T10:00:00Z", "uptimeSeconds": uptime,
+            }))
+        };
+        assert_eq!(
+            started(json!(3_600)).as_deref(),
+            Some("2026-12-17T09:00:00.000Z")
+        );
+        for uptime in [json!(i64::MAX), json!(1_000_000_000_000_000i64)] {
+            assert_eq!(started(uptime).as_deref(), Some("1970-01-01T00:00:00.000Z"));
         }
     }
 }

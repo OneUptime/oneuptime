@@ -41,6 +41,7 @@ use crate::state_timeline::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_ai::ai_rules::RuleEntity;
 use ou_db_pg::relation_id::{
     is_present, read as read_id, read_consistent, read_into_id_column, stamp,
 };
@@ -126,6 +127,14 @@ enum Record {
 }
 
 impl Record {
+    /// Which records the project's AI rules see it as.
+    const fn rule_entity(self) -> RuleEntity {
+        match self {
+            Self::Incident => RuleEntity::Incident,
+            Self::Alert => RuleEntity::Alert,
+        }
+    }
+
     fn names(self) -> &'static Names {
         match self {
             Self::Incident => &INCIDENT,
@@ -919,6 +928,27 @@ impl ModelHooks for RecordHooks {
                                 );
                             }
                         }
+                        // While an AI rule makes OneUptime AI wait before it investigates the
+                        // record, the wait follows what the rules read of it.
+                        if affects_on_call_or_owner_rules {
+                            let project_llm = self.project_llm.get();
+                            let starter = ou_ai::InvestigationStarter {
+                                pool,
+                                project_llm: project_llm.as_deref(),
+                                server_products: None,
+                            };
+                            or_logged(
+                                ou_ai::follow_changed_record(
+                                    &starter,
+                                    proj_uuid,
+                                    self.record.rule_entity(),
+                                    rec_id,
+                                )
+                                .await,
+                                (),
+                                "Failed to follow a record update with its investigation's wait",
+                            );
+                        }
                     }
                 }
             }
@@ -1234,36 +1264,35 @@ impl ModelHooks for RecordHooks {
             }
 
             // Fail-safe AI investigation & auto-remediation rule triggers (`#14463` #1/#5).
-            let ai_subject_kind = match self.record {
-                Record::Incident => "incident",
-                Record::Alert => "alert",
-            };
+            let entity = self.record.rule_entity();
             let admission = self.project_llm.get();
-            let inv_res = ou_ai::trigger_investigation_on_create(
+            let investigation = ou_ai::trigger_investigation_on_create(
                 pool,
                 admission.as_deref(),
                 proj_uuid,
-                ai_subject_kind,
+                entity.name(),
                 rec_uuid,
             )
             .await;
-            or_logged(
-                inv_res.map(|_| ()),
-                (),
+            let is_investigation_queued = or_logged(
+                investigation.map(|outcome| outcome.is_queued()),
+                false,
                 &format!(
                     "AI investigation trigger failed in {}.onCreateSuccess",
                     names.service
                 ),
             );
 
-            let rem_res = match self.record {
-                Record::Incident => {
-                    ou_ai::evaluate_rules_for_incident(pool, proj_uuid, rec_uuid).await
-                }
-                Record::Alert => ou_ai::evaluate_rules_for_alert(pool, proj_uuid, rec_uuid).await,
-            };
+            // The rules that fix it wait for its investigation, when one was queued.
             or_logged(
-                rem_res.map(|_| ()),
+                ou_ai::apply_rules_to_new_record(
+                    pool,
+                    proj_uuid,
+                    entity,
+                    rec_uuid,
+                    is_investigation_queued,
+                )
+                .await,
                 (),
                 &format!(
                     "Auto-remediation rule evaluation failed in {}.onCreateSuccess",

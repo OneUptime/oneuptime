@@ -16,6 +16,7 @@ pub(crate) mod sign_in;
 pub(crate) mod sse;
 pub mod store;
 pub mod tool;
+pub mod toolkit;
 
 use sha2::{Digest, Sha256};
 
