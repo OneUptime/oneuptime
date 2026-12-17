@@ -16,6 +16,8 @@ use ou_ai::governance::{
     AI_ALERT_INVESTIGATION_FEATURE, AI_DISABLED_MESSAGE, AI_INCIDENT_INVESTIGATION_FEATURE,
     WORKFLOW_AI_FEATURE,
 };
+use ou_ai::llm_provider_choice::{LlmProviderFallbackReason, LlmProviderSource};
+use ou_ai::run_queue::INSUFFICIENT_AI_BALANCE;
 use ou_ai::service::{
     cost_per_million_tokens_for_call, format_provider_error_for_log, model_name_for_call,
     prompt_cache_key, AiLogRequest, AiService, CallFailure, ProjectLlm,
@@ -509,6 +511,176 @@ async fn a_chosen_provider_is_used_where_the_project_may_use_it_in_memory() -> T
 async fn a_chosen_provider_is_used_where_the_project_may_use_it_on_postgres() -> TestResult {
     let stores = ou_testkit::or_skip!(Stores::postgres().await?);
     a_chosen_provider_is_used_where_the_project_may_use_it(&stores).await
+}
+
+/// What a run says of the provider its rule picked (`ProgressLog` `resultSummary`), and the
+/// provider every call of it is handed.
+async fn said(
+    service: &AiService,
+    picked: Option<Uuid>,
+) -> (Option<serde_json::Value>, Option<Uuid>, Option<Uuid>) {
+    let choice = service.decide_llm_provider(PROJECT, picked).await;
+    let used = choice.provider_row.as_ref().map(|row| row.id);
+    (choice.event_summary(), choice.llm_provider_id, used)
+}
+
+async fn a_rules_provider_is_used_or_another_and_the_run_says_which(
+    stores: &Stores,
+) -> TestResult {
+    stores
+        .add_project(PROJECT, &billed_project(0, false))
+        .await?;
+    stores
+        .add_project(OTHER_PROJECT, &InMemoryProject::default())
+        .await?;
+    let picked = LlmProviderRecord {
+        is_default: false,
+        ..provider("Claude for incidents", Some(PROJECT))
+    };
+    let own = own_provider();
+    let theirs = provider("Theirs", Some(OTHER_PROJECT));
+    let global = global_provider(300);
+    for provider in [&picked, &own, &theirs, &global] {
+        stores.add_provider(provider).await?;
+    }
+    let model = Model::new();
+    let service = service_of(stores, &model, true, None);
+
+    // With no pick, nothing is read or said, and each call finds the project's provider.
+    assert_eq!(said(&service, None).await, (None, None, None));
+
+    // The pick, when the project may use it: every call is handed it.
+    let (event, handed, used) = said(&service, Some(picked.id)).await;
+    assert_eq!(
+        event,
+        Some(json!({
+            "message": "Using Claude for incidents, the rule's LLM provider",
+            "severity": "Info",
+            "llmProvider": { "source": "RulePick", "providerName": "Claude for incidents" }
+        }))
+    );
+    assert_eq!((handed, used), (Some(picked.id), Some(picked.id)));
+
+    // Another project's provider, or one that is gone, is no pick the project may use.
+    for gone in [theirs.id, Uuid::new_v4()] {
+        let (event, handed, used) = said(&service, Some(gone)).await;
+        assert_eq!(
+            event,
+            Some(json!({
+                "message": "Using Acme OpenAI, the project's default LLM provider, because the rule's provider is no longer available",
+                "severity": "Warning",
+                "llmProvider": {
+                    "source": "ProjectDefault",
+                    "providerName": "Acme OpenAI",
+                    "fallbackReason": "Unavailable"
+                }
+            }))
+        );
+        assert_eq!((handed, used), (None, Some(own.id)));
+    }
+
+    // OneUptime's provider, picked while the AI credits are used up: the project's own default.
+    let choice = service.decide_llm_provider(PROJECT, Some(global.id)).await;
+    assert_eq!(
+        choice.decision.fallback_reason,
+        Some(LlmProviderFallbackReason::CreditsUsedUp)
+    );
+    assert_eq!(choice.decision.source, Some(LlmProviderSource::ProjectDefault));
+    assert_eq!(choice.llm_provider_id, None);
+    assert_eq!(
+        choice.activity.map(|activity| activity.describe_in_english()),
+        Some("Using Acme OpenAI, the project's default LLM provider, because the rule's provider runs on AI credits, which are used up".to_string())
+    );
+    // So the rule's work is not held back for the credits.
+    assert_eq!(
+        service
+            .automatic_work_blocker(PROJECT, Some(global.id))
+            .await?,
+        None
+    );
+    assert!(model.sent().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_rules_provider_is_used_or_another_and_the_run_says_which_in_memory() -> TestResult {
+    a_rules_provider_is_used_or_another_and_the_run_says_which(&Stores::memory()).await
+}
+
+#[tokio::test]
+async fn a_rules_provider_is_used_or_another_and_the_run_says_which_on_postgres() -> TestResult {
+    let stores = ou_testkit::or_skip!(Stores::postgres().await?);
+    a_rules_provider_is_used_or_another_and_the_run_says_which(&stores).await
+}
+
+#[tokio::test]
+async fn a_pick_the_credits_stop_stays_without_an_own_default_and_is_refused() -> TestResult {
+    let stores = Stores::memory();
+    stores
+        .add_project(PROJECT, &billed_project(0, false))
+        .await?;
+    let global = global_provider(300);
+    stores.add_provider(&global).await?;
+    let service = service_of(&stores, &Model::new(), true, None);
+    let choice = service.decide_llm_provider(PROJECT, Some(global.id)).await;
+    // Nothing better: the pick stays, and the work is refused for the credits.
+    assert_eq!(choice.decision.source, Some(LlmProviderSource::RulePick));
+    assert_eq!(choice.decision.fallback_reason, None);
+    assert_eq!(choice.llm_provider_id, Some(global.id));
+    assert_eq!(
+        service
+            .automatic_work_blocker(PROJECT, Some(global.id))
+            .await?,
+        Some(INSUFFICIENT_AI_BALANCE)
+    );
+    // Credits Auto Recharge adds first stop nothing.
+    stores
+        .add_project(PROJECT, &billed_project(0, true))
+        .await?;
+    let choice = service.decide_llm_provider(PROJECT, Some(global.id)).await;
+    assert_eq!(choice.decision.fallback_reason, None);
+    assert_eq!(
+        service
+            .automatic_work_blocker(PROJECT, Some(global.id))
+            .await?,
+        None
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_pick_the_daily_spend_limit_stops_falls_back_to_the_projects_own_default() -> TestResult
+{
+    let stores = Stores::memory();
+    let mut row = billed_project(10_000, false);
+    row.ai.ai_daily_spend_limit_in_usd = Some(1);
+    stores.add_project(PROJECT, &row).await?;
+    let global = global_provider(300);
+    let own = own_provider();
+    stores.add_provider(&global).await?;
+    stores.add_provider(&own).await?;
+    let mut today = LlmLogRecord::new(PROJECT, LlmLogStatus::Success);
+    today.model_name = Some("acme-model".to_string());
+    today.total_tokens = 10;
+    today.cost_in_usd_cents = 150;
+    today.was_billed = true;
+    stores.add_log_at(&today, Utc::now()).await?;
+    let service = service_of(&stores, &Model::new(), true, None);
+    let (event, handed, used) = said(&service, Some(global.id)).await;
+    assert_eq!(
+        event,
+        Some(json!({
+            "message": "Using Acme OpenAI, the project's default LLM provider, because the daily AI spend limit stops the rule's provider",
+            "severity": "Warning",
+            "llmProvider": {
+                "source": "ProjectDefault",
+                "providerName": "Acme OpenAI",
+                "fallbackReason": "SpendLimitReached"
+            }
+        }))
+    );
+    assert_eq!((handed, used), (None, Some(own.id)));
+    Ok(())
 }
 
 async fn used_up_credits_refuse_a_billed_call(stores: &Stores) -> TestResult {
