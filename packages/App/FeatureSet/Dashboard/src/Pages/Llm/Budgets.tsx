@@ -116,9 +116,15 @@ const LlmBudgetsPage: FunctionComponent<PageComponentProps> = (
               description: "What your apps and coding tools send",
               value: LlmBudgetSpendSource.Calls,
             },
+            /*
+             * No connector reads a provider account on this server yet
+             * (#14466), so a budget on them is not evaluated: it says so
+             * where it is set, in the words its Today's Spend shows.
+             */
             {
               title: "Provider accounts",
-              description: "What your connected accounts were billed",
+              description:
+                "What your connected accounts were billed. Not counted on this server yet.",
               value: LlmBudgetSpendSource.Providers,
             },
           ],
@@ -218,6 +224,15 @@ const LlmBudgetsPage: FunctionComponent<PageComponentProps> = (
           title: "Today's Spend",
           type: FieldType.Element,
           getElement: (item: LlmCostBudget): ReactElement => {
+            // Not evaluated on this server: no provider account is read (#14466).
+            if (item.spendSource === LlmBudgetSpendSource.Providers) {
+              return (
+                <span className="text-sm text-gray-500">
+                  {translator.translateText("Not counted on this server yet")}
+                </span>
+              );
+            }
+
             if (
               item.currentDaySpendInUSD === undefined ||
               item.currentDaySpendInUSD === null
