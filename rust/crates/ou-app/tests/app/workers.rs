@@ -20,6 +20,7 @@ use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_frontend_host::spa::ProductBranding;
 use ou_jobs::EnqueueJob;
 use ou_runtime::StartupGate;
+use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::owner_dispatch::OwnerProductGate;
 use ou_workers::queues::QueueName;
@@ -407,6 +408,81 @@ async fn workers_start_with_all_351_core_jobs_and_6_queue_consumers_without_valk
             "expected {queue_name} in single-node queuesWorked: {info}"
         );
     }
+    comp.gate.begin_shutdown();
+    let _report = tokio::time::timeout(LIMIT, jobs.driver).await???;
+    Ok(())
+}
+
+/// `AIInsight:ScanForInsights` runs `ou-ai`'s scan in the server's workers (#14466 finding 6):
+/// a project's new exception becomes an insight for a person to act on.
+#[tokio::test]
+async fn the_server_s_ai_insight_scan_files_a_new_exception() -> TestResult {
+    logged();
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let mut comp = composition(&services, &[]).await?;
+    // Single-node: where the scan stopped is kept in the server's own memory.
+    comp.datastores.cache = None;
+    let pool = comp.datastores.postgres.clone();
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableExceptionInsights")
+           VALUES ($1, 1, 'Insights', $2, TRUE)"#,
+    )
+    .bind(project_id)
+    .bind(format!("insights-{project_id}"))
+    .execute(&pool)
+    .await?;
+    let service_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'checkout', $3)"#,
+    )
+    .bind(service_id)
+    .bind(project_id)
+    .bind(format!("checkout-{service_id}"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId",
+               "message", "exceptionType", "fingerprint", "occuranceCount", "firstSeenAt",
+               "lastSeenAt")
+           VALUES ($1, 1, $2, $3, 'cart is empty', 'TypeError', 'fp-app', 4,
+                   NOW() - INTERVAL '1 hour', NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(service_id)
+    .execute(&pool)
+    .await?;
+
+    workers::ensure_queue(&pool).await?;
+    let jobs = workers::start(&comp).await?;
+    let job = workers::AI_INSIGHT_SCAN_JOB_NAME;
+    let handler = jobs
+        .runtime
+        .dictionary()
+        .get_handler(job)
+        .ok_or("the scan is registered")?;
+    handler
+        .run(WorkerJobContext::new(
+            job,
+            QueueName::Worker,
+            json!({}),
+            JobDeadline::none(),
+        ))
+        .await?;
+
+    let (insight_type, status, title): (String, String, String) = sqlx::query_as(
+        r#"SELECT "insightType", "status", "title" FROM "AIInsight" WHERE "projectId" = $1"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(insight_type, "NewException");
+    assert_eq!(status, "ActionRequired");
+    assert_eq!(title, "New exception: TypeError: cart is empty in checkout");
     comp.gate.begin_shutdown();
     let _report = tokio::time::timeout(LIMIT, jobs.driver).await???;
     Ok(())
