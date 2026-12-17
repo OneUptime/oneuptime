@@ -42,8 +42,11 @@
 
 use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
+use crate::executors::incident_custom_fields::{
+    dates_in_html, dates_on_page, IncidentCustomFields,
+};
 use crate::executors::support::{failed, ExecutorDeps};
-use crate::node_dates::{date_in_timezone, dates_in_timezones_in_language, friendly_server_date};
+use crate::node_dates::{date_in_timezone, friendly_server_date};
 use crate::user_notifications::{resolve_url_ips, ChannelDispatcher, NotificationAbout};
 use chrono::{
     DateTime, Datelike, Days, Duration as ChronoDuration, NaiveDate, TimeZone, Timelike, Utc,
@@ -427,88 +430,6 @@ struct SubscriberBatch {
     last_id: Option<Uuid>,
 }
 
-/// One custom field of an incident, read once for every page it is sent to
-/// (`IncidentTemplateVariableBuilder`'s `PreparedCustomField`).
-#[derive(Debug, Clone, Default)]
-struct IncidentCustomField {
-    /// The field's name, as the project wrote it.
-    name: String,
-    /// What a custom template places it by: its Template Variable key, or else its name.
-    key: String,
-    /// Its type (`CustomFieldType`: "DateTime"), when the project still has the field.
-    field_type: Option<String>,
-    /// Marked `includeInSubscriberNotifications`: OneUptime's own messages carry it.
-    is_included: bool,
-    /// What the incident holds for it.
-    value: Option<Value>,
-}
-
-/// An incident's custom fields, in the order its project lists them.
-#[derive(Debug, Clone, Default)]
-struct IncidentCustomFieldsPayload {
-    fields: Vec<IncidentCustomField>,
-}
-
-/// An incident's custom fields for a page's custom templates, by the key they place each by:
-/// as plain text, and as HTML.
-#[derive(Debug, Clone, Default)]
-struct CustomFieldTemplateValues {
-    plain_by_key: Map<String, Value>,
-    html_by_key: Map<String, Value>,
-}
-
-impl IncidentCustomFieldsPayload {
-    /// The rows of OneUptime's own email (`Partials/IncidentCustomFieldRows.hbs`): each included
-    /// field that holds a value, in English, as Node writes it there for every reader.
-    fn email_rows(&self, timezones: &[String]) -> Vec<Value> {
-        let mut rows = Vec::new();
-        for field in self.fields.iter().filter(|field| field.is_included) {
-            if let Some((plain, html)) = field.written(timezones, "en") {
-                let mut row = Map::new();
-                row.insert("title".to_string(), json!(field.name));
-                row.insert("plainText".to_string(), json!(plain));
-                if let Some(html) = html {
-                    row.insert("renderedHtml".to_string(), json!(html));
-                }
-                rows.push(Value::Object(row));
-            }
-        }
-        rows
-    }
-
-    /// Every field, for a page's custom templates in `language`; empty for one with no value.
-    fn template_values(&self, timezones: &[String], language: &str) -> CustomFieldTemplateValues {
-        let mut values = CustomFieldTemplateValues::default();
-        for field in self.fields.iter().filter(|field| !field.key.is_empty()) {
-            let (plain, html) = field.written(timezones, language).unwrap_or_default();
-            let html = html.unwrap_or_else(|| safe_html_escape(&plain));
-            values.plain_by_key.insert(field.key.clone(), json!(plain));
-            values.html_by_key.insert(field.key.clone(), json!(html));
-        }
-        values
-    }
-
-    /// The included fields that hold a value, for a subscriber's webhook.
-    fn webhook_fields(&self, timezones: &[String]) -> Map<String, Value> {
-        self.fields
-            .iter()
-            .filter(|field| field.is_included && !field.key.is_empty())
-            .filter_map(|field| {
-                let (plain, _) = field.written(timezones, "en")?;
-                Some((field.key.clone(), json!(plain)))
-            })
-            .collect()
-    }
-}
-
-impl IncidentCustomField {
-    /// Its value as plain text, and as HTML when that differs; `None` when it holds none.
-    fn written(&self, timezones: &[String], language: &str) -> Option<(String, Option<String>)> {
-        let value = self.value.as_ref()?;
-        format_custom_field_value(value, self.field_type.as_deref(), timezones, language)
-    }
-}
-
 #[derive(Debug, Clone)]
 struct EventNotificationPayload {
     project_id: Uuid,
@@ -527,7 +448,7 @@ struct EventNotificationPayload {
     starts_at: Option<DateTime<Utc>>,
     ends_at: Option<DateTime<Utc>>,
     incident_labels: Vec<String>,
-    incident_custom_fields: IncidentCustomFieldsPayload,
+    incident_custom_fields: IncidentCustomFields,
     /// The monitors of a scheduled event or an announcement, whose pages are
     /// those that list them (or `explicit_page_ids`). An incident or an
     /// episode reaches its pages through `incident_reaches` instead.
@@ -622,23 +543,6 @@ fn parse_subscriber_timezones(raw: Option<&Value>) -> Vec<String> {
         }
     }
     out
-}
-
-/// `at` in each of a page's `timezones`, or in Node's six when it chose none, as its subscribers
-/// read it in `language`: "Dec 20, 2026, 2:00 AM UTC"
-/// (`getDateAsFormattedArrayInMultipleTimezones`, always on a 12-hour clock).
-fn dates_on_page(at: DateTime<Utc>, timezones: &[String], language: &str) -> Vec<String> {
-    let zones: Vec<&str> = timezones.iter().map(String::as_str).collect();
-    dates_in_timezones_in_language(at, &zones, true, language)
-}
-
-/// A date's lines in an email's HTML, one under the other.
-fn dates_in_html(dates: &[String]) -> String {
-    dates
-        .iter()
-        .map(|date| safe_html_escape(date))
-        .collect::<Vec<_>>()
-        .join("<br/>")
 }
 
 /// Converts standard Markdown to Slack `mrkdwn` syntax (bold, strikethrough,
@@ -739,112 +643,6 @@ fn convert_inline_markdown_to_slack(line: &str) -> String {
         i += ch.len_utf8();
     }
     out
-}
-
-/// Formats a single custom field value into plain text and optional HTML.
-fn format_custom_field_value(
-    value: &Value,
-    field_type: Option<&str>,
-    timezones: &[String],
-    language: &str,
-) -> Option<(String, Option<String>)> {
-    match value {
-        Value::Null => None,
-        Value::Bool(b) => {
-            let s = if *b { "Yes" } else { "No" }.to_string();
-            Some((s, None))
-        }
-        Value::Number(n) => Some((n.to_string(), None)),
-        Value::String(s) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            match field_type.unwrap_or("") {
-                "Rich Text" | "RichText" | "Markdown" => {
-                    Some((trimmed.to_string(), Some(render_email_markdown(trimmed))))
-                }
-                "Long Text" | "LongText" => {
-                    let html = safe_html_escape(trimmed).replace('\n', "<br/>");
-                    Some((trimmed.to_string(), Some(html)))
-                }
-                "DateTime" | "Date Time" | "Date and Time" => {
-                    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-                        let dates = dates_on_page(dt.with_timezone(&Utc), timezones, language);
-                        Some((dates.join(", "), Some(dates_in_html(&dates))))
-                    } else {
-                        Some((trimmed.to_string(), None))
-                    }
-                }
-                _ => Some((trimmed.to_string(), None)),
-            }
-        }
-        Value::Array(arr) => {
-            let joined = arr
-                .iter()
-                .filter_map(value_to_string)
-                .filter(|s| !s.trim().is_empty())
-                .collect::<Vec<_>>()
-                .join(", ");
-            if joined.is_empty() {
-                None
-            } else {
-                Some((joined, None))
-            }
-        }
-        Value::Object(obj) => obj
-            .get("value")
-            .and_then(|inner| format_custom_field_value(inner, field_type, timezones, language)),
-    }
-}
-
-async fn load_incident_custom_fields_payload(
-    pool: &PgPool,
-    project_id: Uuid,
-    raw_custom_fields: Option<&Value>,
-) -> Result<IncidentCustomFieldsPayload, sqlx::Error> {
-    let rows = sqlx::query(
-        r#"SELECT "name", "variableKey", "customFieldType",
-                  COALESCE("includeInSubscriberNotifications", FALSE) AS "includeInSub"
-           FROM "IncidentCustomField"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY "sortOrder" ASC NULLS LAST, "createdAt" ASC, "_id" ASC"#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await?;
-
-    let stored = raw_custom_fields.and_then(Value::as_object);
-    let mut fields = Vec::with_capacity(rows.len());
-    // What the incident holds for a field the project no longer has keeps its name; one the
-    // project has, listed after it, takes its place.
-    for (name, value) in stored.into_iter().flatten() {
-        fields.push(IncidentCustomField {
-            name: name.clone(),
-            key: name.clone(),
-            value: Some(value.clone()),
-            ..IncidentCustomField::default()
-        });
-    }
-    for row in rows {
-        let name: String = row.try_get("name").unwrap_or_default();
-        let variable_key: Option<String> = row.try_get("variableKey").ok().flatten();
-        let variable_key = variable_key.as_deref().map(str::trim).unwrap_or_default();
-        let value =
-            stored.and_then(|stored| stored.get(&name).or_else(|| stored.get(variable_key)));
-        fields.push(IncidentCustomField {
-            key: if variable_key.is_empty() {
-                name.clone()
-            } else {
-                variable_key.to_string()
-            },
-            name,
-            field_type: row.try_get("customFieldType").ok().flatten(),
-            is_included: row.try_get("includeInSub").unwrap_or(false),
-            value: value.cloned(),
-        });
-    }
-    Ok(IncidentCustomFieldsPayload { fields })
 }
 
 /// Compiles a plain-text custom subscriber template (`{{ key }}`) without HTML escaping.
@@ -1429,8 +1227,7 @@ async fn load_event_payload(
             .await?;
             let raw_custom_fields: Option<Value> = r.try_get("customFields").ok().flatten();
             let incident_custom_fields =
-                load_incident_custom_fields_payload(pool, project_id, raw_custom_fields.as_ref())
-                    .await?;
+                IncidentCustomFields::load(pool, project_id, raw_custom_fields.as_ref()).await?;
             let title: String = r.try_get("title").unwrap_or_default();
             let description: String = r
                 .try_get::<Option<String>, _>("description")
@@ -1636,7 +1433,7 @@ async fn load_event_payload(
                 starts_at: None,
                 ends_at: None,
                 incident_labels: Vec::new(),
-                incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                incident_custom_fields: IncidentCustomFields::default(),
                 monitor_ids: Vec::new(),
                 incident_reaches: Some(members.reaches),
                 explicit_page_ids: None,
@@ -1782,7 +1579,7 @@ async fn load_event_payload(
                 starts_at,
                 ends_at,
                 incident_labels: Vec::new(),
-                incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                incident_custom_fields: IncidentCustomFields::default(),
                 monitor_ids: monitors,
                 incident_reaches: None,
                 explicit_page_ids: (!pages.is_empty()).then_some(pages),
@@ -1930,7 +1727,7 @@ async fn load_event_payload(
                 starts_at: None,
                 ends_at: None,
                 incident_labels: Vec::new(),
-                incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                incident_custom_fields: IncidentCustomFields::default(),
                 monitor_ids: monitors,
                 incident_reaches: None,
                 explicit_page_ids: Some(pages),
@@ -2802,7 +2599,7 @@ fn build_event_template_vars(
         if !rows.is_empty() {
             email_vars.insert("customFieldRows".to_string(), Value::Array(rows));
         }
-        let values = custom_fields.template_values(&page.subscriber_timezones, language);
+        let values = custom_fields.template_values(&page.subscriber_timezones, translator);
         for (vars, by_key) in [
             (&mut email_vars, values.html_by_key),
             (&mut plain_vars, values.plain_by_key),
@@ -3110,6 +2907,10 @@ fn build_localized_default_copy(
         .filter(|_| kind == SubscriberNotificationJobKind::ScheduledMaintenanceCreated)
         .map(|at| friendly_server_date(at, translator.language()));
     let date_label = translator.translate_text("Scheduled Date:");
+    // The incident's custom fields marked to be included, one per line.
+    let custom_fields = payload
+        .incident_custom_fields
+        .markdown_lines(&page.subscriber_timezones);
 
     let summary_slack = markdown_to_slack_mrkdwn(&payload.summary_markdown);
     let mut slack_parts = vec![format!("*{}* — {}", page.name, subject_with_prefix)];
@@ -3135,6 +2936,11 @@ fn build_localized_default_copy(
     if !summary_slack.trim().is_empty() {
         slack_parts.push(summary_slack);
     }
+    slack_parts.extend(
+        custom_fields
+            .iter()
+            .map(|line| markdown_to_slack_mrkdwn(line)),
+    );
     slack_parts.push(format!(
         "<{details_url}|{view_label}> | <{unsubscribe_url}|{unsub_label}>"
     ));
@@ -3163,6 +2969,7 @@ fn build_localized_default_copy(
     if !payload.summary_markdown.trim().is_empty() {
         teams_parts.push(payload.summary_markdown.clone());
     }
+    teams_parts.extend(custom_fields);
     teams_parts.push(format!(
         "[{view_label}]({details_url}) | [{unsub_label}]({unsubscribe_url})"
     ));
@@ -3208,11 +3015,7 @@ fn build_subscriber_webhook_payload(
         data.insert("resourcesAffected".to_string(), json!(resources_plain));
         data.insert(
             "customFields".to_string(),
-            Value::Object(
-                payload
-                    .incident_custom_fields
-                    .webhook_fields(&page.subscriber_timezones),
-            ),
+            Value::Object(payload.incident_custom_fields.webhook_fields()),
         );
         if let Some(ref pm) = payload.postmortem_markdown {
             data.insert("postmortemNote".to_string(), json!(pm));
@@ -6150,6 +5953,7 @@ async fn finalize_rollup_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::executors::incident_custom_fields::IncidentCustomField;
     use chrono::TimeZone;
     use ou_notifications::email_templates::render_email_template;
 
@@ -6910,15 +6714,13 @@ mod tests {
         let en = ServerTranslator::for_reader(Some("en"));
         let resources = vec!["API Gateway".to_string(), "Checkout".to_string()];
 
-        let cf_payload = IncidentCustomFieldsPayload {
-            fields: vec![IncidentCustomField {
-                name: "Customer Impact".to_string(),
-                key: "region".to_string(),
-                field_type: Some("Text".to_string()),
-                is_included: true,
-                value: Some(json!("EU region only")),
-            }],
-        };
+        let cf_payload = IncidentCustomFields(vec![IncidentCustomField {
+            name: "Customer Impact".to_string(),
+            variable_key: Some("region".to_string()),
+            field_type: Some("Text".to_string()),
+            is_included: true,
+            value: Some(json!("EU region only")),
+        }]);
 
         let cases: Vec<(
             SubscriberNotificationJobKind,
@@ -7114,7 +6916,7 @@ mod tests {
                     starts_at: None,
                     ends_at: None,
                     incident_labels: Vec::new(),
-                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    incident_custom_fields: IncidentCustomFields::default(),
                     monitor_ids: Vec::new(),
                     incident_reaches: None,
                     explicit_page_ids: None,
@@ -7145,7 +6947,7 @@ mod tests {
                     starts_at: None,
                     ends_at: None,
                     incident_labels: Vec::new(),
-                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    incident_custom_fields: IncidentCustomFields::default(),
                     monitor_ids: Vec::new(),
                     incident_reaches: None,
                     explicit_page_ids: None,
@@ -7176,7 +6978,7 @@ mod tests {
                     starts_at: None,
                     ends_at: None,
                     incident_labels: Vec::new(),
-                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    incident_custom_fields: IncidentCustomFields::default(),
                     monitor_ids: Vec::new(),
                     incident_reaches: None,
                     explicit_page_ids: None,
@@ -7207,7 +7009,7 @@ mod tests {
                     starts_at: None,
                     ends_at: None,
                     incident_labels: Vec::new(),
-                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    incident_custom_fields: IncidentCustomFields::default(),
                     monitor_ids: Vec::new(),
                     incident_reaches: None,
                     explicit_page_ids: None,
@@ -7238,7 +7040,7 @@ mod tests {
                     starts_at: Some(dt),
                     ends_at: Some(dt + ChronoDuration::hours(2)),
                     incident_labels: Vec::new(),
-                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    incident_custom_fields: IncidentCustomFields::default(),
                     monitor_ids: Vec::new(),
                     incident_reaches: None,
                     explicit_page_ids: None,
@@ -7269,7 +7071,7 @@ mod tests {
                     starts_at: Some(dt),
                     ends_at: None,
                     incident_labels: Vec::new(),
-                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    incident_custom_fields: IncidentCustomFields::default(),
                     monitor_ids: Vec::new(),
                     incident_reaches: None,
                     explicit_page_ids: None,
@@ -7300,7 +7102,7 @@ mod tests {
                     starts_at: Some(dt),
                     ends_at: None,
                     incident_labels: Vec::new(),
-                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    incident_custom_fields: IncidentCustomFields::default(),
                     monitor_ids: Vec::new(),
                     incident_reaches: None,
                     explicit_page_ids: None,
@@ -7331,7 +7133,7 @@ mod tests {
                     starts_at: Some(dt),
                     ends_at: None,
                     incident_labels: Vec::new(),
-                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    incident_custom_fields: IncidentCustomFields::default(),
                     monitor_ids: Vec::new(),
                     incident_reaches: None,
                     explicit_page_ids: None,
@@ -7362,7 +7164,7 @@ mod tests {
                     starts_at: None,
                     ends_at: None,
                     incident_labels: Vec::new(),
-                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    incident_custom_fields: IncidentCustomFields::default(),
                     monitor_ids: Vec::new(),
                     incident_reaches: None,
                     explicit_page_ids: None,
@@ -7393,7 +7195,7 @@ mod tests {
                     starts_at: None,
                     ends_at: None,
                     incident_labels: Vec::new(),
-                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    incident_custom_fields: IncidentCustomFields::default(),
                     monitor_ids: Vec::new(),
                     incident_reaches: None,
                     explicit_page_ids: None,
@@ -7527,13 +7329,6 @@ mod tests {
             .with_ymd_and_hms(2026, 12, 20, 2, 0, 0)
             .single()
             .ok_or("no such time")?;
-        let impact = IncidentCustomField {
-            name: "Next update".to_string(),
-            key: "nextUpdate".to_string(),
-            field_type: Some("DateTime".to_string()),
-            is_included: true,
-            value: Some(json!("2026-12-20T02:00:00.000Z")),
-        };
         let event = EventNotificationPayload {
             project_id: Uuid::new_v4(),
             title: "Database upgrade".to_string(),
@@ -7551,9 +7346,7 @@ mod tests {
             starts_at: Some(starts_at),
             ends_at: None,
             incident_labels: Vec::new(),
-            incident_custom_fields: IncidentCustomFieldsPayload {
-                fields: vec![impact],
-            },
+            incident_custom_fields: IncidentCustomFields::default(),
             monitor_ids: Vec::new(),
             incident_reaches: None,
             explicit_page_ids: None,
@@ -7619,29 +7412,39 @@ mod tests {
             copy.teams_markdown
         );
 
-        // An incident's date and time field: in the template's language, and OneUptime's own
-        // rows in English, as Node writes them.
+        // So does an incident's date and time field, on a line of its own.
         let incident = EventNotificationPayload {
             incident_id: Some(Uuid::new_v4()),
             scheduled_maintenance_id: None,
+            incident_custom_fields: IncidentCustomFields(vec![IncidentCustomField {
+                name: "Next update".to_string(),
+                variable_key: Some("nextUpdate".to_string()),
+                field_type: Some("DateTime".to_string()),
+                is_included: true,
+                value: Some(json!("2026-12-20T02:00:00.000Z")),
+            }]),
             ..event
         };
-        let (html, text) = vars(&two, &incident, "de");
-        assert_eq!(
-            html["customFields"]["nextUpdate"],
-            "19. Dez. 2026, 9:00 PM EST<br/>20. Dez. 2026, 11:00 AM JST"
+        let copy = build_localized_default_copy(
+            SubscriberNotificationJobKind::IncidentCreated,
+            &two,
+            &incident,
+            &[],
+            "",
+            "",
+            &ServerTranslator::for_reader(Some("de")),
+            false,
         );
-        assert_eq!(
-            text["incident"]["customFields"]["nextUpdate"],
-            "19. Dez. 2026, 9:00 PM EST, 20. Dez. 2026, 11:00 AM JST"
+        let dates = "Dec 19, 2026, 9:00 PM EST, Dec 20, 2026, 11:00 AM JST";
+        let (slack, teams) = (
+            format!("\n*Next update:* {dates}\n"),
+            format!("\n**Next update:** {dates}\n"),
         );
-        assert_eq!(
-            html["customFieldRows"],
-            json!([{
-                "title": "Next update",
-                "plainText": "Dec 19, 2026, 9:00 PM EST, Dec 20, 2026, 11:00 AM JST",
-                "renderedHtml": "Dec 19, 2026, 9:00 PM EST<br/>Dec 20, 2026, 11:00 AM JST",
-            }])
+        assert!(copy.slack_text.contains(&slack), "{}", copy.slack_text);
+        assert!(
+            copy.teams_markdown.contains(&teams),
+            "{}",
+            copy.teams_markdown
         );
         Ok(())
     }
@@ -7668,15 +7471,13 @@ mod tests {
             subscriber_timezones: vec!["UTC".to_string()],
             only_show_scoped_incidents: false,
         };
-        let cf = IncidentCustomFieldsPayload {
-            fields: vec![IncidentCustomField {
-                name: "Region".to_string(),
-                key: "region".to_string(),
-                is_included: true,
-                value: Some(json!("us-east-1")),
-                ..IncidentCustomField::default()
-            }],
-        };
+        let cf = IncidentCustomFields(vec![IncidentCustomField {
+            name: "Region".to_string(),
+            variable_key: Some("region".to_string()),
+            field_type: Some("Text".to_string()),
+            is_included: true,
+            value: Some(json!("us-east-1")),
+        }]);
 
         let inc_id = Uuid::parse_str("22222222-2222-4222-8222-222222222222")?;
         let inc_payload = EventNotificationPayload {
@@ -7723,7 +7524,10 @@ mod tests {
         assert_eq!(wh["data"]["incidentState"], "Investigating");
         assert_eq!(wh["data"]["resourcesAffected"], "Checkout API");
         assert_eq!(wh["data"]["postmortemNote"], "Postmortem details");
-        assert_eq!(wh["data"]["customFields"]["region"], "us-east-1");
+        assert_eq!(
+            wh["data"]["customFields"]["region"],
+            json!({ "name": "Region", "type": "Text", "value": "us-east-1" })
+        );
         assert_eq!(
             wh["data"]["detailsUrl"],
             "https://status.acme.test/incidents/22222222-2222-4222-8222-222222222222"
