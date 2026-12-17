@@ -33,7 +33,7 @@ use crate::notifications::{
 use crate::prompt_text::omit_embedded_data_from_messages;
 use crate::run_queue::{
     QueueingSkip, BUDGET_CHECK_FAILED, BUDGET_CHECK_FAILED_REASON, DAILY_BUDGET_EXHAUSTED,
-    PROJECT_DAILY_LIMIT_REACHED,
+    INSUFFICIENT_AI_BALANCE, PROJECT_DAILY_LIMIT_REACHED, PROVIDER_MISSING,
 };
 use crate::store::{
     is_unowned_global_provider, provider_for_chat, AiLogStore, LlmLogRecord, LlmLogStatus,
@@ -234,6 +234,23 @@ pub trait ProjectLlm: Send + Sync + fmt::Debug {
         _incident_id: Option<Uuid>,
         _alert_id: Option<Uuid>,
     ) -> Result<Option<String>, DbError> {
+        Ok(None)
+    }
+
+    /// What keeps the project's automatic AI work from starting at all, if anything does, the
+    /// first of (`AIInvestigationEngine.getDisabledReason`, past the project's own switches):
+    /// - no LLM provider it could use: `llm_provider_id`, when a rule picks one and the project
+    ///   may use it, else the project's own (`provider_missing`);
+    /// - OneUptime's provider without AI credits to pay it, and nothing that adds some
+    ///   (`insufficient_ai_balance`);
+    /// - one of the project's own daily limits reached (`project_daily_limit_reached`).
+    ///
+    /// Without a provider or a budget to read, nothing is known to.
+    async fn automatic_work_blocker(
+        &self,
+        _project_id: Uuid,
+        _llm_provider_id: Option<Uuid>,
+    ) -> Result<Option<&'static str>, DbError> {
         Ok(None)
     }
 
@@ -1164,6 +1181,7 @@ impl ProjectLlm for AiService {
                 return Some(QueueingSkip {
                     code: DAILY_BUDGET_EXHAUSTED,
                     reason: record_ai_token_limit_run_error(kind, &budget),
+                    budget: Some(budget),
                 });
             }
             Ok(_) => {}
@@ -1176,6 +1194,7 @@ impl ProjectLlm for AiService {
                 return Some(QueueingSkip {
                     code: BUDGET_CHECK_FAILED,
                     reason: BUDGET_CHECK_FAILED_REASON.to_string(),
+                    budget: None,
                 });
             }
         }
@@ -1184,7 +1203,38 @@ impl ProjectLlm for AiService {
             .map(|status| QueueingSkip {
                 code: PROJECT_DAILY_LIMIT_REACHED,
                 reason: project_daily_limit_message(&status),
+                budget: None,
             })
+    }
+
+    async fn automatic_work_blocker(
+        &self,
+        project_id: Uuid,
+        llm_provider_id: Option<Uuid>,
+    ) -> Result<Option<&'static str>, DbError> {
+        let picked = llm_provider_id.map(|id| id.to_string());
+        let provider =
+            provider_for_chat(self.providers.as_ref(), project_id, picked.as_deref()).await?;
+        let Some(provider) = provider else {
+            return Ok(Some(PROVIDER_MISSING));
+        };
+        let is_billed = self.usage.is_billing_enabled()
+            && provider.is_global_llm
+            && cost_per_million_tokens_for_call(&provider, false) > 0;
+        if is_billed {
+            // Credits auto-recharge adds before the next call hold nothing back.
+            let project = self.projects.project_ai_row(project_id).await?;
+            if project.is_some_and(|project| {
+                project.ai_current_balance_in_usd_cents <= 0
+                    && !auto_recharge_settings(&project, None).is_set_up
+            }) {
+                return Ok(Some(INSUFFICIENT_AI_BALANCE));
+            }
+        }
+        Ok(self
+            .reached_project_daily_limit(project_id, Utc::now())
+            .await
+            .map(|_| PROJECT_DAILY_LIMIT_REACHED))
     }
 
     async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
