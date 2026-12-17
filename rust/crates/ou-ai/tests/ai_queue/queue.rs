@@ -109,7 +109,7 @@ async fn an_answer_nobody_writes_any_more_ends_saying_why() -> TestResult {
     .fetch_one(&f.pool)
     .await?;
     let conversation: uuid::Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "AIConversation" (version, "projectId", "userId") VALUES (1, $1, $2) RETURNING "_id""#,
+        r#"INSERT INTO "AIConversation" (version, "projectId", "createdByUserId") VALUES (1, $1, $2) RETURNING "_id""#,
     )
     .bind(f.project)
     .bind(user)

@@ -189,7 +189,7 @@ impl ProjectSettings {
             r#"SELECT COALESCE(p."enableAi", TRUE) AS "isAiOn",
                       COALESCE(p."enableAutomatic{kind}Investigation", FALSE) AS "isAutomatic",
                       p."{cooldown_column}"::float8 AS "cooldown",
-                      s."name" AS "severityName", s."order" AS "severityOrder"
+                      s."name" AS "severityName", s."order"::int4 AS "severityOrder"
                  FROM "Project" p
                  LEFT JOIN "{kind}Severity" s
                    ON s."_id" = p."{severity_column}" AND s."deletedAt" IS NULL
@@ -233,7 +233,7 @@ impl NewRecord {
         };
         let sql = format!(
             r#"SELECT r."createdAt", COALESCE(state."isResolvedState", FALSE) AS "isResolved",
-                      severity."name" AS "severityName", severity."order" AS "severityOrder",
+                      severity."name" AS "severityName", severity."order"::int4 AS "severityOrder",
                       {monitors} AS "monitorIds"
                  FROM "{kind}" r
                  LEFT JOIN "{kind}State" state ON state."_id" = r."current{kind}StateId"
