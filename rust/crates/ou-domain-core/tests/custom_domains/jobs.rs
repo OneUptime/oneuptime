@@ -1,26 +1,25 @@
-//! The custom domains' certificate jobs (#14509) on a fresh PostgreSQL, with the in-process
-//! cache standing in for Valkey: domains made as the Custom Domains API makes them, the jobs
-//! run as the worker runs them, and their effects read back: the rows' flags, the certificates
-//! kept, the failures Valkey keeps, and the orders the certificate authority (a fake that
-//! stores what it is asked to order, as the ACME client does) and the domains (a fake of the
-//! verification requests, and of DNS) were asked for.
+//! The custom domains' certificate jobs (#14509), run as the worker runs them, and their effects
+//! read back: the rows' flags, the certificates kept, the failures Valkey keeps, and the orders
+//! the certificate authority and the domains were asked for.
 
+use crate::world::{
+    certificate_of, long_ago, micros, store_certificate, targets, token, Flags, TestResult, World,
+    SECRET, TARGET,
+};
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
-use ou_cache::redis_semaphore::Semaphore;
-use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
+use chrono::{Duration, Utc};
+use ou_admin::tls_certificates::TlsCertificateSettings;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_domain_core::custom_domain_certificates::domains::{
-    sweep_budget, verification_url, CnameTargets, CustomDomainCertificates,
+use ou_domain_core::custom_domain_certificates::domains::sweep_budget;
+use ou_domain_core::custom_domain_certificates::jobs::{
+    register_notify_executor, register_primary_host_executor, CertificateStep, NoticeSettings,
+    NOTIFY_CUSTOM_DOMAIN_OWNERS,
 };
-use ou_domain_core::custom_domain_certificates::jobs::{self, CertificateStep};
 use ou_domain_core::custom_domain_certificates::orders::{
-    failures_of, record_failure, window_index, CertificateAuthority, CertificateOrderError,
-    CertificateOrderFailureCause, CertificateOrderReason, CertificateOrders, ALLOWANCE_NAMESPACE,
-    SHARE_NAMESPACE,
+    failures_of, record_failure, window_index, CertificateOrderError, CertificateOrderFailureCause,
+    CertificateOrderReason, ALLOWANCE_NAMESPACE, SHARE_NAMESPACE,
 };
-use ou_domain_core::custom_domain_certificates::reach::{DnsLookup, DomainReach};
-use ou_domain_core::custom_domains::{DnsLookupAnswer, DnsLookupFailure};
+use ou_domain_core::custom_domain_certificates::primary_host::ENSURE_PRIMARY_HOST_CERTIFICATE;
 use ou_domain_core::state::CustomDomainKind;
 use ou_testkit::or_skip;
 use ou_workers::catalog::{core_job_catalog, DomainExecutorRegistry, InMemoryDomainExecutor};
@@ -30,430 +29,8 @@ use ou_workers::queues::QueueName;
 use parking_lot::Mutex;
 use serde_json::Value;
 use sqlx::PgPool;
-use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
-
-type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-const TARGET: &str = "oneuptime.acme.test";
-const SECRET: &str = "custom-domain-certificates-secret";
-
-// ---------------------------------------------------------------------------------------
-// Fakes: the certificate authority, the domains' verification addresses, DNS
-// ---------------------------------------------------------------------------------------
-
-/// Orders as the ACME client does: one order per call, the certificate kept in
-/// `AcmeCertificate`, its row for the name replaced in place.
-#[derive(Debug)]
-struct FakeCa {
-    pool: PgPool,
-    lets_encrypt: bool,
-    refusal: Mutex<Option<String>>,
-    failing: Mutex<HashMap<String, CertificateOrderError>>,
-    ordered: Mutex<Vec<String>>,
-}
-
-impl FakeCa {
-    fn new(pool: PgPool) -> Self {
-        Self {
-            pool,
-            lets_encrypt: true,
-            refusal: Mutex::new(None),
-            failing: Mutex::new(HashMap::new()),
-            ordered: Mutex::new(Vec::new()),
-        }
-    }
-
-    fn ordered(&self) -> Vec<String> {
-        self.ordered.lock().clone()
-    }
-}
-
-#[async_trait]
-impl CertificateAuthority for FakeCa {
-    fn is_lets_encrypt(&self) -> bool {
-        self.lets_encrypt
-    }
-
-    fn refusal(&self) -> Option<String> {
-        self.refusal.lock().clone()
-    }
-
-    async fn order_and_store(&self, domain: &str) -> Result<(), CertificateOrderError> {
-        self.ordered.lock().push(domain.to_string());
-        if let Some(failure) = self.failing.lock().get(domain).cloned() {
-            return Err(failure);
-        }
-        let now = Utc::now();
-        store_certificate(&self.pool, domain, now, now + Duration::days(90))
-            .await
-            .map_err(|err| CertificateOrderError {
-                message: err.to_string(),
-                cause: CertificateOrderFailureCause::Other,
-            })
-    }
-}
-
-/// What each verification address answers; no answer at all for one not set.
-#[derive(Debug, Default)]
-struct FakeReach {
-    answers: Mutex<HashMap<String, u16>>,
-    asked: Mutex<Vec<String>>,
-}
-
-impl FakeReach {
-    fn answer(&self, url: &str, status: u16) {
-        self.answers.lock().insert(url.to_string(), status);
-    }
-
-    fn asked(&self) -> Vec<String> {
-        self.asked.lock().clone()
-    }
-}
-
-#[async_trait]
-impl DomainReach for FakeReach {
-    async fn get(&self, url: &str, _target_label: &str) -> Result<u16, String> {
-        self.asked.lock().push(url.to_string());
-        self.answers
-            .lock()
-            .get(url)
-            .copied()
-            .ok_or_else(|| "connect ECONNREFUSED".to_string())
-    }
-}
-
-/// Each name's CNAME record; NXDOMAIN for one not set.
-#[derive(Debug, Default)]
-struct FakeDns {
-    cnames: Mutex<HashMap<String, String>>,
-}
-
-impl FakeDns {
-    fn point(&self, name: &str, target: &str) {
-        self.cnames
-            .lock()
-            .insert(name.to_string(), format!("{target}."));
-    }
-
-    fn remove(&self, name: &str) {
-        self.cnames.lock().remove(name);
-    }
-}
-
-#[async_trait]
-impl DnsLookup for FakeDns {
-    async fn resolve_cname(&self, name: &str) -> DnsLookupAnswer {
-        match self.cnames.lock().get(name) {
-            Some(value) => DnsLookupAnswer {
-                values: vec![value.clone()],
-                failure: None,
-                error_code: None,
-            },
-            None => DnsLookupAnswer {
-                values: Vec::new(),
-                failure: Some(DnsLookupFailure::NameNotFound),
-                error_code: Some("NXDOMAIN".to_string()),
-            },
-        }
-    }
-
-    async fn resolve_addresses(&self, _name: &str) -> DnsLookupAnswer {
-        DnsLookupAnswer {
-            values: Vec::new(),
-            failure: Some(DnsLookupFailure::NameNotFound),
-            error_code: Some("NXDOMAIN".to_string()),
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------------------
-// A project with a status page, a dashboard and a form on custom domains
-// ---------------------------------------------------------------------------------------
-
-struct World {
-    pool: PgPool,
-    cache: Arc<LocalCacheBackend>,
-    ca: Arc<FakeCa>,
-    reach: Arc<FakeReach>,
-    dns: Arc<FakeDns>,
-    certs: Arc<CustomDomainCertificates>,
-    project_id: Uuid,
-    apex_id: Uuid,
-    status_page_id: Uuid,
-    dashboard_id: Uuid,
-    form_id: Uuid,
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-struct Flags {
-    verified: bool,
-    ordered: bool,
-    provisioned: bool,
-    custom: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RowNow {
-    verified: bool,
-    ordered: bool,
-    provisioned: bool,
-    updated_at: DateTime<Utc>,
-}
-
-fn targets(dashboard: &str) -> CnameTargets {
-    CnameTargets {
-        status_page: TARGET.to_string(),
-        dashboard: dashboard.to_string(),
-        form: TARGET.to_string(),
-    }
-}
-
-impl World {
-    async fn new(pool: PgPool, targets: CnameTargets) -> Result<Self, Box<dyn std::error::Error>> {
-        let cache = Arc::new(LocalCacheBackend::new(10_000));
-        let ca = Arc::new(FakeCa::new(pool.clone()));
-        let reach = Arc::new(FakeReach::default());
-        let dns = Arc::new(FakeDns::default());
-        let service = Arc::new(PgService::new(
-            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig {
-                encryption_secret: SECRET.to_string(),
-                ..PgServiceConfig::default()
-            },
-        ));
-        let orders = CertificateOrders::new(
-            pool.clone(),
-            Arc::clone(&cache) as Arc<dyn CacheBackend>,
-            Some(Arc::clone(&cache) as Arc<dyn AtomicCacheBackend>),
-            Semaphore::in_process(),
-            Arc::clone(&ca) as Arc<dyn CertificateAuthority>,
-        );
-        let certs = Arc::new(CustomDomainCertificates::new(
-            orders,
-            service,
-            Arc::clone(&reach) as Arc<dyn DomainReach>,
-            Arc::clone(&dns) as Arc<dyn DnsLookup>,
-            targets,
-        ));
-        let world = Self {
-            pool,
-            cache,
-            ca,
-            reach,
-            dns,
-            certs,
-            project_id: Uuid::new_v4(),
-            apex_id: Uuid::new_v4(),
-            status_page_id: Uuid::new_v4(),
-            dashboard_id: Uuid::new_v4(),
-            form_id: Uuid::new_v4(),
-        };
-        world.seed().await?;
-        Ok(world)
-    }
-
-    async fn seed(&self) -> Result<(), sqlx::Error> {
-        let suffix = self.project_id.simple().to_string();
-        sqlx::query(r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'Acme', $2, 1)"#)
-            .bind(self.project_id)
-            .bind(format!("acme-{suffix}"))
-            .execute(&self.pool)
-            .await?;
-        sqlx::query(
-            r#"INSERT INTO "Domain" ("_id", "projectId", "domain", "domainVerificationText", "isVerified", "slug", "version")
-               VALUES ($1, $2, 'acme.test', 'verify', true, $3, 1)"#,
-        )
-        .bind(self.apex_id)
-        .bind(self.project_id)
-        .bind(format!("domain-{suffix}"))
-        .execute(&self.pool)
-        .await?;
-        sqlx::query(r#"INSERT INTO "StatusPage" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, 'Status', $3, 1)"#)
-            .bind(self.status_page_id)
-            .bind(self.project_id)
-            .bind(format!("status-{suffix}"))
-            .execute(&self.pool)
-            .await?;
-        sqlx::query(
-            r#"INSERT INTO "Dashboard" ("_id", "projectId", "name", "slug", "dashboardViewConfig", "version")
-               VALUES ($1, $2, 'Board', $3, '{}'::jsonb, 1)"#,
-        )
-        .bind(self.dashboard_id)
-        .bind(self.project_id)
-        .bind(format!("board-{suffix}"))
-        .execute(&self.pool)
-        .await?;
-        sqlx::query(r#"INSERT INTO "Form" ("_id", "projectId", "name", "shareKey", "version") VALUES ($1, $2, 'Form', $3, 1)"#)
-            .bind(self.form_id)
-            .bind(self.project_id)
-            .bind(Uuid::new_v4())
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    fn parent(&self, kind: CustomDomainKind) -> (&'static str, &'static str, Uuid) {
-        match kind {
-            CustomDomainKind::StatusPage => {
-                ("StatusPageDomain", "statusPageId", self.status_page_id)
-            }
-            CustomDomainKind::Dashboard => ("DashboardDomain", "dashboardId", self.dashboard_id),
-            CustomDomainKind::Form => ("FormDomain", "formId", self.form_id),
-        }
-    }
-
-    /// A domain as the Custom Domains API adds it, last changed at `updated_at`.
-    async fn add_domain(
-        &self,
-        kind: CustomDomainKind,
-        full_domain: &str,
-        flags: Flags,
-        updated_at: DateTime<Utc>,
-    ) -> Result<Uuid, sqlx::Error> {
-        let id = Uuid::new_v4();
-        let (table, parent_column, parent_id) = self.parent(kind);
-        let subdomain = full_domain.split('.').next().unwrap_or("status");
-        let sql = format!(
-            r#"INSERT INTO "{table}" ("_id", "projectId", "domainId", "{parent_column}", "subdomain",
-                   "fullDomain", "cnameVerificationToken", "isCnameVerified", "isSslOrdered",
-                   "isSslProvisioned", "isCustomCertificate", "version", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1, $12, $12)"#
-        );
-        sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(id)
-            .bind(self.project_id)
-            .bind(self.apex_id)
-            .bind(parent_id)
-            .bind(subdomain)
-            .bind(full_domain)
-            .bind(token(id))
-            .bind(flags.verified)
-            .bind(flags.ordered)
-            .bind(flags.provisioned)
-            .bind(flags.custom)
-            .bind(updated_at)
-            .execute(&self.pool)
-            .await?;
-        Ok(id)
-    }
-
-    async fn row(&self, kind: CustomDomainKind, id: Uuid) -> Result<RowNow, sqlx::Error> {
-        let (table, _, _) = self.parent(kind);
-        let sql = format!(
-            r#"SELECT "isCnameVerified", "isSslOrdered", "isSslProvisioned", "updatedAt" FROM "{table}" WHERE "_id" = $1"#
-        );
-        let (verified, ordered, provisioned, updated_at): (bool, bool, bool, DateTime<Utc>) =
-            sqlx::query_as(sqlx::AssertSqlSafe(sql))
-                .bind(id)
-                .fetch_one(&self.pool)
-                .await?;
-        Ok(RowNow {
-            verified,
-            ordered,
-            provisioned,
-            updated_at,
-        })
-    }
-
-    /// The domain answers its verification address on this installation, over http.
-    fn reaches(&self, kind: CustomDomainKind, full_domain: &str, id: Uuid) {
-        self.reach.answer(
-            &verification_url(kind, "http", full_domain, &token(id)),
-            200,
-        );
-    }
-
-    /// The domain serves its certificate: its verification address answers over HTTPS.
-    fn serves(&self, kind: CustomDomainKind, full_domain: &str, id: Uuid) {
-        self.reach.answer(
-            &verification_url(kind, "https", full_domain, &token(id)),
-            200,
-        );
-    }
-
-    async fn run(
-        &self,
-        kind: CustomDomainKind,
-        step: CertificateStep,
-    ) -> Result<String, Box<dyn std::error::Error>> {
-        let mut registry = DomainExecutorRegistry::new(Arc::new(InMemoryDomainExecutor::default()));
-        jobs::register_executors(&mut registry, &self.certs);
-        let name = step.job_name(kind);
-        let spec = core_job_catalog()
-            .iter()
-            .find(|spec| spec.name == name)
-            .ok_or_else(|| format!("{name} is not in the catalog"))?;
-        let ctx = WorkerJobContext::new(
-            name.clone(),
-            QueueName::Worker,
-            Value::Null,
-            JobDeadline::with_timeout(std::time::Duration::from_secs(spec.timeout_ms / 1000)),
-        );
-        let done = registry.resolve(spec).execute(spec, &ctx).await?;
-        Ok(done.summary)
-    }
-
-    async fn count(&self, key: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
-        Ok(self.cache.get(key).await?)
-    }
-}
-
-fn token(id: Uuid) -> String {
-    format!("token-{}", id.simple())
-}
-
-async fn store_certificate(
-    pool: &PgPool,
-    domain: &str,
-    issued_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
-) -> Result<(), sqlx::Error> {
-    let updated = sqlx::query(
-        r#"UPDATE "AcmeCertificate" SET "issuedAt" = $2, "expiresAt" = $3, "updatedAt" = now()
-           WHERE "domain" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(domain)
-    .bind(issued_at)
-    .bind(expires_at)
-    .execute(pool)
-    .await?;
-    if updated.rows_affected() == 0 {
-        sqlx::query(
-            r#"INSERT INTO "AcmeCertificate" ("_id", "domain", "certificate", "certificateKey", "issuedAt", "expiresAt", "version")
-               VALUES ($1, $2, '-----BEGIN CERTIFICATE-----', 'key', $3, $4, 1)"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(domain)
-        .bind(issued_at)
-        .bind(expires_at)
-        .execute(pool)
-        .await?;
-    }
-    Ok(())
-}
-
-async fn certificate_of(pool: &PgPool, domain: &str) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
-    sqlx::query_scalar(
-        r#"SELECT "expiresAt" FROM "AcmeCertificate" WHERE "domain" = $1 AND "deletedAt" IS NULL
-           ORDER BY "expiresAt" DESC LIMIT 1"#,
-    )
-    .bind(domain)
-    .fetch_optional(pool)
-    .await
-}
-
-/// `at` as PostgreSQL keeps it: to the microsecond.
-fn micros(at: DateTime<Utc>) -> DateTime<Utc> {
-    DateTime::from_timestamp_micros(at.timestamp_micros()).unwrap_or(at)
-}
-
-/// A moment the CNAME sweep never checks a domain at: three days and two hours before now,
-/// neither in the last hour, nor the last day, nor in the hour of the day it is now.
-fn long_ago() -> DateTime<Utc> {
-    micros(Utc::now() - Duration::days(3) - Duration::hours(2))
-}
 
 // ---------------------------------------------------------------------------------------
 // VerifyCnameWhoseCnameisNotVerified
@@ -1166,14 +743,173 @@ async fn a_dashboards_jobs_do_nothing_without_its_cname_record() -> TestResult {
 }
 
 // ---------------------------------------------------------------------------------------
+// CoreSSL:EnsurePrimaryHostCertificate
+// ---------------------------------------------------------------------------------------
+
+/// Runs the host's job as the worker does, on a server set up as `settings`.
+async fn keep_host(
+    world: &World,
+    settings: TlsCertificateSettings,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let mut registry = DomainExecutorRegistry::new(Arc::new(InMemoryDomainExecutor::default()));
+    register_primary_host_executor(&mut registry, &world.certs, settings);
+    let spec = core_job_catalog()
+        .iter()
+        .find(|spec| spec.name == ENSURE_PRIMARY_HOST_CERTIFICATE)
+        .ok_or("the host's job is not in the catalog")?;
+    let ctx = WorkerJobContext::new(
+        ENSURE_PRIMARY_HOST_CERTIFICATE,
+        QueueName::Worker,
+        Value::Null,
+        JobDeadline::with_timeout(std::time::Duration::from_secs(1_800)),
+    );
+    Ok(registry.resolve(spec).execute(spec, &ctx).await?.summary)
+}
+
+/// A server whose HOST's certificate OneUptime orders (`PROVISION_SSL=true`).
+fn provisioning(host: &str) -> TlsCertificateSettings {
+    TlsCertificateSettings {
+        host: host.to_string(),
+        is_https: true,
+        is_provisioning_ssl: true,
+        ..TlsCertificateSettings::default()
+    }
+}
+
+#[tokio::test]
+async fn hosts_certificate_is_ordered_renewed_and_its_failure_kept_with_its_cause() -> TestResult {
+    const HOST: &str = "oneuptime.host.test";
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::new(pool, targets(TARGET)).await?;
+    let settings = provisioning(" OneUptime.Host.Test:8443 ");
+
+    // Refused: the job fails with the reason, kept where OneUptime Health reads it.
+    let closed = CertificateOrderError {
+        message: "Let's Encrypt refused the certificate for oneuptime.host.test: Timeout during connect. Let's Encrypt must reach oneuptime.host.test on port 80.".to_string(),
+        cause: CertificateOrderFailureCause::Connection,
+    };
+    world
+        .ca
+        .failing
+        .lock()
+        .insert(HOST.to_string(), closed.clone());
+    let failed = keep_host(&world, settings.clone())
+        .await
+        .err()
+        .ok_or("an order that failed")?;
+    assert!(failed.to_string().contains(&closed.message), "{failed}");
+    let kept = ou_admin::tls_certificates::read_certificate_order_failure(
+        world.cache.as_ref(),
+        &settings.host_domain(),
+    )
+    .await
+    .ok_or("the failure was not kept")?;
+    assert_eq!(kept.error, closed.message);
+    assert_eq!(kept.cause.as_deref(), Some("connection"));
+
+    // The next run orders it again, whatever the last one met, and forgets the failure. The
+    // installation's own host comes before new custom domains: they have used their part up.
+    world.ca.failing.lock().clear();
+    let window = window_index(Utc::now());
+    for _ in 0..12 {
+        world
+            .certs
+            .orders()
+            .take_allowance(
+                CertificateOrderReason::FirstCertificate,
+                Utc::now(),
+                "new.acme.test",
+            )
+            .await;
+    }
+    let done = keep_host(&world, settings.clone()).await?;
+    assert!(
+        done.contains("certificate successfully issued or renewed for oneuptime.host.test"),
+        "{done}"
+    );
+    assert!(certificate_of(&world.pool, HOST).await?.is_some());
+    assert!(failures_of(world.cache.as_ref(), &[HOST.to_string()])
+        .await
+        .is_empty());
+    if window_index(Utc::now()) == window {
+        // The refused order, the new certificates' eleven left, and this one.
+        let allowance = format!("{ALLOWANCE_NAMESPACE}-window-{window}");
+        assert_eq!(world.count(&allowance).await?.as_deref(), Some("13"));
+    }
+    assert_eq!(world.ca.ordered(), vec![HOST.to_string(); 2]);
+
+    // With more than 30 days left there is nothing to do; with less it is renewed.
+    let done = keep_host(&world, settings.clone()).await?;
+    assert!(done.contains("is valid until"), "{done}");
+    assert_eq!(world.ca.ordered().len(), 2);
+    let now = Utc::now();
+    store_certificate(
+        &world.pool,
+        HOST,
+        now - Duration::days(61),
+        now + Duration::days(29),
+    )
+    .await?;
+    // Another replica is ordering it.
+    let other = world
+        .certs
+        .orders()
+        .try_lock(HOST)
+        .await
+        .ok_or("the lock was not taken")?;
+    let waited = keep_host(&world, settings.clone()).await?;
+    assert!(waited.contains("another worker is ordering"), "{waited}");
+    world.certs.orders().release(other).await;
+    keep_host(&world, settings).await?;
+    assert_eq!(world.ca.ordered().len(), 3);
+    assert!(certificate_of(&world.pool, HOST)
+        .await?
+        .is_some_and(|expires_at| expires_at > now + Duration::days(80)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn hosts_certificate_is_not_ordered_where_oneuptime_does_not_keep_it() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::new(pool, targets(TARGET)).await?;
+    for (settings, said) in [
+        (
+            TlsCertificateSettings {
+                is_provisioning_ssl: false,
+                ..provisioning("oneuptime.host.test")
+            },
+            "provisioning disabled",
+        ),
+        (
+            TlsCertificateSettings {
+                serves_own_host_certificate: true,
+                ..provisioning("oneuptime.host.test")
+            },
+            "HOST is served with your own certificate (SSL_CERTIFICATE_FILE)",
+        ),
+        (provisioning(" "), "HOST environment variable is empty"),
+        (
+            provisioning("localhost"),
+            "HOST \"localhost\" is not a valid domain",
+        ),
+        (
+            provisioning("203.0.113.7:8080"),
+            "HOST \"203.0.113.7\" is not a valid domain",
+        ),
+    ] {
+        let done = keep_host(&world, settings).await?;
+        assert!(done.contains(said), "{done}");
+    }
+    assert!(world.ca.ordered().is_empty());
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
 // NotifyCustomDomainOwners
 // ---------------------------------------------------------------------------------------
 
 mod notices {
     use super::*;
-    use ou_domain_core::custom_domain_certificates::jobs::{
-        register_notify_executor, NoticeSettings, NOTIFY_CUSTOM_DOMAIN_OWNERS,
-    };
     use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
     use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
     use ou_notifications::email_settings::{

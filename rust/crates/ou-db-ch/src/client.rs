@@ -1675,7 +1675,7 @@ impl ClickHouseClient {
         let body = compress_insert_body(ndjson_bytes, compression)?;
 
         let query = format!("INSERT INTO {table} FORMAT JSONEachRow");
-        let extra_settings = insert_settings.to_http_query_pairs();
+        let extra_settings = insert_settings.http_query_pairs_for(table);
         let mut query_pairs: Vec<(String, String)> = Vec::with_capacity(2 + extra_settings.len());
         query_pairs.push(("database".to_string(), self.config.database.clone()));
         query_pairs.push(("query".to_string(), query));

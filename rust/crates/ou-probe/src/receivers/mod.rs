@@ -67,6 +67,9 @@ struct MinuteWindow {
     taken: u32,
     dropped: u64,
     dropped_total: u64,
+    /// Let past the limit this minute, on the allowance of the same size
+    /// (`eventsKeptPastLimitThisMinute`).
+    kept_past_limit: u32,
 }
 
 /// What a [`MinuteLimiter`] answered.
@@ -77,6 +80,9 @@ pub struct Admission {
     /// When it began a new minute, how many the minute before dropped, else 0: what the
     /// receiver says in its log, once a minute.
     pub dropped_last_minute: u64,
+    /// When it began a new minute, how many the minute before let past its limit (the syslog
+    /// receiver's network events), else 0.
+    pub kept_past_limit_last_minute: u32,
 }
 
 impl MinuteLimiter {
@@ -95,24 +101,37 @@ impl MinuteLimiter {
 
     /// Takes a slot of this minute's, if one is left.
     pub fn take(&self) -> Admission {
-        self.take_at(std::time::Instant::now())
+        self.take_at(std::time::Instant::now(), || false)
     }
 
-    fn take_at(&self, now: std::time::Instant) -> Admission {
+    /// Takes a slot of this minute's; when none is left, one of an allowance of the same size
+    /// for a message `may_pass` lets through. `may_pass` is only asked once the limit is spent:
+    /// under it nothing is inspected (Node's syslog receiver, `consumeRateLimitSlot`).
+    pub fn take_or_past_limit(&self, may_pass: impl FnOnce() -> bool) -> Admission {
+        self.take_at(std::time::Instant::now(), may_pass)
+    }
+
+    fn take_at(&self, now: std::time::Instant, may_pass: impl FnOnce() -> bool) -> Admission {
         let mut window = self.window.lock();
         let mut dropped_last_minute = 0;
+        let mut kept_past_limit_last_minute = 0;
         let starts_a_minute = window
             .started_at
             .is_none_or(|started_at| now.saturating_duration_since(started_at) >= RATE_WINDOW);
         if starts_a_minute {
             dropped_last_minute = window.dropped;
+            kept_past_limit_last_minute = window.kept_past_limit;
             window.started_at = Some(now);
             window.taken = 0;
             window.dropped = 0;
+            window.kept_past_limit = 0;
         }
-        let allowed = window.taken < self.limit_per_minute;
+        let mut allowed = window.taken < self.limit_per_minute;
         if allowed {
             window.taken += 1;
+        } else if window.kept_past_limit < self.limit_per_minute && may_pass() {
+            window.kept_past_limit += 1;
+            allowed = true;
         } else {
             window.dropped = window.dropped.saturating_add(1);
             window.dropped_total = window.dropped_total.saturating_add(1);
@@ -120,6 +139,7 @@ impl MinuteLimiter {
         Admission {
             allowed,
             dropped_last_minute,
+            kept_past_limit_last_minute,
         }
     }
 
@@ -374,9 +394,9 @@ mod tests {
         let start = std::time::Instant::now();
         // The old limiter let one sender have half: here one sender may take all of it.
         for _ in 0..3 {
-            assert!(limiter.take_at(start).allowed);
+            assert!(limiter.take_at(start, || false).allowed);
         }
-        let past = limiter.take_at(start + Duration::from_secs(1));
+        let past = limiter.take_at(start + Duration::from_secs(1), || false);
         assert!(!past.allowed);
         assert_eq!(past.dropped_last_minute, 0);
         assert_eq!(limiter.dropped_total(), 1);
@@ -387,24 +407,63 @@ mod tests {
     fn a_new_minute_says_what_the_minute_before_dropped_once() {
         let limiter = MinuteLimiter::new(1);
         let start = std::time::Instant::now();
-        assert!(limiter.take_at(start).allowed);
-        assert!(!limiter.take_at(start).allowed);
-        assert!(!limiter.take_at(start + Duration::from_secs(59)).allowed);
+        assert!(limiter.take_at(start, || false).allowed);
+        assert!(!limiter.take_at(start, || false).allowed);
+        assert!(
+            !limiter
+                .take_at(start + Duration::from_secs(59), || false)
+                .allowed
+        );
 
-        let next = limiter.take_at(start + RATE_WINDOW);
+        let next = limiter.take_at(start + RATE_WINDOW, || false);
         assert!(next.allowed);
         assert_eq!(next.dropped_last_minute, 2);
         // Said once: the rest of this minute says nothing of the last one.
-        let again = limiter.take_at(start + RATE_WINDOW);
+        let again = limiter.take_at(start + RATE_WINDOW, || false);
         assert!(!again.allowed);
         assert_eq!(again.dropped_last_minute, 0);
 
         // A minute that dropped nothing has nothing to say.
-        let later = limiter.take_at(start + RATE_WINDOW * 3);
+        let later = limiter.take_at(start + RATE_WINDOW * 3, || false);
         assert_eq!(later.dropped_last_minute, 1);
-        let quiet = limiter.take_at(start + RATE_WINDOW * 5);
+        let quiet = limiter.take_at(start + RATE_WINDOW * 5, || false);
         assert_eq!(quiet.dropped_last_minute, 0);
         assert_eq!(limiter.dropped_total(), 3);
+    }
+
+    #[test]
+    fn past_the_limit_what_may_pass_has_an_allowance_of_the_same_size() {
+        let limiter = MinuteLimiter::new(2);
+        let start = std::time::Instant::now();
+        let asked = std::cell::Cell::new(0u32);
+        let event = || {
+            asked.set(asked.get() + 1);
+            true
+        };
+        // Under the limit nothing is inspected.
+        assert!(limiter.take_at(start, event).allowed);
+        assert!(limiter.take_at(start, event).allowed);
+        assert_eq!(asked.get(), 0);
+        // Past it, what may pass does, as many times again; anything else is dropped.
+        assert!(!limiter.take_at(start, || false).allowed);
+        assert!(limiter.take_at(start, event).allowed);
+        assert!(limiter.take_at(start, event).allowed);
+        assert!(!limiter.take_at(start, event).allowed);
+        // Once the allowance is spent too, nothing more is read either.
+        assert_eq!(asked.get(), 2);
+        assert_eq!(limiter.dropped_total(), 2);
+        // The next minute says what the last one dropped and let past its limit, once.
+        let next = limiter.take_at(start + RATE_WINDOW, || false);
+        assert!(next.allowed);
+        assert_eq!(
+            (next.dropped_last_minute, next.kept_past_limit_last_minute),
+            (2, 2)
+        );
+        let again = limiter.take_at(start + RATE_WINDOW, || false);
+        assert_eq!(
+            (again.dropped_last_minute, again.kept_past_limit_last_minute),
+            (0, 0)
+        );
     }
 
     #[test]

@@ -11,7 +11,7 @@
 
 use crate::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceAccount, WorkspaceChannelNameSource,
-    WorkspaceChannelsCreated, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageOfMany,
+    WorkspaceChannelsCreated, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessagesOfMany,
     WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
     WorkspaceType,
 };
@@ -99,10 +99,10 @@ impl WorkspaceMessaging for RecordedChannels {
         Vec::new()
     }
 
-    async fn post_messages_together(&self, messages: &[WorkspaceMessageOfMany]) {
+    async fn post_messages_together(&self, messages: &WorkspaceMessagesOfMany) {
         self.posted
             .lock()
-            .extend(messages.iter().map(|one| one.message.clone()));
+            .extend(messages.messages.iter().map(|one| one.message.clone()));
     }
 
     async fn open_record_channels(
