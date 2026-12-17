@@ -3,6 +3,7 @@
 //! resource is of. Pure: no IO, so the ingest, the jobs and the routes share it.
 
 pub mod catalog;
+pub mod discovery;
 pub mod endpoint;
 pub mod resolver;
 pub mod system;
