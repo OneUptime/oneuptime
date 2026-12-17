@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_admin::certificates::EncryptionSecrets;
-use ou_ai::AiService;
+use ou_ai::{AiService, ClosedLoopEventPublisher};
 use ou_auth::HttpProtocol;
 use ou_base_api::AuthResolver;
 use ou_billing::BillingProvider;
@@ -38,6 +38,7 @@ use crate::enterprise;
 use crate::features::{Context, WiredParts};
 use crate::import_query::LiveImportQueryConverter;
 use crate::keys;
+use crate::licensing::LicensedFeatures;
 
 /// Builds [`CoreDomainConfig`] from `config` and `env` as Node's core APIs
 /// read their environment.
@@ -97,12 +98,13 @@ where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
 {
     state_with_providers(
-        app, env, datastores, database, edition, auth, cache, None, None,
+        app, env, datastores, database, edition, auth, cache, None, None, None,
     )
 }
 
 /// Builds [`CoreDomainState`] wired with optional live Enterprise [`BillingProvider`]
-/// (`#13892`) and [`AiService`]-backed [`LiveImportQueryConverter`] (`#14036`).
+/// (`#13892`) and [`AiService`]-backed [`LiveImportQueryConverter`] (`#14036`). `events` is
+/// told of each failing CI of OneUptime AI's pull requests.
 #[allow(clippy::too_many_arguments)]
 pub fn state_with_providers<C>(
     app: &AppConfig,
@@ -114,6 +116,7 @@ pub fn state_with_providers<C>(
     cache: Arc<C>,
     billing_provider: Option<Arc<dyn BillingProvider>>,
     ai_service: Option<Arc<AiService>>,
+    events: Option<Arc<dyn ClosedLoopEventPublisher>>,
 ) -> Arc<CoreDomainState>
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
@@ -136,6 +139,14 @@ where
         env,
     );
     core.records = Some(database.service());
+    let ci_repairs = crate::code_webhooks::ci_repairs(
+        env,
+        datastores,
+        database,
+        Arc::clone(&cache) as Arc<dyn AtomicCacheBackend>,
+        ai_service.clone(),
+        events,
+    );
     let cache_backend: Arc<dyn CacheBackend> = cache;
     core.code_webhooks = Some(crate::code_webhooks::live(
         app,
@@ -144,13 +155,24 @@ where
         database,
         edition,
         Arc::clone(&cache_backend),
+        ci_repairs,
     ));
-    core.savings_mail = Some(Arc::new(crate::mail::mail_service(
+    let mail = Arc::new(crate::mail::mail_service(
         app,
         env,
         database,
         Some(Arc::clone(&cache_backend)),
-    )));
+    ));
+    core.savings_mail = Some(Arc::clone(&mail));
+    core.mail = Some(mail);
+    // Which Enterprise features work now (Node's `isFeatureActive`): by the
+    // license once the Enterprise module hands it over; none without one.
+    if edition.is_enterprise() {
+        core.enterprise_features = Arc::new(LicensedFeatures::new(
+            crate::billing_enabled(env),
+            database.licensing(),
+        ));
+    }
     core.account_mailer =
         crate::mail::account_mailer(app, env, database, Some(Arc::clone(&cache_backend)));
     core.server_alert_tests =
@@ -224,6 +246,9 @@ where
         cache,
         billing_provider,
         ai_service,
+        context
+            .mcp_broadcaster
+            .map(|broadcaster| crate::ai_events::publisher(Arc::clone(broadcaster))),
     );
     let wiring = state.wiring();
     (build_router_without_webauthn(state), wiring)

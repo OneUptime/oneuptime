@@ -66,6 +66,8 @@ pub mod slo_evaluator;
 pub mod slo_feed;
 pub mod slo_metrics;
 pub mod slo_notifications;
+pub mod slo_request_filter;
+pub mod slo_templates;
 pub mod state;
 pub mod status_page_content;
 pub mod status_page_listing_monitors;
@@ -73,6 +75,7 @@ pub mod status_page_subscribers;
 pub mod status_page_test_report;
 pub mod status_page_uptime;
 pub mod status_pages_forms;
+mod telemetry_reads;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod tool_import;

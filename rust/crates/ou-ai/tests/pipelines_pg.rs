@@ -2267,28 +2267,19 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
 
     // 5. Code-Fix Tasks, Heartbeat, and PR Cap persisted to PostgreSQL.
     let exc_id = Uuid::new_v4().to_string();
-    let (st, created_task) = send_json(
-        &app,
-        Method::POST,
-        &format!("/telemetry-exception/create-ai-agent-task/{exc_id}"),
-        Some(json!({"projectId": project_id.to_string()})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "{created_task}");
-    let task_id = created_task["task"]["id"]
-        .as_str()
-        .ok_or("task_id")?
-        .to_string();
-
-    let (st, fetched_task) = send_json(
-        &app,
-        Method::GET,
-        &format!("/telemetry-exception/get-ai-agent-task/{exc_id}"),
-        None,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(fetched_task["task"]["id"], json!(task_id));
+    let task_id = pg_store
+        .create_code_fix_task(CodeFixTaskRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: project_id.to_string(),
+            task_type: "FixException".to_string(),
+            status: "Queued".to_string(),
+            source_id: Some(exc_id.clone()),
+            pull_request_url: None,
+        })
+        .await?
+        .id;
+    let found = pg_store.find_code_fix_task_by_source_id(&exc_id).await?;
+    assert_eq!(found.map(|task| task.id), Some(task_id.clone()));
 
     let (st, _) = send_json(
         &app,

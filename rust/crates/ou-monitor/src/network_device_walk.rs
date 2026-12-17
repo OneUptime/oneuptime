@@ -349,7 +349,12 @@ pub async fn process_network_device_poll(
             .and_then(|si| finite_f64(si.get("sysUpTimeSeconds")))
             .or_else(|| snmp.and_then(|s| finite_f64(s.get("sysUpTimeSeconds"))))
             .filter(|&secs| secs > 0.0)
-            .map(|secs| received_at - ChronoDuration::seconds(secs.round() as i64));
+            .map(|secs| {
+                ou_tz::earlier(
+                    received_at,
+                    ChronoDuration::try_seconds(secs.round() as i64),
+                )
+            });
 
         let vendor = truncate_str(
             ent_info

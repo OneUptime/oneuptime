@@ -868,6 +868,34 @@ async fn snmp_poll_pipeline_trap_routing_stale_sweep_and_flow_syslog_clickhouse(
         "trap matching trap criteria must NOT auto-resolve open poll incident!"
     );
 
+    // Network Events' own question (`buildNetworkEventAttributes`: `event.domain` = network, the
+    // device, the kind): the linkDown trap is the device's interface.down, about the interface
+    // its ifIndex names, as Node's `SnmpTrapLogWriter` stored it.
+    let events = ch
+        .client
+        .query_json_rows::<Value>(&format!(
+            "SELECT attributes['event.name'] AS name, attributes['event.category'] AS category, \
+                    attributes['event.device'] AS device, \
+                    attributes['network.interface.name'] AS interface, \
+                    attributes['snmpTrap.oid'] AS oid, attributes['snmpTrap.name'] AS trapName, body \
+             FROM LogItemV3 \
+             WHERE projectId = '{}' AND attributes['event.domain'] = 'network' \
+               AND attributes['networkDevice.id'] = '{}' AND attributes['event.kind'] = 'problem'",
+            env.project_id, device_id
+        ))
+        .await?;
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["name"], "interface.down");
+    assert_eq!(events[0]["category"], "interface");
+    assert_eq!(events[0]["device"], "Core Switch");
+    assert_eq!(events[0]["interface"], "Gi1/0/3");
+    assert_eq!(events[0]["oid"], "1.3.6.1.6.3.1.1.5.3");
+    assert_eq!(events[0]["trapName"], "linkDown");
+    assert_eq!(
+        events[0]["body"],
+        "SNMPv3 trap 1.3.6.1.6.3.1.1.5.3 (linkDown) received from 10.10.0.254"
+    );
+
     // Unmatched trap -> routed to project probe home & written to LogItemV3.
     let unmatched = process_snmp_trap(
         &pg.pool,
@@ -884,6 +912,18 @@ async fn snmp_poll_pipeline_trap_routing_stale_sweep_and_flow_syslog_clickhouse(
     assert!(unmatched.matched_device_ids.is_empty());
     assert_eq!(unmatched.unmatched_project_id, Some(env.project_id));
     assert_eq!(unmatched.log_rows_written, 1);
+    // A vendor's own trap from an unknown address is listed as unmatched, and is no event.
+    let unmatched_rows = ch
+        .client
+        .query_json_rows::<Value>(&format!(
+            "SELECT attributes['snmpTrap.sourceIp'] AS source, attributes['event.domain'] AS domain \
+             FROM LogItemV3 WHERE projectId = '{}' AND attributes['snmpTrap.unmatched'] = 'true'",
+            env.project_id
+        ))
+        .await?;
+    assert_eq!(unmatched_rows.len(), 1, "{unmatched_rows:?}");
+    assert_eq!(unmatched_rows[0]["source"], "192.0.2.77");
+    assert_eq!(unmatched_rows[0]["domain"], "");
 
     // Stale-poll sweep: 10-min floor (`interval=2m` -> 10m), probe backlog helper,
     // per-spell deduplication, and NEVER mutates `NetworkDevice.isReachable`!

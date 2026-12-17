@@ -184,6 +184,26 @@ pub trait ExternalMcpServerStore: Send + Sync + fmt::Debug {
     /// `recordConnection`: what a test found, written as OneUptime.
     async fn record_connection(&self, id: Uuid, data: Map<String, Value>) -> Result<(), DbError>;
 
+    /// `findServersForRun`: the servers of `project_id` that are turned on, by name, each with
+    /// its sign-in and its description.
+    async fn servers_for_run(
+        &self,
+        _project_id: Uuid,
+    ) -> Result<Vec<(StoredMcpServer, Option<String>)>, String> {
+        Ok(Vec::new())
+    }
+
+    /// Whether Enable AI is on for `project_id`: a project that is gone has it off.
+    async fn is_ai_on(&self, _project_id: Uuid) -> Result<bool, String> {
+        Ok(true)
+    }
+
+    /// The read-only marks Project Admins set on the tools of the server `id`: each tool's name
+    /// and its fingerprint when it was marked.
+    async fn read_only_marks(&self, _id: Uuid) -> Result<Vec<(String, String)>, String> {
+        Ok(Vec::new())
+    }
+
     /// The Runner `id`, read as OneUptime.
     async fn find_runner(&self, id: Uuid) -> Result<Option<McpProxyRunner>, String>;
 
@@ -324,6 +344,82 @@ impl ExternalMcpServerStore for PgExternalMcpServerStore {
             row.insert("headers".to_string(), headers);
         }
         Ok(StoredMcpServer::from_row(&row))
+    }
+
+    async fn servers_for_run(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Vec<(StoredMcpServer, Option<String>)>, String> {
+        let rows = sqlx::query(
+            r#"SELECT "_id", "projectId", "name", "description", "url", "authType", "bearerToken",
+                      "headers", "oauthTokenUrl", "oauthClientId", "oauthClientSecret",
+                      "oauthScope", "oauthAudience", "toolCallTimeoutInSeconds", "isEnabled"
+                 FROM "ExternalMcpServer"
+                WHERE "projectId" = $1 AND "isEnabled" = TRUE AND "deletedAt" IS NULL
+                ORDER BY lower("name") ASC, "_id" ASC
+                LIMIT $2"#,
+        )
+        .bind(project_id)
+        .bind(super::limits::MAX_EXTERNAL_MCP_SERVERS_PER_PROJECT)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(database_failure)?;
+        rows.iter()
+            .map(|row| {
+                let secret = |name: &str| -> Result<Option<String>, sqlx::Error> {
+                    Ok(row
+                        .try_get::<Option<String>, _>(name)?
+                        .map(|stored| self.decrypted(&stored)))
+                };
+                Ok((
+                    StoredMcpServer {
+                        id: row.try_get("_id")?,
+                        project_id: row.try_get("projectId")?,
+                        name: row.try_get("name")?,
+                        url: row.try_get("url")?,
+                        auth_type: row
+                            .try_get::<Option<String>, _>("authType")?
+                            .map(Value::String),
+                        bearer_token: secret("bearerToken")?,
+                        headers: self.decrypted_headers(row.try_get("headers")?),
+                        oauth_token_url: row.try_get("oauthTokenUrl")?,
+                        oauth_client_id: row.try_get("oauthClientId")?,
+                        oauth_client_secret: secret("oauthClientSecret")?,
+                        oauth_scope: row.try_get("oauthScope")?,
+                        oauth_audience: row.try_get("oauthAudience")?,
+                        tool_call_timeout_in_seconds: row
+                            .try_get::<Option<i32>, _>("toolCallTimeoutInSeconds")?
+                            .map(Value::from),
+                        is_enabled: row.try_get("isEnabled")?,
+                    },
+                    row.try_get("description")?,
+                ))
+            })
+            .collect::<Result<Vec<_>, sqlx::Error>>()
+            .map_err(database_failure)
+    }
+
+    async fn is_ai_on(&self, project_id: Uuid) -> Result<bool, String> {
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT COALESCE("enableAi", TRUE) FROM "Project"
+                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map(Option::unwrap_or_default)
+        .map_err(database_failure)
+    }
+
+    async fn read_only_marks(&self, id: Uuid) -> Result<Vec<(String, String)>, String> {
+        sqlx::query_as::<_, (String, String)>(
+            r#"SELECT "toolName", "toolFingerprint" FROM "ExternalMcpToolReadOnlyMark"
+                WHERE "externalMcpServerId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(database_failure)
     }
 
     async fn record_connection(&self, id: Uuid, data: Map<String, Value>) -> Result<(), DbError> {

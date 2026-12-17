@@ -3824,7 +3824,7 @@ async fn k8s_compliance(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     Ok(Json(
-        infra_inventory::kubernetes_compliance_not_served(&st, &cid, &headers, qp, &body).await?,
+        infra_inventory::kubernetes_compliance(&st, &cid, &headers, qp, &body).await?,
     ))
 }
 

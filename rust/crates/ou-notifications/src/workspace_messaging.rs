@@ -44,6 +44,22 @@ use crate::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsCardButton};
 use crate::workspace_people::without_mentions;
 use crate::{mattermost_text, workspace_message_time, workspace_people};
 
+/// How many pages of a channel's messages are read at most.
+pub(crate) const MAX_CHANNEL_HISTORY_PAGES: usize = 10;
+
+/// One message of a Slack or Microsoft Teams channel (`WorkspaceChannelMessage`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelMessage {
+    /// What it says.
+    pub text: String,
+    /// The chat's id of its author.
+    pub user_id: Option<String>,
+    /// The chat's name of its author.
+    pub username: Option<String>,
+    /// When it was posted.
+    pub timestamp: DateTime<Utc>,
+}
+
 /// Decrypted workspace project authentication row loaded from `WorkspaceProjectAuthToken`.
 #[derive(Debug, Clone)]
 pub struct DecryptedWorkspaceAuth {
@@ -910,6 +926,76 @@ impl LiveWorkspaceMessaging {
             }
         }
         (resolved, missing)
+    }
+
+    /// What was said in a record's channels since `oldest`, oldest first, at most `limit`
+    /// messages of each (`getWorkspaceMessagesForIncident`). `channels` is the record's
+    /// `postUpdatesToWorkspaceChannels`; one that cannot be read adds nothing.
+    pub async fn channel_messages(
+        &self,
+        project_id: &str,
+        channels: &Value,
+        limit: usize,
+        oldest: Option<DateTime<Utc>>,
+    ) -> Vec<ChannelMessage> {
+        let channels = parse_record_channels(Some(channels));
+        if channels.is_empty() {
+            return Vec::new();
+        }
+        let auths = self.load_project_workspace_auths(project_id).await;
+        let mut messages = Vec::new();
+        for channel in &channels {
+            let Some(auth) = auths
+                .iter()
+                .find(|auth| auth.workspace_type == channel.workspace_type)
+            else {
+                continue;
+            };
+            let read = match (channel.workspace_type, channel.team_id.as_deref()) {
+                (WorkspaceType::Slack, _) => self
+                    .slack
+                    .channel_messages(&auth.auth_token, &channel.id, limit, oldest)
+                    .await
+                    .map_err(|error| error.to_string()),
+                (WorkspaceType::MicrosoftTeams, Some(team_id)) => {
+                    let token = self.teams_graph_token(auth).await;
+                    self.teams
+                        .channel_messages(&token, team_id, &channel.id, limit, oldest)
+                        .await
+                        .map_err(|error| error.to_string())
+                }
+                _ => continue,
+            };
+            match read {
+                Ok(read) => messages.extend(read),
+                Err(error) => {
+                    tracing::error!(project_id, channel_id = %channel.id, "could not read a channel's messages: {error}");
+                }
+            }
+        }
+        messages.sort_by_key(|message| message.timestamp);
+        messages
+    }
+
+    /// The token Microsoft Graph is read with for a project's Microsoft Teams: one for its
+    /// tenant with the app's credentials, else the connection's own (`getValidAccessToken`).
+    async fn teams_graph_token(&self, auth: &DecryptedWorkspaceAuth) -> String {
+        let set = |name: &str| std::env::var(name).ok().filter(|s| !s.trim().is_empty());
+        let tenant_id = auth.workspace_project_id.trim();
+        if let (Some(client_id), Some(client_secret), false) = (
+            set("MICROSOFT_TEAMS_APP_CLIENT_ID"),
+            set("MICROSOFT_TEAMS_APP_CLIENT_SECRET"),
+            tenant_id.is_empty(),
+        ) {
+            if let Ok(token) = self
+                .teams
+                .get_graph_access_token(tenant_id, &client_id, &client_secret)
+                .await
+            {
+                return token;
+            }
+        }
+        auth.auth_token.clone()
     }
 
     /// The bot's token for a project's Microsoft Teams: one from Entra ID with
@@ -3582,13 +3668,14 @@ pub fn compute_next_summary_send_at(
         .and_then(|m| m.get("intervalCount").and_then(Value::as_i64))
         .unwrap_or(1)
         .max(1);
-    match interval_type.as_str() {
-        "minute" | "minutes" => now + ChronoDuration::minutes(count),
-        "hour" | "hours" => now + ChronoDuration::hours(count),
-        "week" | "weeks" => now + ChronoDuration::weeks(count),
-        "month" | "months" => now + ChronoDuration::days(30 * count),
-        _ => now + ChronoDuration::days(count),
-    }
+    let interval = match interval_type.as_str() {
+        "minute" | "minutes" => ChronoDuration::try_minutes(count),
+        "hour" | "hours" => ChronoDuration::try_hours(count),
+        "week" | "weeks" => ChronoDuration::try_weeks(count),
+        "month" | "months" => ChronoDuration::try_days(count.saturating_mul(30)),
+        _ => ChronoDuration::try_days(count),
+    };
+    ou_tz::later(now, interval)
 }
 
 /// Sends one `WorkspaceNotificationSummary` to its configured channels FIRST and only
@@ -3646,7 +3733,7 @@ pub async fn send_workspace_notification_summary(
         .ok()
         .flatten();
 
-    let since = Utc::now() - ChronoDuration::days(i64::from(days));
+    let since = ou_tz::earlier(Utc::now(), ChronoDuration::try_days(i64::from(days)));
     let incident_count: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "Incident" WHERE "projectId" = $1 AND "createdAt" >= $2 AND "deletedAt" IS NULL"#,
     )

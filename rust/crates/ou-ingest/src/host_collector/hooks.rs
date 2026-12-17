@@ -262,6 +262,8 @@ impl ModelHooks for HostCollectorConfigHooks {
         _ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        // Only this hook says which version the write makes, a stage later: never the request.
+        update_by.misc_data_props.remove(PENDING_VERSION_KEY);
         let data = &mut update_by.data;
         check_os_type(data.get("osType"))?;
         if data.contains_key("name") {

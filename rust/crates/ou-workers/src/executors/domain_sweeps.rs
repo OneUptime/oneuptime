@@ -214,7 +214,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                 cleanup_stale_kubernetes_resources(&self.deps, &ctx.deadline).await?
             }
             "Kubernetes:RefreshComplianceSummaries" => {
-                return Ok(refresh_k8s_compliance_summaries());
+                return refresh_k8s_compliance_summaries(&self.deps, ctx).await;
             }
             "MessageQueue:CleanupStaleResources" => {
                 domain_jobs::cleanup_stale_message_queues(&self.deps, &ctx.deadline).await?
@@ -1627,21 +1627,32 @@ async fn mark_single_connection_read(
     Ok(res.rows_affected())
 }
 
-/// What scoring Kubernetes clusters is said to have done.
-pub const K8S_COMPLIANCE_NOT_PORTED_SUMMARY: &str = "Kubernetes:RefreshComplianceSummaries: scoring a cluster's compliance is not ported to this server yet (#14503); no summary was refreshed";
-
-/// `Kubernetes:RefreshComplianceSummaries`: Node scored each cluster whose
-/// summary was due against the Pod Security Standards and the CIS Kubernetes
-/// Benchmark and stored the answer. This server does not score clusters yet
-/// (`#14503`), so it leaves every summary as it is and says so: stamping
-/// `complianceSummaryRefreshedAt` without scoring would tell the Compliance
-/// page that a summary from before the upgrade - or none at all - is fresh.
-fn refresh_k8s_compliance_summaries() -> JobExecutionResult {
-    tracing::debug!("{K8S_COMPLIANCE_NOT_PORTED_SUMMARY}");
-    JobExecutionResult {
-        records_processed: 0,
-        summary: K8S_COMPLIANCE_NOT_PORTED_SUMMARY.to_string(),
-    }
+/// `Kubernetes:RefreshComplianceSummaries`: each cluster that is due scored against its
+/// hardening frameworks, and its summary kept on its record
+/// ([`crate::kubernetes_compliance::refresh_due_clusters`]). One that fails is tried
+/// again next run, and the run is reported as failed for it; one left for the next run
+/// is no failure.
+async fn refresh_k8s_compliance_summaries(
+    deps: &ExecutorDeps,
+    ctx: &WorkerJobContext,
+) -> Result<JobExecutionResult, HandlerError> {
+    let (result, first_error) =
+        crate::kubernetes_compliance::refresh_due_clusters(&deps.pool, Utc::now(), &ctx.deadline)
+            .await
+            .map_err(failed)?;
+    ctx.report.partial(
+        "Kubernetes clusters",
+        result.failed,
+        result.refreshed,
+        first_error,
+    );
+    Ok(JobExecutionResult {
+        records_processed: result.refreshed,
+        summary: format!(
+            "Kubernetes:RefreshComplianceSummaries: scored {} cluster(s), {} failed, {} left for the next run",
+            result.refreshed, result.failed, result.left
+        ),
+    })
 }
 
 async fn check_stale_network_device_polls(

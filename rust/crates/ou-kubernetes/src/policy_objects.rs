@@ -4,6 +4,7 @@
 use crate::object_parser::{parse_metadata, ParsedObject};
 use crate::otlp_kv::kv_node;
 use crate::plain::{kv_list_to_plain, Plain};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 /// The most entries of one list a policy spec keeps.
@@ -180,3 +181,180 @@ pub fn parse_policy_object_by_resource_type(
         _ => None,
     }
 }
+
+// ---------------------------------------------------------------------------
+// The specs as the compliance scoring reads them, from an object or a stored spec
+// ---------------------------------------------------------------------------
+
+/// `KubernetesPolicyRule`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KubernetesPolicyRule {
+    /// `apiGroups`.
+    #[serde(default)]
+    pub api_groups: Vec<String>,
+    /// `resources`.
+    #[serde(default)]
+    pub resources: Vec<String>,
+    /// `verbs`.
+    #[serde(default)]
+    pub verbs: Vec<String>,
+    /// `resourceNames`: set only when the rule names some.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_names: Option<Vec<String>>,
+    /// `nonResourceURLs`: set only when the rule names some.
+    #[serde(
+        default,
+        rename = "nonResourceURLs",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub non_resource_urls: Option<Vec<String>>,
+}
+
+impl KubernetesPolicyRule {
+    /// `readPolicyRule`, typed.
+    pub fn read(value: &Value) -> Self {
+        serde_json::from_value(read_policy_rule(&Plain::from_json(value))).unwrap_or_default()
+    }
+}
+
+/// `KubernetesRoleSpec`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KubernetesRoleSpec {
+    /// `rules`.
+    #[serde(default)]
+    pub rules: Vec<KubernetesPolicyRule>,
+    /// `isAggregated`: a ClusterRole whose rules the controller fills from the roles it
+    /// selects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_aggregated: Option<bool>,
+}
+
+impl KubernetesRoleSpec {
+    /// `readRoleSpec`, typed: a Role's or a ClusterRole's rules, from the object or a
+    /// stored spec.
+    pub fn read(value: &Value) -> Self {
+        serde_json::from_value(read_role_spec(&Plain::from_json(value))).unwrap_or_default()
+    }
+}
+
+/// `KubernetesRoleRef`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KubernetesRoleRef {
+    /// `kind`: "Role" or "ClusterRole".
+    pub kind: String,
+    /// `name`.
+    pub name: String,
+}
+
+/// `KubernetesSubject`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KubernetesSubject {
+    /// `kind`: "User", "Group" or "ServiceAccount".
+    pub kind: String,
+    /// `name`.
+    pub name: String,
+    /// `namespace`: a ServiceAccount's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+}
+
+impl KubernetesSubject {
+    /// `readSubject`, typed: `None` without a kind or a name.
+    pub fn read(value: &Value) -> Option<Self> {
+        read_subject(&Plain::from_json(value))
+            .and_then(|subject| serde_json::from_value(subject).ok())
+    }
+}
+
+/// `KubernetesRoleBindingSpec`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KubernetesRoleBindingSpec {
+    /// `roleRef`.
+    pub role_ref: KubernetesRoleRef,
+    /// `subjects`.
+    #[serde(default)]
+    pub subjects: Vec<KubernetesSubject>,
+}
+
+impl KubernetesRoleBindingSpec {
+    /// `readRoleBindingSpec`, typed: a binding's role and subjects, from the object or a
+    /// stored spec.
+    pub fn read(value: &Value) -> Self {
+        serde_json::from_value(read_role_binding_spec(&Plain::from_json(value))).unwrap_or_default()
+    }
+}
+
+/// `KubernetesServiceAccountSpec`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KubernetesServiceAccountSpec {
+    /// `automountServiceAccountToken`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automount_service_account_token: Option<bool>,
+}
+
+impl KubernetesServiceAccountSpec {
+    /// `readServiceAccountSpec`, typed: a ServiceAccount's token automounting, from the
+    /// object or a stored spec.
+    pub fn read(value: &Value) -> Self {
+        serde_json::from_value(read_service_account_spec(&Plain::from_json(value)))
+            .unwrap_or_default()
+    }
+}
+
+/// `KubernetesNetworkPolicySpec`: the few fields of a NetworkPolicy's spec kept.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KubernetesNetworkPolicySpec {
+    /// `selectsAllPods`: its podSelector is empty, so it selects every pod of its
+    /// namespace.
+    pub selects_all_pods: bool,
+    /// `policyTypes`.
+    #[serde(default)]
+    pub policy_types: Vec<String>,
+    /// `ingressRuleCount`.
+    #[serde(serialize_with = "crate::js_builtins::serialize_number")]
+    pub ingress_rule_count: f64,
+    /// `egressRuleCount`.
+    #[serde(serialize_with = "crate::js_builtins::serialize_number")]
+    pub egress_rule_count: f64,
+}
+
+impl KubernetesNetworkPolicySpec {
+    /// `readNetworkPolicySpec`, typed: a NetworkPolicy's spec as Kubernetes writes it.
+    pub fn read(value: &Value) -> Self {
+        serde_json::from_value(read_network_policy_spec(&Plain::from_json(value)))
+            .unwrap_or_default()
+    }
+}
+
+/// `toNetworkPolicySpec`: a stored NetworkPolicy spec read back; `None` when it is not
+/// one (no boolean `selectsAllPods`).
+pub fn to_network_policy_spec(value: &Value) -> Option<KubernetesNetworkPolicySpec> {
+    let stored = value.as_object()?;
+    let selects_all_pods = stored.get("selectsAllPods").and_then(Value::as_bool)?;
+    let count = |key: &str| stored.get(key).and_then(Value::as_f64).unwrap_or(0.0);
+    Some(KubernetesNetworkPolicySpec {
+        selects_all_pods,
+        policy_types: stored
+            .get("policyTypes")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .take(MAX_LIST_LENGTH)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        ingress_rule_count: count("ingressRuleCount"),
+        egress_rule_count: count("egressRuleCount"),
+    })
+}
+
+#[cfg(test)]
+mod tests;
