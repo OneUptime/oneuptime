@@ -193,7 +193,8 @@ async fn base_api_list_csv_aggregate_cache_count_timeout_create_update_delete(
     let parsed_a1: Value = serde_json::from_str(&body_a1)?;
     assert_eq!(parsed_a1["totalGroups"], json!(25));
     assert_eq!(parsed_a1["truncated"], json!(true));
-    assert_eq!(mock.request_count(), reqs_before + 1);
+    // What kind of metric it is, which decides how it is averaged, then the average.
+    assert_eq!(mock.request_count(), reqs_before + 2);
 
     // Second identical aggregate call hits SnappedWindowCache (zero extra ClickHouse queries!)
     let (st_a2, body_a2) = send_json(
@@ -206,7 +207,7 @@ async fn base_api_list_csv_aggregate_cache_count_timeout_create_update_delete(
     .await?;
     assert_eq!(st_a2, StatusCode::OK);
     assert_eq!(body_a2, body_a1);
-    assert_eq!(mock.request_count(), reqs_before + 1);
+    assert_eq!(mock.request_count(), reqs_before + 2);
 
     // Span and Log aggregate routing through SpanProjectionRouter & LogProjectionRouter
     let (st_span_agg, _) = send_json(
