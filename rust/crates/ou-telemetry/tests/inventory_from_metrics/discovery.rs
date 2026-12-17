@@ -143,30 +143,30 @@ async fn a_fleet_s_readings_name_it_as_oneuptime_does() -> TestResult {
 }
 
 #[tokio::test]
-async fn a_probe_s_check_and_a_task_log_say_nothing_of_the_agent() -> TestResult {
-    let h = ou_testkit::or_skip!(harness().await?);
-    h.scrape(
-        &[
-            ("openstack.cloud.name", "cloud-1"),
-            ("openstack.check.source", "probe"),
-        ],
-        &[("openstack_up", 1.0, &[])],
-    )
-    .await?;
-    let before = h
-        .row(r#"SELECT "lastSeenAt" FROM "OpenStackCloud" WHERE "projectId" = $1"#)
+async fn a_probe_s_check_says_nothing_of_the_collector() -> TestResult {
+    let mut h = ou_testkit::or_skip!(harness().await?);
+    let check = [
+        ("openstack.cloud.name", "cloud-1"),
+        ("openstack.check.source", "probe"),
+    ];
+    let cloud = r#"SELECT "lastSeenAt", "otelCollectorStatus" FROM "OpenStackCloud"
+        WHERE "projectId" = $1"#;
+    h.scrape(&check, &[("openstack_up", 1.0, &[])]).await?;
+    sqlx::query(r#"UPDATE "OpenStackCloud" SET "otelCollectorStatus" = 'disconnected'"#)
+        .execute(&h.pool)
         .await?;
-    h.scrape(
-        &[
-            ("openstack.cloud.name", "cloud-1"),
-            ("openstack.check.source", "probe"),
-        ],
-        &[("openstack_up", 1.0, &[])],
-    )
-    .await?;
-    let after = h
-        .row(r#"SELECT "lastSeenAt" FROM "OpenStackCloud" WHERE "projectId" = $1"#)
-        .await?;
-    assert_eq!(before, after);
+    let before = h.row(cloud).await?;
+
+    h.restart()?;
+    h.scrape(&check, &[("openstack_up", 1.0, &[])]).await?;
+    assert_eq!(h.row(cloud).await?, before);
+
+    // Its collector's own readings do.
+    h.restart()?;
+    h.scrape(&check[..1], &[("openstack_up", 1.0, &[])]).await?;
+    says(
+        &h.row(cloud).await?,
+        &json!({"otelCollectorStatus": "connected"}),
+    );
     Ok(())
 }
