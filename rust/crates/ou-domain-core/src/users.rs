@@ -33,6 +33,7 @@ use ou_auth::account_mail::{AccountMail, AccountMailError, AccountMailKind, PROD
 use ou_auth::crypto_tokens::{
     generate_backup_codes, verify_totp_code, TwoFactorRequirementAccount,
 };
+pub use ou_auth::second_step::SSO_MANAGED_SIGN_IN_MESSAGE;
 use ou_auth::HttpProtocol;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
@@ -103,10 +104,6 @@ pub const CHANNEL_NO_ITEM_MESSAGE: &str =
     "The request did not say which notification method to verify. Reload the page and try again.";
 /// Message when `code` is omitted on verify.
 pub const CHANNEL_NO_CODE_MESSAGE: &str = "Enter the code from the message we sent.";
-
-/// What a person whose sign-in single sign-on manages is told when they
-/// change it (Node's `SSO_MANAGED_SIGN_IN_MESSAGE`).
-pub const SSO_MANAGED_SIGN_IN_MESSAGE: &str = "Your organization signs you in with single sign-on (SSO), so your password, passkeys and two-factor authentication are managed by your identity provider, not by OneUptime.";
 
 /// No authenticator app has the ID a validation names (Node's
 /// `UserTotpAuthAPI`).

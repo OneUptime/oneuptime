@@ -55,7 +55,7 @@ impl JsValue {
 }
 
 /// `String(value)` for a value that is not an object.
-pub(crate) fn js_to_string(value: &JsValue) -> String {
+pub fn js_to_string(value: &JsValue) -> String {
     match value {
         JsValue::Null => "null".to_owned(),
         JsValue::Bool(flag) => flag.to_string(),
