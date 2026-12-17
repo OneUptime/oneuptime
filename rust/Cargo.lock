@@ -2591,11 +2591,13 @@ dependencies = [
  "bytes",
  "chrono",
  "fred",
+ "futures",
  "hex",
  "hmac 0.12.1",
  "http",
  "http-body-util",
  "md-5 0.10.6",
+ "ou-admin",
  "ou-analytics-api",
  "ou-auth",
  "ou-base-api",
@@ -3472,6 +3474,28 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "ou-security-connectors"
+version = "18.8.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "bytes",
+ "chrono",
+ "http",
+ "ou-http-kit",
+ "ou-log-redaction",
+ "ou-security",
+ "ou-security-connectors",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]
