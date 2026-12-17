@@ -550,7 +550,7 @@ async fn gzip_ingest_body_inflation_across_runner_and_ai_agent_routes() -> TestR
         db_obs_gz,
     )
     .await?;
-    // Read and authenticated, and then refused: Data Observability is not ported (#14516).
+    // Read and authenticated, and then refused: this server is built without Data Observability.
     assert_eq!(
         status,
         StatusCode::NOT_IMPLEMENTED,
