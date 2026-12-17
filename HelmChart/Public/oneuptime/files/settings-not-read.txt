@@ -54,9 +54,6 @@ ENABLE_PROFILING_FOR_TEST_SERVER	The test server has no profiler, so there is no
 ERROR_STACK_TRACE_LIMIT	OneUptime's server is written in Rust, and the scripts it runs report errors without a stack trace, so there is no stack trace depth to set.
 EXIT_ON_UNCAUGHT_EXCEPTION	OneUptime's server is written in Rust, not run by Node.js: it stops on a panic, the only error its code does not handle, and Docker or Kubernetes starts it again.
 EXIT_ON_UNHANDLED_REJECTION	OneUptime's server is written in Rust, not run by Node.js, so it has no unhandled promise rejections to exit on.
-EXTERNAL_MCP_CONNECT_TIMEOUT_MS	Nothing in this release of OneUptime reads it.
-EXTERNAL_MCP_LIST_TIMEOUT_MS	Nothing in this release of OneUptime reads it.
-EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS	Nothing in this release of OneUptime reads it.
 FLUENT_LOGS_CONCURRENCY	Nothing in OneUptime read it.
 GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES	Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.
 GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES	Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.
@@ -87,8 +84,6 @@ NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT	OneUptime does not post deleted pr
 OPENTELEMETRY_TRACE_PROPAGATION_HOSTS	OneUptime's server sends no traces of its own, so there are no trace headers to propagate.
 OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL	OneUptime records the deployment reports self-hosted installations send, and does not forward them to this address yet (#14695).
 PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS	OneUptime does not time the requests probes send yet, so it logs no slow ones (#14693).
-PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS	Nothing in this release of OneUptime reads it.
-PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS	Nothing in this release of OneUptime reads it.
 PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS	Nothing in this release of OneUptime reads it.
 PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_CONTACT	OneUptime limits the requests to the license page per license key and per IP address, and does not count the links it emails yet (#14689).
 PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP	OneUptime limits the requests to the license page per license key and per IP address, and does not count the links it emails yet (#14689).
