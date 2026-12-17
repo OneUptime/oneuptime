@@ -16,6 +16,7 @@ pub mod dsym;
 pub mod error;
 pub mod help;
 pub mod js_date;
+pub mod js_value;
 pub mod log_follow;
 pub mod output;
 pub mod prompt;

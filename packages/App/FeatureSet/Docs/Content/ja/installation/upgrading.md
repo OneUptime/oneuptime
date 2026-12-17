@@ -163,7 +163,7 @@ npm run upgrade
 | `DATABASE_BACKUP_DIRECTORY`、`DATABASE_RESTORE_DIRECTORY` | `/Backups`（18.0.0 まで） | `./Backups` | `./Backups` は `config.env` の隣にある `Backups` フォルダーで、サーバーのルートに `/Backups` フォルダーが存在しない限り、`/Backups` も同じ場所を指します。 | そう伝えて、そのままにする |
 | `DATABASE_RESTORE_FILENAME` | `db-31.backup`（18.4.0 まで） | 空 | 空の場合、`npm run restore` は最新のバックアップを復元し、確認する前にその作成日時を表示します。 | 新しい既定値を設定する |
 | `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY`、`GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` と `1610612736`（18.4.0 まで） | 空 | `probe-1` は合成チェックをメモリの上限に合わせます。両方が空の間、メモリが 16 GB 未満のサーバーでは `npm start` がこの上限を与えます。 | そう伝えて、そのままにする |
-| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY`、`GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` と `1610612736`（18.4.0 まで） | 空 | `probe-2` は合成チェックを与えられたメモリの上限に合わせ、上限がなければこれまでどおり動きます。 | 新しい既定値を設定する |
+| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY` | `4`（18.4.0 まで） | 空 | `probe-2` は合成チェックを与えられたメモリの上限に合わせ、上限がなければこれまでどおり動きます。 | 新しい既定値を設定する |
 | `DATABASE_SSL_REJECT_UNAUTHORIZED` | `false`（18.4.0 まで） | `true` | TLS では、OneUptime は `DATABASE_SSL_CA` の CA か公開 CA が `DATABASE_HOST` に対して署名した証明書だけを受け入れます。 | 新しい既定値を設定する。ただし `config.env` が PostgreSQL への TLS を有効にしている場合は、そう伝えて、そのままにする |
 | `VALKEY_HOST` | `valkey`, up to 18.8.0 | empty | Empty runs single-node in-process cache and pub/sub without a Valkey container; set `COMPOSE_PROFILES=ha` and `VALKEY_HOST=valkey` for multi-replica HA. | Sets the new default, unless `config.env` runs a Compose HA or scale profile that starts Valkey: then says so, and leaves it |
 

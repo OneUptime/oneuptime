@@ -20,14 +20,15 @@ use crate::execution::JobDeadline;
 use crate::executors::code_fix_queue;
 use crate::executors::platform_jobs::{self, CustomDomainCertAction, CustomDomainKind};
 use crate::executors::retention;
+use crate::executors::runner_status;
 use crate::executors::status_page_subscribers;
-use crate::executors::support::{failed, ExecutorDeps};
-use crate::executors::{finding_alerts, health_record, instance_capacity};
+use crate::executors::support::{failed, ExecutorDeps, InvestigationAdmission};
+use crate::executors::{finding_alerts, health_record, instance_capacity, served_certificate};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use chrono_tz::Tz;
 use ou_crypto::{decrypt_with_rotation, encrypt, legacy_hash_bare, ENCRYPTED_VALUE_PREFIX};
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_tz::Tz;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
@@ -39,7 +40,6 @@ const AI_RUN_STALE_MINUTES: i64 = 12;
 const AI_RUN_QUEUE_TTL_MINUTES: i64 = 30;
 const AGENT_OFFLINE_MINUTES: i64 = 3;
 const AI_AGENT_BRIDGE_OFFLINE_MINUTES: i64 = 5;
-const RUNNER_OFFLINE_MINUTES: i64 = 5;
 const WORKFLOW_TIMEOUT_MINUTES: i64 = 10;
 const RUNBOOK_LOST_QUEUE_MINUTES: i64 = 10;
 const RUNBOOK_STUCK_GRACE_MINUTES: i64 = 15;
@@ -131,8 +131,13 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             "AIAgent:RevokeMintedRepositoryTokens" => {
                 revoke_minted_repository_tokens(&self.deps, &ctx.deadline).await?
             }
+            // It reads each pull request from its code host: it is
+            // `ou_ai::code_fix::pull_request_sync`'s, which the server registers over this one.
             "AIAgent:SyncPullRequestStates" => {
-                sync_pull_request_states(&self.deps, &ctx.deadline).await?
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the AI pull request sync (ou_ai::code_fix::pull_request_sync), which this process did not register.",
+                    spec.name
+                )));
             }
             "AIAgent:FindPullRequestsToReviewInProduction" => {
                 find_pull_requests_to_review_in_production(&self.deps, &ctx.deadline).await?
@@ -176,7 +181,7 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 platform_jobs::evaluate_clickhouse_pruning(&self.deps, &ctx.deadline).await?
             }
             "InstanceHealth:EvaluateServedCertificate" => {
-                platform_jobs::check_primary_host_certificate(&self.deps, &ctx.deadline).await?
+                served_certificate::evaluate_served_certificate(&self.deps, &ctx.deadline).await?
             }
             "InstanceHealth:RecordFindings" => {
                 health_record::record_health_findings(&self.deps, &ctx.deadline).await?
@@ -230,7 +235,11 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 timeout_stuck_runbook_executions(&self.deps, &ctx.deadline).await?
             }
             "Runner:UpdateLiveStatus" => {
-                update_runner_live_status(&self.deps, &ctx.deadline).await?
+                let run =
+                    runner_status::update_runner_live_status(&self.deps, &ctx.deadline).await?;
+                // The Kubernetes and resource AI agents' bridges are swept offline here too.
+                let swept = sweep_stale_bridge_ai_agents(&self.deps.pool, Utc::now()).await?;
+                run.moved().saturating_add(swept)
             }
             // Certificates (includes run_on_startup CoreSSL:EnsurePrimaryHostCertificate)
             "CoreSSL:EnsurePrimaryHostCertificate" => {
@@ -748,8 +757,13 @@ async fn process_queued_investigations(
 }
 
 /// Inserts a new `'Queued'` investigation `AIRun` and dispatches it on `AIInvestigation`.
+/// First, `admission` (the project's AI service, where the server set one) answers the cost
+/// gates of Node's `InvestigationQueue.enqueue`. If the lane's daily budget is used up, or the
+/// project has reached its own daily AI limit, nothing is queued, and a record without a
+/// decision says why (`InvestigationEligibility.recordSkipped`).
 async fn queue_subject_investigation(
     pool: &sqlx::PgPool,
+    admission: Option<&dyn InvestigationAdmission>,
     project_id: Uuid,
     incident_id: Option<Uuid>,
     alert_id: Option<Uuid>,
@@ -792,6 +806,16 @@ async fn queue_subject_investigation(
         return Ok(false);
     }
 
+    if let Some(admission) = admission {
+        if let Some((code, reason)) = admission
+            .queueing_must_skip(project_id, incident_id, alert_id)
+            .await
+        {
+            record_investigation_skipped(pool, incident_id, alert_id, &code, &reason, now).await?;
+            return Ok(false);
+        }
+    }
+
     let run_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "AIRun" (
@@ -823,6 +847,53 @@ async fn queue_subject_investigation(
         );
     }
     Ok(true)
+}
+
+/// Records why the incident's or alert's investigation was not queued, as its
+/// `aiInvestigationDecision`, unless it already has one (`InvestigationEligibility.recordSkipped`).
+async fn record_investigation_skipped(
+    pool: &sqlx::PgPool,
+    incident_id: Option<Uuid>,
+    alert_id: Option<Uuid>,
+    code: &str,
+    reason: &str,
+    now: DateTime<Utc>,
+) -> Result<(), HandlerError> {
+    let decision = json!({
+        "code": code,
+        "reason": reason,
+        "at": now.to_rfc3339(),
+    });
+    let (statement, subject_id) = match (incident_id, alert_id) {
+        (Some(incident_id), _) => (
+            sqlx::query(
+                r#"UPDATE "Incident"
+                      SET "aiInvestigationDecision" = $2
+                    WHERE "_id" = $1
+                      AND "aiInvestigationDecision" IS NULL
+                      AND "deletedAt" IS NULL"#,
+            ),
+            incident_id,
+        ),
+        (None, Some(alert_id)) => (
+            sqlx::query(
+                r#"UPDATE "Alert"
+                      SET "aiInvestigationDecision" = $2
+                    WHERE "_id" = $1
+                      AND "aiInvestigationDecision" IS NULL
+                      AND "deletedAt" IS NULL"#,
+            ),
+            alert_id,
+        ),
+        (None, None) => return Ok(()),
+    };
+    statement
+        .bind(subject_id)
+        .bind(&decision)
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+    Ok(())
 }
 
 /// Releases incidents and alerts whose `aiInvestigationWaitUntil` elapsed (`InvestigationRuleWait.ts`):
@@ -915,6 +986,7 @@ async fn investigate_after_rule_wait(
             .flatten();
             let _ = queue_subject_investigation(
                 &deps.pool,
+                deps.investigation_admission.as_deref(),
                 project_id,
                 Some(inc_id),
                 None,
@@ -993,6 +1065,7 @@ async fn investigate_after_rule_wait(
         if !is_resolved && enable_ai && auto_investigate {
             let _ = queue_subject_investigation(
                 &deps.pool,
+                deps.investigation_admission.as_deref(),
                 project_id,
                 None,
                 Some(alert_id),
@@ -1127,6 +1200,7 @@ async fn investigate_after_daily_limit_reset(
                         .flatten();
                         if queue_subject_investigation(
                             &deps.pool,
+                            deps.investigation_admission.as_deref(),
                             project_id,
                             Some(inc_id),
                             None,
@@ -1207,6 +1281,7 @@ async fn investigate_after_daily_limit_reset(
                     if cleared.rows_affected() > 0
                         && queue_subject_investigation(
                             &deps.pool,
+                            deps.investigation_admission.as_deref(),
                             project_id,
                             None,
                             Some(alert_id),
@@ -1377,40 +1452,6 @@ async fn revoke_minted_repository_tokens(
            )"#,
     )
     .bind(now)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-/// `AIAgent:SyncPullRequestStates`: advances due open (`pullRequestState = 'open'`)
-/// `AIAgentTaskPullRequest` sync schedules.
-async fn sync_pull_request_states(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let next_sync = now + ChronoDuration::minutes(30);
-    let res = sqlx::query(
-        r#"UPDATE "AIAgentTaskPullRequest"
-           SET "nextSyncAt" = $2,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "AIAgentTaskPullRequest"
-               WHERE "deletedAt" IS NULL
-                 AND "pullRequestState" = 'open'
-                 AND ("nextSyncAt" IS NULL OR "nextSyncAt" <= $1)
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(next_sync)
     .bind(BATCH_LIMIT)
     .execute(&deps.pool)
     .await
@@ -3667,71 +3708,6 @@ async fn timeout_stuck_runbook_executions(
     Ok(failed_execs.saturating_add(jobs.rows_affected()))
 }
 
-/// Marks `Runner` rows offline when `lastAlive` is older than 5 minutes (and back online
-/// clearing `markedOfflineAt` when fresh), and sweeps stale `KubernetesAiAgent` &
-/// `ResourceAiAgent` rows offline (`#14407`, `#14470`, `#14471`).
-async fn update_runner_live_status(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let cutoff = now - ChronoDuration::minutes(RUNNER_OFFLINE_MINUTES);
-    let offline_res = sqlx::query(
-        r#"UPDATE "Runner"
-           SET "connectionStatus" = 'disconnected',
-               "markedOfflineAt" = COALESCE("markedOfflineAt", $1),
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "Runner"
-               WHERE "deletedAt" IS NULL
-                 AND "connectionStatus" = 'connected'
-                 AND ("lastAlive" IS NULL OR "lastAlive" < $2)
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let online_res = sqlx::query(
-        r#"UPDATE "Runner"
-           SET "connectionStatus" = 'connected',
-               "markedOfflineAt" = NULL,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "Runner"
-               WHERE "deletedAt" IS NULL
-                 AND ("connectionStatus" IS NULL OR "connectionStatus" <> 'connected')
-                 AND "lastAlive" IS NOT NULL
-                 AND "lastAlive" >= $2
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let bridge_res = sweep_stale_bridge_ai_agents(&deps.pool, now).await?;
-
-    Ok(offline_res
-        .rows_affected()
-        .saturating_add(online_res.rows_affected())
-        .saturating_add(bridge_res))
-}
-
 /// Removes expired `AcmeCertificate` rows unreferenced by any custom domain table.
 async fn remove_expired_unowned_certificates(
     deps: &ExecutorDeps,
@@ -4169,6 +4145,92 @@ mod tests {
         .await?;
         assert_eq!(status_d, "Failed");
 
+        Ok(())
+    }
+
+    /// An admission that says the project's daily AI limit is reached, and counts its asks.
+    #[derive(Debug, Default)]
+    struct LimitReached {
+        asked: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl InvestigationAdmission for LimitReached {
+        async fn queueing_must_skip(
+            &self,
+            _project_id: Uuid,
+            incident_id: Option<Uuid>,
+            alert_id: Option<Uuid>,
+        ) -> Option<(String, String)> {
+            self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            (incident_id.is_some() != alert_id.is_some()).then(|| {
+                (
+                    "project_daily_limit_reached".to_string(),
+                    "The project reached its daily AI limit.".to_string(),
+                )
+            })
+        }
+    }
+
+    /// When a rule's wait ends while the project's daily AI limit is reached, nothing is
+    /// queued: the incident says why, so the limit catch-up finds it after midnight UTC.
+    #[tokio::test]
+    async fn pg_a_wait_that_ends_past_the_daily_limit_queues_nothing_and_says_why() -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let admission = Arc::new(LimitReached::default());
+        let deps =
+            test_deps(&pool).with_investigation_admission(
+                Arc::clone(&admission) as Arc<dyn InvestigationAdmission>
+            );
+        let now = Utc::now();
+        let project_id = insert_project(&pool, "InvLimit", true, true).await?;
+        let open_state: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "IncidentState" (version, "projectId", name, slug, color, "order", "isCreatedState", "isResolvedState")
+               VALUES (1, $1, 'Open', 'open-limit', '#ef4444', 1, TRUE, FALSE) RETURNING "_id""#,
+        )
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await?;
+        let sev_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "IncidentSeverity" (version, "projectId", name, slug, color, "order")
+               VALUES (1, $1, 'Sev1', 'sev1-limit', '#ef4444', 1) RETURNING "_id""#,
+        )
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await?;
+        let waited: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Incident" (
+                   version, "projectId", title, slug, "currentIncidentStateId",
+                   "incidentSeverityId", "aiInvestigationWaitUntil"
+               )
+               VALUES (1, $1, 'Waited Inc', 'waited-inc', $2, $3, $4) RETURNING "_id""#,
+        )
+        .bind(project_id)
+        .bind(open_state)
+        .bind(sev_id)
+        .bind(now - ChronoDuration::minutes(2))
+        .fetch_one(&pool)
+        .await?;
+
+        run_spec(&deps, "AIChat:InvestigateAfterRuleWait").await?;
+
+        assert_eq!(admission.asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let runs: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "AIRun" WHERE "triggeredByIncidentId" = $1"#,
+        )
+        .bind(waited)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(runs, 0, "nothing is queued past the daily limit");
+        let (code, wait_until): (Option<String>, Option<DateTime<Utc>>) = sqlx::query_as(
+            r#"SELECT "aiInvestigationDecision"->>'code', "aiInvestigationWaitUntil"
+                 FROM "Incident" WHERE "_id" = $1"#,
+        )
+        .bind(waited)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(code.as_deref(), Some("project_daily_limit_reached"));
+        assert_eq!(wait_until, None, "the wait is over");
         Ok(())
     }
 

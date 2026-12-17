@@ -692,6 +692,44 @@ enum RuleHoldMode {
     Explicit(Option<DateTime<Utc>>),
 }
 
+/// The layers of `schedule` as the resolution reads them: each layer's people in their turn
+/// order, its holidays (only from a calendar of the schedule's own project: another
+/// project's holidays are not this schedule's to keep, nor to show), and the schedule's
+/// time zone where the layer names none.
+pub async fn schedule_layer_inputs(
+    store: &dyn OnCallStore,
+    schedule: &OnCallScheduleRecord,
+) -> Result<Vec<LayerInput>, DomainError> {
+    let mut out = Vec::with_capacity(schedule.layers.len());
+    for layer in &schedule.layers {
+        let mut users = layer.layer_users.clone();
+        users.sort_by(|a, b| a.order.cmp(&b.order).then(a.id.cmp(&b.id)));
+        let user_ids: Vec<String> = users.into_iter().map(|u| u.user_id).collect();
+        let holidays = if let Some(cal_id) = layer.holiday_calendar_id.as_deref() {
+            store
+                .get_holiday_calendar(cal_id)
+                .await?
+                .filter(|c| c.project_id.eq_ignore_ascii_case(&schedule.project_id))
+                .map(|c| c.holidays)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let mut config = layer.config.clone();
+        if config.timezone.is_none() {
+            config.timezone = schedule.timezone.clone();
+        }
+        out.push(LayerInput {
+            layer_id: layer.id.clone(),
+            priority: layer.order,
+            users: user_ids,
+            config,
+            holidays,
+        });
+    }
+    Ok(out)
+}
+
 impl EscalationEngine {
     /// Creates a new escalation engine wired to `oncall_store`, `dispatcher`, and `clock`.
     pub fn new(
@@ -711,36 +749,7 @@ impl EscalationEngine {
         &self,
         schedule: &OnCallScheduleRecord,
     ) -> Result<Vec<LayerInput>, DomainError> {
-        let mut out = Vec::with_capacity(schedule.layers.len());
-        for layer in &schedule.layers {
-            let mut users = layer.layer_users.clone();
-            users.sort_by(|a, b| a.order.cmp(&b.order).then(a.id.cmp(&b.id)));
-            let user_ids: Vec<String> = users.into_iter().map(|u| u.user_id).collect();
-            // Only a calendar of the schedule's own project: another project's holidays are
-            // not this schedule's to keep, nor to show.
-            let holidays = if let Some(cal_id) = layer.holiday_calendar_id.as_deref() {
-                self.oncall_store
-                    .get_holiday_calendar(cal_id)
-                    .await?
-                    .filter(|c| c.project_id.eq_ignore_ascii_case(&schedule.project_id))
-                    .map(|c| c.holidays)
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            let mut config = layer.config.clone();
-            if config.timezone.is_none() {
-                config.timezone = schedule.timezone.clone();
-            }
-            out.push(LayerInput {
-                layer_id: layer.id.clone(),
-                priority: layer.order,
-                users: user_ids,
-                config,
-                holidays,
-            });
-        }
-        Ok(out)
+        schedule_layer_inputs(self.oncall_store.as_ref(), schedule).await
     }
 
     /// Resolves the target users for a single escalation rule at `now`, along with the earliest
