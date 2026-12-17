@@ -569,11 +569,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Told probe owners, or else project owners, about custom probes a major release behind; the job here only counted probes.",
     ),
     partial(
-        "Rum:PublishSessionReplayBudgetMetrics",
-        14517,
-        "Posts app monthly use under its own metric names; Node posted project daily and app monthly use and percent from the ingest counters.",
-    ),
-    partial(
         "ScheduledMaintenance:RefreshExternalCalendars",
         14514,
         "Stores each calendar event once; Node expanded repeating events and exceptions from 90 days back to 365 ahead, keeping the 2000 nearest now.",
@@ -752,11 +747,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "TelemetryException:MergeBackExceptionsSplitByFailedLookups",
         14436,
         "Merged back exceptions that failed lookups had split, resuming where it stopped; the job here only marked the sweep done.",
-    ),
-    partial(
-        "TelemetryIngestionBudget:PublishTelemetryIngestionBudgetMetrics",
-        14517,
-        "Posts the total budget from ClickHouse size guesses under its own metric names; Node posted every budget scope from the ingest gate's counters and told owners.",
     ),
     partial(
         "TelemetryUsage:MeterTelemetryUsage",
