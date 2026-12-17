@@ -486,7 +486,7 @@ pub fn with_asked_question(
         .collect();
     entries.push((key.to_string(), to_iso(now_ms)));
     let at = |when: &str| parse_js_date(when).unwrap_or(i64::MIN);
-    entries.sort_by(|a, b| at(&b.1).cmp(&at(&a.1)));
+    entries.sort_by_key(|entry| std::cmp::Reverse(at(&entry.1)));
     entries
         .into_iter()
         .take(FEEDBACK_QUESTIONS_KEPT)
@@ -865,7 +865,7 @@ pub fn summarize_docs_page_feedback(rows: &[DocsPageRow]) -> Vec<DocsPageSummary
                         .map(|answers| ((*reason).to_string(), *answers))
                 })
                 .collect();
-            reasons.sort_by(|a, b| b.1.cmp(&a.1));
+            reasons.sort_by_key(|reason| std::cmp::Reverse(reason.1));
             summary.reasons = reasons;
             summary
         })

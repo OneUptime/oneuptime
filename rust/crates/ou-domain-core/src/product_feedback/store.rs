@@ -227,7 +227,7 @@ pub async fn ask(
     let mut decision = decide(false);
     if decision == FeedbackQuestionDecision::Ask {
         if let Some(project_id) = project_id {
-            if is_project_in_incident(&mut *transaction, project_id)
+            if is_project_in_incident(&mut transaction, project_id)
                 .await
                 .map_err(database)?
             {
