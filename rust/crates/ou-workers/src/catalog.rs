@@ -518,20 +518,13 @@ impl DomainJobExecutor for NoRustExecutor {
 }
 
 /// The jobs of a domain `ou-workers` has an executor for whose work a domain crate does,
-/// registering its own executor for each of them by name: `ou_ai`'s GitHub run outcomes
-/// answer a run's GitHub thread as the OneUptime GitHub App, and its pull request sync reads
-/// OneUptime AI's pull requests from their code hosts, `ou_domain_core`'s cloud budgets and
-/// commitments raise alerts from the costs read, its cloud cost reports read each reader's
-/// costs from ClickHouse, its cloud savings make changes in customers' clouds (stops,
-/// resizes, clean-ups), its cloud tags read who created a new resource from the change log
-/// and tell the people who may read it, `ou_domain_incidents`' reminders follow the reminder
-/// rules it matches, `ou_domain_platform` evaluates SLOs, `ou_telemetry_jobs` meters telemetry
-/// usage and erases the session recordings people ask to have erased, and `ou_monitor` judges
-/// Probe Status monitors and keeps how far behind each probe is. The domain's executor here
-/// refuses them, and a registry without the domain crate's executors neither schedules nor
-/// takes them.
+/// registering its own executor for each of them by name in its `register_executors`: `ou_ai`,
+/// `ou_domain_core`, `ou_domain_incidents`, `ou_domain_platform`, `ou_monitor` or
+/// `ou_telemetry_jobs`. The domain's executor here refuses them, and a registry without the
+/// domain crate's executors neither schedules nor takes them.
 pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AIAgent:ReportGitHubRunOutcomes",
+    "AIAgent:RevokeMintedRepositoryTokens",
     "AIAgent:SyncPullRequestStates",
     "AlertOwner:SendUnresolvedReminderNotification",
     "Cloud:EvaluateCloudBudgets",
