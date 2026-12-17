@@ -7,6 +7,7 @@ use crate::projects::remove_user_memberships_in_project;
 use crate::reauthentication::{
     self, session_of, two_factor_account, two_factor_is_required_of, Proof, ReauthenticationPurpose,
 };
+use crate::sign_in_clearing;
 use crate::state::{
     CoreDomainState, CustomNotificationChannelRecord, NotificationChannelRecord, PushDeviceRecord,
     UserRecord, UserWebAuthnCredential, VerificationChannelKind,
@@ -68,6 +69,7 @@ use ou_notifications::telephony_config::{
 };
 use ou_notifications::whatsapp_templates::build_whatsapp_verification_code;
 use ou_tz::Tz;
+use ou_workers::executors::sign_in_settings_cleared::SignInSettingsClearedBy;
 use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
 use rand::Rng;
 use serde_json::{json, Map, Value};
@@ -2440,45 +2442,23 @@ async fn admin_clear_local_sign_in(
             CLEAR_MASTER_ADMIN_CONFIRMATION_REQUIRED_MESSAGE.to_string(),
         ));
     }
-    let had_password =
-        user.password_hash.as_deref().is_some_and(|h| !h.is_empty()) && !user.is_password_generated;
-    let had_password_reset_link = user
-        .reset_password_token_hash
-        .as_deref()
-        .is_some_and(|h| !h.is_empty())
-        && user
-            .reset_password_expires_at_ms
-            .is_some_and(|exp| exp > state.now_ms());
-    let had_two_factor = user.enable_two_factor_auth;
-    let authenticator_app_count = user.totp_authenticators.len();
-    let passkey_and_security_key_count = user.webauthn_credentials.len();
-    let backup_code_count = user.backup_code_hashes.len();
+    let cleared = sign_in_clearing::saved_settings_of(&user, state.now_ms());
     let sessions_ended = user.sessions_without_sso;
-
-    user.password_hash = None;
-    user.password_salt = None;
-    user.is_password_generated = false;
-    user.has_local_sign_in = false;
-    user.reset_password_token_hash = None;
-    user.reset_password_expires_at_ms = None;
-    user.enable_two_factor_auth = false;
-    user.totp_authenticators.clear();
-    user.backup_code_hashes.clear();
-    user.backup_codes_total_count = 0;
-    user.backup_codes_generated_at_ms = None;
-    user.webauthn_credentials.clear();
-    user.sessions_without_sso = 0;
+    sign_in_clearing::clear_saved_settings(&mut user);
     state.store.upsert_user(user).await?;
     clear_two_factor_wrong_codes(&state, &target_uid).await;
+    // Told only when something was removed (#9818), by a job a worker sends (#9991).
+    if cleared.has_any() {
+        let email = sign_in_clearing::cleared_email(
+            &state,
+            &target_uid,
+            cleared,
+            SignInSettingsClearedBy::ServerAdmin,
+        );
+        sign_in_clearing::email_the_cleared(&state, email.as_slice()).await;
+    }
     Ok(Json(json!({
-        "cleared": {
-            "hasPassword": had_password,
-            "hasPasswordResetLink": had_password_reset_link,
-            "isTwoFactorAuthEnabled": had_two_factor,
-            "authenticatorAppCount": authenticator_app_count,
-            "passkeyAndSecurityKeyCount": passkey_and_security_key_count,
-            "backupCodeCount": backup_code_count,
-        },
+        "cleared": cleared.to_json(),
         "sessionsEnded": sessions_ended,
     })))
 }

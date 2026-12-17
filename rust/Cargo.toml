@@ -25,6 +25,7 @@ members = [
     "crates/ou-cli",
     "crates/ou-probe",
     "crates/ou-security",
+    "crates/ou-security-connectors",
     "crates/ou-realtime",
     "crates/ou-telemetry",
     "crates/ou-telemetry-jobs",
@@ -68,6 +69,8 @@ license = "Apache-2.0"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+# How the probe's image is built (`rust/Dockerfile.probe`): see ou-probe's Cargo.toml.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ou_mssql_integrated_auth)"] }
 missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]
@@ -190,6 +193,7 @@ ou-runtime = { version = "18.8.0", path = "crates/ou-runtime" }
 ou-sandbox = { version = "18.8.0", path = "crates/ou-sandbox" }
 ou-schema-ir = { version = "18.8.0", path = "crates/ou-schema-ir" }
 ou-security = { version = "18.8.0", path = "crates/ou-security" }
+ou-security-connectors = { version = "18.8.0", path = "crates/ou-security-connectors" }
 ou-setup = { version = "18.8.0", path = "crates/ou-setup" }
 ou-telemetry = { version = "18.8.0", path = "crates/ou-telemetry" }
 ou-testkit = { version = "18.8.0", path = "crates/ou-testkit" }
