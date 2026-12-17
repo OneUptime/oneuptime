@@ -73,7 +73,7 @@ router.post(
 
       const user: User = BaseModel.fromJSON(data, User) as User;
 
-      CredentialGuard.assertPresent(user.email, "Email");
+      CredentialGuard.assertEmailPresent(user.email, "Email");
 
       if (await ServerSendingStatus.isEmailKnownNotSetUp()) {
         throw new BadDataException(SSO_SIGN_IN_LINKS_CANNOT_BE_EMAILED_MESSAGE);

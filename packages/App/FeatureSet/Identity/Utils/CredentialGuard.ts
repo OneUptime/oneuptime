@@ -1,4 +1,9 @@
+import QueryOperator from "Common/Types/BaseDatabase/QueryOperator";
+import Email from "Common/Types/Email";
 import BadDataException from "Common/Types/Exception/BadDataException";
+import HashedString from "Common/Types/HashedString";
+import ObjectID from "Common/Types/ObjectID";
+import { FindOperator } from "typeorm/find-options/FindOperator";
 
 /*
  * Guards for identifiers that unauthenticated identity routes use as query predicates.
@@ -16,15 +21,18 @@ import BadDataException from "Common/Types/Exception/BadDataException";
  * (`createdAt: Descending`, limit 1), `findOneBy({ token: undefined })` stops meaning
  * "the row with this token" and starts meaning "the newest row in the table".
  *
- * On an authentication route that is an auth bypass: an empty request body matches somebody
- * else's credential row. So every credential or identifier that reaches a WHERE clause on an
- * unauthenticated route must be proven present *before* the query runs.
+ * The same holds for deserialized query operators (`LessThan`, `NotNull`, `NotEqual`, etc.)
+ * and empty plain objects (`{}`), which either turn an equality lookup into a range/wildcard
+ * scan or drop the predicate in TypeORM. Every credential or identifier that reaches a WHERE
+ * clause on an unauthenticated route must be proven present and of an exact scalar/domain type
+ * *before* the query runs.
  */
 export default class CredentialGuard {
   /**
    * True when the value can be safely used as a query predicate.
    *
-   * Rejects `undefined` and `null` (dropped by TypeORM), and empty/whitespace-only strings.
+   * Rejects `undefined`, `null`, empty/whitespace-only strings, query operators
+   * (`QueryOperator` / TypeORM `FindOperator`), arrays, and empty plain objects (`{}`).
    * Domain types used as predicates here (Email, ObjectID, HashedString) all carry a custom
    * `toString()`, so an "empty" instance -- e.g. `new HashedString("")`, which `hashValue()`
    * leaves unhashed -- is rejected too.
@@ -39,6 +47,14 @@ export default class CredentialGuard {
     }
 
     if (typeof value === "object") {
+      if (
+        value instanceof QueryOperator ||
+        value instanceof FindOperator ||
+        Array.isArray(value)
+      ) {
+        return false;
+      }
+
       const toStringImpl: unknown = (value as { toString?: unknown }).toString;
 
       const hasCustomToString: boolean =
@@ -49,11 +65,122 @@ export default class CredentialGuard {
         return String(value).trim().length > 0;
       }
 
-      // A plain object carries no stringifiable identity, but it is still a value.
-      return true;
+      /*
+       * A populated plain object (such as a WebAuthn assertion payload) carries
+       * properties to validate downstream; an empty `{}` carries nothing and
+       * would be dropped by TypeORM if it ever reached a WHERE clause.
+       */
+      return Object.keys(value).length > 0;
     }
 
     return true;
+  }
+
+  /**
+   * True when `value` is a non-empty plain string or an instance of `Email` —
+   * never a query operator, plain object, array, or unrelated domain type.
+   */
+  public static isEmailValue(value: unknown): value is Email | string {
+    if (typeof value === "string") {
+      return value.trim().length > 0;
+    }
+
+    if (value instanceof Email) {
+      return value.toString().trim().length > 0;
+    }
+
+    return false;
+  }
+
+  /**
+   * True when `value` is a non-empty plain string or an instance of `ObjectID`.
+   */
+  public static isObjectIdValue(value: unknown): value is ObjectID | string {
+    if (typeof value === "string") {
+      return value.trim().length > 0;
+    }
+
+    if (value instanceof ObjectID) {
+      return value.toString().trim().length > 0;
+    }
+
+    return false;
+  }
+
+  /**
+   * True when `value` is a non-empty plain string or an instance of `HashedString`.
+   */
+  public static isPasswordValue(
+    value: unknown,
+  ): value is HashedString | string {
+    if (typeof value === "string") {
+      return value.trim().length > 0;
+    }
+
+    if (value instanceof HashedString) {
+      return value.toString().trim().length > 0;
+    }
+
+    return false;
+  }
+
+  /**
+   * True when `value` is a non-empty plain string.
+   */
+  public static isTextValue(value: unknown): value is string {
+    return typeof value === "string" && value.trim().length > 0;
+  }
+
+  /**
+   * Throws BadDataException unless the value is a non-empty Email or string.
+   */
+  public static assertEmailPresent(
+    value: unknown,
+    fieldLabel: string = "Email",
+    message?: string | undefined,
+  ): void {
+    if (!this.isEmailValue(value)) {
+      throw new BadDataException(message || `${fieldLabel} is required.`);
+    }
+  }
+
+  /**
+   * Throws BadDataException unless the value is a non-empty ObjectID or string.
+   */
+  public static assertObjectIdPresent(
+    value: unknown,
+    fieldLabel: string,
+    message?: string | undefined,
+  ): void {
+    if (!this.isObjectIdValue(value)) {
+      throw new BadDataException(message || `${fieldLabel} is required.`);
+    }
+  }
+
+  /**
+   * Throws BadDataException unless the value is a non-empty HashedString or string.
+   */
+  public static assertPasswordPresent(
+    value: unknown,
+    fieldLabel: string = "Password",
+    message?: string | undefined,
+  ): void {
+    if (!this.isPasswordValue(value)) {
+      throw new BadDataException(message || `${fieldLabel} is required.`);
+    }
+  }
+
+  /**
+   * Throws BadDataException unless the value is a non-empty plain string.
+   */
+  public static assertTextPresent(
+    value: unknown,
+    fieldLabel: string,
+    message?: string | undefined,
+  ): void {
+    if (!this.isTextValue(value)) {
+      throw new BadDataException(message || `${fieldLabel} is required.`);
+    }
   }
 
   /**

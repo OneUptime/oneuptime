@@ -13,6 +13,8 @@ import {
   NextFunction,
 } from "Common/Server/Utils/Express";
 import ObjectID from "Common/Types/ObjectID";
+import Email from "Common/Types/Email";
+import HashedString from "Common/Types/HashedString";
 import { beforeEach, describe, expect, it } from "@jest/globals";
 
 const mockRouter: MockIdentityRouter = createMockIdentityRouter();
@@ -642,4 +644,129 @@ describe("Identity /reset-password - password must be present", () => {
     expect(call["query"].resetPasswordToken.length).toBeGreaterThan(0);
     expect(call["query"].resetPasswordToken).not.toBe("a-real-token");
   });
+});
+
+describe("Identity routes - serialized QueryOperator and object injection regression", () => {
+  const operatorPayloads: Array<[string, Record<string, unknown>]> = [
+    ["LessThan", { _type: "LessThan", value: "n9z000@euploading.com" }],
+    ["GreaterThan", { _type: "GreaterThan", value: "a@example.com" }],
+    ["NotEqual", { _type: "NotEqual", value: "nobody@example.com" }],
+    ["NotNull", { _type: "NotNull" }],
+    ["IsNull", { _type: "IsNull" }],
+    ["Search", { _type: "Search", value: "example.com" }],
+    ["Includes", { _type: "Includes", value: ["a@example.com"] }],
+    ["empty plain object", {}],
+    ["populated plain object", { evil: "value" }],
+  ];
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it.each(operatorPayloads)(
+    "POST /forgot-password rejects %s in email without querying or sending mail",
+    async (_label: string, payload: Record<string, unknown>) => {
+      const result: InvokeResult = await invoke("/forgot-password", {
+        data: { email: payload },
+      });
+
+      expect(userFindOneBy).not.toHaveBeenCalled();
+      expect(userUpdateOneBy).not.toHaveBeenCalled();
+      expect(sendMail).not.toHaveBeenCalled();
+      expect(result.nextError).toBeInstanceOf(BadDataException);
+    },
+  );
+
+  it("POST /forgot-password always mails alreadySavedUser.email, never caller input", async () => {
+    userFindOneBy.mockResolvedValue({
+      _id: "3d7f4d2a-1b3c-4d5e-8f90-a1b2c3d4e5f6",
+      id: new ObjectID("3d7f4d2a-1b3c-4d5e-8f90-a1b2c3d4e5f6"),
+      email: new Email("stored-victim@example.com"),
+      password: new HashedString("already-hashed"),
+      isMasterAdmin: true,
+    });
+    userUpdateOneBy.mockResolvedValue(1);
+
+    await invoke("/forgot-password", {
+      data: { email: "caller-supplied@example.com" },
+    });
+
+    expect(sendMail).toHaveBeenCalledTimes(1);
+    const mailCall: Record<string, unknown> = sendMail.mock
+      .calls[0]![0] as Record<string, unknown>;
+    expect(String(mailCall["toEmail"])).toBe("stored-victim@example.com");
+  });
+
+  it.each(operatorPayloads)(
+    "POST /verify-email rejects %s in token without querying or verifying",
+    async (_label: string, payload: Record<string, unknown>) => {
+      const result: InvokeResult = await invoke("/verify-email", {
+        data: { token: payload },
+      });
+
+      expect(findOneByEmailVerificationToken).not.toHaveBeenCalled();
+      expect(userUpdateOneBy).not.toHaveBeenCalled();
+      expect(result.nextError).toBeInstanceOf(BadDataException);
+    },
+  );
+
+  it.each(operatorPayloads)(
+    "POST /send-magic-link rejects %s in email without querying or sending mail",
+    async (_label: string, payload: Record<string, unknown>) => {
+      const result: InvokeResult = await invoke("/send-magic-link", {
+        data: { email: payload },
+      });
+
+      expect(userFindOneBy).not.toHaveBeenCalled();
+      expect(sendMail).not.toHaveBeenCalled();
+      expect(result.nextError).toBeInstanceOf(BadDataException);
+    },
+  );
+
+  it.each(operatorPayloads)(
+    "POST /login rejects %s in email without querying the database",
+    async (_label: string, payload: Record<string, unknown>) => {
+      const result: InvokeResult = await invoke("/login", {
+        data: { email: payload, password: "some-password-123" },
+      });
+
+      expect(userFindOneBy).not.toHaveBeenCalled();
+      expect(
+        result.nextError instanceof BadDataException ||
+          sendErrorResponse.mock.calls.length > 0,
+      ).toBe(true);
+    },
+  );
+
+  it.each(operatorPayloads)(
+    "POST /signup rejects %s in email without querying the database",
+    async (_label: string, payload: Record<string, unknown>) => {
+      const result: InvokeResult = await invoke("/signup", {
+        data: {
+          email: payload,
+          password: "violet river lantern",
+        },
+      });
+
+      expect(userFindOneBy).not.toHaveBeenCalled();
+      expect(userCreateUserOnSignup).not.toHaveBeenCalled();
+      expect(result.nextError).toBeInstanceOf(BadDataException);
+    },
+  );
+
+  it.each(operatorPayloads)(
+    "POST /reset-password rejects %s in resetPasswordToken without querying",
+    async (_label: string, payload: Record<string, unknown>) => {
+      const result: InvokeResult = await invoke("/reset-password", {
+        data: {
+          resetPasswordToken: payload,
+          password: { _type: "HashedString", value: "violet river lantern" },
+        },
+      });
+
+      expect(userFindOneBy).not.toHaveBeenCalled();
+      expect(userUpdateOneById).not.toHaveBeenCalled();
+      expect(result.nextError).toBeInstanceOf(BadDataException);
+    },
+  );
 });

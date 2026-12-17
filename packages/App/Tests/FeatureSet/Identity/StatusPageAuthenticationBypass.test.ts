@@ -13,6 +13,7 @@ import {
   NextFunction,
 } from "Common/Server/Utils/Express";
 import ObjectID from "Common/Types/ObjectID";
+import Email from "Common/Types/Email";
 import HashedString from "Common/Types/HashedString";
 import PasswordHash from "Common/Server/Utils/PasswordHash";
 import { beforeEach, describe, expect, it } from "@jest/globals";
@@ -1130,6 +1131,134 @@ describe("Status page password emails show the logo only when the logo route ser
       } else {
         expect(sentLogoUrl()).toBe("");
       }
+    },
+  );
+});
+
+describe("Status Page identity routes - serialized QueryOperator and object injection regression", () => {
+  const PUBLIC_STATUS_PAGE_ID: string = "11111111-1111-4111-8111-111111111111";
+  const operatorPayloads: Array<[string, Record<string, unknown>]> = [
+    ["LessThan", { _type: "LessThan", value: "n9z000@euploading.com" }],
+    ["GreaterThan", { _type: "GreaterThan", value: "a@example.com" }],
+    ["NotEqual", { _type: "NotEqual", value: "nobody@example.com" }],
+    ["NotNull", { _type: "NotNull" }],
+    ["Search", { _type: "Search", value: "example.com" }],
+    ["empty plain object", {}],
+    ["populated plain object", { evil: "value" }],
+  ];
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    privateUserUpdateOneBy.mockResolvedValue(1 as never);
+    statusPageFindOneById.mockResolvedValue({
+      _id: PUBLIC_STATUS_PAGE_ID,
+      id: new ObjectID(PUBLIC_STATUS_PAGE_ID),
+      name: "Status",
+      projectId: new ObjectID("22222222-2222-4222-8222-222222222222"),
+      requireSsoForLogin: false,
+      isPublicStatusPage: false,
+      enableMagicLinkLogin: true,
+      isArchived: false,
+    } as never);
+  });
+
+  it.each(operatorPayloads)(
+    "POST /forgot-password rejects %s in email without querying private users or sending mail",
+    async (_label: string, payload: Record<string, unknown>) => {
+      const result: InvokeResult = await invoke("/forgot-password", {
+        data: {
+          statusPageId: PUBLIC_STATUS_PAGE_ID,
+          email: payload,
+        },
+      });
+
+      expect(privateUserFindOneBy).not.toHaveBeenCalled();
+      expect(sendMail).not.toHaveBeenCalled();
+      expect(result.nextError).toBeInstanceOf(BadDataException);
+    },
+  );
+
+  it.each(operatorPayloads)(
+    "POST /forgot-password rejects %s in statusPageId without querying",
+    async (_label: string, payload: Record<string, unknown>) => {
+      const result: InvokeResult = await invoke("/forgot-password", {
+        data: {
+          statusPageId: payload,
+          email: "subscriber@example.com",
+        },
+      });
+
+      expect(statusPageFindOneById).not.toHaveBeenCalled();
+      expect(privateUserFindOneBy).not.toHaveBeenCalled();
+      expect(sendMail).not.toHaveBeenCalled();
+      expect(result.nextError).toBeInstanceOf(BadDataException);
+    },
+  );
+
+  it("POST /forgot-password always mails alreadySavedUser.email, never caller input", async () => {
+    privateUserFindOneBy.mockResolvedValue({
+      _id: "3d7f4d2a-1b3c-4d5e-8f90-a1b2c3d4e5f6",
+      email: new Email("stored-subscriber@example.com"),
+    } as never);
+
+    await invoke("/forgot-password", {
+      data: {
+        statusPageId: PUBLIC_STATUS_PAGE_ID,
+        email: "caller-supplied@example.com",
+      },
+    });
+
+    expect(sendMail).toHaveBeenCalledTimes(1);
+    const mailCall: Record<string, unknown> = sendMail.mock
+      .calls[0]![0] as Record<string, unknown>;
+    expect(String(mailCall["toEmail"])).toBe("stored-subscriber@example.com");
+  });
+
+  it.each(operatorPayloads)(
+    "POST /login rejects %s in email without querying private users",
+    async (_label: string, payload: Record<string, unknown>) => {
+      const result: InvokeResult = await invoke("/login", {
+        data: {
+          statusPageId: PUBLIC_STATUS_PAGE_ID,
+          email: payload,
+          password: "some-password-123",
+        },
+      });
+
+      expect(privateUserFindOneBy).not.toHaveBeenCalled();
+      expect(result.nextError).toBeInstanceOf(BadDataException);
+    },
+  );
+
+  it.each(operatorPayloads)(
+    "POST /send-magic-link rejects %s in email without querying private users",
+    async (_label: string, payload: Record<string, unknown>) => {
+      const result: InvokeResult = await invoke("/send-magic-link", {
+        data: {
+          statusPageId: PUBLIC_STATUS_PAGE_ID,
+          email: payload,
+        },
+      });
+
+      expect(privateUserFindOneBy).not.toHaveBeenCalled();
+      expect(sendMail).not.toHaveBeenCalled();
+      expect(result.nextError).toBeInstanceOf(BadDataException);
+    },
+  );
+
+  it.each(operatorPayloads)(
+    "POST /reset-password rejects %s in statusPageId without querying",
+    async (_label: string, payload: Record<string, unknown>) => {
+      const result: InvokeResult = await invoke("/reset-password", {
+        data: {
+          statusPageId: payload,
+          resetPasswordToken: "a-real-token",
+          password: { _type: "HashedString", value: "violet river lantern" },
+        },
+      });
+
+      expect(privateUserFindOneBy).not.toHaveBeenCalled();
+      expect(result.nextError).toBeInstanceOf(BadDataException);
     },
   );
 });

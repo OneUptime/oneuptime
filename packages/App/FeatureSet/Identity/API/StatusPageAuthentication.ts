@@ -681,7 +681,7 @@ router.post(
     try {
       const data: JSONObject = req.body["data"];
 
-      if (!data["email"]) {
+      if (!data || !data["email"]) {
         throw new BadDataException("Email is required.");
       }
 
@@ -690,15 +690,17 @@ router.post(
         StatusPagePrivateUser,
       ) as StatusPagePrivateUser;
 
-      if (!user.statusPageId) {
-        throw new BadDataException("Status Page ID is required.");
-      }
+      CredentialGuard.assertObjectIdPresent(
+        user.statusPageId,
+        "Status Page ID",
+        "Status Page ID is required.",
+      );
 
       /*
        * The `data["email"]` check above reads the raw body; re-check the deserialized value so
-       * the guard covers what actually reaches the query.
+       * the guard covers what actually reaches the query and rejects non-scalar values.
        */
-      CredentialGuard.assertPresent(user.email, "Email");
+      CredentialGuard.assertEmailPresent(user.email, "Email");
 
       const statusPage: StatusPage | null = await StatusPageService.findOneById(
         {
@@ -766,7 +768,7 @@ router.post(
           },
         });
 
-      if (alreadySavedUser) {
+      if (alreadySavedUser && alreadySavedUser.email) {
         // A bearer secret: from the CSPRNG, never ObjectID's non-crypto fallback.
         const token: string = crypto.randomUUID();
         const hashedToken: string = await HashedString.hashValue(
@@ -789,9 +791,10 @@ router.post(
         const host: Hostname = await DatabaseConfig.getHost();
         const httpProtocol: Protocol = await DatabaseConfig.getHttpProtocol();
 
+        // Always deliver to the stored account's email address, never the caller-supplied input.
         MailService.sendMail(
           {
-            toEmail: user.email!,
+            toEmail: alreadySavedUser.email,
             subject: "Password Reset Request for " + statusPageName,
             isSubjectLiteral: true,
             templateType: EmailTemplateType.StatusPageForgotPassword,
@@ -855,18 +858,26 @@ router.post(
         StatusPagePrivateUser,
       ) as StatusPagePrivateUser;
 
+      CredentialGuard.assertObjectIdPresent(
+        user.statusPageId,
+        "Status Page ID",
+        "Status Page ID is required.",
+      );
+
       /*
        * The `|| ""` below already stops the token predicate from being dropped, but an absent
-       * password would silently reset the matched account's password to `undefined`.
+       * or non-scalar password would silently reset the matched account's password to `undefined`.
        */
-      CredentialGuard.assertAllPresent([
-        {
-          value: user.resetPasswordToken,
-          label: "Reset password token",
-          message: INCOMPLETE_RESET_LINK_MESSAGE,
-        },
-        { value: user.password, label: "Password" },
-      ]);
+      CredentialGuard.assertTextPresent(
+        user.resetPasswordToken,
+        "Reset password token",
+        INCOMPLETE_RESET_LINK_MESSAGE,
+      );
+      CredentialGuard.assertPasswordPresent(user.password, "Password");
+
+      const statusPageId: ObjectID = new ObjectID(
+        user.statusPageId!.toString(),
+      );
 
       /*
        * The new password is handed to the update below unhashed on purpose:
@@ -882,7 +893,7 @@ router.post(
       const alreadySavedUser: StatusPagePrivateUser | null =
         await StatusPagePrivateUserService.findOneBy({
           query: {
-            statusPageId: new ObjectID(data["statusPageId"].toString()),
+            statusPageId: statusPageId,
             resetPasswordToken: hashedToken,
           },
           select: {
@@ -909,7 +920,7 @@ router.post(
 
       const statusPage: StatusPage | null = await StatusPageService.findOneById(
         {
-          id: new ObjectID(data["statusPageId"].toString()),
+          id: statusPageId,
           props: {
             isRoot: true,
             ignoreHooks: true,
@@ -1085,15 +1096,17 @@ router.post(
         StatusPagePrivateUser,
       ) as StatusPagePrivateUser;
 
-      if (!user.statusPageId) {
-        throw new BadDataException("Status Page ID is required.");
-      }
+      CredentialGuard.assertObjectIdPresent(
+        user.statusPageId,
+        "Status Page ID",
+        "Status Page ID is required.",
+      );
 
       /*
        * The check above reads the raw body; re-check the deserialized value,
        * which is what reaches the query and the email.
        */
-      CredentialGuard.assertPresent(user.email, "Email");
+      CredentialGuard.assertEmailPresent(user.email, "Email");
 
       const statusPage: StatusPage | null = await StatusPageService.findOneById(
         {
@@ -1327,9 +1340,11 @@ router.post(
         StatusPagePrivateUser,
       ) as StatusPagePrivateUser;
 
-      if (!user.statusPageId) {
-        throw new BadDataException("Status Page ID not found");
-      }
+      CredentialGuard.assertObjectIdPresent(
+        user.statusPageId,
+        "Status Page ID",
+        "Status Page ID not found",
+      );
 
       /*
        * statusPageId alone is not a secret, and the guard above is the only one an empty
@@ -1337,10 +1352,8 @@ router.post(
        * TypeORM drops both predicates, and the query below degrades to "newest private user of
        * this status page" -- who is then handed a real session and access-token cookie.
        */
-      CredentialGuard.assertAllPresent([
-        { value: user.email, label: "Email" },
-        { value: user.password, label: "Password" },
-      ]);
+      CredentialGuard.assertEmailPresent(user.email, "Email");
+      CredentialGuard.assertPasswordPresent(user.password, "Password");
 
       const statusPage: StatusPage | null = await StatusPageService.findOneById(
         {
