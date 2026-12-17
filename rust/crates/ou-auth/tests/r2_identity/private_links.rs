@@ -5,7 +5,7 @@
 
 use crate::common::{App, TestResult, HOST, SECRET};
 use axum::body::Body;
-use axum::http::{header, Method, Request, StatusCode};
+use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use chrono::{DateTime, Duration, Utc};
 use ou_auth::account_links::hash_link_token;
 use ou_auth::account_mail::{ExtendedAccountMail, ExtendedAccountMailKind};
@@ -634,6 +634,85 @@ async fn a_sign_in_page_answers_the_addresses_its_page_is_open_to() -> TestResul
     Ok(())
 }
 
+/// The cookies `headers` set, each as `name=value; attributes`.
+fn set_cookies(headers: &HeaderMap) -> Vec<String> {
+    headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|cookie| cookie.to_str().ok())
+        .map(str::to_string)
+        .collect()
+}
+
+/// A sign-out whose session could not be ended is answered as the failure it is, its cookies
+/// taken away all the same; once it can be ended, the same session is over.
+async fn a_sign_out_that_ends_nothing_says_so() -> TestResult {
+    let app = App::new()?;
+    for (kind, resource_id, public_url) in [
+        (PrivateResourceKind::StatusPage, STATUS_PAGE, STATUS_PAGE_URL),
+        (PrivateResourceKind::Dashboard, DASHBOARD, DASHBOARD_URL),
+        (PrivateResourceKind::Form, FORM, FORM_URL),
+    ] {
+        seed(&app, kind, resource_id, public_url, false).await?;
+        let signed_in = app
+            .post(
+                &route(kind, "login", resource_id),
+                body(
+                    kind,
+                    resource_id,
+                    json!({ "email": ADA, "password": password() }),
+                ),
+            )
+            .await?;
+        assert_eq!(signed_in.0, StatusCode::OK, "{kind:?} {}", signed_in.2);
+        let cookies = set_cookies(&signed_in.1);
+        // What signs a dashboard's or a form's reader in goes to that page alone.
+        if kind != PrivateResourceKind::StatusPage {
+            assert!(
+                cookies
+                    .iter()
+                    .all(|cookie| cookie.contains("; SameSite=Strict")),
+                "{kind:?} {cookies:?}"
+            );
+        }
+        let held = cookies
+            .iter()
+            .filter_map(|cookie| cookie.split(';').next())
+            .collect::<Vec<_>>()
+            .join("; ");
+        let sign_out = || {
+            let path = match kind {
+                PrivateResourceKind::StatusPage => format!("/status-page/logout/{resource_id}"),
+                _ => route(kind, "logout", resource_id),
+            };
+            Request::builder()
+                .method(Method::POST)
+                .uri(path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &held)
+                .body(Body::from("{}"))
+        };
+        app.store.simulate_session_revocation_outage(true);
+        let (status, headers, answer) = app.send(sign_out()?).await?;
+        let answer: Value = serde_json::from_slice(&answer)?;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{kind:?}");
+        assert_eq!(answer["loggedOut"], Value::Null, "{kind:?} {answer}");
+        let removed = set_cookies(&headers);
+        assert!(!removed.is_empty(), "{kind:?}");
+        assert!(
+            removed.iter().all(|cookie| cookie.contains("=; ")),
+            "{kind:?} {removed:?}"
+        );
+
+        app.store.simulate_session_revocation_outage(false);
+        let (status, _, answer) = app.send(sign_out()?).await?;
+        assert_eq!(status, StatusCode::OK, "{kind:?}");
+        let answer: Value = serde_json::from_slice(&answer)?;
+        assert_eq!(answer, json!({ "loggedOut": true }), "{kind:?}");
+    }
+    Ok(())
+}
+
 async fn private_password_reset_enforces_rule_revokes_sessions_ends_window_and_emails_password_changed(
 ) -> TestResult {
     let limits = MessageLimits::new(
@@ -1143,6 +1222,7 @@ ou_auth::twin_tests!(
     dashboard_and_form_sign_ins_refuse_what_their_own_page_did_not_send,
     an_http2_request_names_its_host_in_its_authority,
     a_sign_in_page_answers_the_addresses_its_page_is_open_to,
+    a_sign_out_that_ends_nothing_says_so,
     private_password_reset_enforces_rule_revokes_sessions_ends_window_and_emails_password_changed,
     private_resource_refusals_match_node_for_archived_master_password_and_sso_only,
 );

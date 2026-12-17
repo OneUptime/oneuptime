@@ -31,6 +31,7 @@ use ou_db_pg::{
 };
 use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_notifications::email_service::MailService;
+use ou_security::subscriber_messages::{SubscriberMessageLimitConfig, SubscriberMessageLimits};
 use ou_security::{
     CaptchaVerifier, ClientIpResolver, FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore,
     OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig, PublicDashboardRateLimit,
@@ -4185,8 +4186,8 @@ pub struct PlatformDomainState {
     pub calendar_rate_limit: OnCallCalendarFeedRateLimit,
     /// Public dashboard rate limiter (`ou-security`).
     pub public_dashboard_rate_limit: PublicDashboardRateLimit,
-    /// Shared rate-limit counter store (Valkey in production, in-memory in tests).
-    pub rate_limit_store: Arc<dyn RateLimitStore>,
+    /// What the messages a status page sends to a contact its visitors name are counted by.
+    pub subscriber_message_limits: SubscriberMessageLimits,
     /// Optional production mail service for form follow-ups and notifications.
     pub mail_service: Option<Arc<MailService>>,
     /// Render concurrency semaphore (`RENDER_CONCURRENCY = 4`).
@@ -4285,7 +4286,10 @@ impl PlatformDomainState {
                 rl_store.clone(),
                 PublicDashboardRateLimitConfig::default(),
             ),
-            rate_limit_store: rl_store,
+            subscriber_message_limits: SubscriberMessageLimits::new(
+                rl_store,
+                SubscriberMessageLimitConfig::default(),
+            ),
             mail_service: None,
             calendar_render_semaphore: Arc::new(Semaphore::new(concurrency)),
             calendar_body_cache: RwLock::new(HashMap::new()),
@@ -4445,7 +4449,8 @@ impl PlatformDomainState {
             store.clone(),
             PublicDashboardRateLimitConfig::from_env(env),
         );
-        self.rate_limit_store = store;
+        self.subscriber_message_limits =
+            SubscriberMessageLimits::new(store, SubscriberMessageLimitConfig::from_env(env));
         self
     }
 

@@ -581,6 +581,7 @@ fn spa_host(
         )),
         resolver,
         rss_limiter: Arc::new(ou_frontend_host::ingress::EdgeRateLimiter::default()),
+        calendar_limits: ou_frontend_host::in_process_calendar_limits(),
     }
 }
 
@@ -1471,6 +1472,7 @@ async fn pages_without_page_data_are_rendered_as_node_renders_them() -> TestResu
         branding: Arc::new(ou_frontend_host::spa::StaticProductBrandingProvider(None)),
         resolver: Arc::new(KnowsNoPages),
         rss_limiter: Arc::new(ou_frontend_host::ingress::EdgeRateLimiter::default()),
+        calendar_limits: ou_frontend_host::in_process_calendar_limits(),
     };
     let id = "5f3c3b2a-1d4e-4f6a-8b7c-9d0e1f2a3b4c";
     let preview = get(&host, "oneuptime.test", &format!("/status-page/{id}"), &[]).await?;
@@ -1529,6 +1531,7 @@ async fn a_resolver_saying_nothing_of_accounts_or_admins_gates_nothing() -> Test
         branding: Arc::new(ou_frontend_host::spa::StaticProductBrandingProvider(None)),
         resolver: Arc::new(KnowsNoPages),
         rss_limiter: Arc::new(ou_frontend_host::ingress::EdgeRateLimiter::default()),
+        calendar_limits: ou_frontend_host::in_process_calendar_limits(),
     };
     let accounts = get(&host, "oneuptime.test", "/accounts", &[]).await?;
     assert_eq!(accounts.status(), StatusCode::OK);

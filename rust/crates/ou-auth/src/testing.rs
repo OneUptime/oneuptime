@@ -1230,6 +1230,11 @@ impl IdentityStore for TwinStore {
     }
 
     async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError> {
+        if self.is_postgres_down(&self.is_revocation_down) {
+            return Err(AuthError::ServiceUnavailable(
+                "The session could not be revoked.".to_string(),
+            ));
+        }
         self.ready().await?.revoke_private_session(session_id).await
     }
 }

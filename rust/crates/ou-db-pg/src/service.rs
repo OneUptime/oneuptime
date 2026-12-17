@@ -3775,8 +3775,6 @@ fn parent_named<'a>(
     Some((parent, sent, extract_uuid(sent).ok()?))
 }
 
-/// OneUptime itself, running none of a table's hooks: how the server reads what decides a
-/// request, as no caller.
 impl file_references::RootReader for PgService {
     async fn rows_by_id(
         &self,
@@ -3806,6 +3804,8 @@ impl file_references::RootReader for PgService {
     }
 }
 
+/// OneUptime itself, running none of a table's hooks: how the server reads what decides a
+/// request, as no caller.
 fn unhooked_root() -> InteractionProps {
     let mut root = InteractionProps::root();
     root.ignore_hooks = true;

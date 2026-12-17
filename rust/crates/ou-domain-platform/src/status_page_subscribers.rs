@@ -12,7 +12,7 @@
 
 use crate::caller::RequestHeaders;
 use crate::state::{
-    PlatformDomainState, StatusPageSubscriberFull, StatusPageSubscriberPolicy,
+    PlatformDomainState, StatusPageRecord, StatusPageSubscriberFull, StatusPageSubscriberPolicy,
     StatusPageSubscriberRecord, SubscriberNotificationKind, SubscriberNotificationMessage,
     SubscriberNotifier, TeamUnsubscribeNotice,
 };
@@ -54,9 +54,12 @@ use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, CallAndSmsGatewayClient, CallAndSmsGatewayEvent,
     GatewayPayloadInput, TwilioClient,
 };
+use ou_security::subscriber_messages::{
+    phone_line, webhook_address, SubscriberMessageChannel, SubscriberMessageContact,
+    SubscriberMessageKind, SubscriberMessagePermit, SubscriberMessageRefusal,
+};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -85,16 +88,12 @@ pub const SUPPORTED_LANGUAGES: &[&str] = &[
     "hi", "fa", "ar",
 ];
 
-/// Client IP rate-limit window (15 minutes) and maximum subscriber messages per IP.
-const SUBSCRIBER_CLIENT_WINDOW_SECS: u64 = 15 * 60;
-const SUBSCRIBER_CLIENT_MAX_REQUESTS: u64 = 60;
-/// Per-contact rate-limit window (1 hour) and maximum subscriber messages per contact.
-const SUBSCRIBER_CONTACT_WINDOW_SECS: u64 = 60 * 60;
-const SUBSCRIBER_CONTACT_MAX_REQUESTS: u64 = 10;
-
 /// Error messages matching legacy Node `StatusPageSubscriberService.ts`.
 pub const ONE_CONTACT_PER_SIGN_UP_MESSAGE: &str = "Please subscribe with one contact at a time.";
 pub const ALREADY_SUBSCRIBED_MESSAGE: &str = "You are already subscribed to this status page.";
+/// What an address that is not one mailbox is refused with
+/// (`PUBLIC_MESSAGE_ONE_EMAIL_ADDRESS_MESSAGE`).
+const ONE_EMAIL_ADDRESS_MESSAGE: &str = "Please enter one email address.";
 pub const UNSUPPORTED_SUBSCRIBER_LANGUAGE_MESSAGE: &str = "Unsupported subscriber language.";
 pub const CONFIRMATION_LINK_EXPIRED_MESSAGE: &str =
     "This confirmation link has expired. Please subscribe again.";
@@ -757,31 +756,48 @@ impl SubscriberContact {
         }
     }
 
+    /// Whether `existing` is subscribed with this contact, however either is written.
     fn matches_existing(&self, existing: &StatusPageSubscriberFull) -> bool {
+        let is_same_url = |stored: Option<&str>, url: &str| {
+            stored.is_some_and(|stored| webhook_address(stored) == webhook_address(url))
+        };
         match self {
             Self::Email(e) => existing
                 .record
                 .subscriber_email
                 .as_deref()
                 .is_some_and(|v| v.trim().eq_ignore_ascii_case(e)),
-            Self::Phone(p) => existing
-                .subscriber_phone
-                .as_deref()
-                .is_some_and(|v| v.trim() == p),
-            Self::Slack { url, .. } => existing
-                .slack_incoming_webhook_url
-                .as_deref()
-                .is_some_and(|v| v.trim() == url),
-            Self::Teams { url, .. } => existing
-                .microsoft_teams_incoming_webhook_url
-                .as_deref()
-                .is_some_and(|v| v.trim() == url),
-            Self::Webhook(w) => existing
-                .subscriber_webhook
-                .as_deref()
-                .is_some_and(|v| v.trim() == w),
+            Self::Phone(p) => is_same_phone(existing.subscriber_phone.as_deref(), p),
+            Self::Slack { url, .. } => {
+                is_same_url(existing.slack_incoming_webhook_url.as_deref(), url)
+            }
+            Self::Teams { url, .. } => {
+                is_same_url(existing.microsoft_teams_incoming_webhook_url.as_deref(), url)
+            }
+            Self::Webhook(w) => is_same_url(existing.subscriber_webhook.as_deref(), w),
         }
     }
+
+    /// The contact its messages are counted for (`getSignUpContacts`).
+    fn counted_as(&self) -> Result<SubscriberMessageContact, PlatformError> {
+        use SubscriberMessageChannel as Channel;
+        Ok(match self {
+            Self::Email(address) => mailbox_contact(address)?,
+            Self::Phone(number) => SubscriberMessageContact::phone(number),
+            Self::Slack { url, .. } => SubscriberMessageContact::webhook(Channel::Slack, url),
+            Self::Teams { url, .. } => {
+                SubscriberMessageContact::webhook(Channel::MicrosoftTeams, url)
+            }
+            Self::Webhook(url) => SubscriberMessageContact::webhook(Channel::Webhook, url),
+        })
+    }
+}
+
+/// Whether `stored` is the phone `number` is, however either is written
+/// (`SubscriberContactKey.isSamePhone`).
+fn is_same_phone(stored: Option<&str>, number: &str) -> bool {
+    let line = phone_line(number);
+    !line.is_empty() && stored.is_some_and(|stored| phone_line(stored) == line)
 }
 
 fn describe_subscriber_contact(
@@ -1078,49 +1094,34 @@ fn resolve_status_page_logo_url(
     }
 }
 
-/// Enforces `PublicMessageRateLimit` style per-IP (15m) and per-contact (1h)
-/// rate limits on subscriber endpoints using `state.rate_limit_store`.
-async fn enforce_subscriber_rate_limit(
+/// Counts the message a visitor is about to have sent to `contact`, and refuses one too many.
+async fn may_send(
     state: &PlatformDomainState,
-    kind: &str,
-    client_ip: Option<&str>,
-    contact_canonical: &str,
-) -> Result<(), PlatformError> {
-    let ip_segment = client_ip
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("unknown");
-    let client_key = format!("public-msg:{kind}:client:{ip_segment}");
-    if let Ok(count) = state
-        .rate_limit_store
-        .increment_by(&client_key, 1, SUBSCRIBER_CLIENT_WINDOW_SECS)
-        .await
-    {
-        if count > SUBSCRIBER_CLIENT_MAX_REQUESTS {
-            return Err(PlatformError::TooManyRequests {
-                message: "Too many subscription requests. Please try again later.".to_string(),
-                retry_after_secs: SUBSCRIBER_CLIENT_WINDOW_SECS,
-            });
-        }
-    }
-    let mut hasher = Sha256::new();
-    hasher.update(contact_canonical.trim().to_ascii_lowercase().as_bytes());
-    let contact_hash = hex::encode(hasher.finalize());
-    let contact_key = format!("public-msg:{kind}:contact:{contact_hash}");
-    if let Ok(count) = state
-        .rate_limit_store
-        .increment_by(&contact_key, 1, SUBSCRIBER_CONTACT_WINDOW_SECS)
-        .await
-    {
-        if count > SUBSCRIBER_CONTACT_MAX_REQUESTS {
-            return Err(PlatformError::TooManyRequests {
-                message: "Too many subscription requests for this contact. Please try again later."
-                    .to_string(),
-                retry_after_secs: SUBSCRIBER_CONTACT_WINDOW_SECS,
-            });
-        }
-    }
-    Ok(())
+    headers: &RequestHeaders,
+    kind: SubscriberMessageKind,
+    contact: &SubscriberMessageContact,
+) -> Result<SubscriberMessagePermit, PlatformError> {
+    let limits = &state.subscriber_message_limits;
+    let outcome = limits.assert_may_send(headers.client_ip(), kind, contact);
+    outcome.await.map_err(|refusal| match refusal {
+        SubscriberMessageRefusal::TooMany {
+            message,
+            retry_after_seconds,
+        } => PlatformError::TooManyRequests {
+            message,
+            retry_after_secs: retry_after_seconds,
+        },
+        SubscriberMessageRefusal::NotNow { message } => PlatformError::ServiceUnavailable {
+            message: message.to_string(),
+            retry_after_secs: None,
+        },
+    })
+}
+
+/// An email address as the contact its messages are counted for: one mailbox.
+fn mailbox_contact(address: &str) -> Result<SubscriberMessageContact, PlatformError> {
+    SubscriberMessageContact::email(address)
+        .ok_or_else(|| PlatformError::BadData(ONE_EMAIL_ADDRESS_MESSAGE.to_string()))
 }
 
 fn read_resource_ids(body: &Value, key: &str) -> Vec<String> {
@@ -1329,10 +1330,33 @@ pub(crate) async fn subscribe(
                     "Webhook subscribers are not enabled for this status page.".to_string(),
                 ));
             }
-            validate_public_subscriber_webhook(url).await?;
         }
     }
 
+    // Counted before anything is looked up, so a refusal says nothing about who is subscribed;
+    // a sign-up that ends with nothing sent gives its contact the count back.
+    let counted_as = contact.counted_as()?;
+    let permit = may_send(&state, &headers, SubscriberMessageKind::SignUp, &counted_as).await?;
+    let created = create_from_sign_up(&state, page, policy, contact, language, body).await;
+    if created.is_err() {
+        state.subscriber_message_limits.give_back(permit).await;
+    }
+    created
+}
+
+/// The subscription a visitor's sign-up makes (`createFromStatusPageSignUp`), and what it is
+/// sent.
+async fn create_from_sign_up(
+    state: &Arc<PlatformDomainState>,
+    page: StatusPageRecord,
+    policy: StatusPageSubscriberPolicy,
+    contact: SubscriberContact,
+    language: Option<String>,
+    body: &Value,
+) -> Result<Json<Value>, PlatformError> {
+    if let SubscriberContact::Webhook(url) = &contact {
+        validate_public_subscriber_webhook(url).await?;
+    }
     if let SubscriberContact::Email(ref addr) = contact {
         if !policy.allowed_subscriber_email_domains.is_empty()
             && !is_email_at_allowed_domain(addr, &policy.allowed_subscriber_email_domains)
@@ -1409,17 +1433,6 @@ pub(crate) async fn subscribe(
         .and_then(Value::as_bool)
         .unwrap_or(event_types.is_empty());
 
-    // Enforce per-IP & per-contact rate limits after validation/duplicate checks so
-    // rejected inputs never burn a contact's allowance (`PublicMessageRateLimit`).
-    let contact_key = format!("{}:{}", contact.channel(), contact.destination());
-    enforce_subscriber_rate_limit(
-        &state,
-        "status-page-sign-up",
-        headers.client_ip(),
-        &contact_key,
-    )
-    .await?;
-
     let subscriber_id = Uuid::new_v4().to_string();
     let unsubscribe_token = ou_crypto::generate_password_salt();
     let confirmation_token = ou_crypto::generate_password_salt();
@@ -1486,8 +1499,8 @@ pub(crate) async fn subscribe(
         let _ = state.store.soft_delete_subscriber(&old_id).await;
     }
 
-    let base_url = resolve_status_page_base_url(&state, &policy, &page.id);
-    let logo_url = resolve_status_page_logo_url(&state, &policy);
+    let base_url = resolve_status_page_base_url(state, &policy, &page.id);
+    let logo_url = resolve_status_page_logo_url(state, &policy);
     let unsubscribe_url = build_unsubscribe_url(&base_url, &subscriber_id, &unsubscribe_token);
     if requires_confirmation {
         let confirm_url = build_confirm_url(&base_url, &subscriber_id, &confirmation_token);
@@ -1540,7 +1553,7 @@ pub(crate) async fn subscribe(
     fields.insert("isUnsubscribed".to_string(), json!(false));
     fields.insert("channel".to_string(), json!(contact.channel()));
     emit_subscriber_hooks(
-        &state,
+        state,
         SubscriberHookEvent {
             operation: "Create",
             workflow_trigger: "on-create",
@@ -1619,23 +1632,28 @@ pub(crate) async fn manage_subscription(
         ));
     }
 
-    // Rate-limit BEFORE looking up subscriptions so rate limits never reveal
-    // whether an address/contact is subscribed (`PublicMessageRateLimit`).
-    let contact_for_limit = email
-        .as_deref()
-        .map(|v| format!("email:{v}"))
-        .or_else(|| phone.as_deref().map(|v| format!("sms:{v}")))
-        .or_else(|| slack_ws.as_deref().map(|v| format!("slack:{v}")))
-        .or_else(|| teams_ws.as_deref().map(|v| format!("teams:{v}")))
-        .or_else(|| webhook.as_deref().map(|v| format!("webhook:{v}")))
-        .unwrap_or_default();
-    enforce_subscriber_rate_limit(
-        &state,
-        "status-page-manage-subscription",
-        headers.client_ip(),
-        &contact_for_limit,
-    )
-    .await?;
+    // Every request for a link is counted before anything is looked up: whether or not a
+    // subscription matches, so a refusal says nothing about who is subscribed.
+    let counted_as = {
+        use SubscriberMessageChannel as Channel;
+        let workspace =
+            |channel, name: &str| SubscriberMessageContact::workspace(channel, &page.id, name);
+        if let Some(address) = &email {
+            mailbox_contact(address)?
+        } else if let Some(number) = &phone {
+            SubscriberMessageContact::phone(number)
+        } else if let Some(name) = &slack_ws {
+            workspace(Channel::Slack, name)
+        } else if let Some(name) = &teams_ws {
+            workspace(Channel::MicrosoftTeams, name)
+        } else {
+            let url = webhook.as_deref().unwrap_or_default();
+            SubscriberMessageContact::webhook(Channel::Webhook, url)
+        }
+    };
+    let kind = SubscriberMessageKind::ManageLink;
+    // Counted for good, sent or not: giving a count back would tell who is subscribed.
+    let _counted = may_send(&state, &headers, kind, &counted_as).await?;
 
     let subscribers = state.store.list_subscribers_full(&page.id).await?;
     let matched: Vec<StatusPageSubscriberFull> = subscribers
@@ -1648,9 +1666,7 @@ pub(crate) async fn manage_subscription(
                     .as_deref()
                     .is_some_and(|v| v.trim().eq_ignore_ascii_case(e))
             } else if let Some(ref p) = phone {
-                sub.subscriber_phone
-                    .as_deref()
-                    .is_some_and(|v| v.trim() == p)
+                is_same_phone(sub.subscriber_phone.as_deref(), p)
             } else if let Some(ref s) = slack_ws {
                 sub.slack_workspace_name
                     .as_deref()

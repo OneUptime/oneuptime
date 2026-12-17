@@ -23,6 +23,8 @@ use ou_domain_platform::status_page_subscribers::{
     EMAIL_ONLY_PRIVATE_USERS_MESSAGE, NOT_OWN_EMAIL_MESSAGE, NOT_SIGNED_IN_READER_MESSAGE,
     ONE_CONTACT_PER_SIGN_UP_MESSAGE, UNSUPPORTED_SUBSCRIBER_LANGUAGE_MESSAGE,
 };
+use ou_security::subscriber_messages::{SubscriberMessageLimitConfig, SubscriberMessageLimits};
+use ou_security::InMemoryRateLimitStore;
 use parking_lot::Mutex;
 use serde_json::json;
 use std::sync::Arc;
@@ -850,5 +852,128 @@ async fn subscriber_envelopes_languages_urls_and_empty_update_refusal() -> TestR
     assert_eq!(priv_res_body["count"], 1);
     assert_eq!(priv_res_body["data"][0]["_id"], res_id);
 
+    Ok(())
+}
+
+/// What a page sends to a contact that a visitor names is counted, per client and per contact:
+/// a sign-up's confirmation, and a subscription's manage link, asked for with any address.
+#[tokio::test]
+async fn a_status_page_sends_a_contact_only_so_many_messages() -> TestResult {
+    let notifier = Arc::new(RecordingSubscriberNotifier::default());
+    let (platform, store) = common::platform_parts();
+    let limits = SubscriberMessageLimits::new(
+        Arc::new(InMemoryRateLimitStore::new()),
+        SubscriberMessageLimitConfig {
+            sign_ups: (4, 2),
+            manage_links: (3, 2),
+            text_messages_per_client: 1,
+            ..SubscriberMessageLimitConfig::default()
+        },
+    );
+    let mut platform = platform
+        .with_subscriber_notifier(Arc::clone(&notifier) as Arc<dyn SubscriberNotifier>);
+    platform.subscriber_message_limits = limits;
+    let router = common::router(Arc::new(platform));
+    let page_of = |pages: &mut Vec<String>| {
+        let page_id = Uuid::new_v4().to_string();
+        store.seed_status_page(StatusPageRecord {
+            id: page_id.clone(),
+            project_id: page_id.clone(),
+            name: "Acme Cloud".to_string(),
+            is_public: true,
+            ..StatusPageRecord::default()
+        });
+        store.seed_subscriber_policy(StatusPageSubscriberPolicy {
+            status_page_id: page_id.clone(),
+            project_id: page_id.clone(),
+            page_title: "Acme Cloud".to_string(),
+            enable_email_subscribers: true,
+            enable_sms_subscribers: true,
+            ..StatusPageSubscriberPolicy::default()
+        });
+        pages.push(page_id);
+    };
+    let mut pages = Vec::new();
+    for _ in 0..4 {
+        page_of(&mut pages);
+    }
+    let ask = |route: &str, page: &str, from: &str, contact: serde_json::Value| {
+        let path = format!("/api/status-page/{route}/{page}");
+        let from = from.to_string();
+        let router = router.clone();
+        async move {
+            let headers = [("x-forwarded-for", from.as_str())];
+            let answer = send_json(&router, Method::POST, &path, &headers, &contact).await?;
+            let body = answer.json()?;
+            Ok::<_, Box<dyn std::error::Error>>((answer.status, body["message"].clone()))
+        }
+    };
+    let ada = json!({ "subscriberEmail": "ada@example.com" });
+    let office = "203.0.113.7";
+
+    // One address, however it is written, is mailed twice; then nobody has it mailed again.
+    let (status, _) = ask("subscribe", &pages[0], office, ada.clone()).await?;
+    assert_eq!(status, StatusCode::OK);
+    // A sign-up that sends nothing leaves the address its count.
+    let (status, message) = ask("subscribe", &pages[0], office, ada.clone()).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message, ALREADY_SUBSCRIBED_MESSAGE);
+    let tagged = json!({ "subscriberEmail": "Ada+status@example.com" });
+    let (status, _) = ask("subscribe", &pages[1], office, tagged).await?;
+    assert_eq!(status, StatusCode::OK);
+    let (status, message) = ask("subscribe", &pages[2], "198.51.100.9", ada.clone()).await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        message,
+        "Too many sign-ups for this email address in the last hour. Please try again later."
+    );
+    assert_eq!(notifier.messages().len(), 2);
+
+    // One client has so many messages sent, its text messages fewer.
+    let phone = |number: &str| json!({ "subscriberPhone": number });
+    let (status, _) = ask("subscribe", &pages[2], office, phone("+1 415 555 0100")).await?;
+    assert_eq!(status, StatusCode::OK);
+    // The same phone, written another way, is subscribed already.
+    let elsewhere = "198.51.100.10";
+    let (_, message) = ask("subscribe", &pages[2], elsewhere, phone("0014155550100")).await?;
+    assert_eq!(message, ALREADY_SUBSCRIBED_MESSAGE);
+    let (status, message) = ask("subscribe", &pages[3], office, phone("+14155550101")).await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        message,
+        "Too many sign-ups by text message from your network. Please wait a few minutes and try again."
+    );
+    let bea = json!({ "subscriberEmail": "bea@example.com" });
+    let (status, message) = ask("subscribe", &pages[3], office, bea.clone()).await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        message,
+        "Too many sign-ups from your network. Please wait a few minutes and try again."
+    );
+    assert_eq!(notifier.messages().len(), 3);
+    let (status, _) = ask("subscribe", &pages[3], elsewhere, bea).await?;
+    assert_eq!(status, StatusCode::OK);
+
+    // A manage link is counted whether or not the address is subscribed, and says the same.
+    for address in ["ada@example.com", "nobody@example.com"] {
+        let contact = json!({ "subscriberEmail": address });
+        let from = format!("192.0.2.{}", address.len());
+        for _ in 0..2 {
+            let asked = ask("manage-subscription", &pages[0], &from, contact.clone()).await?;
+            assert_eq!(asked.0, StatusCode::OK, "{address}");
+        }
+        let (status, message) = ask("manage-subscription", &pages[0], &from, contact).await?;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{address}");
+        assert_eq!(
+            message,
+            "Too many links asked for this email address in the last hour. Please use the latest one, or try again later."
+        );
+    }
+    let links = notifier
+        .messages()
+        .iter()
+        .filter(|sent| sent.kind == SubscriberNotificationKind::ManageSubscriptionLink)
+        .count();
+    assert_eq!(links, 2);
     Ok(())
 }

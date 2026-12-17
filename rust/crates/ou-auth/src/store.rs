@@ -3115,7 +3115,13 @@ impl IdentityStore for InMemoryIdentityStore {
     }
 
     async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError> {
-        if let Some(s) = self.inner.write().private_sessions.get_mut(session_id) {
+        let mut guard = self.inner.write();
+        if guard.is_session_revocation_down {
+            return Err(AuthError::ServiceUnavailable(
+                "The session could not be revoked.".to_string(),
+            ));
+        }
+        if let Some(s) = guard.private_sessions.get_mut(session_id) {
             s.is_revoked = true;
             return Ok(true);
         }

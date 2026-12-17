@@ -34,6 +34,7 @@ use crate::account_links::js_trim;
 use crate::AuthError;
 use axum::http::HeaderMap;
 use ou_config::EnvSource;
+use ou_security::subscriber_messages::mailbox_of;
 use ou_security::{
     count_client_request, sanitize_key_segment, seconds_until_window_end, window_index_for,
     ClientCounterSpec, ClientIpResolver, CounterRefusal, FixedCounterSpec, InMemoryRateLimitStore,
@@ -48,10 +49,6 @@ use std::time::{Duration, Instant};
 
 /// The namespace of every count here (`KEY_PREFIX`).
 const KEY_PREFIX: &str = "pubmsg:rl:";
-/// The longest address there is (RFC 5321): nothing longer is one mailbox.
-const MAX_EMAIL_ADDRESS_LENGTH: usize = 254;
-/// Providers whose mailboxes ignore the dots of the local part.
-const DOTS_IGNORED_DOMAINS: [&str; 2] = ["gmail.com", "googlemail.com"];
 /// What a request naming anything but one mailbox is refused with
 /// (`PUBLIC_MESSAGE_ONE_EMAIL_ADDRESS_MESSAGE`).
 pub const ONE_EMAIL_ADDRESS_MESSAGE: &str = "Please enter one email address.";
@@ -234,56 +231,15 @@ fn parse_int_env_var(env: &EnvSource, name: &str, default: u64) -> u64 {
     default
 }
 
-/// The mailbox `email` names, as an address's count knows it
-/// (`PublicMessageRateLimit.forEmail`): in lower case, without a `+tag`
-/// (most providers deliver `name+anything@` to `name@`), and for Gmail
-/// without the dots of the local part, which Gmail ignores. Refused, as
-/// Node's route throws the refusal, unless it is one mailbox: a list, a name
-/// and an address, a quoted local part or a domain literal is sent to the
-/// addresses inside it, not counted as one.
+/// The mailbox `email` names, as an address's count knows it ([`mailbox_of`]). Refused, as
+/// Node's route throws the refusal, unless it is one mailbox: a list, a name and an address, a
+/// quoted local part or a domain literal is sent to the addresses inside it, not counted as
+/// one.
 pub fn mailbox(email: &str) -> Result<String, AuthError> {
-    let value = js_trim(email).to_lowercase();
-    let parts = Some(&value)
-        .filter(|value| value.len() <= MAX_EMAIL_ADDRESS_LENGTH)
-        .and_then(|value| one_mailbox(value));
-    let Some((local, domain)) = parts else {
+    mailbox_of(email).ok_or_else(|| {
         let refusal = AuthError::BadData(ONE_EMAIL_ADDRESS_MESSAGE.to_string());
-        return Err(AuthError::thrown(refusal, None));
-    };
-    let local = match local.find('+') {
-        Some(tag) if tag > 0 => &local[..tag],
-        _ => local,
-    };
-    if DOTS_IGNORED_DOMAINS.contains(&domain) {
-        return Ok(format!("{}@gmail.com", local.replace('.', "")));
-    }
-    Ok(format!("{local}@{domain}"))
-}
-
-/// The local part and the domain of `value`, in lower case, if it is one
-/// mailbox as `ONE_MAILBOX` reads one: dot-separated words of
-/// `a-z0-9!#$%&'*+/=?^_\`{|}~-`, an `@`, and two or more dot-separated labels
-/// of letters and digits with hyphens inside. Every such address is one
-/// `Email.isValid` takes too.
-fn one_mailbox(value: &str) -> Option<(&str, &str)> {
-    let is_word = |word: &str| {
-        !word.is_empty()
-            && word.bytes().all(|b| {
-                b.is_ascii_lowercase() || b.is_ascii_digit() || b"!#$%&'*+/=?^_`{|}~-".contains(&b)
-            })
-    };
-    let is_label = |label: &str| {
-        !label.is_empty()
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-            && label
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    };
-    let (local, domain) = value.split_once('@')?;
-    let is_one =
-        local.split('.').all(is_word) && domain.contains('.') && domain.split('.').all(is_label);
-    is_one.then_some((local, domain))
+        AuthError::thrown(refusal, None)
+    })
 }
 
 /// The key an address is counted under: a hash of its channel and mailbox,

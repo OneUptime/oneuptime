@@ -37,7 +37,7 @@ use ou_frontend_host::spa::{
     DefaultProductBrandingProvider, FrontendDomainResolver, ProductBrandingProvider, SpaHostConfig,
     SpaHostState,
 };
-use ou_security::ClientIpResolver;
+use ou_security::{ClientIpResolver, OnCallCalendarFeedRateLimit};
 use sqlx::PgPool;
 
 use self::admin::AdminPageAccess;
@@ -325,6 +325,7 @@ impl FrontendHost {
             branding: Arc::new(DefaultProductBrandingProvider),
             resolver: Arc::clone(&public_pages.resolver),
             rss_limiter: Arc::new(EdgeRateLimiter::default()),
+            calendar_limits: ou_frontend_host::in_process_calendar_limits(),
         };
         Self {
             sites,
@@ -345,6 +346,12 @@ impl FrontendHost {
         let mut cfg = (*self.feeds.config).clone();
         cfg.http_protocol = protocol.into();
         self.feeds.config = Arc::new(cfg);
+        self
+    }
+
+    /// Counts the maintenance calendars' requests by `limits`: where every replica counts them.
+    pub fn with_calendar_limits(mut self, limits: OnCallCalendarFeedRateLimit) -> Self {
+        self.feeds.calendar_limits = limits;
         self
     }
 

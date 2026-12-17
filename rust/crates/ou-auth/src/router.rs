@@ -130,7 +130,9 @@ use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_config::{js, EnvSource};
 use ou_db_pg::{PermissionRefreshRelay, PermissionRefresher};
-use ou_security::{ip_allowlist_allows, IdentityRateLimitBucket, SameOriginRequest};
+use ou_security::{
+    ip_allowlist_allows, CaptchaVerifier, IdentityRateLimitBucket, SameOriginRequest,
+};
 use ou_wire::pagination::{DEFAULT_LIMIT, LIMIT_PER_PROJECT};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -189,6 +191,9 @@ pub struct IdentityAppState {
     /// Enterprise seat-limit check run before creating a new user (`#13938`):
     /// a no-op until set with [`IdentityAppState::with_seat_limit_checker`].
     pub seat_limit_checker: Arc<dyn SeatLimitChecker>,
+    /// The captcha a sign-up, a password sign-in and the emailed sign-in links ask for
+    /// (`CAPTCHA_ENABLED`): none until one is set with [`IdentityAppState::with_captcha`].
+    pub captcha: CaptchaVerifier,
 }
 
 impl IdentityAppState {
@@ -215,7 +220,14 @@ impl IdentityAppState {
             permissions: PermissionRefreshRelay::new(),
             trusted_geo_headers: TrustedGeoHeaderNames::from_env(&env),
             seat_limit_checker: Arc::new(NoSeatLimit),
+            captcha: CaptchaVerifier::new(false, None),
         })
+    }
+
+    /// The same state, its sign-in pages' captcha checked by `captcha`.
+    pub fn with_captcha(mut self, captcha: CaptchaVerifier) -> Self {
+        self.captcha = captcha;
+        self
     }
 
     /// The same state, enforcing Enterprise license seat limits with `checker`.
@@ -1515,6 +1527,22 @@ async fn sign_up_answer(
 // 1. Core Auth, Account Lifecycle, 2FA & Passkey Handlers
 // ============================================================================
 
+/// Refuses a request whose page's captcha was not solved, while the server asks for one
+/// (`CaptchaUtil.verifyCaptcha`). Node throws the refusal, so it is in `error`.
+async fn verify_captcha(
+    state: &IdentityAppState,
+    meta: &RequestMeta,
+    body: &Value,
+) -> Result<(), AuthError> {
+    let token = field_str(&body["miscDataProps"], "captchaToken")
+        .filter(|token| !token.is_empty())
+        .or_else(|| field_str(body, "captchaToken"));
+    let verified = state.captcha.verify(token, meta.client_ip.as_deref()).await;
+    verified.map_err(|error| AuthError::thrown(AuthError::BadData(error.to_string()), None))
+}
+
+/// The password step of a sign-in. Only this step asks for the captcha: its token works once,
+/// so the second step cannot carry it again.
 async fn handle_login(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
@@ -1522,6 +1550,7 @@ async fn handle_login(
     MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
+    verify_captcha(&state, &meta, &body).await?;
     let user = verify_password_credentials(&state, payload_data(&body), &client).await?;
     let device = extract_device_info(&headers, Some(&body));
     finish_login_response(
@@ -1594,6 +1623,7 @@ async fn handle_signup(
         let refusal = AuthError::BadData(SSO_REQUIRED_SIGN_UP_MESSAGE.to_string());
         return Ok(refusal.into_thrown_response());
     }
+    verify_captcha(&state, &meta, &body).await?;
     let setup_token = first_admin::read_setup_token(&body["miscDataProps"]);
     let registration_token = field_str(&body["miscDataProps"], "registrationToken")
         .map(str::trim)
@@ -2424,8 +2454,10 @@ async fn handle_reset_password(
 async fn handle_send_magic_link(
     State(state): State<Arc<IdentityAppState>>,
     MessageClient(client): MessageClient,
+    meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
+    verify_captcha(&state, &meta, &body).await?;
     let data = payload_data(&body);
     let email = request_fields::email(data, "email")?;
     let settings = state.store.get_global_settings().await?;
@@ -3730,6 +3762,7 @@ async fn handle_send_sso_sign_in_links(
     meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
+    verify_captcha(&state, &meta, &body).await?;
     let email = request_fields::email(payload_data(&body), "email")?;
     if state
         .store

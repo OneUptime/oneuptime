@@ -78,6 +78,7 @@ fn build_spa_host(
         branding: Arc::new(StaticProductBrandingProvider(branding)),
         resolver,
         rss_limiter: Arc::new(EdgeRateLimiter::new(1000.0, 1000.0)),
+        calendar_limits: ou_frontend_host::in_process_calendar_limits(),
     }
 }
 

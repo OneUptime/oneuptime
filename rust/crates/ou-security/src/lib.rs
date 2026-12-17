@@ -13,6 +13,7 @@ mod node_text;
 pub mod normalized_event;
 pub mod rate_limit;
 pub mod sigma;
+pub mod subscriber_messages;
 mod valkey_counters;
 pub mod watchlist;
 
