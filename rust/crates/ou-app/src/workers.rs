@@ -1002,6 +1002,155 @@ impl DomainJobExecutor for RevokeMintedTokensExecutor {
     }
 }
 
+/// The jobs of the queue of OneUptime AI's runs (#14466).
+const AI_RUN_QUEUE_JOBS: [&str; 4] = [
+    "AIChat:InvestigateAfterDailyLimitReset",
+    "AIChat:InvestigateAfterRuleWait",
+    "AIChat:ProcessQueuedInvestigations",
+    "AIChat:TimeoutStuckRuns",
+];
+
+/// The queue of OneUptime AI's runs, every minute: due runs are sent to the workers and late
+/// ones expire, runs whose server or Runner went silent are tried again or ended, and the
+/// records that waited - for an AI rule's wait, or for the project's daily limit - are
+/// investigated after the checks a new one gets (`ou_ai::run_queue`,
+/// `ou_ai::investigation_start`). The postmortem drafts resolved incidents wait for are
+/// written beside it.
+#[derive(Debug)]
+struct AiRunQueueExecutor {
+    pool: PgPool,
+    project_llm: Arc<dyn ProjectLlm>,
+    server_products: ServerProducts,
+    drafter: Arc<PostmortemDrafter>,
+    /// Whether this server is writing drafts now.
+    is_drafting: Arc<AtomicBool>,
+}
+
+impl AiRunQueueExecutor {
+    /// Writes the postmortem drafts that are due, without keeping the queue waiting for the
+    /// model: one batch at a time on this server, and each draft by one server.
+    async fn write_postmortem_drafts(&self) {
+        let is_off = self
+            .server_products
+            .off_reason_of_server_work(ProductKey::Incidents)
+            .await
+            .is_some();
+        if is_off || self.is_drafting.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let drafter = Arc::clone(&self.drafter);
+        let is_drafting = Arc::clone(&self.is_drafting);
+        tokio::spawn(async move {
+            if let Err(error) = drafter.write_wanted().await {
+                tracing::error!("AI: could not write the postmortem drafts: {error}");
+            }
+            is_drafting.store(false, Ordering::SeqCst);
+        });
+    }
+}
+
+#[async_trait]
+impl DomainJobExecutor for AiRunQueueExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        _ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let starter = ou_ai::InvestigationStarter {
+            pool: &self.pool,
+            project_llm: Some(self.project_llm.as_ref()),
+            server_products: Some(&self.server_products),
+        };
+        let done = match spec.name {
+            "AIChat:TimeoutStuckRuns" => {
+                let now = Utc::now();
+                let silent_since =
+                    now - ChronoDuration::minutes(ou_ai::run_queue::HEARTBEAT_TIMEOUT_MINUTES);
+                // A code fix's Runner settles on its own terms: a branch may be pushed.
+                let code_fixes = ou_workers::executors::code_fix_queue::settle_stale_runs(
+                    &self.pool,
+                    now,
+                    silent_since,
+                )
+                .await?;
+                ou_ai::settle_stale_runs(&self.pool)
+                    .await
+                    .map(|settled| settled + code_fixes)
+            }
+            "AIChat:ProcessQueuedInvestigations" => {
+                self.write_postmortem_drafts().await;
+                ou_ai::process_queued_runs(&self.pool).await
+            }
+            "AIChat:InvestigateAfterRuleWait" => ou_ai::end_rule_waits(&starter).await,
+            "AIChat:InvestigateAfterDailyLimitReset" => {
+                ou_ai::catch_up_after_daily_limit(&starter).await
+            }
+            other => Err(format!("{other} is no job of the AI run queue.")),
+        }
+        .map_err(HandlerError::Failed)?;
+        Ok(JobExecutionResult {
+            records_processed: done,
+            summary: format!("{}: {done} record(s)", spec.name),
+        })
+    }
+}
+
+/// Catalog job name of AI Insights' scan (#14466 finding 6).
+pub const AI_INSIGHT_SCAN_JOB_NAME: &str = "AIInsight:ScanForInsights";
+
+/// How near its deadline the scan starts no further project (Node's
+/// `INSIGHT_SCAN_START_RESERVE_IN_MS`).
+const AI_INSIGHT_SCAN_START_RESERVE_MS: u64 = 2 * 60 * 1000;
+
+/// `AIInsight:ScanForInsights`: AI Insights' scan (`ou_ai::insight_scan`), in place of
+/// `ou-workers`', which cannot reach `ou-ai`.
+#[derive(Debug, Clone)]
+pub struct AiInsightScanExecutor {
+    /// The scan.
+    pub scanner: ou_ai::insight_scan::InsightScanner,
+}
+
+#[async_trait]
+impl DomainJobExecutor for AiInsightScanExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let deadline = ctx.deadline.clone();
+        let out_of_time = move || {
+            deadline.has_passed()
+                || deadline
+                    .remaining_ms(Utc::now())
+                    .is_some_and(|remaining| remaining < AI_INSIGHT_SCAN_START_RESERVE_MS)
+        };
+        let summary = self.scanner.scan_all_projects(&out_of_time).await;
+        let text = match &summary.skipped {
+            Some(reason) => format!("{}: nothing scanned: {reason}", spec.name),
+            None => format!(
+                "{}: scanned {} projects{}; created {}, refreshed {}, routed {}, triages started {}, suppressed {}, dropped by the cap {}",
+                spec.name,
+                summary.projects_scanned,
+                if summary.stopped_early {
+                    " (out of time, the next run carries on)"
+                } else {
+                    ""
+                },
+                summary.created,
+                summary.refreshed,
+                summary.routed,
+                summary.triages,
+                summary.suppressed,
+                summary.dropped_by_cap
+            ),
+        };
+        Ok(JobExecutionResult {
+            records_processed: summary.created + summary.refreshed,
+            summary: text,
+        })
+    }
+}
+
 /// What `AIAgent:SyncPullRequestStates` reads OneUptime AI's pull requests with (#14464):
 /// GitHub's as the server's GitHub App, when one is configured (`GITHUB_APP_ID`,
 /// `GITHUB_APP_PRIVATE_KEY`); GitLab's, Forgejo's and Gitea's through each repository's

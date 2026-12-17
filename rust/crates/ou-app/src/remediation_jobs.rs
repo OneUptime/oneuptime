@@ -12,7 +12,7 @@ use ou_ai::adaptive_autonomy::{self, AutonomyServices};
 use ou_ai::auto_remediation::approved_plan::run_approved_plan;
 use ou_ai::auto_remediation::{stranded, verifier, RemediationServices};
 use ou_ai::remediation::RUN_APPROVED_PLAN_JOB;
-use ou_ai::PgAiStore;
+use ou_ai::store::pg::PgAiStore;
 use ou_db_pg::server_products::ServerProducts;
 use ou_workers::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobKind, JobSpec,

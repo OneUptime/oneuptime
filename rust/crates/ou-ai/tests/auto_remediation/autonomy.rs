@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::adaptive_autonomy::{evaluate_all, AutonomyReport, AutonomyServices};
-use ou_ai::{PgAiStore, RecordingAiNotificationSender};
+use ou_ai::store::pg::PgAiStore;
+use ou_ai::RecordingAiNotificationSender;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_model_hooks::feed::YELLOW_500;
 use serde_json::{json, Value};
