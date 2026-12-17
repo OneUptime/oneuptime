@@ -18,6 +18,7 @@
 
 use crate::caller::RequestCaller;
 use crate::pprof::{hydrate_profile_sample_rows, parse_frame};
+use crate::profile_frames::{frame_origin, FrameOrigin};
 use crate::scope::TelemetryServiceFilter;
 use crate::telemetry_api::{
     authorize_guarded_read, extract_opt_string_vec, json_to_u64, validate_attribute_key,
@@ -34,7 +35,7 @@ use ou_db_ch::{
 };
 use ou_wire::copy_safe_json_value;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 /// Maximum distinct stacktrace groups fetched per profile aggregation query.
@@ -377,37 +378,50 @@ async fn fetch_hydrated_stack_groups(
     Ok((groups, window_total, window_sample_count, truncated))
 }
 
+/// The functions of the stacks, each with the time in its own code, in it and all it calls, and
+/// in its own-code time (`buildFunctionList`): one entry for a function of a file, whatever
+/// lines it was seen at, with the line it was first seen at.
 fn aggregate_functions(groups: &[HydratedStackGroup]) -> Vec<FunctionAggregate> {
-    let mut by_key: HashMap<(String, String, i64), FunctionAggregate> = HashMap::new();
-    for grp in groups {
-        let len = grp.frames_root_first.len();
-        let mut seen_in_stack: HashSet<(String, String, i64)> = HashSet::new();
-        for (idx, (func, file, line, ftype)) in grp.frames_root_first.iter().enumerate() {
-            let key = (func.clone(), file.clone(), *line);
-            let is_leaf = idx + 1 == len;
-            let entry = by_key
-                .entry(key.clone())
-                .or_insert_with(|| FunctionAggregate {
-                    function_name: func.clone(),
-                    file_name: file.clone(),
-                    line_number: *line,
-                    frame_type: ftype.clone(),
-                    self_value: 0,
-                    total_value: 0,
-                    sample_count: 0,
-                    own_value: 0,
+    let mut order: HashMap<(String, String), usize> = HashMap::new();
+    let mut functions: Vec<FunctionAggregate> = Vec::new();
+    for group in groups {
+        let mut seen_in_stack: HashSet<usize> = HashSet::new();
+        // A stack's own-code time goes to the own function nearest its leaf.
+        let mut is_own_code_counted = false;
+        for (depth, (function, file, line, frame_type)) in
+            group.frames_root_first.iter().rev().enumerate()
+        {
+            let at = *order
+                .entry((function.clone(), file.clone()))
+                .or_insert_with(|| {
+                    functions.push(FunctionAggregate {
+                        function_name: function.clone(),
+                        file_name: file.clone(),
+                        line_number: *line,
+                        frame_type: frame_type.clone(),
+                        self_value: 0,
+                        total_value: 0,
+                        sample_count: 0,
+                        own_value: 0,
+                    });
+                    functions.len() - 1
                 });
-            if seen_in_stack.insert(key) {
-                entry.total_value = entry.total_value.saturating_add(grp.total_value);
-                entry.sample_count = entry.sample_count.saturating_add(grp.sample_count);
+            let entry = &mut functions[at];
+            if !is_own_code_counted && frame_origin(file, function, frame_type) == FrameOrigin::Own
+            {
+                entry.own_value = entry.own_value.saturating_add(group.total_value);
+                is_own_code_counted = true;
             }
-            if is_leaf {
-                entry.self_value = entry.self_value.saturating_add(grp.total_value);
-                entry.own_value = entry.own_value.saturating_add(grp.total_value);
+            if seen_in_stack.insert(at) {
+                entry.total_value = entry.total_value.saturating_add(group.total_value);
+                entry.sample_count = entry.sample_count.saturating_add(group.sample_count);
+            }
+            if depth == 0 {
+                entry.self_value = entry.self_value.saturating_add(group.total_value);
             }
         }
     }
-    by_key.into_values().collect()
+    functions
 }
 
 fn sort_functions(funcs: &mut [FunctionAggregate], sort_by: &str) {
@@ -1098,30 +1112,18 @@ pub async fn profiles_function_comparison(
     )
     .await?;
 
-    let before_map: HashMap<(String, String, i64), FunctionAggregate> =
-        aggregate_functions(&before_groups)
+    // A function is the same one in both windows by its name and file: its lines move with every
+    // deploy, which is what the two are compared across.
+    let by_function = |groups: &[HydratedStackGroup]| -> BTreeMap<(String, String), FunctionAggregate> {
+        aggregate_functions(groups)
             .into_iter()
-            .map(|f| {
-                (
-                    (f.function_name.clone(), f.file_name.clone(), f.line_number),
-                    f,
-                )
-            })
-            .collect();
-    let after_map: HashMap<(String, String, i64), FunctionAggregate> =
-        aggregate_functions(&after_groups)
-            .into_iter()
-            .map(|f| {
-                (
-                    (f.function_name.clone(), f.file_name.clone(), f.line_number),
-                    f,
-                )
-            })
-            .collect();
-
-    let mut all_keys: HashSet<(String, String, i64)> = HashSet::new();
-    all_keys.extend(before_map.keys().cloned());
-    all_keys.extend(after_map.keys().cloned());
+            .map(|f| ((f.function_name.clone(), f.file_name.clone()), f))
+            .collect()
+    };
+    let before_map = by_function(&before_groups);
+    let after_map = by_function(&after_groups);
+    let all_keys: BTreeSet<&(String, String)> =
+        before_map.keys().chain(after_map.keys()).collect();
 
     let share = |val: u64, total: u64| -> f64 {
         if total == 0 {
@@ -1133,9 +1135,10 @@ pub async fn profiles_function_comparison(
 
     let mut changes: Vec<(f64, Value)> = Vec::with_capacity(all_keys.len());
     for key in all_keys {
-        let b = before_map.get(&key);
-        let a = after_map.get(&key);
+        let b = before_map.get(key);
+        let a = after_map.get(key);
         let frame_type = a.or(b).map(|f| f.frame_type.as_str()).unwrap_or("");
+        let line_number = a.or(b).map_or(0, |f| f.line_number);
 
         let b_self = b.map_or(0, |f| f.self_value);
         let b_tot = b.map_or(0, |f| f.total_value);
@@ -1174,7 +1177,7 @@ pub async fn profiles_function_comparison(
             json!({
                 "functionName": key.0,
                 "fileName": key.1,
-                "lineNumber": key.2,
+                "lineNumber": line_number,
                 "frameType": frame_type,
                 "before": {
                     "selfValue": b_self,
