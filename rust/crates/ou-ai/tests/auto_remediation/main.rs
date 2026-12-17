@@ -1,0 +1,9 @@
+//! The jobs over the fixes OneUptime AI proposes and makes (`ou_ai::auto_remediation`, #14507),
+//! over a PostgreSQL database of each test's own: the fixes are made by the rule engine where
+//! it makes them, and what is checked is what a person sees: the fix, its incident's or
+//! alert's feed, and the messages its channels get.
+
+mod queue;
+mod service;
+mod stranded;
+mod support;
