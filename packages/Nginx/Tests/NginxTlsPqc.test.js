@@ -42,6 +42,7 @@ const {
   stripComments,
   withoutOtlpGrpcPort,
   withoutProxyProtocol,
+  withoutTrustedEdgeOnly,
 } = require("./NginxConfigParser");
 const {
   defaultConfInPrefix,
@@ -466,7 +467,9 @@ test(
         PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE: `    ssl_certificate_key ${cert.key};`,
       };
 
-      const source = withoutProxyProtocol(withoutOtlpGrpcPort(template))
+      const source = withoutTrustedEdgeOnly(
+        withoutProxyProtocol(withoutOtlpGrpcPort(template)),
+      )
         .replace(/^[ \t]*server_names_hash_(bucket|max)_size[ \t].*\n/gm, "")
         .replace(
           /^[ \t]*# BEGIN upstream-keepalive[\s\S]*?# END upstream-keepalive\n/gm,

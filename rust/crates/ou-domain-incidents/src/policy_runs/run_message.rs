@@ -19,7 +19,7 @@ use ou_crypto::decrypt_with_rotation;
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, NotPortedWorkspaceMessaging, PlaybookApproval, WorkspaceAccount,
     WorkspaceChannelNameSource, WorkspaceChannelsCreated, WorkspaceInviteReason, WorkspaceMessage,
-    WorkspaceMessageOfMany, WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord,
+    WorkspaceMessagesOfMany, WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord,
     WorkspaceRecordChannel, WorkspaceType,
 };
 use ou_notifications::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
@@ -819,7 +819,11 @@ impl WorkspaceMessaging for OnCallWorkspaceMessaging {
         self.fallback.post_message(message).await
     }
 
-    async fn post_messages_together(&self, messages: &[WorkspaceMessageOfMany]) {
+    async fn post_held_messages(&self, record: &WorkspaceRecord) -> Result<(), String> {
+        self.fallback.post_held_messages(record).await
+    }
+
+    async fn post_messages_together(&self, messages: &WorkspaceMessagesOfMany) {
         self.fallback.post_messages_together(messages).await;
     }
 

@@ -336,8 +336,9 @@ pub async fn handle_grpc_request(
         msg_slice.to_vec()
     };
 
-    // Step 12: Ingestion budget gate (counted at uncompressed protobuf size)
-    if let Err(refusal) = authorize_budget_after_body(
+    // Step 12: Ingestion budget gate (counted at uncompressed protobuf size,
+    // and settled to what is stored once the batch is)
+    let authorized = match authorize_budget_after_body(
         &authorized,
         signal,
         payload.len() as u64,
@@ -345,9 +346,12 @@ pub async fn handle_grpc_request(
     )
     .await
     {
-        let (code, msg, retry) = map_auth_refusal_to_grpc(&refusal);
-        return grpc_error_response(code, &msg, retry);
-    }
+        Ok(counted) => authorized.counted(counted),
+        Err(refusal) => {
+            let (code, msg, retry) = map_auth_refusal_to_grpc(&refusal);
+            return grpc_error_response(code, &msg, retry);
+        }
+    };
 
     // Decode protobuf -> drop -> fail-closed scrub -> pipelines -> correlation -> WAL
     let service_name_header = service_name_header(&headers);

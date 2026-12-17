@@ -1,0 +1,138 @@
+//! Who may start, and move along, a run linked to an incident, an alert or a maintenance event
+//! (Node's `RunbookPrivateRecordAccess`, and the run route's `checkNamedRecordsOf`).
+//!
+//! - The record a run is linked to is one the person who starts it may read - by its labels, its
+//!   owners, a private incident's people - as if they had created the run themselves. One they
+//!   may not read is answered as one that does not exist.
+//! - A run linked to a private incident or alert is started, and moved along - a step completed
+//!   or skipped, the run cancelled - only with the permissions of the teams that own the record,
+//!   of the people named as its owners, and of Project Owners and Admins. A run of a record
+//!   somebody does not see is answered to them as missing.
+
+use ou_db_pg::record_privacy::{private_record_write_reason, PrivateRecordKind, ALERT, INCIDENT};
+use ou_db_pg::{
+    find_table, DatabaseRequestType, DbError, InteractionProps, PgService, PgServiceConfig,
+    SqlxPgExecutor,
+};
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// What somebody is told of a run whose record they do not see.
+const RUN_NOT_FOUND_MESSAGE: &str =
+    "OneUptime could not find this runbook run. It may have been deleted.";
+
+/// The records a run is linked to.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Linked {
+    pub(crate) incident: Option<Uuid>,
+    pub(crate) alert: Option<Uuid>,
+    pub(crate) scheduled_maintenance: Option<Uuid>,
+}
+
+impl Linked {
+    /// Those that can be private.
+    fn private(self) -> impl Iterator<Item = (PrivateRecordKind, Uuid)> {
+        [(INCIDENT, self.incident), (ALERT, self.alert)]
+            .into_iter()
+            .filter_map(|(kind, id)| Some((kind, id?)))
+    }
+
+    /// The run of `project` linked to them, as a create of one names them.
+    fn as_run(self, project: Uuid) -> Map<String, Value> {
+        [
+            ("projectId", Some(project)),
+            ("incidentId", self.incident),
+            ("alertId", self.alert),
+            ("scheduledMaintenanceId", self.scheduled_maintenance),
+        ]
+        .into_iter()
+        .filter_map(|(column, id)| Some((column.to_string(), json!(id?.to_string()))))
+        .collect()
+    }
+}
+
+/// Reads who may do what about the records runs are linked to.
+#[derive(Debug)]
+pub(crate) struct LinkedRecords(PgService);
+
+/// The runs' table.
+const RUNS: &str = "RunbookExecution";
+
+fn no_runs() -> DbError {
+    DbError::Database(format!("No table is named {RUNS}."))
+}
+
+impl LinkedRecords {
+    pub(crate) fn new(pool: PgPool) -> Self {
+        let executor = Arc::new(SqlxPgExecutor::new(pool, None));
+        Self(PgService::new(executor, PgServiceConfig::default()))
+    }
+
+    /// Refuses a run of `project` linked to a record `props` may not read, or to a private one
+    /// their permission to start runs does not reach (`assertMayStartFor`).
+    pub(crate) async fn check_may_start(
+        &self,
+        project: Uuid,
+        linked: Linked,
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        let runs = find_table(RUNS).ok_or_else(no_runs)?;
+        self.0
+            .check_named_records_of(runs, &linked.as_run(project), props)
+            .await?;
+        for (kind, id) in linked.private() {
+            let create = DatabaseRequestType::Create;
+            if !self
+                .0
+                .private_record_reached(runs, create, id, kind, props)
+                .await?
+            {
+                return Err(DbError::NotAuthorized(format!(
+                    "You do not have permission to run a runbook for this {}. {}",
+                    kind.noun,
+                    private_record_write_reason(kind.noun)
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuses to move `run` along for somebody whose permission to advance runs does not reach
+    /// the private record it is linked to (`assertMayAdvance`).
+    pub(crate) async fn check_may_advance(
+        &self,
+        run: Uuid,
+        linked: Linked,
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        let runs = find_table(RUNS).ok_or_else(no_runs)?;
+        for (kind, id) in linked.private() {
+            let mut is_reached = false;
+            for op in [DatabaseRequestType::Update, DatabaseRequestType::Create] {
+                is_reached = is_reached
+                    || self
+                        .0
+                        .private_record_reached(runs, op, id, kind, props)
+                        .await?;
+            }
+            if is_reached {
+                continue;
+            }
+            let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+            let seen = self.0.find_one_by_id(runs, run, Some(&select), props).await;
+            return Err(match seen {
+                Ok(Some(_)) => DbError::NotAuthorized(format!(
+                    "You do not have permission to change this runbook run. {}",
+                    private_record_write_reason(kind.noun)
+                )),
+                Ok(None) | Err(DbError::NotAuthorized(_) | DbError::NotFound(_)) => {
+                    DbError::NotFound(RUN_NOT_FOUND_MESSAGE.to_string())
+                }
+                Err(error) => error,
+            });
+        }
+        Ok(())
+    }
+}

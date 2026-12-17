@@ -8,9 +8,10 @@
 use bytes::Bytes;
 use http::{HeaderMap, Method, StatusCode};
 use ou_http_kit::{
-    node_dial_order, send_pinned_request, send_pinned_request_direct, unanswered_reason,
-    AllowlistEntry, CertificateCheck, CertificateProblem, HttpClientError, PinnedRequest,
-    PinnedRequestError, RetryConfig, SsrfPolicy, TlsOptions, Unanswered,
+    node_dial_order, node_tls_config, send_pinned_request, send_pinned_request_direct,
+    unanswered_code, unanswered_reason, AllowlistEntry, CertificateCheck, CertificateProblem,
+    HttpClientError, PinnedRequest, PinnedRequestError, RetryConfig, SsrfPolicy, TlsOptions,
+    Unanswered,
 };
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, Issuer, KeyPair};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -217,6 +218,58 @@ async fn a_callers_own_client_dials_in_node_s_order_and_is_refused_in_node_s_wor
     assert_eq!(
         reason.to_string(),
         format!("connect ECONNREFUSED 127.0.0.1:{port}")
+    );
+    Ok(())
+}
+
+/// Why a request of a client of the caller's own got no response, as the code
+/// Node gives it.
+async fn code_of(client: &reqwest::Client, url: &str) -> Result<Option<&'static str>, String> {
+    let sent = tokio::time::timeout(Duration::from_secs(20), client.get(url).send());
+    match sent.await.map_err(|err| err.to_string())? {
+        Ok(response) => Err(format!("{url} answered {}", response.status())),
+        Err(error) => Ok(unanswered_code(&error)),
+    }
+}
+
+#[tokio::test]
+async fn a_callers_own_client_s_failures_have_node_s_codes() -> TestResult {
+    let closed = closed_port().await?;
+    let (closing, _closing) = http_server(Answer::Bytes(b"")).await?;
+    let (resetting, _resetting) = http_server(Answer::BytesThenReset(b"")).await?;
+    let self_signed = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()])?;
+    let (untrusted, _untrusted) = tls_server(
+        vec![self_signed.cert.der().clone()],
+        &self_signed.signing_key,
+        &[&rustls::version::TLS13],
+    )
+    .await?;
+    // Accepts connections, and never answers.
+    let silent = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let silent_port = silent.local_addr()?.port();
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .use_preconfigured_tls(node_tls_config(CertificateCheck::Required)?)
+        .timeout(Duration::from_millis(1_500))
+        .build()?;
+    for (url, code) in [
+        (format!("http://127.0.0.1:{closed}/"), "ECONNREFUSED"),
+        (format!("http://127.0.0.1:{closing}/"), "ECONNRESET"),
+        (format!("http://127.0.0.1:{resetting}/"), "ECONNRESET"),
+        (
+            format!("https://127.0.0.1:{untrusted}/"),
+            "DEPTH_ZERO_SELF_SIGNED_CERT",
+        ),
+        (format!("http://127.0.0.1:{silent_port}/"), "ECONNABORTED"),
+    ] {
+        assert_eq!(code_of(&client, &url).await?, Some(code), "{url}");
+    }
+    // A name that resolves nowhere: gone, or the resolver does not answer here.
+    let unresolved = code_of(&client, "http://no-such-name.invalid/").await?;
+    assert!(
+        matches!(unresolved, Some("ENOTFOUND" | "EAI_AGAIN" | "ECONNABORTED")),
+        "{unresolved:?}"
     );
     Ok(())
 }

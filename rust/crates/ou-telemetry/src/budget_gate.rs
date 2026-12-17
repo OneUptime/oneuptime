@@ -17,11 +17,19 @@
 //!   - `telemetry:budget:rate:<scope>:<id>:<signal>`
 //!   - `telemetry:budget:active:<day>`
 //! - Fails OPEN when PostgreSQL or Valkey is unavailable (logging throttled once/min).
+//! - Settles what a batch was counted at as it arrived to what it stored, and
+//!   counts it against the budgets of its resources' teams and labels and into
+//!   its resources' usage ([`crate::ingest_attribution`]).
 
 use crate::auth::{
-    BudgetRefusal, BudgetRefusalKind, BudgetScope, BudgetSignal, IngestionBudgetGate,
-    BYTES_PER_GIB, BYTES_PER_MIB,
+    BatchCount, BudgetCharge, BudgetRefusal, BudgetRefusalKind, BudgetScope, BudgetSignal,
+    ChargedScope, IngestionBudgetGate, BYTES_PER_GIB, BYTES_PER_MIB,
 };
+use crate::ingest_attribution::counter::{self, ScopeCharge};
+use crate::ingest_attribution::settings::{
+    is_team_label_budget_signal, AttributionSettings, ProjectTeamLabelBudgets,
+};
+use crate::ingest_attribution::{BatchAttribution, BatchBudget};
 use crate::ttl_cache::{CacheClock, SystemClock, TtlCache};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, NaiveTime, TimeZone, Utc};
@@ -62,6 +70,11 @@ const MAX_CACHED_ENTRIES: usize = 50_000;
 const DAY_COUNTERS_KEPT_AFTER_RESET_SECS: i64 = 24 * 60 * 60;
 /// Minimum interval between repeated unavailable warning logs (60s).
 const UNAVAILABLE_LOG_INTERVAL_MS: i64 = 60_000;
+/// How long this server trusts the team and label budgets' counts it last
+/// read or charged (`TELEMETRY_INGEST_ATTRIBUTION_STATE_TTL_MS`).
+const OWNER_BUDGETS_USED_TTL: Duration = Duration::from_secs(5);
+/// The most projects' days whose counts are held (`STATE_CACHE_MAX_ENTRIES`).
+const MAX_OWNER_BUDGETS_USED_ENTRIES: usize = 10_000;
 /// Default warning threshold percentage (`DEFAULT_TELEMETRY_INGESTION_BUDGET_WARNING_PERCENT`).
 const DEFAULT_WARNING_PERCENT: u32 = 80;
 
@@ -407,7 +420,7 @@ pub fn budget_active_set_key(day_id: &str) -> String {
     format!("{BUDGET_ACTIVE_SET_KEY_PREFIX}{day_id}")
 }
 
-fn budget_active_member(
+pub(crate) fn budget_active_member(
     project_id: &str,
     scope: &str,
     scope_id: &str,
@@ -485,26 +498,19 @@ struct ResolvedScopeSpec {
     rate_bytes_per_sec: Option<u64>,
 }
 
-fn resolve_scopes(
-    project_id: &str,
-    ingestion_key_id: &str,
+/// The daily budgets in force for a project: its total across every signal,
+/// and `signal`'s own, a project admin's share held to both.
+fn resolve_project_daily(
     signal: BudgetSignal,
     instance: &InstanceBudgetSettings,
     project: Option<&ProjectBudgetOverrides>,
-    key: Option<&StoredSignalLimits>,
-) -> Vec<ResolvedScopeSpec> {
+) -> (Option<u64>, Option<u64>) {
     let inst_sig = instance.signals.get(signal);
     let proj_sig = project.map(|p| p.signals.get(signal)).unwrap_or_default();
     let proj_total = project.map(|p| p.total).unwrap_or_default();
 
     let total_daily =
         resolve_project_limit(proj_total.daily_gb, instance.total.daily_gb, gb_to_bytes);
-    let total_rate = resolve_project_limit(
-        proj_total.rate_mb_per_sec,
-        instance.total.rate_mb_per_sec,
-        mb_to_bytes,
-    );
-
     let admin_sig_daily = resolve_project_limit(proj_sig.daily_gb, inst_sig.daily_gb, gb_to_bytes);
     let proj_sig_daily = match project
         .and_then(|p| p.signal_shares_gb.get(&signal).copied())
@@ -521,6 +527,27 @@ fn resolve_scopes(
             }
         }
     };
+    (total_daily, proj_sig_daily)
+}
+
+fn resolve_scopes(
+    project_id: &str,
+    ingestion_key_id: &str,
+    signal: BudgetSignal,
+    instance: &InstanceBudgetSettings,
+    project: Option<&ProjectBudgetOverrides>,
+    key: Option<&StoredSignalLimits>,
+) -> Vec<ResolvedScopeSpec> {
+    let inst_sig = instance.signals.get(signal);
+    let proj_sig = project.map(|p| p.signals.get(signal)).unwrap_or_default();
+    let proj_total = project.map(|p| p.total).unwrap_or_default();
+
+    let (total_daily, proj_sig_daily) = resolve_project_daily(signal, instance, project);
+    let total_rate = resolve_project_limit(
+        proj_total.rate_mb_per_sec,
+        instance.total.rate_mb_per_sec,
+        mb_to_bytes,
+    );
     let proj_sig_rate = resolve_project_limit(
         proj_sig.rate_mb_per_sec,
         inst_sig.rate_mb_per_sec,
@@ -715,9 +742,49 @@ fn refusal_message(
     }
 }
 
-fn sha1_hex(script: &str) -> String {
+pub(crate) fn sha1_hex(script: &str) -> String {
     hex::encode(Sha1::digest(script.as_bytes()))
 }
+
+/// Runs a script by its hash, sending it whole only where Valkey does not
+/// hold it yet.
+pub(crate) async fn run_lua(
+    client: &Client,
+    script: &str,
+    sha: &str,
+    keys: Vec<String>,
+    args: Vec<String>,
+) -> Result<ValkeyValue, fred::error::Error> {
+    match client
+        .evalsha::<ValkeyValue, _, _, _>(sha, keys.clone(), args.clone())
+        .await
+    {
+        Err(err) if err.details().contains("NOSCRIPT") => client.eval(script, keys, args).await,
+        other => other,
+    }
+}
+
+/// How the gate decides a batch (Node's `TelemetryIngestionBudgetAdmissionMode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdmissionMode {
+    /// A sender that is answered: refused over the daily budget and the rate.
+    Refuse,
+    /// A sender that cannot be answered: dropped over the daily budget, and
+    /// no rate applies.
+    Drop,
+}
+
+impl AdmissionMode {
+    const fn script_mode(self) -> &'static str {
+        match self {
+            Self::Refuse => "refuse",
+            Self::Drop => "drop",
+        }
+    }
+}
+
+/// What a team or a label has used today, by the budget's scope and id.
+type OwnerBudgetsUsed = HashMap<(&'static str, String), u64>;
 
 fn non_negative_finite(v: Option<f64>) -> Option<f64> {
     v.filter(|x| x.is_finite() && *x >= 0.0)
@@ -775,6 +842,9 @@ pub struct PgValkeyBudgetGate {
     budget_script_sha: String,
     reconcile_script_sha: String,
     last_unavailable_log_ms: AtomicI64,
+    attribution: AttributionSettings,
+    // What each project's teams and labels have used, by project, day and signal.
+    owner_budgets_used: Mutex<TtlCache<OwnerBudgetsUsed>>,
 }
 
 impl fmt::Debug for PgValkeyBudgetGate {
@@ -796,6 +866,8 @@ impl PgValkeyBudgetGate {
     /// Creates a `PgValkeyBudgetGate` with an explicit `CacheClock` (for tests).
     pub fn with_clock(pool: PgPool, valkey: Option<Client>, clock: Arc<dyn CacheClock>) -> Self {
         Self {
+            attribution: AttributionSettings::new(pool.clone(), Arc::clone(&clock)),
+            owner_budgets_used: Mutex::new(TtlCache::new(MAX_OWNER_BUDGETS_USED_ENTRIES)),
             pool,
             valkey,
             clock,
@@ -808,6 +880,13 @@ impl PgValkeyBudgetGate {
             reconcile_script_sha: sha1_hex(BUDGET_RECONCILE_LUA_SCRIPT),
             last_unavailable_log_ms: AtomicI64::new(0),
         }
+    }
+
+    /// Forgets which projects' batches are attributed and how, and what their
+    /// teams and labels have used.
+    pub fn clear_attribution_cache(&self) {
+        self.attribution.forget();
+        self.owner_budgets_used.lock().clear();
     }
 
     /// The most `project_id` may send of `signal` a day, in bytes: the tighter of its budget
@@ -1047,23 +1126,8 @@ impl PgValkeyBudgetGate {
         limits
     }
 
-    async fn run_lua(
-        client: &Client,
-        script: &str,
-        sha: &str,
-        keys: Vec<String>,
-        args: Vec<String>,
-    ) -> Result<ValkeyValue, fred::error::Error> {
-        match client
-            .evalsha::<ValkeyValue, _, _, _>(sha, keys.clone(), args.clone())
-            .await
-        {
-            Err(err) if err.details().contains("NOSCRIPT") => client.eval(script, keys, args).await,
-            other => other,
-        }
-    }
-
-    /// Evaluates and charges `bytes` at `now` (exposed for deterministic time testing).
+    /// Evaluates and charges `bytes` at `now` for a sender that is answered
+    /// (exposed for deterministic time testing).
     pub async fn admit_at(
         &self,
         project_id: &str,
@@ -1071,7 +1135,29 @@ impl PgValkeyBudgetGate {
         signal: BudgetSignal,
         bytes: u64,
         now: DateTime<Utc>,
-    ) -> Result<(), BudgetRefusal> {
+    ) -> Result<Option<BudgetCharge>, BudgetRefusal> {
+        self.admit_in_mode_at(
+            AdmissionMode::Refuse,
+            project_id,
+            ingestion_key_id,
+            signal,
+            bytes,
+            now,
+        )
+        .await
+    }
+
+    /// Evaluates and charges `bytes` at `now`, as `mode` decides it: what was
+    /// counted, or none when no budget is in force or nothing could be counted.
+    pub async fn admit_in_mode_at(
+        &self,
+        mode: AdmissionMode,
+        project_id: &str,
+        ingestion_key_id: &str,
+        signal: BudgetSignal,
+        bytes: u64,
+        now: DateTime<Utc>,
+    ) -> Result<Option<BudgetCharge>, BudgetRefusal> {
         let (instance, project, key_limits) = tokio::join!(
             self.load_instance_settings(),
             self.load_project_overrides(project_id),
@@ -1087,7 +1173,7 @@ impl PgValkeyBudgetGate {
             key_limits.as_ref(),
         );
         if scopes.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
 
         let Some(client) = self.valkey.as_ref().filter(|c| c.is_connected()) else {
@@ -1095,7 +1181,7 @@ impl PgValkeyBudgetGate {
                 "PgValkeyBudgetGate: Valkey disconnected; admitting telemetry uncounted (fail-open)",
                 &"valkey not connected",
             );
-            return Ok(());
+            return Ok(None);
         };
 
         let day = compute_budget_day(now, Some(&instance.reset_time), Some(&instance.timezone));
@@ -1106,7 +1192,7 @@ impl PgValkeyBudgetGate {
         let mut args = Vec::with_capacity(5 + scopes.len() * 5);
         args.push(now.timestamp_millis().to_string());
         args.push(bytes.to_string());
-        args.push("refuse".to_string());
+        args.push(mode.script_mode().to_string());
         args.push(scopes.len().to_string());
         args.push(day_ttl_secs.to_string());
 
@@ -1137,7 +1223,7 @@ impl PgValkeyBudgetGate {
         }
         keys.push(budget_active_set_key(&day.id));
 
-        let reply = match Self::run_lua(
+        let reply = match run_lua(
             client,
             BUDGET_LUA_SCRIPT,
             &self.budget_script_sha,
@@ -1152,7 +1238,7 @@ impl PgValkeyBudgetGate {
                     "PgValkeyBudgetGate: Valkey budget script failed; admitting telemetry uncounted (fail-open)",
                     &err,
                 );
-                return Ok(());
+                return Ok(None);
             }
         };
 
@@ -1163,12 +1249,12 @@ impl PgValkeyBudgetGate {
                     "PgValkeyBudgetGate: unexpected Valkey budget script reply; admitting uncounted",
                     &err,
                 );
-                return Ok(());
+                return Ok(None);
             }
         };
 
         if nums.len() < 4 {
-            return Ok(());
+            return Ok(None);
         }
         let code = nums[0];
         let scope_idx = usize::try_from(nums[1].saturating_sub(1)).unwrap_or(0);
@@ -1189,11 +1275,23 @@ impl PgValkeyBudgetGate {
                         }
                     }
                 }
-                Ok(())
+                Ok(Some(BudgetCharge {
+                    day_id: day.id,
+                    counted_bytes: bytes,
+                    scopes: scopes
+                        .into_iter()
+                        .map(|spec| ChargedScope {
+                            scope: spec.scope_slug,
+                            scope_id: spec.scope_id,
+                            signal_slug: spec.signal_slug,
+                            warning_bytes: spec.warning_bytes,
+                        })
+                        .collect(),
+                }))
             }
             1 => {
                 let Some(spec) = scopes.get(scope_idx) else {
-                    return Ok(());
+                    return Ok(None);
                 };
                 if flags == 1 {
                     tracing::warn!(
@@ -1219,7 +1317,7 @@ impl PgValkeyBudgetGate {
             }
             2 => {
                 let Some(spec) = scopes.get(scope_idx) else {
-                    return Ok(());
+                    return Ok(None);
                 };
                 let resets_at =
                     now + ChronoDuration::seconds(i64::try_from(retry_secs).unwrap_or(1));
@@ -1237,35 +1335,53 @@ impl PgValkeyBudgetGate {
                     retry_after_seconds: Some(retry_secs),
                 })
             }
-            _ => Ok(()),
+            _ => Ok(None),
         }
     }
 
-    /// Reconciles delta bytes against existing day hashes (`TelemetryIngestionBudgetCounter.reconcile`).
-    pub async fn reconcile(
+    /// The Valkey client, while it is connected.
+    fn connected(&self) -> Option<&Client> {
+        self.valkey.as_ref().filter(|client| client.is_connected())
+    }
+
+    /// Settles what a batch was counted at as it arrived to the `stored_bytes`
+    /// its rows came to: more where resource attributes are repeated on every
+    /// row, less where rows were dropped
+    /// (`TelemetryIngestionBudget.reconcile`). A day whose counters are gone
+    /// is left alone.
+    pub async fn settle_charge_at(
         &self,
-        day_id: &str,
-        scopes: &[(&str, &str, &str, Option<u64>)],
-        delta_bytes: i64,
+        charge: &BudgetCharge,
+        stored_bytes: u64,
         now: DateTime<Utc>,
-    ) -> bool {
-        if delta_bytes == 0 || scopes.is_empty() {
-            return true;
+    ) {
+        if stored_bytes == charge.counted_bytes || charge.scopes.is_empty() {
+            return;
         }
-        let Some(client) = self.valkey.as_ref().filter(|c| c.is_connected()) else {
-            return false;
+        let Some(client) = self.connected() else {
+            return;
         };
-        let keys: Vec<String> = scopes
+        let keys = charge
+            .scopes
             .iter()
-            .map(|(scope, scope_id, sig, _)| budget_day_key(day_id, scope, scope_id, sig))
+            .map(|scope| {
+                budget_day_key(
+                    &charge.day_id,
+                    scope.scope,
+                    &scope.scope_id,
+                    &scope.signal_slug,
+                )
+            })
             .collect();
-        let mut args = Vec::with_capacity(2 + scopes.len());
-        args.push(delta_bytes.to_string());
-        args.push(now.timestamp_millis().to_string());
-        for (_, _, _, warn) in scopes {
-            args.push(warn.unwrap_or(0).to_string());
-        }
-        Self::run_lua(
+        let delta = i128::from(stored_bytes) - i128::from(charge.counted_bytes);
+        let mut args = vec![delta.to_string(), now.timestamp_millis().to_string()];
+        args.extend(
+            charge
+                .scopes
+                .iter()
+                .map(|scope| scope.warning_bytes.unwrap_or(0).to_string()),
+        );
+        if let Err(err) = run_lua(
             client,
             BUDGET_RECONCILE_LUA_SCRIPT,
             &self.reconcile_script_sha,
@@ -1273,8 +1389,202 @@ impl PgValkeyBudgetGate {
             args,
         )
         .await
-        .is_ok()
+        {
+            self.log_unavailable_throttled(
+                "TelemetryIngestionBudget: could not settle a batch's size against its budget",
+                &err,
+            );
+        }
     }
+
+    /// How a batch counted at `count` at `now` is attributed, or none when
+    /// its project neither publishes its usage nor has a team or label budget
+    /// of its signal (`TelemetryIngestAttribution.forBatch`).
+    pub async fn attribute_at(
+        &self,
+        project_id: &str,
+        signal: BudgetSignal,
+        count: &BatchCount,
+        now: DateTime<Utc>,
+    ) -> Option<BatchAttribution> {
+        // Nothing is counted, or held to a count, without Valkey.
+        self.connected()?;
+        if !is_team_label_budget_signal(signal) {
+            return None;
+        }
+        let project = Uuid::parse_str(project_id.trim()).ok()?;
+        let config = self.attribution.project_config(project).await?;
+        let instance = self.load_instance_settings().await;
+        let mut budgets = if config.team_label.budgets.is_empty() {
+            Vec::new()
+        } else {
+            let overrides = self.load_project_overrides(project_id).await;
+            resolve_owner_budgets(signal, &config.team_label, &instance, overrides.as_ref())
+        };
+        if budgets.is_empty() && !config.publishes_usage_metrics {
+            return None;
+        }
+        let mut day = compute_budget_day(now, Some(&instance.reset_time), Some(&instance.timezone));
+        if let Some(charge) = &count.charge {
+            day.id.clone_from(&charge.day_id);
+        }
+        self.read_owner_budgets_used(project_id, signal, &day.id, &mut budgets)
+            .await;
+        Some(BatchAttribution::new(
+            project_id,
+            signal,
+            count.bytes,
+            day,
+            config.publishes_usage_metrics,
+            budgets,
+            config.team_label,
+        ))
+    }
+
+    /// Fills in what each budget has used today: as this server last knew it,
+    /// or read from Valkey when that is older than a few seconds. A count that
+    /// cannot be read is 0: a budget is not enforced on it (`readUsed`).
+    async fn read_owner_budgets_used(
+        &self,
+        project_id: &str,
+        signal: BudgetSignal,
+        day_id: &str,
+        budgets: &mut [BatchBudget],
+    ) {
+        if budgets.is_empty() {
+            return;
+        }
+        let scopes: Vec<(&'static str, String)> = budgets
+            .iter()
+            .map(|budget| (budget.scope.slug(), budget.scope_id.to_string()))
+            .collect();
+        let held_key = owner_budgets_used_key(project_id, day_id, signal);
+        let held = self
+            .owner_budgets_used
+            .lock()
+            .get(&held_key, self.clock.now())
+            .filter(|held| scopes.iter().all(|scope| held.contains_key(scope)));
+        let used = match held {
+            Some(held) => held,
+            None => {
+                let read = match self.connected() {
+                    Some(client) => counter::read_used_bytes(client, day_id, signal, &scopes).await,
+                    None => return,
+                };
+                match read {
+                    Ok(used) => {
+                        let used: OwnerBudgetsUsed = scopes.iter().cloned().zip(used).collect();
+                        self.hold_owner_budgets_used(&held_key, used.clone());
+                        used
+                    }
+                    Err(err) => {
+                        self.log_unavailable_throttled(
+                            "TelemetryIngestAttribution: could not read what teams and labels have used; storing telemetry unchecked",
+                            &err,
+                        );
+                        return;
+                    }
+                }
+            }
+        };
+        for (budget, scope) in budgets.iter_mut().zip(&scopes) {
+            budget.used_bytes = used.get(scope).copied().unwrap_or(0);
+        }
+    }
+
+    fn hold_owner_budgets_used(&self, key: &str, used: OwnerBudgetsUsed) {
+        self.owner_budgets_used
+            .lock()
+            .set(key, used, OWNER_BUDGETS_USED_TTL, self.clock.now());
+    }
+
+    /// Counts an attributed batch at `now`, once its rows are stored: its
+    /// resources' teams' and labels' budgets, and their usage, in one round
+    /// trip (`TelemetryIngestAttribution.settle`).
+    pub async fn settle_attribution_at(&self, attribution: &BatchAttribution, now: DateTime<Utc>) {
+        let counts = attribution.counts();
+        if counts.scopes.is_empty() && counts.usage.is_empty() {
+            return;
+        }
+        let Some(client) = self.connected() else {
+            self.log_unavailable_throttled(
+                "TelemetryIngestAttributionCounter: the counters are unavailable, so a batch's team and label budgets and usage were not counted",
+                &"valkey not connected",
+            );
+            return;
+        };
+        let (project_id, signal, day) = attribution.subject();
+        match counter::settle(client, &attribution.settlement(&counts, now)).await {
+            // What was charged is what this server knows of the budgets now.
+            Ok(used_after) if !counts.scopes.is_empty() => {
+                let held_key = owner_budgets_used_key(project_id, &day.id, signal);
+                let mut used = self
+                    .owner_budgets_used
+                    .lock()
+                    .get(&held_key, self.clock.now())
+                    .unwrap_or_default();
+                let charged = counts
+                    .scopes
+                    .iter()
+                    .map(|ScopeCharge { scope, scope_id, .. }| (*scope, scope_id.clone()));
+                used.extend(charged.zip(used_after));
+                self.hold_owner_budgets_used(&held_key, used);
+            }
+            Ok(_) => {}
+            Err(err) => self.log_unavailable_throttled(
+                "TelemetryIngestAttributionCounter: a batch's team and label budgets and usage were not counted",
+                &err,
+            ),
+        }
+        let dropped = attribution.dropped_resources();
+        if dropped > 0 {
+            tracing::debug!(
+                project_id,
+                dropped,
+                signal = signal.slug(),
+                "TelemetryIngestAttribution: dropped resources of a batch: a team or label budget is used up"
+            );
+        }
+    }
+}
+
+/// Where a project's teams' and labels' used bytes of a signal are held.
+fn owner_budgets_used_key(project_id: &str, day_id: &str, signal: BudgetSignal) -> String {
+    format!("{project_id}|{day_id}|{}", signal.slug())
+}
+
+/// The team and label budgets of `signal`, each held to the project's own
+/// (`resolveBudgets`).
+fn resolve_owner_budgets(
+    signal: BudgetSignal,
+    budgets: &ProjectTeamLabelBudgets,
+    instance: &InstanceBudgetSettings,
+    project: Option<&ProjectBudgetOverrides>,
+) -> Vec<BatchBudget> {
+    let (total_daily, signal_daily) = resolve_project_daily(signal, instance, project);
+    let ceiling = tighter(signal_daily, total_daily);
+    budgets
+        .budgets
+        .iter()
+        .enumerate()
+        .filter_map(|(project_index, budget)| {
+            let own = budget
+                .daily_gb
+                .get(&signal)
+                .copied()
+                .and_then(gb_to_bytes)?;
+            let daily_budget_bytes = ceiling.map_or(own, |ceiling| own.min(ceiling));
+            Some(BatchBudget {
+                project_index,
+                scope: budget.scope,
+                scope_id: budget.scope_id,
+                daily_budget_bytes,
+                warning_bytes: warning_bytes(Some(daily_budget_bytes), instance.warning_percent)
+                    .unwrap_or(0),
+                used_bytes: 0,
+            })
+        })
+        .collect()
 }
 
 #[async_trait]
@@ -1285,8 +1595,45 @@ impl IngestionBudgetGate for PgValkeyBudgetGate {
         ingestion_key_id: &str,
         signal: BudgetSignal,
         bytes: u64,
-    ) -> Result<(), BudgetRefusal> {
+    ) -> Result<Option<BudgetCharge>, BudgetRefusal> {
         self.admit_at(project_id, ingestion_key_id, signal, bytes, Utc::now())
             .await
+    }
+
+    async fn admit_or_drop(
+        &self,
+        project_id: &str,
+        ingestion_key_id: &str,
+        signal: BudgetSignal,
+        bytes: u64,
+    ) -> Result<Option<BudgetCharge>, BudgetRefusal> {
+        self.admit_in_mode_at(
+            AdmissionMode::Drop,
+            project_id,
+            ingestion_key_id,
+            signal,
+            bytes,
+            Utc::now(),
+        )
+        .await
+    }
+
+    async fn settle_charge(&self, charge: &BudgetCharge, stored_bytes: u64) {
+        self.settle_charge_at(charge, stored_bytes, Utc::now())
+            .await;
+    }
+
+    async fn attribute(
+        &self,
+        project_id: &str,
+        signal: BudgetSignal,
+        count: &BatchCount,
+    ) -> Option<BatchAttribution> {
+        self.attribute_at(project_id, signal, count, Utc::now())
+            .await
+    }
+
+    async fn settle_attribution(&self, attribution: &BatchAttribution) {
+        self.settle_attribution_at(attribution, Utc::now()).await;
     }
 }

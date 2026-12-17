@@ -714,6 +714,26 @@ async fn record_created_follow_up_consumer_handles_all_three_job_types() -> Test
     .execute(&pool)
     .await?;
 
+    // Two alerts added at once wait in the episode's line; an id that names no alert is left out.
+    let mut alert_ids = Vec::new();
+    for (number, title) in [(1, "Disk full"), (2, "CPU high")] {
+        let alert_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Alert" ("_id", "version", "projectId", "title", "currentAlertStateId",
+                   "alertSeverityId", "alertNumber", "alertNumberWithPrefix")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7)"#,
+        )
+        .bind(alert_id)
+        .bind(project_id)
+        .bind(title)
+        .bind(alert_state_id)
+        .bind(alert_sev_id)
+        .bind(number)
+        .bind(format!("AL-{number}"))
+        .execute(&pool)
+        .await?;
+        alert_ids.push(alert_id.to_string());
+    }
     let line_key = format!(
         "episode-members-added-post:line:Alert:{}",
         episode_id.to_string().to_lowercase()
@@ -721,9 +741,9 @@ async fn record_created_follow_up_consumer_handles_all_three_job_types() -> Test
     let _: i64 = valkey
         .client()
         .eval(
-            "return redis.call('ZADD', KEYS[1], 1, ARGV[1], 2, ARGV[2])",
+            "return redis.call('ZADD', KEYS[1], 1, ARGV[1], 2, ARGV[2], 3, ARGV[3])",
             vec![line_key.as_str()],
-            vec!["alert-member-1", "alert-member-2"],
+            vec![alert_ids[0].as_str(), alert_ids[1].as_str(), "not-an-alert"],
         )
         .await?;
 
@@ -756,18 +776,13 @@ async fn record_created_follow_up_consumer_handles_all_three_job_types() -> Test
     .bind(episode_id)
     .fetch_one(&pool)
     .await?;
-    assert!(
-        ep_feed.contains("2 alert(s)"),
-        "expected consolidated 2 alerts feed message, got {ep_feed}"
+    // Node's words: the alerts, each by its number and title.
+    assert_eq!(
+        ep_feed,
+        "**2 alerts** added to episode:\n\n- **Alert AL-1**: Disk full\n- **Alert AL-2**: CPU high"
     );
 
-    let last_added_set: bool = sqlx::query_scalar(
-        r#"SELECT "lastAlertAddedAt" IS NOT NULL FROM "AlertEpisode" WHERE "_id" = $1"#,
-    )
-    .bind(episode_id)
-    .fetch_one(&pool)
-    .await?;
-    assert!(last_added_set);
+    // When the alerts were added is the members' to write as they are created, as in Node.
 
     let remaining: Vec<String> = valkey
         .client()
