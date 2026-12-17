@@ -295,7 +295,8 @@ static PATTERNS: LazyLock<HashMap<&'static str, Regex>> = LazyLock::new(|| {
     compiled
 });
 
-/// A rule's pattern, compiled; `None` for one that does not compile.
+/// A rule's pattern, compiled; `None` for one that does not compile, or that no rule of the
+/// catalog uses (every rule's patterns are compiled from the catalog).
 pub(crate) fn rule_pattern(pattern: &'static str) -> Option<&'static Regex> {
     PATTERNS.get(pattern)
 }
@@ -443,13 +444,14 @@ mod tests {
             fields: vec![
                 ("old".to_string(), "  ".to_string()),
                 ("new".to_string(), "x".repeat(300)),
+                ("kind".to_string(), " Link ".to_string()),
             ],
             text: "up".to_string(),
             ..SyslogVendorExtraction::default()
         };
         const RULES: &[SyslogEventRule] = &[rule(
             NetworkEventType::InterfaceUp,
-            &[("new", FieldCondition::Matches("^x"))],
+            &[("kind", FieldCondition::OneOf(&["port", "LINK"]))],
             None,
             &[
                 (
