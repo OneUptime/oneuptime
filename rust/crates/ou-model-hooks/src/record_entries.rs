@@ -526,9 +526,11 @@ mod tests {
 
     #[test]
     fn an_entry_is_by_a_person_or_an_api_key() {
-        let mut props = InteractionProps::default();
-        props.api_key_id = Some("k".to_string());
-        props.api_key_name = Some("CI".to_string());
+        let mut props = InteractionProps {
+            api_key_id: Some("k".to_string()),
+            api_key_name: Some("CI".to_string()),
+            ..InteractionProps::default()
+        };
         let by_key = RecordEntry::new("IncidentUpdated", "x").made_by(Some(""), &props);
         assert_eq!(by_key.user_id, None);
         assert_eq!(by_key.api_key.api_key_name.as_deref(), Some("CI"));
