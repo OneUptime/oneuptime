@@ -1,0 +1,1033 @@
+//! The query shapes Data Observability reads a PostgreSQL or MySQL database with: every
+//! statement there is, and nothing else (Node's `Common/Utils/DataObservability/DatabaseAgent/
+//! DatabaseAgentStatements.ts` at `9d77202ce4e`).
+//!
+//! - the catalog: tables and views with their row estimates, sizes and read and write
+//!   counters, their columns, how long the counters have counted, which views select from
+//!   which tables, and how busy the server is - fixed statements, whose only value is a limit;
+//! - a check: one aggregate over one table of the catalog, built here from its type and the
+//!   names it reads, each name quoted as the engine quotes a name and every value it compares
+//!   with bound - or, where the agent's owner turned it on, the person's own Custom SQL,
+//!   wrapped so that only its rows are counted or limited;
+//! - a freshness column: the newest value of one column of one table.
+//!
+//! OneUptime's workers read the catalog with these same statements, and their checks come out
+//! of the server's builder as exactly the statements built here.
+
+use crate::check_types::{
+    is_column_check_type, is_query_check_type, is_sampleable_check_type, AVERAGE, CUSTOM_SQL,
+    DISTINCT_COUNT, DUPLICATE_PERCENT, FAILING_ROWS, FORMAT_MISMATCH_PERCENT, INVALID_PERCENT,
+    MAXIMUM, MAX_ACCEPTED_VALUES, MAX_SEGMENTS_PER_CHECK, MINIMUM, NULL_PERCENT, ORPHAN_COUNT,
+    ROW_COUNT, SUM,
+};
+use crate::js::{js_trim, utf16_len, utf16_prefix};
+use crate::work::{
+    DatabaseAgentCheck, DatabaseAgentEngine, DatabaseAgentFreshnessRead,
+    DATABASE_AGENT_MAX_CUSTOM_SQL_LENGTH, DATABASE_AGENT_MAX_IDENTIFIER_LENGTH,
+    DATABASE_AGENT_MAX_PATTERN_LENGTH, DATABASE_AGENT_MAX_VALUE_LENGTH,
+};
+use std::collections::{HashMap, HashSet};
+
+/// The alias a check's value is read under.
+pub const DATABASE_AGENT_VALUE_ALIAS: &str = "value";
+
+/// Why a check was not run, in a sentence (`DatabaseAgentRefusal`).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct DatabaseAgentRefusal(pub String);
+
+fn refuse<T>(message: impl Into<String>) -> Result<T, DatabaseAgentRefusal> {
+    Err(DatabaseAgentRefusal(message.into()))
+}
+
+/// Why a Custom SQL check does not run on an agent whose owner did not turn it on.
+pub const CUSTOM_SQL_OFF_REFUSAL: &str = "This Database Agent runs no Custom SQL: its owner has not turned it on (ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true in its environment). The check's other types run as usual.";
+
+// ---------------------------------------------------------------------------
+// The catalog
+// ---------------------------------------------------------------------------
+
+/// The relations a PostgreSQL catalog read lists: tables, views, partitioned and foreign tables.
+pub const POSTGRES_RELATION_FILTER: &str = r"c.relkind IN ('r', 'v', 'm', 'p', 'f')
+      AND NOT c.relispartition
+      AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+      AND n.nspname NOT LIKE 'pg\_toast%'
+      AND n.nspname NOT LIKE 'pg\_temp\_%'";
+
+/// Every relation with its row estimate, size and read and write counters, at most `$1` of
+/// them. Sizing every relation is the costly part, so a read that fails with sizes is tried
+/// once more without them.
+pub fn postgres_tables_sql(with_sizes: bool) -> String {
+    let size = if with_sizes {
+        "CASE
+          WHEN c.relkind = 'p' THEN (
+            SELECT SUM(pg_catalog.pg_total_relation_size(i.inhrelid))
+            FROM pg_catalog.pg_inherits i WHERE i.inhparent = c.oid)
+          WHEN c.relkind IN ('r', 'm') THEN pg_catalog.pg_total_relation_size(c.oid)
+          ELSE NULL
+        END::bigint"
+    } else {
+        "NULL::bigint"
+    };
+    format!(
+        "SELECT n.nspname AS table_schema, c.relname AS table_name, c.relkind AS relkind,
+        CASE
+          WHEN c.relkind = 'p' THEN (
+            SELECT SUM(GREATEST(COALESCE(cs.n_live_tup, child.reltuples), 0))
+            FROM pg_catalog.pg_inherits i
+            JOIN pg_catalog.pg_class child ON child.oid = i.inhrelid
+            LEFT JOIN pg_catalog.pg_stat_user_tables cs ON cs.relid = child.oid
+            WHERE i.inhparent = c.oid)
+          WHEN c.relkind IN ('r', 'm') THEN GREATEST(COALESCE(s.n_live_tup, c.reltuples), 0)
+          ELSE NULL
+        END::bigint AS estimated_rows,
+        {size} AS size_bytes,
+        CASE
+          WHEN c.relkind = 'p' THEN (
+            SELECT SUM(COALESCE(cs.n_tup_ins, 0) + COALESCE(cs.n_tup_upd, 0) + COALESCE(cs.n_tup_del, 0))
+            FROM pg_catalog.pg_inherits i
+            JOIN pg_catalog.pg_stat_user_tables cs ON cs.relid = i.inhrelid
+            WHERE i.inhparent = c.oid)
+          WHEN c.relkind IN ('r', 'm') AND s.relid IS NOT NULL
+            THEN COALESCE(s.n_tup_ins, 0) + COALESCE(s.n_tup_upd, 0) + COALESCE(s.n_tup_del, 0)
+          ELSE NULL
+        END::bigint AS write_count,
+        CASE
+          WHEN c.relkind = 'p' THEN (
+            SELECT SUM(COALESCE(cs.seq_scan, 0) + COALESCE(cs.idx_scan, 0))
+            FROM pg_catalog.pg_inherits i
+            JOIN pg_catalog.pg_stat_user_tables cs ON cs.relid = i.inhrelid
+            WHERE i.inhparent = c.oid)
+          WHEN c.relkind IN ('r', 'm') AND s.relid IS NOT NULL
+            THEN COALESCE(s.seq_scan, 0) + COALESCE(s.idx_scan, 0)
+          ELSE NULL
+        END::bigint AS read_count
+      FROM pg_catalog.pg_class c
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      LEFT JOIN pg_catalog.pg_stat_user_tables s ON s.relid = c.oid
+      WHERE {POSTGRES_RELATION_FILTER}
+      ORDER BY n.nspname, c.relname
+      LIMIT $1"
+    )
+}
+
+/// Whether the server is a read replica.
+pub const POSTGRES_RECOVERY_SQL: &str = "SELECT pg_catalog.pg_is_in_recovery() AS in_recovery";
+
+/// How long the counters have counted: since the database's statistics were reset or, before
+/// PostgreSQL 15, the server started - the later of the two.
+pub const POSTGRES_STATS_RESET_SQL: &str = "SELECT EXTRACT(EPOCH FROM (now() - GREATEST(COALESCE(d.stats_reset, pg_catalog.pg_postmaster_start_time()), pg_catalog.pg_postmaster_start_time())))::bigint AS seconds
+          FROM pg_catalog.pg_stat_database d WHERE d.datname = pg_catalog.current_database()";
+
+/// Every column of every relation listed, at most `$1` of them.
+pub fn postgres_columns_sql() -> String {
+    format!(
+        "SELECT n.nspname AS table_schema, c.relname AS table_name, a.attname AS column_name,
+          pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type,
+          NOT a.attnotnull AS is_nullable, a.attnum AS ordinal_position
+        FROM pg_catalog.pg_attribute a
+        JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE a.attnum > 0 AND NOT a.attisdropped
+          AND {POSTGRES_RELATION_FILTER}
+        ORDER BY n.nspname, c.relname, a.attnum
+        LIMIT $1"
+    )
+}
+
+/// A view's tables, PostgreSQL's and Redshift's alike: its rewrite rule depends on each table
+/// and view it selects from (`pg_depend`). At most `$1`.
+pub fn postgres_view_lineage_sql(schema_filter: &str) -> String {
+    format!(
+        r"SELECT DISTINCT sn.nspname AS upstream_schema, sc.relname AS upstream_table,
+      vn.nspname AS downstream_schema, vc.relname AS downstream_table
+    FROM pg_catalog.pg_depend d
+    JOIN pg_catalog.pg_rewrite r ON r.oid = d.objid
+    JOIN pg_catalog.pg_class vc ON vc.oid = r.ev_class
+    JOIN pg_catalog.pg_namespace vn ON vn.oid = vc.relnamespace
+    JOIN pg_catalog.pg_class sc ON sc.oid = d.refobjid
+    JOIN pg_catalog.pg_namespace sn ON sn.oid = sc.relnamespace
+    WHERE vc.relkind IN ('v', 'm')
+      AND sc.relkind IN ('r', 'p', 'v', 'm', 'f')
+      AND sc.oid <> vc.oid
+      AND vn.nspname {schema_filter}
+      AND vn.nspname NOT LIKE 'pg\_%'
+    ORDER BY 3, 4, 1, 2
+    LIMIT $1"
+    )
+}
+
+/// PostgreSQL's view lineage, every schema but the system's.
+pub fn postgres_view_lineage_sql_default() -> String {
+    postgres_view_lineage_sql("NOT IN ('pg_catalog', 'information_schema')")
+}
+
+/// Half of its connections working at once is a server a check should leave alone.
+pub const POSTGRES_BUSY_SQL: &str = "SELECT COUNT(*) FILTER (WHERE state = 'active' AND pid <> pg_catalog.pg_backend_pid()) AS active,
+        pg_catalog.current_setting('max_connections')::int AS max_connections
+       FROM pg_catalog.pg_stat_activity";
+
+/// MySQL's system schemas.
+pub const MYSQL_SCHEMA_FILTER: &str =
+    "NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')";
+
+/// Every table and view of the session's database (or every database), at most `?`.
+pub fn mysql_tables_sql() -> String {
+    format!(
+        "SELECT TABLE_SCHEMA AS table_schema, TABLE_NAME AS table_name, TABLE_TYPE AS table_type,
+          TABLE_ROWS AS estimated_rows,
+          CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN COALESCE(DATA_LENGTH, 0) + COALESCE(INDEX_LENGTH, 0) ELSE NULL END AS size_bytes,
+          CASE WHEN UPDATE_TIME IS NULL THEN NULL ELSE TIMESTAMPDIFF(SECOND, UPDATE_TIME, NOW()) END AS seconds_since_change
+        FROM information_schema.TABLES
+        WHERE TABLE_SCHEMA {MYSQL_SCHEMA_FILTER}
+          AND (DATABASE() IS NULL OR TABLE_SCHEMA = DATABASE())
+        ORDER BY TABLE_SCHEMA, TABLE_NAME
+        LIMIT ?"
+    )
+}
+
+/// Each table's write and read counters, from `performance_schema`.
+pub fn mysql_counters_sql() -> String {
+    format!(
+        "SELECT OBJECT_SCHEMA AS table_schema, OBJECT_NAME AS table_name,
+            COUNT_INSERT + COUNT_UPDATE + COUNT_DELETE AS write_count,
+            COUNT_READ AS read_count
+          FROM performance_schema.table_io_waits_summary_by_table
+          WHERE OBJECT_TYPE = 'TABLE'
+            AND OBJECT_SCHEMA {MYSQL_SCHEMA_FILTER}
+            AND (DATABASE() IS NULL OR OBJECT_SCHEMA = DATABASE())"
+    )
+}
+
+/// `performance_schema` counts since the server started.
+pub const MYSQL_UPTIME_SQL: &str = "SELECT VARIABLE_VALUE AS seconds FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Uptime'";
+
+/// Every column of every table listed, at most `?`.
+pub fn mysql_columns_sql() -> String {
+    format!(
+        "SELECT TABLE_SCHEMA AS table_schema, TABLE_NAME AS table_name, COLUMN_NAME AS column_name,
+          COLUMN_TYPE AS data_type, IS_NULLABLE AS is_nullable, ORDINAL_POSITION AS ordinal_position
+        FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA {MYSQL_SCHEMA_FILTER}
+          AND (DATABASE() IS NULL OR TABLE_SCHEMA = DATABASE())
+        ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION
+        LIMIT ?"
+    )
+}
+
+/// Each view's tables (MySQL 8.0.13 and later; MariaDB keeps none), at most `?`.
+pub fn mysql_view_lineage_sql() -> String {
+    format!(
+        "SELECT VIEW_SCHEMA AS downstream_schema, VIEW_NAME AS downstream_table,
+            TABLE_SCHEMA AS upstream_schema, TABLE_NAME AS upstream_table
+          FROM information_schema.VIEW_TABLE_USAGE
+          WHERE VIEW_SCHEMA {MYSQL_SCHEMA_FILTER}
+            AND (DATABASE() IS NULL OR VIEW_SCHEMA = DATABASE())
+          ORDER BY VIEW_SCHEMA, VIEW_NAME, TABLE_SCHEMA, TABLE_NAME
+          LIMIT ?"
+    )
+}
+
+/// How many of MySQL's threads run.
+pub const MYSQL_THREADS_RUNNING_SQL: &str = "SHOW GLOBAL STATUS LIKE 'Threads_running'";
+/// How many connections MySQL allows.
+pub const MYSQL_MAX_CONNECTIONS_SQL: &str = "SELECT @@max_connections AS max_connections";
+
+// ---------------------------------------------------------------------------
+// A check
+// ---------------------------------------------------------------------------
+
+/// The one statement a check runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseAgentStatement {
+    /// The SQL.
+    pub sql: String,
+    /// Its parameters, in order, for the engine's placeholders: `$1` (PostgreSQL), `?` (MySQL).
+    pub params: Vec<String>,
+    /// Whether it reads one row per segment.
+    pub is_segmented: bool,
+}
+
+/// `quoteDatabaseAgentIdentifier`: a name as the engine quotes one - a name is data, never SQL.
+pub fn quote_identifier(
+    engine: DatabaseAgentEngine,
+    name: &str,
+) -> Result<String, DatabaseAgentRefusal> {
+    if name.is_empty()
+        || utf16_len(name) > DATABASE_AGENT_MAX_IDENTIFIER_LENGTH
+        || name.contains('\0')
+    {
+        return refuse(format!(
+            "\"{}\" is not a name a check can read.",
+            utf16_prefix(name, 50)
+        ));
+    }
+    Ok(match engine {
+        DatabaseAgentEngine::Mysql => format!("`{}`", name.replace('`', "``")),
+        DatabaseAgentEngine::Postgresql => format!("\"{}\"", name.replace('"', "\"\"")),
+    })
+}
+
+/// `getDatabaseAgentTableReference`: MySQL's schema is its database; the session's database is
+/// the store's.
+pub fn table_reference(
+    engine: DatabaseAgentEngine,
+    schema_name: &str,
+    table_name: &str,
+) -> Result<String, DatabaseAgentRefusal> {
+    if schema_name.is_empty() {
+        quote_identifier(engine, table_name)
+    } else {
+        Ok(format!(
+            "{}.{}",
+            quote_identifier(engine, schema_name)?,
+            quote_identifier(engine, table_name)?
+        ))
+    }
+}
+
+fn placeholder(engine: DatabaseAgentEngine, index: usize) -> String {
+    match engine {
+        DatabaseAgentEngine::Mysql => "?".to_string(),
+        DatabaseAgentEngine::Postgresql => format!("${index}"),
+    }
+}
+
+fn as_text(engine: DatabaseAgentEngine, expression: &str) -> String {
+    match engine {
+        DatabaseAgentEngine::Mysql => format!("CAST({expression} AS CHAR)"),
+        DatabaseAgentEngine::Postgresql => format!("CAST({expression} AS TEXT)"),
+    }
+}
+
+fn as_number(engine: DatabaseAgentEngine, expression: &str) -> String {
+    match engine {
+        DatabaseAgentEngine::Mysql => format!("({expression}) + 0"),
+        DatabaseAgentEngine::Postgresql => format!("CAST({expression} AS DOUBLE PRECISION)"),
+    }
+}
+
+fn require_column(check: &DatabaseAgentCheck) -> Result<&str, DatabaseAgentRefusal> {
+    match check.column_name.as_deref() {
+        Some(column) if !column.is_empty() => Ok(column),
+        _ => refuse(format!("A {} check needs a column.", check.check_type)),
+    }
+}
+
+/// The rows an Invalid Percent or a Format Mismatch Percent check counts.
+fn violation(
+    engine: DatabaseAgentEngine,
+    check: &DatabaseAgentCheck,
+    params: &mut Vec<String>,
+) -> Result<String, DatabaseAgentRefusal> {
+    let column = quote_identifier(engine, require_column(check)?)?;
+    if check.check_type == INVALID_PERCENT {
+        let values: Vec<&String> = check
+            .accepted_values
+            .iter()
+            .flatten()
+            .take(MAX_ACCEPTED_VALUES)
+            .collect();
+        if values.is_empty() {
+            return refuse("An Invalid Percent check needs at least one accepted value.");
+        }
+        let placeholders: Vec<String> = values
+            .into_iter()
+            .map(|value| {
+                params.push(utf16_prefix(value, DATABASE_AGENT_MAX_VALUE_LENGTH).to_string());
+                placeholder(engine, params.len())
+            })
+            .collect();
+        return Ok(format!(
+            "{column} IS NOT NULL AND {} NOT IN ({})",
+            as_text(engine, &column),
+            placeholders.join(", ")
+        ));
+    }
+    let pattern = utf16_prefix(
+        check.pattern.as_deref().unwrap_or_default(),
+        DATABASE_AGENT_MAX_PATTERN_LENGTH,
+    );
+    if pattern.is_empty() {
+        return refuse("A Format Mismatch Percent check needs a pattern.");
+    }
+    params.push(pattern.to_string());
+    let mismatch = match engine {
+        DatabaseAgentEngine::Mysql => format!(
+            "{} NOT REGEXP {}",
+            as_text(engine, &column),
+            placeholder(engine, params.len())
+        ),
+        DatabaseAgentEngine::Postgresql => format!(
+            "{} !~ {}",
+            as_text(engine, &column),
+            placeholder(engine, params.len())
+        ),
+    };
+    Ok(format!("{column} IS NOT NULL AND {mismatch}"))
+}
+
+/// A number as JavaScript writes it in a template string (`${percent / 100}`).
+pub fn js_number_text(value: f64) -> String {
+    if value.is_finite() && value.fract() == 0.0 && value.abs() < 1e21 {
+        format!("{}", value as i64)
+    } else if value.is_finite() {
+        // The shortest text that reads back as the number, as JavaScript writes it between
+        // 1e-6 and 1e21: a share of the rows a check samples is always within.
+        format!("{value}")
+    } else if value.is_nan() {
+        "NaN".to_string()
+    } else if value > 0.0 {
+        "Infinity".to_string()
+    } else {
+        "-Infinity".to_string()
+    }
+}
+
+struct Sample {
+    from: String,
+    where_clause: Option<String>,
+}
+
+/// Reading a share of a table's rows, the engine's own way: PostgreSQL skips whole pages;
+/// MySQL has only a filter on a random number.
+fn sample_of(engine: DatabaseAgentEngine, table: &str, percent: Option<f64>) -> Sample {
+    match percent {
+        Some(percent) if percent > 0.0 && percent < 100.0 => match engine {
+            DatabaseAgentEngine::Mysql => Sample {
+                from: table.to_string(),
+                where_clause: Some(format!("RAND() < {}", js_number_text(percent / 100.0))),
+            },
+            DatabaseAgentEngine::Postgresql => Sample {
+                from: format!("{table} TABLESAMPLE SYSTEM ({})", js_number_text(percent)),
+                where_clause: None,
+            },
+        },
+        _ => Sample {
+            from: table.to_string(),
+            where_clause: None,
+        },
+    }
+}
+
+/// A value of the check's own: one aggregate over the table's rows.
+fn value_expression(
+    engine: DatabaseAgentEngine,
+    check: &DatabaseAgentCheck,
+    params: &mut Vec<String>,
+) -> Result<String, DatabaseAgentRefusal> {
+    if check.check_type == ROW_COUNT {
+        return Ok("COUNT(*)".to_string());
+    }
+    let column = quote_identifier(engine, require_column(check)?)?;
+    Ok(match check.check_type.as_str() {
+        NULL_PERCENT => format!(
+            "100.0 * SUM(CASE WHEN {column} IS NULL THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0)"
+        ),
+        DUPLICATE_PERCENT => format!(
+            "100.0 * (COUNT({column}) - COUNT(DISTINCT {column})) / NULLIF(COUNT({column}), 0)"
+        ),
+        DISTINCT_COUNT => format!("COUNT(DISTINCT {column})"),
+        MINIMUM => as_number(engine, &format!("MIN({column})")),
+        MAXIMUM => as_number(engine, &format!("MAX({column})")),
+        AVERAGE => format!("AVG({})", as_number(engine, &column)),
+        SUM => format!("COALESCE(SUM({}), 0)", as_number(engine, &column)),
+        INVALID_PERCENT | FORMAT_MISMATCH_PERCENT => format!(
+            "100.0 * SUM(CASE WHEN {} THEN 1 ELSE 0 END) / NULLIF(COUNT({column}), 0)",
+            violation(engine, check, params)?
+        ),
+        other => return refuse(format!("{other} is not a check on one column.")),
+    })
+}
+
+/// The rows of an Orphan Count check: a value with no row to refer to.
+fn orphans_of(
+    engine: DatabaseAgentEngine,
+    check: &DatabaseAgentCheck,
+    table: &str,
+) -> Result<(String, String), DatabaseAgentRefusal> {
+    let column = quote_identifier(engine, require_column(check)?)?;
+    let (Some(reference_table), Some(reference_column)) = (
+        check
+            .reference_table_name
+            .as_deref()
+            .filter(|t| !t.is_empty()),
+        check
+            .reference_column_name
+            .as_deref()
+            .filter(|c| !c.is_empty()),
+    ) else {
+        return refuse("An Orphan Count check needs the table and column it refers to.");
+    };
+    let reference = table_reference(
+        engine,
+        check.reference_schema_name.as_deref().unwrap_or_default(),
+        reference_table,
+    )?;
+    let reference_column = quote_identifier(engine, reference_column)?;
+    Ok((
+        format!("{table} AS checked LEFT JOIN {reference} AS referenced ON checked.{column} = referenced.{reference_column}"),
+        format!("checked.{column} IS NOT NULL AND referenced.{reference_column} IS NULL"),
+    ))
+}
+
+fn with_segments(
+    engine: DatabaseAgentEngine,
+    value: &str,
+    from: &str,
+    where_clause: Option<&str>,
+    segment: &str,
+) -> String {
+    let where_text = where_clause
+        .map(|w| format!(" WHERE {w}"))
+        .unwrap_or_default();
+    format!(
+        "SELECT {} AS segment, {value} AS value FROM {from}{where_text} GROUP BY {segment} ORDER BY COUNT(*) DESC LIMIT {MAX_SEGMENTS_PER_CHECK}",
+        as_text(engine, segment)
+    )
+}
+
+/// The words a read never needs: each changes data, or runs something that could (and any
+/// word that starts `xp_` or `sp_`).
+const WRITE_WORDS: [&str; 29] = [
+    "insert",
+    "update",
+    "delete",
+    "merge",
+    "drop",
+    "alter",
+    "create",
+    "truncate",
+    "grant",
+    "revoke",
+    "exec",
+    "execute",
+    "call",
+    "copy",
+    "into",
+    "commit",
+    "rollback",
+    "begin",
+    "set",
+    "do",
+    "savepoint",
+    "prepare",
+    "deallocate",
+    "outfile",
+    "dumpfile",
+    "openrowset",
+    "openquery",
+    "opendatasource",
+    "openxml",
+];
+
+fn is_word_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+/// The ASCII words of `text`, as `\b...\b` in a JavaScript regular expression without the
+/// `u` flag sees them: maximal runs of `[A-Za-z0-9_]`, with where each starts.
+pub fn ascii_words(text: &str) -> Vec<(usize, &str)> {
+    let bytes = text.as_bytes();
+    let mut words = Vec::new();
+    let mut start: Option<usize> = None;
+    for (index, byte) in bytes.iter().enumerate() {
+        match (is_word_byte(*byte), start) {
+            (true, None) => start = Some(index),
+            (false, Some(at)) => {
+                words.push((at, &text[at..index]));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(at) = start {
+        words.push((at, &text[at..]));
+    }
+    words
+}
+
+/// `WRITE_WORDS.test(text)`: whether `text` holds a word that changes data or runs something.
+pub fn holds_write_word(text: &str) -> bool {
+    ascii_words(text).into_iter().any(|(_, word)| {
+        let lower = word.to_ascii_lowercase();
+        WRITE_WORDS.contains(&lower.as_str())
+            || ((lower.starts_with("xp_") || lower.starts_with("sp_")) && lower.len() > 3)
+    })
+}
+
+/// `READ_START.test(text)`: whether `text` starts with SELECT or WITH.
+pub fn starts_as_read(text: &str) -> bool {
+    let trimmed_start = text.trim_start_matches(crate::js::is_js_white_space);
+    let offset = text.len() - trimmed_start.len();
+    ascii_words(text).first().is_some_and(|(at, word)| {
+        *at == offset && matches!(word.to_ascii_lowercase().as_str(), "select" | "with")
+    })
+}
+
+/// `text.trim().replace(/;\s*$/, "")`: the trimmed text without its last semicolon.
+pub fn without_trailing_semicolon(text: &str) -> &str {
+    let trimmed = js_trim(text);
+    trimmed.strip_suffix(';').unwrap_or(trimmed)
+}
+
+const WRITE_REFUSAL: &str =
+    "The query may only read: it holds a word that changes data or runs something.";
+
+/// A literal or quoted name's body, from the quote at `at`: where it ends, past its closing
+/// quote, or none when it never closes. A doubled quote is one quote of the body.
+fn skip_quoted(chars: &[char], at: usize, quote: char) -> Option<usize> {
+    let mut i = at + 1;
+    while i < chars.len() {
+        if chars[i] == quote && chars.get(i + 1) == Some(&quote) {
+            i += 2;
+            continue;
+        }
+        if chars[i] == quote {
+            return Some(i + 1);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// `stripAgentSqlCommentsAndLiterals`: one pass that blanks comments and string and identifier
+/// literals together, so quotes inside comments or comment openers inside strings cannot hide
+/// stacked statements or write keywords. What cannot be read safely is refused.
+pub fn strip_comments_and_literals(sql: &str, refusal: &str) -> Result<String, String> {
+    if sql.contains("\\'") || sql.contains("\\\"") {
+        return Err(refusal.to_string());
+    }
+    let chars: Vec<char> = sql.chars().collect();
+    let mut out = String::with_capacity(sql.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        let next = chars.get(i + 1).copied();
+        if ch == '-' && next == Some('-') {
+            out.push(' ');
+            i += 2;
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if ch == '/' && next == Some('*') {
+            if chars.get(i + 2) == Some(&'!') {
+                return Err(refusal.to_string());
+            }
+            out.push(' ');
+            i += 2;
+            let mut closed = false;
+            while i < chars.len() {
+                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+                    return Err(refusal.to_string());
+                }
+                if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                    i += 2;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                return Err(refusal.to_string());
+            }
+            continue;
+        }
+        if matches!(ch, '\'' | '"' | '`') {
+            out.push(ch);
+            out.push(ch);
+            match skip_quoted(&chars, i, ch) {
+                Some(end) => i = end,
+                None => return Err(refusal.to_string()),
+            }
+            continue;
+        }
+        out.push(ch);
+        i += 1;
+    }
+    Ok(out)
+}
+
+/// `checkDatabaseAgentCustomSql`: a custom query must be one SELECT (or WITH) - no second
+/// statement after a semicolon outside a string, and none of the words that change data. The
+/// read-only transaction it runs in is what stops a write; this says why a query was refused.
+pub fn check_custom_sql(value: &str) -> Result<String, DatabaseAgentRefusal> {
+    let sql = without_trailing_semicolon(value);
+    if sql.is_empty() {
+        return refuse("Write the query the check runs.");
+    }
+    if utf16_len(sql) > DATABASE_AGENT_MAX_CUSTOM_SQL_LENGTH {
+        return refuse(format!(
+            "The query is longer than {DATABASE_AGENT_MAX_CUSTOM_SQL_LENGTH} characters."
+        ));
+    }
+    let stripped = strip_comments_and_literals(sql, WRITE_REFUSAL).map_err(DatabaseAgentRefusal)?;
+    let without_strings = without_trailing_semicolon(&stripped);
+    if without_strings.contains(';') {
+        return refuse("The query must be one statement: nothing after a semicolon.");
+    }
+    if !starts_as_read(without_strings) {
+        return refuse("The query must read: start it with SELECT or WITH.");
+    }
+    if holds_write_word(without_strings) {
+        return refuse(WRITE_REFUSAL);
+    }
+    Ok(sql.to_string())
+}
+
+/// `buildDatabaseAgentCheckStatement`: the one statement a check runs, built on the agent.
+pub fn build_check_statement(
+    engine: DatabaseAgentEngine,
+    check: &DatabaseAgentCheck,
+    allows_custom_sql: bool,
+) -> Result<DatabaseAgentStatement, DatabaseAgentRefusal> {
+    let mut params = Vec::new();
+    let table = table_reference(engine, &check.schema_name, &check.table_name)?;
+    let segment = match check.segment_column.as_deref().filter(|s| !s.is_empty()) {
+        Some(column) => Some(quote_identifier(engine, column)?),
+        None => None,
+    };
+    if is_query_check_type(&check.check_type) && !allows_custom_sql {
+        return refuse(CUSTOM_SQL_OFF_REFUSAL);
+    }
+    if check.check_type == FAILING_ROWS {
+        return Ok(DatabaseAgentStatement {
+            sql: format!(
+                "SELECT COUNT(*) AS {DATABASE_AGENT_VALUE_ALIAS} FROM ({}) AS oneuptime_check",
+                check_custom_sql(check.custom_sql.as_deref().unwrap_or_default())?
+            ),
+            params,
+            is_segmented: false,
+        });
+    }
+    if check.check_type == CUSTOM_SQL {
+        let sql = check_custom_sql(check.custom_sql.as_deref().unwrap_or_default())?;
+        return Ok(DatabaseAgentStatement {
+            sql: format!("SELECT * FROM ({sql}) AS oneuptime_check LIMIT {MAX_SEGMENTS_PER_CHECK}"),
+            params,
+            is_segmented: check
+                .segment_column
+                .as_deref()
+                .is_some_and(|s| !s.is_empty()),
+        });
+    }
+    if check.check_type == ORPHAN_COUNT {
+        let (from, where_clause) = orphans_of(engine, check, &table)?;
+        if let Some(segment) = segment {
+            return Ok(DatabaseAgentStatement {
+                sql: with_segments(
+                    engine,
+                    "COUNT(*)",
+                    &from,
+                    Some(&where_clause),
+                    &format!("checked.{segment}"),
+                ),
+                params,
+                is_segmented: true,
+            });
+        }
+        return Ok(DatabaseAgentStatement {
+            sql: format!(
+                "SELECT COUNT(*) AS {DATABASE_AGENT_VALUE_ALIAS} FROM {from} WHERE {where_clause}"
+            ),
+            params,
+            is_segmented: false,
+        });
+    }
+    let value = value_expression(engine, check, &mut params)?;
+    let sample = sample_of(
+        engine,
+        &table,
+        if is_sampleable_check_type(&check.check_type) {
+            check.sample_percent
+        } else {
+            None
+        },
+    );
+    if let Some(segment) = segment {
+        return Ok(DatabaseAgentStatement {
+            sql: with_segments(
+                engine,
+                &value,
+                &sample.from,
+                sample.where_clause.as_deref(),
+                &segment,
+            ),
+            params,
+            is_segmented: true,
+        });
+    }
+    let where_text = sample
+        .where_clause
+        .map(|w| format!(" WHERE {w}"))
+        .unwrap_or_default();
+    Ok(DatabaseAgentStatement {
+        sql: format!(
+            "SELECT {value} AS {DATABASE_AGENT_VALUE_ALIAS} FROM {}{where_text}",
+            sample.from
+        ),
+        params,
+        is_segmented: false,
+    })
+}
+
+/// `buildDatabaseAgentFreshnessStatement`: the newest value of a table's freshness column.
+pub fn build_freshness_statement(
+    engine: DatabaseAgentEngine,
+    schema_name: &str,
+    table_name: &str,
+    column_name: &str,
+) -> Result<String, DatabaseAgentRefusal> {
+    Ok(format!(
+        "SELECT MAX({}) AS {DATABASE_AGENT_VALUE_ALIAS} FROM {}",
+        quote_identifier(engine, column_name)?,
+        table_reference(engine, schema_name, table_name)?
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// Judged against the catalog the agent has just read
+// ---------------------------------------------------------------------------
+
+/// The catalog as a check is judged against: each table's columns, by `"schema\0table"`;
+/// none where the column list was cut.
+pub type DatabaseAgentCatalog = HashMap<String, Option<HashSet<String>>>;
+
+/// `getDatabaseAgentCatalogKey`.
+pub fn catalog_key(schema_name: &str, table_name: &str) -> String {
+    format!("{schema_name}\u{0}{table_name}")
+}
+
+fn describe_table(schema_name: &str, table_name: &str) -> String {
+    if schema_name.is_empty() {
+        table_name.to_string()
+    } else {
+        format!("{schema_name}.{table_name}")
+    }
+}
+
+/// `getDatabaseAgentCheckRefusal`: why a check may not run here, or none when it may - every
+/// table it reads is one this collection listed, and every column one that table has.
+pub fn check_refusal(
+    check: &DatabaseAgentCheck,
+    catalog: &DatabaseAgentCatalog,
+    allows_custom_sql: bool,
+) -> Option<String> {
+    if is_query_check_type(&check.check_type) {
+        return (!allows_custom_sql).then(|| CUSTOM_SQL_OFF_REFUSAL.to_string());
+    }
+    let key = catalog_key(&check.schema_name, &check.table_name);
+    let Some(columns) = catalog.get(&key) else {
+        return Some(format!(
+            "The table {} is not in this database's catalog as the Database Agent read it, so the check was not run.",
+            describe_table(&check.schema_name, &check.table_name)
+        ));
+    };
+    let named = [
+        if is_column_check_type(&check.check_type) {
+            check.column_name.as_deref()
+        } else {
+            None
+        },
+        check.segment_column.as_deref(),
+    ];
+    for column in named.into_iter().flatten().filter(|c| !c.is_empty()) {
+        if let Some(columns) = columns {
+            if !columns.contains(column) {
+                return Some(format!(
+                    "The column {column} is not in {} as the Database Agent read it, so the check was not run.",
+                    describe_table(&check.schema_name, &check.table_name)
+                ));
+            }
+        }
+    }
+    if check.check_type == ORPHAN_COUNT {
+        let (Some(reference_table), Some(reference_column)) = (
+            check
+                .reference_table_name
+                .as_deref()
+                .filter(|t| !t.is_empty()),
+            check
+                .reference_column_name
+                .as_deref()
+                .filter(|c| !c.is_empty()),
+        ) else {
+            return Some(
+                "An Orphan Count check needs the table and column it refers to.".to_string(),
+            );
+        };
+        let reference_schema = check.reference_schema_name.as_deref().unwrap_or_default();
+        let Some(reference_columns) = catalog.get(&catalog_key(reference_schema, reference_table))
+        else {
+            return Some(format!(
+                "The table {} is not in this database's catalog as the Database Agent read it, so the check was not run.",
+                describe_table(reference_schema, reference_table)
+            ));
+        };
+        if let Some(reference_columns) = reference_columns {
+            if !reference_columns.contains(reference_column) {
+                return Some(format!(
+                    "The column {reference_column} is not in {} as the Database Agent read it, so the check was not run.",
+                    describe_table(reference_schema, reference_table)
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// `getDatabaseAgentFreshnessRefusal`.
+pub fn freshness_refusal(
+    read: &DatabaseAgentFreshnessRead,
+    catalog: &DatabaseAgentCatalog,
+) -> Option<String> {
+    let Some(columns) = catalog.get(&catalog_key(&read.schema_name, &read.table_name)) else {
+        return Some(format!(
+            "The table {} is not in this database's catalog as the Database Agent read it.",
+            describe_table(&read.schema_name, &read.table_name)
+        ));
+    };
+    match columns {
+        Some(columns) if !columns.contains(&read.column_name) => Some(format!(
+            "The column {} is not in {} as the Database Agent read it.",
+            read.column_name,
+            describe_table(&read.schema_name, &read.table_name)
+        )),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check(check_type: &str) -> DatabaseAgentCheck {
+        DatabaseAgentCheck {
+            check_id: "0b6b4fd3-4d3f-4f2e-9f43-6a1e2f3b4c5d".to_string(),
+            check_type: check_type.to_string(),
+            schema_name: "public".to_string(),
+            table_name: "orders".to_string(),
+            column_name: Some("status".to_string()),
+            segment_column: None,
+            accepted_values: None,
+            pattern: None,
+            reference_schema_name: None,
+            reference_table_name: None,
+            reference_column_name: None,
+            custom_sql: None,
+            sample_percent: None,
+        }
+    }
+
+    #[test]
+    fn checks_are_built_as_node_built_them() -> Result<(), DatabaseAgentRefusal> {
+        let pg = DatabaseAgentEngine::Postgresql;
+        let my = DatabaseAgentEngine::Mysql;
+        assert_eq!(
+            build_check_statement(pg, &check(ROW_COUNT), false)?.sql,
+            "SELECT COUNT(*) AS value FROM \"public\".\"orders\""
+        );
+        let mut invalid = check(INVALID_PERCENT);
+        invalid.accepted_values = Some(vec!["paid".to_string(), "open".to_string()]);
+        let built = build_check_statement(my, &invalid, false)?;
+        assert_eq!(
+            built.sql,
+            "SELECT 100.0 * SUM(CASE WHEN `status` IS NOT NULL AND CAST(`status` AS CHAR) NOT IN (?, ?) THEN 1 ELSE 0 END) / NULLIF(COUNT(`status`), 0) AS value FROM `public`.`orders`"
+        );
+        assert_eq!(built.params, vec!["paid", "open"]);
+        let mut sampled = check(NULL_PERCENT);
+        sampled.sample_percent = Some(10.0);
+        sampled.segment_column = Some("region".to_string());
+        let built = build_check_statement(pg, &sampled, false)?;
+        assert_eq!(
+            built.sql,
+            "SELECT CAST(\"region\" AS TEXT) AS segment, 100.0 * SUM(CASE WHEN \"status\" IS NULL THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0) AS value FROM \"public\".\"orders\" TABLESAMPLE SYSTEM (10) GROUP BY \"region\" ORDER BY COUNT(*) DESC LIMIT 100"
+        );
+        assert!(built.is_segmented);
+        let mut my_sampled = check(AVERAGE);
+        my_sampled.sample_percent = Some(25.0);
+        assert_eq!(
+            build_check_statement(my, &my_sampled, false)?.sql,
+            "SELECT AVG((`status`) + 0) AS value FROM `public`.`orders` WHERE RAND() < 0.25"
+        );
+        let mut orphan = check(ORPHAN_COUNT);
+        orphan.reference_schema_name = Some("public".to_string());
+        orphan.reference_table_name = Some("customers".to_string());
+        orphan.reference_column_name = Some("id".to_string());
+        assert_eq!(
+            build_check_statement(pg, &orphan, false)?.sql,
+            "SELECT COUNT(*) AS value FROM \"public\".\"orders\" AS checked LEFT JOIN \"public\".\"customers\" AS referenced ON checked.\"status\" = referenced.\"id\" WHERE checked.\"status\" IS NOT NULL AND referenced.\"id\" IS NULL"
+        );
+        let mut custom = check(CUSTOM_SQL);
+        custom.custom_sql = Some("select count(*) from orders;".to_string());
+        assert_eq!(
+            build_check_statement(pg, &custom, false),
+            Err(DatabaseAgentRefusal(CUSTOM_SQL_OFF_REFUSAL.to_string()))
+        );
+        assert_eq!(
+            build_check_statement(pg, &custom, true)?.sql,
+            "SELECT * FROM (select count(*) from orders) AS oneuptime_check LIMIT 100"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn custom_sql_reads_or_is_refused() {
+        assert!(check_custom_sql("WITH a AS (SELECT 1) SELECT * FROM a").is_ok());
+        assert!(check_custom_sql("select 'drop table x' as v").is_ok());
+        for refused in [
+            "",
+            "select 1; drop table x",
+            "delete from orders",
+            "select * into x from y",
+            "select 1 -- '\n; drop",
+            "/*! drop */ select 1",
+            "select 'it\\'s'",
+            "select xp_cmdshell",
+            "(select 1)",
+            "select 'unclosed",
+        ] {
+            assert!(check_custom_sql(refused).is_err(), "{refused}");
+        }
+        assert_eq!(
+            check_custom_sql("select * into x from y")
+                .err()
+                .map(|r| r.0),
+            Some(WRITE_REFUSAL.to_string())
+        );
+        assert_eq!(
+            check_custom_sql("update").err().map(|r| r.0),
+            Some("The query must read: start it with SELECT or WITH.".to_string())
+        );
+    }
+
+    #[test]
+    fn checks_are_judged_against_the_catalog_read() {
+        let mut catalog = DatabaseAgentCatalog::new();
+        catalog.insert(
+            catalog_key("public", "orders"),
+            Some(["status".to_string()].into_iter().collect()),
+        );
+        catalog.insert(catalog_key("public", "wide"), None);
+        assert_eq!(check_refusal(&check(NULL_PERCENT), &catalog, false), None);
+        let mut gone = check(NULL_PERCENT);
+        gone.column_name = Some("email".to_string());
+        assert_eq!(
+            check_refusal(&gone, &catalog, false).as_deref(),
+            Some("The column email is not in public.orders as the Database Agent read it, so the check was not run.")
+        );
+        let mut wide = check(NULL_PERCENT);
+        wide.table_name = "wide".to_string();
+        wide.column_name = Some("anything".to_string());
+        assert_eq!(check_refusal(&wide, &catalog, false), None);
+        let mut missing = check(ROW_COUNT);
+        missing.table_name = "nope".to_string();
+        assert!(check_refusal(&missing, &catalog, false).is_some());
+        assert_eq!(
+            check_refusal(&check(CUSTOM_SQL), &catalog, false).as_deref(),
+            Some(CUSTOM_SQL_OFF_REFUSAL)
+        );
+    }
+}

@@ -423,16 +423,57 @@ const DEFAULT_LOG_SESSION_DURATION_MINUTES: i32 = 30;
 /// Stale grace window after a requested session expires or an active session ends (15 minutes).
 const STALE_SESSION_GRACE_MINUTES: i64 = 15;
 
+/// What a data pipeline OneUptime records for the first time is handed to: the app hands the
+/// store one that applies the project's data pipeline owner rules to it, as Node's
+/// `DataPipelineService.onCreateSuccess` did (#9527, #14522).
+#[async_trait]
+pub trait DataPipelineFirstSeen: Send + Sync + std::fmt::Debug {
+    /// The pipeline `pipeline_id` of `project_id` was recorded just now.
+    async fn first_seen(&self, project_id: &str, pipeline_id: &str);
+}
+
 /// Production PostgreSQL implementation of [`SecondaryFeedStore`].
 #[derive(Debug, Clone)]
 pub struct PgSecondaryFeedStore {
     pool: PgPool,
+    /// What a pipeline recorded for the first time is handed to: its project's owner rules.
+    first_seen: Option<Arc<dyn DataPipelineFirstSeen>>,
 }
 
 impl PgSecondaryFeedStore {
     /// Creates a new PostgreSQL secondary feed store.
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            first_seen: None,
+        }
+    }
+
+    /// The same, handing each pipeline it records for the first time to `first_seen`.
+    pub fn with_data_pipeline_first_seen(
+        mut self,
+        first_seen: Arc<dyn DataPipelineFirstSeen>,
+    ) -> Self {
+        self.first_seen = Some(first_seen);
+        self
+    }
+
+    /// Hands the pipeline `pipeline_id`, recorded just now, to [`DataPipelineFirstSeen`]: in
+    /// the background, so its owner rules never hold up, or fail, the event that named it, as
+    /// in Node.
+    async fn pipeline_first_seen(&self, project_id: &str, pipeline_id: Uuid) {
+        let Some(first_seen) = self.first_seen.clone() else {
+            return;
+        };
+        let project_id = project_id.to_string();
+        let pipeline_id = pipeline_id.to_string();
+        let first_seen = async move { first_seen.first_seen(&project_id, &pipeline_id).await };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(first_seen);
+            }
+            Err(_) => first_seen.await,
+        }
     }
 
     /// Returns a reference to the PostgreSQL pool.
@@ -514,6 +555,7 @@ impl PgSecondaryFeedStore {
         .bind(at)
         .execute(&self.pool)
         .await?;
+        self.pipeline_first_seen(project_id, new_id).await;
         Ok(new_id)
     }
 

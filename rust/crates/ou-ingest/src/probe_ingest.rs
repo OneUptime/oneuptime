@@ -42,11 +42,14 @@ use ou_jobs::EnqueueJob;
 use ou_monitor::ingest_jobs::{
     ingest_job, jobs as ingest_jobs, PROBE_REPORTS_ONLY_ITS_OWN_RESULTS_MESSAGE,
 };
-use ou_monitor::probe_extras::{pending_work_feature, ProbeSchedulingMetrics};
+use ou_monitor::probe_extras::{
+    pending_work_feature, ProbeSchedulingLaneState, ProbeSchedulingMetrics,
+};
 use ou_monitor::probe_flow_syslog::{
     build_network_flow_v1_rows, build_probe_syslog_log_item_v3_rows,
     insert_network_flows_clickhouse, insert_syslog_rows_clickhouse, DEFAULT_SYSLOG_RETENTION_DAYS,
 };
+use ou_monitor::probe_refusal_alarm::SchedulingOutcome;
 use ou_monitor::probe_store::{
     claim_limit, monitors_due_header, read_synthetic_limit, reported_version_of,
     GlobalProbeRegistration, PgProbeStore, ProbeHeartbeat, ProbeStoreError, StoredProbe,
@@ -474,6 +477,31 @@ impl ProbeIngestState {
             scheduling_metrics: Arc::new(ProbeSchedulingMetrics::new("oneuptime-app")),
             network_device_poll_fetch_limit: DEFAULT_NETWORK_DEVICE_POLL_FETCH_LIMIT,
         }
+        .observing_scheduling_lanes()
+    }
+
+    /// Has the scheduling metrics report what the limiter's lanes hold
+    /// (`ProbeSchedulingMetrics.observe`): requests running, waiting, and the slots each
+    /// lane has, by Node's lane names.
+    fn observing_scheduling_lanes(self) -> Self {
+        let limiter = Arc::downgrade(&self.scheduling_limiter);
+        self.scheduling_metrics.observe(Arc::new(move |name: &str| {
+            let Some(lane) = ProbeSchedulingLane::ALL
+                .into_iter()
+                .find(|lane| lane.name() == name)
+            else {
+                return ProbeSchedulingLaneState::default();
+            };
+            limiter
+                .upgrade()
+                .map(|limiter| ProbeSchedulingLaneState {
+                    running: limiter.active_count(lane) as u64,
+                    waiting: limiter.waiting_count(lane) as u64,
+                    max_concurrent_requests: limiter.limits(lane).max_running as u64,
+                })
+                .unwrap_or_default()
+        }));
+        self
     }
 
     /// Serves probes from Node's probe tables.
@@ -514,7 +542,7 @@ impl ProbeIngestState {
     /// Attaches a [`ProbeSchedulingMetrics`] recorder.
     pub fn with_scheduling_metrics(mut self, metrics: ProbeSchedulingMetrics) -> Self {
         self.scheduling_metrics = Arc::new(metrics);
-        self
+        self.observing_scheduling_lanes()
     }
 
     /// Hands a probe at most `limit` network devices a fetch, and that many
@@ -1044,18 +1072,31 @@ async fn scheduling_slot(
     required_capability: &str,
     busy_answer: Value,
 ) -> Result<Option<SchedulingSlot>, Response> {
+    // From the first probe request this replica schedules, it writes its view for the
+    // others to read (`ProbeSchedulingFleetMetrics.ensurePublishing`).
+    state.scheduling_metrics.ensure_publishing();
     let asked_at = Instant::now();
     match state.scheduling_limiter.acquire(lane, probe_id).await {
         Ok(slot) => {
             state
                 .scheduling_metrics
                 .record_slot_wait(lane.name(), asked_at.elapsed().as_secs_f64() * 1000.0);
+            state.scheduling_metrics.note_outcome(
+                lane.name(),
+                SchedulingOutcome::Granted,
+                Some(probe_id),
+            );
             Ok(hold_until_answered(slot))
         }
         Err(refusal) => {
             state
                 .scheduling_metrics
                 .record_refusal(lane.name(), refusal.is_queue_full());
+            state.scheduling_metrics.note_outcome(
+                lane.name(),
+                SchedulingOutcome::Refused,
+                Some(probe_id),
+            );
             state.scheduling_limiter.note_busy(lane);
             if probe_has_capability(body, required_capability) {
                 return Err(json_error_with_retry_after(
@@ -1676,14 +1717,10 @@ async fn monitor_list(
     }
 
     if !claim.monitors.is_empty() {
-        let handed: Vec<(Option<DateTime<Utc>>, Option<i64>)> = claim
-            .monitors
-            .iter()
-            .map(|_| (Some(poll_started_at), None))
-            .collect();
+        // How late each monitor was handed out, past the time its interval made it due.
         state
             .scheduling_metrics
-            .record_monitors_handed_out(Utc::now(), &handed);
+            .record_monitors_handed_out(poll_started_at, &claim.handed_out);
     } else if let Some(next_at) = next_due {
         record_pending_work_hint(
             &state,
@@ -1735,7 +1772,7 @@ async fn monitor_test_list(
     )
     .await?;
     let now = Utc::now();
-    let (tests, withheld) = match &state.probe_store {
+    let (tests, withheld, asked_at) = match &state.probe_store {
         Some(store) => store
             .claim_monitor_tests_for_request(
                 &probe.id,
@@ -1744,7 +1781,7 @@ async fn monitor_test_list(
             )
             .await
             .map_err(|err| store_failure(&err))?,
-        None => (Vec::new(), Vec::new()),
+        None => (Vec::new(), Vec::new(), Vec::new()),
     };
 
     for report in &withheld {
@@ -1767,11 +1804,11 @@ async fn monitor_test_list(
         }
     }
 
-    if !tests.is_empty() {
-        let asked: Vec<DateTime<Utc>> = vec![now; tests.len()];
+    if !asked_at.is_empty() {
+        // How long each test waited for a probe, from when someone asked for it.
         state
             .scheduling_metrics
-            .record_monitor_tests_handed_out(Utc::now(), &asked);
+            .record_monitor_tests_handed_out(now, &asked_at);
     }
 
     Ok((StatusCode::OK, Json(entity_list(tests))).into_response())
