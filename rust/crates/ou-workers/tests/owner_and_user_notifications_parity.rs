@@ -18,8 +18,9 @@ use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use ou_cache::LocalCacheBackend;
-use ou_config::EnvSource;
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_config::{EnvSource, DEFAULT_ENCRYPTION_SECRET};
+use ou_crypto::ENCRYPTED_VALUE_PREFIX;
+use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -1456,6 +1457,201 @@ async fn strict_project_call_sms_routing_auto_recharge_owner_warning_and_custom_
         "server-scoped CustomNotificationChannel must deliver without projectId filter error"
     );
     assert_eq!(custom_reqs.lock().len(), 1);
+    Ok(())
+}
+
+// ============================================================================
+// #14798: webhooks and custom channels keep their addresses encrypted at rest. They are posted
+// to, and the project's log keeps an address by its scheme and host alone
+// ============================================================================
+
+#[tokio::test]
+async fn webhooks_kept_encrypted_at_rest_are_posted_to_and_logged_by_their_host_alone() -> TestResult
+{
+    const SECRET: &str = "notifications-test-secret";
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project_id, user_id, _team_id) = seed_project_and_owner_member(
+        &pool,
+        "Webhooks",
+        "on-call@acme.test",
+        "Olive Oncall",
+        None,
+        None,
+    )
+    .await?;
+    let (receiver, received) = start_recording_http_server(StatusCode::OK, "{}").await?;
+    // Nothing listens there any more: its posts are refused.
+    let gone = {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        format!("http://{}", listener.local_addr()?)
+    };
+
+    // Saved through the service, as the API saves them.
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: SECRET.to_string(),
+            ..PgServiceConfig::default()
+        },
+    );
+    let root = InteractionProps::root();
+    for (table, row) in [
+        (
+            "UserWebhook",
+            json!({
+                "projectId": project_id.to_string(),
+                "userId": user_id.to_string(),
+                "name": "Phone bridge",
+                "webhookUrl": format!("{receiver}/person/secret-path"),
+                "secret": "signing-secret",
+            }),
+        ),
+        (
+            "UserWebhook",
+            json!({
+                "projectId": project_id.to_string(),
+                "userId": user_id.to_string(),
+                "name": "Gone",
+                "webhookUrl": format!("{gone}/gone/secret-path"),
+            }),
+        ),
+        (
+            "CustomNotificationChannel",
+            json!({
+                "name": "Pager bridge",
+                "transport": "http",
+                "webhookUrl": format!("{receiver}/channel/secret-path"),
+                "secret": "channel-secret",
+                "isEnabled": true,
+            }),
+        ),
+    ] {
+        let table = find_table(table).ok_or("table")?;
+        let row = row.as_object().cloned().ok_or("row")?;
+        service.create(table, row, &root, Vec::new()).await?;
+    }
+    let stored: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "webhookUrl" FROM "UserWebhook"
+           UNION ALL SELECT "webhookUrl" FROM "CustomNotificationChannel""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(stored.len(), 3);
+    assert!(stored
+        .iter()
+        .all(|address| address.starts_with(ENCRYPTED_VALUE_PREFIX)));
+    // One a release before stored as written, which no job has encrypted yet.
+    sqlx::query(
+        r#"INSERT INTO "UserWebhook" ("_id", "projectId", "userId", "name", "webhookUrl", "version")
+           VALUES ($1, $2, $3, 'From before', $4, 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(user_id)
+    .bind(format!("{receiver}/before/secret-path"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserNotificationSetting"
+           ("_id", "projectId", "userId", "eventType", "alertByEmail", "alertByWebhook", "alertByCustomChannel", "version")
+           VALUES ($1, $2, $3, $4, FALSE, TRUE, TRUE, 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(user_id)
+    .bind(EVENT_INCIDENT_STATE_CHANGED)
+    .execute(&pool)
+    .await?;
+
+    let mut env = EnvSource::new();
+    env.set("ENCRYPTION_SECRET", SECRET);
+    let dispatcher = ChannelDispatcher::new(pool.clone(), None, &env, false, "http://localhost")
+        .with_ssrf_policy(SsrfPolicy {
+            allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+            ..SsrfPolicy::default()
+        });
+    let summary = UserNotificationService::new(dispatcher)
+        .send_user_notification(&SendUserNotificationRequest {
+            project_id,
+            user_id,
+            event_type: EVENT_INCIDENT_STATE_CHANGED.to_owned(),
+            channels: NotificationChannelsScope::All,
+            email_envelope: EmailEnvelope {
+                subject: "Incident Resolved".to_owned(),
+                is_subject_literal: true,
+                template_type: Some("SimpleMessage.hbs".to_owned()),
+                vars: Map::new(),
+                body: None,
+                language: None,
+            },
+            sms_message: "Incident Resolved".to_owned(),
+            call_message: "Incident Resolved".to_owned(),
+            push_title: "Incident Resolved".to_owned(),
+            push_body: "Resolved".to_owned(),
+            push_url: None,
+            whatsapp: None,
+            telegram_html: None,
+            workspace_markdown: None,
+            about: NotificationAbout {
+                project_id: Some(project_id),
+                user_id: Some(user_id),
+                ..NotificationAbout::default()
+            },
+        })
+        .await?;
+    assert_eq!((summary.succeeded, summary.failed), (3, 1));
+
+    let mut posted: Vec<String> = received
+        .lock()
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
+    posted.sort();
+    assert_eq!(
+        posted,
+        [
+            "/before/secret-path",
+            "/channel/secret-path",
+            "/person/secret-path"
+        ]
+    );
+
+    // Everyone who reads the project's notification logs reads these.
+    let logs: Vec<(String, String, String)> = sqlx::query_as(
+        r#"SELECT "webhookUrl", "status", "statusMessage" FROM "WebhookLog"
+           WHERE "projectId" = $1 ORDER BY "status", "createdAt""#,
+    )
+    .bind(project_id)
+    .fetch_all(&pool)
+    .await?;
+    let addresses: Vec<(&str, &str)> = logs
+        .iter()
+        .map(|(address, status, _)| (address.as_str(), status.as_str()))
+        .collect();
+    let (kept, kept_gone) = (format!("{receiver}/•••"), format!("{gone}/•••"));
+    assert_eq!(
+        addresses,
+        [
+            (kept_gone.as_str(), "Error"),
+            (kept.as_str(), "Success"),
+            (kept.as_str(), "Success")
+        ]
+    );
+    for (_, _, message) in &logs {
+        assert!(!message.contains("secret-path"), "{message}");
+    }
+
+    // An installation that never set ENCRYPTION_SECRET encrypts with Node's own key, and so
+    // reads with it.
+    let unset = EnvSource::new();
+    let dispatcher = ChannelDispatcher::new(pool, None, &unset, false, "http://localhost");
+    let address = "https://hooks.example.com/person/secret-path";
+    let stored = ou_crypto::encrypt(address, DEFAULT_ENCRYPTION_SECRET);
+    assert_eq!(
+        dispatcher.decrypt_secret(Some(stored)).as_deref(),
+        Some(address)
+    );
     Ok(())
 }
 

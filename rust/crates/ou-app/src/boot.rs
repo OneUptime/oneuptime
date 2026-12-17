@@ -17,10 +17,21 @@ use ou_runtime::{startup_gate_middleware, GateState, RuntimeState};
 /// What a boot step's run finishes with: what it did, or why it failed.
 pub type BootFuture = Pin<Box<dyn Future<Output = Result<String, String>> + Send>>;
 
+/// What a running boot step says it waits for, which `/status/ready` answers.
+#[derive(Debug, Clone)]
+pub struct BootProgress(RuntimeState);
+
+impl BootProgress {
+    /// The step waits for `what` now.
+    pub fn waits_for(&self, what: impl Into<String>) {
+        self.0.gate().set_waiting_for(what);
+    }
+}
+
 /// One thing the boot must finish, such as applying the schema migrations.
 pub struct BootStep {
     name: String,
-    run: Box<dyn Fn() -> BootFuture + Send + Sync>,
+    run: Box<dyn Fn(BootProgress) -> BootFuture + Send + Sync>,
 }
 
 impl BootStep {
@@ -31,9 +42,18 @@ impl BootStep {
         F: Fn() -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<String, String>> + Send + 'static,
     {
+        Self::saying(name, move |_| run())
+    }
+
+    /// [`Self::new`], for a step that says what it waits for as it runs.
+    pub fn saying<F, Fut>(name: impl Into<String>, run: F) -> Self
+    where
+        F: Fn(BootProgress) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<String, String>> + Send + 'static,
+    {
         Self {
             name: name.into(),
-            run: Box::new(move || Box::pin(run())),
+            run: Box::new(move |progress| Box::pin(run(progress))),
         }
     }
 
@@ -117,7 +137,7 @@ async fn run(steps: Vec<BootStep>, policy: BootPolicy, boot: Boot) {
         gate.set_waiting_for(step.name.clone());
         let mut wait = policy.first_retry;
         loop {
-            match (step.run)().await {
+            match (step.run)(BootProgress(boot.state.clone())).await {
                 Ok(report) => {
                     tracing::info!(step = %step.name, %report, "boot step finished");
                     break;
