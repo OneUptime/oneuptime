@@ -5,6 +5,10 @@
 //!   can fix the exception - an LLM provider it may use, a repository its code resolves to, a
 //!   Runner online to work in it (`TelemetryExceptionService.getAIFixReadiness`, the checks of
 //!   [`CodeFixReadiness`]);
+//! - `POST /telemetry-exception/create-ai-agent-task/{telemetryExceptionId}`: OneUptime AI put
+//!   to work on it - a fix, a regression test or better handling ([`ExceptionFixes::start`]);
+//! - `GET /telemetry-exception/get-ai-agent-task/{telemetryExceptionId}`: how the latest task
+//!   of each kind stands ([`ExceptionFixes::latest_tasks`]);
 //! - `POST /telemetry-exception/similar-ai-check/{telemetryExceptionId}`: OneUptime AI's
 //!   verdict on each similar exception - a duplicate, related or different, and why
 //!   (`ExceptionDuplicateChecker`). With none similar, no model is asked; asked again about the
@@ -35,6 +39,7 @@ use axum::routing::{get, post};
 use axum::{middleware, Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_ai::ai_context::{read_project_ai_context, with_project_ai_context};
+use ou_ai::code_fix::exception_fix::{read_task_type, ExceptionFixes, ExceptionToFix};
 use ou_ai::code_task::readiness::CodeFixReadiness;
 use ou_ai::telemetry_ai::digest::{
     build_exception_digest_prompt, parse_exception_digest_response, read_exception_ai_digest,
@@ -96,6 +101,13 @@ pub const AI_NO_ANSWER_MESSAGE: &str = "OneUptime AI did not return an answer. P
 /// An exception the reader may not read, or that is not there (`getAIFixReadinessAndRepository`).
 pub const TELEMETRY_EXCEPTION_NOT_FOUND_MESSAGE: &str = "Telemetry Exception not found";
 
+/// The same, of the exception whose tasks are asked for.
+pub const TELEMETRY_EXCEPTION_NOT_FOUND_OR_NO_ACCESS_MESSAGE: &str =
+    "Telemetry Exception not found (or you do not have access to it).";
+
+/// A server that starts no AI fixes.
+const NO_FIXES_MESSAGE: &str = "This OneUptime server starts no AI fixes of exceptions.";
+
 /// The table whose read permissions an exception's reader needs: the same as the
 /// exceptions' own (`TelemetryException`'s read access).
 const EXCEPTIONS_TABLE: &str = "ExceptionItemV3";
@@ -109,6 +121,7 @@ pub struct TelemetryExceptionAiState {
     products: ServerProducts,
     readiness: Arc<CodeFixReadiness>,
     answers: AnswerCache,
+    fixes: Option<ExceptionFixes>,
 }
 
 impl TelemetryExceptionAiState {
@@ -132,7 +145,21 @@ impl TelemetryExceptionAiState {
             products,
             readiness,
             answers,
+            fixes: None,
         }
+    }
+
+    /// Puts OneUptime AI to work on an exception with `fixes`, and reads how its tasks stand.
+    #[must_use]
+    pub fn with_fixes(mut self, fixes: ExceptionFixes) -> Self {
+        self.fixes = Some(fixes);
+        self
+    }
+
+    fn fixes(&self) -> Result<&ExceptionFixes, AiRouteError> {
+        self.fixes
+            .as_ref()
+            .ok_or_else(|| AnalyticsApiError::BadData(NO_FIXES_MESSAGE.to_string()).into())
     }
 }
 
@@ -158,6 +185,14 @@ pub fn build_telemetry_exception_ai_router(state: TelemetryExceptionAiState) -> 
         .route(
             "/telemetry-exception/ai-fix-readiness/{id}",
             get(ai_fix_readiness),
+        )
+        .route(
+            "/telemetry-exception/create-ai-agent-task/{id}",
+            post(create_ai_agent_task),
+        )
+        .route(
+            "/telemetry-exception/get-ai-agent-task/{id}",
+            get(get_ai_agent_task),
         )
         .route(
             "/telemetry-exception/similar-ai-check/{id}",
@@ -336,13 +371,36 @@ async fn fix_readiness(
     caller: &RequestCaller,
     id: &str,
 ) -> Result<Value, AiRouteError> {
+    let (_, exception) =
+        read_exception(state, caller, id, TELEMETRY_EXCEPTION_NOT_FOUND_MESSAGE).await?;
+    let readiness = state
+        .readiness
+        .exception_readiness(
+            exception.project_id,
+            exception.stack_trace.as_deref(),
+            exception.service_id,
+        )
+        .await?;
+    Ok(readiness.to_json())
+}
+
+/// The exception `id` as its reader may read it, and who the reader is; `missing` for one that
+/// is not there, or that they may not read.
+async fn read_exception(
+    state: &TelemetryExceptionAiState,
+    caller: &RequestCaller,
+    id: &str,
+    missing: &str,
+) -> Result<(InteractionProps, ExceptionToFix), AiRouteError> {
     let reader = reader_of(caller).await?;
     let exception_id = read_exception_id(id)?;
-    let (_reader, project_id, scope) = authorize(reader)?;
+    let (reader, project_id, scope) = authorize(reader)?;
     let project = project_uuid(&project_id)?;
     let pool = require_pg_pool(&state.analytics)?;
+    let internal = |error: sqlx::Error| AnalyticsApiError::Internal(error.to_string());
     let row = sqlx::query(
-        r#"SELECT "stackTrace", "primaryEntityId"
+        r#"SELECT "stackTrace", "primaryEntityId", "message", "exceptionType", "isResolved",
+                  "isArchived", "aiFixDeclinedAt" IS NOT NULL AS "isFixDeclined"
            FROM "TelemetryException"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
            LIMIT 1"#,
@@ -351,28 +409,101 @@ async fn fix_readiness(
     .bind(project)
     .fetch_optional(pool)
     .await
-    .map_err(|error| AnalyticsApiError::Internal(error.to_string()))?;
+    .map_err(internal)?;
     let service_filter = scope.to_service_filter(None, None);
     let exception = row
         .map(|row| {
-            Ok::<_, sqlx::Error>((
-                row.try_get::<Option<String>, _>("stackTrace")?,
-                row.try_get::<Uuid, _>("primaryEntityId")?,
-            ))
+            let text = |column: &str| {
+                row.try_get::<Option<String>, _>(column)
+                    .map(Option::unwrap_or_default)
+            };
+            let is_set = |column: &str| {
+                row.try_get::<Option<bool>, _>(column)
+                    .map(Option::unwrap_or_default)
+            };
+            Ok::<_, sqlx::Error>(ExceptionToFix {
+                id: exception_id,
+                project_id: project,
+                message: text("message")?,
+                exception_type: text("exceptionType")?,
+                stack_trace: row.try_get("stackTrace")?,
+                service_id: Some(row.try_get("primaryEntityId")?),
+                is_resolved: is_set("isResolved")?,
+                is_archived: is_set("isArchived")?,
+                is_fix_declined: is_set("isFixDeclined")?,
+            })
         })
         .transpose()
-        .map_err(|error| AnalyticsApiError::Internal(error.to_string()))?
-        .filter(|(_, service)| service_allowed(&service_filter, &service.to_string()));
-    let Some((stack_trace, service)) = exception else {
-        return Err(
-            AnalyticsApiError::BadData(TELEMETRY_EXCEPTION_NOT_FOUND_MESSAGE.to_string()).into(),
-        );
-    };
-    let readiness = state
-        .readiness
-        .exception_readiness(project, stack_trace.as_deref(), Some(service))
+        .map_err(internal)?
+        .filter(|exception| {
+            exception
+                .service_id
+                .is_some_and(|service| service_allowed(&service_filter, &service.to_string()))
+        })
+        .ok_or_else(|| AnalyticsApiError::BadData(missing.to_string()))?;
+    // Who may ask AI to work in a repository is read off the person's own permissions.
+    let props = reader.interaction_props.ok_or_else(|| {
+        AnalyticsApiError::Internal("the reader of an exception has no permissions".to_string())
+    })?;
+    Ok((props, exception))
+}
+
+// ============================================================================
+// POST /telemetry-exception/create-ai-agent-task/{telemetryExceptionId}
+// GET /telemetry-exception/get-ai-agent-task/{telemetryExceptionId}
+// ============================================================================
+
+/// `createAIAgentTask`: `{ taskType? }` in, the task's id out - as `aiAgentTaskId`, the name the
+/// Dashboard opens it by, and as `aiRunId`.
+async fn create_ai_agent_task(
+    State(state): State<TelemetryExceptionAiState>,
+    caller: RequestCaller,
+    Path(id): Path<String>,
+    body: Option<Json<Value>>,
+) -> Response {
+    let created = async {
+        let (props, exception) =
+            read_exception(&state, &caller, &id, TELEMETRY_EXCEPTION_NOT_FOUND_MESSAGE).await?;
+        let task_type = read_task_type(body.as_ref().and_then(|body| body.get("taskType")))?;
+        let run_id = state.fixes()?.start(&props, &exception, task_type).await?;
+        Ok::<_, AiRouteError>(json!({
+            "aiAgentTaskId": run_id,
+            "aiRunId": run_id,
+            "taskType": task_type.as_str(),
+        }))
+    }
+    .await;
+    match created {
+        Ok(created) => (StatusCode::OK, Json(created)).into_response(),
+        Err(error) => error.into_answer(),
+    }
+}
+
+/// `getAIAgentTaskForException`.
+async fn get_ai_agent_task(
+    State(state): State<TelemetryExceptionAiState>,
+    caller: RequestCaller,
+    Path(id): Path<String>,
+) -> Response {
+    let tasks = async {
+        let (props, exception) = read_exception(
+            &state,
+            &caller,
+            &id,
+            TELEMETRY_EXCEPTION_NOT_FOUND_OR_NO_ACCESS_MESSAGE,
+        )
         .await?;
-    Ok(readiness.to_json())
+        let tasks = state
+            .fixes()?
+            .latest_tasks(&props, exception.project_id, exception.id)
+            .await?;
+        Ok::<_, AiRouteError>(tasks)
+    }
+    .await;
+    match tasks {
+        Ok(tasks) => (StatusCode::OK, Json(tasks)).into_response(),
+        Err(error) => error.into_answer(),
+    }
 }
 
 // ============================================================================

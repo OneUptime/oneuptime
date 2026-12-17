@@ -40,6 +40,9 @@ struct Behavior {
     refuses_review_comments: bool,
     /// Whether the App is no longer installed (tokens answered HTTP 404).
     uninstalled: bool,
+    /// Who is no collaborator of the repository: GitHub refuses to ask them, and everyone
+    /// asked with them (HTTP 422).
+    strangers: Vec<&'static str>,
 }
 
 impl Default for Behavior {
@@ -59,6 +62,7 @@ impl Default for Behavior {
             already_open: Vec::new(),
             refuses_review_comments: false,
             uninstalled: false,
+            strangers: Vec::new(),
         }
     }
 }
@@ -152,6 +156,45 @@ impl MockGitHub {
                     json!({ "html_url": format!("https://github.com/acme/web/pull/{number}#pullrequestreview-5") }),
                 )
             }
+            ("POST", ["repos", "acme", _, "pulls", _, "requested_reviewers"]) => {
+                let asks = |key: &str| {
+                    let names = body.get(key).and_then(Value::as_array);
+                    names.into_iter().flatten().any(|name| {
+                        name.as_str()
+                            .is_some_and(|name| behavior.strangers.contains(&name))
+                    })
+                };
+                if asks("reviewers") || asks("team_reviewers") {
+                    return answer(
+                        422,
+                        json!({ "message": "Reviews may only be requested from collaborators." }),
+                    );
+                }
+                answer(201, json!({ "number": 41 }))
+            }
+            ("GET", ["repos", "acme", _, "branches"]) => answer(
+                200,
+                json!([{ "name": "main" }, { "name": "release" }, { "name": "main" }, { "name": 7 }]),
+            ),
+            ("GET", ["repos", "acme", _, "git", "matching-refs", "heads", "feature", ..]) => {
+                answer(
+                    200,
+                    json!([
+                        { "ref": "refs/heads/feature/cart" },
+                        { "ref": "refs/tags/feature/cart" },
+                        { "ref": "refs/heads/feature/checkout" },
+                    ]),
+                )
+            }
+            ("GET", ["repos", "acme", _, "contents", "docs"]) => answer(200, json!([])),
+            ("GET", ["repos", "acme", _, "contents", "big.bin"]) => answer(
+                200,
+                json!({ "type": "file", "encoding": "none", "size": 5_000_000, "content": "" }),
+            ),
+            ("GET", ["repos", "acme", _, "contents", "docs", "CODE%20OWNERS"]) => answer(
+                200,
+                json!({ "type": "file", "encoding": "base64", "content": "KiBA\nYWxp\nY2UK\n" }),
+            ),
             _ => answer(404, json!({ "message": "Not Found" })),
         }
     }
@@ -547,4 +590,100 @@ fn a_name_is_encoded_as_one_segment_of_a_path() {
     assert_eq!(encode("acme"), "acme");
     assert_eq!(encode("a b/c"), "a%20b%2Fc");
     assert_eq!(encode("x.y-z_(1)!~*'"), "x.y-z_(1)!~*'");
+}
+
+fn web() -> conversation::ConversationRepository<'static> {
+    conversation::ConversationRepository {
+        installation_id: "4242",
+        organization_name: "acme",
+        repository_name: "web",
+    }
+}
+
+#[tokio::test]
+async fn a_repositorys_branches_and_files_are_read_with_a_token_for_its_contents() -> TestResult {
+    let mock = MockGitHub::new(Behavior::default());
+    let (app, _) = app_of(&mock.serve().await?)?;
+    let reader = app.code_reader(web()).await?;
+    assert!(!format!("{reader:?}").contains("token-for-web"));
+
+    let first = reader.branch_names(" ", 30).await?;
+    assert_eq!(first.names, vec!["main", "release"]);
+    assert!(first.is_complete);
+    assert!(!reader.branch_names("", 2).await?.is_complete);
+    let found = reader.branch_names("feature/c", 1).await?;
+    assert_eq!(found.names, vec!["feature/cart"]);
+    assert!(!found.is_complete);
+
+    assert_eq!(
+        reader.file_text("main", "docs/CODE OWNERS").await?,
+        Some("* @alice\n".to_string())
+    );
+    assert_eq!(reader.file_text("main", "docs").await?, None);
+    assert_eq!(reader.file_text("main", "gone.ts").await?, None);
+    let refused = reader.file_text("main", "big.bin").await;
+    assert!(
+        matches!(&refused, Err(GitHubAppError::Failed(said)) if said.contains("big.bin")),
+        "{refused:?}"
+    );
+
+    let seen = mock.seen();
+    assert_eq!(
+        seen[0].body["permissions"],
+        json!({ "contents": "read", "metadata": "read" })
+    );
+    let asked: Vec<String> = seen[1..]
+        .iter()
+        .map(|seen| format!("{}?{}", seen.path, seen.query))
+        .collect();
+    assert_eq!(
+        asked[..4],
+        [
+            "/repos/acme/web/branches?per_page=30",
+            "/repos/acme/web/branches?per_page=2",
+            "/repos/acme/web/git/matching-refs/heads/feature/c?",
+            "/repos/acme/web/contents/docs/CODE%20OWNERS?ref=main",
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_reviewer_github_refuses_does_not_cost_the_others() -> TestResult {
+    let asked = crate::code_owners::CodeOwnerReviewers {
+        reviewers: vec!["alice".to_string(), "mallory".to_string()],
+        team_reviewers: vec!["backend".to_string()],
+    };
+    // All at once, when GitHub takes them all.
+    let mock = MockGitHub::new(Behavior::default());
+    let (app, _) = app_of(&mock.serve().await?)?;
+    assert_eq!(app.request_reviewers(web(), 41, &asked).await?, asked);
+    let seen = mock.seen();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(seen[1].path, "/repos/acme/web/pulls/41/requested_reviewers");
+    assert_eq!(
+        seen[1].body,
+        json!({ "reviewers": ["alice", "mallory"], "team_reviewers": ["backend"] })
+    );
+
+    // One at a time, when it refuses one of them.
+    let mock = MockGitHub::new(Behavior {
+        strangers: vec!["mallory"],
+        ..Behavior::default()
+    });
+    let (app, _) = app_of(&mock.serve().await?)?;
+    let taken = app.request_reviewers(web(), 41, &asked).await?;
+    assert_eq!(taken.reviewers, vec!["alice"]);
+    assert_eq!(taken.team_reviewers, vec!["backend"]);
+    // Alone and refused, it is said.
+    let alone = crate::code_owners::CodeOwnerReviewers {
+        reviewers: vec!["mallory".to_string()],
+        team_reviewers: Vec::new(),
+    };
+    let refused = app.request_reviewers(web(), 41, &alone).await;
+    assert!(
+        matches!(&refused, Err(GitHubAppError::Failed(said)) if said.contains("collaborators")),
+        "{refused:?}"
+    );
+    Ok(())
 }
