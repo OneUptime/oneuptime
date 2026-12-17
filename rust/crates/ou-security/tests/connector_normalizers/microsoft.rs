@@ -1,8 +1,14 @@
-//! Microsoft Defender XDR's alerts and Microsoft Sentinel's incidents.
+//! Microsoft Defender XDR's alerts, Sentinel's incidents, and Entra ID's and Microsoft 365's own
+//! records.
 
 use crate::support::{attribute, iso, read, with};
+use ou_security::connector_normalizers::microsoft_365_audit::{
+    read_client_ip, read_creation_time, read_record,
+};
+use ou_security::connector_normalizers::microsoft_entra_id::{self as entra, EntraLog};
 use ou_security::connector_normalizers::{microsoft_defender_xdr, microsoft_sentinel};
-use ou_security::normalized_event::StoredTimeRange;
+use ou_security::normalized_event::{NormalizedEvent, StoredTimeRange};
+use ou_security::record_reading::SecurityRecordReading;
 use serde_json::{json, Value};
 
 fn evidence(kind: &str, roles: Value, item: Value) -> Value {
@@ -226,4 +232,337 @@ fn a_sentinel_incident_is_an_incident_finding_at_the_time_it_was_created() {
     assert!(!is_recognized(
         json!({ "properties": { "title": "no creation time" } })
     ));
+}
+
+fn sign_in(changes: Value) -> Value {
+    with(
+        json!({
+            "id": "66ea54eb", "createdDateTime": "2026-10-30T09:57:40Z",
+            "userDisplayName": "Alice Example", "userPrincipalName": "alice@contoso.example",
+            "appDisplayName": "Azure Portal", "ipAddress": "203.0.113.7",
+            "riskLevelAggregated": "none", "riskLevelDuringSignIn": "none",
+            "status": { "errorCode": 0, "failureReason": "", "additionalDetails": null },
+            "deviceDetail": { "displayName": "LAPTOP-1" },
+            "location": { "city": "Seattle", "countryOrRegion": "US" }
+        }),
+        changes,
+    )
+}
+
+fn event_of(reading: SecurityRecordReading) -> NormalizedEvent {
+    reading.into_event(entra::VENDOR_NAME, entra::PRODUCT_NAME, &read(&json!({})))
+}
+
+#[test]
+fn an_entra_sign_in_says_how_it_ended_and_at_what_risk() {
+    let event = event_of(entra::read_sign_in(
+        &read(&sign_in(json!({}))),
+        EntraLog::SignInLogs,
+    ));
+    assert_eq!(
+        (event.class_uid, event.activity_name.as_str()),
+        (3002, "Logon")
+    );
+    assert_eq!(event.event_uid, "entra:signin:66ea54eb");
+    assert_eq!(
+        event.message,
+        "alice@contoso.example signed in to Azure Portal from 203.0.113.7 in Seattle, US"
+    );
+    assert_eq!(
+        (event.principal_host.as_str(), event.principal_ip.as_str()),
+        ("LAPTOP-1", "203.0.113.7")
+    );
+    assert_eq!(
+        event.observables,
+        ["alice@contoso.example", "LAPTOP-1", "203.0.113.7"]
+    );
+    assert_eq!(attribute(&event, "entra.log"), Some("SignInLogs"));
+    assert_eq!(attribute(&event, "location.city"), Some("Seattle"));
+
+    let place = "to Azure Portal from 203.0.113.7 in Seattle, US";
+    let wrong = json!({ "errorCode": 50126, "failureReason": "Invalid username or password." });
+    for (changes, outcome, severity, message) in [
+        (
+            json!({ "status": wrong }),
+            "Failure",
+            "Low",
+            format!("Failed sign-in for alice@contoso.example {place}: Invalid username or password. (50126)"),
+        ),
+        // A second factor asked for is a step, not a guessed password.
+        (
+            json!({ "status": { "errorCode": "50074" } }),
+            "Interrupted",
+            "Informational",
+            format!("alice@contoso.example's sign-in {place} needs another step (50074)"),
+        ),
+        (
+            json!({ "riskLevelDuringSignIn": "High" }),
+            "Success",
+            "High",
+            format!("High-risk sign-in: alice@contoso.example signed in {place}"),
+        ),
+        (
+            json!({ "status": wrong, "riskLevelAggregated": "medium" }),
+            "Failure",
+            "Medium",
+            format!("Medium-risk failed sign-in for alice@contoso.example {place}: Invalid username or password. (50126)"),
+        ),
+    ] {
+        let reading = entra::read_sign_in(&read(&sign_in(changes)), EntraLog::SignInLogs);
+        assert_eq!((reading.status_name.as_str(), reading.severity.as_str()), (outcome, severity));
+        assert_eq!(reading.message, message);
+    }
+
+    // Apps sign in for people all day: only what failed of it is kept.
+    let background = EntraLog::NonInteractiveUserSignInLogs;
+    assert_eq!(
+        entra::read_background_sign_in(&read(&sign_in(json!({}))), background),
+        None
+    );
+    let failed = sign_in(json!({ "status": wrong, "servicePrincipalName": "backup-job" }));
+    let kept = entra::read_background_sign_in(&read(&failed), EntraLog::ServicePrincipalSignInLogs);
+    assert_eq!(
+        kept.map(|kept| kept.principal_user).as_deref(),
+        Some("backup-job")
+    );
+}
+
+#[test]
+fn an_entra_directory_change_names_who_gave_which_role_to_whom() {
+    let audit = |changes: Value| {
+        let record = with(
+            json!({
+                "id": "Directory_1", "category": "RoleManagement", "result": "success",
+                "activityDisplayName": "Add member to role", "activityDateTime": "2026-10-30T09:55:00Z",
+                "initiatedBy": { "user": { "userPrincipalName": "alice@contoso.example", "ipAddress": "203.0.113.7" }, "app": null },
+                "targetResources": [{
+                    "type": "User", "userPrincipalName": "mallory@contoso.example",
+                    "modifiedProperties": [{ "displayName": "Role.DisplayName", "newValue": "\"Global Administrator\"" }]
+                }]
+            }),
+            changes,
+        );
+        event_of(entra::read_directory_audit(&read(&record)))
+    };
+    let event = audit(json!({}));
+    assert_eq!(
+        (event.class_uid, event.severity_name.as_str()),
+        (3005, "Medium")
+    );
+    assert_eq!(event.event_uid, "entra:audit:Directory_1");
+    assert_eq!(event.message, "alice@contoso.example: Add member to role (Global Administrator → mallory@contoso.example)");
+    assert_eq!(
+        (event.target_user.as_str(), event.target_resource.as_str()),
+        ("mallory@contoso.example", "Global Administrator")
+    );
+
+    let consent = audit(json!({
+        "category": "ApplicationManagement", "activityDisplayName": "Consent to application",
+        "result": "failure", "resultReason": "Denied by policy",
+        "initiatedBy": { "app": { "displayName": "Sync" } },
+        "targetResources": [{ "displayName": "Mail Exporter Pro", "type": "ServicePrincipal" }]
+    }));
+    assert_eq!(
+        (
+            consent.class_uid,
+            consent.status_name.as_str(),
+            consent.severity_name.as_str()
+        ),
+        (3004, "Failure", "Low")
+    );
+    assert_eq!(
+        consent.message,
+        "Sync: Consent to application (Mail Exporter Pro) - Denied by policy"
+    );
+}
+
+#[test]
+fn an_entra_risk_is_one_until_it_is_dismissed_and_each_change_of_a_user_s_is_its_own() {
+    let risk = |log, changes: Value| {
+        let record = with(
+            json!({
+                "id": "6a1b", "riskEventType": "anonymizedIPAddress", "riskState": "atRisk", "riskLevel": "high",
+                "ipAddress": "203.0.113.99", "detectedDateTime": "2026-10-30T09:51:00Z",
+                "userPrincipalName": "alice@contoso.example"
+            }),
+            changes,
+        );
+        entra::read_risk(&read(&record), log)
+    };
+    let found = risk(EntraLog::UserRiskEvents, json!({})).unwrap_or_default();
+    assert_eq!((found.class_uid, found.severity.as_str()), (2004, "High"));
+    assert_eq!(
+        found.message,
+        "Microsoft Entra ID Protection: Anonymous IP address for alice@contoso.example (high risk)"
+    );
+    assert_eq!(
+        (found.event_uid.as_str(), found.rule_id.as_str()),
+        ("entra:risk:6a1b", "anonymizedIPAddress")
+    );
+    for state in ["dismissed", "remediated", "confirmedSafe"] {
+        assert_eq!(
+            risk(EntraLog::UserRiskEvents, json!({ "riskState": state })),
+            None
+        );
+    }
+
+    let changed = json!({
+        "detectedDateTime": null, "riskLastUpdatedDateTime": "2026-10-30T10:00:00Z",
+        "riskState": "confirmedCompromised"
+    });
+    let user = risk(EntraLog::RiskyUsers, changed).unwrap_or_default();
+    assert_eq!(
+        (user.rule_name.as_str(), user.severity.as_str()),
+        ("User confirmed compromised", "Critical")
+    );
+    assert_eq!(user.event_uid, "entra:risk:6a1b:2026-10-30T10:00:00.000Z");
+    // A copy stored when the id did not say when is still found.
+    assert_eq!(user.event_uid_aliases, ["entra:risk:6a1b"]);
+}
+
+/// A record of the Microsoft 365 audit log, read as of `Audit.Exchange`.
+fn audit_record(record: Value) -> Option<SecurityRecordReading> {
+    let common = json!({
+        "Id": "r-1", "CreationTime": "2026-10-30T10:00:00", "UserId": "alice@contoso.example",
+        "ClientIP": "203.0.113.7:51234"
+    });
+    read_record(&read(&with(common, record)), "Audit.Exchange")
+}
+
+#[test]
+fn a_rule_or_a_mailbox_that_sends_mail_on_is_told_however_it_was_set() {
+    let named = |values: &[(&str, &str)]| -> Value {
+        values
+            .iter()
+            .map(|(name, value)| json!({ "Name": name, "Value": value }))
+            .collect()
+    };
+    let rule = audit_record(json!({
+        "RecordType": 1, "Operation": "New-InboxRule", "ObjectId": "alice\\fwd",
+        "Parameters": named(&[("Name", "fwd"), ("ForwardTo", "thief@evil.example")])
+    }))
+    .unwrap_or_default();
+    assert_eq!((rule.class_uid, rule.severity.as_str()), (6003, "Medium"));
+    assert_eq!(rule.message, "alice@contoso.example ran New-InboxRule on alice\\fwd in Exchange, sending mail on to thief@evil.example");
+    assert_eq!(
+        rule.attributes.get("microsoft365.forwardsMail"),
+        Some(&json!("true"))
+    );
+    assert_eq!(
+        rule.attributes.get("Parameters.ForwardTo"),
+        Some(&json!("thief@evil.example"))
+    );
+    assert_eq!(
+        (rule.event_uid.as_str(), rule.principal_ip.as_str()),
+        ("m365:r-1", "203.0.113.7")
+    );
+    assert_eq!(
+        rule.time.map(iso).as_deref(),
+        Some("2026-10-30T10:00:00.000Z")
+    );
+
+    let forwards = |record: Value| {
+        audit_record(record)
+            .map(|reading| reading.attributes.contains_key("microsoft365.forwardsMail"))
+    };
+    // Outlook writes its rule's actions, in a list of its own.
+    let outlook = json!({
+        "RecordType": 2, "Operation": "UpdateInboxRules",
+        "OperationProperties": named(&[("RuleActions", "[{\"ActionType\":\"RedirectToRecipientsAction\"}]")])
+    });
+    assert_eq!(forwards(outlook), Some(true));
+    // Clearing the address sends it empty.
+    let cleared = json!({
+        "RecordType": 1, "Operation": "Set-Mailbox", "Parameters": named(&[("ForwardingSmtpAddress", "$null")])
+    });
+    assert_eq!(forwards(cleared), Some(false));
+    // Exchange's own housekeeping is left out, unless it forwards mail.
+    let own = json!({ "RecordType": 1, "Operation": "Set-Mailbox", "UserType": 4 });
+    assert_eq!(forwards(own), None);
+
+    let grant = audit_record(json!({
+        "RecordType": 1, "Operation": "Add-MailboxPermission", "ObjectId": "ceo", "ResultStatus": "False",
+        "Parameters": named(&[("User", "mallory")])
+    }))
+    .unwrap_or_default();
+    assert_eq!(
+        (
+            grant.class_uid,
+            grant.activity_name.as_str(),
+            grant.status_name.as_str()
+        ),
+        (3005, "Assign Privileges", "Failure")
+    );
+    assert_eq!(
+        grant.message,
+        "alice@contoso.example ran Add-MailboxPermission on ceo in Exchange, for mallory (failed)"
+    );
+}
+
+#[test]
+fn what_a_security_team_acts_on_is_read_of_microsoft_365_and_nothing_else() {
+    let message = |record: Value| audit_record(record).map(|reading| reading.message);
+    for (record, said) in [
+        (
+            json!({ "RecordType": 2, "Operation": "SendAs", "SendAsUserSmtp": "ceo@contoso.example", "Item": { "Subject": "Invoice" } }),
+            "alice@contoso.example sent mail as ceo@contoso.example",
+        ),
+        (
+            json!({ "RecordType": 14, "Operation": "AnonymousLinkCreated", "SourceFileName": "plans.docx", "Workload": "OneDrive" }),
+            "alice@contoso.example made a link anyone can open to plans.docx in OneDrive",
+        ),
+        (
+            json!({ "RecordType": 14, "Operation": "SharingSet", "SourceFileName": "plans.docx", "TargetUserOrGroupName": "eve@evil.example", "TargetUserOrGroupType": "Guest" }),
+            "alice@contoso.example shared plans.docx in SharePoint with guest eve@evil.example",
+        ),
+        (
+            json!({ "RecordType": 4, "Operation": "SiteCollectionAdminAdded", "SiteUrl": "https://contoso.sharepoint.com/hr", "TargetUserOrGroupName": "mallory" }),
+            "alice@contoso.example made mallory a site collection administrator of https://contoso.sharepoint.com/hr",
+        ),
+        (
+            json!({ "RecordType": 28, "Operation": "TIMailData", "Verdict": "Phish", "P1Sender": "x@evil.example", "Recipients": ["a@contoso.example", "b@contoso.example"] }),
+            "Microsoft Defender for Office 365: phishing mail from x@evil.example to a@contoso.example and 1 more",
+        ),
+        (
+            json!({ "RecordType": 40, "Operation": "AlertTriggered", "Name": "Elevation of Exchange admin privilege", "Severity": "Low" }),
+            "Microsoft 365 alert: Elevation of Exchange admin privilege",
+        ),
+        (
+            json!({ "RecordType": 25, "Operation": "AppInstalled", "AddOnName": "Exporter", "TeamName": "Finance" }),
+            "alice@contoso.example added Exporter to the Finance team",
+        ),
+    ] {
+        assert_eq!(message(record).as_deref(), Some(said));
+    }
+    for other in [
+        json!({ "RecordType": 2, "Operation": "MailItemsAccessed" }),
+        json!({ "RecordType": 4, "Operation": "FileAccessed" }),
+        json!({ "RecordType": 28, "Operation": "TIMailData", "Verdict": "Spam" }),
+        json!({ "RecordType": 40, "Operation": "AlertEntityGenerated" }),
+        json!({ "RecordType": 1, "Operation": "" }),
+        json!({ "Operation": "AppInstalled" }),
+    ] {
+        assert_eq!(message(other.clone()), None, "{other}");
+    }
+}
+
+#[test]
+fn microsoft_365_writes_addresses_and_times_its_own_way() {
+    for (written, address) in [
+        ("203.0.113.7", "203.0.113.7"),
+        ("203.0.113.7:51234", "203.0.113.7"),
+        ("[2001:db8::7]:443", "2001:db8::7"),
+        ("2001:db8::7", "2001:db8::7"),
+        ("::ffff:203.0.113.7", "203.0.113.7"),
+        ("<null>", ""),
+    ] {
+        assert_eq!(read_client_ip(written), address, "{written}");
+    }
+    for (written, time) in [
+        ("2026-10-30T10:00:00", "2026-10-30T10:00:00.000Z"),
+        ("2026-10-30T10:00:00Z", "2026-10-30T10:00:00.000Z"),
+        ("2026-10-30T10:00:00+02:00", "2026-10-30T08:00:00.000Z"),
+    ] {
+        assert_eq!(read_creation_time(written).map(iso).as_deref(), Some(time));
+    }
 }

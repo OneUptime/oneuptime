@@ -6,14 +6,23 @@ use ou_cache::LocalCacheBackend;
 use ou_db_pg::{
     DbError, InteractionProps, PgHooks, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
 };
+use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
+use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
+use ou_notifications::email_settings::{
+    EmailServer, SendGridConfig, ServerEmailEnvironmentReading,
+};
+use ou_notifications::email_store::PgEmailStore;
+use ou_notifications::email_templates::EmailRenderSettings;
 use ou_schema_ir::PgTableDescriptor;
 use ou_workers::catalog::{find_job_spec, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::{DeadlineReason, JobDeadline};
 use ou_workers::{register_executors, ExecutorDeps, WorkerRuntime};
+use parking_lot::Mutex;
 use serde_json::json;
 use sqlx::PgPool;
 use std::sync::Arc;
+use std::time::Duration as StdDuration;
 use uuid::Uuid;
 
 pub type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -123,4 +132,85 @@ impl PgHooks for WriteHooks {
         }
         Ok(())
     }
+}
+
+/// A mail server that keeps what it is handed.
+#[derive(Debug, Default)]
+pub struct Mailbox {
+    /// Every email, oldest first.
+    pub sent: Mutex<Vec<EmailMessage>>,
+}
+
+#[derive(Debug)]
+struct Transports(Arc<Mailbox>);
+
+#[async_trait]
+impl MailTransport for Transports {
+    fn provider_name(&self) -> &'static str {
+        "TestMailbox"
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        self.0.sent.lock().push(message.clone());
+        Ok(None)
+    }
+}
+
+#[async_trait]
+impl MailTransports for Transports {
+    async fn transport(
+        &self,
+        _server: &EmailServer,
+        _timeout: Option<StdDuration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        Ok(Box::new(Transports(Arc::clone(&self.0))))
+    }
+
+    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+        Box::new(Transports(Arc::clone(&self.0)))
+    }
+}
+
+/// The server's mail service, every email of it kept by `mailbox`.
+pub fn mail_to(pool: &PgPool, mailbox: &Arc<Mailbox>) -> Arc<MailService> {
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    Arc::new(MailService::new(
+        Arc::new(PgEmailStore::new(service)),
+        Arc::new(Transports(Arc::clone(mailbox))),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings {
+            branding: None,
+            is_billing_enabled: false,
+            server_support_email: None,
+            year: None,
+        },
+        "https://status.example.com/admin".to_owned(),
+    ))
+}
+
+/// The server's settings row, its email going out through an SMTP server of its own: the mail
+/// service of [`mail_to`] hands every email to its mailbox only once the server has one, as a
+/// server with no email set up sends none.
+pub async fn server_email(pool: &PgPool) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "version") VALUES ($1, 1)
+           ON CONFLICT ("_id") DO NOTHING"#,
+    )
+    .bind(Uuid::nil())
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "emailServerType" = 'Custom SMTP', "smtpHost" = 'smtp.test.local',
+               "smtpPort" = 587, "smtpFromEmail" = 'alerts@oneuptime.com',
+               "smtpFromName" = 'OneUptime'
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::nil())
+    .execute(pool)
+    .await?;
+    Ok(())
 }

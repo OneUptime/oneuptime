@@ -995,18 +995,36 @@ async fn pg_code_fix_runner_auth_encrypted_keys_k8s_exclusion_and_fk_safe_prs() 
     .execute(&pool)
     .await?;
 
-    let k8s_runner_id = Uuid::new_v4();
-    let k8s_runner_key = "k8s-agent-ingestion-key-0123456789abcdef";
-    sqlx::query(
-        r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key", "isGlobalRunner", "isProjectDefault", "canRunCodeFixes", "hostInfo")
-           VALUES ($1, 1, $2, 'oneuptime-k8s-ai-agent:prod', $3, $4, false, true, true, '{"agentPosture":"observe"}'::jsonb)"#,
-    )
-    .bind(k8s_runner_id)
-    .bind(project_id)
-    .bind(format!("k8s-runner-{k8s_runner_id}"))
-    .bind(k8s_runner_key)
-    .execute(&pool)
-    .await?;
+    // The Kubernetes agent chart's Runner, told by the name it registers with, and one that
+    // was given another name, told by the posture it reports. Each has a key of its own.
+    let mut k8s_runners = Vec::new();
+    for (name, host_info, k8s_runner_key) in [
+        (
+            "kubernetes-agent/prod",
+            json!({}),
+            "k8s-agent-ingestion-key-0123456789abcdef",
+        ),
+        (
+            "prod-cluster",
+            json!({ "kubernetes": { "inCluster": true, "clusterIdentifier": "prod" } }),
+            "k8s-agent-ingestion-key-fedcba9876543210",
+        ),
+    ] {
+        let k8s_runner_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key", "isGlobalRunner", "isProjectDefault", "canRunCodeFixes", "hostInfo")
+               VALUES ($1, 1, $2, $3, $4, $5, false, true, true, $6)"#,
+        )
+        .bind(k8s_runner_id)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("k8s-runner-{k8s_runner_id}"))
+        .bind(k8s_runner_key)
+        .bind(host_info)
+        .execute(&pool)
+        .await?;
+        k8s_runners.push((k8s_runner_id, k8s_runner_key));
+    }
 
     let repo_id = Uuid::new_v4();
     let repo_token_enc = encrypt("ghp_pg_encrypted_repo_token", enc_secret);
@@ -1050,13 +1068,15 @@ async fn pg_code_fix_runner_auth_encrypted_keys_k8s_exclusion_and_fk_safe_prs() 
     let app = build_app_pipelines_router(state);
 
     // 1. Kubernetes-agent Runner MUST be rejected even with a matching key!
-    let (st, _) = post_json(
-        &app,
-        "/api/ai-agent/alive",
-        json!({ "aiAgentId": k8s_runner_id, "aiAgentKey": k8s_runner_key }),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    for (k8s_runner_id, k8s_runner_key) in k8s_runners {
+        let (st, _) = post_json(
+            &app,
+            "/api/ai-agent/alive",
+            json!({ "aiAgentId": k8s_runner_id, "aiAgentKey": k8s_runner_key }),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+    }
 
     // 2. Project Runner with encrypted key authenticates, heartbeats Runner table, counts & claims task!
     let (st, _) = post_json(
@@ -2016,7 +2036,8 @@ async fn a_github_run_is_told_its_conversation_its_changed_files_and_its_ci_repa
     assert_eq!(reply["ciRepair"], Value::Null);
     assert_eq!(reply["triggeredByLogin"], Value::Null);
 
-    // A CI repair of a GitLab merge request is refused, not answered as no pull request.
+    // A CI repair of a GitLab merge request whose connection cannot be reached is refused, not
+    // answered as no pull request.
     let gitlab_repair = running_run(
         &store,
         &project_id,
@@ -2037,7 +2058,7 @@ async fn a_github_run_is_told_its_conversation_its_changed_files_and_its_ci_repa
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(
         reply["message"],
-        json!("This OneUptime server cannot read a pull request on GitLab or Forgejo yet, so it cannot give the details of this CI repair.")
+        json!("The repository connection for this task is no longer reachable.")
     );
 
     // A server with no GitHub App says so.
