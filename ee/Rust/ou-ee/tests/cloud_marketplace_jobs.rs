@@ -38,7 +38,7 @@ use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
 use ou_ee::workers::{enterprise_job_catalog, EnterpriseJobContext, EnterpriseJobExecutor};
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
-use ou_workers::execution::JobDeadline;
+use ou_workers::execution::{DeadlineReason, JobDeadline};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
@@ -1373,7 +1373,8 @@ async fn a_run_out_of_time_leaves_the_rest_to_the_next_one() -> TestResult {
     let project = seed_project(&pool, "AWS", 1, Some(0)).await?;
     let purchase = seed_purchase(&pool, aws_purchase(project)).await?;
     let mut marketplaces = marketplaces().await?;
-    let over = JobDeadline::new(Some(Utc::now() - ChronoDuration::seconds(1)));
+    let over = JobDeadline::none();
+    over.end(DeadlineReason::Timeout("time is up".to_string()));
     let (result, context) = run_until(
         &marketplaces.executor(&pool, cloud_env())?,
         "Marketplace:ReportUsage",
