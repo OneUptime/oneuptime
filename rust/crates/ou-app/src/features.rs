@@ -2141,7 +2141,9 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
     ));
     let mut backend =
         PgMcpBackend::with_auth_resolver(context.database.service(), Arc::clone(&resolver))
-            .with_api_client(Arc::new(builder.app.clone()));
+            .with_api_client(Arc::new(builder.app.clone()))
+            // What record_deployment links what it recorded to (`DashboardClientUrl`).
+            .with_dashboard_base_url(format!("{}/dashboard", context.config.base_url()));
     // search_docs and read_docs read the docs /docs serves; without them, they say so.
     match McpDocs::from_app_files(&context.files.app()) {
         Some(docs) => backend = backend.with_docs_reader(Arc::new(docs)),
