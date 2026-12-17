@@ -5915,6 +5915,7 @@ impl PgService {
             misc_data_props: Map::new(),
             props: props.clone(),
             fields_left_out: checked.fields_left_out,
+            server_set_columns: PgRow::new(),
         };
         self.check_created_under_private_parent(table, &create_by, None)
             .await?;
