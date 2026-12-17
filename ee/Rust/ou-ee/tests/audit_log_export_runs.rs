@@ -90,6 +90,9 @@ const SWITCH_OFF: &str = r#"UPDATE "AuditLogExport" SET "isEnabled" = false WHER
 /// Deletes an export, as the Dashboard does.
 const DELETE: &str = r#"UPDATE "AuditLogExport" SET "deletedAt" = now() WHERE _id = $1"#;
 
+/// A statement to run on an export, and the database to run it in.
+type OnBatch = Option<(PgPool, &'static str, Uuid)>;
+
 /// A webhook receiver: keeps the entry count of each batch it is sent, answers `status` after
 /// `delay`, and on the first batch after `on_batch` is set runs its statement on its export.
 #[derive(Clone)]
@@ -97,7 +100,7 @@ struct Receiver {
     batches: Arc<Mutex<Vec<usize>>>,
     status: Arc<Mutex<u16>>,
     delay: Arc<Mutex<Duration>>,
-    on_batch: Arc<Mutex<Option<(PgPool, &'static str, Uuid)>>>,
+    on_batch: Arc<Mutex<OnBatch>>,
 }
 
 impl Receiver {
