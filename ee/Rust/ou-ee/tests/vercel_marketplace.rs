@@ -325,7 +325,9 @@ impl Cloud {
         let context = WorkerJobContext::new(spec.name, spec.queue, json!({}), deadline);
         let result = self.executor.execute(spec, &context).await?;
         // What an error stopped fails the run once the others are done.
-        context.report.finish()?;
+        if let Some(failure) = context.report.into_failure() {
+            return Err(failure.into());
+        }
         Ok(result)
     }
 
@@ -750,6 +752,17 @@ async fn a_resource_is_a_project_of_its_own_with_the_secrets_its_projects_send_w
     .fetch_one(&pool)
     .await?;
     assert_eq!(owners, 1);
+    // The project starts with what every new project has (#14486).
+    for (table, least) in [("Team", 3_i64), ("IncidentState", 3), ("MonitorStatus", 2)] {
+        let sql = format!(
+            r#"SELECT COUNT(*) FROM "{table}" WHERE "projectId"::text = $1 AND "deletedAt" IS NULL"#
+        );
+        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(project["_id"].as_str())
+            .fetch_one(&pool)
+            .await?;
+        assert!(count >= least, "{table}: {count}");
+    }
 
     // Its secrets are what any OpenTelemetry SDK reads, and the ingest finds the project by.
     let secret = |resource: &Value, name: &str| {
@@ -1202,7 +1215,7 @@ async fn a_run_bills_who_it_has_time_for_and_says_whom_it_could_not() -> TestRes
     cloud.install().await?;
     cloud.add("Shop", "").await?;
     // Out of time: the next run starts with it.
-    let over = JobDeadline::in_ms(60_000);
+    let over = JobDeadline::none();
     over.end(DeadlineReason::Timeout("time is up".to_string()));
     let none = cloud.run_until("Marketplace:VercelBilling", over).await?;
     assert_eq!(none.records_processed, 0);

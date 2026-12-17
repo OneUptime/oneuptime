@@ -503,7 +503,7 @@ impl VercelInstallation {
 /// What billing an installation needs beside the marketplaces' usage reports.
 pub struct VercelBilling<'a> {
     /// The usage reports, the purchases and the locks they are written under.
-    pub marketplace: CloudMarketplaceBilling<'a>,
+    pub(crate) marketplace: CloudMarketplaceBilling<'a>,
     /// Vercel's API.
     pub api: &'a VercelMarketplaceApi,
     /// The server's `ENCRYPTION_SECRET`, which the access tokens are encrypted with.

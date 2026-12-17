@@ -39,8 +39,8 @@ use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post, put};
 use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
+use ou_auth::crypto_tokens::PasswordHash;
 use ou_auth::default_notification_settings::seed_default_notification_settings_for_user;
-use ou_auth::password::PasswordHash;
 use ou_billing::{SubscriptionPlan, SubscriptionPlans};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::CacheBackend;
@@ -541,7 +541,7 @@ impl VercelProvider {
             )
             .await
             .map_err(|err| {
-                tracing::warn!("Refused a Vercel Marketplace call: {err}");
+                tracing::warn!("Refused a Vercel Marketplace call: {err:?}");
                 VercelRefusal::forbidden("The request could not be authenticated.")
             })?;
         read_vercel_caller(&Value::Object(claims)).map_err(VercelRefusal::forbidden)
@@ -1175,8 +1175,9 @@ async fn provision_resource(
         .map(str::trim)
         .filter(|key| !key.is_empty() && key.len() <= MAX_IDEMPOTENCY_KEY_LENGTH)
         .map(str::to_string);
+    let request = read_body(&body);
     let provisioned =
-        provider.provision_resource(&caller, &installation, &read_body(&body), idempotency_key);
+        provider.provision_resource(&caller, &installation, &request, idempotency_key);
     Ok(Json(provisioned.await?))
 }
 
@@ -1197,7 +1198,8 @@ async fn update_resource(
     body: Bytes,
 ) -> Answer {
     let caller = provider.caller_of(&headers, &installation).await?;
-    let updated = provider.update_resource(&caller, &installation, &resource, &read_body(&body));
+    let request = read_body(&body);
+    let updated = provider.update_resource(&caller, &installation, &resource, &request);
     Ok(Json(updated.await?))
 }
 
@@ -1233,7 +1235,8 @@ async fn rotate_secrets(
     body: Bytes,
 ) -> Answer {
     let caller = provider.caller_of(&headers, &installation).await?;
-    let rotated = provider.rotate_secrets(&caller, &installation, &resource, &read_body(&body));
+    let request = read_body(&body);
+    let rotated = provider.rotate_secrets(&caller, &installation, &resource, &request);
     Ok(Json(rotated.await?))
 }
 
