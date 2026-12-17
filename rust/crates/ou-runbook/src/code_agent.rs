@@ -44,6 +44,9 @@ pub const RUNNER_CODE_FIX_CAPABILITIES: &[&str] = &[
     "keepsPrivateRecordsOutOfPullRequests",
 ];
 
+/// The field the capabilities are sent in (`RUNNER_CODE_FIX_CAPABILITIES_FIELD`).
+pub const RUNNER_CODE_FIX_CAPABILITIES_FIELD: &str = "codeFixCapabilities";
+
 /// Max characters a single tool result may return directly into the model context.
 pub const MAX_TOOL_OUTPUT_CHARS: usize = 20_000;
 /// Max characters a single `write_file` call may write to disk.
@@ -288,7 +291,7 @@ pub const MAX_FOLLOWED_REDIRECTS: usize = 21;
 
 /// Client for all 13+ OneUptime `/api/ai-agent*` backend endpoints.
 ///
-/// Uses same-server-only redirect policy and attaches `{ aiAgentId, aiAgentKey, runnerCodeFixCapabilities }`
+/// Uses same-server-only redirect policy and attaches `{ aiAgentId, aiAgentKey, codeFixCapabilities }`
 /// to every request. NEVER holds LLM provider API keys.
 #[derive(Clone)]
 pub struct CodeFixBackendClient {
@@ -380,8 +383,9 @@ impl CodeFixBackendClient {
             "aiAgentKey".to_string(),
             Value::String(self.agent_key.clone()),
         );
+        // Node's `RUNNER_CODE_FIX_CAPABILITIES_FIELD`: the name the server reads them by.
         map.insert(
-            "runnerCodeFixCapabilities".to_string(),
+            RUNNER_CODE_FIX_CAPABILITIES_FIELD.to_string(),
             json!(RUNNER_CODE_FIX_CAPABILITIES),
         );
         map
@@ -484,14 +488,20 @@ impl CodeFixBackendClient {
     }
 
     /// 3b. `POST /api/ai-agent-task/update-task-status` with full Node `buildTaskOutcomeReport`
-    /// fields (`pullRequestUrls` omitted when empty) and HTTP status preservation so callers
-    /// can detect HTTP 400 when older servers reject `NoFixFound`.
+    /// fields (`pullRequestUrls` and `unrecordedPullRequests` omitted when empty) and HTTP
+    /// status preservation so callers can detect HTTP 400 when older servers reject
+    /// `NoFixFound`.
+    ///
+    /// `unrecorded_pull_requests` are the pull requests the run opened itself but could not
+    /// record on `record-pull-request`, each with what that route reads: a Completed report
+    /// carries them for the server to record then (Node's `unrecordedPullRequests`).
     pub async fn update_task_status_report(
         &self,
         task_id: &str,
         status: &str,
         status_message: Option<&str>,
         pull_request_urls: &[String],
+        unrecorded_pull_requests: &[RecordPullRequestRequest],
     ) -> Result<Value, (Option<u16>, CodeAgentError)> {
         let mut payload = Map::new();
         payload.insert("taskId".to_string(), Value::String(task_id.to_string()));
@@ -501,6 +511,12 @@ impl CodeFixBackendClient {
         }
         if !pull_request_urls.is_empty() {
             payload.insert("pullRequestUrls".to_string(), json!(pull_request_urls));
+        }
+        if !unrecorded_pull_requests.is_empty() {
+            payload.insert(
+                "unrecordedPullRequests".to_string(),
+                json!(unrecorded_pull_requests),
+            );
         }
         self.post_endpoint_with_status(
             "/api/ai-agent-task/update-task-status",
@@ -585,21 +601,17 @@ impl CodeFixBackendClient {
     }
 
     /// 11. `POST /api/ai-agent-data/record-pull-request`
+    ///
+    /// A pull (or merge) request the Runner opened itself, recorded with everything Node's
+    /// Runner sent (`recordOpenedPullRequest`).
     pub async fn record_pull_request(
         &self,
-        task_id: &str,
-        pull_request_url: &str,
-        pull_request_number: Option<u64>,
+        req: &RecordPullRequestRequest,
     ) -> Result<Value, CodeAgentError> {
-        self.post_endpoint(
-            "/api/ai-agent-data/record-pull-request",
-            json!({
-                "taskId": task_id,
-                "pullRequestUrl": pull_request_url,
-                "pullRequestNumber": pull_request_number,
-            }),
-        )
-        .await
+        let payload =
+            serde_json::to_value(req).map_err(backend_failure("serialize the record request"))?;
+        self.post_endpoint("/api/ai-agent-data/record-pull-request", payload)
+            .await
     }
 
     /// 12. `POST /api/ai-agent-data/post-github-review`
@@ -793,6 +805,42 @@ pub struct OpenPullRequestRequest {
     /// The files the change touches.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changed_files: Vec<String>,
+}
+
+/// A pull (or merge) request the Runner opened itself, as `record-pull-request` reads it
+/// (Node's `RecordPullRequestOptions`): kept by the run when recording fails, and sent with
+/// its Completed status instead.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordPullRequestRequest {
+    /// Task ID.
+    pub task_id: String,
+    /// The repository it was opened in.
+    pub code_repository_id: String,
+    /// Its page.
+    pub pull_request_url: String,
+    /// Its number in the repository (GitLab's `iid`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_request_number: Option<i64>,
+    /// The host's id for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_request_id: Option<i64>,
+    /// Its title.
+    pub title: String,
+    /// The start of its description (Node sent the first 1,000 characters).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The branch the run pushed.
+    pub head_ref_name: String,
+    /// The branch it is to be merged into.
+    pub base_ref_name: String,
+    /// How the Runner's build and test of the change went (`Passed`, `Failed` or
+    /// `Skipped`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_verification_status: Option<String>,
+    /// What that verification says, in a sentence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_verification_summary: Option<String>,
 }
 
 // ============================================================================

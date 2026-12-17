@@ -65,8 +65,9 @@ use crate::state::{
     assert_credential_can_write, assert_credentials_present, assert_tenant_scoped,
     authenticate_http, holds_any_permission, json_no_cache, parse_uuid, schedule_layers_state_of,
     DomainError, FireDrillRecord, IncidentsDomainState, OnCallPolicyRecord, OnCallRuleKind,
-    OnCallScheduleRecord, PagingLadderKeepCard, PagingLadderSaveStep, PagingLadderStep,
-    ProjectReadinessSettings, StoredScheduleLayer, StoredScheduleLayerUser, TeamRecord,
+    OnCallScheduleRecord, OnCallTimeLogRecord, PagingLadderKeepCard, PagingLadderSaveStep,
+    PagingLadderStep, ProjectReadinessSettings, StoredScheduleLayer, StoredScheduleLayerUser,
+    TeamRecord,
     SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 use axum::body::Bytes;
@@ -1101,6 +1102,75 @@ fn layers_after_save(
     layers
 }
 
+/// Who is on call after a save of `schedule_id`'s layers, worked out and stored at once with
+/// the schedule's shift version moved on, and the time logs closed and opened when the person
+/// on call changes (#14417, #14397 Finding 4), for a state that has no way to tell people.
+async fn refresh_roster_telling_nobody(
+    state: &IncidentsDomainState,
+    project_id: &str,
+    schedule_id: &str,
+    now: DateTime<Utc>,
+) {
+    let Ok(Some(updated)) = state.oncall_store.get_schedule(schedule_id).await else {
+        return;
+    };
+    let prev_user = updated
+        .current_user_id_on_roster
+        .as_deref()
+        .map(str::to_lowercase);
+    let Ok(layers) = state.escalation_engine.build_layer_inputs(&updated).await else {
+        return;
+    };
+    let overrides: Vec<UserOverrideRecord> = state
+        .oncall_store
+        .list_overrides(project_id)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|o| o.record)
+        .collect();
+    let snapshot = ScheduleResolution::roster_snapshot(
+        &layers,
+        &overrides,
+        None,
+        updated.covers_only_active_hours,
+        now,
+    );
+    let _ = state
+        .oncall_store
+        .refresh_schedule_roster_snapshot(schedule_id, &snapshot, true)
+        .await;
+
+    let next_user = snapshot.current_user_id.as_deref().map(str::to_lowercase);
+    if prev_user == next_user {
+        return;
+    }
+    if let (Ok(existing_logs), Some(outgoing)) = (
+        state.oncall_store.list_time_logs(project_id).await,
+        prev_user.as_deref(),
+    ) {
+        for mut tl in existing_logs {
+            if tl.user_id.eq_ignore_ascii_case(outgoing) && tl.ends_at.is_none() {
+                tl.ends_at = Some(now);
+                let _ = state.oncall_store.upsert_time_log(tl).await;
+            }
+        }
+    }
+    if let Some(incoming) = next_user {
+        let _ = state
+            .oncall_store
+            .upsert_time_log(OnCallTimeLogRecord {
+                id: Uuid::new_v4().to_string(),
+                project_id: project_id.to_string(),
+                user_id: incoming,
+                on_call_duty_policy_id: None,
+                starts_at: now,
+                ends_at: None,
+            })
+            .await;
+    }
+}
+
 /// Runs Node's post-save steps after `save_schedule_layers` commits (#13928):
 /// 1. Refreshes `currentUserIdOnRoster` / `nextUserIdOnRoster` / handoff times and bumps
 ///    `shiftConfigVersion` on the schedule.
@@ -1117,9 +1187,9 @@ async fn run_after_save_schedule_layers(
 ) {
     // 1. Who is on call, worked out once for the whole save and told to the people it
     // reaches, then the schedule's shift version and its reminders
-    // (`ScheduleLayersSave.refreshRoster`, `propagateShiftConfigChange`). Without a teller -
-    // a server with no way to tell people - the change is held for the workers'
-    // `OnCallDutySchedule:TellLayerChanges`, which tells it once it is quiet.
+    // (`ScheduleLayersSave.refreshRoster`, `propagateShiftConfigChange`). The server always
+    // has a teller; a state without one (a test's, which has no way to tell people) still
+    // works out who is on call at once and keeps the time logs, telling nobody.
     let now = state.clock.now();
     let named: Vec<Uuid> = plan
         .layer_user_deletes
@@ -1158,15 +1228,7 @@ async fn run_after_save_schedule_layers(
                 )
                 .await;
         }
-        _ => {
-            if let Err(err) = state
-                .oncall_store
-                .hold_schedule_layer_change(schedule_id)
-                .await
-            {
-                tracing::error!(schedule_id, error = %err, "The change to an on-call schedule's layers could not be held until it is quiet");
-            }
-        }
+        _ => refresh_roster_telling_nobody(state, project_id, schedule_id, now).await,
     }
 
     // 2. The readiness cache, and the calendar feed cache keys of earlier servers.

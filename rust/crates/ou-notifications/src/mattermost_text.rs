@@ -121,8 +121,11 @@ mod tests {
 
     #[test]
     fn a_post_is_held_to_what_mattermost_takes_with_its_moments_in_utc() {
+        // Mattermost counts characters, as Node's `length` does, not bytes: the note's "…"
+        // and "—" are one each.
         let long = message_text(&"a".repeat(20_000), &[]);
-        assert!(long.len() <= MESSAGE_MAX_LENGTH, "{}", long.len());
+        let length = long.encode_utf16().count();
+        assert_eq!(length, MESSAGE_MAX_LENGTH, "{length}");
         assert!(long.ends_with(TRUNCATED_TEXT_NOTE.trim_end()), "{long}");
         assert_eq!(
             says("until {{TIME(2026-12-18T16:50:07Z)}}", &[]),

@@ -3816,14 +3816,6 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         Ok(None)
     }
 
-    /// Holds a change of `schedule_id`'s layers until it has been quiet for 30 seconds, for
-    /// the workers' `OnCallDutySchedule:TellLayerChanges` to tell once
-    /// (`ScheduleLayerChanges.hold`). A store with no workers to tell it holds nothing.
-    async fn hold_schedule_layer_change(&self, schedule_id: &str) -> Result<(), DomainError> {
-        let _ = schedule_id;
-        Ok(())
-    }
-
     /// Persists a complete [`crate::schedule_math::ScheduleRosterSnapshot`] onto
     /// `OnCallDutyPolicySchedule`, clearing `rosterRefreshDueAt` and optionally bumping
     /// `shiftConfigVersion` (`#14417` Finding 1).

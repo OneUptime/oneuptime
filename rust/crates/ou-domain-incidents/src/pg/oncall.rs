@@ -3444,23 +3444,6 @@ impl OnCallStore for PgOnCallStore {
         ))
     }
 
-    async fn hold_schedule_layer_change(&self, schedule_id: &str) -> Result<(), DomainError> {
-        let Some(id) = uuid_of(schedule_id) else {
-            return Ok(());
-        };
-        sqlx::query(
-            r#"UPDATE "OnCallDutyPolicySchedule"
-               SET "rosterRefreshDueAt" = now() + make_interval(secs => $2)
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(id)
-        .bind(LAYER_CHANGE_QUIET_SECONDS as f64)
-        .execute(&self.pool)
-        .await
-        .map_err(failed)?;
-        Ok(())
-    }
-
     async fn refresh_schedule_roster_snapshot(
         &self,
         schedule_id: &str,
