@@ -15,7 +15,7 @@ use ou_base_api::{authenticate_request, AuthRequestInput, AuthResolver};
 use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::service::{AuditEmitter, AuditEvent};
-use ou_db_pg::{validate_uuid, DbError, InteractionProps, UserType};
+use ou_db_pg::{validate_uuid, DbError, InteractionProps, PgService, UserType};
 use ou_wire::error::{build_error_response, ErrorField, ExceptionCode};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -4947,6 +4947,9 @@ pub struct IncidentsDomainState {
     pub extra_metadata: RwLock<BTreeMap<String, String>>,
     /// Setup Health's settings, its findings kept a minute and its computations under way.
     pub setup_health: crate::setup_health::SetupHealthHub,
+    /// The database service the app's own writes go through (`set_record_service`): what a
+    /// record's page asks of the checks a write runs (`record_access`) is asked of it.
+    record_service: RwLock<Option<Arc<PgService>>>,
 }
 
 impl fmt::Debug for IncidentsDomainState {
@@ -5084,6 +5087,7 @@ impl IncidentsDomainState {
             is_billing_enabled: RwLock::new(false),
             extra_metadata: RwLock::new(BTreeMap::new()),
             setup_health: crate::setup_health::SetupHealthHub::default(),
+            record_service: RwLock::new(None),
         })
     }
 
@@ -5235,6 +5239,19 @@ impl IncidentsDomainState {
     /// Where this server is reached, when it is set.
     pub fn public_base_url(&self) -> Option<String> {
         self.public_base_url.read().clone()
+    }
+
+    /// Asks what a record's page offers (`record_access`) of `service`, the database service the
+    /// app's own writes go through - with its plan and edition checks - so the answer is worked
+    /// out by the checks those writes run. Until it is set, the question is answered as not
+    /// available.
+    pub fn set_record_service(&self, service: Arc<PgService>) {
+        *self.record_service.write() = Some(service);
+    }
+
+    /// The database service set with [`Self::set_record_service`], if any.
+    pub fn record_service(&self) -> Option<Arc<PgService>> {
+        self.record_service.read().clone()
     }
 
     /// Wires the live server-wide [`ServerProducts`] reader (backed by
