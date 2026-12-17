@@ -577,7 +577,7 @@ const PerformanceSettings: SettingGroupDefinition = {
       type: SettingType.Integer,
       description:
         "The HTTP/2 streams one OTLP/gRPC connection may have open at once.",
-      defaultValue: "200",
+      defaultValue: "256",
       min: 1,
     },
     {

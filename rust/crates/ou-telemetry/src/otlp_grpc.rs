@@ -434,8 +434,8 @@ impl OtlpGrpcServerHandle {
 }
 
 /// The most HTTP/2 streams one OTLP/gRPC connection may have open at once
-/// when `GRPC_MAX_CONCURRENT_STREAMS` does not say: hyper's own.
-pub const DEFAULT_GRPC_MAX_CONCURRENT_STREAMS: u32 = 200;
+/// when `GRPC_MAX_CONCURRENT_STREAMS` does not say: Node's 256.
+pub const DEFAULT_GRPC_MAX_CONCURRENT_STREAMS: u32 = 256;
 
 /// `GRPC_MAX_CONCURRENT_STREAMS`: the most HTTP/2 streams one OTLP/gRPC
 /// connection may have open at once, a whole number of 1 or more, else

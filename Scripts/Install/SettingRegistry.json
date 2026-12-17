@@ -696,7 +696,7 @@
     {"name":"RECEIVES_INGRESS_TRAFFIC","group":"performance","type":"boolean","default":"true","restart":"process","readBy":["app"],"owner":"internal","template":"advanced"},
     {"name":"CACHE_GENERATIONS_PUBSUB_ENABLED","group":"performance","type":"boolean","default":"true","restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"CACHE_GENERATIONS_SHARED_READ_TTL_MS","group":"performance","type":"duration","default":"1000","min":100,"restart":"process","readBy":["app"],"owner":"oneuptime"},
-    {"name":"GRPC_MAX_CONCURRENT_STREAMS","group":"performance","type":"integer","default":"200","min":1,"restart":"process","readBy":["app"],"owner":"oneuptime"},
+    {"name":"GRPC_MAX_CONCURRENT_STREAMS","group":"performance","type":"integer","default":"256","min":1,"restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"INGEST_SNAPSHOT_THROTTLE_MS","group":"performance","type":"string","restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"MONITOR_INGEST_CONCURRENCY","group":"performance","type":"integer","default":"100","min":1,"restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"MQTT_MAX_CONNECTIONS","group":"performance","type":"integer","default":"5000","min":1,"restart":"process","readBy":["app"],"owner":"oneuptime"},

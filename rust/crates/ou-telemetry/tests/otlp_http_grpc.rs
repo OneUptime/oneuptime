@@ -1655,20 +1655,20 @@ async fn advertised_max_concurrent_streams(
 async fn otlp_grpc_takes_as_many_streams_at_once_as_grpc_max_concurrent_streams_says() -> TestResult
 {
     let h = TestHarness::new()?;
-    // Unset: hyper's 200.
+    // Unset: Node's 256.
     let mut warnings = Vec::new();
     let unset = grpc_max_concurrent_streams(&ou_config::EnvSource::new(), &mut warnings);
     assert_eq!(unset, DEFAULT_GRPC_MAX_CONCURRENT_STREAMS);
     let grpc = spawn_otlp_grpc_server("127.0.0.1:0".parse()?, Arc::clone(&h.service)).await?;
     assert_eq!(
         advertised_max_concurrent_streams(grpc.local_addr).await?,
-        Some(200)
+        Some(256)
     );
     grpc.shutdown().await;
 
-    let env = ou_config::EnvSource::from_pairs([("GRPC_MAX_CONCURRENT_STREAMS", "256")]);
+    let env = ou_config::EnvSource::from_pairs([("GRPC_MAX_CONCURRENT_STREAMS", "100")]);
     let streams = grpc_max_concurrent_streams(&env, &mut warnings);
-    assert_eq!(streams, 256);
+    assert_eq!(streams, 100);
     let grpc = spawn_otlp_grpc_server_with_streams(
         "127.0.0.1:0".parse()?,
         Arc::clone(&h.service),
@@ -1677,13 +1677,13 @@ async fn otlp_grpc_takes_as_many_streams_at_once_as_grpc_max_concurrent_streams_
     .await?;
     assert_eq!(
         advertised_max_concurrent_streams(grpc.local_addr).await?,
-        Some(256)
+        Some(100)
     );
     grpc.shutdown().await;
 
-    // Not a whole number of 1 or more: a warning, and hyper's 200.
+    // Not a whole number of 1 or more: a warning, and the default.
     let zero = ou_config::EnvSource::from_pairs([("GRPC_MAX_CONCURRENT_STREAMS", "0")]);
-    assert_eq!(grpc_max_concurrent_streams(&zero, &mut warnings), 200);
+    assert_eq!(grpc_max_concurrent_streams(&zero, &mut warnings), 256);
     assert_eq!(warnings.len(), 1);
     Ok(())
 }
