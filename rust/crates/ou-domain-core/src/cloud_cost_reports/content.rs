@@ -10,8 +10,11 @@
 //! the 14 days before each, the largest savings waiting and how much of the
 //! spend commitments cover.
 //!
-//! A report of a cost view or of a cost group reads the view's allocation,
-//! which this server does not work out yet: it is refused, saying so.
+//! A report of a cost view says what each of its groups is charged and what
+//! none takes, beside the services; a cost group's section, what the group
+//! is charged - its share of shared costs included - against the period
+//! before, its services that moved the most and its unusual days. Both are
+//! read through the view's allocation, as their pages are.
 
 use super::figures::{
     coverage_percent, day_anomalies, read_savings_summary, saving_action_text, total_commitments,
@@ -21,8 +24,15 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_analytics_api::cloud_cost::accounts::{
     accounts_currency, read_cost_accounts, refused_by_store, CostAccount,
 };
-use ou_analytics_api::cloud_cost::breakdown::{movers, read_comparison, ComparedShare, Dimension};
-use ou_analytics_api::cloud_cost::csv::{comparison_csv, CsvContext, FileName};
+use ou_analytics_api::cloud_cost::allocation::split::Interval;
+use ou_analytics_api::cloud_cost::allocation::{
+    AllocationReader, AllocationRequest, Extras, GroupAllocation,
+};
+use ou_analytics_api::cloud_cost::breakdown::{
+    compare, group_comparison, movers, read_comparison, Breakdown, ComparedShare, Comparison,
+    Dimension, Share,
+};
+use ou_analytics_api::cloud_cost::csv::{allocation_csv, comparison_csv, CsvContext, FileName};
 use ou_analytics_api::cloud_cost::days::{
     day_start, day_text, month_start, previous_window, report_window, CostWindow, ReportPeriod,
 };
@@ -48,11 +58,10 @@ pub const REPORT_MOVERS: usize = 5;
 pub const REPORT_UNUSUAL_DAYS: usize = 5;
 /// The most savings a report lists (`CLOUD_COST_REPORT_SAVINGS`).
 pub const REPORT_SAVINGS: u32 = 5;
+/// The most groups of a cost view a report lists (`CLOUD_COST_REPORT_GROUPS`).
+pub const REPORT_GROUPS: usize = 15;
 /// The most budgets a report lists.
 const REPORT_BUDGETS: u32 = 10;
-
-/// What a report of a cost view or of a cost group is answered.
-pub const VIEW_REPORT_NOT_SERVED: &str = "A report of a cost view or a cost group is not served by this OneUptime server yet. Report on every account or on one account.";
 
 /// What a report holds of the report row (`REPORT_SELECT`).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -404,6 +413,8 @@ pub struct BuildRequest<'a> {
     pub props: &'a InteractionProps,
     /// When it is sent: what its days are worked out from.
     pub at: DateTime<Utc>,
+    /// The group of a cost view whose section this is, alone.
+    pub group_id: Option<&'a str>,
     /// Where the Dashboard is: "https://oneuptime.example/dashboard".
     pub dashboard_url: &'a str,
 }
@@ -421,12 +432,12 @@ fn service_name(key: &str) -> String {
     }
 }
 
-fn to_lines(shares: &[ComparedShare]) -> Vec<ReportLine> {
+fn to_lines(shares: &[ComparedShare], name_of: impl Fn(&str) -> String) -> Vec<ReportLine> {
     shares
         .iter()
         .map(|share| ReportLine {
             key: share.key.clone(),
-            name: service_name(&share.key),
+            name: name_of(&share.key),
             amount: share.amount,
             previous_amount: share.previous_amount,
         })
@@ -434,12 +445,13 @@ fn to_lines(shares: &[ComparedShare]) -> Vec<ReportLine> {
 }
 
 /// `getCostsUrl`: Costs on exactly the report's days and basis - an
-/// account's own Costs for a report of one.
+/// account's own Costs for a report of one, or Costs by a cost view's groups.
 pub fn costs_url(
     dashboard_url: &str,
     report: &StoredReport,
     window: CostWindow,
     basis: &str,
+    view_id: Option<&str>,
 ) -> String {
     let (start, last_day) = window.day_texts();
     let base = dashboard_url.trim_end_matches('/');
@@ -449,12 +461,17 @@ pub fn costs_url(
         }
         _ => format!("/{}/cloud/costs", report.project_id),
     };
-    let query: String = url::form_urlencoded::Serializer::new(String::new())
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query
         .append_pair("start", &start)
         .append_pair("end", &last_day)
-        .append_pair("basis", basis)
-        .finish();
-    format!("{base}{path}?{query}")
+        .append_pair("basis", basis);
+    if let Some(view_id) = view_id {
+        query
+            .append_pair("by", "group")
+            .append_pair("view", view_id);
+    }
+    format!("{base}{path}?{}", query.finish())
 }
 
 fn store_of(pool: &PgPool) -> PgService {
@@ -521,6 +538,56 @@ fn accounts_in_other_currencies(
     (left_out, converted)
 }
 
+/// The days, currency and basis every figure of a report is read in.
+#[derive(Debug, Clone, Copy)]
+struct Figures<'a> {
+    window: CostWindow,
+    previous: CostWindow,
+    currency: &'a str,
+    basis: Basis,
+    at: DateTime<Utc>,
+}
+
+impl Figures<'_> {
+    /// A comparison by service as the CSV the page's Download CSV gives.
+    fn services_csv(&self, services: &Comparison) -> String {
+        let (start, last_day) = self.window.day_texts();
+        let (previous_start, previous_last_day) = self.previous.day_texts();
+        comparison_csv(
+            &services.shares,
+            &services.rest,
+            &CsvContext {
+                dimension: Dimension::Service,
+                start: &start,
+                last_day: &last_day,
+                currency: self.currency,
+                basis: Some(self.basis.as_str()),
+                tag_key: None,
+                names: &HashMap::new(),
+            },
+            &previous_start,
+            &previous_last_day,
+        )
+    }
+
+    /// What is asked of a cost view's allocation over `window`.
+    fn allocation_request(&self, window: CostWindow, extras: Extras) -> AllocationRequest {
+        AllocationRequest {
+            currency: Some(self.currency.to_string()),
+            basis: Some(self.basis),
+            extras,
+            ..AllocationRequest::of(window, self.at)
+        }
+    }
+}
+
+/// A section, the cost view it was read through - its ID and name - and its figures as a CSV.
+struct BuiltSection {
+    section: ReportSection,
+    view: Option<(String, String)>,
+    csv: String,
+}
+
 /// Works out what a report says for one reader (`CloudCostReportBuilder.build`).
 pub async fn build(
     sources: Sources<'_>,
@@ -528,19 +595,12 @@ pub async fn build(
 ) -> Result<ReportContent, AnalyticsApiError> {
     let report = request.report;
     let scope_name = report.scope();
-    if matches!(scope_name, "CostView" | "CostGroup") {
-        return Err(AnalyticsApiError::BadData(
-            VIEW_REPORT_NOT_SERVED.to_string(),
-        ));
-    }
     let is_account = scope_name == "Account";
     let (window, previous) = report.windows(request.at);
     let basis = match report.cost_basis.as_deref().and_then(Basis::parse) {
         Some(basis) => basis,
         None => project_cost_basis(sources.pool, &report.project_id).await?,
     };
-    let caller = caller_reading_as(request.props, sources.pool).await?;
-    let reader = CloudCostReader::new(sources.clickhouse, &caller);
     let accounts = read_cost_accounts(sources.pool, &report.project_id, request.props).await?;
     let in_scope: Vec<CostAccount> = if is_account {
         accounts
@@ -557,95 +617,65 @@ pub async fn build(
         ));
     }
     let currency = accounts_currency(&in_scope);
-    let (start, last_day) = window.day_texts();
-    let (previous_start, previous_last_day) = previous.day_texts();
     let (other_currencies, converted_currencies) =
         accounts_in_other_currencies(&in_scope, &currency);
-    let costs = CostScope {
-        cloud_account_ids: if is_account {
-            report.cloud_account_id.clone().map(|id| vec![id])
-        } else {
-            None
-        },
-        resource_id: None,
-        services: None,
-        currency: currency.clone(),
-        start: window.start_at(),
-        end: window.end_at(),
+    let figures = Figures {
+        window,
+        previous,
+        currency: &currency,
         basis,
+        at: request.at,
+    };
+    let project_id = Uuid::parse_str(&report.project_id)
+        .map_err(|_| AnalyticsApiError::BadData("The report names no project.".to_string()))?;
+    let allocations =
+        AllocationReader::new(sources.clickhouse, sources.pool, request.props, project_id);
+
+    let is_of_a_group =
+        scope_name == "CostGroup" || (scope_name == "CostView" && request.group_id.is_some());
+    let built = if is_of_a_group {
+        let group_id = request
+            .group_id
+            .or(report.cloud_cost_group_id.as_deref())
+            .ok_or_else(|| {
+                AnalyticsApiError::BadData("The report names no cost group.".to_string())
+            })?;
+        group_section(&allocations, group_id, &figures).await?
+    } else {
+        summary_section(sources, &request, &figures, &in_scope, &allocations).await?
     };
 
-    let services =
-        read_comparison(&reader, &costs, previous, Dimension::Service, None, None).await?;
-    let (rises, falls) = movers(&services, REPORT_MOVERS, mover_minimum(services.total));
-    let names = HashMap::new();
-    let csv = comparison_csv(
-        &services.shares,
-        &services.rest,
-        &CsvContext {
-            dimension: Dimension::Service,
-            start: &start,
-            last_day: &last_day,
-            currency: &currency,
-            basis: Some(basis.as_str()),
-            tag_key: None,
-            names: &names,
-        },
-        &previous_start,
-        &previous_last_day,
-    );
-    let section = ReportSection {
-        kind: "summary".to_string(),
-        group_id: None,
-        name: if is_account {
-            in_scope
-                .first()
-                .map(|account| account.display_name().to_string())
-                .unwrap_or_default()
-        } else {
-            String::new()
-        },
-        total: services.total,
-        previous_total: services.previous_total,
-        rises: to_lines(&rises),
-        falls: to_lines(&falls),
-        groups: None,
-        unallocated: None,
-        budgets: read_budgets(
-            sources.pool,
-            &reader,
-            request.props,
-            report,
-            window,
-            &currency,
-        )
-        .await?,
-        unusual_days: read_unusual_days(&reader, &costs, window, &in_scope).await?,
-        savings: read_savings(
-            sources.pool,
-            request.props,
-            &report.project_id,
-            &in_scope,
-            &currency,
-        )
-        .await?,
-        commitments: commitments_of(&in_scope, &currency),
+    let account_name = if is_account {
+        in_scope.first().map(|account| account.name.as_str())
+    } else if is_of_a_group {
+        Some(built.section.name.as_str())
+    } else {
+        None
     };
+    let (start, last_day) = window.day_texts();
+    let (previous_start, previous_last_day) = previous.day_texts();
     let csv_file_name = FileName {
         what: "cloud-costs",
-        dimension: Some(Dimension::Service),
-        tag_key: None,
-        view_name: None,
-        account_name: if is_account {
-            in_scope.first().map(|account| account.name.as_str())
+        dimension: Some(if scope_name == "CostView" && !is_of_a_group {
+            Dimension::Group
         } else {
-            None
-        },
+            Dimension::Service
+        }),
+        tag_key: None,
+        view_name: built.view.as_ref().map(|(_, name)| name.as_str()),
+        account_name,
         basis: Some(basis.as_str()),
         start: Some(&start),
         last_day: Some(&last_day),
     }
     .to_file_name();
+    let costs_url = costs_url(
+        request.dashboard_url,
+        report,
+        window,
+        basis.as_str(),
+        built.view.as_ref().map(|(id, _)| id.as_str()),
+    );
     Ok(ReportContent {
         report_id: report.id.clone(),
         report_name: report.name.clone(),
@@ -658,13 +688,217 @@ pub async fn build(
         previous_last_day,
         currency,
         basis: basis.as_str().to_string(),
-        section,
+        section: built.section,
         other_currencies,
         converted_currencies,
-        costs_url: costs_url(request.dashboard_url, report, window, basis.as_str()),
-        csv,
+        costs_url,
+        csv: built.csv,
         csv_file_name,
         read_at: request.at.to_rfc3339_opts(SecondsFormat::Millis, true),
+    })
+}
+
+/// The section of every account, of one, or of a cost view: the spend by service, and a
+/// view's groups beside it.
+async fn summary_section(
+    sources: Sources<'_>,
+    request: &BuildRequest<'_>,
+    figures: &Figures<'_>,
+    in_scope: &[CostAccount],
+    allocations: &AllocationReader<'_>,
+) -> Result<BuiltSection, AnalyticsApiError> {
+    let report = request.report;
+    let account_id = report
+        .cloud_account_id
+        .clone()
+        .filter(|_| report.scope() == "Account");
+    let caller = caller_reading_as(request.props, sources.pool).await?;
+    let reader = CloudCostReader::new(sources.clickhouse, &caller);
+    let costs = CostScope {
+        cloud_account_ids: account_id.clone().map(|id| vec![id]),
+        resource_id: None,
+        services: None,
+        currency: figures.currency.to_string(),
+        start: figures.window.start_at(),
+        end: figures.window.end_at(),
+        basis: figures.basis,
+    };
+    let services = read_comparison(
+        &reader,
+        &costs,
+        figures.previous,
+        Dimension::Service,
+        None,
+        None,
+    )
+    .await?;
+    let (rises, falls) = movers(&services, REPORT_MOVERS, mover_minimum(services.total));
+    let mut section = ReportSection {
+        kind: "summary".to_string(),
+        group_id: None,
+        name: account_id
+            .and_then(|_| in_scope.first())
+            .map(|account| account.display_name().to_string())
+            .unwrap_or_default(),
+        total: services.total,
+        previous_total: services.previous_total,
+        rises: to_lines(&rises, service_name),
+        falls: to_lines(&falls, service_name),
+        groups: None,
+        unallocated: None,
+        budgets: read_budgets(
+            sources.pool,
+            &reader,
+            request.props,
+            report,
+            figures.window,
+            figures.currency,
+        )
+        .await?,
+        unusual_days: read_unusual_days(&reader, &costs, figures.window, in_scope).await?,
+        savings: read_savings(
+            sources.pool,
+            request.props,
+            &report.project_id,
+            in_scope,
+            figures.currency,
+        )
+        .await?,
+        commitments: commitments_of(in_scope, figures.currency),
+    };
+    if report.scope() != "CostView" {
+        return Ok(BuiltSection {
+            section,
+            view: None,
+            csv: figures.services_csv(&services),
+        });
+    }
+
+    let view_id = report
+        .cloud_cost_view_id
+        .as_deref()
+        .ok_or_else(|| AnalyticsApiError::BadData("The report names no cost view.".to_string()))?;
+    let allocation = allocations
+        .read(
+            view_id,
+            &figures.allocation_request(figures.window, Extras::NONE),
+        )
+        .await?;
+    let names: HashMap<&str, &str> = allocation
+        .groups
+        .iter()
+        .map(|group| (group.id.as_str(), group.name.as_str()))
+        .collect();
+    let groups = group_comparison(&allocation);
+    let listed = groups.shares.len().min(REPORT_GROUPS);
+    section.name = allocation.view_name.clone();
+    // What the view charges: the cloud's spend and its custom line items.
+    section.total = allocation.total;
+    section.previous_total = allocation.previous_total.unwrap_or(0.0);
+    section.groups = Some(to_lines(
+        groups.shares.get(..listed).unwrap_or_default(),
+        |key| names.get(key).copied().unwrap_or(key).to_string(),
+    ));
+    section.unallocated = Some(Unallocated {
+        amount: allocation.unallocated.total,
+        previous_amount: allocation.unallocated.previous_total.unwrap_or(0.0),
+    });
+    Ok(BuiltSection {
+        section,
+        csv: allocation_csv(&allocation),
+        view: Some((view_id.to_string(), allocation.view_name)),
+    })
+}
+
+/// One cost group's section (`buildGroupSection`): what it is charged against the period
+/// before, its services that rose and fell the most, and its unusual days.
+async fn group_section(
+    allocations: &AllocationReader<'_>,
+    group_id: &str,
+    figures: &Figures<'_>,
+) -> Result<BuiltSection, AnalyticsApiError> {
+    let of = |window: CostWindow, compare_with_previous: bool, extras: Extras| AllocationRequest {
+        interval: Some(Interval::Day),
+        compare_with_previous,
+        ..figures.allocation_request(window, extras)
+    };
+    // Each day of the period and the 14 before it, for its unusual days.
+    let judged = CostWindow {
+        start: figures.window.start - Duration::days(ANOMALY_BASELINE_DAYS),
+        last_day: figures.window.last_day,
+    };
+    let (now, before, by_day) = (
+        of(figures.window, true, Extras::GROUP_SERVICES),
+        of(figures.previous, false, Extras::GROUP_SERVICES),
+        of(judged, false, Extras::NONE),
+    );
+    let ((allocation, group), (_, before), (days, group_by_day)) = tokio::try_join!(
+        allocations.read_group(group_id, &now),
+        allocations.read_group(group_id, &before),
+        allocations.read_group(group_id, &by_day),
+    )?;
+    let of_services = |group: &GroupAllocation| Breakdown {
+        shares: group
+            .top_services
+            .iter()
+            .flatten()
+            .map(|share| Share {
+                key: share.key.clone(),
+                amount: share.amount,
+            })
+            .collect(),
+        rest: Vec::new(),
+        total: group.total,
+    };
+    let services = compare(of_services(&group), of_services(&before));
+    let (rises, falls) = movers(&services, REPORT_MOVERS, mover_minimum(group.total));
+
+    // The group's day-by-day total, as one "service": its whole.
+    let totals: DailyServiceTotals = days
+        .buckets
+        .iter()
+        .zip(&group_by_day.series)
+        .map(|(day, amount)| (day.clone(), vec![(group.name.clone(), *amount)]))
+        .collect();
+    let mut unusual_days: Vec<UnusualDay> = Vec::new();
+    let mut day = figures.window.start;
+    while day <= figures.window.last_day {
+        // The whole of the group, once: its one "service" is itself.
+        unusual_days.extend(
+            day_anomalies(&totals, day)
+                .into_iter()
+                .filter(|anomaly| anomaly.service.is_empty())
+                .map(|anomaly| UnusualDay {
+                    day: anomaly.day,
+                    account_name: String::new(),
+                    service: String::new(),
+                    amount: anomaly.amount,
+                    usual: anomaly.usual,
+                }),
+        );
+        day += Duration::days(1);
+    }
+    unusual_days.sort_by(|a, b| increase_of(b).total_cmp(&increase_of(a)));
+    unusual_days.truncate(REPORT_UNUSUAL_DAYS);
+
+    Ok(BuiltSection {
+        csv: figures.services_csv(&services),
+        section: ReportSection {
+            kind: "group".to_string(),
+            group_id: Some(group.id),
+            name: group.name,
+            total: group.total,
+            previous_total: group.previous_total.unwrap_or(0.0),
+            rises: to_lines(&rises, service_name),
+            falls: to_lines(&falls, service_name),
+            groups: None,
+            unallocated: None,
+            budgets: Vec::new(),
+            unusual_days,
+            savings: None,
+            commitments: None,
+        },
+        view: Some((allocation.view_id, allocation.view_name)),
     })
 }
 
@@ -967,7 +1201,13 @@ mod tests {
             last_day: day("2026-12-06"),
         };
         assert_eq!(
-            costs_url("https://example.com/dashboard/", &report, window, "net"),
+            costs_url(
+                "https://example.com/dashboard/",
+                &report,
+                window,
+                "net",
+                None
+            ),
             "https://example.com/dashboard/p1/cloud/accounts/a1/costs?start=2026-11-30&end=2026-12-06&basis=net"
         );
         let every = StoredReport {
@@ -975,8 +1215,14 @@ mod tests {
             ..report
         };
         assert_eq!(
-            costs_url("https://example.com/dashboard", &every, window, "amortized"),
-            "https://example.com/dashboard/p1/cloud/costs?start=2026-11-30&end=2026-12-06&basis=amortized"
+            costs_url(
+                "https://example.com/dashboard",
+                &every,
+                window,
+                "amortized",
+                Some("v1")
+            ),
+            "https://example.com/dashboard/p1/cloud/costs?start=2026-11-30&end=2026-12-06&basis=amortized&by=group&view=v1"
         );
     }
 
