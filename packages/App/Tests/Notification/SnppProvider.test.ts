@@ -1,12 +1,16 @@
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   describe,
   expect,
+  jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 import { execFileSync } from "child_process";
+import dns from "dns";
 import fs from "fs";
 import net from "net";
 import os from "os";
@@ -20,7 +24,7 @@ import SmsStatus from "Common/Types/SmsStatus";
 import { ensureDefaultCallAndSmsProvidersRegistered } from "../../FeatureSet/Notification/Providers/RegisterDefaultProviders";
 import SmsProviderRegistry from "../../FeatureSet/Notification/Providers/SmsProviderRegistry";
 import { SmsProviderSendResult } from "../../FeatureSet/Notification/Providers/ISmsProvider";
-import {
+import SnppClient, {
   encodeSnppDataBlock,
   parseSnppResponseLine,
   sanitizeSingleLine,
@@ -255,8 +259,12 @@ describe("SnppSmsProvider live TCP & TLS SNPP server integration", () => {
   let tcpServer: MockSnppServer;
   let tlsServer: MockSnppServer;
   let selfSignedCertPem: string;
+  let previousAllowlist: string | undefined;
 
   beforeAll(async () => {
+    previousAllowlist = process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"];
+    process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"] = "127.0.0.1";
+
     tcpServer = new MockSnppServer();
     await tcpServer.start();
 
@@ -270,6 +278,12 @@ describe("SnppSmsProvider live TCP & TLS SNPP server integration", () => {
   afterAll(async () => {
     await tcpServer.stop();
     await tlsServer.stop();
+
+    if (previousAllowlist === undefined) {
+      delete process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"];
+    } else {
+      process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"] = previousAllowlist;
+    }
   });
 
   beforeEach(() => {
@@ -465,5 +479,98 @@ describe("SnppSmsProvider live TCP & TLS SNPP server integration", () => {
     expect(okRes.status).toBe(SmsStatus.Sent);
     expect(tlsServer.sessions).toHaveLength(1);
     expect(tlsServer.sessions[0]!.message).toBe("TLS encrypted pager alert");
+  });
+});
+
+describe("SnppClient SSRF protection", () => {
+  let prevAllow: string | undefined;
+  let prevAllowlist: string | undefined;
+
+  beforeEach(() => {
+    prevAllow = process.env["ALLOW_PRIVATE_NETWORK_WEBHOOKS"];
+    prevAllowlist = process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"];
+    delete process.env["ALLOW_PRIVATE_NETWORK_WEBHOOKS"];
+    delete process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"];
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+
+    if (prevAllow === undefined) {
+      delete process.env["ALLOW_PRIVATE_NETWORK_WEBHOOKS"];
+    } else {
+      process.env["ALLOW_PRIVATE_NETWORK_WEBHOOKS"] = prevAllow;
+    }
+
+    if (prevAllowlist === undefined) {
+      delete process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"];
+    } else {
+      process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"] = prevAllowlist;
+    }
+  });
+
+  test.each([
+    ["loopback IPv4", "127.0.0.1", 444],
+    ["loopback IPv6", "::1", 444],
+    ["cloud metadata IP", "169.254.169.254", 80],
+    ["RFC1918 internal IP", "10.123.0.1", 10250],
+    ["GKE internal ClusterIP", "34.118.224.1", 443],
+    ["GCP metadata hostname", "metadata.google.internal", 443],
+    ["Kubernetes service FQDN", "kubernetes.default.svc", 443],
+  ])(
+    "refuses %s (%s:%d) immediately without retrying or opening a socket",
+    async (_label: string, host: string, port: number) => {
+      const netConnectSpy: SpyInstance<typeof net.connect> = jest.spyOn(
+        net,
+        "connect",
+      );
+      const tlsConnectSpy: SpyInstance<typeof tls.connect> = jest.spyOn(
+        tls,
+        "connect",
+      );
+
+      await expect(
+        SnppClient.sendPage({
+          host,
+          port,
+          useTls: false,
+          pagerId: "12345",
+          message: "probe",
+          timeoutMs: 1000,
+        }),
+      ).rejects.toThrow(SnppProtocolError);
+
+      expect(netConnectSpy).not.toHaveBeenCalled();
+      expect(tlsConnectSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  test("refuses a hostname resolving to cloud metadata without opening a socket", async () => {
+    const netConnectSpy: SpyInstance<typeof net.connect> = jest.spyOn(
+      net,
+      "connect",
+    );
+    const lookupSpy: SpyInstance<typeof dns.promises.lookup> = jest.spyOn(
+      dns.promises,
+      "lookup",
+    );
+    lookupSpy.mockResolvedValue([
+      { address: "169.254.169.254", family: 4 },
+    ] as never);
+
+    await expect(
+      SnppClient.sendPage({
+        host: "rebind.attacker.example",
+        port: 80,
+        useTls: false,
+        pagerId: "12345",
+        message: "probe",
+        timeoutMs: 1000,
+      }),
+    ).rejects.toThrow(SnppProtocolError);
+
+    expect(netConnectSpy).not.toHaveBeenCalled();
+    // Refusal must be non-retryable (only 1 DNS resolution attempt).
+    expect(lookupSpy).toHaveBeenCalledTimes(1);
   });
 });

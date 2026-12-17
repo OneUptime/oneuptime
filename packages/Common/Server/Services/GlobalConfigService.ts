@@ -73,6 +73,8 @@ import CallAndSmsProviderTypes, {
 } from "../../Types/CallAndSMS/CallAndSmsProviderType";
 import {
   extractProviderOutboundUrls,
+  extractProviderTcpTargets,
+  ProviderTcpTarget,
   validateProviderConfiguration,
 } from "../../Types/CallAndSMS/CallAndSmsProviderConfig";
 import {
@@ -3031,6 +3033,22 @@ export class Service extends DatabaseService<Model> {
         await SSRFProtection.validateWebhookTargetIsSafe(url, {
           allowPrivateNetworkTargets: true,
         });
+      }
+
+      const tcpTargets: Array<ProviderTcpTarget> = extractProviderTcpTargets(
+        provider,
+        bucketConfig,
+      );
+
+      for (const target of tcpTargets) {
+        await SSRFProtection.validateWebhookTargetIsSafe(
+          SSRFProtection.formatTcpTargetUrl(target.host, target.port),
+          {
+            allowPrivateNetworkTargets: true,
+            allowedProtocols: ["tcp"],
+            targetLabel: target.label,
+          },
+        );
       }
     }
 

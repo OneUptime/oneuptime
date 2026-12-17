@@ -151,6 +151,7 @@ export interface ValidatedWebhookTarget {
 }
 
 const DEFAULT_TARGET_LABEL: string = "Webhook URL";
+const UNSAFE_TCP_HOST_PATTERN: RegExp = /[\s/?#@\\]/;
 
 /*
  * Named only for a caller the webhook settings can widen (see
@@ -218,6 +219,27 @@ export default class SSRFProtection {
       const allowed: string = domain.toLowerCase();
       return hostname === allowed || hostname.endsWith(`.${allowed}`);
     });
+  }
+
+  public static formatTcpTargetUrl(host: string, port: number): string {
+    const trimmedHost: string = (host || "").trim();
+
+    if (!trimmedHost || UNSAFE_TCP_HOST_PATTERN.test(trimmedHost)) {
+      throw new BadDataException("Server host is not valid.");
+    }
+
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new BadDataException(
+        "Server port must be an integer between 1 and 65535.",
+      );
+    }
+
+    const unwrapped: string = trimmedHost.replace(/^\[|\]$/g, "");
+    const formattedHost: string = unwrapped.includes(":")
+      ? `[${unwrapped}]`
+      : unwrapped;
+
+    return `tcp://${formattedHost}:${port}`;
   }
 
   public static async validateWebhookTargetIsSafe(
@@ -567,6 +589,24 @@ export default class SSRFProtection {
           });
         }
       }
+
+      /*
+       * A single-label hostname (no dots, e.g. `oneuptime-nginx` or `redis`)
+       * cannot exist on the public internet; it only ever resolves via
+       * /etc/hosts or an internal search domain (such as Kubernetes
+       * `default.svc.cluster.local`). Treat it as Private even when a cluster
+       * assigns non-RFC1918 service IPs so it stays refused unless the
+       * operator opted into private targets or allowlisted the name.
+       */
+      const normalizedResolvedHost: string = host.replace(/\.+$/, "");
+      if (!normalizedResolvedHost.includes(".") && !isPrivateTierAllowed) {
+        throw SSRFProtection.refuseResolvedHost({
+          label: label,
+          includeDetail: includeResolutionDetail,
+          detailedMessage: `${label} resolves to a private network address and is not allowed.${privateNetworkHint}`,
+          cause: `${host} is a single-label internal hostname`,
+        });
+      }
     }
 
     if (!returnValidatedTarget) {
@@ -785,7 +825,47 @@ export default class SSRFProtection {
    * translation prefixes that should never be monitor targets are FORBIDDEN
    * outright, before the general unique-local/public verdicts are considered.
    */
+  private static isKubernetesServiceHost(address: string): boolean {
+    const rawKubeHost: string = (
+      process.env["KUBERNETES_SERVICE_HOST"] || ""
+    ).trim();
+
+    if (!rawKubeHost) {
+      return false;
+    }
+
+    const kubeHost: string = SSRFProtection.stripZoneId(
+      rawKubeHost.replace(/^\[|\]$/g, "").toLowerCase(),
+    );
+    const candidate: string = SSRFProtection.stripZoneId(
+      address.replace(/^\[|\]$/g, "").toLowerCase(),
+    );
+
+    if (kubeHost === candidate) {
+      return true;
+    }
+
+    if (net.isIPv6(kubeHost) && net.isIPv6(candidate)) {
+      const kubeGroups: Array<number> | null =
+        SSRFProtection.expandIpv6(kubeHost);
+      const candidateGroups: Array<number> | null =
+        SSRFProtection.expandIpv6(candidate);
+
+      if (kubeGroups && candidateGroups) {
+        return kubeGroups.every((group: number, idx: number) => {
+          return group === candidateGroups[idx];
+        });
+      }
+    }
+
+    return false;
+  }
+
   private static classifyIpv6(address: string): WebhookAddressTier {
+    if (SSRFProtection.isKubernetesServiceHost(address)) {
+      return WebhookAddressTier.Forbidden;
+    }
+
     const groups: Array<number> | null = SSRFProtection.expandIpv6(address);
 
     if (!groups) {
@@ -951,6 +1031,10 @@ export default class SSRFProtection {
   }
 
   private static classifyIpv4(address: string): WebhookAddressTier {
+    if (SSRFProtection.isKubernetesServiceHost(address)) {
+      return WebhookAddressTier.Forbidden;
+    }
+
     const octets: Array<number> = address.split(".").map((part: string) => {
       return Number(part);
     });
@@ -1030,23 +1114,40 @@ export default class SSRFProtection {
     ) {
       return WebhookAddressTier.Private; // RFC 5737 documentation ranges
     }
+    if (first === 34 && second === 118 && (octets[2] & 0xf0) === 224) {
+      // GKE Autopilot / VPC-native default internal Services CIDR (34.118.224.0/20).
+      return WebhookAddressTier.Private;
+    }
 
     return WebhookAddressTier.Public;
   }
 
   /*
    * Tier of a bare host — an IP literal in either family, or a hostname that
-   * names the local machine on its own. Anything else is Public here and is
-   * decided later on what DNS answers for it.
+   * names the local machine, cloud metadata, or cluster-internal DNS on its
+   * own. Anything else is Public here and is decided later on what DNS answers
+   * for it.
    */
   private static classifyHostnameLiteral(hostname: string): WebhookAddressTier {
+    const normalized: string = hostname.replace(/\.+$/, "");
+
     if (
-      hostname === "localhost" ||
-      hostname === "localhost." ||
-      hostname.endsWith(".localhost") ||
-      hostname === "metadata.google.internal"
+      normalized === "localhost" ||
+      normalized.endsWith(".localhost") ||
+      normalized === "metadata" ||
+      normalized === "metadata.goog" ||
+      normalized === "metadata.google.internal" ||
+      normalized.endsWith(".google.internal") ||
+      normalized === "instance-data" ||
+      normalized === "instance-data.ec2.internal" ||
+      normalized === "host.docker.internal" ||
+      normalized === "gateway.docker.internal"
     ) {
       return WebhookAddressTier.Forbidden;
+    }
+
+    if (normalized.endsWith(".cluster.local") || normalized.endsWith(".svc")) {
+      return WebhookAddressTier.Private;
     }
 
     const address: string = SSRFProtection.stripZoneId(

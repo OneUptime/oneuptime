@@ -3,9 +3,13 @@ import net from "net";
 import tls from "tls";
 import { SmppBindMode } from "Common/Types/CallAndSMS/CallAndSmsProviderConfig";
 import BadDataException from "Common/Types/Exception/BadDataException";
+import DataSourceEgressGuard from "Common/Server/Utils/DataSource/EgressGuard";
 import GracefulShutdown, {
   ShutdownPriority,
 } from "Common/Server/Utils/GracefulShutdown";
+import SSRFProtection, {
+  ValidatedWebhookTarget,
+} from "Common/Server/Utils/SSRFProtection";
 import ProviderHttpClient from "../../Utils/ProviderHttpClient";
 import {
   decodeBindResp,
@@ -182,8 +186,36 @@ export class SmppSession {
     }
   }
 
-  private openSocket(timeoutMs: number): Promise<net.Socket | tls.TLSSocket> {
-    return new Promise(
+  private async openSocket(
+    timeoutMs: number,
+  ): Promise<net.Socket | tls.TLSSocket> {
+    let validatedTarget: ValidatedWebhookTarget;
+
+    try {
+      validatedTarget = await SSRFProtection.validateAndResolveWebhookTarget(
+        SSRFProtection.formatTcpTargetUrl(this.config.host, this.config.port),
+        {
+          allowPrivateNetworkTargets: true,
+          allowedProtocols: ["tcp"],
+          targetLabel: "SMPP server",
+        },
+      );
+    } catch (err: unknown) {
+      if (err instanceof BadDataException) {
+        throw err.asUserError();
+      }
+      throw err;
+    }
+
+    const pinnedLookup: ReturnType<
+      typeof DataSourceEgressGuard.createPinnedLookup
+    > = DataSourceEgressGuard.createPinnedLookup(validatedTarget.addresses);
+    const canonicalHost: string = validatedTarget.url.hostname.replace(
+      /^\[|\]$/g,
+      "",
+    );
+
+    return await new Promise(
       (
         resolve: (sock: net.Socket | tls.TLSSocket) => void,
         reject: (err: Error) => void,
@@ -211,13 +243,15 @@ export class SmppSession {
 
         if (this.config.useTls) {
           const tlsOptions: tls.ConnectionOptions = {
-            host: this.config.host,
+            host: canonicalHost,
             port: this.config.port,
+            lookup: pinnedLookup as never,
+            autoSelectFamily: true,
             rejectUnauthorized: this.config.rejectUnauthorized !== false,
           };
 
-          if (net.isIP(this.config.host) === 0) {
-            tlsOptions.servername = this.config.host;
+          if (net.isIP(canonicalHost) === 0) {
+            tlsOptions.servername = canonicalHost;
           }
 
           if (this.config.customCaPem) {
@@ -235,8 +269,10 @@ export class SmppSession {
         } else {
           sock = net.connect(
             {
-              host: this.config.host,
+              host: canonicalHost,
               port: this.config.port,
+              lookup: pinnedLookup as never,
+              autoSelectFamily: true,
             },
             () => {
               if (settled) {

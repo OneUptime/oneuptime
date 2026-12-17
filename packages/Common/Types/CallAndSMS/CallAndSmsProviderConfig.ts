@@ -906,3 +906,40 @@ export function extractProviderOutboundUrls(
 
   return urls;
 }
+
+export interface ProviderTcpTarget {
+  host: string;
+  port: number;
+  label: string;
+}
+
+export function extractProviderTcpTargets(
+  providerType: CallAndSmsProviderType,
+  config: JSONObject | undefined,
+): Array<ProviderTcpTarget> {
+  if (!config) {
+    return [];
+  }
+
+  if (providerType === CallAndSmsProviderType.Smpp) {
+    const host: string = readStr(config, "host");
+    if (!host) {
+      return [];
+    }
+
+    const port: number = readNum(config, "port") ?? 2775;
+    return [{ host, port, label: "SMPP server" }];
+  }
+
+  if (providerType === CallAndSmsProviderType.Snpp) {
+    const host: string = readStr(config, "host");
+    if (!host) {
+      return [];
+    }
+
+    const port: number = readNum(config, "port") ?? 444;
+    return [{ host, port, label: "SNPP server" }];
+  }
+
+  return [];
+}
