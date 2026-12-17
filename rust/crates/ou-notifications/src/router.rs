@@ -65,6 +65,7 @@ pub mod project_test_sends;
 mod push_relay;
 pub mod stores;
 pub mod user_routes;
+mod whatsapp_admin;
 mod workspace_handlers;
 
 pub use admin_email::{
@@ -647,6 +648,21 @@ fn core_notification_routes(
             "/whatsapp/webhook",
             get(handle_whatsapp_webhook_verify).post(handle_whatsapp_webhook_event),
         )
+        // Settings > WhatsApp in the Admin Dashboard, for master admins.
+        .route("/whatsapp/connect", post(whatsapp_admin::handle_connect))
+        .route(
+            "/whatsapp/verify-connection",
+            post(whatsapp_admin::handle_verify_connection),
+        )
+        .route(
+            "/whatsapp/generate-webhook-token",
+            post(whatsapp_admin::handle_generate_webhook_token),
+        )
+        .route(
+            "/whatsapp/templates-status",
+            post(whatsapp_admin::handle_templates_status),
+        )
+        .route("/whatsapp/test", post(whatsapp_admin::handle_test))
         // User- and project-member-authenticated routes (#13924).
         .route(
             "/smtp-config/aws-role-setup",

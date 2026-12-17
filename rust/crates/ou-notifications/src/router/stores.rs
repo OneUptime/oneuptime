@@ -234,12 +234,29 @@ pub struct GlobalTelegramConfig {
 }
 
 /// Saved `GlobalConfig` WhatsApp webhook/credentials read per-request.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct GlobalWhatsAppConfig {
     pub access_token: Option<String>,
     pub phone_number_id: Option<String>,
+    pub business_account_id: Option<String>,
     pub app_secret: Option<String>,
     pub webhook_verify_token: Option<String>,
+}
+
+/// Which settings are there, never what they hold.
+impl std::fmt::Debug for GlobalWhatsAppConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GlobalWhatsAppConfig")
+            .field("has_access_token", &self.access_token.is_some())
+            .field("phone_number_id", &self.phone_number_id)
+            .field("business_account_id", &self.business_account_id)
+            .field("has_app_secret", &self.app_secret.is_some())
+            .field(
+                "has_webhook_verify_token",
+                &self.webhook_verify_token.is_some(),
+            )
+            .finish()
+    }
 }
 
 /// Verified `UserTelegram` row claimed via `/start <code>`.
@@ -472,6 +489,16 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
     /// Loads `GlobalConfig` Meta WhatsApp secrets & credentials per request.
     async fn load_global_whatsapp_config(&self) -> Result<GlobalWhatsAppConfig, DbError> {
         Ok(GlobalWhatsAppConfig::default())
+    }
+
+    /// Keeps the WhatsApp settings `changes` holds on `GlobalConfig`; the others stay as they are.
+    async fn save_global_whatsapp_config(
+        &self,
+        _changes: &GlobalWhatsAppConfig,
+    ) -> Result<(), DbError> {
+        Err(DbError::Database(
+            "There is no database to keep the WhatsApp settings in".to_owned(),
+        ))
     }
 
     /// Loads `GlobalConfig` email event webhook secrets per request.
@@ -1850,9 +1877,45 @@ impl NotificationDataStore for PgNotificationDataStore {
         Ok(GlobalWhatsAppConfig {
             access_token: pg_string_field(&row, "metaWhatsAppAccessToken"),
             phone_number_id: pg_string_field(&row, "metaWhatsAppPhoneNumberId"),
+            business_account_id: pg_string_field(&row, "metaWhatsAppBusinessAccountId"),
             app_secret: pg_string_field(&row, "metaWhatsAppAppSecret"),
             webhook_verify_token: pg_string_field(&row, "metaWhatsAppWebhookVerifyToken"),
         })
+    }
+
+    async fn save_global_whatsapp_config(
+        &self,
+        changes: &GlobalWhatsAppConfig,
+    ) -> Result<(), DbError> {
+        let Some(table) = find_table("GlobalConfig") else {
+            return Err(DbError::Database("GlobalConfig table missing".to_owned()));
+        };
+        let data: PgRow = [
+            ("metaWhatsAppAccessToken", &changes.access_token),
+            ("metaWhatsAppPhoneNumberId", &changes.phone_number_id),
+            (
+                "metaWhatsAppBusinessAccountId",
+                &changes.business_account_id,
+            ),
+            ("metaWhatsAppAppSecret", &changes.app_secret),
+            (
+                "metaWhatsAppWebhookVerifyToken",
+                &changes.webhook_verify_token,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(column, value)| Some((column.to_owned(), Value::String(value.clone()?))))
+        .collect();
+        let mut query = Map::new();
+        query.insert("_id".to_owned(), Value::String(Uuid::nil().to_string()));
+        let written = self
+            .service
+            .update_by(table, UpdateBy::new(query, data, InteractionProps::root()))
+            .await?;
+        if written == 0 {
+            return Err(DbError::BadData("Global Config not found".to_owned()));
+        }
+        Ok(())
     }
 
     async fn load_global_email_event_secrets(&self) -> Result<EmailEventSecrets, DbError> {
