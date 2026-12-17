@@ -211,11 +211,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         OWNERS_TOLD_COUNTED_NOT_NAMED,
     ),
     partial(
-        "AuditLogExport:ExportAuditLogs",
-        14512,
-        "Exports one batch per export per run, without the license check; Node sent up to 20 batches and emailed admins about failures and expiring entries.",
-    ),
-    partial(
         "AutoRemediation:SettleStrandedSuggestions",
         14507,
         "Settles stranded suggestions with a generic reason and posts no incident or alert feed item as Node did.",
