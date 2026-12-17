@@ -1193,8 +1193,9 @@ impl ApplyRun<'_> {
         let mut data = self.base();
         data.insert("name".into(), json!(source.name));
         data.insert("color".into(), json!(pick_color_for_name(&source.name)));
-        data.insert("isPrimaryRole".into(), json!(false));
-        data.insert("isDeleteable".into(), json!(true));
+        // Whether a role is the primary one, and whether it may be deleted, are OneUptime's
+        // to set, never a create's: a role made here is neither primary nor kept from
+        // deletion, as every role a person adds starts.
         data.insert("canAssignMultipleUsers".into(), json!(false));
         if let Some(description) = source.description.filter(|text| !text.is_empty()) {
             data.insert("description".into(), json!(description));
