@@ -36,6 +36,7 @@ pub mod incident_feed;
 pub mod incoming_calls;
 pub mod js;
 pub mod label_and_owner_rules;
+pub mod label_deletes;
 pub mod line_items;
 pub mod linear_pattern;
 pub mod llm_costs;
@@ -405,6 +406,10 @@ pub fn register_model_hooks(
     label_and_owner_rules::register_label_and_owner_rule_hooks(registry)?;
     service_references::register_service_reference_hooks(registry)?;
     custom_role_sync::register_custom_role_sync_hooks(registry, deps)?;
+    registry.register_additional(
+        "Label",
+        Arc::new(label_deletes::LabelDeleteHooks::new(deps)),
+    )?;
     wave4_defaults_and_checks::register_wave4_hooks(registry, deps)?;
     resource_defaults::register_subscriber_notification_hooks(registry)?;
     owner_feeds::register_owner_feed_hooks(registry, deps)?;

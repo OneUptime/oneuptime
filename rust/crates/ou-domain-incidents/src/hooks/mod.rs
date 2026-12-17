@@ -318,7 +318,7 @@ fn now_text() -> String {
 /// The moment `value` holds as Node's `OneUptimeDate.fromString` reads it: text, trimmed, with
 /// its offset or, without one, in UTC (the server's clock), or a `Date`/`DateTime` on the
 /// wire; `None` for anything else, as Node's invalid date.
-fn moment_of(value: &Value) -> Option<DateTime<Utc>> {
+pub(crate) fn moment_of(value: &Value) -> Option<DateTime<Utc>> {
     let text = match value {
         Value::String(text) => text.as_str(),
         Value::Object(wire)

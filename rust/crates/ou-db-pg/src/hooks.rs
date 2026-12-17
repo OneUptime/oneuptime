@@ -83,6 +83,11 @@ pub struct CreateBy {
     /// The fields of the caller's record the create leaves out, for the caller to be told
     /// (Node's `fieldsLeftOut`).
     pub fields_left_out: Vec<String>,
+    /// Columns OneUptime itself writes on this create (Node's `ServerSetColumns`), such as
+    /// an owner row an import adds already marked as told. They are written after the
+    /// caller's own columns are checked, so the caller's permissions do not decide them.
+    /// Only server code sets them: nothing a request sends reaches this map.
+    pub server_set_columns: PgRow,
 }
 
 impl CreateBy {
@@ -93,6 +98,7 @@ impl CreateBy {
             misc_data_props: Map::new(),
             props,
             fields_left_out: Vec::new(),
+            server_set_columns: PgRow::new(),
         }
     }
 }
