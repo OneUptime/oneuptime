@@ -808,6 +808,48 @@ impl LiveWorkspaceMessaging {
             .await;
     }
 
+    /// The people of `user_ids` who are members of the project - who accepted an invitation to one
+    /// of its teams - in order (`ProjectMembership.getMemberUserIds`): a channel of the project is
+    /// joined by nobody else. None when they cannot be read.
+    async fn members_among(&self, project_id: &str, user_ids: &[String]) -> Vec<String> {
+        let Ok(project_id) = Uuid::try_parse(project_id) else {
+            return Vec::new();
+        };
+        let ids: Vec<Uuid> = user_ids
+            .iter()
+            .filter_map(|id| Uuid::try_parse(id).ok())
+            .collect();
+        let members: Vec<Uuid> = match sqlx::query_scalar(
+            r#"
+            SELECT DISTINCT "userId"
+            FROM "TeamMember"
+            WHERE "projectId" = $1
+              AND "userId" = ANY($2)
+              AND "hasAcceptedInvitation" = true
+              AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(project_id)
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await
+        {
+            Ok(members) => members,
+            Err(error) => {
+                tracing::error!(
+                    project_id = %project_id,
+                    error = %error,
+                    "who of the people to invite to a record's channels is in the project could not be read; nobody is invited"
+                );
+                return Vec::new();
+            }
+        };
+        ids.iter()
+            .filter(|id| members.contains(id))
+            .map(Uuid::to_string)
+            .collect()
+    }
+
     async fn resolve_workspace_user_ids(
         &self,
         project_id: &str,
@@ -1785,6 +1827,58 @@ fn rule_bool(rule: &Value, keys: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether `rule`, for records of `event_type`, adds the people `reason` names to the channels it
+/// opens (`NotificationRuleInvites.isInviting`): its switch for them is on. A rule that does not
+/// say whether it adds the people given a role adds them when it adds the owners or the people
+/// paged. Only incidents and their episodes give roles, and only they, alerts and alert episodes
+/// page.
+fn rule_invites(
+    rule: &Value,
+    event_type: WorkspaceEventType,
+    reason: WorkspaceInviteReason,
+) -> bool {
+    use WorkspaceEventType as Kind;
+    let gives_roles = matches!(event_type, Kind::Incident | Kind::IncidentEpisode);
+    let pages = gives_roles || matches!(event_type, Kind::Alert | Kind::AlertEpisode);
+    let owners =
+        event_type.has_record_channels() && rule_bool(rule, &["shouldInviteOwnersToNewChannel"]);
+    let on_call = pages && rule_bool(rule, &["shouldAutomaticallyInviteOnCallUsersToNewChannel"]);
+    match reason {
+        WorkspaceInviteReason::Owners => owners,
+        WorkspaceInviteReason::OnCall => on_call,
+        WorkspaceInviteReason::Roles => {
+            gives_roles
+                && rule
+                    .get("shouldInviteIncidentRolesToNewChannel")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(owners || on_call)
+        }
+    }
+}
+
+/// The channels of a record people are invited to for `reason`: those one of the rules that asked
+/// for the channel adds them to (`getRulesOfRecordChannelsInviting`, `isChannelOfRule`).
+fn channels_inviting<'a>(
+    rules: &[LoadedWorkspaceRule],
+    channels: &'a [WorkspaceRecordChannel],
+    event_type: WorkspaceEventType,
+    reason: WorkspaceInviteReason,
+) -> Vec<&'a WorkspaceRecordChannel> {
+    channels
+        .iter()
+        .filter(|channel| {
+            rules.iter().any(|rule| {
+                rule.workspace_type == channel.workspace_type
+                    && channel
+                        .notification_rule_ids
+                        .iter()
+                        .any(|id| id.eq_ignore_ascii_case(&rule.id))
+                    && rule_invites(&rule.rule, event_type, reason)
+            })
+        })
+        .collect()
+}
+
 fn rule_str<'a>(rule: &'a Value, keys: &[&str]) -> Option<&'a str> {
     keys.iter()
         .find_map(|k| rule.get(*k).and_then(Value::as_str))
@@ -2718,7 +2812,7 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
         &self,
         record: &WorkspaceRecord,
         user_ids: &[String],
-        _reason: WorkspaceInviteReason,
+        reason: WorkspaceInviteReason,
     ) {
         if user_ids.is_empty() {
             return;
@@ -2729,13 +2823,23 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
         if snap.existing_channels.is_empty() {
             return;
         }
+        let rules = self.load_rules(&record.project_id, record.event_type).await;
+        let channels =
+            channels_inviting(&rules, &snap.existing_channels, record.event_type, reason);
+        if channels.is_empty() {
+            return;
+        }
+        let user_ids = self.members_among(&record.project_id, user_ids).await;
+        if user_ids.is_empty() {
+            return;
+        }
         let auths = self.load_project_workspace_auths(&record.project_id).await;
-        for ch in &snap.existing_channels {
+        for ch in channels {
             let Some(auth) = auths.iter().find(|a| a.workspace_type == ch.workspace_type) else {
                 continue;
             };
             let (ws_users, _) = self
-                .resolve_workspace_user_ids(&record.project_id, ch.workspace_type, user_ids)
+                .resolve_workspace_user_ids(&record.project_id, ch.workspace_type, &user_ids)
                 .await;
             if ws_users.is_empty() {
                 continue;
@@ -3974,5 +4078,89 @@ mod slo_rule_tests {
         // A rule saved without a filter condition matches nothing it filters.
         let no_condition = json!({ "filters": [{ "checkOn": "SLOs", "conditionType": "Contains Any", "value": ["slo-1"] }] });
         assert!(!slo_rule_matches(&no_condition, &values(), false));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rule_invites_the_people_its_switches_name() {
+        use WorkspaceEventType as Kind;
+        use WorkspaceInviteReason as Why;
+        let on = |switches: &[&str]| {
+            Value::Object(
+                switches
+                    .iter()
+                    .map(|switch| ((*switch).to_string(), json!(true)))
+                    .collect(),
+            )
+        };
+        let owners = on(&["shouldInviteOwnersToNewChannel"]);
+        let on_call = on(&["shouldAutomaticallyInviteOnCallUsersToNewChannel"]);
+        let roles = on(&["shouldInviteIncidentRolesToNewChannel"]);
+        let no_roles = json!({
+            "shouldInviteOwnersToNewChannel": true,
+            "shouldInviteIncidentRolesToNewChannel": false,
+        });
+        for (rule, kind, why, invites) in [
+            (&owners, Kind::Monitor, Why::Owners, true),
+            (&owners, Kind::OnCallDutyPolicy, Why::Owners, true),
+            (&owners, Kind::SecurityCase, Why::Owners, false),
+            (&on_call, Kind::Monitor, Why::Owners, false),
+            (&on_call, Kind::Alert, Why::OnCall, true),
+            (&on_call, Kind::ScheduledMaintenance, Why::OnCall, false),
+            (&roles, Kind::IncidentEpisode, Why::Roles, true),
+            (&roles, Kind::AlertEpisode, Why::Roles, false),
+            (&roles, Kind::Incident, Why::Owners, false),
+            // A rule that does not say adds the roles with the owners or the people paged.
+            (&owners, Kind::Incident, Why::Roles, true),
+            (&on_call, Kind::IncidentEpisode, Why::Roles, true),
+            (&no_roles, Kind::Incident, Why::Roles, false),
+            (&Value::Null, Kind::Incident, Why::Roles, false),
+        ] {
+            assert_eq!(
+                rule_invites(rule, kind, why),
+                invites,
+                "{rule} {kind:?} {why:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn people_join_the_channels_of_the_rules_that_invite_them() {
+        let channel = |id: &str, workspace: WorkspaceType, rules: &[&str]| {
+            let mut channel = WorkspaceRecordChannel::new(workspace, id, id);
+            channel.notification_rule_ids = rules.iter().map(|id| (*id).to_string()).collect();
+            channel
+        };
+        let rule = |id: &str, workspace: WorkspaceType, invites: bool| LoadedWorkspaceRule {
+            id: id.to_string(),
+            workspace_type: workspace,
+            rule: json!({ "shouldInviteOwnersToNewChannel": invites }),
+        };
+        let rules = [
+            rule("inviting", WorkspaceType::Slack, true),
+            rule("quiet", WorkspaceType::Slack, false),
+            rule("teams", WorkspaceType::MicrosoftTeams, true),
+        ];
+        let channels = [
+            channel("C_ITS", WorkspaceType::Slack, &["INVITING"]),
+            channel("C_QUIET", WorkspaceType::Slack, &["quiet"]),
+            channel("C_BOTH", WorkspaceType::Slack, &["quiet", "inviting"]),
+            channel("C_NOBODY_S", WorkspaceType::Slack, &[]),
+            channel("C_OTHER", WorkspaceType::Slack, &["teams"]),
+        ];
+        let joined: Vec<&str> = channels_inviting(
+            &rules,
+            &channels,
+            WorkspaceEventType::Monitor,
+            WorkspaceInviteReason::Owners,
+        )
+        .into_iter()
+        .map(|channel| channel.id.as_str())
+        .collect();
+        assert_eq!(joined, ["C_ITS", "C_BOTH"]);
     }
 }

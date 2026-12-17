@@ -3983,6 +3983,89 @@ impl PgService {
         result
     }
 
+    /// The rest of a create, from its `INSERT` on, for a row OneUptime wrote itself in a
+    /// transaction of its own: the grouping engine writes the episode it opens and the records it
+    /// puts in one under one lock, as Node's create of each would have. The audit log hears of
+    /// the row, the table's `on_create_success` hooks run with `create_by`, the workflows that
+    /// start on a create of the table start, and open pages hear of it - as of a create through
+    /// [`Self::create_with`]. `on_before_create` does not run: the row holds what it would have
+    /// written. Reads the row as it is now, and hands back what the hooks made of it; `Ok(None)`
+    /// when the row is gone.
+    pub async fn announce_create(
+        &self,
+        table: &'static PgTableDescriptor,
+        record_id: Uuid,
+        create_by: CreateBy,
+    ) -> Result<Option<PgRow>, DbError> {
+        let mut read_as = InteractionProps::root();
+        read_as.ignore_hooks = true;
+        let Some(persisted) = self
+            .find_one_by_id(table, record_id, None, &read_as)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let hooks = self
+            .hooks_for(table.table_name)
+            .filter(|_| !create_by.props.ignore_hooks);
+        let ctx = HookContext {
+            service: self,
+            table,
+        };
+        let props = create_by.props.clone();
+        let mut on_create = OnCreate::new(create_by);
+        let record_id_text = record_id.to_string();
+        let _creating_guard = CreateInProgressGuard::start(table.table_name, &record_id_text);
+        let tenant_id = Self::event_tenant_id(table, &persisted, &props);
+        self.after_create_media_and_usage(table, record_id, &persisted, tenant_id.as_deref())
+            .await;
+        self.emit_audit(
+            table,
+            DatabaseRequestType::Create,
+            &record_id_text,
+            tenant_id.clone(),
+            &props,
+        )
+        .await;
+        let mut announced = persisted;
+        if let Some(hooks) = hooks {
+            match hooks
+                .on_create_success(ctx, &mut on_create, announced)
+                .await
+            {
+                Ok(record) => announced = record,
+                Err(error) => {
+                    self.emit_realtime(
+                        table,
+                        DatabaseRequestType::Create,
+                        &record_id_text,
+                        tenant_id,
+                    )
+                    .await;
+                    return Err(error);
+                }
+            }
+        }
+        self.emit_workflow_with_meta(
+            table,
+            (DatabaseRequestType::Create, table.workflow_create),
+            &record_id_text,
+            tenant_id.clone(),
+            &announced,
+            WorkflowUpdateMeta::default(),
+        )
+        .await;
+        drop(_creating_guard);
+        self.emit_realtime(
+            table,
+            DatabaseRequestType::Create,
+            &record_id_text,
+            tenant_id,
+        )
+        .await;
+        Ok(Some(announced))
+    }
+
     async fn create_pipeline(
         &self,
         ctx: HookContext<'_>,
