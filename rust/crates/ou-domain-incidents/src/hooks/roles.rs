@@ -47,7 +47,7 @@ pub(super) async fn invite_holder(
 }
 
 /// Sets the topic of `record`'s channels again (`WorkspaceChannelTopic.refreshInBackground`), in
-/// the background: Node's named who leads the record, which the engine's does not yet (#14853).
+/// the background: it names who leads the record.
 pub(super) async fn refresh_topic(messaging: &WorkspaceMessagingRelay, record: WorkspaceRecord) {
     let messaging = messaging.clone();
     in_the_background(async move {
