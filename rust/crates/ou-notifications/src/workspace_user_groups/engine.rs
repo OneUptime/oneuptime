@@ -41,7 +41,7 @@ use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use ou_http_kit::trusting_process_roots;
 use parking_lot::Mutex;
 use reqwest::{redirect, Client};
-use serde_json::{json, Map, Value};
+use serde_json::Value;
 use sqlx::{PgPool, Row};
 use tokio::sync::watch;
 use uuid::Uuid;

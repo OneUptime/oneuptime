@@ -59,6 +59,9 @@ use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
+/// How far ahead an evaluation schedules the next, in minutes (`SLO_EVALUATION_CADENCE_MINUTES`).
+pub const SLO_EVALUATION_CADENCE_MINUTES: i64 = 5;
+
 /// The trailing window the current burn rate is read over, in minutes
 /// (`SLO_CURRENT_BURN_RATE_WINDOW_MINUTES`).
 pub const SLO_CURRENT_BURN_RATE_WINDOW_MINUTES: i64 = 60;
@@ -505,7 +508,7 @@ pub async fn evaluate_single_slo(
     let deploy_gate = evaluate_deploy_gate(active_tier, prev_deployments_frozen_at, now);
 
     // 5. Persist updated SLO state to PostgreSQL
-    let next_eval = now + Duration::minutes(1);
+    let next_eval = now + Duration::minutes(SLO_EVALUATION_CADENCE_MINUTES);
     let active_tier_uuid = active_tier_id_opt
         .as_deref()
         .and_then(|s| Uuid::parse_str(s).ok());
@@ -1023,7 +1026,7 @@ async fn mark_slo_misconfigured(
     )
     .bind(slo_id)
     .bind(now)
-    .bind(now + Duration::minutes(5))
+    .bind(now + Duration::minutes(SLO_EVALUATION_CADENCE_MINUTES))
     .execute(pool)
     .await
     .map_err(|err| format!("Failed to mark SLO Misconfigured: {err}"))?;

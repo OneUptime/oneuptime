@@ -781,6 +781,7 @@ async fn monitor_labels(
 
 /// What the summary is built from: its project, what it includes, its
 /// filters, its window and its clock.
+#[derive(Debug)]
 pub struct SummaryContent<'a> {
     pub kind: SummaryKind,
     pub project_id: Uuid,
