@@ -2428,7 +2428,7 @@ pub struct GitHubInstallationRepository {
     pub html_url: String,
 }
 
-/// Connected `CodeRepository` row relevant to interactive GitHub webhooks.
+/// Connected `CodeRepository` row a GitHub deployment or release is recorded for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitHubCodeRepositoryRecord {
     pub id: String,
@@ -2438,17 +2438,6 @@ pub struct GitHubCodeRepositoryRecord {
     pub repository_name: String,
     pub main_branch_name: String,
     pub git_hub_app_installation_id: Option<String>,
-    pub git_hub_trigger_label: Option<String>,
-    pub is_github_commands_enabled: bool,
-}
-
-/// Lifecycle update applied to open `AIAgentTaskPullRequest` rows on webhook events.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GitHubPullRequestTrackUpdate {
-    /// `"Synchronize"`, `"Closed"`, or `"Merged"`.
-    pub state: String,
-    pub merge_commit_sha: Option<String>,
-    pub merged_at: Option<DateTime<Utc>>,
 }
 
 /// Pluggable GitHub App installation client.
@@ -2486,47 +2475,6 @@ pub trait GitHubClient: Send + Sync + std::fmt::Debug {
     ) -> Result<Vec<GitHubInstallationRepository>, DomainError> {
         Err(DomainError::ServiceUnavailable(
             "Listing a GitHub installation's repositories is not wired on this server.".to_string(),
-        ))
-    }
-
-    /// Checks whether `username` has `write`, `maintain`, or `admin` permission on `owner/repo`.
-    async fn check_collaborator_write_permission(
-        &self,
-        _installation_id: &str,
-        _owner: &str,
-        _repo: &str,
-        _username: &str,
-    ) -> Result<bool, DomainError> {
-        Ok(false)
-    }
-
-    /// Posts a comment on a GitHub issue or pull request. A server with no GitHub App
-    /// refuses rather than answer that it posted.
-    async fn create_issue_comment(
-        &self,
-        _installation_id: &str,
-        _owner: &str,
-        _repo: &str,
-        _issue_number: u64,
-        _body: &str,
-    ) -> Result<(), DomainError> {
-        Err(DomainError::ServiceUnavailable(
-            "Commenting on GitHub is not wired on this server.".to_string(),
-        ))
-    }
-
-    /// Adds a reaction (e.g. `"eyes"`) to an issue/PR comment. A server with no GitHub App
-    /// refuses rather than answer that it reacted.
-    async fn add_comment_reaction(
-        &self,
-        _installation_id: &str,
-        _owner: &str,
-        _repo: &str,
-        _comment_id: u64,
-        _reaction: &str,
-    ) -> Result<(), DomainError> {
-        Err(DomainError::ServiceUnavailable(
-            "Reacting to a GitHub comment is not wired on this server.".to_string(),
         ))
     }
 }
@@ -2608,16 +2556,6 @@ impl GitHubClient for InMemoryGitHubClient {
             default_branch: "main".to_string(),
             html_url: "https://github.com/acme-org/web-app".to_string(),
         }])
-    }
-
-    async fn check_collaborator_write_permission(
-        &self,
-        _installation_id: &str,
-        _owner: &str,
-        _repo: &str,
-        username: &str,
-    ) -> Result<bool, DomainError> {
-        Ok(!username.eq_ignore_ascii_case("readonly-user"))
     }
 }
 
@@ -3397,29 +3335,6 @@ pub trait SettingsStore: Send + Sync {
     ) -> Result<Option<GitHubCodeRepositoryRecord>, DomainError> {
         Ok(None)
     }
-    /// Enqueues a queued `AIRun` triggered by a GitHub command/issue/PR event, returning the run ID.
-    async fn enqueue_github_ai_run(
-        &self,
-        _project_id: &str,
-        _code_repository_id: &str,
-        _command_type: &str,
-        _surface: &str,
-        _conversation_number: u64,
-        _instruction: &str,
-    ) -> Result<String, DomainError> {
-        Ok(uuid::Uuid::new_v4().to_string())
-    }
-    /// Updates open `AIAgentTaskPullRequest` rows for `org/repo#pr_number` bound to `installation_id`.
-    async fn update_open_fix_pull_requests(
-        &self,
-        _installation_id: &str,
-        _org: &str,
-        _repo: &str,
-        _pr_number: i32,
-        _update: GitHubPullRequestTrackUpdate,
-    ) -> Result<u64, DomainError> {
-        Ok(0)
-    }
 }
 
 /// Monitors, their templates and groups, probes, packet captures and the
@@ -4115,8 +4030,6 @@ struct InMemoryData {
     github_webhooks: Vec<(String, Value)>,
     github_connect_states: HashMap<String, GitHubConnectStateRecord>,
     github_code_repositories: Vec<GitHubCodeRepositoryRecord>,
-    github_ai_runs: Vec<(String, String, String, String, u64, String)>,
-    github_fix_pull_requests: Vec<(String, i32, GitHubPullRequestTrackUpdate)>,
     /// Registration tokens written by `save_registration_token` (`token -> (user_id, email, expires_at_ms)`).
     registration_tokens: HashMap<String, (String, String, i64)>,
     /// Per-project routine email reductions (`(project_id, user_id)`).
@@ -5847,8 +5760,6 @@ impl SettingsStore for InMemoryCoreStore {
                         repo.default_branch.clone()
                     },
                     git_hub_app_installation_id: Some(installation_id.to_string()),
-                    git_hub_trigger_label: None,
-                    is_github_commands_enabled: true,
                 });
             imported += 1;
         }
@@ -5898,76 +5809,6 @@ impl SettingsStore for InMemoryCoreStore {
                         })
             })
             .cloned())
-    }
-
-    async fn enqueue_github_ai_run(
-        &self,
-        project_id: &str,
-        code_repository_id: &str,
-        command_type: &str,
-        surface: &str,
-        conversation_number: u64,
-        instruction: &str,
-    ) -> Result<String, DomainError> {
-        crate::github::github_task_type_for(command_type, surface)?;
-        let run_id = uuid::Uuid::new_v4().to_string();
-        self.inner.write().github_ai_runs.push((
-            run_id.clone(),
-            project_id.to_string(),
-            code_repository_id.to_string(),
-            format!("{command_type}:{surface}"),
-            conversation_number,
-            instruction.to_string(),
-        ));
-        Ok(run_id)
-    }
-
-    async fn update_open_fix_pull_requests(
-        &self,
-        installation_id: &str,
-        org: &str,
-        repo: &str,
-        pr_number: i32,
-        update: GitHubPullRequestTrackUpdate,
-    ) -> Result<u64, DomainError> {
-        let mut guard = self.inner.write();
-        let matching_repo_ids: Vec<String> = guard
-            .github_code_repositories
-            .iter()
-            .filter(|r| {
-                r.git_hub_app_installation_id.as_deref() == Some(installation_id)
-                    && r.organization_name.eq_ignore_ascii_case(org)
-                    && r.repository_name.eq_ignore_ascii_case(repo)
-                    && guard
-                        .projects
-                        .get(&r.project_id.to_ascii_lowercase())
-                        .is_some_and(|p| {
-                            p.github_app_installation_id.as_deref() == Some(installation_id)
-                        })
-            })
-            .map(|r| r.id.clone())
-            .collect();
-        let mut updated = 0u64;
-        for (repo_id, num, entry) in &mut guard.github_fix_pull_requests {
-            if *num == pr_number
-                && matching_repo_ids
-                    .iter()
-                    .any(|id| id.eq_ignore_ascii_case(repo_id))
-                && entry.state.eq_ignore_ascii_case("open")
-            {
-                if !update.state.eq_ignore_ascii_case("Synchronize") {
-                    entry.state = update.state.to_ascii_lowercase();
-                    if update.merge_commit_sha.is_some() {
-                        entry.merge_commit_sha = update.merge_commit_sha.clone();
-                    }
-                    if update.merged_at.is_some() {
-                        entry.merged_at = update.merged_at;
-                    }
-                }
-                updated += 1;
-            }
-        }
-        Ok(updated)
     }
 }
 
@@ -7056,6 +6897,9 @@ pub struct CoreDomainState {
     pub clickhouse: Option<Arc<ClickHouseClient>>,
     /// GitHub App OAuth & API credentials (`GITHUB_APP_*`).
     pub github_app: GitHubAppConfig,
+    /// What Code does with a GitHub webhook about a conversation, a pull request or its CI.
+    /// None until a deployment wires it: such an event is then answered as not served.
+    pub code_webhooks: Option<Arc<dyn crate::github::CodeWebhookHandler>>,
     /// Starting value of `SERVER_PRODUCTS` environment variable.
     pub server_products_env: String,
     /// Whether `DISABLE_TELEMETRY_INGESTION` is enabled.
@@ -7242,6 +7086,7 @@ impl CoreDomainState {
                 client_secret: Some("test-github-client-secret".to_string()),
                 private_key: None,
             },
+            code_webhooks: None,
             server_products_env: String::new(),
             disable_telemetry_ingestion: false,
             env_let_projects_choose_call_voice: None,
@@ -7358,6 +7203,7 @@ impl CoreDomainState {
             atomic_cache: Some(Arc::clone(&cache) as Arc<dyn AtomicCacheBackend>),
             clickhouse,
             github_app,
+            code_webhooks: None,
             server_products_env,
             disable_telemetry_ingestion,
             env_let_projects_choose_call_voice,
