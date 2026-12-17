@@ -525,6 +525,9 @@ impl DomainJobExecutor for NoRustExecutor {
 /// budgets and commitments raise alerts from the costs read, its cloud cost reports read
 /// each reader's costs from ClickHouse, its cloud savings make changes in customers' clouds
 /// (stops, resizes, clean-ups) and it publishes the telemetry ingestion budgets as metrics,
+/// its custom domains' certificate jobs check CNAME records, order, re-order and renew
+/// certificates from the ACME server and tell the domains' owners
+/// (`ou_domain_core::custom_domain_certificates`, with the server's ACME client),
 /// `ou_domain_incidents`' reminders follow the reminder rules it matches,
 /// `ou_domain_platform` evaluates SLOs, `ou_telemetry_jobs` meters telemetry usage, erases
 /// the session recordings people ask to have erased and publishes the session replay
@@ -536,11 +539,22 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AIAgent:RevokeMintedRepositoryTokens",
     "AIAgent:SyncPullRequestStates",
     "AlertOwner:SendUnresolvedReminderNotification",
+    "Certificates:NotifyCustomDomainOwners",
     "Cloud:EvaluateCloudBudgets",
     "Cloud:EvaluateCloudCommitments",
     "Cloud:SendCloudCostReports",
     "CloudSavings:RunOffHoursSchedules",
     "CloudSavings:StepActions",
+    "DashboardCerts:CheckOrderStatus",
+    "DashboardCerts:CheckSslProvisioningStatus",
+    "DashboardCerts:OrderSSL",
+    "DashboardCerts:RenewCerts",
+    "DashboardCerts:VerifyCnameWhoseCnameisNotVerified",
+    "FormCerts:CheckOrderStatus",
+    "FormCerts:CheckSslProvisioningStatus",
+    "FormCerts:OrderSSL",
+    "FormCerts:RenewCerts",
+    "FormCerts:VerifyCnameWhoseCnameisNotVerified",
     "IncidentOwner:SendUnresolvedReminderNotification",
     "Probe:UpdateBehind",
     "ProbeStatusMonitor:CheckProbeStatus",
@@ -548,6 +562,11 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "Rum:PublishSessionReplayBudgetMetrics",
     "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
     "Slo:EvaluateSlos",
+    "StatusPageCerts:CheckOrderStatus",
+    "StatusPageCerts:CheckSslProvisioningStatus",
+    "StatusPageCerts:OrderSSL",
+    "StatusPageCerts:RenewCerts",
+    "StatusPageCerts:VerifyCnameWhoseCnameisNotVerified",
     "TelemetryIngestionBudget:PublishTelemetryIngestionBudgetMetrics",
     "TelemetryUsage:MeterTelemetryUsage",
 ];
