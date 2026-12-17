@@ -27,6 +27,7 @@ use async_trait::async_trait;
 use axum::http::HeaderMap;
 use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
 use ou_db_pg::{PgService, PgServiceConfig, Slug, SqlxPgExecutor};
+use ou_model_hooks::DashboardUrl;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1111,6 +1112,9 @@ pub struct TelemetryServiceResolver {
     resource_resolutions: LocalCacheBackend,
     container_names: LocalCacheBackend,
     fleet_names: LocalCacheBackend,
+    /// `cloudAppIdMemo`.
+    pub(crate) cloud_app_ids: LocalCacheBackend,
+    dashboard_url: DashboardUrl,
     maintenance_fences: LocalCacheBackend,
 }
 
@@ -1165,8 +1169,22 @@ impl TelemetryServiceResolver {
             resource_resolutions: LocalCacheBackend::new(SERVICE_RESOLUTION_CACHE_MAX_ENTRIES),
             container_names: LocalCacheBackend::new(CONTAINER_NAME_MEMO_MAX_ENTRIES),
             fleet_names: LocalCacheBackend::new(CONTAINER_NAME_MEMO_MAX_ENTRIES),
+            cloud_app_ids: LocalCacheBackend::new(CONTAINER_NAME_MEMO_MAX_ENTRIES),
+            dashboard_url: DashboardUrl::default(),
             maintenance_fences: LocalCacheBackend::new(MAINTENANCE_FENCE_MAX_ENTRIES),
         }
+    }
+
+    /// The same, with the dashboard at `dashboard_url`, for the links of the lines it writes
+    /// in a record's feed.
+    pub fn with_dashboard_url(mut self, dashboard_url: DashboardUrl) -> Self {
+        self.dashboard_url = dashboard_url;
+        self
+    }
+
+    /// Where the dashboard is.
+    pub fn dashboard_url(&self) -> &DashboardUrl {
+        &self.dashboard_url
     }
 
     /// The entity the rows of a resource with `attributes`, in a request filed as `filing`,
@@ -1619,8 +1637,8 @@ impl TelemetryServiceResolver {
     ) -> Option<ServiceResolution> {
         let key = format!(
             "{project_id}:{}:{}",
-            spec.kind.cache_prefix(),
-            same_text(spec.identifier)
+            resource.kind.cache_prefix(),
+            same_text(&resource.identifier)
         );
         if let Some(memoed) = read_resolution(&self.resource_resolutions, &key).await {
             return Some(memoed);
@@ -1668,7 +1686,9 @@ impl TelemetryServiceResolver {
         }
     }
 
-    async fn claim_maintenance_fence(
+    /// Whether the maintenance of `entity_id` is this process's to do now: at most once a
+    /// window, on one process.
+    pub(crate) async fn claim_maintenance_fence(
         &self,
         scope: &str,
         entity_id: &str,
@@ -1705,6 +1725,14 @@ impl TelemetryServiceResolver {
             .set(&fence_key, "1".to_string(), MAINTENANCE_FENCE_TTL)
             .await;
         true
+    }
+
+    /// Lets go of a fence whose maintenance failed, so that the next batch does it
+    /// (`releaseMaintenanceFences`).
+    pub(crate) async fn release_maintenance_fence(&self, scope: &str, entity_id: &str) {
+        let fence_key = format!("otel-maintenance-fence-{scope}:{entity_id}");
+        let _ = self.shared.delete(&fence_key).await;
+        let _ = self.maintenance_fences.delete(&fence_key).await;
     }
 
     /// The service a resource is from, as Node's `getServiceNameFromAttributes` reads it once

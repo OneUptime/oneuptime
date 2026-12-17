@@ -25,6 +25,7 @@ use crate::decompress::{
     DecompressError, MAX_DECOMPRESSED_OTLP_BODY_BYTES, MAX_OTLP_REQUEST_BYTES,
     MAX_ZSTD_WINDOW_BYTES, SUPPORTED_CONTENT_ENCODINGS,
 };
+use crate::discovery::cloud_apps::CloudAppChange;
 use crate::discovery::Batch;
 use crate::entity_registry::{extract_registry_entities, reconcile_entities_in_pg};
 use crate::exception::{
@@ -43,9 +44,10 @@ use crate::otlp_codec::{
     format_retention_date, log_record_to_row, metric_to_rows, profile_to_rows, span_to_row,
     CodecError, OtlpLogRecord, OtlpLogsRequest, OtlpMetricData, OtlpMetricsRequest,
     OtlpProfilesRequest, OtlpResource, OtlpTracesRequest, ResourceMetrics, RowMaterializeContext,
-    TABLE_EXCEPTION_V3, TABLE_LOG_V3, TABLE_METRIC_V3, TABLE_PROFILE_SAMPLE_V3,
-    TABLE_PROFILE_STACK_V1, TABLE_PROFILE_V3, TABLE_SCRUB_RULE_VALUE_COUNT_V1,
-    TABLE_SECURITY_ADDRESS_VAULT_V1, TABLE_SECURITY_USER_VAULT_V1, TABLE_SPAN_V3,
+    TABLE_CHANGE_EVENT_V1, TABLE_EXCEPTION_V3, TABLE_LOG_V3, TABLE_METRIC_V3,
+    TABLE_PROFILE_SAMPLE_V3, TABLE_PROFILE_STACK_V1, TABLE_PROFILE_V3,
+    TABLE_SCRUB_RULE_VALUE_COUNT_V1, TABLE_SECURITY_ADDRESS_VAULT_V1, TABLE_SECURITY_USER_VAULT_V1,
+    TABLE_SPAN_V3,
 };
 use crate::pipelines::{
     is_reserved_metric_name, DropFilterRule, LlmModelPrice, LogDropFilterService, LogPipeline,
@@ -69,6 +71,7 @@ use axum::routing::{get, post};
 use axum::Router;
 use chrono::{DateTime, Utc};
 use http_body_util::BodyExt as _;
+use ou_db_ch::change_events::{build_change_event_db_row, DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS};
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::borrow::Cow;
@@ -323,6 +326,19 @@ impl OtlpIngestService {
             .resolve_resource_stamps(project_id, attributes, &resolved)
             .await;
 
+        if let Some(environment_id) = resolved
+            .infra_ids
+            .get(&NonServiceResourceKind::CloudResource)
+        {
+            let change = self
+                .service_resolver
+                .keep_cloud_app(project_id, environment_id, attributes, batch.signal, now)
+                .await;
+            if let Some(change) = change {
+                self.record_cloud_app_change(project_id, &change, now).await;
+            }
+        }
+
         // Fenced EntityRegistry reconciliation (`#14440` Finding 3): registers promoted
         // OTel entities in `"InventoryItem"` (`source = 'discovered'`) and co-occurrence
         // edges in `"InventoryItemRelationship"`, once per entity set per 5-minute window.
@@ -380,6 +396,52 @@ impl OtlpIngestService {
             },
             resolved,
         ))
+    }
+
+    /// Tells of an app's deploy or rollback: a change of the project, and a line in its
+    /// environment's feed (`CloudAppChangeRecorder.record`). Never fails: a failure is logged.
+    async fn record_cloud_app_change(
+        &self,
+        project_id: &str,
+        change: &CloudAppChange,
+        now: DateTime<Utc>,
+    ) {
+        let row = build_change_event_db_row(
+            &change.entry(),
+            project_id,
+            None,
+            DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS,
+            None,
+            now,
+        );
+        let mut batches = Vec::new();
+        let stored = match push_ndjson_batch(&mut batches, TABLE_CHANGE_EVENT_V1, &[row]) {
+            Ok(()) => self
+                .wal_writer
+                .commit_request_batches_for_project(project_id, batches)
+                .await
+                .map_err(IngestProcessError::from),
+            Err(err) => Err(IngestProcessError::from(err)),
+        };
+        if let Err(err) = stored {
+            tracing::warn!(
+                "Could not record that app {} went to revision {}: {err}",
+                change.app_id,
+                change.revision
+            );
+        }
+        if let Some(pool) = self.service_resolver.pg_pool() {
+            let written = change
+                .write_feed_line(pool, project_id, self.service_resolver.dashboard_url())
+                .await;
+            if let Err(err) = written {
+                tracing::warn!(
+                    "Could not write in its environment's feed that app {} went to revision {}: {err}",
+                    change.app_id,
+                    change.revision
+                );
+            }
+        }
     }
 
     /// Processes and durably commits a typed [`OtlpLogsRequest`] through the full

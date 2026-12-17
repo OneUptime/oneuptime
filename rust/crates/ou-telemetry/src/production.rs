@@ -44,6 +44,7 @@ use ou_billing::{BillingService, SubscriptionPlans};
 use ou_cache::{CacheBackend, LocalCacheBackend, PubSubBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
+use ou_model_hooks::DashboardUrl;
 use sqlx::PgPool;
 use std::fmt;
 use std::net::SocketAddr;
@@ -82,6 +83,9 @@ pub struct ProductionOtlpConfig {
     /// How long the inventories' metric mirrors leave a row whose identity did not
     /// change unwritten, in milliseconds (`INGEST_SNAPSHOT_THROTTLE_MS`; `0` is off).
     pub snapshot_throttle_ms: u64,
+    /// Where the dashboard is, for the links of the lines an ingest writes in a record's
+    /// feed (`HTTP_PROTOCOL`, `HOST`).
+    pub dashboard_url: DashboardUrl,
 }
 
 impl fmt::Debug for ProductionOtlpConfig {
@@ -123,13 +127,15 @@ impl ProductionOtlpConfig {
             max_decompressed_bytes: MAX_DECOMPRESSED_OTLP_BODY_BYTES,
             log_exception_extraction_enabled: true,
             snapshot_throttle_ms: DEFAULT_INGEST_SNAPSHOT_THROTTLE_MS,
+            dashboard_url: DashboardUrl::default(),
         }
     }
 
     /// Applies registered telemetry environment settings from `env`
     /// (`TELEMETRY_FANIN_*`, `TELEMETRY_WAL_DIR`, `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED`,
-    /// `INGEST_SNAPSHOT_THROTTLE_MS`).
+    /// `INGEST_SNAPSHOT_THROTTLE_MS`), and where the dashboard is.
     pub fn apply_env(&mut self, env: &EnvSource) {
+        self.dashboard_url = DashboardUrl::from_env(env);
         self.snapshot_throttle_ms = throttle_ms_from_setting(env.get(INGEST_SNAPSHOT_THROTTLE_ENV));
         let dir = env
             .get_non_empty("TELEMETRY_WAL_DIR")
@@ -270,10 +276,13 @@ pub fn build_production_otlp_router(
     let service_cache: Arc<dyn CacheBackend> = cache
         .clone()
         .unwrap_or_else(|| Arc::new(LocalCacheBackend::new(20_000)));
-    let service_resolver = Arc::new(TelemetryServiceResolver::new(
-        Arc::new(PgTelemetryServiceStore::new(config.pool).with_valkey(config.valkey.clone())),
-        service_cache,
-    ));
+    let service_resolver = Arc::new(
+        TelemetryServiceResolver::new(
+            Arc::new(PgTelemetryServiceStore::new(config.pool).with_valkey(config.valkey.clone())),
+            service_cache,
+        )
+        .with_dashboard_url(config.dashboard_url),
+    );
 
     let backpressure = cache.map(TelemetryInsertBackpressure::new).map(Arc::new);
     let mut wal_writer = WalBatchWriter::open(config.wal_config)?;

@@ -8,19 +8,26 @@
 
 use super::cloud_app_resource::{link_platform_resources, platform_resource_kind};
 use super::cloud_platform::{
-    is_trackable_version, managed_platform, provider_label, CloudAppIdentity, CloudEnvironment,
+    app_identity, instance_name, is_trackable_version, CloudAppIdentity, CloudEnvironment,
 };
 use crate::inventory::container_host::{parse_id, InventoryWriteError};
+use crate::inventory::short_text;
 use crate::inventory::snapshot::{int8, numeric};
-use crate::inventory::{long_text, short_text};
-use crate::service_resolution::TelemetryPillar;
+use crate::otlp_codec::KeyValue;
+use crate::service_resolution::{TelemetryPillar, TelemetryServiceResolver};
 use chrono::{DateTime, Duration, Utc};
+use ou_cache::CacheBackend;
 use ou_db_ch::change_events::{change_event_attr, ParsedChangeEventEntry};
-use ou_markdown::escape::FeedMarkdown;
+use ou_markdown::FeedMarkdown;
+use ou_model_hooks::DashboardUrl;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
+use std::time::Duration as StdDuration;
 use uuid::Uuid;
+
+/// How long an app's row id is remembered by its key.
+const APP_ID_TTL: StdDuration = StdDuration::from_secs(60);
 
 /// `CLOUD_APP_REVISION_LIVE_MINUTES`: a revision heard of within this long still runs, so
 /// another one beside it is a rollout under way, not a rollback.
@@ -391,6 +398,165 @@ pub async fn record_instance(
     Ok(())
 }
 
+impl TelemetryServiceResolver {
+    /// Keeps what a resource of an App Platforms environment is of - its app, the revision
+    /// the app runs and the running instance - each at most once a fence's window
+    /// (`discoverMatchedCloudResource`). The change it tells of, when the app runs another
+    /// revision than it did. Never fails: a failure is logged, and the next batch is kept.
+    pub async fn keep_cloud_app(
+        &self,
+        project_id: &str,
+        environment_id: &str,
+        attributes: &[KeyValue],
+        signal: TelemetryPillar,
+        now: DateTime<Utc>,
+    ) -> Option<CloudAppChange> {
+        let pool = self.pg_pool()?;
+        let environment = CloudEnvironment::of(attributes)?;
+        let app = app_identity(environment.platform, attributes);
+        let sighting = app.as_ref().map(|app| AppSighting {
+            project_id,
+            environment_id,
+            environment: &environment,
+            app,
+            signal,
+        });
+        let mut change = None;
+        if let Some(sighting) = &sighting {
+            self.keep_app(pool, sighting, now).await;
+            change = self.keep_revision(pool, sighting, now).await;
+        }
+        let Some(instance) = instance_name(attributes) else {
+            return change;
+        };
+        let fence = format!("{environment_id}:{instance}");
+        if !self
+            .claim_maintenance_fence("cloud-resource-instance", &fence, None)
+            .await
+        {
+            return change;
+        }
+        let app_id = match &sighting {
+            Some(sighting) => match self.cloud_app_id(pool, sighting, now).await {
+                Ok(app_id) => Some(app_id),
+                Err(err) => {
+                    tracing::error!("Error resolving a Cloud app for an instance: {err}");
+                    None
+                }
+            },
+            None => None,
+        };
+        let recorded = record_instance(
+            pool,
+            project_id,
+            environment_id,
+            &instance,
+            &InstanceSighting {
+                app_id,
+                revision: app.as_ref().and_then(|app| app.revision.as_deref()),
+                ..InstanceSighting::default()
+            },
+        )
+        .await;
+        if let Err(err) = recorded {
+            self.release_maintenance_fence("cloud-resource-instance", &fence)
+                .await;
+            tracing::error!("Error keeping a Cloud resource's instance: {err}");
+        }
+        change
+    }
+
+    /// The app, once a window for each signal it sends.
+    async fn keep_app(&self, pool: &PgPool, sighting: &AppSighting<'_>, now: DateTime<Utc>) {
+        let fence = format!(
+            "{}:{}:{}",
+            sighting.environment_id,
+            sighting.app.app_key,
+            sighting.signal.config_key()
+        );
+        if !self
+            .claim_maintenance_fence("cloud-app", &fence, None)
+            .await
+        {
+            return;
+        }
+        match record_app(pool, sighting, now).await {
+            Ok(app_id) => self.remember_cloud_app(sighting, app_id).await,
+            Err(err) => {
+                self.release_maintenance_fence("cloud-app", &fence).await;
+                tracing::error!("Error keeping a Cloud app: {err}");
+            }
+        }
+    }
+
+    /// The revision it runs, once a window for each.
+    async fn keep_revision(
+        &self,
+        pool: &PgPool,
+        sighting: &AppSighting<'_>,
+        now: DateTime<Utc>,
+    ) -> Option<CloudAppChange> {
+        let revision = sighting.app.revision.as_deref()?;
+        let fence = format!(
+            "{}:{}:{revision}",
+            sighting.environment_id, sighting.app.app_key
+        );
+        if !self
+            .claim_maintenance_fence("cloud-app-revision", &fence, None)
+            .await
+        {
+            return None;
+        }
+        let recorded = match self.cloud_app_id(pool, sighting, now).await {
+            Ok(app_id) => record_revision(pool, sighting, app_id, revision, now).await,
+            Err(err) => Err(err),
+        };
+        match recorded {
+            Ok(change) => change,
+            Err(err) => {
+                self.release_maintenance_fence("cloud-app-revision", &fence)
+                    .await;
+                tracing::error!("Error keeping a Cloud app's revision: {err}");
+                None
+            }
+        }
+    }
+
+    /// `resolveCloudAppId`: the app's row id, its row made when there is none.
+    async fn cloud_app_id(
+        &self,
+        pool: &PgPool,
+        sighting: &AppSighting<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<Uuid, InventoryWriteError> {
+        let remembered = self.cloud_app_ids.get(&memo_key(sighting)).await;
+        if let Some(app_id) = remembered
+            .ok()
+            .flatten()
+            .and_then(|id| Uuid::parse_str(&id).ok())
+        {
+            return Ok(app_id);
+        }
+        let app_id = match find_app(pool, sighting).await? {
+            Some(app_id) => app_id,
+            None => record_app(pool, sighting, now).await?,
+        };
+        self.remember_cloud_app(sighting, app_id).await;
+        Ok(app_id)
+    }
+
+    async fn remember_cloud_app(&self, sighting: &AppSighting<'_>, app_id: Uuid) {
+        let _ = self
+            .cloud_app_ids
+            .set(&memo_key(sighting), app_id.to_string(), APP_ID_TTL)
+            .await;
+    }
+}
+
+fn memo_key(sighting: &AppSighting<'_>) -> String {
+    format!("{}:{}", sighting.environment_id, sighting.app.app_key)
+}
+
 // --- telling of a change ---
 
 /// `getShortCloudAppRevision`: a revision named after its app, without the app's name.
@@ -423,10 +589,7 @@ impl CloudAppChange {
     /// `describeWhere`: "AWS ECS / Fargate (us-east-1, account 123456789012)".
     fn place(&self) -> String {
         let environment = &self.environment;
-        let platform = managed_platform(environment.platform.platform).map_or_else(
-            || provider_label(&environment.provider),
-            |platform| platform.product_name,
-        );
+        let platform = environment.platform.product_name;
         let mut places = Vec::new();
         places.extend(environment.region.clone());
         places.extend(
@@ -542,14 +705,12 @@ impl CloudAppChange {
         &self,
         pool: &PgPool,
         project_id: &str,
-        dashboard_url: &str,
+        dashboard_url: &DashboardUrl,
     ) -> Result<(), InventoryWriteError> {
-        let app_link = format!(
-            "{}/{project_id}/app-platforms/{}/apps/{}",
-            dashboard_url.trim_end_matches('/'),
-            self.environment_id,
-            self.app_id
-        );
+        let app_link = dashboard_url.add_route(&format!(
+            "/{project_id}/app-platforms/{}/apps/{}",
+            self.environment_id, self.app_id
+        ));
         let (event_type, color) = match self.kind {
             ChangeKind::RolledBack => ("AppRolledBack", "#f59e0b"),
             ChangeKind::Deployed => ("AppDeployed", "#6366f1"),

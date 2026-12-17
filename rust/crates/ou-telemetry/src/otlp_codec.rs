@@ -41,6 +41,8 @@ pub const TABLE_SECURITY_ADDRESS_VAULT_V1: &str = "SecurityAddressVaultV1";
 pub const TABLE_SECURITY_USER_VAULT_V1: &str = "SecurityUserVaultV1";
 /// ClickHouse sidecar table for scrub rule value counts.
 pub const TABLE_SCRUB_RULE_VALUE_COUNT_V1: &str = "ScrubRuleValueCountV1";
+/// What changed in a project: deploys, rollbacks, configuration.
+pub const TABLE_CHANGE_EVENT_V1: &str = "ChangeEventV1";
 
 /// Errors produced while decoding OTLP protobuf or JSON payloads.
 #[derive(Debug, Error, PartialEq, Eq)]

@@ -11,6 +11,7 @@
 //! ingest request: a failure is logged, and the next snapshot writes it again.
 
 pub mod ceph;
+pub mod cloud_instances;
 pub mod container_host;
 pub mod docker_swarm;
 pub mod heartbeat;
@@ -184,6 +185,7 @@ pub struct MetricInventoryBatch {
     ceph: ceph::CephInventory,
     xcp_ng: xcp_ng::XcpNgInventory,
     iot: iot::IoTInventory,
+    cloud_instances: cloud_instances::CloudInstanceInventory,
 }
 
 /// What `map` holds for `id`, empty at first.
@@ -241,6 +243,10 @@ impl MetricInventoryBatch {
         if let Some(cluster_id) = kubernetes::cluster_id(infra_ids) {
             self.kubernetes
                 .observe(cluster_id, resource_metrics, volume_claim, received_at);
+        }
+        if let Some(environment_id) = infra_ids.get(&NonServiceResourceKind::CloudResource) {
+            self.cloud_instances
+                .observe(environment_id, resource_metrics, received_at);
         }
         self.observe_platform_snapshots(infra_ids, resource_metrics, received_at);
     }
@@ -320,6 +326,7 @@ impl MetricInventoryBatch {
             && self.ceph.is_empty()
             && self.xcp_ng.is_empty()
             && self.iot.is_empty()
+            && self.cloud_instances.is_empty()
     }
 
     /// Writes what the batch holds, in Node's order. Never fails: each failure is
@@ -329,6 +336,7 @@ impl MetricInventoryBatch {
         self.podman.flush_readings(pool, project_id, PODMAN).await;
         self.swarm.flush_task_readings(pool, project_id).await;
         self.kubernetes.flush(pool, project_id).await;
+        self.cloud_instances.flush(pool, project_id).await;
         self.proxmox.flush(pool, project_id).await;
         let swap_rates = self.vmware.flush(pool, project_id).await;
         self.ceph.flush(pool, project_id).await;
