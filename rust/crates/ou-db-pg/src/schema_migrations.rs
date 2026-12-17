@@ -22,6 +22,7 @@ use sqlx::{Connection, Executor, PgConnection, PgPool};
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
+use std::time::{Duration, Instant};
 
 /// A migration of this release, applied after the baseline.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +46,9 @@ pub struct MigrationOptions {
     pub chunk_statements: usize,
     /// How long to wait for another process that holds the lock.
     pub lock_policy: AdvisoryLockPolicy,
+    /// How long a migration's statement waits for a table's lock, and how
+    /// long a migration that ran out of it is tried again.
+    pub statement_lock: StatementLockPolicy,
 }
 
 impl Default for MigrationOptions {
@@ -52,7 +56,169 @@ impl Default for MigrationOptions {
         Self {
             chunk_statements: DEFAULT_CHUNK_STATEMENTS,
             lock_policy: AdvisoryLockPolicy::migrations(),
+            statement_lock: StatementLockPolicy::default(),
         }
+    }
+}
+
+/// How the statements of a migration wait for the locks of the tables they
+/// change, as the Node release's `SchemaMigrationRunner` held them (#14400).
+///
+/// DDL waits in a table's lock queue behind a long transaction, and every
+/// query that comes after it waits behind the DDL. With `lock_timeout` set
+/// (`DATABASE_MIGRATION_LOCK_TIMEOUT_MS`), each statement of a migration run
+/// in a transaction waits that long at most; a migration that runs out, or
+/// loses a deadlock, rolls back and is tried again, first after
+/// `first_retry` and twice as long each time after, never longer apart than
+/// `longest_retry`, for `retry_for` at most
+/// (`DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS`); then the run fails. A
+/// migration run outside a transaction (`CREATE INDEX CONCURRENTLY`) keeps
+/// waiting as long as it takes: one cut short leaves an invalid index that
+/// `IF NOT EXISTS` would keep. By default nothing is cut short, as before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatementLockPolicy {
+    /// The longest a statement waits for a lock; none waits as long as it takes.
+    pub lock_timeout: Option<Duration>,
+    /// How long one migration keeps being tried again; zero never tries again.
+    pub retry_for: Duration,
+    /// The wait before the first retry.
+    pub first_retry: Duration,
+    /// The longest wait between two tries.
+    pub longest_retry: Duration,
+}
+
+impl Default for StatementLockPolicy {
+    fn default() -> Self {
+        Self {
+            lock_timeout: None,
+            retry_for: Duration::ZERO,
+            first_retry: Duration::from_secs(1),
+            longest_retry: Duration::from_secs(30),
+        }
+    }
+}
+
+impl StatementLockPolicy {
+    /// The wait before trying a migration again after its `attempts`th try
+    /// ran out of its lock wait, `started` ago; none once `retry_for` is up.
+    fn next_retry(&self, started: Instant, attempts: u32) -> Option<Duration> {
+        let doublings = attempts.saturating_sub(1).min(16);
+        let wait = self
+            .first_retry
+            .saturating_mul(1 << doublings)
+            .min(self.longest_retry);
+        (!self.retry_for.is_zero() && started.elapsed() + wait <= self.retry_for).then_some(wait)
+    }
+
+    /// `error`, which ended the last of `attempts` tries `started` ago, saying
+    /// the migration could not get its locks.
+    fn gave_up(&self, error: PgError, attempts: u32, started: Instant) -> PgError {
+        let PgError::MigrationStatement {
+            migration,
+            statement,
+            reason,
+        } = error
+        else {
+            return error;
+        };
+        let waited = started.elapsed().as_secs();
+        let each = self.lock_timeout.map_or(0, |timeout| {
+            u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX)
+        });
+        PgError::MigrationStatement {
+            migration,
+            statement,
+            reason: format!(
+                "{reason}. Another transaction held a lock it needs: tried {attempts} time(s) over {waited} s, each waiting at most {each} ms for a lock before rolling back (DATABASE_MIGRATION_LOCK_TIMEOUT_MS, DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS)"
+            ),
+        }
+    }
+}
+
+/// Why one try of a migration failed, and whether a later try may get past
+/// it: a lock wait that ran out (`55P03`) or a lost deadlock (`40P01`).
+#[derive(Debug)]
+pub(crate) struct MigrationAttemptError {
+    pub(crate) error: PgError,
+    pub(crate) is_lock_contention: bool,
+}
+
+impl MigrationAttemptError {
+    /// `err`, which a statement of `migration` met.
+    pub(crate) fn of_statement(migration: &str, statement: &str, err: sqlx::Error) -> Self {
+        let is_lock_contention = is_lock_contention(&err);
+        Self {
+            error: PgError::MigrationStatement {
+                migration: migration.to_string(),
+                statement: preview(statement).to_string(),
+                reason: err.to_string(),
+            },
+            is_lock_contention,
+        }
+    }
+}
+
+impl From<sqlx::Error> for MigrationAttemptError {
+    fn from(err: sqlx::Error) -> Self {
+        Self {
+            is_lock_contention: is_lock_contention(&err),
+            error: PgError::Sqlx(err),
+        }
+    }
+}
+
+/// Whether `err` is one a later try may get past (Node's `LOCK_CONTENTION_ERROR_CODES`).
+fn is_lock_contention(err: &sqlx::Error) -> bool {
+    err.as_database_error()
+        .and_then(|err| err.code())
+        .is_some_and(|code| code == "55P03" || code == "40P01")
+}
+
+/// The tries of one migration, against `policy`: whether a failed one is
+/// tried again, after how long, and what the run says when it gives up.
+#[derive(Debug)]
+pub(crate) struct LockRetries {
+    policy: StatementLockPolicy,
+    started: Instant,
+    attempts: u32,
+}
+
+impl LockRetries {
+    /// The tries of a migration starting now.
+    pub(crate) fn new(policy: StatementLockPolicy) -> Self {
+        Self {
+            policy,
+            started: Instant::now(),
+            attempts: 0,
+        }
+    }
+
+    /// After a try of `name` failed with `failed`: waits and answers `Ok`
+    /// when it is to be tried again, else the error that ends the run.
+    pub(crate) async fn after_failure(
+        &mut self,
+        name: &str,
+        failed: MigrationAttemptError,
+    ) -> Result<(), PgError> {
+        self.attempts = self.attempts.saturating_add(1);
+        if !failed.is_lock_contention {
+            return Err(failed.error);
+        }
+        let Some(wait) = self.policy.next_retry(self.started, self.attempts) else {
+            return Err(self
+                .policy
+                .gave_up(failed.error, self.attempts, self.started));
+        };
+        let retry_in_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+        tracing::warn!(
+            migration = %name,
+            attempt = self.attempts + 1,
+            retry_in_ms,
+            "Schema migration {name} rolled back: {}. Another transaction holds a lock it needs; it is tried again in {retry_in_ms} ms. App queries on the table are not held up meanwhile.",
+            failed.error
+        );
+        tokio::time::sleep(wait).await;
+        Ok(())
     }
 }
 
@@ -316,7 +482,13 @@ async fn migrate_locked(
             pending.len(),
             MIGRATION_HEARTBEAT_INTERVAL,
         );
-        apply_migration(conn, migration).await?;
+        let mut retries = LockRetries::new(options.statement_lock);
+        loop {
+            match apply_migration(conn, migration, options.statement_lock.lock_timeout).await {
+                Ok(()) => break,
+                Err(failed) => retries.after_failure(&migration.name, failed).await?,
+            }
+        }
         progress.finished();
         report.applied.push(migration.name.clone());
     }
@@ -338,11 +510,21 @@ async fn applied_migrations(conn: &mut PgConnection) -> Result<BTreeSet<String>,
     Ok(names.into_iter().collect())
 }
 
-async fn apply_migration(conn: &mut PgConnection, migration: &SqlMigration) -> Result<(), PgError> {
-    let failed = |statement: &str, err: sqlx::Error| PgError::MigrationStatement {
-        migration: migration.name.clone(),
-        statement: preview(statement).to_string(),
-        reason: err.to_string(),
+/// `SET LOCAL lock_timeout` of a transaction waiting at most `lock_timeout`.
+pub(crate) fn set_local_lock_timeout(lock_timeout: Duration) -> String {
+    format!(
+        "SET LOCAL lock_timeout = '{}ms'",
+        lock_timeout.as_millis().max(1)
+    )
+}
+
+async fn apply_migration(
+    conn: &mut PgConnection,
+    migration: &SqlMigration,
+    lock_timeout: Option<Duration>,
+) -> Result<(), MigrationAttemptError> {
+    let failed = |statement: &str, err: sqlx::Error| {
+        MigrationAttemptError::of_statement(&migration.name, statement, err)
     };
     const RECORD: &str =
         "INSERT INTO public.ou_schema_migrations (name, \"timestamp\") VALUES ($1, $2)";
@@ -364,6 +546,12 @@ async fn apply_migration(conn: &mut PgConnection, migration: &SqlMigration) -> R
     }
 
     let mut tx = conn.begin().await?;
+    if let Some(lock_timeout) = lock_timeout {
+        // A number of milliseconds, never text from outside.
+        (&mut *tx)
+            .execute(sqlx::AssertSqlSafe(set_local_lock_timeout(lock_timeout)))
+            .await?;
+    }
     for statement in split_statements(&migration.sql) {
         // Migration SQL ships inside the binary.
         (&mut *tx)

@@ -25,6 +25,9 @@
 use crate::migration_progress::{
     MigrationProgress, MIGRATION_HEARTBEAT_INTERVAL, SCHEMA_MIGRATION,
 };
+use crate::schema_migrations::{
+    set_local_lock_timeout, LockRetries, MigrationAttemptError, StatementLockPolicy,
+};
 use crate::sql_script::split_statements;
 use crate::{validate_online_ddl, PgError};
 use serde::{Deserialize, Serialize};
@@ -32,6 +35,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{Connection, Executor, PgConnection, Row};
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 const SCHEMA_SQL: &str = include_str!("../baseline/schema.sql");
 const TYPEORM_MIGRATIONS_TSV: &str = include_str!("../baseline/typeorm_migrations.tsv");
@@ -502,6 +506,7 @@ pub fn decide_with_bridge(
 pub async fn apply_bridge_migrations(
     conn: &mut PgConnection,
     baseline: &Baseline,
+    policy: StatementLockPolicy,
 ) -> Result<Vec<String>, PgError> {
     let state = inspect_database(conn).await?;
     let pending = pending_bridge_migrations(&state, baseline);
@@ -526,7 +531,13 @@ pub async fn apply_bridge_migrations(
             total,
             MIGRATION_HEARTBEAT_INTERVAL,
         );
-        apply_one_bridge_migration(conn, bridge).await?;
+        let mut retries = LockRetries::new(policy);
+        loop {
+            match apply_one_bridge_migration(conn, bridge, policy.lock_timeout).await {
+                Ok(()) => break,
+                Err(failed) => retries.after_failure(bridge.name, failed).await?,
+            }
+        }
         progress.finished();
         applied.push(bridge.name.to_string());
     }
@@ -536,11 +547,10 @@ pub async fn apply_bridge_migrations(
 async fn apply_one_bridge_migration(
     conn: &mut PgConnection,
     bridge: &BridgeTypeOrmMigration,
-) -> Result<(), PgError> {
-    let failed = |statement: &str, err: sqlx::Error| PgError::MigrationStatement {
-        migration: bridge.name.to_string(),
-        statement: preview(statement).to_string(),
-        reason: err.to_string(),
+    lock_timeout: Option<Duration>,
+) -> Result<(), MigrationAttemptError> {
+    let failed = |statement: &str, err: sqlx::Error| {
+        MigrationAttemptError::of_statement(bridge.name, statement, err)
     };
     const RECORD: &str = "INSERT INTO public.migrations (\"timestamp\", name) \
         SELECT $1::bigint, $2::varchar \
@@ -562,6 +572,12 @@ async fn apply_one_bridge_migration(
     }
 
     let mut tx = conn.begin().await?;
+    if let Some(lock_timeout) = lock_timeout {
+        // A number of milliseconds, never text from outside.
+        (&mut *tx)
+            .execute(sqlx::AssertSqlSafe(set_local_lock_timeout(lock_timeout)))
+            .await?;
+    }
     for statement in split_statements(bridge.sql) {
         (&mut *tx)
             .execute(sqlx::AssertSqlSafe(statement.as_str()))
