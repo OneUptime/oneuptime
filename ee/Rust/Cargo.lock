@@ -2524,6 +2524,7 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",
+ "regex-automata",
  "reqwest",
  "serde",
  "serde_json",
