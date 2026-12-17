@@ -9,8 +9,9 @@
 //! Registered at domain granularity so `ou-domain-core`'s per-job registrations
 //! (`PacketCapture:*`, `NetworkDeviceDiscovery:AgeOutDiscoveredDevices`,
 //! `*:ExpireConnectionTests`, `Cloud:EvaluateCloudBudgets`,
-//! `Cloud:EvaluateCloudCommitments`, `Cloud:SendCloudCostReports`) cleanly
-//! override their specific jobs when composed in `ou-app`.
+//! `Cloud:EvaluateCloudCommitments`, `Cloud:MakeCloudCostGroups`,
+//! `Cloud:SendCloudCostReports`) cleanly override their specific jobs when
+//! composed in `ou-app`.
 
 use crate::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobSpec,
@@ -104,10 +105,20 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     spec.name
                 )));
             }
-            // Not ported: what they would write is not true yet, so they write nothing.
-            "Cloud:MakeCloudCostGroups" | "Cloud:WatchCloudTags" => {
+            // The groups of a cost view come from the values of a tag in ClickHouse's costs: it is
+            // `ou_domain_core::cloud_cost_groups`'s, which the server registers over this one.
+            "Cloud:MakeCloudCostGroups" => {
                 return Err(HandlerError::Failed(format!(
-                    "{} is not ported to the Rust server yet, so it does nothing (#14468).",
+                    "{} is run by the cloud cost group executor (ou_domain_core::cloud_cost_groups), which this process did not register.",
+                    spec.name
+                )));
+            }
+            // New resources without a required tag are found in the inventory and their
+            // creators in the change log: it is `ou_domain_core::cloud_tags`'s, which the
+            // server registers over this one.
+            "Cloud:WatchCloudTags" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the cloud tags executor (ou_domain_core::cloud_tags), which this process did not register.",
                     spec.name
                 )));
             }

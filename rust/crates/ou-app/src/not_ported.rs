@@ -580,13 +580,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Wrote a fix's run created through the API only while no fix of the same problem was queued or running (CodeFixOnItsWay's create limit).",
     },
     NotPortedHook {
-        table: "ApiKeyPermission",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14521,
-        missing: "Refused grants the person does not hold themselves, permissions API keys may never have and allow and block label clashes, locked role-copied rows, and refreshed the key's permissions at once.",
-    },
-    NotPortedHook {
         table: "CloudAccount",
         when: &[When::Create, When::Update, When::Delete],
         gap: Gap::NotRun,
@@ -634,13 +627,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::NotRun,
         issue: 14524,
         missing: "Checked the issue, the pull request address and its connected repository, refused duplicates and closed pull requests, stored their details and wrote issue timeline entries.",
-    },
-    NotPortedHook {
-        table: "DetectionRuleException",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Required a rule, checked each exception's kind, value, dates and expiry, tidied text, cleared fields of other kinds, and capped exceptions per rule.",
     },
     NotPortedHook {
         table: "ExceptionSavedView",
@@ -914,13 +900,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14524,
         missing: "Lower-cased and de-duplicated Azure resource IDs in events created through the API.",
-    },
-    NotPortedHook {
-        table: "SecurityLogSource",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Allowed one log source per project, started scanning from now on create and when turned back on, and cleared the last error.",
     },
     NotPortedHook {
         table: "SecurityPlaybook",

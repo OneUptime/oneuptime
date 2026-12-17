@@ -1,11 +1,13 @@
 //! The clouds a saving's change is made in, and how each is reached: one HTTP client, the
 //! endpoints (real, or a test's fake cloud), the AWS identity OneUptime signs in to roles
-//! with, and the role checks and sessions this process keeps.
+//! with, and the role checks and sessions this process keeps - and what it keeps of the App
+//! Service reads an app's page asks Azure for (`app_platforms::app_service_activity`).
 
 use super::aws::{self, AwsCallerIdentity, AwsKeys, RoleVerdict};
 use super::cloud::{http_client, CloudError, ConnectionSettings, Endpoints, StepOutcome};
 use super::target::{is_aws_region, Target, AWS, AZURE, GCP};
 use super::{azure, gcp};
+use crate::app_platforms::app_service_activity::KeptAppServiceReads;
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
 use ou_notifications::aws_sts::AwsStsClient;
@@ -130,6 +132,9 @@ pub struct Clouds {
     pub(crate) tokens: Arc<Mutex<HashMap<String, (String, Instant)>>>,
     /// Who this OneUptime is on AWS, as STS last said.
     aws_server_identity: KeptIdentity,
+    /// The App Service reads kept for a minute, and the live reads counted here while the
+    /// shared cache cannot be reached.
+    pub(crate) app_service_reads: Arc<Mutex<KeptAppServiceReads>>,
 }
 
 impl Clouds {
@@ -176,6 +181,7 @@ impl Clouds {
             aws_sessions: Arc::default(),
             tokens: Arc::default(),
             aws_server_identity: Arc::default(),
+            app_service_reads: Arc::default(),
         }
     }
 
@@ -267,6 +273,16 @@ impl Clouds {
     pub(crate) async fn pause(&self, attempt: u32) {
         let factor = 2u32.saturating_pow(attempt.saturating_sub(1));
         tokio::time::sleep(self.retry_base.saturating_mul(factor)).await;
+    }
+
+    /// Waits before the next of a call's three tries as long as the cloud asked (`asked`, its
+    /// `Retry-After`), but never longer than the longest of the tries' own waits - four times
+    /// the first - or else the try's own wait (Node's `withCloudRetries`).
+    pub(crate) async fn pause_as_asked(&self, attempt: u32, asked: Option<Duration>) {
+        match asked.filter(|wait| !wait.is_zero()) {
+            Some(wait) => tokio::time::sleep(wait.min(self.retry_base.saturating_mul(4))).await,
+            None => self.pause(attempt).await,
+        }
     }
 
     /// The keys OneUptime signs in to a customer's AWS role with.

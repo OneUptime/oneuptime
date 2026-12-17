@@ -65,6 +65,7 @@ use ou_domain_core::cloud_cost_reports::routes::{
     routes as cloud_cost_report_routes, ReportRoutesState,
 };
 use ou_domain_core::cloud_cost_reports::sender::ReportReader;
+use ou_domain_core::cloud_tags::routes::{routes as cloud_tag_routes, CoverageRoutesState};
 use ou_frontend_host::api_reference::ApiReferenceEngine;
 use ou_frontend_host::docs::{load_docs_locales, DocsContentStore, DocsEngine, DocsNavGroup};
 use ou_frontend_host::pg_resolver::{PgFrontendResolver, PgFrontendSettings};
@@ -311,6 +312,10 @@ impl Composition {
                 }
             })
             .await;
+        // A new incident's or alert's automatic investigation asks the project's AI service
+        // whether today's AI budget still lets one be queued (`InvestigationQueue.enqueue`).
+        self.database
+            .set_project_llm(build_ai_service_for_composition(self, &signing_key));
         let session_lengths = crate::enterprise::session_lengths(module, &enterprise);
         let auth = self
             .started
@@ -1704,6 +1709,7 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
     cloud_cost_reports(context, builder, Arc::clone(&resolver));
     cloud_budgets(context, builder, Arc::clone(&resolver));
     cloud_cost_groups(context, builder, Arc::clone(&resolver));
+    cloud_tags(context, builder, Arc::clone(&resolver));
     analytics(context, builder, resolver, exception_ai);
 }
 
@@ -2142,6 +2148,25 @@ fn cloud_cost_groups(
         Some(FeatureSet::BaseApi),
         CLOUD_COST_GROUP_ROUTER,
         Router::new().nest("/api", cloud_cost_group_routes(state)),
+    );
+}
+
+/// The required tags' coverage route's name in the report.
+const CLOUD_TAG_ROUTER: &str = "ou_domain_core::cloud_tags::routes (how much of the clouds' spend and resources carry their required tags; under /api) on PostgreSQL and ClickHouse, telling callers apart with the shared PgAuthResolver";
+
+/// `CloudRequiredTagAPI`'s coverage read: the accounts' spend and resources that carry their
+/// required tags, read as the caller may read the accounts and the resources.
+fn cloud_tags(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn AuthResolver>) {
+    let state = Arc::new(CoverageRoutesState {
+        auth: resolver,
+        pool: context.datastores.postgres.clone(),
+        service: context.database.service(),
+        clickhouse: Some(context.datastores.clickhouse.clone()),
+    });
+    builder.mount(
+        Some(FeatureSet::BaseApi),
+        CLOUD_TAG_ROUTER,
+        Router::new().nest("/api", cloud_tag_routes(state)),
     );
 }
 
