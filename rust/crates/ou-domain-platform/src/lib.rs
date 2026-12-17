@@ -60,6 +60,7 @@ pub mod security_log_scan;
 pub mod security_playbook_blocklist;
 pub mod security_protected_entities;
 pub mod security_signals;
+mod served_route;
 pub mod service_map_details;
 pub mod slo;
 pub mod slo_evaluator;

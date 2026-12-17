@@ -1,0 +1,167 @@
+//! A route this server serves of the ones it once refused: what it asks of its caller first, what
+//! its work starts from, and how it answers.
+//!
+//! Each asks first what Node asked of its caller - signed in, of the project, holding one of the
+//! product's permissions for the kind of route it is - with the checks the routes not served yet
+//! are refused by ([`crate::unserved`]), so a route that starts being served goes on refusing the
+//! same callers in the same words.
+
+use crate::dashboards_integrations::map_db_error;
+use crate::state::{CallerPrincipal, PlatformDomainState};
+use crate::unserved::Unserved;
+use crate::RequestHeaders;
+use axum::body::Bytes;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use chrono::{DateTime, Utc};
+use ou_database_agent::js::is_js_uuid;
+use ou_db_ch::ClickHouseClient;
+use ou_db_pg::{find_table, DatabaseRequestType, DbError, InteractionProps, PgService};
+use serde_json::Value;
+use sqlx::PgPool;
+use std::collections::HashMap;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// What a route's work starts from, once its caller may ask for it.
+pub(crate) struct Call {
+    /// The records' service, hooks and all.
+    pub(crate) service: Arc<PgService>,
+    /// The database.
+    pub(crate) pool: PgPool,
+    /// The caller.
+    pub(crate) props: InteractionProps,
+    /// The caller, as their grants in the project say.
+    pub(crate) principal: CallerPrincipal,
+    /// The project.
+    pub(crate) project_id: Uuid,
+    /// The `:id` of the path.
+    pub(crate) id: String,
+    /// The request's body; nothing when it is not JSON.
+    pub(crate) body: Value,
+    /// Now.
+    pub(crate) now: DateTime<Utc>,
+    /// The encryption secret, and the one before it.
+    pub(crate) secrets: (String, Option<String>),
+    /// The telemetry database, once one is connected.
+    pub(crate) clickhouse: Option<ClickHouseClient>,
+}
+
+impl Call {
+    /// The call `guard` lets through, or its refusal of the caller.
+    pub(crate) async fn begin(
+        guard: &'static Unserved,
+        state: &PlatformDomainState,
+        headers: &RequestHeaders,
+        params: &HashMap<String, String>,
+        body: &Bytes,
+    ) -> Result<Self, Response> {
+        let body: Value = serde_json::from_slice(body).unwrap_or_default();
+        if let Some(refused) = guard
+            .refuse_caller_with_state(state, headers, params, &body)
+            .await
+        {
+            return Err(refused);
+        }
+        let (Some(service), Some(pool)) = (state.hooked_service.clone(), state.store.pg_pool())
+        else {
+            return Err(guard.answer_with_state(state, headers, params, &body).await);
+        };
+        let props = headers.props().map_err(IntoResponse::into_response)?.clone();
+        let project_id = props
+            .normalized_tenant_id()
+            .and_then(|id| Uuid::parse_str(&id).ok());
+        let (Some(project_id), Some(principal)) = (project_id, headers.principal()) else {
+            return Err(failed(DbError::BadData("ProjectID not found.".to_string())));
+        };
+        Ok(Self {
+            service,
+            pool: pool.clone(),
+            props,
+            principal,
+            project_id,
+            id: params.get("id").cloned().unwrap_or_default(),
+            body,
+            now: state.config.now(),
+            secrets: (
+                state.config.encryption_secret.clone(),
+                state.config.previous_encryption_secret.clone(),
+            ),
+            clickhouse: state.store.clickhouse_client().cloned(),
+        })
+    }
+
+    /// The path's `:id`, refused in `otherwise`'s words when it is malformed.
+    pub(crate) fn path_id(&self, otherwise: &str) -> Result<Uuid, DbError> {
+        Some(self.id.as_str())
+            .filter(|id| is_js_uuid(id))
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or_else(|| DbError::BadData(otherwise.to_string()))
+    }
+
+    /// An id the body names, refused in `otherwise`'s words when it names none.
+    pub(crate) fn body_id(&self, name: &str, otherwise: &str) -> Result<Uuid, DbError> {
+        self.body
+            .get(name)
+            .and_then(Value::as_str)
+            .filter(|id| is_js_uuid(id))
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or_else(|| DbError::BadData(otherwise.to_string()))
+    }
+
+    /// Records in the audit log a change of `table_name`'s record made round its hooks, as the
+    /// caller's.
+    pub(crate) async fn record_update(&self, table_name: &str, id: Uuid) -> Result<(), DbError> {
+        self.service
+            .record_in_audit_log(
+                find_table(table_name)
+                    .ok_or_else(|| DbError::Database(format!("Unknown table {table_name}")))?,
+                DatabaseRequestType::Update,
+                &id.to_string(),
+                Some(&self.project_id.to_string()),
+                &self.props,
+            )
+            .await;
+        Ok(())
+    }
+}
+
+/// An error as Node's route answers it.
+pub(crate) fn failed(error: DbError) -> Response {
+    map_db_error(error).into_response()
+}
+
+/// An answer, or the error its work ended with.
+pub(crate) fn answer(result: Result<Value, DbError>) -> Response {
+    match result {
+        Ok(value) => Json(value).into_response(),
+        Err(error) => failed(error),
+    }
+}
+
+/// A route: what it asks of its caller, and its work.
+macro_rules! route {
+    ($(#[$doc:meta])* $name:ident, $guard:expr, |$call:ident| $work:block) => {
+        $(#[$doc])*
+        async fn $name(
+            ::axum::extract::State(state): ::axum::extract::State<
+                ::std::sync::Arc<$crate::state::PlatformDomainState>,
+            >,
+            headers: $crate::RequestHeaders,
+            ::axum::extract::Path(params): ::axum::extract::Path<
+                ::std::collections::HashMap<String, String>,
+            >,
+            body: ::axum::body::Bytes,
+        ) -> ::axum::response::Response {
+            static GUARD: $crate::unserved::Unserved = $guard;
+            let begun =
+                $crate::served_route::Call::begin(&GUARD, &state, &headers, &params, &body).await;
+            let $call = match begun {
+                Ok(call) => call,
+                Err(refused) => return refused,
+            };
+            $crate::served_route::answer(async { $work }.await)
+        }
+    };
+}
+pub(crate) use route;
