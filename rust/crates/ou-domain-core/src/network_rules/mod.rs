@@ -8,19 +8,19 @@
 //! [`register_network_rule_hooks`] registers them; the label and owner rules' own hooks run
 //! after the hooks every label and owner rule inherits (`ou_model_hooks::label_and_owner_rules`).
 
-pub mod criteria;
+pub mod cidr;
 pub mod naming;
-pub mod patterns;
 pub mod scan_targets;
 
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_db_pg::relation_id;
 use ou_db_pg::{
-    CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps, ModelHooks,
-    OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
+    find_table, CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError,
+    InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
 };
-use ou_model_hooks::js;
+use ou_model_hooks::rule_patterns::{Matched, RulePatternHooks};
+use ou_model_hooks::{js, rule_criteria as criteria, rule_patterns as patterns};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -59,65 +59,22 @@ fn is_valid_uuid(text: &str) -> bool {
         })
 }
 
-// ---------------------------------------------------------------------------
-// Label and owner rules: NetworkDeviceRulePatternValidator
-// ---------------------------------------------------------------------------
-
-/// `NetworkDeviceRulePatternValidator.validateOne`: a device name or description pattern
-/// that is neither a regular expression the matcher can run nor a wildcard is refused.
-fn check_device_rule_pattern(title: &str, pattern: Option<&Value>) -> Result<(), DbError> {
-    let Some(pattern) = pattern.and_then(Value::as_str).filter(|p| !p.is_empty()) else {
-        return Ok(());
-    };
-    if patterns::is_supported_pattern(pattern) {
-        return Ok(());
-    }
-    if let Some(cannot_run) = patterns::cannot_run_message(title, pattern) {
-        return Err(DbError::BadData(cannot_run));
-    }
-    Err(DbError::BadData(format!(
-        "{title} \"{pattern}\" is not a valid regular expression, and contains no '*' wildcard to fall back on, so it would never match a network device. Use a regex such as core-switch-.* or a wildcard such as *0664*."
-    )))
-}
-
-/// `NetworkDeviceRulePatternValidator.validate`, on what a write sends.
-fn check_device_rule_patterns(data: &PgRow) -> Result<(), DbError> {
-    check_device_rule_pattern(
-        "Network Device Name Pattern",
-        data.get("networkDeviceNamePattern"),
-    )?;
-    check_device_rule_pattern(
-        "Network Device Description Pattern",
-        data.get("networkDeviceDescriptionPattern"),
-    )
-}
-
-/// The hooks of `NetworkDeviceLabelRule` and `NetworkDeviceOwnerRule`: a name or description
-/// pattern that can never match is caught when it is written, rather than silently never
-/// labelling a device or adding its owners.
-#[derive(Debug, Default)]
-pub struct NetworkDeviceRulePatternHooks;
-
-#[async_trait]
-impl ModelHooks for NetworkDeviceRulePatternHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        check_device_rule_patterns(&create_by.data)?;
-        Ok(OnCreate::new(create_by))
-    }
-
-    async fn on_before_update(
-        &self,
-        _ctx: HookContext<'_>,
-        update_by: UpdateBy,
-    ) -> Result<OnUpdate, DbError> {
-        check_device_rule_patterns(&update_by.data)?;
-        Ok(OnUpdate::new(update_by))
-    }
-}
+/// The hooks of `NetworkDeviceLabelRule` and `NetworkDeviceOwnerRule`
+/// (`NetworkDeviceRulePatternValidator`).
+const NETWORK_DEVICE_RULE_PATTERNS: RulePatternHooks = RulePatternHooks {
+    columns: &[
+        ("networkDeviceNamePattern", "Network Device Name Pattern"),
+        (
+            "networkDeviceDescriptionPattern",
+            "Network Device Description Pattern",
+        ),
+    ],
+    matched: Matched {
+        what: "a network device",
+        regex: "core-switch-.*",
+        wildcard: "*0664*",
+    },
+};
 
 // ---------------------------------------------------------------------------
 // Naming rules: NetworkDeviceNamingRuleService.validateRule
@@ -372,7 +329,7 @@ fn check_site_assignment_filter(filter: &Map<String, Value>) -> Result<(), DbErr
                 "Subnet CIDR conditions must use a CIDR match operator.".to_string(),
             ));
         }
-        if !patterns::is_valid_cidr(&value) {
+        if !cidr::is_valid_cidr(&value) {
             return Err(DbError::BadData(format!(
                 "{value} is not a valid IPv4 CIDR (expected e.g. 10.0.0.0/24)."
             )));
@@ -389,10 +346,10 @@ fn check_site_assignment_filter(filter: &Map<String, Value>) -> Result<(), DbErr
             "{operator} is not supported for Hostname Pattern."
         )));
     }
-    if js::length(&value) > patterns::MAX_HOSTNAME_PATTERN_LENGTH {
+    if js::length(&value) > cidr::MAX_HOSTNAME_PATTERN_LENGTH {
         return Err(DbError::BadData(format!(
             "Hostname Pattern cannot exceed {} characters.",
-            patterns::MAX_HOSTNAME_PATTERN_LENGTH
+            cidr::MAX_HOSTNAME_PATTERN_LENGTH
         )));
     }
     Ok(())
@@ -432,7 +389,7 @@ pub fn validate_site_assignment_rule(
             "At least one of Subnet CIDR or Hostname Pattern is required.".to_string(),
         ));
     }
-    if !subnet_cidr.is_empty() && !patterns::is_valid_cidr(&subnet_cidr) {
+    if !subnet_cidr.is_empty() && !cidr::is_valid_cidr(&subnet_cidr) {
         return Err(DbError::BadData(format!(
             "{subnet_cidr} is not a valid IPv4 CIDR (expected e.g. 10.0.0.0/24)."
         )));
@@ -683,9 +640,760 @@ impl ModelHooks for NetworkSiteStatusTimelineHooks {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Links between devices: NetworkDeviceLinkService
+// ---------------------------------------------------------------------------
+
+const FROM_DEVICE_KEYS: &[&str] = &["fromDeviceId", "fromDevice"];
+const TO_DEVICE_KEYS: &[&str] = &["toDeviceId", "toDevice"];
+const PARENT_DEVICE_KEYS: &[&str] = &["parentDeviceId", "parentDevice"];
+
+/// `NetworkDeviceLinkService`'s refusal of a link to another project's device or none.
+pub const LINK_DEVICES_NOT_IN_PROJECT_MESSAGE: &str =
+    "Both devices must exist and belong to this project.";
+/// A link from a device to itself.
+pub const LINK_TO_ITSELF_MESSAGE: &str = "A device cannot be linked to itself.";
+/// A declared parent that is not on the link.
+pub const LINK_PARENT_NOT_AN_END_MESSAGE: &str =
+    "The parent device must be one of the two devices this link connects.";
+
+/// `sameDeviceId`: ids compared the way Postgres compares a `uuid`, without regard to case.
+fn same_device(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
+/// `assertParentIsAnEnd`: a declared parent has to be one of the two devices the link connects.
+fn check_parent_is_an_end(parent: Option<&str>, from: &str, to: &str) -> Result<(), DbError> {
+    match parent {
+        Some(parent) if !same_device(parent, from) && !same_device(parent, to) => {
+            Err(DbError::BadData(LINK_PARENT_NOT_AN_END_MESSAGE.to_string()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The ids of `ids` that are devices of `project`, lower-cased.
+async fn devices_of_project(
+    ctx: HookContext<'_>,
+    ids: &[String],
+    project: &str,
+) -> Result<HashSet<String>, DbError> {
+    let table = find_table("NetworkDevice")
+        .ok_or_else(|| DbError::Database("NetworkDevice table metadata missing.".to_string()))?;
+    let query = json!({
+        "_id": { "_type": "Includes", "value": ids },
+        "projectId": project,
+    });
+    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+    let found = ctx
+        .service
+        .find_by(
+            table,
+            query.as_object().cloned().unwrap_or_default(),
+            Some(&select),
+            None,
+            0,
+            u32::try_from(ids.len()).unwrap_or(u32::MAX).max(1),
+            &root_no_hooks(),
+            false,
+        )
+        .await?;
+    Ok(found
+        .rows
+        .iter()
+        .filter_map(|row| row.get("_id").and_then(relation_id::read))
+        .map(|id| id.to_ascii_lowercase())
+        .collect())
+}
+
+/// The hooks of `NetworkDeviceLink`: a device is never linked to itself - the map would drop
+/// the edge and the row would be invisible - and a declared parent is one of the link's two
+/// ends, on create and on every update that moves an end or the parent. Both ends are the
+/// project's devices.
+#[derive(Debug, Default)]
+pub struct NetworkDeviceLinkHooks;
+
+#[async_trait]
+impl ModelHooks for NetworkDeviceLinkHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let data = &create_by.data;
+        let from = relation_id::read_consistent(data, FROM_DEVICE_KEYS, "From Device")?;
+        let to = relation_id::read_consistent(data, TO_DEVICE_KEYS, "To Device")?;
+        let (Some(from), Some(to)) = (from, to) else {
+            return Err(DbError::BadData(
+                "A link needs a device at each end.".to_string(),
+            ));
+        };
+        if same_device(&from, &to) {
+            return Err(DbError::BadData(LINK_TO_ITSELF_MESSAGE.to_string()));
+        }
+        let project = data
+            .get("projectId")
+            .and_then(relation_id::read)
+            .ok_or_else(|| DbError::BadData("Project ID is required.".to_string()))?;
+        let ends = [from.clone(), to.clone()];
+        if devices_of_project(ctx, &ends, &project).await?.len() != 2 {
+            return Err(DbError::BadData(
+                LINK_DEVICES_NOT_IN_PROJECT_MESSAGE.to_string(),
+            ));
+        }
+        let parent = relation_id::read_consistent(data, PARENT_DEVICE_KEYS, "Parent Device")?;
+        check_parent_is_an_end(parent.as_deref(), &from, &to)?;
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let written = |keys: &[&str]| keys.iter().any(|key| update_by.data.contains_key(*key));
+        if !written(FROM_DEVICE_KEYS) && !written(TO_DEVICE_KEYS) && !written(PARENT_DEVICE_KEYS) {
+            return Ok(OnUpdate::new(update_by));
+        }
+        let data = &update_by.data;
+        let written_from = relation_id::read_consistent(data, FROM_DEVICE_KEYS, "From Device")?;
+        let written_to = relation_id::read_consistent(data, TO_DEVICE_KEYS, "To Device")?;
+        let written_parent =
+            relation_id::read_consistent(data, PARENT_DEVICE_KEYS, "Parent Device")?;
+        // Writing the parent with nothing in it clears the hierarchy back to a peer link: the
+        // key's presence, not its value, decides whether the stored parent still applies.
+        let is_parent_written = written(PARENT_DEVICE_KEYS);
+        let select: Map<String, Value> = [
+            "_id",
+            "projectId",
+            "fromDeviceId",
+            "toDeviceId",
+            "parentDeviceId",
+        ]
+        .iter()
+        .map(|key| ((*key).to_string(), Value::Bool(true)))
+        .collect();
+        let links = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .await?;
+        // An end that moved is held to the project as on create: the foreign key is global.
+        let mut moved: Vec<String> = Vec::new();
+        for end in [&written_from, &written_to].into_iter().flatten() {
+            if !moved.iter().any(|seen| same_device(seen, end)) {
+                moved.push(end.clone());
+            }
+        }
+        if !moved.is_empty() && !links.is_empty() {
+            let mut projects: Vec<String> = Vec::new();
+            for project in update_by.props.normalized_tenant_id().into_iter().chain(
+                links
+                    .iter()
+                    .filter_map(|link| link.get("projectId").and_then(relation_id::read)),
+            ) {
+                if !projects
+                    .iter()
+                    .any(|seen| seen.eq_ignore_ascii_case(&project))
+                {
+                    projects.push(project);
+                }
+            }
+            if projects.is_empty() {
+                return Err(DbError::BadData(
+                    LINK_DEVICES_NOT_IN_PROJECT_MESSAGE.to_string(),
+                ));
+            }
+            for project in &projects {
+                let found = devices_of_project(ctx, &moved, project).await?;
+                if moved
+                    .iter()
+                    .any(|id| !found.contains(&id.to_ascii_lowercase()))
+                {
+                    return Err(DbError::BadData(
+                        LINK_DEVICES_NOT_IN_PROJECT_MESSAGE.to_string(),
+                    ));
+                }
+            }
+        }
+        for link in &links {
+            let from = written_from
+                .clone()
+                .or_else(|| link.get("fromDeviceId").and_then(relation_id::read));
+            let to = written_to
+                .clone()
+                .or_else(|| link.get("toDeviceId").and_then(relation_id::read));
+            let parent = if is_parent_written {
+                written_parent.clone()
+            } else {
+                link.get("parentDeviceId").and_then(relation_id::read)
+            };
+            // A row with a missing end has no invariant to check.
+            let (Some(from), Some(to)) = (from, to) else {
+                continue;
+            };
+            if same_device(&from, &to) {
+                return Err(DbError::BadData(LINK_TO_ITSELF_MESSAGE.to_string()));
+            }
+            check_parent_is_an_end(parent.as_deref(), &from, &to)?;
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Discovered devices: NetworkEndpointService
+// ---------------------------------------------------------------------------
+
+/// `EDIT_KEEPING_COLUMNS`: the columns whose change by a person keeps a device on the
+/// Discovered Devices list for good - everything a person may change on one but its
+/// classification.
+pub const EDIT_KEEPING_COLUMNS: &[&str] = &["vendor", "ipAddress", "siteId", "site"];
+
+/// The hooks of `NetworkEndpoint`: a device a person added, or whose vendor, address or site a
+/// person changed, stays on the Discovered Devices list however long nothing sees it (issue
+/// #6389) - its `editedAt` says when. Stamped on every create and such update a person, an API
+/// key or a workflow makes, never on the server's own writes, once the write passed every
+/// permission check: no caller may write the column itself.
+#[derive(Debug, Default)]
+pub struct NetworkEndpointHooks;
+
+#[async_trait]
+impl ModelHooks for NetworkEndpointHooks {
+    async fn on_create_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        if !on_create.create_by.props.is_root {
+            on_create.create_by.data.insert(
+                "editedAt".to_string(),
+                Value::String(Utc::now().to_rfc3339()),
+            );
+        }
+        Ok(())
+    }
+
+    async fn on_update_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        let keeps_the_device = EDIT_KEEPING_COLUMNS
+            .iter()
+            .any(|column| update_by.data.contains_key(*column));
+        if !update_by.props.is_root && keeps_the_device {
+            update_by.data.insert(
+                "editedAt".to_string(),
+                Value::String(Utc::now().to_rfc3339()),
+            );
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Auto-import rules: NetworkDeviceAutoImportRuleService
+// ---------------------------------------------------------------------------
+
+/// `DISCOVERY_IMPORT_POLLING_INTERVALS_IN_MINUTES`.
+const POLLING_INTERVALS_IN_MINUTES: &[f64] = &[1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0];
+
+/// `DISCOVERY_IMPORT_POLLING_INTERVAL_REFUSAL`.
+pub const POLLING_INTERVAL_REFUSAL: &str =
+    "Pick how often devices are checked: every 1, 2, 5, 10, 15, 30 or 60 minutes.";
+
+/// `DEVICE_MONITOR_TEMPLATE_TYPES`: a Network Device template's monitor reads each imported
+/// device's polls; a Ping, IP, Port or NTP template's checks each device's address; a Website,
+/// API or SSL Certificate template's checks its URL with the device's address as the host.
+const DEVICE_MONITOR_TEMPLATE_TYPES: &[&str] = &[
+    "Network Device",
+    "Ping",
+    "IP",
+    "Port",
+    "NTP",
+    "Website",
+    "API",
+    "SSL Certificate",
+];
+
+/// `DEVICE_MONITOR_TEMPLATE_TYPE_REFUSAL`.
+pub const DEVICE_MONITOR_TEMPLATE_TYPE_REFUSAL: &str = "Pick a Network Device, Ping, IP, Port, NTP, Website, API or SSL Certificate monitor template: a monitor made from any other kind cannot check a device.";
+
+/// A template a network alert policy provisions monitors from.
+pub const TEMPLATE_USED_BY_ALERT_POLICY_MESSAGE: &str =
+    "This Monitor Template is used by a network alert policy; pick a different template.";
+
+/// `MAX_RESULT_AGE_IN_HOURS` of the auto-import engine: results older than this are never
+/// auto-imported.
+const MAX_RESULT_AGE_IN_HOURS: i64 = 24;
+/// `MAX_SCANS_REARMED_PER_RULE_WRITE`.
+const MAX_SCANS_REARMED_PER_RULE_WRITE: i64 = 100;
+/// `DISCOVERY_SCAN_IMPORTABLE_STATUSES`: a scan that is still sweeping counts.
+const DISCOVERY_SCAN_IMPORTABLE_STATUSES: &[&str] = &["Completed", "In Progress"];
+
+const MONITOR_TEMPLATE_KEYS: &[&str] = &["monitorTemplateId", "monitorTemplate"];
+
+/// `readDiscoveryImportPollingInterval`: one of the intervals the import offers, or nothing
+/// (the devices' default). Refused, never rounded.
+fn check_polling_interval(value: Option<&Value>) -> Result<(), DbError> {
+    let minutes = match value {
+        None | Some(Value::Null) => return Ok(()),
+        Some(Value::String(text)) if text.is_empty() => return Ok(()),
+        Some(Value::String(text)) => js::string_to_number(js::trim(text)),
+        Some(Value::Number(n)) => n.as_f64().unwrap_or(f64::NAN),
+        Some(_) => f64::NAN,
+    };
+    if POLLING_INTERVALS_IN_MINUTES.contains(&minutes) {
+        Ok(())
+    } else {
+        Err(DbError::BadData(POLLING_INTERVAL_REFUSAL.to_string()))
+    }
+}
+
+/// `validateOidPattern`: a sysObjectID condition is an OID prefix or a `*` wildcard OID -
+/// digits, dots and `*` only, after an optional leading dot.
+fn check_oid_pattern(pattern: &str) -> Result<(), DbError> {
+    if pattern.is_empty() {
+        return Ok(());
+    }
+    // `^\.?[\d.*]+$`: digits, dots and stars, one at least.
+    if pattern
+        .chars()
+        .all(|c| c.is_ascii_digit() || c == '.' || c == '*')
+    {
+        return Ok(());
+    }
+    Err(DbError::BadData(format!(
+        "System Object ID Pattern must be an OID prefix (1.3.6.1.4.1.9) or a '*' wildcard OID pattern (1.3.6.1.4.1.9.*) — digits, dots and '*' only: {pattern}"
+    )))
+}
+
+/// A Host IP condition: well-formed in a scan target's notation, whatever its size - matching
+/// an address against 10.0.0.0/8 is a containment check, not a sweep.
+fn check_host_ip_condition(target: &str) -> Result<(), DbError> {
+    if scan_targets::is_valid(target) {
+        return Ok(());
+    }
+    Err(DbError::BadData(format!(
+        "\"{target}\" is not a valid Host IP condition. Use CIDR notation (e.g. 192.168.1.0/24) or octet-range notation, where any octet may be an inclusive low-high range (e.g. 10.16-22.0-255.51-66)."
+    )))
+}
+
+/// `validateCriteria`: a rule with no condition would match nothing - and read as "match
+/// everything" to whoever finds it later - and one that can never match is refused.
+pub fn validate_auto_import_criteria(rule: &PgRow) -> Result<(), DbError> {
+    if let Some(rule_criteria) = rule.get("criteria").filter(|value| !value.is_null()) {
+        if let Some(error) = criteria::validation_error(rule_criteria) {
+            return Err(DbError::BadData(error));
+        }
+        let filters = rule_criteria
+            .get("filters")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if filters.is_empty() {
+            return Err(DbError::BadData(
+                "At least one auto-import match condition is required.".to_string(),
+            ));
+        }
+        for filter in filters.iter().filter_map(Value::as_object) {
+            let field = filter
+                .get("field")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if ![
+                "ipMatchTarget",
+                "sysNamePattern",
+                "sysDescrPattern",
+                "sysObjectIdPattern",
+            ]
+            .contains(&field)
+            {
+                return Err(DbError::BadData(format!(
+                    "Unsupported auto-import match condition: {field}"
+                )));
+            }
+            let value = filter.get("value").unwrap_or(&Value::Null);
+            if value.is_array() {
+                return Err(DbError::BadData(format!(
+                    "{field} requires a text comparison operator."
+                )));
+            }
+            let operator = filter
+                .get("operator")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if !criteria::operator::PATTERN.contains(&operator) {
+                continue;
+            }
+            let pattern = js::trim(&js::to_string(value)).to_string();
+            match field {
+                "ipMatchTarget" => check_host_ip_condition(&pattern)?,
+                "sysObjectIdPattern" => check_oid_pattern(&pattern)?,
+                "sysNamePattern" => check_naming_pattern("System Name Pattern", &pattern)?,
+                _ => check_naming_pattern("System Description Pattern", &pattern)?,
+            }
+        }
+        return Ok(());
+    }
+    let ip_match_target = column_text(rule.get("ipMatchTarget"));
+    let sys_name = column_text(rule.get("sysNamePattern"));
+    let sys_descr = column_text(rule.get("sysDescrPattern"));
+    let sys_object_id = column_text(rule.get("sysObjectIdPattern"));
+    if ip_match_target.is_empty()
+        && sys_name.is_empty()
+        && sys_descr.is_empty()
+        && sys_object_id.is_empty()
+    {
+        return Err(DbError::BadData(
+            "At least one of Host IP Is In, System Name Pattern, System Description Pattern, or System Object ID Pattern is required."
+                .to_string(),
+        ));
+    }
+    if !ip_match_target.is_empty() {
+        check_host_ip_condition(&ip_match_target)?;
+    }
+    check_naming_pattern("System Name Pattern", &sys_name)?;
+    check_naming_pattern("System Description Pattern", &sys_descr)?;
+    check_oid_pattern(&sys_object_id)
+}
+
+/// The monitor template a rule names, when it is one a device's monitor can be made from and no
+/// network alert policy provisions monitors from (`validateMonitorTemplateSelection`, beyond
+/// what every write of a rule checks of it: its project, the caller, an exclusion rule).
+async fn check_monitor_template_for_devices(
+    ctx: HookContext<'_>,
+    template: &str,
+    project: &str,
+) -> Result<(), DbError> {
+    let table = find_table("MonitorTemplate")
+        .ok_or_else(|| DbError::Database("MonitorTemplate table metadata missing.".to_string()))?;
+    let select = Map::from_iter([
+        ("_id".to_string(), Value::Bool(true)),
+        ("projectId".to_string(), Value::Bool(true)),
+        ("monitorType".to_string(), Value::Bool(true)),
+    ]);
+    let query = json!({ "_id": template, "projectId": project });
+    let found = ctx
+        .service
+        .find_by(
+            table,
+            query.as_object().cloned().unwrap_or_default(),
+            Some(&select),
+            None,
+            0,
+            1,
+            &root_no_hooks(),
+            false,
+        )
+        .await?;
+    let Some(template_row) = found.rows.first() else {
+        // A template that is not the project's is refused by the check every write gets.
+        return Ok(());
+    };
+    let is_device_type = template_row
+        .get("monitorType")
+        .and_then(Value::as_str)
+        .is_some_and(|kind| DEVICE_MONITOR_TEMPLATE_TYPES.contains(&kind));
+    if !is_device_type {
+        return Err(DbError::BadData(
+            DEVICE_MONITOR_TEMPLATE_TYPE_REFUSAL.to_string(),
+        ));
+    }
+    let policies = find_table("NetworkAlertPolicy").ok_or_else(|| {
+        DbError::Database("NetworkAlertPolicy table metadata missing.".to_string())
+    })?;
+    let query = json!({ "projectId": project, "monitorTemplateId": template });
+    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+    let found = ctx
+        .service
+        .find_by(
+            policies,
+            query.as_object().cloned().unwrap_or_default(),
+            Some(&select),
+            None,
+            0,
+            1,
+            &root_no_hooks(),
+            false,
+        )
+        .await?;
+    if !found.rows.is_empty() {
+        return Err(DbError::BadData(
+            TEMPLATE_USED_BY_ALERT_POLICY_MESSAGE.to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// `rearmRecentScansForRuleChange`: hands the project's recent scan results back to the
+/// auto-import sweep, so a rule that can import does not wait for the next scan to prove it
+/// (issue #3487). Only fresh results, the newest first; one column, and no device, is written.
+async fn rearm_recent_scans(ctx: HookContext<'_>, project: Uuid) -> Result<u64, DbError> {
+    let pool = ctx.service.primary_pool().ok_or_else(|| {
+        DbError::Database(
+            "Discovery scans are read from PostgreSQL, which this server has none of.".to_string(),
+        )
+    })?;
+    let since = Utc::now() - ChronoDuration::hours(MAX_RESULT_AGE_IN_HOURS);
+    let rearmed = sqlx::query(
+        r#"UPDATE "NetworkDeviceDiscoveryScan" SET "autoImportProcessedAt" = NULL
+           WHERE "_id" IN (
+             SELECT "_id" FROM "NetworkDeviceDiscoveryScan"
+             WHERE "projectId" = $1
+               AND "status" = ANY($2)
+               AND "autoImportProcessedAt" IS NOT NULL
+               AND ("completedAt" >= $3 OR "completedAt" IS NULL)
+               AND "deletedAt" IS NULL
+             ORDER BY "completedAt" DESC NULLS LAST
+             LIMIT $4
+           )"#,
+    )
+    .bind(project)
+    .bind(
+        DISCOVERY_SCAN_IMPORTABLE_STATUSES
+            .iter()
+            .map(|status| (*status).to_string())
+            .collect::<Vec<_>>(),
+    )
+    .bind(since)
+    .bind(MAX_SCANS_REARMED_PER_RULE_WRITE)
+    .execute(pool)
+    .await
+    .map_err(|error| DbError::Database(error.to_string()))?;
+    Ok(rearmed.rows_affected())
+}
+
+/// `rearmRecentScansForRules`: once per project however many of its rules one write touched,
+/// for the rules that can newly take a host - enabled, and not an exclusion. Never fails the
+/// write: a re-arm that could not run costs a delay until the next scan result.
+async fn rearm_for_rules(ctx: HookContext<'_>, rules: &[PgRow]) {
+    let mut projects: Vec<Uuid> = Vec::new();
+    for rule in rules {
+        if rule.get("isEnabled") == Some(&Value::Bool(false))
+            || rule.get("isExclusion") == Some(&Value::Bool(true))
+        {
+            continue;
+        }
+        let Some(project) = rule
+            .get("projectId")
+            .and_then(relation_id::read)
+            .and_then(|id| Uuid::parse_str(&id).ok())
+        else {
+            continue;
+        };
+        if !projects.contains(&project) {
+            projects.push(project);
+        }
+    }
+    for project in projects {
+        if let Err(error) = rearm_recent_scans(ctx, project).await {
+            tracing::error!(%project, %error, "Error re-arming discovery scan results after an auto-import rule was written.");
+        }
+    }
+}
+
+/// What an update of a rule hands to its success hook: whether it changed what the rule claims.
+struct AutoImportRuleUpdatePlan {
+    is_rule_reach_changed: bool,
+}
+
+/// The hooks of `NetworkDeviceAutoImportRule`: a condition that can only ever match nothing is
+/// refused where the person can see it, the polling interval is one the import offers, the
+/// monitor template is one a device's monitor can be made from and no alert policy's, and a
+/// rule that can import hands the project's recent scan results back to the sweep.
+#[derive(Debug, Default)]
+pub struct NetworkDeviceAutoImportRuleHooks;
+
+const AUTO_IMPORT_CRITERIA_KEYS: &[&str] = &[
+    "ipMatchTarget",
+    "sysNamePattern",
+    "sysDescrPattern",
+    "sysObjectIdPattern",
+    "criteria",
+];
+
+#[async_trait]
+impl ModelHooks for NetworkDeviceAutoImportRuleHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        validate_auto_import_criteria(&create_by.data)?;
+        check_polling_interval(create_by.data.get("pollingIntervalInMinutes"))?;
+        let template = relation_id::read_consistent(
+            &create_by.data,
+            MONITOR_TEMPLATE_KEYS,
+            "Monitor Template",
+        )?;
+        let project = create_by
+            .props
+            .normalized_tenant_id()
+            .or_else(|| create_by.data.get("projectId").and_then(relation_id::read));
+        let is_exclusion = create_by.data.get("isExclusion") == Some(&Value::Bool(true));
+        if let (Some(template), Some(project), false) = (template, project, is_exclusion) {
+            check_monitor_template_for_devices(ctx, &template, &project).await?;
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let mut rule = created.clone();
+        if !rule.contains_key("projectId") {
+            if let Some(project) = on_create.create_by.props.normalized_tenant_id() {
+                rule.insert("projectId".to_string(), Value::String(project));
+            }
+        }
+        rearm_for_rules(ctx, std::slice::from_ref(&rule)).await;
+        Ok(created)
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let has = |key: &str| update_by.data.contains_key(key);
+        if has("pollingIntervalInMinutes") {
+            check_polling_interval(update_by.data.get("pollingIntervalInMinutes"))?;
+        }
+        let is_criteria_change = AUTO_IMPORT_CRITERIA_KEYS.iter().any(|key| has(key));
+        let is_template_written = MONITOR_TEMPLATE_KEYS.iter().any(|key| has(key));
+        let is_provisioning_change = is_template_written || has("isExclusion") || has("isEnabled");
+        let plan = AutoImportRuleUpdatePlan {
+            is_rule_reach_changed: is_criteria_change
+                || is_provisioning_change
+                || has("includePingOnlyHosts"),
+        };
+        if !is_criteria_change && !is_provisioning_change {
+            return Ok(OnUpdate::with_carry_forward(
+                update_by,
+                CarryForward::new(plan),
+            ));
+        }
+        let select: Map<String, Value> = [
+            "_id",
+            "projectId",
+            "criteria",
+            "ipMatchTarget",
+            "sysNamePattern",
+            "sysDescrPattern",
+            "sysObjectIdPattern",
+            "isExclusion",
+            "isEnabled",
+            "monitorTemplateId",
+        ]
+        .iter()
+        .map(|key| ((*key).to_string(), Value::Bool(true)))
+        .collect();
+        let rules = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .await?;
+        let data = &update_by.data;
+        let written_template =
+            relation_id::read_consistent(data, MONITOR_TEMPLATE_KEYS, "Monitor Template")?;
+        for rule in &rules {
+            if is_criteria_change {
+                let state: PgRow = AUTO_IMPORT_CRITERIA_KEYS
+                    .iter()
+                    .filter_map(|key| {
+                        let value = if data.contains_key(*key) {
+                            data.get(*key)
+                        } else {
+                            rule.get(*key)
+                        };
+                        value.map(|value| ((*key).to_string(), value.clone()))
+                    })
+                    .collect();
+                validate_auto_import_criteria(&state)?;
+            }
+            let is_enabled = if data.contains_key("isEnabled") {
+                data.get("isEnabled") == Some(&Value::Bool(true))
+            } else {
+                rule.get("isEnabled") == Some(&Value::Bool(true))
+            };
+            let stored_template = rule.get("monitorTemplateId").and_then(relation_id::read);
+            let is_criteria_change_on_enabled_template_rule =
+                is_criteria_change && stored_template.is_some() && is_enabled;
+            if !is_provisioning_change && !is_criteria_change_on_enabled_template_rule {
+                continue;
+            }
+            let template = if is_template_written {
+                written_template.clone()
+            } else {
+                stored_template
+            };
+            let is_only_disabling = data.contains_key("isEnabled")
+                && data.get("isEnabled") == Some(&Value::Bool(false))
+                && !is_template_written
+                && !data.contains_key("isExclusion");
+            let is_exclusion = if data.contains_key("isExclusion") {
+                data.get("isExclusion") == Some(&Value::Bool(true))
+            } else {
+                rule.get("isExclusion") == Some(&Value::Bool(true))
+            };
+            let project = update_by
+                .props
+                .normalized_tenant_id()
+                .or_else(|| rule.get("projectId").and_then(relation_id::read));
+            if let (Some(template), Some(project), false, false) =
+                (template, project, is_only_disabling, is_exclusion)
+            {
+                check_monitor_template_for_devices(ctx, &template, &project).await?;
+            }
+        }
+        Ok(OnUpdate::with_carry_forward(
+            update_by,
+            CarryForward::new(plan),
+        ))
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let reach_changed = on_update
+            .carry_forward
+            .get::<AutoImportRuleUpdatePlan>()
+            .is_some_and(|plan| plan.is_rule_reach_changed);
+        if !reach_changed || updated_ids.is_empty() {
+            return Ok(());
+        }
+        let query = json!({ "_id": { "_type": "Includes", "value": updated_ids.iter().map(Uuid::to_string).collect::<Vec<_>>() } });
+        let select: Map<String, Value> = ["_id", "projectId", "isEnabled", "isExclusion"]
+            .iter()
+            .map(|key| ((*key).to_string(), Value::Bool(true)))
+            .collect();
+        let rules = ctx
+            .service
+            .find_by(
+                ctx.table,
+                query.as_object().cloned().unwrap_or_default(),
+                Some(&select),
+                None,
+                0,
+                u32::try_from(updated_ids.len()).unwrap_or(u32::MAX),
+                &root_no_hooks(),
+                false,
+            )
+            .await?;
+        rearm_for_rules(ctx, &rules.rows).await;
+        Ok(())
+    }
+}
+
 /// Registers the network rules', hidden map nodes' and site status history's hooks.
 pub fn register_network_rule_hooks(registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
-    let device_rule_patterns: Arc<dyn ModelHooks> = Arc::new(NetworkDeviceRulePatternHooks);
+    let device_rule_patterns: Arc<dyn ModelHooks> = Arc::new(NETWORK_DEVICE_RULE_PATTERNS);
     registry.register("NetworkDeviceLabelRule", Arc::clone(&device_rule_patterns))?;
     registry.register("NetworkDeviceOwnerRule", device_rule_patterns)?;
     registry.register(
@@ -703,6 +1411,12 @@ pub fn register_network_rule_hooks(registry: &mut PgHookRegistry) -> Result<(), 
     registry.register(
         "NetworkSiteStatusTimeline",
         Arc::new(NetworkSiteStatusTimelineHooks),
+    )?;
+    registry.register("NetworkDeviceLink", Arc::new(NetworkDeviceLinkHooks))?;
+    registry.register("NetworkEndpoint", Arc::new(NetworkEndpointHooks))?;
+    registry.register(
+        "NetworkDeviceAutoImportRule",
+        Arc::new(NetworkDeviceAutoImportRuleHooks),
     )?;
     Ok(())
 }
@@ -782,16 +1496,17 @@ mod tests {
 
     #[test]
     fn device_rule_patterns_are_refused_with_nodes_words() {
-        let refused =
-            check_device_rule_patterns(&rule(json!({ "networkDeviceNamePattern": "switch-(01" })));
+        let refused = NETWORK_DEVICE_RULE_PATTERNS
+            .check(&rule(json!({ "networkDeviceNamePattern": "switch-(01" })));
         assert!(
             matches!(&refused, Err(DbError::BadData(m)) if m == "Network Device Name Pattern \"switch-(01\" is not a valid regular expression, and contains no '*' wildcard to fall back on, so it would never match a network device. Use a regex such as core-switch-.* or a wildcard such as *0664*."),
             "{refused:?}"
         );
-        assert!(check_device_rule_patterns(&rule(
-            json!({ "networkDeviceDescriptionPattern": "*0664*" })
-        ))
-        .is_ok());
+        assert!(NETWORK_DEVICE_RULE_PATTERNS
+            .check(&rule(
+                json!({ "networkDeviceDescriptionPattern": "*0664*" })
+            ))
+            .is_ok());
         assert!(is_valid_uuid("550e8400-E29B-41d4-a716-446655440000"));
         assert!(!is_valid_uuid("550e8400e29b41d4a716446655440000"));
     }
