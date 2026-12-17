@@ -1910,6 +1910,12 @@ fn ai(
         ),
     );
     let log_store = ai_core.store.clone() as Arc<dyn ou_ai::store::AiLogStore>;
+    let mut warnings = Vec::new();
+    let external_mcp_settings =
+        ou_ai::external_mcp::check::ExternalMcpSettings::from_env(context.env, &mut warnings);
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
     let mut state_builder = ou_ai::AiState::with_pipeline_store(
         default_provider,
         pipeline_billing,
@@ -1930,6 +1936,17 @@ fn ai(
     .with_first_responder_hold_releaser(Arc::new(DomainAiFirstResponderHoldReleaser(
         context.datastores.postgres.clone(),
     )))
+    // Test connection reaches the projects' own MCP servers, directly or through their
+    // Runners (#14466).
+    .with_external_mcp_servers(
+        Arc::new(ou_ai::external_mcp::store::PgExternalMcpServerStore::new(
+            context.datastores.postgres.clone(),
+            context.database.service(),
+            keys::encryption_secret(context.env),
+            context.env.previous_encryption_secret(),
+        )),
+        external_mcp_settings,
+    )
     // Code fixes' merge and pull requests on GitLab, Forgejo and Gitea are opened through
     // each repository's connection, its server reached through the egress guard. A Runner
     // too old for a repository is told to update to the release this server runs.

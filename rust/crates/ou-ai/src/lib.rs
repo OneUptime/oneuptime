@@ -41,6 +41,7 @@ pub mod code_task;
 pub mod code_webhooks;
 pub mod daily_limits;
 pub mod daily_usage;
+pub mod external_mcp;
 pub mod external_mcp_tools;
 pub mod governance;
 pub mod hooks;
@@ -180,10 +181,10 @@ pub use ou_code_host::github::app::GitHubApp;
 pub use pipelines::{
     build_app_pipelines_router, AiState, AutoMergeDecision, AutoMergeEligibilityGate,
     ClosedLoopEventNotification, ClosedLoopEventPublisher, CodeFixTaskRecord, CommandPolicyVerdict,
-    ConfidenceLevel, ConfidenceSignal, ExternalMcpServerEntry, GitOpsInspector, GlobalLlmEntry,
-    InvestigationGrade, InvestigationGrader, InvestigationRecord, InvestigationSubjectLock,
-    InvestigationTldr, LiveAiBillingCharger, OpenPullRequestCap, PostmortemMemoryExtractor,
-    RemediationHandoff, RemediationHandoffState, SecurityCaseAiRecord,
+    ConfidenceLevel, ConfidenceSignal, GitOpsInspector, GlobalLlmEntry, InvestigationGrade,
+    InvestigationGrader, InvestigationRecord, InvestigationSubjectLock, InvestigationTldr,
+    LiveAiBillingCharger, OpenPullRequestCap, PostmortemMemoryExtractor, RemediationHandoff,
+    RemediationHandoffState, SecurityCaseAiRecord,
 };
 pub use project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 pub use redaction::{RedactionOptions, RedactionResult, ToolResultSerializer};
@@ -209,7 +210,7 @@ pub use store::{
     CodeFixExceptionDetails, CodeFixRepositoryRecord, CompleteInvestigationInput,
     ConversationMessageRecord, ConversationRecord, CreateConversationMessageInput,
     InMemoryAiPipelinesStore, PgAiPipelinesStore, PullRequestRecord, SecurityCaseAiActionRecord,
-    SecurityCaseEvidenceRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
+    SecurityCaseEvidenceRecord, UpsertConversationInput,
 };
 pub use telemetry::{
     build_gen_ai_metric_record, cut_text, normalize_metric_model, normalize_metric_token_counts,

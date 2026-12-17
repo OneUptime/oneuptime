@@ -6,8 +6,9 @@
 //! - Server-administrator-only tests of a global provider on
 //!   `POST /api/llm-provider/test`, which names a saved provider (`llmProviderId`).
 //! - Real DNS + SSRF protection blocking loopback, RFC 1918, link-local,
-//!   metadata, and DNS-rebinding targets on `/api/external-mcp-server/{test,discover}`
-//!   and on the provider `/api/llm-provider/test` asks.
+//!   metadata, and DNS-rebinding targets on `/api/external-mcp-server/test` (a saved
+//!   server's address, never one in the body) and on the provider `/api/llm-provider/test`
+//!   asks.
 //! - Constant-time AI agent key verification (plaintext and SHA-256 hash) and
 //!   project scoping on `/api/ai-agent/*`, `/api/ai-agent-task/*`, `/api/ai-agent-data/*`.
 //! - Real billing charger (`LiveAiBillingCharger`) failing closed when billing
@@ -19,12 +20,18 @@ use axum::http::{header, Method, Request, StatusCode};
 use chrono::Utc;
 use http_body_util::BodyExt as _;
 use ou_ai::billing::{AiBilling, RechargeGuard};
+use ou_ai::external_mcp::check::ExternalMcpSettings;
+use ou_ai::external_mcp::store::{
+    ExternalMcpServerStore, McpProxyJob, McpProxyRunner, RunnerJobState, StoredMcpServer,
+};
 use ou_ai::store::memory::InMemoryAiStore;
 use ou_ai::*;
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
-use ou_db_pg::{DbError, UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{DbError, InteractionProps, UserPermission, UserTenantAccessPermission};
 use ou_telemetry::exception::sha256_hex;
-use serde_json::{json, Value};
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use tower::ServiceExt as _;
@@ -70,10 +77,99 @@ fn default_provider() -> LLMProviderConfig {
     }
 }
 
+/// The projects' saved MCP servers, as Test connection reads them: a server only by its own
+/// project's callers (the PostgreSQL store's update rule), and what each test recorded.
+#[derive(Debug, Default)]
+struct SavedMcpServers {
+    servers: Mutex<HashMap<Uuid, StoredMcpServer>>,
+    recorded: Mutex<HashMap<Uuid, Map<String, Value>>>,
+}
+
+impl SavedMcpServers {
+    /// A server of `project` at `url`, signed in to with nothing; its id.
+    fn save(&self, project: &str, url: &str) -> String {
+        let id = Uuid::new_v4();
+        self.servers.lock().insert(
+            id,
+            StoredMcpServer {
+                id,
+                project_id: Uuid::parse_str(project).ok(),
+                name: Some("Saved".to_string()),
+                url: Some(url.to_string()),
+                auth_type: Some(json!("None")),
+                bearer_token: None,
+                headers: None,
+                oauth_token_url: None,
+                oauth_client_id: None,
+                oauth_client_secret: None,
+                oauth_scope: None,
+                oauth_audience: None,
+                tool_call_timeout_in_seconds: None,
+                is_enabled: Some(true),
+            },
+        );
+        id.to_string()
+    }
+
+    /// What the last test of the server `id` recorded.
+    fn recorded(&self, id: &str) -> Option<Map<String, Value>> {
+        let id = Uuid::parse_str(id).ok()?;
+        self.recorded.lock().get(&id).cloned()
+    }
+}
+
+#[async_trait]
+impl ExternalMcpServerStore for SavedMcpServers {
+    async fn server_to_test(
+        &self,
+        id: Uuid,
+        props: &InteractionProps,
+    ) -> Result<Option<StoredMcpServer>, DbError> {
+        let tenant = props
+            .normalized_tenant_id()
+            .and_then(|tenant| Uuid::parse_str(&tenant).ok());
+        Ok(self
+            .servers
+            .lock()
+            .get(&id)
+            .filter(|server| props.is_master_admin || server.project_id == tenant)
+            .cloned())
+    }
+
+    async fn record_connection(&self, id: Uuid, data: Map<String, Value>) -> Result<(), DbError> {
+        self.recorded.lock().insert(id, data);
+        Ok(())
+    }
+
+    async fn find_runner(&self, _id: Uuid) -> Result<Option<McpProxyRunner>, String> {
+        Ok(None)
+    }
+
+    async fn insert_mcp_proxy_job(&self, _job: &McpProxyJob) -> Result<(), String> {
+        Err("These servers are reached directly.".to_string())
+    }
+
+    async fn read_runner_job(&self, _id: Uuid) -> Result<Option<RunnerJobState>, String> {
+        Ok(None)
+    }
+
+    async fn time_out_runner_job(
+        &self,
+        _id: Uuid,
+        _reason: &str,
+    ) -> Result<Option<RunnerJobState>, String> {
+        Ok(None)
+    }
+}
+
 struct SecurityFixture {
     app: axum::Router,
     full_app: axum::Router,
     store: Arc<InMemoryAiPipelinesStore>,
+    /// The saved MCP servers Test connection names.
+    mcp_servers: Arc<SavedMcpServers>,
+    /// Project A's MCP server, on an address OneUptime never reaches.
+    mcp_server_a: String,
     /// The saved LLM providers the Test button names.
     providers: Arc<InMemoryAiStore>,
     /// Project A's provider, on a public address.
@@ -294,6 +390,13 @@ fn build_fixture() -> SecurityFixture {
         "https://public-llm.example/v1",
     );
 
+    // A deployment that blocks private addresses (OneUptime Cloud's), so no test here sends a
+    // request anywhere.
+    let mcp_servers = Arc::new(SavedMcpServers::default());
+    let mcp_server_a = mcp_servers.save(&project_a, "http://10.0.0.5/mcp");
+    let mut mcp_settings = ExternalMcpSettings::default();
+    mcp_settings.egress.block_private = true;
+
     let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
     let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
     let state = Arc::new(
@@ -305,7 +408,11 @@ fn build_fixture() -> SecurityFixture {
         )
         .with_auth_resolver(resolver as Arc<dyn AuthResolver>)
         .with_dns_lookup(dns)
-        .with_llm_provider_store(Arc::clone(&providers) as Arc<dyn ou_ai::store::LlmProviderStore>),
+        .with_llm_provider_store(Arc::clone(&providers) as Arc<dyn ou_ai::store::LlmProviderStore>)
+        .with_external_mcp_servers(
+            Arc::clone(&mcp_servers) as Arc<dyn ExternalMcpServerStore>,
+            mcp_settings,
+        ),
     );
     state.register_project(project_a.clone(), 10_000);
     state.register_project(project_b.clone(), 10_000);
@@ -316,6 +423,8 @@ fn build_fixture() -> SecurityFixture {
         app,
         full_app,
         store,
+        mcp_servers,
+        mcp_server_a,
         providers,
         provider_a_id,
         provider_b_id,
@@ -506,12 +615,7 @@ async fn unauthenticated_and_spoofed_header_calls_to_ai_pipelines_return_401() -
         (
             Method::POST,
             "/api/external-mcp-server/test",
-            Some(json!({"url": "https://public-mcp.example/mcp"})),
-        ),
-        (
-            Method::POST,
-            "/api/external-mcp-server/discover",
-            Some(json!({"url": "https://public-mcp.example/mcp"})),
+            Some(json!({"externalMcpServerId": Uuid::new_v4().to_string()})),
         ),
         (
             Method::POST,
@@ -616,10 +720,6 @@ async fn cross_tenant_and_rbac_violations_return_403() -> TestResult {
             "/api/telemetry-exception/ai-explanation/ex1",
             json!({"projectId": f.project_a}),
         ),
-        (
-            "/api/external-mcp-server/discover",
-            json!({"projectId": f.project_a, "url": "https://public-mcp.example/mcp"}),
-        ),
     ];
     for (uri, body) in cross_tenant_calls {
         let (st, resp) = send(&f.app, Method::POST, uri, &owner_b, Some(body)).await?;
@@ -638,7 +738,7 @@ async fn cross_tenant_and_rbac_violations_return_403() -> TestResult {
         ),
         (
             "/api/external-mcp-server/test",
-            json!({"projectId": f.project_a, "url": "https://public-mcp.example/mcp"}),
+            json!({"projectId": f.project_a, "externalMcpServerId": f.mcp_server_a}),
         ),
     ] {
         let (st, _) = send(&f.app, Method::POST, uri, &viewer_a, Some(body.clone())).await?;
@@ -780,53 +880,53 @@ async fn global_llm_provider_test_requires_master_admin_and_blocks_ssrf() -> Tes
     assert_eq!(st, StatusCode::OK, "{resp}");
     assert_eq!(resp["success"], json!(true));
 
-    // 5. External MCP server test & discover MUST block loopback, RFC1918, metadata, and DNS-rebind targets!
-    for endpoint in [
-        "/api/external-mcp-server/test",
-        "/api/external-mcp-server/discover",
+    // 5. Test connection of a saved MCP server never reaches loopback, RFC1918, metadata or
+    // DNS-rebind targets: the check says why, as Node's does (HTTP 200, not connected), and
+    // nothing is sent. This deployment blocks private addresses, as OneUptime Cloud does.
+    for blocked in [
+        "http://127.0.0.1:8080/mcp",
+        "http://[::1]:8080/mcp",
+        "http://localhost:8080/mcp",
+        "http://10.0.0.5/mcp",
+        "http://172.16.0.1/mcp",
+        "http://192.168.1.1/mcp",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://metadata.google.internal/",
+        "http://rebind-loopback.example/mcp",
+        "http://rebind-private.example/mcp",
+        "http://rebind-imds.example/mcp",
+        "file:///etc/passwd",
     ] {
-        for blocked in [
-            "http://127.0.0.1:8080/mcp",
-            "http://[::1]:8080/mcp",
-            "http://localhost:8080/mcp",
-            "http://10.0.0.5/mcp",
-            "http://172.16.0.1/mcp",
-            "http://192.168.1.1/mcp",
-            "http://169.254.169.254/latest/meta-data/",
-            "http://metadata.google.internal/",
-            "http://rebind-loopback.example/mcp",
-            "http://rebind-private.example/mcp",
-            "http://rebind-imds.example/mcp",
-            "file:///etc/passwd",
-        ] {
-            let (st, resp) = send(
-                &f.app,
-                Method::POST,
-                endpoint,
-                &owner_a,
-                Some(json!({"projectId": f.project_a, "url": blocked})),
-            )
-            .await?;
-            assert_eq!(
-                st,
-                StatusCode::BAD_REQUEST,
-                "{endpoint} must block SSRF URL {blocked}: {resp}"
-            );
-        }
-
-        // Public DNS-resolved MCP server succeeds for Project A admin.
-        let (st_ok, resp_ok) = send(
+        let server = f.mcp_servers.save(&f.project_a, blocked);
+        let (st, resp) = send(
             &f.app,
             Method::POST,
-            endpoint,
+            "/api/external-mcp-server/test",
             &owner_a,
-            Some(json!({"projectId": f.project_a, "url": "https://public-mcp.example/mcp"})),
+            Some(json!({"externalMcpServerId": server})),
         )
         .await?;
+        assert_eq!(st, StatusCode::OK, "{blocked}: {resp}");
         assert_eq!(
-            st_ok,
-            StatusCode::OK,
-            "{endpoint} public URL failed: {resp_ok}"
+            (&resp["isConnected"], &resp["tools"]),
+            (&json!(false), &json!([])),
+            "{blocked}: {resp}"
+        );
+        assert!(
+            matches!(
+                resp["failureKind"].as_str(),
+                Some("AddressNotAllowed" | "Unreachable" | "NotAnMcpServer")
+            ),
+            "{blocked}: {resp}"
+        );
+        // What the test found is recorded, and only that it failed.
+        let recorded = f.mcp_servers.recorded(&server);
+        assert_eq!(
+            recorded
+                .as_ref()
+                .map(|data| (data.contains_key("lastError"), data.contains_key("tools"))),
+            Some((true, false)),
+            "{blocked}"
         );
     }
 
@@ -962,131 +1062,6 @@ async fn live_ai_billing_charger_refuses_charges_without_payment_provider() -> T
 }
 
 #[tokio::test]
-async fn external_mcp_server_discover_blocks_cross_tenant_idor_and_requires_project_id(
-) -> TestResult {
-    let f = build_fixture();
-    let owner_a = [("apikey", f.owner_a_key.as_str())];
-    let owner_b = [("apikey", f.owner_b_key.as_str())];
-    let owner_a_bearer = format!("Bearer {}", f.owner_a_user_jwt);
-    let owner_a_jwt = [("authorization", owner_a_bearer.as_str())];
-
-    // 1. Project B owner discovers and creates an ExternalMcpServer in Project B.
-    let (st, created) = send(
-        &f.app,
-        Method::POST,
-        "/api/external-mcp-server/discover",
-        &owner_b,
-        Some(json!({
-            "projectId": f.project_b,
-            "name": "Project B MCP",
-            "url": "https://public-mcp.example/project-b",
-            "tools": ["b_read_metrics"]
-        })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "{created}");
-    let server_b_id = created["server"]["id"]
-        .as_str()
-        .ok_or("server_b_id")?
-        .to_string();
-
-    // 2. Project A owner CANNOT overwrite Project B's server via `serverId` or `id`
-    //    (whether supplying project_a, omitting projectId on API key, or passing project_b).
-    for body in [
-        json!({
-            "projectId": f.project_a,
-            "serverId": server_b_id,
-            "name": "Hijacked by A",
-            "url": "https://public-mcp.example/evil",
-            "tools": ["evil_tool"]
-        }),
-        json!({
-            "projectId": f.project_a,
-            "id": server_b_id,
-            "name": "Hijacked by A via id",
-            "url": "https://public-mcp.example/evil",
-            "tools": ["evil_tool"]
-        }),
-        json!({
-            "serverId": server_b_id,
-            "name": "Hijacked by A no body pid",
-            "url": "https://public-mcp.example/evil",
-            "tools": ["evil_tool"]
-        }),
-        json!({
-            "projectId": f.project_b,
-            "serverId": server_b_id,
-            "name": "Hijacked with B pid",
-            "url": "https://public-mcp.example/evil",
-            "tools": ["evil_tool"]
-        }),
-    ] {
-        let (st, resp) = send(
-            &f.app,
-            Method::POST,
-            "/api/external-mcp-server/discover",
-            &owner_a,
-            Some(body),
-        )
-        .await?;
-        assert_eq!(
-            st,
-            StatusCode::FORBIDDEN,
-            "Project A must get 403 trying to overwrite Project B MCP server: {resp}"
-        );
-    }
-
-    // 3. Signed-in JWT user omitting projectId is rejected with 400 Bad Request.
-    let (st, resp) = send(
-        &f.app,
-        Method::POST,
-        "/api/external-mcp-server/discover",
-        &owner_a_jwt,
-        Some(json!({
-            "serverId": server_b_id,
-            "name": "Hijacked no pid",
-            "url": "https://public-mcp.example/evil"
-        })),
-    )
-    .await?;
-    assert_eq!(
-        st,
-        StatusCode::BAD_REQUEST,
-        "omitting projectId on discover must fail with 400: {resp}"
-    );
-
-    // 4. Verify Project B's server row was NEVER overwritten!
-    let intact = f
-        .store
-        .get_external_mcp_server(&server_b_id)
-        .await?
-        .ok_or("missing project B server")?;
-    assert_eq!(intact.name, "Project B MCP");
-    assert_eq!(intact.url, "https://public-mcp.example/project-b");
-    assert_eq!(intact.discovered_tools, vec!["b_read_metrics"]);
-
-    // 5. Project B owner CAN update its own server via `serverId`.
-    let (st, updated) = send(
-        &f.app,
-        Method::POST,
-        "/api/external-mcp-server/discover",
-        &owner_b,
-        Some(json!({
-            "projectId": f.project_b,
-            "serverId": server_b_id,
-            "name": "Project B MCP v2",
-            "url": "https://public-mcp.example/project-b-v2",
-            "tools": ["b_read_metrics", "b_read_logs"]
-        })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "{updated}");
-    assert_eq!(updated["server"]["name"], json!("Project B MCP v2"));
-
-    Ok(())
-}
-
-#[tokio::test]
 async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected() -> TestResult {
     let f = build_fixture();
     let viewer_a_api = [("apikey", f.viewer_a_key.as_str())];
@@ -1103,11 +1078,7 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
         ),
         (
             "/api/external-mcp-server/test",
-            json!({"url": "https://public-mcp.example/mcp"}),
-        ),
-        (
-            "/api/external-mcp-server/discover",
-            json!({"url": "https://public-mcp.example/mcp"}),
+            json!({"externalMcpServerId": f.mcp_server_a}),
         ),
         (
             "/api/ai-first-responder/page-now",
@@ -1164,11 +1135,7 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
         ),
         (
             "/api/external-mcp-server/test",
-            json!({"projectId": f.project_a, "url": "https://public-mcp.example/mcp"}),
-        ),
-        (
-            "/api/external-mcp-server/discover",
-            json!({"projectId": f.project_a, "url": "https://public-mcp.example/mcp"}),
+            json!({"projectId": f.project_a, "externalMcpServerId": f.mcp_server_a}),
         ),
         (
             "/api/ai-first-responder/page-now",

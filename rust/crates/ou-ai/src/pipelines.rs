@@ -37,6 +37,9 @@ use crate::code_fix::runner_token::{
     github_token_scope, opens_pull_requests_through_server, read_supported_code_hosts,
     RunnerTokenDecision, RunnerTokenRequest, SUPPORTED_CODE_HOSTS_FIELD,
 };
+use crate::external_mcp::access::server_to_test as external_mcp_server_to_test;
+use crate::external_mcp::check::{record_connection, run_connection_check, ExternalMcpSettings};
+use crate::external_mcp::store::ExternalMcpServerStore;
 use crate::governance::{
     frame_memory_reference, get_daily_usage_lanes, untrusted_line, AIBillingService,
     AIRunPrivacyFilter, AiDailyUsageCounter, AlwaysSucceedCharger, AutoRechargeCharger,
@@ -75,8 +78,7 @@ use crate::store::{
     AiRunRecord, AppendRunEventInput, AutoRemediationSuggestionUpdate, CodeFixAgentSource,
     CodeFixClaimer, CodeFixRepositoryRecord, CodeFixRunEnd, CodeWorkerKind,
     InMemoryAiPipelinesStore, LlmLogRecord, LlmLogStatus as StoreLlmLogStatus, LlmProviderStore,
-    ProjectAiStore, PullRequestRecord, RunCompletionUsage, UpsertExternalMcpServerInput,
-    CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
+    ProjectAiStore, PullRequestRecord, RunCompletionUsage, CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
 };
 use crate::tokens::{count as count_ai_tokens, AiTokenUsageSum};
 use crate::toolbox::{
@@ -88,6 +90,7 @@ use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderName};
+use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
@@ -519,20 +522,6 @@ pub struct GlobalLlmEntry {
     pub is_default: bool,
 }
 
-/// External MCP server configuration entry.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExternalMcpServerEntry {
-    /// Server UUID.
-    pub id: String,
-    /// Display name.
-    pub name: String,
-    /// Remote MCP endpoint URL (validated via SSRF guard).
-    pub url: String,
-    /// Discovered read-only tool names.
-    pub discovered_tools: Vec<String>,
-}
-
 /// Stored SRE investigation record.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -755,6 +744,13 @@ pub struct AiState {
     /// `AIRunLimitsReader`): set whenever the pipelines are on PostgreSQL, and given to the
     /// agentic runner and every investigation (#14466).
     run_limits: Option<Arc<dyn AiRunLimitsSource>>,
+    /// The projects' own MCP servers, read with their secrets, and the Runner jobs a server
+    /// behind a Runner is reached with, for `POST /external-mcp-server/test`; without them no
+    /// server is found.
+    external_mcp_store: Option<Arc<dyn ExternalMcpServerStore>>,
+    /// What a connection to a project's MCP server is made with; host names are looked up
+    /// with [`AiState::with_dns_lookup`]'s resolver.
+    external_mcp_settings: ExternalMcpSettings,
 }
 
 impl std::fmt::Debug for AiState {
@@ -886,7 +882,22 @@ impl AiState {
             code_hosts: None,
             keeps_connection_tokens_off_global_runners: false,
             run_limits,
+            external_mcp_store: None,
+            external_mcp_settings: ExternalMcpSettings::default(),
         }
+    }
+
+    /// Reads the projects' own MCP servers (and sends the Runner jobs of those behind a
+    /// Runner) for `POST /external-mcp-server/test` (Node's `ExternalMcpServerAPI`), connecting
+    /// to them with `settings`.
+    pub fn with_external_mcp_servers(
+        mut self,
+        store: Arc<dyn ExternalMcpServerStore>,
+        settings: ExternalMcpSettings,
+    ) -> Self {
+        self.external_mcp_store = Some(store);
+        self.external_mcp_settings = settings;
+        self
     }
 
     /// Reads the LLM providers, their keys included, for `POST /llm-provider/test`.
@@ -1503,21 +1514,10 @@ const AI_PIPELINE_WRITE_PERMISSIONS: &[&str] = &[
     "EditAiConversation",
 ];
 
-/// Permissions permitting administrative AI configuration (LLM providers, External MCP servers).
-const AI_PIPELINE_ADMIN_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "SettingsAdmin",
-    "CreateProjectLlm",
-    "EditProjectLlm",
-    "ManageProjectBilling",
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PipelineAccess {
     Read,
     Write,
-    Admin,
     Billing,
     MasterAdmin,
 }
@@ -1629,7 +1629,6 @@ fn authorize_project(
     let required: &[&str] = match access {
         PipelineAccess::Read => AI_PIPELINE_READ_PERMISSIONS,
         PipelineAccess::Write => AI_PIPELINE_WRITE_PERMISSIONS,
-        PipelineAccess::Admin => AI_PIPELINE_ADMIN_PERMISSIONS,
         PipelineAccess::Billing => &AI_RECHARGE_PERMISSIONS,
         PipelineAccess::MasterAdmin => &[],
     };
@@ -2263,10 +2262,6 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
             post(crate::insights_api::llm_observability_connection_read_now),
         )
         .route("/external-mcp-server/test", post(external_mcp_server_test))
-        .route(
-            "/external-mcp-server/discover",
-            post(external_mcp_server_discover),
-        )
         .with_state(state)
 }
 
@@ -2449,11 +2444,7 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
             "/llm-observability-connection/{id}/read-now",
             post(crate::insights_api::llm_observability_connection_read_now),
         )
-        .route("/external-mcp-server/test", post(external_mcp_server_test))
-        .route(
-            "/external-mcp-server/discover",
-            post(external_mcp_server_discover),
-        );
+        .route("/external-mcp-server/test", post(external_mcp_server_test));
 
     // Code-Fix Server APIs already carry their `/api/` prefix.
     let agent_api = Router::new()
@@ -6122,66 +6113,40 @@ async fn llm_provider_test(
     ))
 }
 
+/// `POST /external-mcp-server/test` (Node's `ExternalMcpServerAPI`): the server named by
+/// `externalMcpServerId`, once the caller may change it, connected to as an investigation
+/// would connect to it, its tools listed; what the test found is answered and kept on its row.
 async fn external_mcp_server_test(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
+) -> Result<axum::response::Response, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Admin)?;
-    let url =
-        opt_str(&body, "url").ok_or_else(|| AiError::BadData("url is required".to_string()))?;
-    // Strictly public-only real DNS + SSRF check for project external MCP servers.
-    let _pinned = validate_ssrf_url(
-        state.dns_lookup.as_ref(),
-        url,
-        false,
-        "External MCP server URL",
-    )
-    .await?;
-    Ok(Json(json!({ "ok": true, "url": url })))
-}
-
-async fn external_mcp_server_discover(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let authorized_pid =
-        require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Admin)?;
-    let url =
-        opt_str(&body, "url").ok_or_else(|| AiError::BadData("url is required".to_string()))?;
-    let name = opt_str(&body, "name").unwrap_or("External MCP");
-    let _pinned = validate_ssrf_url(
-        state.dns_lookup.as_ref(),
-        url,
-        false,
-        "External MCP server URL",
-    )
-    .await?;
-    let discovered_tools = body
-        .get("tools")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-        })
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| vec!["external_status_check".to_string()]);
-    let entry = state
-        .pipeline_store
-        .upsert_external_mcp_server(UpsertExternalMcpServerInput {
-            id: opt_str(&body, "serverId")
-                .or_else(|| opt_str(&body, "id"))
-                .map(ToString::to_string),
-            project_id: Some(authorized_pid),
-            name: name.to_string(),
-            url: url.to_string(),
-            discovered_tools,
-        })
-        .await?;
-    Ok(Json(json!({ "server": entry })))
+    let store = state.external_mcp_store.as_deref();
+    let server = external_mcp_server_to_test(store, caller.as_ref(), &body).await?;
+    let Some(store) = store else {
+        return Err(AiError::Internal(
+            "No store of MCP servers is configured.".to_string(),
+        ));
+    };
+    let mut settings = state.external_mcp_settings.clone();
+    settings.egress.dns = Arc::clone(&state.dns_lookup);
+    let check = match run_connection_check(store, &server, &settings).await {
+        Ok(check) => check,
+        // Settings OneUptime cannot read fail before the test, as Node's route hands them to
+        // its error handler: an unexplained server error, the detail kept in the log.
+        Err(failure) => {
+            let wire = ou_base_api::router::route_error_answer(
+                &ou_db_pg::DbError::Database(failure.message),
+                None,
+            );
+            let status = axum::http::StatusCode::from_u16(wire.status)
+                .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+            return Ok((status, Json(Value::Object(wire.body))).into_response());
+        }
+    };
+    record_connection(store, &server, &check).await;
+    let answer = serde_json::to_value(&check)
+        .map_err(|error| AiError::Internal(format!("The test could not be answered: {error}")))?;
+    Ok(Json(answer).into_response())
 }

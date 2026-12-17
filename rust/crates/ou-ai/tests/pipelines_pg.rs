@@ -18,7 +18,7 @@ use ou_ai::store::{
     CodeFixClaimer, CodeFixRunEnd, CodeWorkerKind, CompleteInvestigationInput,
     CreateConversationMessageInput, PgAiPipelinesStore, PullRequestRecord,
     RepositoryRunnerDecision, SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord,
-    UpsertConversationInput, UpsertExternalMcpServerInput,
+    UpsertConversationInput,
 };
 use ou_ai::*;
 use ou_db_pg::{DbError, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
@@ -1305,7 +1305,7 @@ async fn pg_queued_fixes_go_only_to_a_worker_their_repository_lets_work_once_due
 }
 
 #[tokio::test]
-async fn pg_insights_security_cases_global_llms_and_external_mcp_servers() -> TestResult {
+async fn pg_insights_security_cases_and_global_llms() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project_id = seed_project(&pool).await?;
     let other_project_id = seed_project(&pool).await?;
@@ -1671,76 +1671,6 @@ async fn pg_insights_security_cases_global_llms_and_external_mcp_servers() -> Te
             .map(|p| p.name.as_str())
             .collect::<Vec<_>>(),
         vec!["Project GPT", "Global Claude"]
-    );
-
-    // ExternalMcpServer tool discovery create + update persistence.
-    let mcp = store
-        .upsert_external_mcp_server(UpsertExternalMcpServerInput {
-            id: None,
-            project_id: Some(project_id.to_string()),
-            name: "Cluster MCP".to_string(),
-            url: "https://mcp.example.com/v1".to_string(),
-            discovered_tools: vec!["list_pods".to_string(), "describe_node".to_string()],
-        })
-        .await?;
-    assert_eq!(mcp.discovered_tools, vec!["list_pods", "describe_node"]);
-
-    // Cross-tenant project CANNOT overwrite another project's ExternalMcpServer via serverId.
-    let other_project_id = seed_project(&pool).await?;
-    assert!(matches!(
-        store
-            .upsert_external_mcp_server(UpsertExternalMcpServerInput {
-                id: Some(mcp.id.clone()),
-                project_id: Some(other_project_id.to_string()),
-                name: "Hijacked MCP".to_string(),
-                url: "https://evil.example.com/mcp".to_string(),
-                discovered_tools: vec!["pwn".to_string()],
-            })
-            .await,
-        Err(DbError::Forbidden(_))
-    ));
-    assert!(matches!(
-        store
-            .upsert_external_mcp_server(UpsertExternalMcpServerInput {
-                id: Some(mcp.id.clone()),
-                project_id: None,
-                name: "Unscoped MCP".to_string(),
-                url: "https://evil.example.com/mcp".to_string(),
-                discovered_tools: vec!["pwn".to_string()],
-            })
-            .await,
-        Err(DbError::BadData(_))
-    ));
-
-    let mcp_updated = store
-        .upsert_external_mcp_server(UpsertExternalMcpServerInput {
-            id: Some(mcp.id.clone()),
-            project_id: Some(project_id.to_string()),
-            name: "Cluster MCP v2".to_string(),
-            url: "https://mcp.example.com/v2".to_string(),
-            discovered_tools: vec!["list_pods".to_string(), "get_events".to_string()],
-        })
-        .await?;
-    assert_eq!(mcp_updated.name, "Cluster MCP v2");
-    assert_eq!(
-        mcp_updated.discovered_tools,
-        vec!["list_pods", "get_events"]
-    );
-
-    let fetched_mcp = store
-        .get_external_mcp_server(&mcp.id)
-        .await?
-        .ok_or("missing mcp server")?;
-    assert_eq!(
-        fetched_mcp.discovered_tools,
-        vec!["list_pods", "get_events"]
-    );
-    assert_eq!(
-        store
-            .list_external_mcp_servers(&project_id.to_string())
-            .await?
-            .len(),
-        1
     );
 
     Ok(())
@@ -2676,7 +2606,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
         Some("Done")
     );
 
-    // 7. Global LLMs & External MCP Server discovery over HTTP backed by PG.
+    // 7. Global LLMs over HTTP backed by PG; Node has no route that discovers an MCP server.
     let (st, llms_resp) = send_json(
         &app,
         Method::POST,
@@ -2687,7 +2617,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(llms_resp["globalLlms"][0]["name"], json!("Global OpenAI"));
 
-    let (st, mcp_resp) = send_json(
+    let (st, _) = send_json(
         &app,
         Method::POST,
         "/external-mcp-server/discover",
@@ -2699,19 +2629,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
         })),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK, "{mcp_resp}");
-    let mcp_id = mcp_resp["server"]["id"]
-        .as_str()
-        .ok_or("mcp id")?
-        .to_string();
-    let stored_mcp = pg_store
-        .get_external_mcp_server(&mcp_id)
-        .await?
-        .ok_or("missing persisted mcp")?;
-    assert_eq!(
-        stored_mcp.discovered_tools,
-        vec!["status_check", "metrics_read"]
-    );
+    assert_eq!(st, StatusCode::NOT_FOUND);
 
     Ok(())
 }
@@ -2733,7 +2651,7 @@ async fn pg_soft_deletes_error_paths_and_builder_wiring() -> TestResult {
     let state = AiState::new(default_provider()).with_store(pg_store);
     assert!(format!("{state:?}").contains("PgAiPipelinesStore"));
 
-    // Error paths: invalid decisions, invalid subject kind, missing projectId on ExternalMcpServer.
+    // Error paths: invalid decisions, invalid subject kind.
     assert!(matches!(
         store
             .record_approval_decision(ApprovalDecisionInput {
@@ -2763,30 +2681,6 @@ async fn pg_soft_deletes_error_paths_and_builder_wiring() -> TestResult {
                 subject_kind: "monitor".to_string(),
                 subject_id: Uuid::new_v4().to_string(),
                 title: None,
-            })
-            .await,
-        Err(DbError::BadData(_))
-    ));
-    assert!(matches!(
-        store
-            .upsert_external_mcp_server(UpsertExternalMcpServerInput {
-                id: None,
-                project_id: None,
-                name: "NoProj".to_string(),
-                url: "https://mcp.example.com".to_string(),
-                discovered_tools: vec!["t".to_string()],
-            })
-            .await,
-        Err(DbError::BadData(_))
-    ));
-    assert!(matches!(
-        store
-            .upsert_external_mcp_server(UpsertExternalMcpServerInput {
-                id: Some(Uuid::new_v4().to_string()),
-                project_id: None,
-                name: "Missing".to_string(),
-                url: "https://mcp.example.com".to_string(),
-                discovered_tools: vec!["t".to_string()],
             })
             .await,
         Err(DbError::BadData(_))
@@ -2910,35 +2804,6 @@ async fn pg_soft_deletes_error_paths_and_builder_wiring() -> TestResult {
         .execute(&pool)
         .await?;
     assert!(!store.heartbeat_ai_agent(&agent_id.to_string(), now).await?);
-
-    let mcp = store
-        .upsert_external_mcp_server(UpsertExternalMcpServerInput {
-            id: Some(Uuid::new_v4().to_string()),
-            project_id: Some(project_id.to_string()),
-            name: "Explicit ID MCP".to_string(),
-            url: "https://mcp.example.com/explicit".to_string(),
-            discovered_tools: vec!["tool_a".to_string()],
-        })
-        .await?;
-    sqlx::query(
-        r#"UPDATE "ExternalMcpServer" SET "deletedAt" = CURRENT_TIMESTAMP WHERE "_id" = $1"#,
-    )
-    .bind(Uuid::parse_str(&mcp.id)?)
-    .execute(&pool)
-    .await?;
-    assert!(store.get_external_mcp_server(&mcp.id).await?.is_none());
-    assert!(matches!(
-        store
-            .upsert_external_mcp_server(UpsertExternalMcpServerInput {
-                id: Some(mcp.id.clone()),
-                project_id: Some(project_id.to_string()),
-                name: "Soft Deleted MCP".to_string(),
-                url: "https://mcp.example.com/deleted".to_string(),
-                discovered_tools: vec!["tool_a".to_string()],
-            })
-            .await,
-        Err(DbError::NotFound(_))
-    ));
 
     Ok(())
 }

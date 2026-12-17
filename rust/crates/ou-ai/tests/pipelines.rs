@@ -186,29 +186,25 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
             bad,
             "LLM Provider not found, or you do not have access to it.",
         ),
+        // The Dashboard's Test connection names a saved MCP server
+        // (`ExternalMcpServerTestApi`): a URL in the body is never connected to.
         (
             "/external-mcp-server/test",
             json!({}),
             bad,
-            "projectId is required",
+            "externalMcpServerId is required",
         ),
         (
             "/external-mcp-server/test",
-            json!({"projectId": "p1"}),
+            json!({"externalMcpServerId": "not-an-id"}),
             bad,
-            "url is required",
+            "MCP server not found, or you do not have access to it.",
         ),
         (
-            "/external-mcp-server/discover",
-            json!({}),
+            "/external-mcp-server/test",
+            json!({"externalMcpServerId": uuid::Uuid::new_v4().to_string(), "url": "http://169.254.169.254/latest"}),
             bad,
-            "projectId is required",
-        ),
-        (
-            "/external-mcp-server/discover",
-            json!({"projectId": "p1"}),
-            bad,
-            "url is required",
+            "MCP server not found, or you do not have access to it.",
         ),
     ];
     for (uri, body, status, message) in cases {
@@ -220,16 +216,14 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
         );
     }
 
-    let (status, reply) = post(
+    // Node has no route that discovers a server described in the body.
+    let (status, _) = post(
         &app,
         "/external-mcp-server/discover",
         json!({"projectId": "p1", "url": "http://169.254.169.254/latest"}),
     )
     .await?;
-    assert_eq!(status, bad);
-    assert!(reply["message"]
-        .as_str()
-        .is_some_and(|m| m.starts_with("External MCP server URL blocked: ")));
+    assert_eq!(status, StatusCode::NOT_FOUND);
     // The Dashboard's Test names a saved provider; the server tests the one it holds.
     let (status, reply) = post(
         &app,
