@@ -3083,7 +3083,14 @@ async fn add_video_call_transcript(
     }
     call.transcript = Some(text.to_string());
     call.transcript_source = Some("Upload".to_string());
-    read_call_transcript(&state, &project_id, &mut call, text).await;
+    read_call_transcript(
+        &state,
+        &project_id,
+        &mut call,
+        text,
+        props.user_id.as_deref(),
+    )
+    .await;
     state
         .incidents_store
         .upsert_video_call(call.clone())
@@ -3108,10 +3115,11 @@ async fn read_call_transcript(
     project_id: &str,
     call: &mut IncidentVideoCallRecord,
     transcript: &str,
+    user_id: Option<&str>,
 ) {
     match state
         .ai_provider
-        .summarize_call_transcript(project_id, &call.id, transcript)
+        .summarize_call_transcript(project_id, &call.id, transcript, user_id)
         .await
     {
         Ok(out) => {
@@ -3230,7 +3238,14 @@ async fn read_video_call_transcript_from_provider(
         ProviderTranscriptResult::Found { text, format } => {
             call.transcript = Some(text.clone());
             call.transcript_source = Some("Provider".to_string());
-            read_call_transcript(&state, &project_id, &mut call, &text).await;
+            read_call_transcript(
+                &state,
+                &project_id,
+                &mut call,
+                &text,
+                props.user_id.as_deref(),
+            )
+            .await;
             state
                 .incidents_store
                 .upsert_video_call(call.clone())
@@ -3332,7 +3347,14 @@ async fn regenerate_video_call_summary(
             .await?;
         return Ok(json_no_cache(&Value::Object(describe_reading(&started))));
     }
-    read_call_transcript(&state, &project_id, &mut call, &transcript).await;
+    read_call_transcript(
+        &state,
+        &project_id,
+        &mut call,
+        &transcript,
+        props.user_id.as_deref(),
+    )
+    .await;
     state
         .incidents_store
         .upsert_video_call(call.clone())
