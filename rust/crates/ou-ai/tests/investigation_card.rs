@@ -1621,7 +1621,7 @@ async fn a_reports_incidents_and_alerts_are_linked_for_whoever_may_read_them() -
             r#"UPDATE "{table}" SET "{name}Number" = $1, "{name}NumberWithPrefix" = $2 WHERE "_id" = $3"#
         )))
         .bind(number)
-        .bind(format!("{}-{number}", &table[..3].to_uppercase()))
+        .bind(format!("{}-{number}", table[..3].to_uppercase()))
         .bind(id)
         .execute(&pool)
         .await?;
