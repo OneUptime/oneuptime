@@ -85,7 +85,7 @@ use ou_db_pg::{DatabaseRequestType, InteractionProps, PermissionScope, PlanType}
 use ou_schema_ir::table_permissions as ir_table_permissions;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 use uuid::Uuid;

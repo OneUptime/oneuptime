@@ -870,7 +870,8 @@ impl DomainJobExecutor for WeeklyReadinessDigest {
         _spec: &'static JobSpec,
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
-        let (secret, previous) = encryption_secrets(&self.deps);
+        let secret = self.deps.env.encryption_secret().unwrap_or_default();
+        let previous = self.deps.env.previous_encryption_secret();
         let deps = DigestDeps {
             pool: self.deps.pool.clone(),
             store: Arc::new(PgOnCallStore::new(self.deps.pool.clone(), secret, previous)),
