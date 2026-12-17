@@ -5,7 +5,6 @@
 
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::auto_remediation::stranded::{settle_stranded_suggestions, StrandedReport};
-use ou_ai::{evaluate_rules_for_alert, evaluate_rules_for_incident};
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceUpdateKind};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -83,12 +82,8 @@ fn restart(sequence: i64, execution: Option<Value>) -> Value {
 async fn a_pick_whose_run_failed_says_why_on_the_incidents_feed() -> TestResult {
     let world = ou_testkit::or_skip!(World::new().await?);
     let now = Utc::now();
-    world.ai_rule("Incident", "Checkout *rules*").await?;
-    let made =
-        evaluate_rules_for_incident(&world.pool, world.project_id, world.incident_id).await?;
-    let [fix_id] = made.suggestion_ids[..] else {
-        return Err(format!("one fix was expected: {made:?}").into());
-    };
+    let rule_id = world.ai_rule("Incident", "Checkout *rules*").await?;
+    let fix_id = world.planning_fix("Incident", rule_id).await?;
 
     // The run is still in the queue: nothing is stranded yet.
     assert_eq!(sweep(&world, now).await?, StrandedReport::default());
@@ -128,10 +123,7 @@ async fn every_end_of_a_run_says_what_it_was_on_the_alerts_feed() -> TestResult 
     let world = ou_testkit::or_skip!(World::new().await?);
     let now = Utc::now();
     let rule_id = world.ai_rule("Alert", "Slow checkout").await?;
-    let made = evaluate_rules_for_alert(&world.pool, world.project_id, world.alert_id).await?;
-    let [fix_id] = made.suggestion_ids[..] else {
-        return Err(format!("one fix was expected: {made:?}").into());
-    };
+    let fix_id = world.planning_fix("Alert", rule_id).await?;
     let run_id = world.run_of(fix_id).await?;
     let long_ago = now - Duration::minutes(6);
 
@@ -199,12 +191,8 @@ async fn every_end_of_a_run_says_what_it_was_on_the_alerts_feed() -> TestResult 
 async fn a_run_that_just_completed_still_has_time_to_settle_its_fix() -> TestResult {
     let world = ou_testkit::or_skip!(World::new().await?);
     let now = Utc::now();
-    world.ai_rule("Incident", "Checkout").await?;
-    let made =
-        evaluate_rules_for_incident(&world.pool, world.project_id, world.incident_id).await?;
-    let [fix_id] = made.suggestion_ids[..] else {
-        return Err(format!("one fix was expected: {made:?}").into());
-    };
+    let rule_id = world.ai_rule("Incident", "Checkout").await?;
+    let fix_id = world.planning_fix("Incident", rule_id).await?;
     let run_id = world.run_of(fix_id).await?;
     world
         .end_run(run_id, "Completed", now - Duration::minutes(4))
@@ -400,12 +388,8 @@ async fn changes_sent_to_an_mcp_server_are_left_to_verification_and_unsent_ones_
 async fn a_person_who_dismisses_the_fix_first_is_not_written_over() -> TestResult {
     let world = ou_testkit::or_skip!(World::new().await?);
     let now = Utc::now();
-    world.ai_rule("Incident", "Checkout").await?;
-    let made =
-        evaluate_rules_for_incident(&world.pool, world.project_id, world.incident_id).await?;
-    let [fix_id] = made.suggestion_ids[..] else {
-        return Err(format!("one fix was expected: {made:?}").into());
-    };
+    let rule_id = world.ai_rule("Incident", "Checkout").await?;
+    let fix_id = world.planning_fix("Incident", rule_id).await?;
     world
         .end_run(world.run_of(fix_id).await?, "Error", now)
         .await?;

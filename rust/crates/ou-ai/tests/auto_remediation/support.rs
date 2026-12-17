@@ -223,6 +223,46 @@ impl World {
         .await?)
     }
 
+    /// A fix OneUptime AI was to pick under `rule_id` for the open incident or alert of
+    /// `entity`: the Planning fix and the RemediationPlan run that picks it, as Node's
+    /// `startAiPlanning` made them. This server makes none yet (#14876); the ones Node made are
+    /// still swept after an upgrade.
+    pub async fn planning_fix(&self, entity: &str, rule_id: Uuid) -> TestResult<Uuid> {
+        let (incident_id, alert_id) = if entity == "Incident" {
+            (Some(self.incident_id), None)
+        } else {
+            (None, Some(self.alert_id))
+        };
+        let run_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "AIRun" (version, "projectId", "runType", status, "attemptCount",
+                   "handedBackCount", "triggeredByIncidentId", "triggeredByAlertId")
+               VALUES (1, $1, 'RemediationPlan', 'Queued', 0, 0, $2, $3)
+               RETURNING "_id""#,
+        )
+        .bind(self.project_id)
+        .bind(incident_id)
+        .bind(alert_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(sqlx::query_scalar(
+            r#"INSERT INTO "AutoRemediationSuggestion" (version, "projectId",
+                   "autoRemediationRuleId", "ruleNameSnapshot", "incidentId", "alertId", status,
+                   "executionMode", "suggestionType", "aiRunId", "verificationWindowMinutes",
+                   "autoResolveOnRecovery")
+               SELECT 1, $1, r."_id", LEFT(r.name, 100), $2, $3, 'Planning', r."executionMode",
+                      'Runbook', $4, r."verificationWindowMinutes", FALSE
+               FROM "AutoRemediationRule" r WHERE r."_id" = $5
+               RETURNING "_id""#,
+        )
+        .bind(self.project_id)
+        .bind(incident_id)
+        .bind(alert_id)
+        .bind(run_id)
+        .bind(rule_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// Ends the AI run `run_id` with `status`, as the queue ended it at `at`.
     pub async fn end_run(&self, run_id: Uuid, status: &str, at: DateTime<Utc>) -> TestResult {
         sqlx::query(

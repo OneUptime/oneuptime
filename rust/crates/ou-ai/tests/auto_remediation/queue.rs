@@ -81,15 +81,3 @@ async fn a_runbook_a_rule_runs_without_asking_waits_for_a_worker_and_its_fix_is_
     );
     Ok(())
 }
-
-#[tokio::test]
-async fn the_run_that_picks_a_runbook_waits_for_a_worker() -> TestResult {
-    let world = ou_testkit::or_skip!(World::new().await?);
-    world.ai_rule("Incident", "Checkout is down").await?;
-
-    let fix = fix_of(&world).await?;
-    let run = world.run_of(fix).await?.to_string();
-    let job = taken(&world, "AIInvestigation").await?;
-    assert_eq!(job.payload["runId"], json!(run));
-    Ok(())
-}
