@@ -216,6 +216,8 @@ pub struct NotificationRouterState {
     pub email_event_secrets: EmailEventSecrets,
     pub webhook_ssrf_policy: SsrfPolicy,
     pub webhook_retry_delays: [Duration; 2],
+    /// Asks AWS which identity the server signs in as (`GET /server-aws-identity`).
+    pub server_aws_identity: crate::server_aws_identity::ServerAwsIdentityCheck,
 }
 
 impl std::fmt::Debug for NotificationRouterState {
@@ -317,6 +319,7 @@ impl Default for NotificationRouterState {
             email_event_secrets: EmailEventSecrets::default(),
             webhook_ssrf_policy: crate::custom_channel::webhook_ssrf_policy_from_process_env(),
             webhook_retry_delays: [Duration::from_secs(1), Duration::from_secs(2)],
+            server_aws_identity: crate::server_aws_identity::ServerAwsIdentityCheck::default(),
         }
     }
 }
@@ -637,6 +640,8 @@ fn core_notification_routes(
         .route("/call/test", post(project_test_sends::handle_call_test))
         .route("/telegram/webhook", post(handle_telegram_webhook))
         .route("/telegram/connect", post(handle_telegram_connect))
+        // Master admins only, never a key: which AWS identity the server signs in as.
+        .route("/server-aws-identity", get(handle_server_aws_identity))
         .route("/telegram/verify-bot", post(handle_telegram_verify_bot))
         .route(
             "/telegram/register-webhook",
@@ -3115,6 +3120,25 @@ fn telegram_client_for_state(state: &NotificationRouterState) -> TelegramClient 
         .as_deref()
         .cloned()
         .unwrap_or_default()
+}
+
+/// `GET /server-aws-identity?region=` (Node's `ServerAwsIdentity` route): which AWS identity
+/// this server signs in as, for the Admin Dashboard's Amazon SES card. Master admins only, and
+/// never a key: the answer names the server's AWS account and role, and asking it runs the
+/// server's own sign-in.
+async fn handle_server_aws_identity(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let request_id = answers::request_id(&headers);
+    if let Err(resp) = auth::require_master_admin(&state, &headers, &request_id).await {
+        return resp;
+    }
+    let region =
+        crate::server_aws_identity::read_identity_region(query.get("region").map(String::as_str));
+    let answer = state.server_aws_identity.check(region.as_deref()).await;
+    (StatusCode::OK, Json(answer)).into_response()
 }
 
 /// `POST /telegram/connect` (Master Admin, `#14451` Finding 2):

@@ -246,7 +246,9 @@ impl Clouds {
                                 "Cloud connections: this OneUptime has no Cloud Connect access key ({CLOUD_CONNECT_AWS_ACCESS_KEY_ID}) and no AWS credentials of its own, so the IAM role way of connecting AWS is not offered. {error}"
                             );
                             // No AWS here at all is how most installations run: said quietly.
-                            if error.starts_with("No AWS credentials") {
+                            if error.starts_with(
+                                ou_notifications::aws_credentials::NO_AWS_CREDENTIALS_MESSAGE,
+                            ) {
                                 tracing::debug!("{words}");
                             } else {
                                 tracing::warn!("{words}");
