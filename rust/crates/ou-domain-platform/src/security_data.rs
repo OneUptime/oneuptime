@@ -6,6 +6,7 @@
 //! `DataObservabilityAPI`, `DataSecurityAPI`, and `DataSourceAPI` (100,000-char
 //! query cap + <=100 serviceIds / <=100 seriesLabels narrowing).
 
+use crate::dashboards_integrations::dashboard_pg_service;
 use crate::security_connections;
 use crate::security_data_hooks::network_address_block::{
     self, contains_block, parse as parse_address_block, AddressFamily,
@@ -16,9 +17,10 @@ use crate::security_data_hooks::security_record_hooks::{
     blocklist_feed_secret_hint, generate_blocklist_feed_secret,
 };
 use crate::state::{
-    BlocklistFeedEntry, DataSourceQueryRequest, PlatformDomainState, PlaybookRunStatus,
-    PlaybookStepTarget, SecurityBlocklistFeedRecord, SecurityPlaybookRunRecord,
+    BlocklistFeedEntry, DataSourceQueryRequest, DataSourceRecord, PlatformDomainState,
+    PlaybookRunStatus, PlaybookStepTarget, SecurityBlocklistFeedRecord, SecurityPlaybookRunRecord,
 };
+use crate::telemetry_reads::service_filter_of;
 use crate::unserved::{
     refusing, refusing_actions, refusing_each, Check, Envelope, Holding, Model, Permissions,
     Unserved,
@@ -36,11 +38,14 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::{DateTime, Duration, Utc};
 use md5::{Digest as _, Md5};
+use ou_analytics_api::scope::TelemetryServiceFilter;
+use ou_analytics_api::AnalyticsApiError;
 use ou_crypto::{legacy_hash_bare, timing_safe_equal};
 use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, Statement};
 use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::DatabaseRequestType;
+use ou_db_pg::{find_table, DatabaseRequestType};
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_wire::ExceptionCode;
 use ou_workers::queues::QueueName;
 use serde_json::{json, Map, Value};
 use sha2::Sha256;
@@ -3650,6 +3655,81 @@ async fn blocklist_feed_revoke_secret(
 // DataSourceAPI (100,000-char query cap & <=100 serviceIds / seriesLabels)
 // ============================================================================
 
+/// The built-in data source: the project's own metrics (`PROJECT_METRICS_DATA_SOURCE_ID`).
+const PROJECT_METRICS_DATA_SOURCE_IDS: [&str; 2] = ["oneuptime-metrics", "project-metrics"];
+
+/// What a caller is told of a data source they may not read, and of one there is none of.
+const DATA_SOURCE_NOT_FOUND: &str = "Data source not found, or you do not have access to it.";
+
+/// What a caller who may not read metrics is told (`PROJECT_METRICS_NOT_ALLOWED_MESSAGE`).
+const PROJECT_METRICS_NOT_ALLOWED: &str = "You do not have permission to read this project's metrics. Ask a Project Owner or Project Admin for a role that reads telemetry.";
+
+/// The data source a request names, with its credentials, once the caller's own
+/// permissions, its labels included, have read it (`DataSourceAPI.getAccessibleDataSource`).
+async fn accessible_data_source(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    project_id: &str,
+    data_source_id: Option<&Value>,
+) -> Result<DataSourceRecord, PlatformError> {
+    let bad_data = |message: &str| PlatformError::Thrown {
+        code: ExceptionCode::BadDataException,
+        message: message.to_string(),
+    };
+    let id = data_source_id
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| bad_data("dataSourceId is required"))?;
+    let id = Uuid::parse_str(id).map_err(|_| bad_data(DATA_SOURCE_NOT_FOUND))?;
+    let is_readable = match (state.store.pg_pool(), find_table("DataSource")) {
+        (Some(pool), Some(table)) => {
+            let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+            dashboard_pg_service(pool, state)
+                .find_one_by_id(table, id, Some(&select), headers.props()?)
+                .await
+                .map_err(|refused| PlatformError::Thrown {
+                    code: refused.exception_code(),
+                    message: refused.to_string(),
+                })?
+                .is_some()
+        }
+        _ => headers
+            .principal()
+            .is_some_and(|caller| caller.may("DataSource", DatabaseRequestType::Read)),
+    };
+    if !is_readable {
+        return Err(bad_data(DATA_SOURCE_NOT_FOUND));
+    }
+    state
+        .store
+        .get_data_source(project_id, &id.to_string())
+        .await?
+        .ok_or_else(|| bad_data(DATA_SOURCE_NOT_FOUND))
+}
+
+/// The services of the project's metrics the caller may read, of those the request names.
+async fn readable_metric_services(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    requested: Option<&[String]>,
+) -> Result<TelemetryServiceFilter, PlatformError> {
+    service_filter_of(
+        state.store.pg_pool(),
+        headers.props()?,
+        "MetricItemV3",
+        requested,
+    )
+    .await
+    .map_err(|refused| PlatformError::Thrown {
+        code: refused.exception_code(),
+        message: match refused {
+            AnalyticsApiError::NotAuthorized(_) => PROJECT_METRICS_NOT_ALLOWED.to_string(),
+            other => other.to_string(),
+        },
+    })
+}
+
 async fn data_source_test(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -3657,18 +3737,8 @@ async fn data_source_test(
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
     state.assert_product_is_on(ProductKey::Dashboards).await?;
-    let data_source_id = body
-        .get("dataSourceId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| PlatformError::BadData("dataSourceId is required.".to_string()))?;
-
-    let source = state
-        .store
-        .get_data_source(&project_id, data_source_id)
-        .await?
-        .ok_or_else(|| PlatformError::NotFound("Data source not found.".to_string()))?;
+    let source =
+        accessible_data_source(&state, &headers, &project_id, body.get("dataSourceId")).await?;
 
     match state.data_source_executor.test_connection(&source).await {
         Ok(()) => Ok(Json(json!({
@@ -3750,16 +3820,16 @@ async fn data_source_query(
     let service_ids = validate_narrowing_service_ids(body.get("serviceIds"))?;
     let series_labels = validate_narrowing_series_labels(body.get("seriesLabels"))?;
 
-    let data_source_id = body.get("dataSourceId").and_then(Value::as_str);
-    let source = match data_source_id {
-        None | Some("") | Some("project-metrics") | Some("oneuptime-metrics") => None,
-        Some(id) => Some(
-            state
-                .store
-                .get_data_source(&project_id, id)
-                .await?
-                .ok_or_else(|| PlatformError::NotFound("Data source not found.".to_string()))?,
-        ),
+    let data_source_id = body.get("dataSourceId");
+    let is_project_metrics = data_source_id
+        .and_then(Value::as_str)
+        .is_some_and(|id| PROJECT_METRICS_DATA_SOURCE_IDS.contains(&id));
+    let (source, services) = if is_project_metrics {
+        let services = readable_metric_services(&state, &headers, service_ids.as_deref()).await?;
+        (None, services)
+    } else {
+        let source = accessible_data_source(&state, &headers, &project_id, data_source_id).await?;
+        (Some(source), TelemetryServiceFilter::default())
     };
 
     let result = state
@@ -3772,7 +3842,8 @@ async fn data_source_query(
             start_date,
             end_date,
             step_in_seconds,
-            service_ids: service_ids.as_deref(),
+            service_ids: services.service_ids.as_deref(),
+            excluded_service_ids: services.excluded_service_ids.as_deref(),
             series_labels: series_labels.as_ref(),
         })
         .await

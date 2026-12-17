@@ -1596,6 +1596,7 @@ async fn dashboard_promql_query(
             end_date,
             step_in_seconds: Some(step_secs),
             service_ids: None,
+            excluded_service_ids: None,
             series_labels: None,
         })
         .await

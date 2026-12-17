@@ -38,6 +38,7 @@ use crate::enterprise;
 use crate::features::{Context, WiredParts};
 use crate::import_query::LiveImportQueryConverter;
 use crate::keys;
+use crate::licensing::LicensedFeatures;
 
 /// Builds [`CoreDomainConfig`] from `config` and `env` as Node's core APIs
 /// read their environment.
@@ -144,12 +145,22 @@ where
         edition,
         Arc::clone(&cache_backend),
     ));
-    core.savings_mail = Some(Arc::new(crate::mail::mail_service(
+    let mail = Arc::new(crate::mail::mail_service(
         app,
         env,
         database,
         Some(Arc::clone(&cache_backend)),
-    )));
+    ));
+    core.savings_mail = Some(Arc::clone(&mail));
+    core.mail = Some(mail);
+    // Which Enterprise features work now (Node's `isFeatureActive`): by the
+    // license once the Enterprise module hands it over; none without one.
+    if edition.is_enterprise() {
+        core.enterprise_features = Arc::new(LicensedFeatures::new(
+            crate::billing_enabled(env),
+            database.licensing(),
+        ));
+    }
     core.account_mailer =
         crate::mail::account_mailer(app, env, database, Some(Arc::clone(&cache_backend)));
     core.server_alert_tests =

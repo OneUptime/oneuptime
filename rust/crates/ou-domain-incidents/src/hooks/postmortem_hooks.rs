@@ -40,7 +40,7 @@ const MAX_COMMENT_QUOTED_TEXT_LENGTH: usize = 1_000;
 const MAX_ACTION_ITEM_TITLE_LENGTH: usize = 500;
 
 /// Internal misc key carrying server-owned comment update stamps from `on_before_update` to
-/// `on_update_permitted`.
+/// `on_update_permitted`. Only this hook writes it: `on_before_update` drops a request's first.
 const PENDING_COMMENT_STAMPS_KEY: &str = "__ou_postmortem_comment_stamps";
 
 /// Internal misc flag indicating action items tracked in bulk from a postmortem note
@@ -512,6 +512,8 @@ impl ModelHooks for PostmortemCommentHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        // Only this hook names the stamps it writes a stage later: never the request.
+        update_by.misc_data_props.remove(PENDING_COMMENT_STAMPS_KEY);
         let changes_words =
             update_by.data.contains_key("note") || update_by.data.contains_key("mentionedUserIds");
         let changes_resolution = update_by.data.contains_key("isResolved");
