@@ -35,10 +35,10 @@ const GLOBAL_RUNNERS_TAKE_NO_CODE_FIXES_DETAIL: &str = "No global Runner online 
 const GLOBAL_RUNNERS_OFF_FOR_REPOSITORY_DETAIL: &str = "This project does not use global Runners, and this repository picks no Runner of its own. Pick one of your Runners for it in the repository's settings in Code, or turn global Runners on under Runbooks → Runners.";
 
 /// `GLOBAL_RUNNER_REPOSITORY_TOKEN_REFUSAL`.
-const GLOBAL_RUNNER_REPOSITORY_TOKEN_REFUSAL: &str = "AI works in a Forgejo, Gitea or Git repository on one of your own Runners, never a global one: the repository's access token is its connection's own. Pick one of your Runners in the repository's settings in Code.";
+pub(crate) const GLOBAL_RUNNER_REPOSITORY_TOKEN_REFUSAL: &str = "AI works in a Forgejo, Gitea or Git repository on one of your own Runners, never a global one: the repository's access token is its connection's own. Pick one of your Runners in the repository's settings in Code.";
 
 /// `GLOBAL_RUNNER_GITLAB_TOKEN_NOT_MINTED_REFUSAL`.
-const GLOBAL_RUNNER_GITLAB_TOKEN_NOT_MINTED_REFUSAL: &str = "GitLab did not let OneUptime make a short-lived token for this repository, so AI works in it on one of your own Runners. Give its connection a token of someone with the Maintainer role and the api scope (GitLab self-managed, or GitLab.com Premium or Ultimate), or pick one of your Runners in the repository's settings in Code.";
+pub(crate) const GLOBAL_RUNNER_GITLAB_TOKEN_NOT_MINTED_REFUSAL: &str = "GitLab did not let OneUptime make a short-lived token for this repository, so AI works in it on one of your own Runners. Give its connection a token of someone with the Maintainer role and the api scope (GitLab self-managed, or GitLab.com Premium or Ultimate), or pick one of your Runners in the repository's settings in Code.";
 
 /// What a Runner whose host turned code fixes off is told to do.
 const CODE_FIXES_TURNED_OFF_ON_HOST: &str = "does not take AI code fixes: ONEUPTIME_RUNNER_ENABLE_CODE_FIXES=false is set on its host. Remove that setting and restart the Runner, or pick another Runner in the repository's settings in Code.";
@@ -149,7 +149,7 @@ fn failed(error: sqlx::Error) -> DbError {
 
 /// A release `value` (`v14.0.94`, `14.0.94-beta`) as numbers and whether it is a
 /// prerelease, or `None` when it is no release (`VersionUtil.parse`).
-fn parse_release(value: &str) -> Option<((u64, u64, u64), bool)> {
+pub(crate) fn parse_release(value: &str) -> Option<((u64, u64, u64), bool)> {
     let trimmed = value.trim();
     let trimmed = trimmed
         .strip_prefix('v')
