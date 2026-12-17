@@ -523,7 +523,7 @@ fn every_route() -> Vec<Route> {
         ),
         post_route(
             "/api/network-traffic/unlink-appliance",
-            json!({ "applianceId": "Q2XX-0001" }),
+            json!({ "networkDeviceId": DEVICE_CORE }),
             true,
         ),
         post_route(
@@ -745,10 +745,15 @@ const INVENTORY_SUMMARIES: [(&str, &str); 7] = [
 
 /// Whether a route reads its records from Postgres alone, so a store without
 /// it finds no such record, or nothing to count (tested in `infra_inventory_pg`
-/// and `app_platforms_pg`).
+/// and `app_platforms_pg`). As Node's, such a route answers a record the caller
+/// may not read as one that is not there.
 fn reads_postgres_inventory(uri: &str) -> bool {
     uri.starts_with("/api/kubernetes-resource/")
         || uri == "/api/cloud-resource/app-platforms-summary"
+        || uri.starts_with("/api/proxmox-resource/remove-node/")
+        || (uri.starts_with("/api/host/")
+            && (uri.ends_with("/try-collector-config-again")
+                || uri.ends_with("/retry-probe-collection")))
         || uri.starts_with("/api/cloud-connection/app-service-site/")
         || INVENTORY_SUMMARIES.iter().any(|(prefix, _)| {
             *prefix != "storage-array-resource"
@@ -3961,7 +3966,10 @@ async fn every_route_asks_what_its_caller_may_do() -> TestResult {
     seed_everything(&fx).await?;
     fx.make_member(&["ReadProjectStatusPage"]);
     let mut answered = Vec::new();
-    for route in every_route() {
+    for route in every_route()
+        .into_iter()
+        .filter(|route| !reads_postgres_inventory(&route.uri))
+    {
         let reply = route.call(&fx).by_member().send().await?;
         if reply.status != StatusCode::UNPROCESSABLE_ENTITY {
             answered.push(format!("{} {}: {}", route.uri, reply.status, reply.json));
