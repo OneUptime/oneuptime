@@ -418,12 +418,11 @@ async fn a_kubectl_command_is_answered_with_what_it_printed() -> TestResult {
     )
     .await?;
     sqlx::query(
-        r#"INSERT INTO "KubernetesAiAgent" (version, "projectId", "kubernetesClusterId", "key", "connectionStatus", "lastAliveAt")
-           VALUES (1, $1, $2, $3, 'connected', now())"#,
+        r#"INSERT INTO "KubernetesAiAgent" (version, "projectId", "kubernetesClusterId", "connectionStatus", "lastAliveAt")
+           VALUES (1, $1, $2, 'connected', now())"#,
     )
     .bind(f.project)
     .bind(cluster)
-    .bind(Uuid::new_v4())
     .execute(&f.pool)
     .await?;
     // The cluster's agent, taking the command and reporting what it printed.

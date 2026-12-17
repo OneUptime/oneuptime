@@ -430,8 +430,12 @@ async fn the_card_shows_the_run_the_runner_wrote_and_its_verdict_and_evidence_wo
         event_types(&card),
         [
             "RunStarted",
+            "LlmCallStarted",
+            "LlmCallCompleted",
             "ToolCallStarted",
             "ToolCallCompleted",
+            "LlmCallStarted",
+            "LlmCallCompleted",
             "RunCompleted"
         ]
     );
@@ -440,7 +444,7 @@ async fn the_card_shows_the_run_the_runner_wrote_and_its_verdict_and_evidence_wo
         assert!(event.get("citationId").is_none(), "{event}");
         assert!(event["_id"].is_string(), "{event}");
     }
-    let completed = &card["events"][2];
+    let completed = &card["events"][4];
     assert_eq!(completed["toolName"], json!("query_monitors"));
     assert!(
         completed["resultSummary"]["rowCount"].is_u64(),

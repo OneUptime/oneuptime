@@ -843,7 +843,9 @@ pub async fn execute_queued_ai_run(
             ("security_case", id)
         } else {
             let msg = "Queued AIRun has no incident, alert, or security case subject.";
-            mark_run_failed(pool, pid, rid, msg).await;
+            let base = attempt_sequence_base(pool, rid).await;
+            let activity = RunActivity::new(pool.clone(), pid, rid, base);
+            mark_run_failed(pool, &activity, rid, msg).await;
             return Err(msg.to_string());
         };
         (rid, pid, kind, sid, pref)

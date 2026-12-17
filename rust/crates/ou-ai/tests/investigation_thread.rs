@@ -54,6 +54,8 @@ impl ProjectLlm for ScriptedProjectLlm {
     }
 
     async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
+        // Its answer is this call's, whether or not anyone still waits for it.
+        let next = self.answers.lock().pop_front();
         self.seen.lock().push(request.clone());
         if let Some(gate) = &self.gate {
             gate.acquire()
@@ -61,7 +63,6 @@ impl ProjectLlm for ScriptedProjectLlm {
                 .map_err(|error| DbError::Database(error.to_string()))?
                 .forget();
         }
-        let next = self.answers.lock().pop_front();
         let (content, tool_calls) = match next {
             // A scripted `None` calls the tool.
             Some(None) => (
@@ -602,7 +603,14 @@ async fn one_question_is_answered_at_a_time_and_anyone_in_the_thread_stops_it() 
         "OneUptime AI is still answering a question in this thread. Ask again as soon as it finishes, or stop it."
     );
 
-    // Sam stops what Priya asked.
+    // Sam stops what Priya asked, once the model was asked.
+    for _ in 0..200 {
+        if !f.llm.seen.lock().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(f.llm.seen.lock().len(), 1);
     let (status, stopped) = f.post(f.sam, STOP, json!({})).await?;
     assert_eq!(status, StatusCode::OK, "{stopped}");
     assert_eq!(
