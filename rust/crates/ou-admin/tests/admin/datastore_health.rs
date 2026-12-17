@@ -752,3 +752,96 @@ async fn on_call_pages_that_fail_are_found_from_their_counts() -> TestResult {
     );
     Ok(())
 }
+
+/// A global probe's copies in trouble are found from what they reported
+/// (#14998, the Node release's `probeFleetFindings`): one copy stalls and
+/// its clock is six minutes ahead. A custom probe's copies, and a global
+/// probe's not connected, are not read. Keys of this test's own, taken out
+/// after.
+#[tokio::test]
+async fn a_global_probe_s_copies_in_trouble_are_found_from_their_reports() -> TestResult {
+    use ou_admin::probe_fleet::PROBE_FLEET_CHECK;
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let url = std::env::var("OU_TEST_VALKEY_URL").unwrap_or_default();
+    if url.is_empty() {
+        return Ok(());
+    }
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let (global, custom, gone) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "createdAt", "updatedAt", "version", "key", "name", "slug",
+                                "probeVersion", "isGlobalProbe", "connectionStatus", "lastAlive")
+           VALUES ($1, NOW(), NOW(), 1, 'k1', 'US-East', 'us-east', '18.7.0', TRUE, 'connected', NOW()),
+                  ($2, NOW(), NOW(), 1, 'k2', 'Own', 'own', '18.7.0', FALSE, 'connected', NOW()),
+                  ($3, NOW(), NOW(), 1, 'k3', 'Gone', 'gone', '18.7.0', TRUE, 'disconnected', NOW())"#,
+    )
+    .bind(global)
+    .bind(custom)
+    .bind(gone)
+    .execute(&pool)
+    .await?;
+    let now = Utc::now();
+    let stalled = json!({
+        "instanceId": "copy-1",
+        "hostname": "us-east-7f9c",
+        "reportedAt": (now + chrono::Duration::minutes(6)).to_rfc3339(),
+        "receivedAt": now.to_rfc3339(),
+        "clockSkewMs": -360_000,
+        "monitoringWorkers": 5,
+        "monitorFetchLimit": 50,
+        "eventLoopMaxDriftMs": 4200,
+    })
+    .to_string();
+    let keys: Vec<String> = [global, custom, gone]
+        .iter()
+        .map(|id| format!("probe-replica-diagnostics:{id}"))
+        .collect();
+    for key in &keys {
+        valkey
+            .hash_set_with_expiry(key, "copy-1", &stalled, std::time::Duration::from_secs(300))
+            .await?;
+    }
+
+    let report = PgInstallationHealthFindings::new(pool)
+        .with_cache(Arc::clone(&valkey) as Arc<dyn CacheBackend>)
+        .evaluate_detailed()
+        .await;
+    for key in &keys {
+        valkey.delete(key).await?;
+    }
+    assert!(
+        report
+            .checked
+            .iter()
+            .any(|checked| checked == PROBE_FLEET_CHECK),
+        "{:?}",
+        report.unchecked
+    );
+    let probe_findings: Vec<&str> = report
+        .findings
+        .iter()
+        .map(|finding| finding.id.as_str())
+        .filter(|id| id.starts_with("probe-"))
+        .collect();
+    assert_eq!(
+        probe_findings,
+        [
+            format!("probe-replica-degraded-stalls-{global}"),
+            format!("probe-clock-skew-{global}"),
+        ]
+    );
+    let clock = report
+        .findings
+        .iter()
+        .find(|finding| finding.id.starts_with("probe-clock-skew"))
+        .ok_or("no clock finding")?;
+    assert_eq!(clock.level, InstallationHealthLevel::Fix);
+    assert_eq!(
+        clock.sentence,
+        "Probe US-East's clock is 6 minutes ahead of OneUptime's. One-time codes it makes for monitors that sign in with them can fail, and the times it stamps on its checks are off by as much."
+    );
+    Ok(())
+}
