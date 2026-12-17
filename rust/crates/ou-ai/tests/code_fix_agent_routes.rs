@@ -2016,7 +2016,8 @@ async fn a_github_run_is_told_its_conversation_its_changed_files_and_its_ci_repa
     assert_eq!(reply["ciRepair"], Value::Null);
     assert_eq!(reply["triggeredByLogin"], Value::Null);
 
-    // A CI repair of a GitLab merge request is refused, not answered as no pull request.
+    // A CI repair of a GitLab merge request whose connection cannot be reached is refused, not
+    // answered as no pull request.
     let gitlab_repair = running_run(
         &store,
         &project_id,
@@ -2037,7 +2038,7 @@ async fn a_github_run_is_told_its_conversation_its_changed_files_and_its_ci_repa
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(
         reply["message"],
-        json!("This OneUptime server cannot read a pull request on GitLab or Forgejo yet, so it cannot give the details of this CI repair.")
+        json!("The repository connection for this task is no longer reachable.")
     );
 
     // A server with no GitHub App says so.

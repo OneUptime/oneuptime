@@ -19,22 +19,28 @@ hex.workspace = true
 hmac.workspace = true
 http.workspace = true
 moka.workspace = true
-# record_deployment keeps what an answer should not show out of it, as OneUptime AI's tools do.
+# What an answer should not show is kept out of it, as OneUptime AI's tools do.
 ou-ai = { version = "18.8.0", path = "../ou-ai" }
+ou-analytics-api = { version = "18.8.0", path = "../ou-analytics-api" }
 ou-base-api.workspace = true
 ou-cache.workspace = true
 ou-crypto.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
-# Dates, numbers and string lengths as JavaScript reads and writes them (record_deployment).
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
+ou-monitor.workspace = true
+# Dates, numbers and string lengths as JavaScript reads and writes them.
 ou-sandbox.workspace = true
 ou-schema-ir.workspace = true
 ou-security.workspace = true
+# An exception's stack frames, in every language OneUptime reads (top_exceptions).
+ou-telemetry.workspace = true
 ou-wire.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true
+regex-automata.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -52,7 +58,6 @@ tokio = { workspace = true, features = ["test-util"] }
 http-body-util.workspace = true
 # The telemetry tools are tested against the analytics routes they call, on a ClickHouse
 # database of the tests' own.
-ou-analytics-api = { version = "18.8.0", path = "../ou-analytics-api" }
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 # get_setup_health is tested against the Setup Health routes it calls, on a PostgreSQL
