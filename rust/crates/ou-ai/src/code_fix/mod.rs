@@ -13,10 +13,13 @@
 //!   (`GitHubRunReply`).
 //! - [`github_run_outcome_sweep`]: the sweep of `AIAgent:ReportGitHubRunOutcomes` that
 //!   delivers those answers (`GitHubRunOutcomeSweep`).
+//! - [`pull_request_sync`]: AI pull requests followed on their hosts until they are merged or
+//!   closed (`AIAgent:SyncPullRequestStates`, `FixPullRequestRead`).
 
 pub mod agent_completion;
 pub mod github_review;
 pub mod github_run_outcome_sweep;
 pub mod github_run_reply;
 pub mod pull_request_opener;
+pub mod pull_request_sync;
 pub mod types;

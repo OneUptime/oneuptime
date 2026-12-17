@@ -158,7 +158,8 @@ async fn shared() -> TestResult<Option<Shared>> {
             billing_enabled: false,
             subscription_plans: Vec::new(),
             mcp_oauth_enabled: false,
-            enterprise_edition: false,
+            // Custom roles are the Enterprise Edition's.
+            enterprise_edition: true,
         },
         SECRET.to_string(),
     )
@@ -372,23 +373,23 @@ async fn someone_gives_a_key_only_what_they_hold_themselves(world: &World) -> Te
 
     // A Project Admin delegates the Project Admin they hold - not Project Owner, nor a
     // permission Project Admin does not imply.
-    let admin = person(&world, &[allow("ProjectAdmin")]).await?;
+    let admin = person(world, &[allow("ProjectAdmin")]).await?;
     let owner_grant = give(
-        &world,
+        world,
         &admin,
         json!({"permission": "ProjectOwner", "apiKeyId": key}),
     )
     .await?;
     assert_refused(&owner_grant, StatusCode::UNPROCESSABLE_ENTITY, BEYOND);
     let delete_project = give(
-        &world,
+        world,
         &admin,
         json!({"permission": "DeleteProject", "apiKeyId": key}),
     )
     .await?;
     assert_refused(&delete_project, StatusCode::UNPROCESSABLE_ENTITY, BEYOND);
     let admin_grant = give(
-        &world,
+        world,
         &admin,
         json!({"permission": "ProjectAdmin", "apiKeyId": key}),
     )
@@ -397,7 +398,7 @@ async fn someone_gives_a_key_only_what_they_hold_themselves(world: &World) -> Te
 
     // A granular editor gives what it holds, and nothing it lacks.
     let editor = person(
-        &world,
+        world,
         &[
             allow("EditProjectApiKeyPermissions"),
             allow("ReadProjectIncident"),
@@ -405,14 +406,14 @@ async fn someone_gives_a_key_only_what_they_hold_themselves(world: &World) -> Te
     )
     .await?;
     let lacks = give(
-        &world,
+        world,
         &editor,
         json!({"permission": "ReadAlert", "apiKeyId": key}),
     )
     .await?;
     assert_refused(&lacks, StatusCode::UNPROCESSABLE_ENTITY, BEYOND);
     let holds = give(
-        &world,
+        world,
         &editor,
         json!({"permission": "ReadProjectIncident", "apiKeyId": key}),
     )
@@ -421,7 +422,7 @@ async fn someone_gives_a_key_only_what_they_hold_themselves(world: &World) -> Te
 
     // A blocked permission is no authority to hand it on.
     let blocked = person(
-        &world,
+        world,
         &[
             allow("EditProjectApiKeyPermissions"),
             allow("ReadAlert"),
@@ -430,7 +431,7 @@ async fn someone_gives_a_key_only_what_they_hold_themselves(world: &World) -> Te
     )
     .await?;
     let refused = give(
-        &world,
+        world,
         &blocked,
         json!({"permission": "ReadAlert", "apiKeyId": key}),
     )
@@ -438,9 +439,9 @@ async fn someone_gives_a_key_only_what_they_hold_themselves(world: &World) -> Te
     assert_refused(&refused, StatusCode::UNPROCESSABLE_ENTITY, BEYOND);
 
     // A Project Owner gives anything, Project Owner too.
-    let owner = person(&world, &[allow("ProjectOwner")]).await?;
+    let owner = person(world, &[allow("ProjectOwner")]).await?;
     let given = give(
-        &world,
+        world,
         &owner,
         json!({"permission": "ProjectOwner", "apiKeyId": key}),
     )
@@ -454,7 +455,7 @@ async fn a_grant_limited_to_labels_or_to_what_is_owned_is_handed_on_no_wider(
 ) -> TestResult {
     let (key, l1, l2) = (world.key.clone(), &world.l1, &world.l2);
     let editor = person(
-        &world,
+        world,
         &[
             allow("EditProjectApiKeyPermissions"),
             on_labels("MonitorViewer", &[l1]),
@@ -464,7 +465,7 @@ async fn a_grant_limited_to_labels_or_to_what_is_owned_is_handed_on_no_wider(
     // Not to the whole project, nor to a label the editor lacks.
     for wider in [labels(&[]), labels(&[l1, l2]), labels(&[l2])] {
         let refused = give(
-            &world,
+            world,
             &editor,
             json!({"permission": "MonitorViewer", "apiKeyId": key, "labels": wider}),
         )
@@ -472,7 +473,7 @@ async fn a_grant_limited_to_labels_or_to_what_is_owned_is_handed_on_no_wider(
         assert_refused(&refused, StatusCode::UNPROCESSABLE_ENTITY, BEYOND);
     }
     let within = give(
-        &world,
+        world,
         &editor,
         json!({"permission": "MonitorViewer", "apiKeyId": key, "labels": labels(&[l1])}),
     )
@@ -481,7 +482,7 @@ async fn a_grant_limited_to_labels_or_to_what_is_owned_is_handed_on_no_wider(
 
     // A block of one label leaves the others to give, but never the whole project.
     let partly_blocked = person(
-        &world,
+        world,
         &[
             allow("EditProjectApiKeyPermissions"),
             allow("ReadProjectIncident"),
@@ -494,7 +495,7 @@ async fn a_grant_limited_to_labels_or_to_what_is_owned_is_handed_on_no_wider(
     .await?;
     for blocked in [labels(&[]), labels(&[l2])] {
         let refused = give(
-            &world,
+            world,
             &partly_blocked,
             json!({"permission": "ReadProjectIncident", "apiKeyId": key, "labels": blocked}),
         )
@@ -502,7 +503,7 @@ async fn a_grant_limited_to_labels_or_to_what_is_owned_is_handed_on_no_wider(
         assert_refused(&refused, StatusCode::UNPROCESSABLE_ENTITY, BEYOND);
     }
     let other_label = give(
-        &world,
+        world,
         &partly_blocked,
         json!({"permission": "ReadProjectIncident", "apiKeyId": key, "labels": labels(&[l1])}),
     )
@@ -511,12 +512,12 @@ async fn a_grant_limited_to_labels_or_to_what_is_owned_is_handed_on_no_wider(
 
     // What its holder owns is never a key's: a key owns nothing.
     let owner_of_some = person(
-        &world,
+        world,
         &[allow("EditProjectApiKeyPermissions"), owned("ReadAlert")],
     )
     .await?;
     let refused = give(
-        &world,
+        world,
         &owner_of_some,
         json!({"permission": "ReadAlert", "apiKeyId": key}),
     )
@@ -528,12 +529,12 @@ async fn a_grant_limited_to_labels_or_to_what_is_owned_is_handed_on_no_wider(
 async fn a_key_holds_only_what_the_picker_offers_once_and_only_its_projects(
     world: &World,
 ) -> TestResult {
-    let owner = person(&world, &[allow("ProjectOwner")]).await?;
+    let owner = person(world, &[allow("ProjectOwner")]).await?;
     let key = world.key.clone();
 
     // What no picker offers, a Project Owner may not give either.
     let support = give(
-        &world,
+        world,
         &owner,
         json!({"permission": "CustomerSupport", "apiKeyId": key}),
     )
@@ -544,7 +545,7 @@ async fn a_key_holds_only_what_the_picker_offers_once_and_only_its_projects(
         "Customer Support can't be given to an API key. Pick one of the permissions Add Permission lists on the API key's page.",
     );
     let nothing = give(
-        &world,
+        world,
         &owner,
         json!({"permission": "NoSuchPermission", "apiKeyId": key}),
     )
@@ -557,7 +558,7 @@ async fn a_key_holds_only_what_the_picker_offers_once_and_only_its_projects(
 
     // Another project's key is no key of this project's.
     let other = give(
-        &world,
+        world,
         &owner,
         json!({"permission": "ReadProjectIncident", "apiKeyId": world.other_key}),
     )
@@ -573,14 +574,14 @@ async fn a_key_holds_only_what_the_picker_offers_once_and_only_its_projects(
 
     // A permission is given once; the same as a block is the same permission again.
     let first = give(
-        &world,
+        world,
         &owner,
         json!({"permission": "ReadProjectIncident", "apiKeyId": key}),
     )
     .await?;
     assert_eq!(first.status, StatusCode::OK, "{}", first.body);
     let again = give(
-        &world,
+        world,
         &owner,
         json!({"permission": "ReadProjectIncident", "apiKeyId": key}),
     )
@@ -593,7 +594,7 @@ async fn a_key_holds_only_what_the_picker_offers_once_and_only_its_projects(
     assert_eq!(again.body["refusalCode"], "value_taken", "{}", again.body);
     assert_eq!(again.body["field"], "permission", "{}", again.body);
     let as_block = give(
-        &world,
+        world,
         &owner,
         json!({"permission": "ReadProjectIncident", "apiKeyId": key, "isBlockPermission": true}),
     )
@@ -612,7 +613,7 @@ async fn a_key_holds_only_what_the_picker_offers_once_and_only_its_projects(
     .await?;
     assert_eq!(written, world.project);
     let elsewhere = give(
-        &world,
+        world,
         &owner,
         json!({"permission": "ReadAlert", "apiKeyId": key, "projectId": world.other_project}),
     )
@@ -626,13 +627,13 @@ async fn a_change_or_a_delete_that_widens_what_a_key_holds_is_held_to_the_ceilin
 ) -> TestResult {
     let key = world.key.clone();
     let l1 = &world.l1;
-    let owner = person(&world, &[allow("ProjectOwner")]).await?;
-    let admin = person(&world, &[allow("ProjectAdmin")]).await?;
+    let owner = person(world, &[allow("ProjectOwner")]).await?;
+    let admin = person(world, &[allow("ProjectAdmin")]).await?;
     let (owner_name, owner_value) = signed_in(&owner);
     let (admin_name, admin_value) = signed_in(&admin);
 
     let granted = give(
-        &world,
+        world,
         &owner,
         json!({"permission": "ProjectAdmin", "apiKeyId": key}),
     )
@@ -641,7 +642,7 @@ async fn a_change_or_a_delete_that_widens_what_a_key_holds_is_held_to_the_ceilin
     let grant = format!("/api/api-key-permission/{}", granted.id());
     // A Project Admin may not make a grant Project Owner.
     let to_owner = ask(
-        &world,
+        world,
         Method::PUT,
         &grant,
         (admin_name, &admin_value),
@@ -657,7 +658,7 @@ async fn a_change_or_a_delete_that_widens_what_a_key_holds_is_held_to_the_ceilin
     assert_eq!(still, "ProjectAdmin");
     // A permission row's kind is a boolean, its permission text.
     let not_text = ask(
-        &world,
+        world,
         Method::PUT,
         &grant,
         (owner_name, &owner_value),
@@ -668,7 +669,7 @@ async fn a_change_or_a_delete_that_widens_what_a_key_holds_is_held_to_the_ceilin
 
     // Taking a block off is giving what it blocked: someone who lacks that may not.
     let blocked = give(
-        &world,
+        world,
         &owner,
         json!({"permission": "ProjectOwner", "apiKeyId": key, "isBlockPermission": true, "labels": labels(&[l1])}),
     )
@@ -676,7 +677,7 @@ async fn a_change_or_a_delete_that_widens_what_a_key_holds_is_held_to_the_ceilin
     assert_eq!(blocked.status, StatusCode::OK, "{}", blocked.body);
     let block_row = format!("/api/api-key-permission/{}", blocked.id());
     let lifted = ask(
-        &world,
+        world,
         Method::DELETE,
         &block_row,
         (admin_name, &admin_value),
@@ -693,7 +694,7 @@ async fn a_change_or_a_delete_that_widens_what_a_key_holds_is_held_to_the_ceilin
     assert_eq!(kept, 1);
     // Revoking an allow takes nothing more.
     let revoked = ask(
-        &world,
+        world,
         Method::DELETE,
         &grant,
         (admin_name, &admin_value),
@@ -702,7 +703,7 @@ async fn a_change_or_a_delete_that_widens_what_a_key_holds_is_held_to_the_ceilin
     .await?;
     assert_eq!(revoked.status, StatusCode::OK, "{}", revoked.body);
     let lifted = ask(
-        &world,
+        world,
         Method::DELETE,
         &block_row,
         (owner_name, &owner_value),
@@ -716,7 +717,7 @@ async fn a_change_or_a_delete_that_widens_what_a_key_holds_is_held_to_the_ceilin
 async fn a_custom_roles_copy_on_a_key_is_changed_only_through_the_role(
     world: &World,
 ) -> TestResult {
-    let owner = person(&world, &[allow("ProjectOwner")]).await?;
+    let owner = person(world, &[allow("ProjectOwner")]).await?;
     let (name, value) = signed_in(&owner);
     // The copy CustomRoleSync wrote of the role Responders' Incident Member.
     let role = Uuid::new_v4().to_string();
@@ -751,7 +752,7 @@ async fn a_custom_roles_copy_on_a_key_is_changed_only_through_the_role(
     .await?;
     let refusal = "Incident Member comes with the custom role Responders. Change the role, or take the role away from the API key.";
     let changed = ask(
-        &world,
+        world,
         Method::PUT,
         &format!("/api/api-key-permission/{copy}"),
         (name, &value),
@@ -760,7 +761,7 @@ async fn a_custom_roles_copy_on_a_key_is_changed_only_through_the_role(
     .await?;
     assert_refused(&changed, StatusCode::BAD_REQUEST, refusal);
     let deleted = ask(
-        &world,
+        world,
         Method::DELETE,
         &format!("/api/api-key-permission/{copy}"),
         (name, &value),
@@ -823,7 +824,7 @@ async fn a_custom_role_goes_to_a_key_only_from_someone_who_could_give_it_each_pe
     };
 
     // Someone who may change what a key can do, but not see the project's roles, gives none.
-    let unseeing = person(&world, &[allow("EditProjectApiKeyPermissions")]).await?;
+    let unseeing = person(world, &[allow("EditProjectApiKeyPermissions")]).await?;
     let refused = give_role(unseeing).await?;
     assert_refused(
         &refused,
@@ -832,7 +833,7 @@ async fn a_custom_role_goes_to_a_key_only_from_someone_who_could_give_it_each_pe
     );
     // Someone who sees the roles but lacks a permission the key would get is told which.
     let lacking = person(
-        &world,
+        world,
         &[
             allow("EditProjectApiKeyPermissions"),
             allow("ReadProjectTeam"),
@@ -848,7 +849,7 @@ async fn a_custom_role_goes_to_a_key_only_from_someone_who_could_give_it_each_pe
     // Someone who holds every permission the key would get gives it: the owned one is not
     // weighed, as the key gets nothing of it.
     let holder = person(
-        &world,
+        world,
         &[
             allow("EditProjectApiKeyPermissions"),
             allow("ReadProjectTeam"),
@@ -878,12 +879,12 @@ async fn a_custom_role_goes_to_a_key_only_from_someone_who_could_give_it_each_pe
 }
 
 async fn a_key_holds_a_permission_once_given_and_loses_it_once_taken(world: &World) -> TestResult {
-    let owner = person(&world, &[allow("ProjectOwner")]).await?;
+    let owner = person(world, &[allow("ProjectOwner")]).await?;
     let as_key = ("apikey", world.key_secret.as_str());
     let read_incidents = json!({"query": {}, "select": {"_id": true}, "skip": 0, "limit": 10});
     // Before: the key reads no incidents.
     let before = ask(
-        &world,
+        world,
         Method::POST,
         "/api/incident/get-list",
         as_key,
@@ -893,7 +894,7 @@ async fn a_key_holds_a_permission_once_given_and_loses_it_once_taken(world: &Wor
     assert_ne!(before.status, StatusCode::OK, "{}", before.body);
 
     let given = give(
-        &world,
+        world,
         &owner,
         json!({"permission": "ReadProjectIncident", "apiKeyId": world.key}),
     )
@@ -903,7 +904,7 @@ async fn a_key_holds_a_permission_once_given_and_loses_it_once_taken(world: &Wor
     // past it, the key holds what it was just given, though its rows read before were kept.
     tokio::time::sleep(Duration::from_millis(1_200)).await;
     let after = ask(
-        &world,
+        world,
         Method::POST,
         "/api/incident/get-list",
         as_key,
@@ -914,7 +915,7 @@ async fn a_key_holds_a_permission_once_given_and_loses_it_once_taken(world: &Wor
 
     let (name, value) = signed_in(&owner);
     let taken = ask(
-        &world,
+        world,
         Method::DELETE,
         &format!("/api/api-key-permission/{}", given.id()),
         (name, &value),
@@ -924,7 +925,7 @@ async fn a_key_holds_a_permission_once_given_and_loses_it_once_taken(world: &Wor
     assert_eq!(taken.status, StatusCode::OK, "{}", taken.body);
     tokio::time::sleep(Duration::from_millis(1_200)).await;
     let gone = ask(
-        &world,
+        world,
         Method::POST,
         "/api/incident/get-list",
         as_key,
