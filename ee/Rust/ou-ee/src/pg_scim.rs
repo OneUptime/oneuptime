@@ -6,8 +6,6 @@
 //! `User`, `Team`, `TeamMember`, `StatusPagePrivateUser`, `StatusPagePrivateUserSession`,
 //! and `Project`.
 
-use ou_auth::sso_provider_writes::ProviderTeamGrantHooks;
-use ou_db_pg::grant_ceiling::SsoProviderKind;
 use crate::billing::BillingMailer;
 use crate::caller::{thrown, with_callers, Caller, EeAuth, Session, NOT_YOUR_PROJECTS_DATA};
 use crate::license::{EnterpriseFeature, LicenseProvider};
@@ -46,6 +44,8 @@ use ou_auth::default_notification_settings::{
 };
 use ou_auth::leave_cleanup::cleanup_user_on_project_leave;
 use ou_auth::oidc::is_valid_email;
+use ou_auth::sso_provider_writes::ProviderTeamGrantHooks;
+use ou_db_pg::grant_ceiling::SsoProviderKind;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, HookContext, HookRegistryError, ModelHooks, OnCreate,
     OnUpdate, PgHookRegistry, PgRow, UpdateBy,
