@@ -62,7 +62,7 @@ use crate::notifications::{
 };
 use crate::provider_test::{
     describe_test_failure, provider_id_of, provider_test_config, provider_to_test,
-    test_llm_provider, LLM_PROVIDER_TEST_NOT_FOUND_MESSAGE,
+    test_llm_provider, LlmProviderTestFailure, LLM_PROVIDER_TEST_NOT_FOUND_MESSAGE,
 };
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::remediation::{
@@ -6030,7 +6030,7 @@ async fn llm_provider_test(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
+) -> Result<axum::response::Response, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     provider_id_of(&body)?;
     let Some(store) = &state.llm_provider_store else {
@@ -6052,14 +6052,22 @@ async fn llm_provider_test(
     )
     .await
     {
-        return Err(AiError::BadData(describe_test_failure(
-            &LlmError::SsrfBlocked(refusal.to_string()),
-            config.llm_type,
-        )));
+        // Refused before anything was sent: no exchange to show.
+        return Ok(LlmProviderTestFailure::Failed {
+            message: describe_test_failure(
+                &LlmError::SsrfBlocked(refusal.to_string()),
+                config.llm_type,
+            ),
+            exchanges: Vec::new(),
+        }
+        .into_response());
     }
-    Ok(Json(
-        test_llm_provider(state.llm_backend.as_ref(), &provider).await?,
-    ))
+    Ok(
+        match test_llm_provider(state.llm_backend.as_ref(), &provider).await {
+            Ok(answer) => Json(answer).into_response(),
+            Err(failure) => failure.into_response(),
+        },
+    )
 }
 
 /// `POST /external-mcp-server/test` (Node's `ExternalMcpServerAPI`): the server named by

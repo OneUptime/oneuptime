@@ -58,6 +58,7 @@ pub mod notifications;
 pub mod pipelines;
 pub mod project_llm_backend;
 pub mod prompt_text;
+pub mod provider_exchanges;
 pub mod provider_test;
 pub mod redaction;
 pub mod rejected_parameter;
