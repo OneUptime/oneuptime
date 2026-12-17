@@ -519,8 +519,9 @@ impl DomainJobExecutor for NoRustExecutor {
 
 /// The jobs of a domain `ou-workers` has an executor for whose work a domain crate does,
 /// registering its own executor for each of them by name: `ou_ai`'s GitHub run outcomes
-/// answer a run's GitHub thread as the OneUptime GitHub App, and its pull request sync reads
-/// OneUptime AI's pull requests from their code hosts, `ou_domain_core`'s cloud budgets and
+/// answer a run's GitHub thread as the OneUptime GitHub App, its pull request sync reads
+/// OneUptime AI's pull requests from their code hosts, and its sweep over OneUptime AI's fixes
+/// settles those their runs left undone, `ou_domain_core`'s cloud budgets and
 /// commitments raise alerts from the costs read, its cloud cost reports read each reader's
 /// costs from ClickHouse, its cloud savings make changes in customers' clouds (stops,
 /// resizes, clean-ups), `ou_domain_incidents`' reminders follow the reminder rules it
@@ -532,6 +533,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AIAgent:ReportGitHubRunOutcomes",
     "AIAgent:SyncPullRequestStates",
     "AlertOwner:SendUnresolvedReminderNotification",
+    "AutoRemediation:SettleStrandedSuggestions",
     "Cloud:EvaluateCloudBudgets",
     "Cloud:EvaluateCloudCommitments",
     "Cloud:SendCloudCostReports",

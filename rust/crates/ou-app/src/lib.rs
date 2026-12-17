@@ -49,6 +49,7 @@ pub mod not_served;
 pub mod platform;
 pub mod probes;
 pub mod realtime;
+pub mod remediation_jobs;
 pub mod workers;
 pub mod workflow;
 

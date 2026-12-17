@@ -216,11 +216,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Exports one batch per export per run, without the license check; Node sent up to 20 batches and emailed admins about failures and expiring entries.",
     ),
     partial(
-        "AutoRemediation:SettleStrandedSuggestions",
-        14507,
-        "Settles stranded suggestions with a generic reason and posts no incident or alert feed item as Node did.",
-    ),
-    partial(
         "AutoRemediation:VerifyRemediations",
         14507,
         "Settles verifications from execution only; no rollback on failure, no GitOps fix on success, and no telemetry or SLO recovery check.",

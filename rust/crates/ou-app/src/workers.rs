@@ -387,6 +387,7 @@ pub async fn start_with_auth(
             cache: Arc::clone(&cache),
         }),
     );
+    crate::remediation_jobs::register_executors(&mut executors, &deps);
     executors.register_job(
         SYNC_PULL_REQUEST_STATES_JOB_NAME,
         Arc::new(SyncPullRequestStatesExecutor {
