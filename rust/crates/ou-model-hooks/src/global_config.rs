@@ -4,13 +4,21 @@
 //! - Rejects non-root writes to root-only column groups on create and update (`NotAuthorized`).
 //! - Validates `telegramWebhookSecretToken`, ClickHouse pruning percentages, telemetry/incident/alert
 //!   retention bounds, session length bounds, and `callAndSmsGatewayUrl` (SSRF/URL checks).
+//! - Waits for the master admin's session to confirm it's theirs before the server's email
+//!   settings change, its master API key is turned on, or two-factor authentication is no longer
+//!   required of master admins.
 //! - Announces access changes via `deps.access_changes` (`MasterApiKeyChanged`, `SignInRulesChanged`,
 //!   `SessionLengthsChanged`) and bumps Valkey cache generations on update.
+//! - Signs out the master admins without two-factor authentication once it is required of them.
 
+use crate::account_writes::end_sessions_of_master_admins_without_two_factor;
 use crate::cache_generations::{bump_cache_generation, DEFAULT_GENERATION_TTL};
 use crate::deps::HookCache;
 use crate::js;
 use crate::settings_changes::{record_settings_saved, remember_settings_before, SettingsBefore};
+use crate::user_totp_auth::{
+    assert_reauthenticated, is_master_admin_two_factor_required, ReauthenticationPurpose,
+};
 use async_trait::async_trait;
 use ou_config::EnvSource;
 use ou_db_pg::{
@@ -404,6 +412,27 @@ impl std::fmt::Debug for GlobalConfigHooks {
 }
 
 impl GlobalConfigHooks {
+    /// Refuses a write of a setting that waits until the session that asks has confirmed it's its
+    /// person's (Node's `Utils/Reauthentication`), when `needs_it`: the email settings decide
+    /// which mail server carries a password reset link, the master API key is root in every
+    /// project, and the requirement is every master admin's second step. OneUptime's own writes
+    /// are not asked.
+    async fn confirmed_when(
+        &self,
+        needs_it: bool,
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        if !needs_it {
+            return Ok(());
+        }
+        assert_reauthenticated(
+            self.cache.as_deref(),
+            props,
+            ReauthenticationPurpose::AdminChange,
+        )
+        .await
+    }
+
     /// Creates `GlobalConfigHooks` with the shared cache and access-change relay.
     pub fn new(cache: Option<Arc<dyn HookCache>>, access_changes: AccessChangeRelay) -> Self {
         Self {
@@ -425,6 +454,25 @@ impl GlobalConfigHooks {
         self.change_log = postgres;
         self.app_version = app_version;
         self
+    }
+}
+
+/// Two-factor authentication for master admins, once a write of it is saved, read back as every
+/// sign-in reads it (`applyMasterAdminTwoFactorRequirementChange`): required, every master admin
+/// whose own is off is signed out but in the session that saved it, so none stays signed in with
+/// a password alone. Never fails the write, which is saved: while it is required, each of them
+/// is asked at their next sign-in.
+async fn apply_master_admin_two_factor_requirement(ctx: HookContext<'_>, props: &InteractionProps) {
+    let ended = match is_master_admin_two_factor_required(ctx).await {
+        Ok(true) => {
+            let here = props.session_id.as_deref();
+            end_sessions_of_master_admins_without_two_factor(ctx, None, here).await
+        }
+        Ok(false) => Ok(()),
+        Err(err) => Err(err),
+    };
+    if let Err(err) = ended {
+        tracing::error!(error = %err, "two-factor authentication for master admins was saved, but the sessions of master admins without it could not be ended");
     }
 }
 
@@ -1378,6 +1426,20 @@ async fn validate_config_write(
     Ok(())
 }
 
+/// Whether a write turns the master API key on (`turnsMasterApiKeyOn`): anything but off or
+/// unset counts, so a value the database would read as true is never let through unasked.
+fn turns_master_api_key_on(data: &PgRow) -> bool {
+    data.get("isMasterApiKeyEnabled")
+        .is_some_and(|value| !matches!(value, Value::Null | Value::Bool(false)))
+}
+
+/// Whether a write stops requiring two-factor authentication of master admins
+/// (`turnsMasterAdminTwoFactorRequirementOff`): anything but true counts as off.
+fn turns_master_admin_two_factor_off(data: &PgRow) -> bool {
+    data.get("requireTwoFactorAuthForMasterAdmins")
+        .is_some_and(|value| value != &Value::Bool(true))
+}
+
 fn saved_sending_health_channels(data: &PgRow) -> Vec<&'static str> {
     let mut channels = Vec::new();
     if touches_any(data, EMAIL_SETTINGS_COLUMNS) {
@@ -1444,6 +1506,8 @@ impl ModelHooks for GlobalConfigHooks {
         check_no_root_only_writes(&create_by.data, &create_by.props)?;
         let props = create_by.props.clone();
         validate_config_write(ctx, &mut create_by.data, &props, None).await?;
+        self.confirmed_when(turns_master_api_key_on(&create_by.data), &props)
+            .await?;
         Ok(OnCreate::new(create_by))
     }
 
@@ -1456,6 +1520,15 @@ impl ModelHooks for GlobalConfigHooks {
         let query = update_by.query.clone();
         let props = update_by.props.clone();
         validate_config_write(ctx, &mut update_by.data, &props, Some(&query)).await?;
+        // After what refuses the write whoever asks, so nobody confirms for a change that
+        // cannot happen.
+        self.confirmed_when(
+            touches_any(&update_by.data, EMAIL_SETTINGS_COLUMNS)
+                || turns_master_api_key_on(&update_by.data)
+                || turns_master_admin_two_factor_off(&update_by.data),
+            &props,
+        )
+        .await?;
         // The settings a master admin saves, as they are before the save, so
         // OneUptime Health records the names of those it changes and who
         // changed them, never their values.
@@ -1490,6 +1563,9 @@ impl ModelHooks for GlobalConfigHooks {
             self.access_changes
                 .announce(AccessChange::SessionLengthsChanged)
                 .await;
+        }
+        if data.contains_key("requireTwoFactorAuthForMasterAdmins") {
+            apply_master_admin_two_factor_requirement(ctx, &on_update.update_by.props).await;
         }
 
         if let Some(cache) = self.cache.as_deref() {
