@@ -1,6 +1,14 @@
 //! Native PostgreSQL durable job queue (`ou-jobs`) using `FOR UPDATE SKIP LOCKED`,
 //! `LISTEN`/`NOTIFY` wakeups, lease expiry crash recovery, exponential retry backoff,
 //! dead-letter queue, and distributed cron leases — with zero BullMQ or Redis code.
+//!
+//! A job that fails keeps what BullMQ kept of a failed job ([`JobFailure`]):
+//! beside its last error, each failed attempt's error with the errors that
+//! caused it (`stack_trace`, where BullMQ kept each attempt's stack trace),
+//! the lines its attempts wrote to its log (`logs`), when it was queued and
+//! when its last attempt started, the worker that ran it, and the options it
+//! ran with; a job that runs out of attempts takes them into
+//! `ou_job_dead_letters` ([`PgJobQueue::latest_dead_letters`]).
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
@@ -27,6 +35,19 @@ const MAX_RELEASE_LEN: usize = 64;
 
 /// Maximum `job_name` column width in `ou_cron_leases` (`VARCHAR(200)`).
 const MAX_LEASE_NAME_LEN: usize = 200;
+
+/// How many failed attempts' errors a job keeps: the latest so many.
+pub const MAX_KEPT_FAILED_ATTEMPTS: usize = 10;
+
+/// How many characters of one failed attempt's error and causes are kept.
+pub const MAX_KEPT_FAILED_ATTEMPT_LENGTH: usize = 4000;
+
+/// How many lines of its log a job keeps: the latest so many, as many as
+/// the failed-job view reads (Node's `MAX_JOB_LOG_LINES`).
+pub const MAX_KEPT_LOG_LINES: usize = 200;
+
+/// The worker id column's width (`locked_by`, `processed_by`: `VARCHAR(128)`).
+const MAX_WORKER_ID_LEN: usize = 128;
 
 /// Active worker count grouped by release version (`QueueWorkerRelease`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +165,110 @@ pub struct ClaimedJob {
     pub max_attempts: i32,
     /// Lease expiration timestamp.
     pub lease_expires_at: DateTime<Utc>,
+    /// Its priority (higher numbers run first).
+    #[serde(default)]
+    pub priority: i32,
+    /// The key that keeps a second active copy of it out, when it was queued
+    /// with one.
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+    /// When it was queued, where the queue says.
+    #[serde(default)]
+    pub created_at: Option<DateTime<Utc>>,
+    /// When it fell due for this attempt, where the queue says.
+    #[serde(default)]
+    pub available_at: Option<DateTime<Utc>>,
+    /// When this attempt started (it was claimed), where the queue says.
+    #[serde(default)]
+    pub processed_at: Option<DateTime<Utc>>,
+}
+
+/// What a failed attempt leaves on its job, beside the error it failed with:
+/// what BullMQ kept of a failed job for the failed-job view. Its texts are
+/// kept as given, so whoever fails a job takes the secrets out of them first.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct JobFailure {
+    /// What the attempt failed with: the job's `last_error` (Node's `failedReason`).
+    pub reason: String,
+    /// The attempt's error with the errors that caused it, as one text, kept
+    /// with the earlier attempts' (BullMQ's `stacktrace`, one per failed attempt).
+    pub stack: Option<String>,
+    /// The lines the attempt wrote to the job's log, kept after the earlier
+    /// attempts' (BullMQ's job log).
+    pub logs: Vec<String>,
+    /// The options the job ran with (BullMQ's `opts`), kept when it runs out
+    /// of attempts.
+    pub options: Option<Value>,
+}
+
+impl JobFailure {
+    /// A failure that keeps nothing but `reason`.
+    pub fn reason(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// A job that ran out of attempts, as `ou_job_dead_letters` keeps it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeadLetter {
+    /// The dead letter's own id.
+    pub id: i64,
+    /// The id the job had in `ou_jobs`.
+    pub original_job_id: i64,
+    /// Its queue.
+    pub queue: String,
+    /// Its payload.
+    pub payload: Value,
+    /// How many attempts it made.
+    pub attempts: i32,
+    /// What its last attempt failed with.
+    pub last_error: Option<String>,
+    /// When it ran out of attempts.
+    pub failed_at: DateTime<Utc>,
+    /// When it was queued; `None` where the queue did not keep it.
+    pub created_at: Option<DateTime<Utc>>,
+    /// When its last attempt started; `None` where the queue did not keep it.
+    pub processed_at: Option<DateTime<Utc>>,
+    /// The worker that ran its last attempt; `None` where the queue did not keep it.
+    pub processed_by: Option<String>,
+    /// Each failed attempt's error with its causes, the earliest first.
+    pub stack_trace: Vec<String>,
+    /// The lines its attempts wrote to its log, the earliest first.
+    pub logs: Vec<String>,
+    /// The options it ran with; `None` where they were not kept.
+    pub options: Option<Value>,
+}
+
+/// The texts of a JSON array of texts, in order; nothing for anything else.
+fn texts_of(value: Option<Value>) -> Vec<String> {
+    match value {
+        Some(Value::Array(items)) => items
+            .into_iter()
+            .filter_map(|item| match item {
+                Value::String(text) => Some(text),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `kept` with `added` after it, the latest `max` of them, as the JSON array
+/// a job keeps; `None` for none.
+fn kept_after(kept: Option<Value>, added: &[String], max: usize) -> Option<Value> {
+    let mut all = texts_of(kept);
+    all.extend(added.iter().cloned());
+    let skip = all.len().saturating_sub(max);
+    let latest: Vec<Value> = all.into_iter().skip(skip).map(Value::String).collect();
+    (!latest.is_empty()).then_some(Value::Array(latest))
+}
+
+/// `text`'s first `max` characters.
+fn clipped(text: &str, max: usize) -> String {
+    text.chars().take(max).collect()
 }
 
 /// Outcome of `nack` when a job execution fails.
@@ -168,7 +293,8 @@ pub fn retry_backoff_for_attempt(base: Duration, max_backoff: Duration, attempts
 
 /// Claims the next ready job on queue `$1` for worker `$2`, leased for `$3`
 /// seconds: the highest priority first, then the longest due, then the
-/// first queued. It reads `idx_ou_jobs_ready` in that order.
+/// first queued. It reads `idx_ou_jobs_ready` in that order, and notes when
+/// the attempt started (`processed_at`, BullMQ's `processedOn`).
 const CLAIM_NEXT_SQL: &str = r#"WITH next_job AS (
        SELECT "id"
        FROM "ou_jobs"
@@ -184,13 +310,16 @@ const CLAIM_NEXT_SQL: &str = r#"WITH next_job AS (
        "locked_by" = $2,
        "lease_expires_at" = NOW() + make_interval(secs => $3),
        "attempts" = j."attempts" + 1,
+       "processed_at" = NOW(),
        "updated_at" = NOW()
    FROM next_job
    WHERE j."id" = next_job."id"
-   RETURNING j."id", j."queue", j."payload", j."attempts", j."max_attempts", j."lease_expires_at""#;
+   RETURNING j."id", j."queue", j."payload", j."attempts", j."max_attempts", j."lease_expires_at",
+             j."priority", j."idempotency_key", j."created_at", j."available_at", j."processed_at""#;
 
 /// Dead-letters queue `$1`'s running jobs whose lease lapsed with no
-/// attempt left. It reads `idx_ou_jobs_running`.
+/// attempt left, with what each kept of its earlier attempts. It reads
+/// `idx_ou_jobs_running`.
 const RECLAIM_EXHAUSTED_SQL: &str = r#"WITH expired AS (
        UPDATE "ou_jobs"
        SET "status" = 'dead_letter',
@@ -202,10 +331,39 @@ const RECLAIM_EXHAUSTED_SQL: &str = r#"WITH expired AS (
          AND "status" = 'running'
          AND "lease_expires_at" < NOW()
          AND "attempts" >= "max_attempts"
-       RETURNING "id", "queue", "payload", "attempts", "last_error"
+       RETURNING "id", "queue", "payload", "attempts", "last_error",
+                 "created_at", "processed_at", "stack_trace", "logs"
    )
-   INSERT INTO "ou_job_dead_letters" ("original_job_id", "queue", "payload", "attempts", "last_error")
-   SELECT "id", "queue", "payload", "attempts", "last_error" FROM expired"#;
+   INSERT INTO "ou_job_dead_letters" ("original_job_id", "queue", "payload", "attempts", "last_error",
+                                      "created_at", "processed_at", "stack_trace", "logs")
+   SELECT "id", "queue", "payload", "attempts", "last_error",
+          "created_at", "processed_at", "stack_trace", "logs"
+   FROM expired"#;
+
+/// The columns a job keeps of its failed attempts, beside those
+/// [`PgJobQueue::ensure_schema`] creates `ou_jobs` with: added to a table an
+/// earlier release created, nullable and without a default, so adding one
+/// rewrites nothing and the earlier release goes on writing rows without it.
+const JOB_FAILURE_COLUMNS: &[(&str, &str, &str)] = &[
+    ("ou_jobs", "processed_at", "TIMESTAMPTZ"),
+    ("ou_jobs", "stack_trace", "JSONB"),
+    ("ou_jobs", "logs", "JSONB"),
+    ("ou_job_dead_letters", "created_at", "TIMESTAMPTZ"),
+    ("ou_job_dead_letters", "processed_at", "TIMESTAMPTZ"),
+    ("ou_job_dead_letters", "processed_by", "VARCHAR(128)"),
+    ("ou_job_dead_letters", "stack_trace", "JSONB"),
+    ("ou_job_dead_letters", "logs", "JSONB"),
+    ("ou_job_dead_letters", "options", "JSONB"),
+];
+
+/// The newest `$2` dead letters of queue `$1`, with what each kept.
+const LATEST_DEAD_LETTERS_SQL: &str = r#"SELECT "id", "original_job_id", "queue", "payload", "attempts",
+          "last_error", "failed_at", "created_at", "processed_at", "processed_by",
+          "stack_trace", "logs", "options"
+   FROM "ou_job_dead_letters"
+   WHERE "queue" = $1
+   ORDER BY "failed_at" DESC, "id" DESC
+   LIMIT $2"#;
 
 /// Queues again queue `$1`'s running jobs whose lease lapsed with attempts
 /// left. It reads `idx_ou_jobs_running`.
@@ -235,7 +393,9 @@ impl PgJobQueue {
     /// Ensures the `ou_jobs`, `ou_job_dead_letters`, and `ou_cron_leases` tables and
     /// `ou_jobs`' indexes exist (idempotent): its active idempotency keys, its
     /// queued jobs in the order claims take them (`idx_ou_jobs_ready`), and its
-    /// running jobs by when their lease lapses (`idx_ou_jobs_running`).
+    /// running jobs by when their lease lapses (`idx_ou_jobs_running`); and the
+    /// columns a failed job keeps, in tables an earlier release created
+    /// (`JOB_FAILURE_COLUMNS`).
     pub async fn ensure_schema(&self) -> Result<(), JobError> {
         sqlx::query(
             r#"CREATE TABLE IF NOT EXISTS "ou_jobs" (
@@ -311,6 +471,32 @@ impl PgJobQueue {
         .execute(&self.pool)
         .await?;
 
+        self.add_job_failure_columns().await
+    }
+
+    /// Adds each of [`JOB_FAILURE_COLUMNS`] its table lacks. Only a column
+    /// that is missing is added: `ALTER TABLE` waits for every transaction
+    /// on the table and holds up the ones after it, and this runs wherever
+    /// the schema is ensured, workers taking jobs meanwhile.
+    async fn add_job_failure_columns(&self) -> Result<(), JobError> {
+        let present: Vec<(String, String)> = sqlx::query_as(
+            r#"SELECT "table_name"::text, "column_name"::text
+               FROM "information_schema"."columns"
+               WHERE "table_schema" = current_schema()
+                 AND "table_name" IN ('ou_jobs', 'ou_job_dead_letters')"#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for (table, column, kind) in JOB_FAILURE_COLUMNS {
+            if present.iter().any(|(t, c)| t == table && c == column) {
+                continue;
+            }
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"ALTER TABLE "{table}" ADD COLUMN IF NOT EXISTS "{column}" {kind} NULL"#
+            )))
+            .execute(&self.pool)
+            .await?;
+        }
         Ok(())
     }
 
@@ -366,6 +552,11 @@ impl PgJobQueue {
             attempts: r.get("attempts"),
             max_attempts: r.get("max_attempts"),
             lease_expires_at: r.get("lease_expires_at"),
+            priority: r.get("priority"),
+            idempotency_key: r.get("idempotency_key"),
+            created_at: r.get("created_at"),
+            available_at: r.get("available_at"),
+            processed_at: r.get("processed_at"),
         }))
     }
 
@@ -387,7 +578,8 @@ impl PgJobQueue {
     }
 
     /// Fails a claimed job: schedules an exponential backoff retry or moves it to
-    /// `ou_job_dead_letters` once `attempts >= max_attempts`.
+    /// `ou_job_dead_letters` once `attempts >= max_attempts`, keeping nothing
+    /// but `error_msg` ([`Self::fail`]).
     pub async fn nack(
         &self,
         job_id: i64,
@@ -396,9 +588,34 @@ impl PgJobQueue {
         base_backoff: Duration,
         max_backoff: Duration,
     ) -> Result<NackOutcome, JobError> {
+        self.fail(
+            job_id,
+            worker_id,
+            &JobFailure::reason(error_msg),
+            base_backoff,
+            max_backoff,
+        )
+        .await
+    }
+
+    /// Fails a claimed job with what its attempt left ([`JobFailure`]): the
+    /// attempt's error and log lines are kept after the earlier attempts'
+    /// ([`MAX_KEPT_FAILED_ATTEMPTS`], [`MAX_KEPT_LOG_LINES`]), and the job is
+    /// queued again after an exponential backoff, or, once `attempts >=
+    /// max_attempts`, moved to `ou_job_dead_letters` with all it kept, the
+    /// worker that ran it and the options it ran with.
+    pub async fn fail(
+        &self,
+        job_id: i64,
+        worker_id: &str,
+        failure: &JobFailure,
+        base_backoff: Duration,
+        max_backoff: Duration,
+    ) -> Result<NackOutcome, JobError> {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(
-            r#"SELECT "queue", "payload", "attempts", "max_attempts"
+            r#"SELECT "queue", "payload", "attempts", "max_attempts", "created_at",
+                      "processed_at", "stack_trace", "logs"
                FROM "ou_jobs"
                WHERE "id" = $1 AND "status" = 'running' AND "locked_by" = $2
                FOR UPDATE"#,
@@ -408,21 +625,42 @@ impl PgJobQueue {
         .fetch_one(&mut *tx)
         .await?;
 
-        let queue: String = row.get("queue");
-        let payload: Value = row.get("payload");
-        let attempts: i32 = row.get("attempts");
-        let max_attempts: i32 = row.get("max_attempts");
+        let queue: String = row.try_get("queue")?;
+        let payload: Value = row.try_get("payload")?;
+        let attempts: i32 = row.try_get("attempts")?;
+        let max_attempts: i32 = row.try_get("max_attempts")?;
+        let stack: Vec<String> = failure
+            .stack
+            .iter()
+            .map(|stack| clipped(stack, MAX_KEPT_FAILED_ATTEMPT_LENGTH))
+            .collect();
+        let stack_trace = kept_after(
+            row.try_get("stack_trace")?,
+            &stack,
+            MAX_KEPT_FAILED_ATTEMPTS,
+        );
+        let logs = kept_after(row.try_get("logs")?, &failure.logs, MAX_KEPT_LOG_LINES);
 
         if attempts >= max_attempts {
+            let created_at: Option<DateTime<Utc>> = row.try_get("created_at")?;
+            let processed_at: Option<DateTime<Utc>> = row.try_get("processed_at")?;
             sqlx::query(
-                r#"INSERT INTO "ou_job_dead_letters" ("original_job_id", "queue", "payload", "attempts", "last_error")
-                   VALUES ($1, $2, $3, $4, $5)"#,
+                r#"INSERT INTO "ou_job_dead_letters"
+                       ("original_job_id", "queue", "payload", "attempts", "last_error", "created_at",
+                        "processed_at", "processed_by", "stack_trace", "logs", "options")
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"#,
             )
             .bind(job_id)
             .bind(&queue)
             .bind(&payload)
             .bind(attempts)
-            .bind(error_msg)
+            .bind(&failure.reason)
+            .bind(created_at)
+            .bind(processed_at)
+            .bind(clipped(worker_id, MAX_WORKER_ID_LEN))
+            .bind(&stack_trace)
+            .bind(&logs)
+            .bind(&failure.options)
             .execute(&mut *tx)
             .await?;
 
@@ -432,11 +670,15 @@ impl PgJobQueue {
                        "locked_by" = NULL,
                        "lease_expires_at" = NULL,
                        "last_error" = $2,
+                       "stack_trace" = $3,
+                       "logs" = $4,
                        "updated_at" = NOW()
                    WHERE "id" = $1"#,
             )
             .bind(job_id)
-            .bind(error_msg)
+            .bind(&failure.reason)
+            .bind(&stack_trace)
+            .bind(&logs)
             .execute(&mut *tx)
             .await?;
 
@@ -451,18 +693,55 @@ impl PgJobQueue {
                    "locked_by" = NULL,
                    "lease_expires_at" = NULL,
                    "last_error" = $2,
+                   "stack_trace" = $4,
+                   "logs" = $5,
                    "available_at" = NOW() + make_interval(secs => $3),
                    "updated_at" = NOW()
                WHERE "id" = $1"#,
         )
         .bind(job_id)
-        .bind(error_msg)
+        .bind(&failure.reason)
         .bind(retry_delay.as_secs_f64())
+        .bind(&stack_trace)
+        .bind(&logs)
         .execute(&mut *tx)
         .await?;
 
         tx.commit().await?;
         Ok(NackOutcome::ScheduledRetry { retry_delay })
+    }
+
+    /// The newest `limit` jobs of `queue` that ran out of attempts, newest
+    /// first, with what each kept of its attempts.
+    pub async fn latest_dead_letters(
+        &self,
+        queue: &str,
+        limit: i64,
+    ) -> Result<Vec<DeadLetter>, JobError> {
+        let rows = sqlx::query(LATEST_DEAD_LETTERS_SQL)
+            .bind(queue)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter()
+            .map(|row| -> Result<DeadLetter, JobError> {
+                Ok(DeadLetter {
+                    id: row.try_get("id")?,
+                    original_job_id: row.try_get("original_job_id")?,
+                    queue: row.try_get("queue")?,
+                    payload: row.try_get("payload")?,
+                    attempts: row.try_get("attempts")?,
+                    last_error: row.try_get("last_error")?,
+                    failed_at: row.try_get("failed_at")?,
+                    created_at: row.try_get("created_at")?,
+                    processed_at: row.try_get("processed_at")?,
+                    processed_by: row.try_get("processed_by")?,
+                    stack_trace: texts_of(row.try_get("stack_trace")?),
+                    logs: texts_of(row.try_get("logs")?),
+                    options: row.try_get("options")?,
+                })
+            })
+            .collect()
     }
 
     /// Reclaims jobs whose worker crashed and let `lease_expires_at` elapse:
@@ -736,6 +1015,234 @@ mod tests {
             assert!(plan.contains("idx_ou_jobs_running"), "{plan}");
             assert!(!plan.contains("Seq Scan"), "{plan}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_job_keeps_the_latest_of_what_its_attempts_left() {
+        assert_eq!(texts_of(None), Vec::<String>::new());
+        assert_eq!(texts_of(Some(json!("one"))), Vec::<String>::new());
+        assert_eq!(
+            texts_of(Some(json!(["a", 1, null, "b"]))),
+            vec!["a".to_string(), "b".to_string()]
+        );
+        assert_eq!(kept_after(None, &[], 3), None);
+        assert_eq!(
+            kept_after(Some(json!(["a", "b"])), &["c".to_string()], 3),
+            Some(json!(["a", "b", "c"]))
+        );
+        assert_eq!(
+            kept_after(
+                Some(json!(["a", "b", "c"])),
+                &["d".to_string(), "e".to_string()],
+                3
+            ),
+            Some(json!(["c", "d", "e"]))
+        );
+        assert_eq!(clipped("héllo", 2), "hé");
+        let failure = JobFailure::reason("boom");
+        assert_eq!(failure.reason, "boom");
+        assert_eq!(failure.stack, None);
+        assert!(failure.logs.is_empty());
+        assert_eq!(failure.options, None);
+    }
+
+    /// A job that fails keeps each attempt's error and causes, and its log
+    /// lines, across its attempts; when it runs out of them its dead letter
+    /// keeps them with when it was queued and last started, the worker that
+    /// ran it and the options it ran with. A table an earlier release
+    /// created gets the columns, and what it kept reads as kept nothing.
+    #[tokio::test]
+    async fn a_failed_job_keeps_what_its_attempts_left_into_its_dead_letter(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
+        // The tables as the release before this one created them, with a
+        // dead letter it wrote.
+        for statement in [
+            r#"CREATE TABLE "ou_jobs" (
+                "id" BIGSERIAL PRIMARY KEY NOT NULL,
+                "queue" VARCHAR(100) NOT NULL,
+                "payload" JSONB NOT NULL,
+                "status" VARCHAR(32) NOT NULL DEFAULT 'queued',
+                "priority" INT4 NOT NULL DEFAULT 0,
+                "attempts" INT4 NOT NULL DEFAULT 0,
+                "max_attempts" INT4 NOT NULL DEFAULT 5,
+                "idempotency_key" VARCHAR(200) NULL,
+                "available_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                "locked_by" VARCHAR(128) NULL,
+                "lease_expires_at" TIMESTAMPTZ NULL,
+                "last_error" TEXT NULL,
+                "created_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                "updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )"#,
+            r#"CREATE TABLE "ou_job_dead_letters" (
+                "id" BIGSERIAL PRIMARY KEY NOT NULL,
+                "original_job_id" BIGINT NOT NULL,
+                "queue" VARCHAR(100) NOT NULL,
+                "payload" JSONB NOT NULL,
+                "attempts" INT4 NOT NULL,
+                "last_error" TEXT NULL,
+                "failed_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )"#,
+            r#"INSERT INTO "ou_job_dead_letters" ("original_job_id", "queue", "payload", "attempts", "last_error", "failed_at")
+               VALUES (7, 'q', '{"jobName":"Old"}', 1, 'old failure', NOW() - INTERVAL '1 hour')"#,
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&pool)
+                .await?;
+        }
+        let queue = PgJobQueue::new(pool.clone());
+        queue.ensure_schema().await?;
+        // Ensured again: nothing is missing, nothing is added.
+        queue.ensure_schema().await?;
+        let added: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "information_schema"."columns"
+               WHERE "table_schema" = current_schema()
+                 AND ("table_name", "column_name") IN (
+                     ('ou_jobs', 'processed_at'), ('ou_jobs', 'stack_trace'), ('ou_jobs', 'logs'),
+                     ('ou_job_dead_letters', 'created_at'), ('ou_job_dead_letters', 'processed_at'),
+                     ('ou_job_dead_letters', 'processed_by'), ('ou_job_dead_letters', 'stack_trace'),
+                     ('ou_job_dead_letters', 'logs'), ('ou_job_dead_letters', 'options'))"#,
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(added, 9);
+        let old = queue.latest_dead_letters("q", 25).await?;
+        assert_eq!(old.len(), 1);
+        assert_eq!(old[0].original_job_id, 7);
+        assert_eq!(old[0].last_error.as_deref(), Some("old failure"));
+        assert_eq!(old[0].created_at, None);
+        assert_eq!(old[0].processed_at, None);
+        assert_eq!(old[0].processed_by, None);
+        assert!(old[0].stack_trace.is_empty() && old[0].logs.is_empty());
+        assert_eq!(old[0].options, None);
+
+        let mut job = EnqueueJob::new("q", json!({"jobName": "Flaky"}));
+        job.max_attempts = 2;
+        job.priority = 3;
+        job.idempotency_key = Some("flaky-1".to_string());
+        let id = queue.enqueue(&job).await?.ok_or("queued")?;
+        let first = queue
+            .claim_next("q", "worker-a", Duration::from_secs(30))
+            .await?
+            .ok_or("first claim")?;
+        assert_eq!(first.id, id);
+        assert_eq!(first.priority, 3);
+        assert_eq!(first.idempotency_key.as_deref(), Some("flaky-1"));
+        let queued_at = first.created_at.ok_or("created_at")?;
+        let due_at = first.available_at.ok_or("available_at")?;
+        let started_at = first.processed_at.ok_or("processed_at")?;
+        assert!(queued_at <= due_at && due_at <= started_at);
+        let retried = queue
+            .fail(
+                id,
+                "worker-a",
+                &JobFailure {
+                    reason: "job failed: first".to_string(),
+                    stack: Some("job failed: first\nCaused by: refused".to_string()),
+                    logs: vec!["[+0ms] Started".to_string(), "[+5ms] first".to_string()],
+                    options: Some(json!({"attempts": 2})),
+                },
+                Duration::from_millis(1),
+                Duration::from_millis(1),
+            )
+            .await?;
+        assert!(matches!(retried, NackOutcome::ScheduledRetry { .. }));
+        // Retried, it keeps what the attempt left, and no dead letter yet.
+        let (kept_stack, kept_logs): (Option<Value>, Option<Value>) =
+            sqlx::query_as(r#"SELECT "stack_trace", "logs" FROM "ou_jobs" WHERE "id" = $1"#)
+                .bind(id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(
+            kept_stack,
+            Some(json!(["job failed: first\nCaused by: refused"]))
+        );
+        assert_eq!(kept_logs, Some(json!(["[+0ms] Started", "[+5ms] first"])));
+        assert_eq!(queue.latest_dead_letters("q", 25).await?.len(), 1);
+
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let second = queue
+            .claim_next("q", "worker-b", Duration::from_secs(30))
+            .await?
+            .ok_or("second claim")?;
+        assert_eq!(second.attempts, 2);
+        let restarted_at = second.processed_at.ok_or("processed_at again")?;
+        assert!(restarted_at >= started_at);
+        let long = "x".repeat(MAX_KEPT_FAILED_ATTEMPT_LENGTH + 10);
+        let dead = queue
+            .fail(
+                id,
+                "worker-b",
+                &JobFailure {
+                    reason: "job failed: second".to_string(),
+                    stack: Some(long),
+                    logs: vec!["[+0ms] Started again".to_string()],
+                    options: Some(json!({"attempts": 2, "timeout": 1000})),
+                },
+                Duration::from_millis(1),
+                Duration::from_millis(1),
+            )
+            .await?;
+        assert_eq!(dead, NackOutcome::DeadLettered);
+
+        let letters = queue.latest_dead_letters("q", 25).await?;
+        assert_eq!(letters.len(), 2);
+        let letter = &letters[0];
+        assert_eq!(letter.original_job_id, id);
+        assert_eq!(letter.queue, "q");
+        assert_eq!(letter.payload, json!({"jobName": "Flaky"}));
+        assert_eq!(letter.attempts, 2);
+        assert_eq!(letter.last_error.as_deref(), Some("job failed: second"));
+        assert_eq!(letter.created_at, Some(queued_at));
+        assert_eq!(letter.processed_at, Some(restarted_at));
+        assert_eq!(letter.processed_by.as_deref(), Some("worker-b"));
+        assert_eq!(letter.stack_trace.len(), 2);
+        assert_eq!(
+            letter.stack_trace[0],
+            "job failed: first\nCaused by: refused"
+        );
+        assert_eq!(
+            letter.stack_trace[1].chars().count(),
+            MAX_KEPT_FAILED_ATTEMPT_LENGTH
+        );
+        assert_eq!(
+            letter.logs,
+            vec!["[+0ms] Started", "[+5ms] first", "[+0ms] Started again"]
+        );
+        assert_eq!(
+            letter.options,
+            Some(json!({"attempts": 2, "timeout": 1000}))
+        );
+        assert_eq!(queue.latest_dead_letters("q", 1).await?.len(), 1);
+        assert!(queue.latest_dead_letters("other", 25).await?.is_empty());
+
+        // A job whose lease lapsed with no attempt left takes what it kept
+        // into its dead letter as well.
+        let mut lapsing = EnqueueJob::new("q", json!({"jobName": "Lapsing"}));
+        lapsing.max_attempts = 1;
+        let lapsing_id = queue.enqueue(&lapsing).await?.ok_or("lapsing")?;
+        queue
+            .claim_next("q", "worker-c", Duration::from_secs(30))
+            .await?
+            .ok_or("lapsing claim")?;
+        sqlx::query(
+            r#"UPDATE "ou_jobs" SET "lease_expires_at" = NOW() - INTERVAL '1 second',
+                      "logs" = '["[+0ms] Started"]'::jsonb WHERE "id" = $1"#,
+        )
+        .bind(lapsing_id)
+        .execute(&pool)
+        .await?;
+        assert_eq!(queue.reclaim_expired_leases("q").await?, 1);
+        let lapsed = queue.latest_dead_letters("q", 1).await?;
+        assert_eq!(lapsed[0].original_job_id, lapsing_id);
+        assert_eq!(
+            lapsed[0].last_error.as_deref(),
+            Some("worker lease expired")
+        );
+        assert_eq!(lapsed[0].logs, vec!["[+0ms] Started"]);
+        assert!(lapsed[0].processed_at.is_some() && lapsed[0].created_at.is_some());
         Ok(())
     }
 

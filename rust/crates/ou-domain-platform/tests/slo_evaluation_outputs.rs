@@ -8,30 +8,53 @@
 //! - The `oneuptime.slo.*` metric rows, tagged with the SLO's id, name, project and labels,
 //!   each listed in the project's metric catalog with its description and unit; a request
 //!   SLI posts no budget in seconds, and a guard posts the target alone.
+//! - The SLO's feed items (its status, its error budget policy's tier and deploy gate, what
+//!   its burn rate rules raise), in Node's words; the Slack messages of the Service Level
+//!   Objective rules that pick each change, received by a Slack of the test's own; and the
+//!   owners' email, received by a mailbox of the test's own.
 
+use async_trait::async_trait;
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::routing::post;
+use axum::{Json, Router};
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
 use ou_db_ch::{
     format_clickhouse_datetime, format_clickhouse_datetime64, parse_datetime_value,
     wire_value_to_f64, ChParamType, ClickHouseBaseline, ClickHouseClient, ClickHouseConfig,
     ClusterTarget, QuerySettings, Statement,
 };
-use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+};
 use ou_domain_platform::public_dashboard::get_slo_history_metric_name;
 use ou_domain_platform::slo_metrics::{
     SLO_BURN_RATE_METRIC, SLO_ERROR_BUDGET_REMAINING_PERCENT_METRIC,
     SLO_ERROR_BUDGET_REMAINING_SECONDS_METRIC, SLO_METRICS, SLO_SLI_PERCENT_METRIC,
     SLO_STATUS_METRIC, SLO_TARGET_PERCENT_METRIC,
 };
+use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
+use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
+use ou_notifications::email_settings::{
+    EmailServer, SendGridConfig, ServerEmailEnvironmentReading,
+};
+use ou_notifications::email_store::PgEmailStore;
+use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::slack::SlackClient;
+use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_testkit::TestClickHouseDatabase;
 use ou_workers::catalog::{find_job_spec, JobExecutionResult};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::{ExecutorDeps, WorkerRuntime};
-use serde_json::json;
+use parking_lot::Mutex;
+use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use tokio::net::TcpListener;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -564,5 +587,573 @@ async fn a_guard_posts_the_target_alone() -> TestResult {
     .fetch_all(&pool)
     .await?;
     assert_eq!(catalog, [SLO_TARGET_PERCENT_METRIC]);
+    Ok(())
+}
+
+/// The emails the job sent, as the mail server would have received them.
+#[derive(Debug, Default)]
+struct Mailbox {
+    sent: Mutex<Vec<EmailMessage>>,
+}
+
+#[derive(Debug)]
+struct ToMailbox(Arc<Mailbox>);
+
+#[async_trait]
+impl MailTransport for ToMailbox {
+    fn provider_name(&self) -> &'static str {
+        "Mailbox"
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        self.0.sent.lock().push(message.clone());
+        Ok(Some(format!("msg-{}", Uuid::new_v4().simple())))
+    }
+}
+
+#[async_trait]
+impl MailTransports for ToMailbox {
+    async fn transport(
+        &self,
+        _server: &EmailServer,
+        _timeout: Option<std::time::Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        Ok(Box::new(ToMailbox(Arc::clone(&self.0))))
+    }
+
+    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+        Box::new(ToMailbox(Arc::clone(&self.0)))
+    }
+}
+
+type SlackCalls = Arc<Mutex<Vec<(String, Value)>>>;
+
+/// A Slack Web API of the test's own, keeping every call.
+async fn fake_slack() -> TestResult<(String, SlackCalls)> {
+    let calls: SlackCalls = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&calls);
+    let app = Router::new()
+        .route(
+            "/api/{method}",
+            post(
+                move |Path(method): Path<String>, State(calls): State<SlackCalls>, body: Bytes| async move {
+                    let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                    calls.lock().push((method, parsed.clone()));
+                    Json(json!({ "ok": true, "ts": "1700000000.000100", "channel": parsed["channel"] }))
+                },
+            ),
+        )
+        .with_state(kept);
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok((format!("http://{addr}/api"), calls))
+}
+
+/// What a channel was sent: the bodies of its `chat.postMessage` calls.
+fn posted_to(calls: &SlackCalls, channel: &str) -> Vec<String> {
+    calls
+        .lock()
+        .iter()
+        .filter(|(method, body)| method == "chat.postMessage" && body["channel"] == channel)
+        .map(|(_, body)| body.to_string())
+        .collect()
+}
+
+const ENCRYPTION_SECRET: &str = "slo-outputs-secret";
+
+/// A project's team of one, Ana, who owns the SLO and is told by email; its server sends
+/// email by SMTP (to the mailbox) and posts to Slack (to the fake).
+struct Team {
+    deps: ExecutorDeps,
+    mailbox: Arc<Mailbox>,
+    slack: SlackCalls,
+    project_id: Uuid,
+    user_id: Uuid,
+}
+
+async fn seed_team(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<Team> {
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: ENCRYPTION_SECRET.to_string(),
+            hooks: PgHookRegistry::new(),
+            ..PgServiceConfig::default()
+        },
+    ));
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version")
+           VALUES ($1, NOW(), NOW(), 1) ON CONFLICT ("_id") DO NOTHING"#,
+    )
+    .bind(Uuid::nil())
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "emailServerType" = 'Custom SMTP', "smtpHost" = 'smtp.test.local', "smtpPort" = 587,
+               "smtpFromEmail" = 'alerts@oneuptime.com', "smtpFromName" = 'OneUptime'
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::nil())
+    .execute(pool)
+    .await?;
+    let project_id = seed_project(pool).await?;
+    let user_id = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "email", "name", "slug", "isEmailVerified", "createdAt", "updatedAt", "version")
+           VALUES ($1, 'ana@acme.test', 'Ana Owner', $2, TRUE, NOW(), NOW(), 1)"#,
+    )
+    .bind(user_id)
+    .bind(format!("ana-{}", user_id.simple()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Owners', $3, NOW(), NOW(), 1)"#,
+    )
+    .bind(team_id)
+    .bind(project_id)
+    .bind(format!("owners-{}", team_id.simple()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_id)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserEmail" ("_id", "projectId", "userId", "email", "isVerified", "verificationCode", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, 'ana@acme.test', TRUE, '000000', NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserNotificationEmailRollupSetting" ("_id", "projectId", "userId", "isEnabled", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, FALSE, NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+
+    // Slack, and two Service Level Objective rules: one that picks the status's "Budget
+    // exhausted" (C_STATUS), and one with no change condition, which posts the error
+    // budget policy's changes only (C_POLICY).
+    let auth_table = find_table("WorkspaceProjectAuthToken").ok_or("WorkspaceProjectAuthToken")?;
+    let mut auth = serde_json::Map::new();
+    auth.insert("projectId".to_string(), json!(project_id.to_string()));
+    auth.insert("workspaceType".to_string(), json!("Slack"));
+    auth.insert("workspaceProjectId".to_string(), json!("T_SLO"));
+    auth.insert("authToken".to_string(), json!("xoxb-slo-token"));
+    auth.insert("miscData".to_string(), json!({}));
+    service
+        .create(auth_table, auth, &InteractionProps::root(), Vec::new())
+        .await?;
+    for (name, rule) in [
+        (
+            "Status",
+            json!({
+                "filterCondition": "All",
+                "filters": [{ "checkOn": "SLO Status Change", "conditionType": "Contains Any", "value": ["Budget exhausted"] }],
+                "shouldPostToExistingChannel": true,
+                "existingChannelIds": ["C_STATUS"]
+            }),
+        ),
+        (
+            "Policy",
+            json!({
+                "filterCondition": "All",
+                "filters": [],
+                "shouldPostToExistingChannel": true,
+                "existingChannelIds": ["C_POLICY"]
+            }),
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceNotificationRule" (
+                   "_id", "projectId", "name", "eventType", "workspaceType",
+                   "notificationRule", "createdAt", "updatedAt", "version"
+               ) VALUES ($1, $2, $3, 'Service Level Objective', 'Slack', $4, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(name)
+        .bind(rule)
+        .execute(pool)
+        .await?;
+    }
+
+    let (slack_url, slack) = fake_slack().await?;
+    let engine =
+        LiveWorkspaceMessaging::new(pool.clone(), Arc::clone(&service), "https://oneuptime.test")
+            .with_slack_client(SlackClient::new(slack_url, false));
+    let mailbox = Arc::new(Mailbox::default());
+    let mail = Arc::new(MailService::new(
+        Arc::new(PgEmailStore::new(Arc::clone(&service))),
+        Arc::new(ToMailbox(Arc::clone(&mailbox))),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings {
+            branding: None,
+            is_billing_enabled: false,
+            server_support_email: None,
+            year: None,
+        },
+        "https://oneuptime.test/admin".to_owned(),
+    ));
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        service,
+        Arc::new(LocalCacheBackend::new(1024)),
+    )
+    .with_clickhouse(ch.clone())
+    .with_env(Arc::new(EnvSource::from_pairs([
+        ("HTTP_PROTOCOL", "https"),
+        ("HOST", "oneuptime.test"),
+    ])))
+    .with_mail_service(mail)
+    .with_workspace_messaging(Arc::new(engine));
+    Ok(Team {
+        deps,
+        mailbox,
+        slack,
+        project_id,
+        user_id,
+    })
+}
+
+/// The project's alert states and its one severity.
+async fn seed_alert_states(pool: &PgPool, project_id: Uuid) -> TestResult<Uuid> {
+    let severity_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AlertState" (
+               "_id", "version", "projectId", "name", "color", "isCreatedState", "isResolvedState", "order",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES
+           ($1, 1, $3, 'Triggered', '#ef4444', true, false, 1, 'System', NOW(), NOW()),
+           ($2, 1, $3, 'Resolved', '#22c55e', false, true, 2, 'System', NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AlertSeverity" (
+               "_id", "version", "projectId", "name", "slug", "color", "order",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Critical', 'critical', '#ef4444', 1, 'System', NOW(), NOW())"#,
+    )
+    .bind(severity_id)
+    .bind(project_id)
+    .execute(pool)
+    .await?;
+    Ok(severity_id)
+}
+
+/// The SLO's feed, oldest first: (event type, line, details).
+async fn slo_feed(pool: &PgPool, slo_id: Uuid) -> TestResult<Vec<(String, String, String)>> {
+    Ok(sqlx::query(
+        r#"SELECT "serviceLevelObjectiveFeedEventType", "feedInfoInMarkdown",
+                  COALESCE("moreInformationInMarkdown", '') AS "more"
+           FROM "ServiceLevelObjectiveFeed"
+           WHERE "serviceLevelObjectiveId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "postedAt" ASC, "createdAt" ASC"#,
+    )
+    .bind(slo_id)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|r| {
+        (
+            r.get("serviceLevelObjectiveFeedEventType"),
+            r.get("feedInfoInMarkdown"),
+            r.get("more"),
+        )
+    })
+    .collect())
+}
+
+fn item<'a>(
+    feed: &'a [(String, String, String)],
+    event_type: &str,
+) -> TestResult<&'a (String, String, String)> {
+    let found: Vec<&(String, String, String)> =
+        feed.iter().filter(|(t, _, _)| t == event_type).collect();
+    match found.as_slice() {
+        [one] => Ok(one),
+        _ => Err(format!("one {event_type} item in {feed:#?}").into()),
+    }
+}
+
+/// An SLO whose budget is spent: the StatusChanged item with its numbers, the tier it
+/// entered (deployments frozen) and the alert its burn rate rule raised, each in Node's
+/// words on the SLO's feed; the status posted to the rule that picks "Budget exhausted" and
+/// the policy change to the rule that posts policy changes, each to its own channel only;
+/// and the owner told by email, once.
+#[tokio::test]
+async fn a_budget_spent_is_on_the_feed_in_the_channels_and_told_to_the_owner() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let team = seed_team(&pool, &ch).await?;
+    let now = Utc::now();
+    let project_id = team.project_id;
+    let severity_id = seed_alert_states(&pool, project_id).await?;
+    let statuses = seed_monitor_statuses(&pool, project_id).await?;
+    let monitor_id = seed_monitor_down_for_the_last_hour(&pool, project_id, statuses, now).await?;
+    let slo_id = seed_slo(&pool, project_id, "Checkout availability", "Monitor Uptime").await?;
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjectiveMonitor" ("serviceLevelObjectiveId", "monitorId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(slo_id)
+    .bind(monitor_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjectiveOwnerUser" (
+               "_id", "version", "projectId", "serviceLevelObjectiveId", "userId", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, $3, $4, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(slo_id)
+    .bind(team.user_id)
+    .execute(&pool)
+    .await?;
+    let tier_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjectiveErrorBudgetPolicyTier" (
+               "_id", "version", "projectId", "serviceLevelObjectiveId", "name",
+               "thresholdPercentage", "whatWeDo", "freezesDeployments", "isEnabled",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, $3, 'Freeze', 0.0, 'Stop shipping features.', true, true, 'System', NOW(), NOW())"#,
+    )
+    .bind(tier_id)
+    .bind(project_id)
+    .bind(slo_id)
+    .execute(&pool)
+    .await?;
+    let rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjectiveBurnRateRule" (
+               "_id", "version", "projectId", "serviceLevelObjectiveId", "name",
+               "burnRateThreshold", "longWindowInMinutes", "shortWindowInMinutes",
+               "isEnabled", "shouldCreateAlert", "autoResolveAlert", "alertSeverityId",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, $3, 'Fast burn', 5.0, 60, 5, true, true, true, $4, 'System', NOW(), NOW())"#,
+    )
+    .bind(rule_id)
+    .bind(project_id)
+    .bind(slo_id)
+    .bind(severity_id)
+    .execute(&pool)
+    .await?;
+
+    run_job(&team.deps).await?;
+
+    let link = format!("https://oneuptime.test/dashboard/{project_id}/slos/{slo_id}");
+    let feed = slo_feed(&pool, slo_id).await?;
+    let (_, status_line, status_details) = item(&feed, "StatusChanged")?;
+    assert_eq!(
+        status_line,
+        &format!(
+            "🔴 [SLO Checkout availability]({link}) is now **Budget Exhausted** (was Healthy)."
+        )
+    );
+    assert!(
+        status_details.starts_with("**Status**: Healthy → Budget Exhausted\n\n**SLI**: 95.83"),
+        "{status_details}"
+    );
+    assert!(
+        status_details.contains("(over budget by 4"),
+        "{status_details}"
+    );
+    assert!(
+        status_details.contains("**Current burn rate**: 100x over the last 1 hour"),
+        "{status_details}"
+    );
+    let (_, tier_line, tier_details) = item(&feed, "ErrorBudgetPolicyTierChanged")?;
+    assert_eq!(
+        tier_line,
+        &format!("📉 [SLO Checkout availability]({link}) entered the **Freeze** tier of its error budget policy. Deployments are frozen.")
+    );
+    assert!(
+        tier_details.contains("**Deployments**: allowed → frozen"),
+        "{tier_details}"
+    );
+    assert!(
+        tier_details.ends_with("**What we do**:\n\nStop shipping features."),
+        "{tier_details}"
+    );
+    let alert: (Uuid, i32) = sqlx::query_as(
+        r#"SELECT "_id", "alertNumber" FROM "Alert" WHERE "projectId" = $1 AND "seriesFingerprint" = $2"#,
+    )
+    .bind(project_id)
+    .bind(format!("slo:{slo_id}:burn-rule:{rule_id}"))
+    .fetch_one(&pool)
+    .await?;
+    let (_, raised_line, raised_details) = item(&feed, "BurnRateAlertRaised")?;
+    assert_eq!(
+        raised_line,
+        &format!(
+            "Burn rate rule **Fast burn** raised [Alert #{}](https://oneuptime.test/dashboard/{project_id}/alerts/{}).",
+            alert.1, alert.0
+        )
+    );
+    assert!(
+        raised_details.contains("- **Burn rate over the last 60 minutes:** 100x"),
+        "{raised_details}"
+    );
+    assert!(
+        raised_details.contains("- **Threshold:** 5x"),
+        "{raised_details}"
+    );
+
+    // The status went to the rule that picks it, the policy change to the other.
+    let status_posts = posted_to(&team.slack, "C_STATUS");
+    let policy_posts = posted_to(&team.slack, "C_POLICY");
+    assert_eq!(status_posts.len(), 1, "{status_posts:?}");
+    assert!(
+        status_posts[0].contains("Budget Exhausted"),
+        "{}",
+        status_posts[0]
+    );
+    assert!(!status_posts[0].contains("Freeze"), "{}", status_posts[0]);
+    assert_eq!(policy_posts.len(), 1, "{policy_posts:?}");
+    assert!(policy_posts[0].contains("Freeze"), "{}", policy_posts[0]);
+    assert!(
+        policy_posts[0].contains("Stop shipping features."),
+        "{}",
+        policy_posts[0]
+    );
+
+    // The owner was emailed, in Node's subject.
+    let sent = std::mem::take(&mut *team.mailbox.sent.lock());
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].to, "ana@acme.test");
+    assert_eq!(
+        sent[0].subject,
+        "[SLO Budget Exhausted] Checkout availability"
+    );
+    assert!(sent[0].html.contains("Checkout availability"));
+    assert!(sent[0].html.contains(&link), "the email links the SLO");
+
+    // The next evaluation says nothing again: no transition, no new post, no email.
+    sqlx::query(r#"UPDATE "ServiceLevelObjective" SET "nextEvaluationAt" = NULL WHERE "_id" = $1"#)
+        .bind(slo_id)
+        .execute(&pool)
+        .await?;
+    run_job(&team.deps).await?;
+    assert_eq!(slo_feed(&pool, slo_id).await?.len(), feed.len());
+    assert_eq!(posted_to(&team.slack, "C_STATUS").len(), 1);
+    assert_eq!(posted_to(&team.slack, "C_POLICY").len(), 1);
+    assert!(team.mailbox.sent.lock().is_empty());
+    Ok(())
+}
+
+/// A guard: every monitor of the SLO paused. The SLO is Paused, its StatusChanged item says
+/// why, and what its burn rate rule had open is resolved; its tier and deploy gate stay.
+#[tokio::test]
+async fn a_paused_slo_says_why_and_resolves_what_its_rules_raised() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(fresh_ch().await?);
+    let deps = deps_for(&pool, &ch);
+    let now = Utc::now();
+    let project_id = seed_project(&pool).await?;
+    let severity_id = seed_alert_states(&pool, project_id).await?;
+    let statuses = seed_monitor_statuses(&pool, project_id).await?;
+    let monitor_id = seed_monitor_down_for_the_last_hour(&pool, project_id, statuses, now).await?;
+    let slo_id = seed_slo(&pool, project_id, "Checkout availability", "Monitor Uptime").await?;
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjectiveMonitor" ("serviceLevelObjectiveId", "monitorId")
+           VALUES ($1, $2)"#,
+    )
+    .bind(slo_id)
+    .bind(monitor_id)
+    .execute(&pool)
+    .await?;
+    let rule_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ServiceLevelObjectiveBurnRateRule" (
+               "_id", "version", "projectId", "serviceLevelObjectiveId", "name",
+               "burnRateThreshold", "longWindowInMinutes", "shortWindowInMinutes",
+               "isEnabled", "shouldCreateAlert", "autoResolveAlert", "alertSeverityId",
+               "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, $3, 'Fast burn', 5.0, 60, 5, true, true, true, $4, 'System', NOW(), NOW())"#,
+    )
+    .bind(rule_id)
+    .bind(project_id)
+    .bind(slo_id)
+    .bind(severity_id)
+    .execute(&pool)
+    .await?;
+
+    // The first evaluation raises the rule's alert; then the monitor is turned off.
+    run_job(&deps).await?;
+    let fingerprint = format!("slo:{slo_id}:burn-rule:{rule_id}");
+    let open_alerts = || async {
+        sqlx::query_scalar::<_, i64>(
+            r#"SELECT COUNT(*) FROM "Alert" a
+               JOIN "AlertState" s ON s."_id" = a."currentAlertStateId"
+               WHERE a."projectId" = $1 AND a."seriesFingerprint" = $2 AND s."isResolvedState" = false"#,
+        )
+        .bind(project_id)
+        .bind(&fingerprint)
+        .fetch_one(&pool)
+        .await
+    };
+    assert_eq!(open_alerts().await?, 1);
+    sqlx::query(r#"UPDATE "Monitor" SET "disableActiveMonitoring" = true WHERE "_id" = $1"#)
+        .bind(monitor_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"UPDATE "ServiceLevelObjective" SET "nextEvaluationAt" = NULL WHERE "_id" = $1"#)
+        .bind(slo_id)
+        .execute(&pool)
+        .await?;
+    run_job(&deps).await?;
+
+    let status: String =
+        sqlx::query_scalar(r#"SELECT "sloStatus" FROM "ServiceLevelObjective" WHERE "_id" = $1"#)
+            .bind(slo_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(status, "Paused");
+    assert_eq!(open_alerts().await?, 0, "the rule's alert is resolved");
+    let feed = slo_feed(&pool, slo_id).await?;
+    let paused: Vec<&(String, String, String)> = feed
+        .iter()
+        .filter(|(t, line, _)| t == "StatusChanged" && line.contains("**Paused**"))
+        .collect();
+    assert_eq!(paused.len(), 1, "{feed:#?}");
+    let link = format!("http://localhost/dashboard/{project_id}/slos/{slo_id}");
+    assert_eq!(
+        paused[0].1,
+        format!("⏸️ [SLO Checkout availability]({link}) is now **Paused** (was Budget Exhausted).")
+    );
+    assert!(
+        paused[0]
+            .2
+            .contains("**Why**: Every monitor attached to this SLO is archived or disabled"),
+        "{}",
+        paused[0].2
+    );
+    assert!(
+        paused[0].2.contains("While the SLO is Paused"),
+        "{}",
+        paused[0].2
+    );
     Ok(())
 }

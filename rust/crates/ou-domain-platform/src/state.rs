@@ -4229,6 +4229,10 @@ pub struct PlatformDomainState {
     /// (`workspace-ask-to-connect-run-*`), and whether a server is asking
     /// (`workspace-ask-to-connect-lock-*`). Valkey on a server.
     pub workspace_cache: Arc<dyn CacheBackend>,
+    /// The same cache as [`Self::workspace_cache`], for the changes that
+    /// happen in one step: taking and giving back the lock of an ask of a
+    /// project's members (`setStringIfNotExists`, `deleteKeyIfValue`).
+    pub workspace_lock_cache: Arc<dyn AtomicCacheBackend>,
     /// The server's database service, with every table's hooks: what a route
     /// that saves records as its caller - through each table's own checks and
     /// hooks, as Node's services do - writes with. `None` where no server
@@ -4278,6 +4282,7 @@ impl PlatformDomainState {
         let rl_store = Arc::new(InMemoryRateLimitStore::new());
         let concurrency = config.calendar_render_concurrency.max(1);
         let receiving_coverage = store.pg_pool().cloned().map(ReceivingCoverage::new);
+        let workspace_cache = Arc::new(LocalCacheBackend::new(4096));
         Self {
             config,
             store,
@@ -4306,7 +4311,8 @@ impl PlatformDomainState {
             realtime_emitter: None,
             oauth_state_cache: Arc::new(LocalCacheBackend::new(4096)),
             oauth_states_in_valkey: false,
-            workspace_cache: Arc::new(LocalCacheBackend::new(4096)),
+            workspace_cache: Arc::clone(&workspace_cache) as Arc<dyn CacheBackend>,
+            workspace_lock_cache: workspace_cache,
             hooked_service: None,
             receiving_coverage,
             import_query_converter: None,
@@ -4412,8 +4418,12 @@ impl PlatformDomainState {
 
     /// Keeps what the workspace routes keep in Node's `GlobalCache` in
     /// `cache` (Valkey on a server, so every replica reads the same).
-    pub fn with_workspace_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
-        self.workspace_cache = cache;
+    pub fn with_workspace_cache<C>(mut self, cache: Arc<C>) -> Self
+    where
+        C: CacheBackend + AtomicCacheBackend + 'static,
+    {
+        self.workspace_cache = Arc::clone(&cache) as Arc<dyn CacheBackend>;
+        self.workspace_lock_cache = cache;
         self
     }
 

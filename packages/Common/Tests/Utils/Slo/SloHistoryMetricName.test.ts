@@ -17,9 +17,16 @@ const REPO_ROOT: string = path.join(__dirname, "../../../../..");
 const PACKAGES_ROOT: string = path.join(REPO_ROOT, "packages");
 
 const WORKER_SOURCE: string = fs.readFileSync(
-  path.join(REPO_ROOT, "rust/crates/ou-workers/src/executors/monitors.rs"),
+  path.join(REPO_ROOT, "rust/crates/ou-domain-platform/src/slo_evaluator.rs"),
   "utf8",
 );
+
+// The worker's own constant of each name (slo_evaluator.rs).
+const WORKER_CONSTANTS: Record<keyof typeof SloHistoryMetricName, string> = {
+  SliPercent: "SLO_HISTORY_SLI_PERCENT",
+  ErrorBudgetRemainingPercent: "SLO_HISTORY_ERROR_BUDGET_REMAINING_PERCENT",
+  BurnRate: "SLO_HISTORY_BURN_RATE",
+};
 
 describe("SloHistoryMetricName", () => {
   test("the persisted values never change", () => {
@@ -30,10 +37,21 @@ describe("SloHistoryMetricName", () => {
     });
   });
 
-  test("the Rust SLO evaluation worker runs Slo:EvaluateSlos over active SLOs", () => {
-    expect(WORKER_SOURCE).toContain('"Slo:EvaluateSlos"');
-    expect(WORKER_SOURCE).toContain("async fn evaluate_slos(");
-  });
+  test.each(Object.entries(SloHistoryMetricName))(
+    "the evaluation worker writes %s",
+    (member: string, value: string) => {
+      const constant: string =
+        WORKER_CONSTANTS[member as keyof typeof SloHistoryMetricName];
+      const writer: string | undefined = WORKER_SOURCE.split(
+        "async fn write_slo_history_snapshot(",
+      )[1]?.split("\n}\n")[0];
+
+      expect(WORKER_SOURCE).toContain(
+        `pub const ${constant}: &str = "${value}";`,
+      );
+      expect(writer).toContain(constant);
+    },
+  );
 
   test("the dashboard SLO widget reads the same names", () => {
     expect(getSloHistoryMetricName(SloWidgetMetric.Sli)).toBe(

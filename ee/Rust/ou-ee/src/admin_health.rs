@@ -5,11 +5,15 @@
 //!
 //! The Rust server keeps its background jobs in PostgreSQL, not in BullMQ:
 //! a queue's counts are read from `ou_jobs`, its failed jobs from
-//! `ou_job_dead_letters`, and the workers that take its jobs from the
-//! heartbeats in `ou_cron_leases` ([`PgJobQueue::queue_liveness`]). A read
-//! that fails says so - a queue answers `error: true` and why, a route
-//! answers an error - and never passes for an empty list. Valkey holds no
-//! queue here, so no `queueRedis` is answered beside it.
+//! `ou_job_dead_letters` with what each kept of its attempts (its errors and
+//! their causes, its log, its options: [`ou_jobs::JobFailure`]), and the
+//! workers that take its jobs from the heartbeats in `ou_cron_leases`
+//! ([`PgJobQueue::queue_liveness`]). A read that fails says so - a queue
+//! answers `error: true` and why, a route answers an error - and never
+//! passes for an empty list. No Valkey holds a queue here (the server reads
+//! no `VALKEY_QUEUE_*` setting), so no `queueRedis` is answered beside the
+//! cache's Valkey: Node answered none either where the queues had no Valkey
+//! of their own.
 //!
 //! ClickHouse's dashboards are in [`crate::admin_health_clickhouse`], the
 //! query console in [`crate::admin_query_console`].
@@ -18,7 +22,9 @@ use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use fred::interfaces::ClientLike;
 use fred::types::{ClusterHash, CustomCommand};
 use ou_cache::ValkeyCacheBackend;
-use ou_jobs::{PgJobQueue, QueueLivenessSnapshot, OVERDUE_SCHEDULED_JOB_AFTER};
+use ou_jobs::{
+    DeadLetter, JobError, PgJobQueue, QueueLivenessSnapshot, OVERDUE_SCHEDULED_JOB_AFTER,
+};
 use ou_workers::queues::ALL_QUEUES;
 use regex_automata::meta::Regex;
 use serde_json::{json, Map, Value};
@@ -30,6 +36,12 @@ use std::sync::LazyLock;
 /// The failed jobs the drill-in of one queue lists (`MAX_FAILED_JOBS_PER_QUEUE`).
 pub const MAX_FAILED_JOBS_PER_QUEUE: i64 = 25;
 const MAX_FAILED_REASON_LENGTH: usize = 2000;
+/// How much of a failed job's stack trace is answered (`MAX_STACK_TRACE_LENGTH`).
+const MAX_STACK_TRACE_LENGTH: usize = 8000;
+/// How many of a failed job's log lines are answered, the last (`MAX_JOB_LOG_LINES`).
+const MAX_JOB_LOG_LINES: usize = 200;
+/// How much of one log line is answered (`MAX_JOB_LOG_LINE_LENGTH`).
+const MAX_JOB_LOG_LINE_LENGTH: usize = 2000;
 const MAX_JOB_VALUE_BYTES: usize = 32768;
 /// A queue with this many failures or more in the last 15 minutes is failing now
 /// (`QUEUE_JOB_FAILURES_FAILING_COUNT`).
@@ -1048,7 +1060,12 @@ pub fn health_summary(
 
 struct FailurePatterns {
     timeout_reason: Regex,
+    timeout_stack: Regex,
     stalled_reason: Regex,
+    stalled_hint: Regex,
+    log_prefix: Regex,
+    synthetic_log: Regex,
+    last_step_in_reason: Regex,
 }
 
 static FAILURE_PATTERNS: LazyLock<Option<FailurePatterns>> = LazyLock::new(|| {
@@ -1057,25 +1074,115 @@ static FAILURE_PATTERNS: LazyLock<Option<FailurePatterns>> = LazyLock::new(|| {
             r"(?i)\bjob timeout\b|\btimed out\b|\btimeoutexception\b|\bexceeded its\b.+\blimit\b",
         )
         .ok()?,
+        timeout_stack: Regex::new(r"(?i)TimeoutException|runJobWithTimeout").ok()?,
         stalled_reason: Regex::new(
             r"(?i)stalled more than allowable limit|\bjob stalled\b|\bmissing lock\b",
         )
         .ok()?,
+        stalled_hint: Regex::new(r"(?i)stalled|lock").ok()?,
+        log_prefix: Regex::new(r"^\[[^\]]+\]\s*").ok()?,
+        synthetic_log: Regex::new(
+            r#"(?i)^(?:Job Timeout:|Time limit of .+ reached|Failed with error:|Started "|Additional log lines omitted)"#,
+        )
+        .ok()?,
+        last_step_in_reason: Regex::new(r"(?i)Last step:\s*(.+?)\.?\s*$").ok()?,
     })
 });
 
-/// Node's `classifyQueueJobFailure` for a job that keeps no stack trace:
-/// `timeout`, `stalled` or `error`.
-pub fn classify_job_failure(failed_reason: &str) -> &'static str {
+/// Node's `classifyQueueJobFailure`: `timeout` for a time limit in the
+/// reason or the stack trace, `stalled` for a stall in the reason (or a
+/// stalled job that lost its lock), `error` else.
+pub fn classify_job_failure(
+    failed_reason: &str,
+    stack_trace: &str,
+    stalled_counter: Option<i64>,
+) -> &'static str {
     FAILURE_PATTERNS.as_ref().map_or("error", |patterns| {
-        if patterns.timeout_reason.is_match(failed_reason) {
+        if patterns.timeout_reason.is_match(failed_reason)
+            || patterns.timeout_stack.is_match(stack_trace)
+        {
             "timeout"
-        } else if patterns.stalled_reason.is_match(failed_reason) {
+        } else if patterns.stalled_reason.is_match(failed_reason)
+            || (stalled_counter.unwrap_or(0) > 0 && patterns.stalled_hint.is_match(failed_reason))
+        {
             "stalled"
         } else {
             "error"
         }
     })
+}
+
+/// Node's `extractLastExecutionStep`: the last line of the job's log that is
+/// not one the queue worker wrote itself, or the `Last step:` its reason
+/// names; `null` for neither.
+pub fn last_execution_step(logs: &[String], failed_reason: &str) -> Value {
+    FAILURE_PATTERNS.as_ref().map_or(Value::Null, |patterns| {
+        let step = logs.iter().rev().find_map(|line| {
+            let line = line.trim();
+            let start = patterns
+                .log_prefix
+                .find(line)
+                .map_or(0, |prefix| prefix.end());
+            let body = line[start..].trim();
+            (!body.is_empty() && !patterns.synthetic_log.is_match(body)).then(|| body.to_string())
+        });
+        let named = || {
+            let mut groups = patterns.last_step_in_reason.create_captures();
+            patterns
+                .last_step_in_reason
+                .captures(failed_reason, &mut groups);
+            groups
+                .get_group(1)
+                .map(|span| failed_reason[span.range()].trim().to_string())
+                .filter(|named| !named.is_empty())
+        };
+        step.or_else(named).map_or(Value::Null, Value::String)
+    })
+}
+
+/// Node's `extractQueueJobRepeatInfo` of a job's options: its schedule
+/// (`repeat.pattern`, or `repeat.cron`), every how many milliseconds it
+/// repeats and how many times it ran, each `null` where it is not said.
+pub fn repeat_info(options: &Value) -> (Value, Value, Value) {
+    let repeat = &options["repeat"];
+    let pattern = ["pattern", "cron"]
+        .iter()
+        .find_map(|key| {
+            repeat[*key]
+                .as_str()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+        })
+        .map_or(Value::Null, |pattern| Value::String(pattern.to_string()));
+    let every = number_of(&repeat["every"])
+        .filter(|every| *every > 0.0)
+        .map_or(Value::Null, js_number);
+    let count = number_of(&repeat["count"])
+        .filter(|count| *count >= 0.0)
+        .map_or(Value::Null, |count| js_number(count.floor()));
+    (pattern, every, count)
+}
+
+/// Milliseconds from `from` to `to`, never less than nothing; `null` where
+/// either is not known.
+fn millis_between(from: Option<DateTime<Utc>>, to: Option<DateTime<Utc>>) -> Value {
+    from.zip(to).map_or(Value::Null, |(from, to)| {
+        json!((to - from).num_milliseconds().max(0))
+    })
+}
+
+/// A line of a job's log as Node answered it: without secrets, cut at
+/// [`MAX_JOB_LOG_LINE_LENGTH`] characters.
+fn log_line(line: &str) -> String {
+    let scrubbed = scrub_secrets(line);
+    if scrubbed.chars().count() > MAX_JOB_LOG_LINE_LENGTH {
+        format!(
+            "{}… (truncated)",
+            clip_chars(&scrubbed, MAX_JOB_LOG_LINE_LENGTH)
+        )
+    } else {
+        scrubbed
+    }
 }
 
 /// Node's `capSerializedSize`: `value`, or a note of its size where it would
@@ -1094,86 +1201,100 @@ pub fn cap_serialized_size(value: Value, max_bytes: usize, label: &str) -> Value
     value
 }
 
-/// Node's `getFailedJobsForQueue` over `ou_job_dead_letters`: the 25 latest
-/// jobs of `queue` that ran out of attempts, each as the drill-in reads a
-/// failed job. What the PostgreSQL queue does not keep - a stack trace, the
-/// job's logs, when it was created and started, its options - is `null` or
-/// empty, never made up.
-pub async fn failed_jobs_for_queue(pool: &PgPool, queue: &str) -> Result<Vec<Value>, sqlx::Error> {
-    let rows = sqlx::query(
-        r#"SELECT "id", "original_job_id", "payload", "attempts", "last_error", "failed_at"
-           FROM "ou_job_dead_letters"
-           WHERE "queue" = $1
-           ORDER BY "failed_at" DESC, "id" DESC
-           LIMIT $2"#,
-    )
-    .bind(queue)
-    .bind(MAX_FAILED_JOBS_PER_QUEUE)
-    .fetch_all(pool)
-    .await?;
-    Ok(rows
+/// Node's `redactFullFailedJob` of a job that ran out of attempts, as the
+/// queue kept it ([`DeadLetter`]): its reason, its stack trace - each
+/// attempt's error with the errors that caused it -, the last 200 lines of
+/// its log, and its body and options, without secrets and capped; when it
+/// was queued, started and failed, how long it waited and ran, its time
+/// limit and schedule from its options, and the worker that ran it. What
+/// this server keeps nothing of - a job's progress, return value, parent,
+/// BullMQ's qualified queue name and repeat key - is `null`, and a stack
+/// trace of a Rust error has no JavaScript timer frames.
+pub fn failed_job(letter: &DeadLetter) -> Value {
+    let failed_reason = clip_chars(
+        &scrub_secrets(letter.last_error.as_deref().unwrap_or_default()),
+        MAX_FAILED_REASON_LENGTH,
+    );
+    let stack_trace = clip_chars(
+        &scrub_secrets(&letter.stack_trace.join("\n")),
+        MAX_STACK_TRACE_LENGTH,
+    );
+    let skipped = letter.logs.len().saturating_sub(MAX_JOB_LOG_LINES);
+    let logs: Vec<String> = letter.logs[skipped..]
         .iter()
-        .map(|row| {
-            let original: Option<i64> = row.try_get("original_job_id").unwrap_or(None);
-            let id: i64 = row.try_get("id").unwrap_or(0);
-            let payload: Value = row.try_get("payload").unwrap_or(Value::Null);
-            let attempts: i32 = row.try_get("attempts").unwrap_or(0);
-            let error: Option<String> = row.try_get("last_error").unwrap_or(None);
-            let failed_at: Option<DateTime<Utc>> = row.try_get("failed_at").unwrap_or(None);
-            let failed_reason = clip_chars(
-                &scrub_secrets(error.as_deref().unwrap_or_default()),
-                MAX_FAILED_REASON_LENGTH,
-            );
-            let body = if payload.get("jobName").is_some() {
-                payload.get("data").cloned().unwrap_or(Value::Null)
-            } else {
-                payload.clone()
-            };
-            let data_keys: Vec<String> = body
-                .as_object()
-                .map(|object| object.keys().cloned().collect())
-                .unwrap_or_default();
-            json!({
-                "id": original.unwrap_or(id).to_string(),
-                "name": job_name_of(queue, &payload),
-                "attemptsMade": attempts,
-                "attemptsStarted": attempts,
-                "stalledCounter": null,
-                "priority": null,
-                "delayMs": null,
-                "failedReason": failed_reason,
-                "failureCategory": classify_job_failure(&failed_reason),
-                "isSyntheticTimerStackTrace": false,
-                "lastStep": null,
-                "waitDurationMs": null,
-                "runDurationMs": null,
-                "totalDurationMs": null,
-                "configuredTimeoutMs": null,
-                "repeatPattern": null,
-                "repeatEveryMs": null,
-                "repeatCount": null,
-                "stackTrace": null,
-                "logs": [],
-                "progress": null,
-                "createdAt": null,
-                "processedAt": null,
-                "finishedAt": failed_at.map_or(Value::Null, |at| Value::String(iso(at))),
-                "queueQualifiedName": null,
-                "repeatJobKey": null,
-                "deduplicationId": null,
-                "processedBy": null,
-                "parentKey": null,
-                "dataKeys": data_keys,
-                "data": cap_serialized_size(
-                    ou_log_redaction::redact_log_value(&body),
-                    MAX_JOB_VALUE_BYTES,
-                    "Job body",
-                ),
-                "options": null,
-                "returnValue": null,
-            })
-        })
-        .collect())
+        .map(|line| log_line(line))
+        .collect();
+    let options = letter.options.as_ref().map_or(Value::Null, |options| {
+        cap_serialized_size(
+            ou_log_redaction::redact_log_value(options),
+            MAX_JOB_VALUE_BYTES,
+            "Job options",
+        )
+    });
+    let stalled_counter = letter.payload.get("stalledCounter").and_then(Value::as_i64);
+    let delay = number_of(&options["delay"]);
+    let due_at = letter
+        .created_at
+        .map(|at| at + ChronoDuration::milliseconds(delay.unwrap_or(0.0) as i64));
+    let (repeat_pattern, repeat_every, repeat_count) = repeat_info(&options);
+    let body = if letter.payload.get("jobName").is_some() {
+        letter.payload.get("data").cloned().unwrap_or(Value::Null)
+    } else {
+        letter.payload.clone()
+    };
+    let data_keys: Vec<String> = body
+        .as_object()
+        .map(|object| object.keys().cloned().collect())
+        .unwrap_or_default();
+    let at = |time: Option<DateTime<Utc>>| time.map_or(Value::Null, |at| Value::String(iso(at)));
+    json!({
+        "id": letter.original_job_id.to_string(),
+        "name": job_name_of(&letter.queue, &letter.payload),
+        "attemptsMade": letter.attempts,
+        "attemptsStarted": letter.attempts,
+        "stalledCounter": stalled_counter,
+        "priority": to_number_or_null(&options["priority"]),
+        "delayMs": delay.map_or(Value::Null, js_number),
+        "failedReason": failed_reason,
+        "failureCategory": classify_job_failure(&failed_reason, &stack_trace, stalled_counter),
+        "isSyntheticTimerStackTrace": false,
+        "lastStep": last_execution_step(&logs, &failed_reason),
+        "waitDurationMs": millis_between(due_at, letter.processed_at),
+        "runDurationMs": millis_between(letter.processed_at, Some(letter.failed_at)),
+        "totalDurationMs": millis_between(letter.created_at, Some(letter.failed_at)),
+        "configuredTimeoutMs": to_number_or_null(&options["timeout"]),
+        "repeatPattern": repeat_pattern,
+        "repeatEveryMs": repeat_every,
+        "repeatCount": repeat_count,
+        "stackTrace": (!stack_trace.is_empty()).then_some(stack_trace),
+        "logs": logs,
+        "progress": null,
+        "createdAt": at(letter.created_at),
+        "processedAt": at(letter.processed_at),
+        "finishedAt": at(Some(letter.failed_at)),
+        "queueQualifiedName": null,
+        "repeatJobKey": null,
+        "deduplicationId": options["deduplication"]["id"].as_str(),
+        "processedBy": letter.processed_by,
+        "parentKey": null,
+        "dataKeys": data_keys,
+        "data": cap_serialized_size(
+            ou_log_redaction::redact_log_value(&body),
+            MAX_JOB_VALUE_BYTES,
+            "Job body",
+        ),
+        "options": options,
+        "returnValue": null,
+    })
+}
+
+/// Node's `getFailedJobsForQueue` over `ou_job_dead_letters`: the 25 latest
+/// jobs of `queue` that ran out of attempts, each as [`failed_job`] answers it.
+pub async fn failed_jobs_for_queue(pool: &PgPool, queue: &str) -> Result<Vec<Value>, JobError> {
+    let letters = PgJobQueue::new(pool.clone())
+        .latest_dead_letters(queue, MAX_FAILED_JOBS_PER_QUEUE)
+        .await?;
+    Ok(letters.iter().map(failed_job).collect())
 }
 
 /// Whether `requested` names one of the queues the dashboards report on,
@@ -1348,14 +1469,30 @@ mod tests {
     #[test]
     fn failed_jobs_are_classified_and_capped() {
         assert_eq!(
-            classify_job_failure("Job timeout of 300000ms exceeded"),
+            classify_job_failure("Job timeout of 300000ms exceeded", "", None),
             "timeout"
         );
         assert_eq!(
-            classify_job_failure("job stalled more than allowable limit"),
+            classify_job_failure(
+                "boom",
+                "TimeoutException: x\n    at runJobWithTimeout",
+                None
+            ),
+            "timeout"
+        );
+        assert_eq!(
+            classify_job_failure("job stalled more than allowable limit", "", None),
             "stalled"
         );
-        assert_eq!(classify_job_failure("boom"), "error");
+        assert_eq!(
+            classify_job_failure("it lost its lock", "", Some(1)),
+            "stalled"
+        );
+        assert_eq!(
+            classify_job_failure("it lost its lock", "", Some(0)),
+            "error"
+        );
+        assert_eq!(classify_job_failure("boom", "", None), "error");
         assert_eq!(
             cap_serialized_size(json!({ "a": 1 }), 100, "Job body"),
             json!({ "a": 1 })
@@ -1366,5 +1503,195 @@ mod tests {
             capped["_note"],
             "Job body omitted — exceeds 2 KB after redaction"
         );
+    }
+
+    fn lines(all: &[&str]) -> Vec<String> {
+        all.iter().map(|line| (*line).to_string()).collect()
+    }
+
+    #[test]
+    fn a_failed_job_says_its_last_step_and_schedule_as_node_read_them() {
+        assert_eq!(
+            last_execution_step(
+                &lines(&[
+                    "[+0ms] Started \"Job\" (timeout: 5m).",
+                    "[+1s] Reading monitors",
+                    "[+2s] Failed with error: boom",
+                    "   ",
+                ]),
+                "boom",
+            ),
+            json!("Reading monitors")
+        );
+        assert_eq!(
+            last_execution_step(&lines(&["a step with no time"]), ""),
+            json!("a step with no time")
+        );
+        assert_eq!(
+            last_execution_step(
+                &lines(&["[+0ms] Started \"Job\" (timeout: 5m).", "[+1s]"]),
+                "Job Timeout: ran out. Last step: Sending mail.",
+            ),
+            json!("Sending mail")
+        );
+        assert_eq!(last_execution_step(&[], "Last step: "), Value::Null);
+        assert_eq!(last_execution_step(&[], "boom"), Value::Null);
+
+        assert_eq!(
+            repeat_info(&json!({
+                "repeat": { "pattern": " */5 * * * * ", "every": 60000, "count": 3.7 }
+            })),
+            (json!("*/5 * * * *"), json!(60000), json!(3))
+        );
+        assert_eq!(
+            repeat_info(
+                &json!({ "repeat": { "pattern": " ", "cron": "0 * * * *", "every": 0, "count": -1 } })
+            ),
+            (json!("0 * * * *"), Value::Null, Value::Null)
+        );
+        assert_eq!(
+            repeat_info(&Value::Null),
+            (Value::Null, Value::Null, Value::Null)
+        );
+    }
+
+    #[test]
+    fn a_failed_job_answers_what_its_dead_letter_kept() {
+        let failed_at = Utc::now();
+        let mut logs: Vec<String> = (0..205).map(|n| format!("[+{n}ms] step {n}")).collect();
+        logs.push("x".repeat(MAX_JOB_LOG_LINE_LENGTH + 5));
+        let letter = DeadLetter {
+            id: 9,
+            original_job_id: 41,
+            queue: "Worker".to_string(),
+            payload: json!({
+                "jobName": "Webhook:Send",
+                "stalledCounter": 1,
+                "data": { "url": "https://hooks.example.com", "apiKey": "sk-secret-value" },
+            }),
+            attempts: 2,
+            last_error: Some("job failed: error sending request (password=hunter2)".to_string()),
+            failed_at,
+            created_at: Some(failed_at - ChronoDuration::seconds(70)),
+            processed_at: Some(failed_at - ChronoDuration::seconds(2)),
+            processed_by: Some("worker-a".to_string()),
+            stack_trace: lines(&[
+                "Attempt 1: job failed: refused\nCaused by: token=abcdef0123456789",
+                "Attempt 2: job failed: error sending request",
+            ]),
+            logs,
+            options: Some(json!({
+                "attempts": 2, "delay": 60000, "priority": 1, "timeout": 30000,
+                "repeat": { "pattern": "* * * * *" },
+                "deduplication": { "id": "webhook-7" },
+                "token": "abc",
+            })),
+        };
+        let job = failed_job(&letter);
+        assert_eq!(job["id"], "41");
+        assert_eq!(job["name"], "Webhook:Send");
+        assert_eq!(job["attemptsMade"], 2);
+        assert_eq!(job["attemptsStarted"], 2);
+        assert_eq!(job["stalledCounter"], 1);
+        assert_eq!(job["priority"], 1);
+        assert_eq!(job["delayMs"], 60000);
+        let reason = job["failedReason"].as_str().unwrap_or_default();
+        assert!(reason.starts_with("job failed: error sending request (password="));
+        assert!(!reason.contains("hunter2"));
+        assert_eq!(job["failureCategory"], "error");
+        assert_eq!(job["isSyntheticTimerStackTrace"], false);
+        let stack = job["stackTrace"].as_str().unwrap_or_default();
+        assert!(stack.starts_with("Attempt 1: job failed: refused\nCaused by: token="));
+        assert!(stack.ends_with("\nAttempt 2: job failed: error sending request"));
+        assert!(!stack.contains("abcdef0123456789"), "{stack}");
+        let answered = job["logs"].as_array().cloned().unwrap_or_default();
+        assert_eq!(answered.len(), MAX_JOB_LOG_LINES);
+        assert_eq!(answered[0], "[+6ms] step 6");
+        let last = answered[MAX_JOB_LOG_LINES - 1].as_str().unwrap_or_default();
+        assert!(last.ends_with("x… (truncated)"));
+        assert_eq!(
+            last.chars().count(),
+            MAX_JOB_LOG_LINE_LENGTH + "… (truncated)".chars().count()
+        );
+        assert!(job["lastStep"]
+            .as_str()
+            .is_some_and(|step| step.starts_with("xxx")));
+        // Due a minute after it was queued, started 8 seconds after that.
+        assert_eq!(job["waitDurationMs"], 8000);
+        assert_eq!(job["runDurationMs"], 2000);
+        assert_eq!(job["totalDurationMs"], 70000);
+        assert_eq!(job["configuredTimeoutMs"], 30000);
+        assert_eq!(job["repeatPattern"], "* * * * *");
+        assert_eq!(job["repeatEveryMs"], Value::Null);
+        assert_eq!(job["repeatCount"], Value::Null);
+        assert_eq!(
+            job["createdAt"],
+            json!(iso(failed_at - ChronoDuration::seconds(70)))
+        );
+        assert_eq!(
+            job["processedAt"],
+            json!(iso(failed_at - ChronoDuration::seconds(2)))
+        );
+        assert_eq!(job["finishedAt"], json!(iso(failed_at)));
+        assert_eq!(job["deduplicationId"], "webhook-7");
+        assert_eq!(job["processedBy"], "worker-a");
+        assert_eq!(job["dataKeys"], json!(["apiKey", "url"]));
+        assert_eq!(job["data"]["url"], "https://hooks.example.com");
+        assert_ne!(job["data"]["apiKey"], "sk-secret-value");
+        assert_eq!(job["options"]["attempts"], 2);
+        assert_ne!(job["options"]["token"], "abc");
+        for nothing in [
+            "progress",
+            "queueQualifiedName",
+            "repeatJobKey",
+            "parentKey",
+            "returnValue",
+        ] {
+            assert_eq!(job[nothing], Value::Null, "{nothing}");
+        }
+
+        // A dead letter that kept nothing more: one an earlier release
+        // wrote, or a queue whose jobs carry no name.
+        let bare = DeadLetter {
+            id: 10,
+            original_job_id: 43,
+            queue: "Telemetry".to_string(),
+            payload: json!({ "logs": [1] }),
+            attempts: 1,
+            last_error: None,
+            failed_at,
+            created_at: None,
+            processed_at: None,
+            processed_by: None,
+            stack_trace: Vec::new(),
+            logs: Vec::new(),
+            options: None,
+        };
+        let job = failed_job(&bare);
+        assert_eq!(job["name"], "Telemetry");
+        assert_eq!(job["failedReason"], "");
+        assert_eq!(job["failureCategory"], "error");
+        assert_eq!(job["dataKeys"], json!(["logs"]));
+        for nothing in [
+            "stackTrace",
+            "options",
+            "delayMs",
+            "priority",
+            "stalledCounter",
+            "lastStep",
+            "waitDurationMs",
+            "runDurationMs",
+            "totalDurationMs",
+            "configuredTimeoutMs",
+            "repeatPattern",
+            "createdAt",
+            "processedAt",
+            "deduplicationId",
+            "processedBy",
+        ] {
+            assert_eq!(job[nothing], Value::Null, "{nothing}");
+        }
+        assert_eq!(job["logs"], json!([]));
+        assert!(job["finishedAt"].is_string());
     }
 }
