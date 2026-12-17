@@ -51,6 +51,7 @@ pub mod security_case_ingest;
 pub mod security_case_notifications;
 pub mod security_case_targets;
 mod security_case_values;
+pub mod security_connections;
 pub mod security_data;
 pub mod security_data_hooks;
 pub mod security_detection;

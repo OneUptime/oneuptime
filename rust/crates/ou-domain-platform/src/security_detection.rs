@@ -6,9 +6,11 @@
 //! nor runs those it says are not run.
 //!
 //! Registered over the stubs in `ou-workers/src/executors/{domain_sweeps,domain_jobs}.rs`:
-//! - `DetectionRules:EvaluateDetectionRules` (`#14474` Finding 1)
-//! - `SecurityEvents:PollSecurityEventConnections`, `RunSecurityEventConnection`,
-//!   `ScanLogsForSecurityEvents`, `ScanTelemetryForSecurityEvents`, `ForwardSecurityEvents` (`#14474` Finding 3)
+//! - `DetectionRules:EvaluateDetectionRules` & `EvaluateRealTime` (`#14474` Finding 1)
+//! - `SecurityEvents:PollSecurityEventConnections`, `RunSecurityEventConnection`
+//!   (`crate::security_connections`)
+//! - `SecurityEvents:ScanLogsForSecurityEvents`, `ScanTelemetryForSecurityEvents`,
+//!   `ForwardSecurityEvents` (`#14474` Finding 3)
 //! - `ThreatIntel:PollThreatIntelFeeds`, `MatchThreatIntelIndicators` (`#14474` Finding 4)
 //! - `SecurityHunts:RunScheduledHunts`, `SendNotification` (`#14474` Finding 5)
 //! - `SecurityWatchlists:ReadListsFromUrls`, `RemoveExpiredValues` (`#14474` Finding 6)
@@ -21,6 +23,7 @@
 //!   (`#14475` Finding 7)
 
 use crate::live_data_source::resolve_and_validate_url;
+use crate::security_connections::SecurityConnections;
 use async_trait::async_trait;
 use axum::http::{header, HeaderMap, HeaderValue, Method};
 use chrono::{DateTime, Duration, Utc};
@@ -35,15 +38,15 @@ use ou_security::entity_risk::{
     add_risk_observation, compute_entity_risk, entity_risk_key, parse_risk_contributions,
     EntityRiskObservation,
 };
-use ou_security::event_normalizer::{extract_security_events_from_body, normalize_security_event};
 use ou_security::watchlist::{
     ip_in_cidr, parse_cidr, parse_watchlist_url_body, OBSERVABLE_FILE_HASH_MD5,
     OBSERVABLE_FILE_HASH_SHA1, OBSERVABLE_FILE_HASH_SHA256,
 };
+use ou_security_connectors::redaction::short_error_text;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::ExecutorDeps;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use std::collections::BTreeSet;
@@ -58,232 +61,10 @@ pub use crate::detection_rule_evaluator::real_time::evaluate_real_time;
 pub use crate::detection_rule_evaluator::{evaluate_due_detection_rules, DetectionEvalSummary};
 
 // ============================================================================
-// 2. Connected Security Products, Log/Telemetry Scans & SIEM Forwarding (#14474 Finding 3)
+// 2. Connected security products (`crate::security_connections`), the log and telemetry scans
+// (`crate::security_log_scan`, `crate::security_telemetry_scan`) and SIEM forwarding
+// (`crate::security_event_forward`) (#14474 Finding 3)
 // ============================================================================
-
-/// Polls all due enabled `"SecurityEventConnection"` rows, writes real
-/// `"SecurityEventConnectionRun"` rows, normalizes pulled events into ClickHouse
-/// `SecurityEventItemV1`, and NEVER fabricates `lastSuccessfulPollAt` on error.
-pub async fn poll_due_security_event_connections(
-    deps: &ExecutorDeps,
-    ssrf_policy: &SsrfPolicy,
-) -> Result<u64, String> {
-    let rows = sqlx::query(
-        r#"SELECT "_id", "projectId"
-           FROM "SecurityEventConnection"
-           WHERE "deletedAt" IS NULL
-             AND COALESCE("isEnabled", false) = true
-             AND (
-               "lastPolledAt" IS NULL
-               OR "lastPolledAt" + (GREATEST(COALESCE("pollIntervalInMinutes", 5), 1) || ' minutes')::interval <= NOW()
-             )
-           ORDER BY "lastPolledAt" ASC NULLS FIRST, "_id" ASC
-           LIMIT 25"#,
-    )
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to fetch due SecurityEventConnections: {err}"))?;
-
-    let mut polled = 0u64;
-    for r in rows {
-        let conn_id: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let project_id: Uuid = r.try_get("projectId").map_err(|e| e.to_string())?;
-        let _ =
-            run_single_security_event_connection(deps, project_id, conn_id, ssrf_policy).await?;
-        polled += 1;
-    }
-    Ok(polled)
-}
-
-/// Runs a live poll for one `"SecurityEventConnection"`.
-pub async fn run_single_security_event_connection(
-    deps: &ExecutorDeps,
-    project_id: Uuid,
-    conn_id: Uuid,
-    ssrf_policy: &SsrfPolicy,
-) -> Result<u64, String> {
-    let row_opt = sqlx::query(
-        r#"SELECT "_id", "name", "provider", "config", "secrets", "cursor", "lastSuccessfulPollAt"
-           FROM "SecurityEventConnection"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(conn_id)
-    .bind(project_id)
-    .fetch_optional(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to load SecurityEventConnection {conn_id}: {err}"))?;
-
-    let Some(row) = row_opt else {
-        return Ok(0);
-    };
-
-    let now = Utc::now();
-    let provider: String = row.try_get("provider").unwrap_or_default();
-    let run_id = Uuid::new_v4();
-    let _ = sqlx::query(
-        r#"INSERT INTO "SecurityEventConnectionRun" (
-               "_id", "projectId", "securityEventConnectionId", "type", "status",
-               "startedAt", "version", "createdByActorType", "createdAt", "updatedAt"
-           )
-           VALUES ($1, $2, $3, 'Poll', 'Running', $4, 1, 'System', $4, $4)"#,
-    )
-    .bind(run_id)
-    .bind(project_id)
-    .bind(conn_id)
-    .bind(now)
-    .execute(&deps.pool)
-    .await;
-
-    let merged_cfg = merge_connection_config_and_secrets(deps, &row);
-    let poll_res = fetch_events_from_connection(
-        deps,
-        project_id,
-        conn_id,
-        &provider,
-        &merged_cfg,
-        ssrf_policy,
-    )
-    .await;
-
-    match poll_res {
-        Ok(ingested_count) => {
-            let summary_json = json!({
-                "ingestedEvents": ingested_count,
-                "provider": provider,
-            });
-            let _ = sqlx::query(
-                r#"UPDATE "SecurityEventConnectionRun"
-                   SET "status" = 'Succeeded', "completedAt" = NOW(), "result" = $2, "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(run_id)
-            .bind(&summary_json)
-            .execute(&deps.pool)
-            .await;
-
-            let _ = sqlx::query(
-                r#"UPDATE "SecurityEventConnection"
-                   SET "lastPolledAt" = $2,
-                       "lastSuccessfulPollAt" = $2,
-                       "lastEventIngestedAt" = CASE WHEN $3 > 0 THEN $2 ELSE "lastEventIngestedAt" END,
-                       "lastPollResult" = $4,
-                       "lastError" = NULL,
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(conn_id)
-            .bind(now)
-            .bind(ingested_count as i64)
-            .bind(&summary_json)
-            .execute(&deps.pool)
-            .await;
-            Ok(ingested_count)
-        }
-        Err(err) => {
-            // NEVER fabricate lastSuccessfulPollAt or {"status":"Completed"}!
-            let short_err: String = err.chars().take(1000).collect();
-            let _ = sqlx::query(
-                r#"UPDATE "SecurityEventConnectionRun"
-                   SET "status" = 'Failed', "completedAt" = NOW(), "error" = $2, "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(run_id)
-            .bind(&short_err)
-            .execute(&deps.pool)
-            .await;
-
-            let _ = sqlx::query(
-                r#"UPDATE "SecurityEventConnection"
-                   SET "lastPolledAt" = $2,
-                       "lastError" = $3,
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(conn_id)
-            .bind(now)
-            .bind(&short_err)
-            .execute(&deps.pool)
-            .await;
-            Ok(0)
-        }
-    }
-}
-
-async fn fetch_events_from_connection(
-    deps: &ExecutorDeps,
-    project_id: Uuid,
-    conn_id: Uuid,
-    provider: &str,
-    cfg: &Value,
-    ssrf_policy: &SsrfPolicy,
-) -> Result<u64, String> {
-    let Some(ch) = deps.clickhouse.as_ref() else {
-        return Err("ClickHouse is unavailable; cannot ingest polled security events.".to_string());
-    };
-    let p_lower = provider.to_ascii_lowercase();
-    let (url, auth_header) = if p_lower.contains("okta") {
-        let domain = cfg
-            .get("apiBaseUrl")
-            .or_else(|| cfg.get("domain"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| "Okta connection missing `domain` / `apiBaseUrl`.".to_string())?;
-        let token = cfg
-            .get("apiToken")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| "Okta connection missing `apiToken`.".to_string())?;
-        let base = if domain.starts_with("http://") || domain.starts_with("https://") {
-            domain.trim_end_matches('/').to_string()
-        } else {
-            format!("https://{}", domain.trim_end_matches('/'))
-        };
-        (
-            format!("{base}/api/v1/logs?limit=100"),
-            Some(format!("SSWS {token}")),
-        )
-    } else if let Some(pull_url) = cfg
-        .get("apiBaseUrl")
-        .or_else(|| cfg.get("endpointUrl"))
-        .or_else(|| cfg.get("pollUrl"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-    {
-        let auth = cfg
-            .get("apiToken")
-            .or_else(|| cfg.get("apiKey"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .map(|t| format!("Bearer {t}"));
-        (pull_url.to_string(), auth)
-    } else {
-        return Err(format!(
-            "SecurityEventConnection provider `{provider}` requires live API credentials/endpoint URL to poll."
-        ));
-    };
-
-    let body = http_get_text(ssrf_policy, &url, auth_header.as_deref()).await?;
-    let parsed_json: Value = serde_json::from_str(&body)
-        .map_err(|err| format!("Connector `{provider}` returned invalid JSON: {err}"))?;
-    let raw_events = extract_security_events_from_body(&parsed_json)
-        .map_err(|err| format!("Connector `{provider}` returned no parseable events: {err}"))?;
-
-    let now_ms = Utc::now().timestamp_millis();
-    let mut ndjson = String::new();
-    let proj_str = project_id.to_string();
-    let entity_id = conn_id.to_string();
-    for raw in &raw_events {
-        let norm = normalize_security_event(&proj_str, &entity_id, raw, None, 90, Some(now_ms));
-        ndjson.push_str(&norm.to_clickhouse_json().to_string());
-        ndjson.push('\n');
-    }
-    if !ndjson.is_empty() {
-        ch.insert_json_each_row_bytes("SecurityEventItemV1", ndjson.as_bytes())
-            .await
-            .map_err(|err| format!("ClickHouse insert failed for polled events: {err}"))?;
-    }
-    Ok(raw_events.len() as u64)
-}
 
 // ============================================================================
 // 3. Threat Intelligence Polling & Indicator Matching (#14474 Finding 4)
@@ -1776,30 +1557,6 @@ fn extract_entities_from_ch_event(ev: &Value) -> Vec<Value> {
     out
 }
 
-fn merge_connection_config_and_secrets(deps: &ExecutorDeps, row: &sqlx::postgres::PgRow) -> Value {
-    let mut map = Map::new();
-    if let Ok(Some(Value::Object(cfg))) = row.try_get::<Option<Value>, _>("config") {
-        for (k, v) in cfg {
-            map.insert(k, v);
-        }
-    }
-    if let Ok(Some(raw_sec)) = row.try_get::<Option<String>, _>("secrets") {
-        let prev_secret = deps.env.previous_encryption_secret();
-        let dec = decrypt_with_rotation(
-            &raw_sec,
-            deps.service.encryption_secret(),
-            prev_secret.as_deref(),
-        )
-        .unwrap_or(raw_sec);
-        if let Ok(Value::Object(sec)) = serde_json::from_str::<Value>(&dec) {
-            for (k, v) in sec {
-                map.insert(k, v);
-            }
-        }
-    }
-    Value::Object(map)
-}
-
 pub(crate) async fn http_get_text(
     policy: &SsrfPolicy,
     url: &str,
@@ -1940,43 +1697,40 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                 })
             }
             "SecurityEvents:PollSecurityEventConnections" => {
-                let n = poll_due_security_event_connections(&self.deps, &policy)
+                let tick = SecurityConnections::new(self.deps.clone())
+                    .enqueue_due_connections()
                     .await
                     .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
-                    records_processed: n,
-                    summary: format!("Polled {n} due security event connections"),
+                    records_processed: tick.queued,
+                    summary: format!(
+                        "Queued {} polls of security event connections ({} still running, {} could not be queued, {} given up on)",
+                        tick.queued, tick.busy, tick.failed, tick.expired
+                    ),
                 })
             }
             "SecurityEvents:RunSecurityEventConnection" => {
-                let conn_id = payload_uuid(ctx, "securityEventConnectionId")
-                    .or_else(|| payload_uuid(ctx, "connectionId"))
-                    .ok_or_else(|| {
-                        HandlerError::Failed(
-                            "SecurityEvents:RunSecurityEventConnection requires `securityEventConnectionId`."
-                                .to_string(),
-                        )
-                    })?;
-                let project_id = match payload_uuid(ctx, "projectId") {
-                    Some(pid) => pid,
-                    None => sqlx::query_scalar::<_, Uuid>(
-                        r#"SELECT "projectId" FROM "SecurityEventConnection" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                let run_id = payload_uuid(ctx, "runId").ok_or_else(|| {
+                    HandlerError::Failed(
+                        "A valid security event connection operation ID is required.".to_string(),
                     )
-                    .bind(conn_id)
-                    .fetch_optional(&self.deps.pool)
-                    .await
-                    .map_err(|e| HandlerError::Failed(e.to_string()))?
-                    .ok_or_else(|| {
-                        HandlerError::Failed(format!("SecurityEventConnection {conn_id} not found."))
-                    })?,
-                };
-                let ingested =
-                    run_single_security_event_connection(&self.deps, project_id, conn_id, &policy)
-                        .await
-                        .map_err(HandlerError::Failed)?;
+                })?;
+                let connections = SecurityConnections::new(self.deps.clone());
+                if let Err(error) = connections.execute_run(run_id).await {
+                    // What a run meets is written on it; this is what kept it from being read or
+                    // locked. With no try left, its row says so, or it would look queued until it
+                    // is given up on.
+                    if ctx.is_last_attempt() {
+                        let why = short_error_text(&error);
+                        if let Err(error) = connections.mark_run_failed(run_id, &why).await {
+                            tracing::error!(%run_id, error = %error, "RunSecurityEventConnection: the job's failure could not be written on its run");
+                        }
+                    }
+                    return Err(HandlerError::Failed(error));
+                }
                 Ok(JobExecutionResult {
-                    records_processed: ingested,
-                    summary: format!("Polled connection {conn_id}: ingested {ingested} events"),
+                    records_processed: 1,
+                    summary: format!("Carried out the security event connection run {run_id}"),
                 })
             }
             "SecurityEvents:ScanLogsForSecurityEvents" => {
