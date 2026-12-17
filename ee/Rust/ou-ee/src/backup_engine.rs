@@ -233,6 +233,8 @@ pub async fn stream_pg_dump_to_file(
     env_vars: &[(&str, String)],
 ) -> Result<(u64, String), String> {
     let mut cmd = tokio::process::Command::new(pg_dump_bin);
+    // A run stopped (cancelled, or its worker shutting down) stops the tool with it.
+    cmd.kill_on_drop(true);
     cmd.env_clear();
     for (k, v) in env_vars {
         cmd.env(k, v);

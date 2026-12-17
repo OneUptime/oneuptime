@@ -519,17 +519,20 @@ impl DomainJobExecutor for NoRustExecutor {
 
 /// The jobs of a domain `ou-workers` has an executor for whose work a domain crate does,
 /// registering its own executor for each of them by name: `ou_ai`'s GitHub run outcomes
-/// answer a run's GitHub thread as the OneUptime GitHub App, `ou_domain_core`'s cloud
-/// budgets and commitments raise alerts from the costs read, its cloud cost reports read
-/// each reader's costs from ClickHouse, its cloud savings make changes in customers' clouds
-/// (stops, resizes, clean-ups), its custom domains' certificate jobs check CNAME records,
-/// order, re-order and renew certificates from the ACME server and tell the domains' owners
+/// answer a run's GitHub thread as the OneUptime GitHub App, and its pull request sync reads
+/// OneUptime AI's pull requests from their code hosts, `ou_domain_core`'s cloud budgets and
+/// commitments raise alerts from the costs read, its cloud cost reports read each reader's
+/// costs from ClickHouse, its cloud savings make changes in customers' clouds (stops,
+/// resizes, clean-ups), its custom domains' certificate jobs check CNAME records, order,
+/// re-order and renew certificates from the ACME server and tell the domains' owners
 /// (`ou_domain_core::custom_domain_certificates`, with the server's ACME client),
-/// `ou_domain_incidents`' reminders follow the reminder rules it matches, and
-/// `ou_telemetry_jobs` meters telemetry usage. The domain's executor here refuses them, and a
-/// registry without the domain crate's executors neither schedules nor takes them.
+/// `ou_domain_incidents`' reminders follow the reminder rules it matches,
+/// `ou_domain_platform` evaluates SLOs, and `ou_telemetry_jobs` meters telemetry usage. The
+/// domain's executor here refuses them, and a registry without the domain crate's executors
+/// neither schedules nor takes them.
 pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AIAgent:ReportGitHubRunOutcomes",
+    "AIAgent:SyncPullRequestStates",
     "AlertOwner:SendUnresolvedReminderNotification",
     "Certificates:NotifyCustomDomainOwners",
     "Cloud:EvaluateCloudBudgets",
@@ -549,6 +552,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "FormCerts:VerifyCnameWhoseCnameisNotVerified",
     "IncidentOwner:SendUnresolvedReminderNotification",
     "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
+    "Slo:EvaluateSlos",
     "StatusPageCerts:CheckOrderStatus",
     "StatusPageCerts:CheckSslProvisioningStatus",
     "StatusPageCerts:OrderSSL",

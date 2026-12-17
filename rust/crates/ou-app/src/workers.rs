@@ -26,6 +26,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_ai::code_fix::github_run_outcome_sweep::{self, GitHubRunOutcomeSweep};
+use ou_ai::code_fix::pull_request_opener::CodeHosts;
+use ou_ai::code_fix::pull_request_sync::{PullRequestSync, SYNC_PULL_REQUEST_STATES_JOB_NAME};
 use ou_ai::{
     evaluate_adaptive_autonomy_policy, execute_queued_ai_run, ClickHouseQueryClient, ProjectLlm,
 };
@@ -384,6 +386,12 @@ pub async fn start_with_auth(
         Arc::new(AdaptiveAutonomyExecutor {
             pool: pool.clone(),
             cache: Arc::clone(&cache),
+        }),
+    );
+    executors.register_job(
+        SYNC_PULL_REQUEST_STATES_JOB_NAME,
+        Arc::new(SyncPullRequestStatesExecutor {
+            sync: pull_request_sync(composition),
         }),
     );
     // A run started from GitHub is answered in its thread, as the OneUptime GitHub App.
@@ -980,6 +988,60 @@ impl DomainJobExecutor for AdaptiveAutonomyExecutor {
         Ok(JobExecutionResult {
             records_processed: demoted,
             summary: format!("{}: demoted {demoted} FullAuto rule(s)", spec.name),
+        })
+    }
+}
+
+/// What `AIAgent:SyncPullRequestStates` reads OneUptime AI's pull requests with (#14464):
+/// GitHub's as the server's GitHub App, when one is configured (`GITHUB_APP_ID`,
+/// `GITHUB_APP_PRIVATE_KEY`); GitLab's, Forgejo's and Gitea's through each repository's
+/// connection, behind the egress guard the code fixes' pull requests are opened through.
+fn pull_request_sync(composition: &Composition) -> PullRequestSync {
+    let env = &composition.env;
+    let mut warnings = Vec::new();
+    let block_private = crate::features::code_hosts_block_private_addresses(env, &mut warnings);
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    let mut sync = PullRequestSync::new(
+        composition.datastores.postgres.clone(),
+        composition.database.service(),
+    )
+    .with_code_hosts(CodeHosts::guarded(
+        composition.database.service(),
+        block_private,
+    ));
+    if let Some(github_app) = ou_ai::GitHubApp::from_settings(
+        env.get_non_empty("GITHUB_APP_ID").as_deref(),
+        env.get_non_empty("GITHUB_APP_PRIVATE_KEY").as_deref(),
+    ) {
+        sync = sync.with_github_app(Arc::new(github_app));
+    }
+    sync
+}
+
+/// `AIAgent:SyncPullRequestStates`: OneUptime AI's pull requests followed on their hosts
+/// until they are merged or closed ([`ou_ai::code_fix::pull_request_sync`]).
+#[derive(Debug)]
+struct SyncPullRequestStatesExecutor {
+    sync: PullRequestSync,
+}
+
+#[async_trait]
+impl DomainJobExecutor for SyncPullRequestStatesExecutor {
+    async fn execute(
+        &self,
+        _spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let report = self
+            .sync
+            .run(&|| ctx.deadline.has_passed())
+            .await
+            .map_err(|error| HandlerError::Failed(error.to_string()))?;
+        Ok(JobExecutionResult {
+            records_processed: u64::try_from(report.read).unwrap_or(u64::MAX),
+            summary: report.summary(),
         })
     }
 }
