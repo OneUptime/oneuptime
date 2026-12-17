@@ -9,7 +9,10 @@ import {
 import { IdentityRateLimitBucket } from "Common/Server/Middleware/IdentityRateLimit";
 import GlobalCache from "Common/Server/Infrastructure/GlobalCache";
 import User from "Common/Models/DatabaseModels/User";
-import { SIGN_UP_TURNED_OFF_MESSAGE } from "Common/Types/Accounts/SignInMessages";
+import {
+  DISPOSABLE_EMAIL_SIGN_UP_MESSAGE,
+  SIGN_UP_TURNED_OFF_MESSAGE,
+} from "Common/Types/Accounts/SignInMessages";
 import Email from "Common/Types/Email";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import Exception from "Common/Types/Exception/Exception";
@@ -996,6 +999,110 @@ describe("POST /signup - what is refused before the answer is refused alike", ()
     }
 
     expect(refusals[0]!.message).toBe("This server has no seats left.");
+  });
+});
+
+/*
+ * OneUptime Cloud makes no account at a disposable email service
+ * (Common/Server/Utils/DisposableEmailDomain). In December 2026 somebody
+ * signed up again and again with euploading.com and Guerrilla Mail inboxes,
+ * each account starting a project to probe OneUptime's own network from.
+ */
+describe("POST /signup - an address at a disposable email service", () => {
+  const DISPOSABLE_ADDRESS: string = "p68349861beo8vx@euploading.com";
+  const REGISTRATION_TOKEN: string = "55555555-5555-4555-8555-555555555555";
+
+  it("is refused on OneUptime Cloud, alike whoever has the address, before the address is read (the regression)", async () => {
+    const refusals: Array<Seen> = [];
+
+    for (const kind of ADDRESS_KINDS) {
+      jest.clearAllMocks();
+      addressIs(kind);
+
+      refusals.push(seen(await signUp({ address: DISPOSABLE_ADDRESS })));
+
+      expect(userFindOneBy).not.toHaveBeenCalled();
+      expect(assertMaySend).not.toHaveBeenCalled();
+    }
+
+    expect(refusals[0]).toEqual({
+      status: "refused",
+      name: "BadDataException",
+      message: DISPOSABLE_EMAIL_SIGN_UP_MESSAGE,
+      bodyEntity: null,
+      miscDataKeys: [],
+      emailVerificationRequired: undefined,
+      resendAvailableInSeconds: undefined,
+      tokenVersion: null,
+      headers: {},
+    });
+
+    for (const each of refusals) {
+      expect(each).toEqual(refusals[0]);
+    }
+
+    expect(userCreateUserOnSignup).not.toHaveBeenCalled();
+    expect(createEmailVerificationToken).not.toHaveBeenCalled();
+    expect(sendMail).not.toHaveBeenCalled();
+    expect(sendAccountAlreadyExistsEmail).not.toHaveBeenCalled();
+    expect(sendCompleteRegistrationEmail).not.toHaveBeenCalled();
+  });
+
+  it("refuses the services' other domains and their subdomains, in any case", async () => {
+    for (const address of [
+      "fccfjhyw@guerrillamailblock.com",
+      "someone@sharklasers.com",
+      "Someone@Mail.Guerrillamail.COM",
+    ]) {
+      jest.clearAllMocks();
+
+      expect(seen(await signUp({ address })).message).toBe(
+        DISPOSABLE_EMAIL_SIGN_UP_MESSAGE,
+      );
+    }
+  });
+
+  it("spends no invitation's token and claims nothing with one", async () => {
+    addressIs("invitation");
+    consumeRegistrationToken.mockResolvedValue(true);
+
+    const answer: Seen = seen(
+      await signUp({
+        address: DISPOSABLE_ADDRESS,
+        miscDataProps: { registrationToken: REGISTRATION_TOKEN },
+      }),
+    );
+
+    expect(answer.message).toBe(DISPOSABLE_EMAIL_SIGN_UP_MESSAGE);
+    expect(consumeRegistrationToken).not.toHaveBeenCalled();
+    expect(userUpdateOneByIdAndFetch).not.toHaveBeenCalled();
+    expect(createSession).not.toHaveBeenCalled();
+  });
+
+  it("still answers an address at any other domain as every address is answered", async () => {
+    for (const address of [
+      "someone@gmail.com",
+      "someone@euploading.com.example.org",
+      "someone@not-sharklasers.com",
+    ]) {
+      jest.clearAllMocks();
+      assertMaySend.mockResolvedValue({ giveBack: giveBack });
+
+      const answer: Seen = seen(await signUp({ address }));
+
+      expect(answer.status).toBe("answered");
+      expect(answer.emailVerificationRequired).toBe(true);
+    }
+  });
+
+  it("is answered as any other address on a self-hosted server", async () => {
+    mockBillingEnabled = false;
+
+    const answer: Seen = seen(await signUp({ address: DISPOSABLE_ADDRESS }));
+
+    expect(answer.status).toBe("answered");
+    expect(answer.emailVerificationRequired).toBe(true);
+    expect(userCreateUserOnSignup).toHaveBeenCalledTimes(1);
   });
 });
 

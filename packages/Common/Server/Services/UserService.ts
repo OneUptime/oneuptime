@@ -69,6 +69,7 @@ import TwoFactorWrongCodes from "../Utils/TwoFactorWrongCodes";
 import BadDataException from "../../Types/Exception/BadDataException";
 import NotFoundException from "../../Types/Exception/NotFoundException";
 import NewPasswordRule from "../Utils/NewPasswordRule";
+import DisposableEmailDomain from "../Utils/DisposableEmailDomain";
 import ServerSendingStatus from "../Utils/ServerSending/ServerSendingStatus";
 import FeedPersonName from "../Utils/Feed/FeedPersonName";
 import {
@@ -894,6 +895,18 @@ export class Service extends DatabaseService<Model> {
 
     // A new address waiting for its link is OneUptime's to write (#9821).
     this.assertPendingEmailIsNotWritten(updateBy);
+
+    /*
+     * OneUptime Cloud keeps no account at a disposable email service
+     * (Utils/DisposableEmailDomain): an account's address is not changed to
+     * one, as no account signs up with one. OneUptime's own writes (root)
+     * are not asked.
+     */
+    if (updateBy.data.email && !updateBy.props.isRoot) {
+      DisposableEmailDomain.assertAllowedForAccount(
+        updateBy.data.email as Email,
+      );
+    }
 
     let carryForward: Array<Model> = [];
 
