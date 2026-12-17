@@ -32,6 +32,7 @@ use crate::discovery::{hosts_file_names, normalize_reverse_dns_name};
 use crate::monitors::dns_domain::{query_dns_wire, system_dns_servers, DecodedDnsMessage};
 use crate::wire::NetworkFlowRecord;
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::net::{IpAddr, SocketAddr, SocketAddrV4, SocketAddrV6};
@@ -64,7 +65,7 @@ const PTR: u16 = 12;
 const AAAA: u16 = 28;
 
 /// What the probe is set to look up, and whom to ask.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FlowNameSettings {
     /// Whether it looks any address up (`PROBE_FLOW_NAME_LOOKUP_ENABLED`).
     pub is_enabled: bool,
@@ -141,7 +142,7 @@ enum Scope {
 fn scope_of(address: IpAddr) -> Scope {
     match address {
         IpAddr::V4(address) => match address.octets() {
-            [0 | 127 | 224.., ..] | [169, 254, ..] => Scope::Local,
+            [0 | 127 | 224..=255, ..] | [169, 254, ..] => Scope::Local,
             [10, ..] | [172, 16..=31, ..] | [192, 168, ..] | [100, 64..=127, ..] => Scope::Private,
             _ => Scope::Public,
         },
