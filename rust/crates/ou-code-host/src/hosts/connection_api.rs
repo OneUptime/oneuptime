@@ -27,7 +27,8 @@ use crate::hosts::gitlab::GitLabApi;
 use crate::hosts::http::{CodeHostHttpError, CodeHostHttpErrorKind, CodeHostTransport};
 use crate::hosts::smart_http::GitSmartHttp;
 use crate::hosts::types::{
-    CodeHostBranchNames, CodeHostChangedFiles, CodeHostPullRequestDetails, MAX_BRANCH_NAMES,
+    CodeHostBranchNames, CodeHostChangedFiles, CodeHostPullRequestDetails,
+    CodeHostPullRequestStatus, MAX_BRANCH_NAMES,
 };
 use crate::kind::CodeRepositoryType;
 use crate::{object, table, uuid_of};
@@ -301,6 +302,29 @@ impl CodeHostConnectionApi {
             (None, Some(forgejo)) => {
                 forgejo
                     .get_pull_request(&self.owner, &self.name, number)
+                    .await
+            }
+            (None, None) => Err(not_read()),
+        };
+        self.settle(read).await
+    }
+
+    /// The pull (or merge) request `number`'s state, with the commit it landed as once merged
+    /// (`CodeHostReader.getPullRequestState`, its CI left unread): a linked pull request
+    /// followed to its merge.
+    pub async fn pull_request_state(
+        &mut self,
+        number: i64,
+    ) -> Result<CodeHostPullRequestStatus, CodeHostHttpError> {
+        let read = match (&self.gitlab, &self.forgejo) {
+            (Some(gitlab), _) => {
+                gitlab
+                    .get_merge_request_state(&self.gitlab_project, number)
+                    .await
+            }
+            (None, Some(forgejo)) => {
+                forgejo
+                    .get_pull_request_state(&self.owner, &self.name, number)
                     .await
             }
             (None, None) => Err(not_read()),

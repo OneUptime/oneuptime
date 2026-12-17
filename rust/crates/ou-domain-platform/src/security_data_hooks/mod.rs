@@ -17,6 +17,8 @@
 //! - `SecurityCaseNote`, `SecurityCaseTask`, `SecurityCaseEvidence`: [`security_case_note`],
 //!   [`security_case_task`], [`security_case_evidence`], their changes on the case's timeline
 //!   ([`security_case_lines`]).
+//! - `SecurityCasePullRequest`: [`security_case_pull_request`], a pull request linked to a case
+//!   as its fix, read through its repository (`ou_code_host::linked_pull_requests`).
 //! - `SecurityEntityCriticality`, `SecurityProtectedEntity`: [`security_entity_criticality`],
 //!   [`security_protected_entity`].
 //! - `SecurityBlockEnforcement` (its read): [`security_block_enforcement`].
@@ -73,6 +75,7 @@ pub mod security_case_evidence;
 pub mod security_case_feed;
 pub mod security_case_lines;
 pub mod security_case_note;
+pub mod security_case_pull_request;
 pub mod security_case_step_checks;
 pub mod security_case_task;
 pub mod security_entity_criticality;
@@ -107,6 +110,7 @@ use security_block_targets::PgBlockTargets;
 use security_case::SecurityCaseHooks;
 use security_case_evidence::SecurityCaseEvidenceHooks;
 use security_case_note::SecurityCaseNoteHooks;
+use security_case_pull_request::SecurityCasePullRequestHooks;
 use security_case_task::SecurityCaseTaskHooks;
 use security_entity_criticality::SecurityEntityCriticalityHooks;
 use security_log_source::SecurityLogSourceHooks;
@@ -148,6 +152,10 @@ pub fn register_model_hooks(
     registry.register(
         "SecurityCaseEvidence",
         Arc::new(SecurityCaseEvidenceHooks::new(deps.clone())),
+    )?;
+    registry.register(
+        "SecurityCasePullRequest",
+        Arc::new(SecurityCasePullRequestHooks::new(deps.clone())),
     )?;
     registry.register(
         "SecurityEntityCriticality",

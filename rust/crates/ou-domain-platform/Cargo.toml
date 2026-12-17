@@ -27,6 +27,7 @@ md-5.workspace = true
 ou-analytics-api = { version = "18.8.0", path = "../ou-analytics-api" }
 ou-base-api.workspace = true
 ou-cache.workspace = true
+ou-code-host.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
 ou-database-agent.workspace = true

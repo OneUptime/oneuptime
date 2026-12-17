@@ -45,6 +45,8 @@ use ou_domain_core::hooks::ProjectBillingConfig;
 use ou_domain_core::monitors_parity::MonitorLifecycleHooks;
 use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
 use ou_domain_core::network_parity::register_network_hooks_with_plans;
+use ou_code_host::hosts::http::GuardedTransport;
+use ou_code_host::linked_pull_requests::{LinkedPullRequestReader, LinkedPullRequestsRelay};
 use ou_model_hooks::{DashboardUrl, ModelHookDeps};
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
@@ -1237,6 +1239,7 @@ pub fn register_model_hooks(
         (keys::DEFAULT_ENCRYPTION_SECRET, None),
         MonitorPlanCheck::off(),
         &ProjectLlmRelay::new(),
+        &LinkedPullRequestsRelay::new(),
     )
 }
 
@@ -1248,6 +1251,7 @@ fn register_model_hooks_inner(
     (encryption_secret, previous_encryption_secret): (&str, Option<String>),
     monitor_plans: MonitorPlanCheck,
     project_llm: &ProjectLlmRelay,
+    linked_pull_requests: &LinkedPullRequestsRelay,
 ) -> Result<(), HookRegistryError> {
     ou_model_hooks::register_model_hooks(registry, deps)?;
     let mut incidents = ou_domain_incidents::hooks::IncidentsHookDeps::new(deps.billing_enabled)
@@ -1298,13 +1302,31 @@ fn register_model_hooks_inner(
                 .clone()
                 .map(|cache| cache as Arc<dyn ou_cache::CacheBackend>),
         )
-        .with_dashboard_url(deps.dashboard_url.clone()),
+        .with_dashboard_url(deps.dashboard_url.clone())
+        // A pull request linked to a security case is read through the reader the server fills
+        // once its database service is built.
+        .with_linked_pull_requests(Arc::new(linked_pull_requests.clone())),
     )?;
     ou_auth::sso_hooks::register_sso_model_hooks(registry)?;
     register_telemetry_validation_hooks(registry, deps.postgres.clone())?;
     // Collector Configs: checked before they can reach a host, and versioned.
     ou_ingest::host_collector::register_model_hooks(registry)?;
     Ok(())
+}
+
+/// What reads a pull request linked to a security case (`LinkedPullRequestReader`): GitHub's as
+/// the OneUptime GitHub App, when this server is configured with one; GitLab's, Forgejo's and
+/// Gitea's through each repository's connection and the egress guard (`DataSourceEgressGuard`).
+fn linked_pull_request_reader(env: &EnvSource, service: &Arc<PgService>) -> LinkedPullRequestReader {
+    let block_private = crate::features::code_hosts_block_private_addresses(env, &mut Vec::new());
+    let reader = LinkedPullRequestReader::new(
+        Arc::clone(service),
+        Arc::new(GuardedTransport::new(block_private)),
+    );
+    match crate::features::github_app(env) {
+        Some(app) => reader.with_github_app(Arc::new(app)),
+        None => reader,
+    }
 }
 
 /// What the model hooks need beside the service, read from `env` and taken
@@ -1442,6 +1464,7 @@ impl AppDatabase {
         let mut hooks = PgHookRegistry::new();
         let workflow = workflow_hook_deps(env, &datastores.postgres);
         let project_llm = ProjectLlmRelay::new();
+        let linked_pull_requests = LinkedPullRequestsRelay::new();
         register_model_hooks_inner(
             &mut hooks,
             &deps,
@@ -1450,6 +1473,7 @@ impl AppDatabase {
             (&encryption_secret, previous_encryption_secret.clone()),
             MonitorPlanCheck::from_env(env, billing_enabled),
             &project_llm,
+            &linked_pull_requests,
         )?;
         if billing_enabled {
             let billing_service = Arc::new(BillingService::new(
@@ -1553,6 +1577,7 @@ impl AppDatabase {
             public_base_url,
         );
         workspace_messaging.fill(Arc::new(live_workspace_messaging));
+        linked_pull_requests.fill(Arc::new(linked_pull_request_reader(env, &service)));
         Ok(Self {
             config,
             service,

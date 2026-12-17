@@ -16,6 +16,7 @@ futures.workspace = true
 hex.workspace = true
 ou-admin = { version = "18.8.0", path = "../ou-admin" }
 ou-ai = { version = "18.8.0", path = "../ou-ai" }
+ou-code-host.workspace = true
 ou-analytics-api = { version = "18.8.0", path = "../ou-analytics-api" }
 ou-auth.workspace = true
 ou-base-api.workspace = true
