@@ -24,10 +24,23 @@ pub fn with(mut record: Value, changes: Value) -> Value {
     record
 }
 
+pub fn without(mut record: Value, keys: &[&str]) -> Value {
+    if let Some(record) = record.as_object_mut() {
+        for key in keys {
+            record.remove(*key);
+        }
+    }
+    record
+}
+
 pub fn iso(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 pub fn attribute<'a>(event: &'a NormalizedEvent, key: &str) -> Option<&'a str> {
     event.attributes.get(key).and_then(Value::as_str)
+}
+
+pub fn text_of<'a>(record: &'a Value, key: &str) -> &'a str {
+    record.get(key).and_then(Value::as_str).unwrap_or("")
 }

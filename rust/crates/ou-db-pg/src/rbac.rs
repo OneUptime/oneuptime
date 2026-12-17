@@ -1,15 +1,15 @@
 //! Multi-tenant RBAC, column ACLs, label & owned record scoping, per-record column
 //! withholding, billing/edition gates, and sort/query/create/update permission checks.
 
-use crate::labelled_references::{labelled_references, LabelJoin};
+use crate::labelled_references::{labelled_references, LabelJoin, LabelledReference};
 use crate::metadata::{
     current_user_column, find_column, find_link_table_relation, find_relation, find_table,
     is_excluded_for_read, is_owner_only_column, is_parent_read_optional, is_retired_column,
     is_server_owned_on_create, is_server_owned_on_update, join_table_columns,
     operational_wildcard_for, parent_access_rule, parent_list_rule, target_table_of,
-    BillingPlanGateRegistry, OwnerTableRegistry, ParentAccessRule, ParentListRule,
+    BillingPlanGateRegistry, OwnerTableEntry, OwnerTableRegistry, ParentAccessRule, ParentListRule,
 };
-use crate::owned_scope::{narrows_records, owned_records_condition};
+use crate::owned_scope::{has_owners, narrows_records, owned_records_condition, owned_through};
 use crate::props::{
     DatabaseRequestType, DbError, InteractionProps, PlanType, UserPermission,
     UserTenantAccessPermission, UserType,
@@ -293,8 +293,8 @@ fn carrying(kind: LabelJoin, label_ids: &[Uuid]) -> ScopePredicate {
 /// Node's `ReadPermission.addParentLabelBlockToQuery`: what a block with labels leaves of a model
 /// without labels of its own - the rows that belong to, or name, no record carrying one of
 /// `label_ids`. The parents of a list it is read through (an announcement's status pages) carry
-/// none of them; and each labelled record a row names by key (its parent among them) carries none,
-/// a row naming none there staying.
+/// none of them; and each labelled record a row names by key (its parent among them, and the
+/// resource whose telemetry it is) carries none, a row naming none there staying.
 fn blocked_labels_condition_for_unlabelled(
     table: &PgTableDescriptor,
     label_ids: &[Uuid],
@@ -302,19 +302,166 @@ fn blocked_labels_condition_for_unlabelled(
     let on_no_parent = labelled_parent_list(table)
         .map(|(list, labels)| label_condition(&list, vec![carrying(labels, label_ids)], false));
     let naming_none =
-        labelled_references(table)
-            .iter()
+        references_of(table)
+            .into_iter()
             .map(|reference| ScopePredicate::KeyLinkedToNoLabel {
                 column: reference.column.to_string(),
-                kinds: reference.kinds.clone(),
+                kinds: reference.kinds,
                 label_ids: label_ids.to_vec(),
             });
     on_no_parent.into_iter().chain(naming_none).collect()
 }
 
+/// The labelled records a row of `table` names ([`labelled_references`]), the key of a model read
+/// as the telemetry it came from weighed by every kind of resource that sends telemetry
+/// ([`telemetry_resource_kinds`]).
+fn references_of(table: &PgTableDescriptor) -> Vec<LabelledReference> {
+    let mut references = labelled_references(table).to_vec();
+    let Some((key, resources)) = telemetry_resource_kinds(table) else {
+        return references;
+    };
+    let kinds = resources.into_iter().map(|(_, labels)| labels);
+    match references.iter_mut().find(|reference| reference.column == key) {
+        Some(reference) => {
+            for kind in kinds {
+                if !reference.kinds.contains(&kind) {
+                    reference.kinds.push(kind);
+                }
+            }
+        }
+        None => references.push(LabelledReference {
+            column: key,
+            kinds: kinds.collect(),
+        }),
+    }
+    references
+}
+
+/// The key of a model read as the telemetry it came from (an exception group) that names the
+/// resource that sent it, and each kind of resource that sends telemetry, with where the kind's
+/// labels are. Each operation on such a model keeps to the resources the caller's grants and
+/// blocks for it reach, as every read of the telemetry itself does (Node's
+/// `TelemetryExceptionService.addExceptionScope`). `None` for every other model.
+fn telemetry_resource_kinds(
+    table: &PgTableDescriptor,
+) -> Option<(&'static str, Vec<(&'static str, LabelJoin)>)> {
+    let model = owned_through(table.table_name).filter(|model| model.includes_project_scope)?;
+    let kinds = OwnerTableRegistry::ALL
+        .iter()
+        .filter(|kind| kind.can_own_telemetry)
+        .filter_map(|kind| Some((kind.table_name, LabelJoin::of(find_table(kind.table_name)?)?)))
+        .collect();
+    Some((model.key, kinds))
+}
+
+/// What a caller whose grants on the metric catalogue reach some resources alone - by their labels,
+/// or by who owns them - reaches of it (Node's `MetricTypeService.addCatalogueScope`). A metric
+/// type names the services that report it, and no other resource that does: so whoever reaches a
+/// resource of any other kind reaches every metric type, since that resource may report any of
+/// them, and whoever reaches services alone reaches what one of them reports, and what no service
+/// does. `None` for every other model, for a grant over the project, and without a project.
+fn metric_catalogue_scope(
+    table: &PgTableDescriptor,
+    props: &InteractionProps,
+    op: DatabaseRequestType,
+    held: &HeldPermissions,
+) -> Option<ScopePredicate> {
+    let services = find_relation(table, "services").filter(|_| table.table_name == "MetricType")?;
+    let project_id = props
+        .normalized_tenant_id()
+        .and_then(|id| Uuid::parse_str(&id).ok())?;
+    let accepted = RbacEngine::table_permissions(table, op);
+    let grants = held.matching_allow_rows(accepted, None);
+    if grants.is_empty() || grants.iter().any(|row| row.is_project_wide()) {
+        return None;
+    }
+    let ids = |texts: &mut dyn Iterator<Item = &String>| -> Vec<Uuid> {
+        texts
+            .filter_map(|text| Uuid::parse_str(text.trim()).ok())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    };
+    let label_ids = ids(&mut grants
+        .iter()
+        .filter(|row| row.is_limited_to_labels())
+        .flat_map(|row| &row.label_ids));
+    let owned: Vec<_> = grants.iter().filter(|row| row.is_owned_scoped()).collect();
+    let team_ids = ids(&mut owned.iter().filter_map(|row| row.team_id.as_ref()));
+    let user_id = props
+        .user_id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id.trim()).ok());
+    let blocked_ids = held.matching_labelled_block_ids(accepted, None);
+
+    // The resources of a kind the grants reach, less those a block with labels takes away.
+    let reached = |kind: &OwnerTableEntry| -> Option<Vec<ScopePredicate>> {
+        let (join_table, source_fk, target_fk) = label_join_of(find_table(kind.table_name)?)?;
+        let mut by = vec![ScopePredicate::HasAnyLabel {
+            join_table: join_table.clone(),
+            source_fk: source_fk.clone(),
+            target_fk: target_fk.clone(),
+            label_ids: label_ids.clone(),
+        }];
+        if !owned.is_empty() {
+            by.push(ScopePredicate::OwnedByGrant {
+                owner_user_table: kind.owner_user_table.to_string(),
+                owner_team_table: kind.owner_team_table.to_string(),
+                fk_column: kind.fk_column.to_string(),
+                user_id,
+                grant_team_ids: team_ids.clone(),
+            });
+        }
+        let mut reached = vec![ScopePredicate::Or(by)];
+        if !blocked_ids.is_empty() {
+            reached.push(ScopePredicate::NotHasAnyLabel {
+                join_table,
+                source_fk,
+                target_fk,
+                label_ids: blocked_ids.clone(),
+            });
+        }
+        Some(reached)
+    };
+
+    let join_table = services.join_table?.to_string();
+    let (source_fk, service_fk) = join_table_columns(table, services);
+    let mut reaches = vec![ScopePredicate::LinkedToNothing {
+        join_table: join_table.clone(),
+        source_fk: source_fk.clone(),
+    }];
+    for kind in OwnerTableRegistry::ALL
+        .iter()
+        .filter(|kind| kind.can_own_telemetry)
+    {
+        let Some(predicates) = reached(kind) else {
+            continue;
+        };
+        reaches.push(match kind.table_name == services.target_table {
+            true => ScopePredicate::ParentListReadable {
+                join_table: join_table.clone(),
+                child_fk: source_fk.clone(),
+                parent_fk: service_fk.clone(),
+                parent_table: kind.table_name.to_string(),
+                parent_predicates: predicates,
+                on_one: true,
+                is_live: true,
+            },
+            false => ScopePredicate::ProjectHasRecord {
+                table: kind.table_name.to_string(),
+                project_id,
+                predicates,
+            },
+        });
+    }
+    Some(ScopePredicate::Or(reaches))
+}
+
 /// Node's `ReadPermission.getGrantedLabelsCondition`: what a grant limited to `label_ids` reaches
 /// of a model without labels of its own - the rows that name no labelled record at all, and those
-/// of which one record they belong to or name carries one of the labels, whichever it is.
+/// of which one record they belong to or name carries one of the labels, whichever it is. The
+/// telemetry of a resource (an exception group) is reached through the resource that sent it
+/// alone (Node's `TelemetryExceptionService.addExceptionScope`).
 ///
 /// `None` for a model whose rows name no labelled record (`IncidentState`, `IncidentSeverity`,
 /// `AlertState`, `AlertSeverity`, `MonitorStatus`, the note templates): they are about none of
@@ -323,6 +470,17 @@ fn granted_labels_condition_for_unlabelled(
     table: &PgTableDescriptor,
     label_ids: &[Uuid],
 ) -> Option<ScopePredicate> {
+    if let Some((key, resources)) = telemetry_resource_kinds(table) {
+        let branches = resources
+            .into_iter()
+            .map(|(parent_table, labels)| ScopePredicate::ParentReadable {
+                child_fk_column: key.to_string(),
+                parent_table: parent_table.to_string(),
+                parent_predicates: vec![carrying(labels, label_ids)],
+            })
+            .collect();
+        return Some(ScopePredicate::Or(branches));
+    }
     let references = labelled_references(table);
     let list = labelled_parent_list(table);
     if references.is_empty() && list.is_none() {
@@ -675,6 +833,68 @@ impl ColumnWithholdingPlan {
                 }
             }
         }
+    }
+}
+
+/// What a caller reads a table's records by, which a column read by fewer of their permissions is
+/// weighed against.
+struct ColumnReach<'a> {
+    /// The rows that let the caller read the records.
+    record_rows: Vec<&'a UserPermission>,
+    /// Whether a permission every caller holds reads the records too.
+    is_read_by_everyone: bool,
+    /// Whether the records carry labels of their own.
+    has_labels: bool,
+    /// Whether a read by a grant scoped to Owned reaches every record: a model without owners, or
+    /// one other records are set up with.
+    owned_reads_every_record: bool,
+    /// Who may change the records, of a model whose records have owners.
+    owners_change_by: &'static [&'static str],
+}
+
+impl<'a> ColumnReach<'a> {
+    fn of(table: &PgTableDescriptor, held: &'a HeldPermissions) -> Self {
+        let read = DatabaseRequestType::Read;
+        let readers = RbacEngine::table_permissions(table, read);
+        Self {
+            record_rows: held.matching_allow_rows(readers, operational_wildcard_for(table, read)),
+            is_read_by_everyone: readers.iter().any(|&reader| {
+                matches!(reader, "Public" | "CurrentUser")
+                    && held.allowed_project_wide.contains(reader)
+            }),
+            has_labels: label_join_of(table).is_some(),
+            owned_reads_every_record: !narrows_records(table, read),
+            owners_change_by: if has_owners(table) {
+                RbacEngine::table_permissions(table, DatabaseRequestType::Update)
+            } else {
+                &[]
+            },
+        }
+    }
+
+    /// Whether `granting`, the rows that let the caller read a column its `readers` read, read it
+    /// on every record the caller reads - so nothing is left out of any
+    /// (Node's `AccessControlPermission.getColumnsKeptToLabels` and `OwnedScopePermission
+    /// .getColumnsKeptToOwners`):
+    ///
+    /// - a grant scoped to Owned that reads every record reads its columns there too, but for the
+    ///   ones only those who may change the record read (a probe's key), which keep to its owners;
+    /// - a record without labels of its own has none to weigh a grant by: it is read by the records
+    ///   it names, and every grant that reads it there reads the column too.
+    fn reads_wherever_the_record_is(&self, readers: &[&str], granting: &[&UserPermission]) -> bool {
+        let is_kept_to_owners = self.owned_reads_every_record
+            && granting.iter().all(|row| row.is_owned_scoped())
+            && !self.owners_change_by.is_empty()
+            && readers
+                .iter()
+                .all(|reader| self.owners_change_by.contains(reader));
+        if is_kept_to_owners {
+            return false;
+        }
+        (self.owned_reads_every_record && granting.iter().any(|row| row.is_owned_scoped()))
+            || (!self.has_labels
+                && !self.is_read_by_everyone
+                && self.record_rows.iter().all(|row| granting.contains(row)))
     }
 }
 
@@ -1648,6 +1868,7 @@ impl RbacEngine {
         let mut predicates = Vec::new();
         let accepted = Self::table_permissions(table, op);
         let wildcard = operational_wildcard_for(table, op);
+        predicates.extend(metric_catalogue_scope(table, props, op, held));
 
         // If table has an access_control_column (e.g. "labels"), resolve its join table
         let label_join = label_join_of(table);
@@ -2087,6 +2308,7 @@ impl RbacEngine {
             caller_user_id: props.user_id.clone(),
             ..ColumnWithholdingPlan::default()
         };
+        let reach = ColumnReach::of(table, held);
 
         for (key, val) in select {
             if val == &Value::Bool(false) || val.is_null() || is_retired_column(table, key) {
@@ -2144,7 +2366,10 @@ impl RbacEngine {
             });
             let col_project_wide = col_global_wide || matching.iter().any(|r| r.is_project_wide());
 
-            if !col_project_wide && !matching.is_empty() {
+            if !col_project_wide
+                && !matching.is_empty()
+                && !reach.reads_wherever_the_record_is(&col_perms, &matching)
+            {
                 let mut label_ids = BTreeSet::new();
                 let mut owner_team_ids = BTreeSet::new();
                 let mut has_owned = false;
