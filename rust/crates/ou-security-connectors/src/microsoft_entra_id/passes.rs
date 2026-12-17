@@ -40,6 +40,8 @@ const FIRST_CONTENT: &str =
     "Microsoft makes the first records of a new subscription available within 12 hours.";
 const UNORDERED: &str =
     "Microsoft Graph lists them newest first, so this run cannot name a point to resume from.";
+const UNSUBSCRIBED: &str =
+    "A Microsoft 365 content type could not be subscribed to and was not read.";
 
 pub(super) const AUDIT_CHECK: (&str, &str) =
     ("read-microsoft-365", "Read the Microsoft 365 audit log");
@@ -458,13 +460,11 @@ impl Read<'_> {
             kept["subscriptionsStarted"] = audit.subscribed.join(", ").into();
         }
         self.details.insert("microsoft365".to_owned(), kept);
-        self.result
-            .warnings
-            .extend(audit.unreadable.iter().map(|why| {
-            format!(
-                "A Microsoft 365 content type could not be subscribed to and was not read. {why}"
-            )
-        }));
+        let unsubscribed = audit
+            .unreadable
+            .iter()
+            .map(|why| format!("{UNSUBSCRIBED} {why}"));
+        self.result.warnings.extend(unsubscribed);
 
         let made = |status, said: String| {
             ConnectorCheck::new(AUDIT_CHECK.0, AUDIT_CHECK.1, status, started, said)
