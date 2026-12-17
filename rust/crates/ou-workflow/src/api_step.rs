@@ -44,8 +44,8 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_http_kit::{
-    classify_ip, is_forbidden_hostname, send_pinned_request, AddressTier, BoundedResponse,
-    HttpClientError, RetryConfig, SsrfPolicy, WEBHOOK_PRIVATE_NETWORK_HINT,
+    classify_ip, is_forbidden_hostname, is_private_hostname, send_pinned_request, AddressTier,
+    BoundedResponse, HttpClientError, RetryConfig, SsrfPolicy, WEBHOOK_PRIVATE_NETWORK_HINT,
 };
 use serde_json::{json, Map, Value};
 use url::{form_urlencoded, Host, Url};
@@ -332,6 +332,7 @@ async fn checked_target(url: &Url, ctx: &ComponentRunContext<'_>) -> Result<Vec<
         let tier = match literal {
             _ if is_forbidden_hostname(host) => AddressTier::Forbidden,
             Some(ip) => tier_of(policy, ip),
+            None if is_private_hostname(host) => AddressTier::Private,
             None => AddressTier::Public,
         };
         if let Some(refusal) = ssrf_refusal(policy, tier, "points to") {

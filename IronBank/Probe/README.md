@@ -5,31 +5,38 @@ uptime and API monitoring, status pages, incident management, on-call
 scheduling, logs, metrics and traces in one place.
 
 This image is OneUptime's monitoring probe. It runs HTTP, TCP, ping, SSL, DNS,
-SQL Server and synthetic (browser) monitors, from wherever it is deployed, and
-reports to your OneUptime. It is the image every OneUptime release publishes
-on Docker Hub as `oneuptime/probe`, on Iron Bank's Debian 12 image. It is
-licensed under the Apache License 2.0 ([LICENSE](LICENSE)); it also contains
-Microsoft's ODBC Driver 18 for SQL Server, under Microsoft's license.
+SQL Server and other monitors from wherever it is deployed, and reports to your
+OneUptime. It is the image every OneUptime release publishes on Docker Hub as
+`oneuptime/probe`, on Iron Bank's Debian 12 image. It is licensed under the
+Apache License 2.0 ([LICENSE](LICENSE)).
+
+Synthetic (browser) monitors run in a separate image, `oneuptime/browser-runner`,
+beside the probe. That image has no Iron Bank project yet, so a probe from this
+image runs every other kind of monitor.
 
 ## How it is built
 
-The Dockerfile copies out of the release's image, which
+The Dockerfile copies three things out of the release's image, which
 `hardening_manifest.yaml` pins by digest:
-- the probe in `/usr/src`;
-- the Chromium and Firefox builds Playwright downloaded;
-- the synthetic monitors' native helpers;
-- the Node.js that runs it all.
+- the probe, `/usr/local/bin/oneuptime`, one Rust binary;
+- its health check, `/usr/local/bin/oneuptime-healthcheck`;
+- the CA certificates the release trusts, `/usr/local/share/ca-certificates`.
 
 These go onto Iron Bank's Debian 12 image, the Debian the release is built on.
-It then installs the release's Debian packages, the browsers' libraries
-(Playwright names them) and Microsoft's ODBC driver, whose package
-`hardening_manifest.yaml` pins by checksum. It sets the release's environment,
-entrypoint (`tini`) and start command. The source is
+The Dockerfile then installs the Debian packages the release keeps:
+- `dnsutils`, `fping`, `iputils-ping` and `traceroute`, for the network checks;
+- `krb5-user` and `libgssapi-krb5-2`, which SQL Server monitors use to sign in
+  with Windows Integrated Authentication (Kerberos);
+- `ca-certificates`, `libcap2-bin`.
+
+It sets the release's environment, entrypoint (`/usr/local/bin/oneuptime`), start
+command (`--role probe`) and health check. The source is
 [IronBank/Probe](https://github.com/OneUptime/oneuptime/tree/main/IronBank/Probe)
 in OneUptime's repository.
 
-The container runs as root, as the release's does: ping, fping, traceroute
-and tcpdump open raw sockets.
+The container runs as user and group 65532 (`nonroot`), as the release's does.
+`ping` keeps the `cap_net_raw` file capability, so ping monitors work without
+root.
 
 ## Running it
 
