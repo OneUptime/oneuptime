@@ -3,7 +3,7 @@
 //! at the last full week's pace, the days that cost far more than usual, and the months ahead
 //! as forecast.
 
-use super::words::{from_day, locale_order, round_cents, round_cost, to_day, to_month};
+use super::words::{from_day, locale_order, round_cost, to_day, to_month};
 use chrono::{Datelike, Duration, NaiveDate};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
