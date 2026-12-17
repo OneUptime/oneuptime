@@ -35,6 +35,17 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
+/// A feed item, as its row says it: its type, its words, its cause, its colour, who made the
+/// change and when.
+type FeedItem = (
+    String,
+    String,
+    Option<String>,
+    String,
+    Option<Uuid>,
+    Option<DateTime<Utc>>,
+);
+
 const JOB: &str = "MonitorStatusTimeline:FollowUpStatusChanges";
 
 /// The messages posted to records' channels, one at a time and together.
@@ -331,14 +342,7 @@ async fn a_status_change_is_filed_in_the_feed_and_posted_led_by_whoever_made_it(
         "🔴 Changed Monitor **[API \\*prod\\*](https://app.example.com/dashboard/{}/monitors/{}) State** to **Offline**",
         seeded.project, seeded.monitor
     );
-    let feed: Vec<(
-        String,
-        String,
-        Option<String>,
-        String,
-        Option<Uuid>,
-        Option<DateTime<Utc>>,
-    )> = sqlx::query_as(
+    let feed: Vec<FeedItem> = sqlx::query_as(
         r#"SELECT "monitorFeedEventType", "feedInfoInMarkdown", "moreInformationInMarkdown",
                       "displayColor", "userId", "postedAt"
                FROM "MonitorFeed" WHERE "monitorId" = $1"#,

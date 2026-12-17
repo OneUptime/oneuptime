@@ -8,6 +8,17 @@ use ou_workers::execution::JobDeadline;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+/// A status row, as it says it: its monitor, its status, when it starts and ends, whether the
+/// owners were told, and its cause.
+type StatusRow = (
+    Uuid,
+    Uuid,
+    DateTime<Utc>,
+    Option<DateTime<Utc>>,
+    bool,
+    Option<String>,
+);
+
 const JOB: &str = "Monitor:KeepCurrentStateConsistent";
 
 struct Project {
@@ -223,14 +234,7 @@ async fn a_monitor_with_no_status_timeline_left_gets_its_current_status_back() -
 
     let result = run_job(&deps, JOB, JobDeadline::none()).await?;
     assert_eq!(result.records_processed, 2, "{}", result.summary);
-    let restored: Vec<(
-        Uuid,
-        Uuid,
-        DateTime<Utc>,
-        Option<DateTime<Utc>>,
-        bool,
-        Option<String>,
-    )> = sqlx::query_as(
+    let restored: Vec<StatusRow> = sqlx::query_as(
         r#"SELECT "monitorId", "monitorStatusId", "startsAt", "endsAt",
                       "isOwnerNotified", "rootCause"
                FROM "MonitorStatusTimeline"
