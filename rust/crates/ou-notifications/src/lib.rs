@@ -50,8 +50,8 @@ pub mod workspace_bot_posts;
 pub mod workspace_connection;
 pub mod workspace_message_time;
 pub mod workspace_messaging;
-pub mod workspace_posted_messages;
 pub mod workspace_people;
+pub mod workspace_posted_messages;
 pub mod workspace_refusal;
 pub mod workspace_user_groups;
 
