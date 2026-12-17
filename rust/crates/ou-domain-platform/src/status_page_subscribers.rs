@@ -29,7 +29,7 @@ use bytes::Bytes;
 use chrono::{DateTime, Duration, Utc};
 use http::Method;
 use ou_cache::LocalCacheBackend;
-use ou_config::EnvSource;
+use ou_config::{ConfigWarning, EnvSource};
 use ou_crypto::timing_safe_equal;
 use ou_db_pg::{
     AuditEvent, PgService, PgServiceConfig, RealtimeEvent, SqlxPgExecutor, WorkflowTriggerEvent,
@@ -56,10 +56,7 @@ use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, CallAndSmsGatewayClient, CallAndSmsGatewayEvent,
     GatewayPayloadInput, TwilioClient,
 };
-use ou_security::subscriber_messages::{
-    phone_line, webhook_address, SubscriberMessageChannel, SubscriberMessageContact,
-    SubscriberMessageKind, SubscriberMessagePermit, SubscriberMessageRefusal,
-};
+use ou_security::subscriber_messages::{phone_line, webhook_address};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -90,12 +87,100 @@ pub const SUPPORTED_LANGUAGES: &[&str] = &[
     "hi", "fa", "ar",
 ];
 
+/// `Number.MAX_SAFE_INTEGER`: the largest limit Node reads.
+const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
+
+/// How many sign-ups and manage links one client address and one contact
+/// may ask for (Node's `PublicMessageRateLimit`, `#14400`): each kind
+/// counted on its own, per client in `client_window_secs` and per contact in
+/// `contact_window_secs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubscriberMessageLimits {
+    /// `PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS` (a quarter of an hour).
+    pub client_window_secs: u64,
+    /// `PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS` (an hour).
+    pub contact_window_secs: u64,
+    /// Sign-ups (`POST /status-page/subscribe`): per client
+    /// (`PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP`, 60) and per
+    /// contact (`..._SIGN_UPS_PER_CONTACT`, 10).
+    pub sign_ups: (u64, u64),
+    /// Manage links (`POST /status-page/manage-subscription`): per client
+    /// (`PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_IP`, 30) and
+    /// per contact (`..._MANAGE_LINKS_PER_CONTACT`, 5): a person who lost the
+    /// link asks once or twice.
+    pub manage_links: (u64, u64),
+}
+
+impl Default for SubscriberMessageLimits {
+    fn default() -> Self {
+        Self {
+            client_window_secs: 15 * 60,
+            contact_window_secs: 60 * 60,
+            sign_ups: (60, 10),
+            manage_links: (30, 5),
+        }
+    }
+}
+
+impl SubscriberMessageLimits {
+    /// The limits `env` sets, each a whole number of 1 or more, else its
+    /// default with a warning.
+    pub fn from_env(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> Self {
+        let defaults = Self::default();
+        let mut read = |name: &str, default: u64| {
+            let key = format!("PUBLIC_MESSAGE_RATE_LIMIT_{name}");
+            let fallback = i64::try_from(default).unwrap_or(MAX_SAFE_INTEGER);
+            let value = env.parse_int(&key, fallback, Some(1), Some(MAX_SAFE_INTEGER), warnings);
+            u64::try_from(value).unwrap_or(default)
+        };
+        Self {
+            client_window_secs: read("WINDOW_SECONDS", defaults.client_window_secs),
+            contact_window_secs: read("PER_CONTACT_WINDOW_SECONDS", defaults.contact_window_secs),
+            sign_ups: (
+                read("STATUS_PAGE_SIGN_UPS_PER_IP", defaults.sign_ups.0),
+                read("STATUS_PAGE_SIGN_UPS_PER_CONTACT", defaults.sign_ups.1),
+            ),
+            manage_links: (
+                read("STATUS_PAGE_MANAGE_LINKS_PER_IP", defaults.manage_links.0),
+                read(
+                    "STATUS_PAGE_MANAGE_LINKS_PER_CONTACT",
+                    defaults.manage_links.1,
+                ),
+            ),
+        }
+    }
+
+    /// What a kind may be asked for: per client, per contact.
+    fn of(&self, kind: SubscriberMessageKind) -> (u64, u64) {
+        match kind {
+            SubscriberMessageKind::SignUp => self.sign_ups,
+            SubscriberMessageKind::ManageLink => self.manage_links,
+        }
+    }
+}
+
+/// What a subscriber endpoint sends, as its counts know it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SubscriberMessageKind {
+    /// A sign-up's confirmation.
+    SignUp,
+    /// The links to manage a subscription.
+    ManageLink,
+}
+
+impl SubscriberMessageKind {
+    /// Its name in the keys of its counts.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::SignUp => "status-page-sign-up",
+            Self::ManageLink => "status-page-manage-subscription",
+        }
+    }
+}
+
 /// Error messages matching legacy Node `StatusPageSubscriberService.ts`.
 pub const ONE_CONTACT_PER_SIGN_UP_MESSAGE: &str = "Please subscribe with one contact at a time.";
 pub const ALREADY_SUBSCRIBED_MESSAGE: &str = "You are already subscribed to this status page.";
-/// What an address that is not one mailbox is refused with
-/// (`PUBLIC_MESSAGE_ONE_EMAIL_ADDRESS_MESSAGE`).
-const ONE_EMAIL_ADDRESS_MESSAGE: &str = "Please enter one email address.";
 pub const UNSUPPORTED_SUBSCRIBER_LANGUAGE_MESSAGE: &str = "Unsupported subscriber language.";
 pub const CONFIRMATION_LINK_EXPIRED_MESSAGE: &str =
     "This confirmation link has expired. Please subscribe again.";
@@ -780,20 +865,6 @@ impl SubscriberContact {
             Self::Webhook(w) => is_same_url(existing.subscriber_webhook.as_deref(), w),
         }
     }
-
-    /// The contact its messages are counted for (`getSignUpContacts`).
-    fn counted_as(&self) -> Result<SubscriberMessageContact, PlatformError> {
-        use SubscriberMessageChannel as Channel;
-        Ok(match self {
-            Self::Email(address) => mailbox_contact(address)?,
-            Self::Phone(number) => SubscriberMessageContact::phone(number),
-            Self::Slack { url, .. } => SubscriberMessageContact::webhook(Channel::Slack, url),
-            Self::Teams { url, .. } => {
-                SubscriberMessageContact::webhook(Channel::MicrosoftTeams, url)
-            }
-            Self::Webhook(url) => SubscriberMessageContact::webhook(Channel::Webhook, url),
-        })
-    }
 }
 
 /// Whether `stored` is the phone `number` is, however either is written
@@ -1097,34 +1168,53 @@ fn resolve_status_page_logo_url(
     }
 }
 
-/// Counts the message a visitor is about to have sent to `contact`, and refuses one too many.
-async fn may_send(
+/// Enforces `PublicMessageRateLimit` style per-IP and per-contact rate
+/// limits on subscriber endpoints using `state.rate_limit_store`, as
+/// `state.config.subscriber_message_limits` sets them for `kind`.
+async fn enforce_subscriber_rate_limit(
     state: &PlatformDomainState,
-    headers: &RequestHeaders,
     kind: SubscriberMessageKind,
-    contact: &SubscriberMessageContact,
-) -> Result<SubscriberMessagePermit, PlatformError> {
-    let limits = &state.subscriber_message_limits;
-    let outcome = limits.assert_may_send(headers.client_ip(), kind, contact);
-    outcome.await.map_err(|refusal| match refusal {
-        SubscriberMessageRefusal::TooMany {
-            message,
-            retry_after_seconds,
-        } => PlatformError::TooManyRequests {
-            message,
-            retry_after_secs: retry_after_seconds,
-        },
-        SubscriberMessageRefusal::NotNow { message } => PlatformError::ServiceUnavailable {
-            message: message.to_string(),
-            retry_after_secs: None,
-        },
-    })
-}
-
-/// An email address as the contact its messages are counted for: one mailbox.
-fn mailbox_contact(address: &str) -> Result<SubscriberMessageContact, PlatformError> {
-    SubscriberMessageContact::email(address)
-        .ok_or_else(|| PlatformError::BadData(ONE_EMAIL_ADDRESS_MESSAGE.to_string()))
+    client_ip: Option<&str>,
+    contact_canonical: &str,
+) -> Result<(), PlatformError> {
+    let limits = state.config.subscriber_message_limits;
+    let (per_client, per_contact) = limits.of(kind);
+    let kind = kind.as_str();
+    let ip_segment = client_ip
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("unknown");
+    let client_key = format!("public-msg:{kind}:client:{ip_segment}");
+    if let Ok(count) = state
+        .rate_limit_store
+        .increment_by(&client_key, 1, limits.client_window_secs)
+        .await
+    {
+        if count > per_client {
+            return Err(PlatformError::TooManyRequests {
+                message: "Too many subscription requests. Please try again later.".to_string(),
+                retry_after_secs: limits.client_window_secs,
+            });
+        }
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(contact_canonical.trim().to_ascii_lowercase().as_bytes());
+    let contact_hash = hex::encode(hasher.finalize());
+    let contact_key = format!("public-msg:{kind}:contact:{contact_hash}");
+    if let Ok(count) = state
+        .rate_limit_store
+        .increment_by(&contact_key, 1, limits.contact_window_secs)
+        .await
+    {
+        if count > per_contact {
+            return Err(PlatformError::TooManyRequests {
+                message: "Too many subscription requests for this contact. Please try again later."
+                    .to_string(),
+                retry_after_secs: limits.contact_window_secs,
+            });
+        }
+    }
+    Ok(())
 }
 
 fn read_resource_ids(body: &Value, key: &str) -> Vec<String> {
@@ -1336,21 +1426,14 @@ pub(crate) async fn subscribe(
         }
     }
 
-    // Counted before anything is looked up, so a refusal says nothing about who is subscribed;
-    // a sign-up that ends with nothing sent gives its contact the count back.
-    let counted_as = contact.counted_as()?;
-    let permit = may_send(&state, &headers, SubscriberMessageKind::SignUp, &counted_as).await?;
-    let created = create_from_sign_up(&state, page, policy, contact, language, body).await;
-    if created.is_err() {
-        state.subscriber_message_limits.give_back(permit).await;
-    }
-    created
+    create_from_sign_up(&state, &headers, page, policy, contact, language, body).await
 }
 
 /// The subscription a visitor's sign-up makes (`createFromStatusPageSignUp`), and what it is
 /// sent.
 async fn create_from_sign_up(
     state: &Arc<PlatformDomainState>,
+    headers: &RequestHeaders,
     page: StatusPageRecord,
     policy: StatusPageSubscriberPolicy,
     contact: SubscriberContact,
@@ -1435,6 +1518,17 @@ async fn create_from_sign_up(
         .get("isSubscribedToAllEventTypes")
         .and_then(Value::as_bool)
         .unwrap_or(event_types.is_empty());
+
+    // Enforce per-IP & per-contact rate limits after validation/duplicate checks so
+    // rejected inputs never burn a contact's allowance (`PublicMessageRateLimit`).
+    let contact_key = format!("{}:{}", contact.channel(), contact.destination());
+    enforce_subscriber_rate_limit(
+        state,
+        SubscriberMessageKind::SignUp,
+        headers.client_ip(),
+        &contact_key,
+    )
+    .await?;
 
     let subscriber_id = Uuid::new_v4().to_string();
     let unsubscribe_token = ou_crypto::generate_password_salt();
@@ -1635,28 +1729,23 @@ pub(crate) async fn manage_subscription(
         ));
     }
 
-    // Every request for a link is counted before anything is looked up: whether or not a
-    // subscription matches, so a refusal says nothing about who is subscribed.
-    let counted_as = {
-        use SubscriberMessageChannel as Channel;
-        let workspace =
-            |channel, name: &str| SubscriberMessageContact::workspace(channel, &page.id, name);
-        if let Some(address) = &email {
-            mailbox_contact(address)?
-        } else if let Some(number) = &phone {
-            SubscriberMessageContact::phone(number)
-        } else if let Some(name) = &slack_ws {
-            workspace(Channel::Slack, name)
-        } else if let Some(name) = &teams_ws {
-            workspace(Channel::MicrosoftTeams, name)
-        } else {
-            let url = webhook.as_deref().unwrap_or_default();
-            SubscriberMessageContact::webhook(Channel::Webhook, url)
-        }
-    };
-    let kind = SubscriberMessageKind::ManageLink;
-    // Counted for good, sent or not: giving a count back would tell who is subscribed.
-    let _counted = may_send(&state, &headers, kind, &counted_as).await?;
+    // Rate-limit BEFORE looking up subscriptions so rate limits never reveal
+    // whether an address/contact is subscribed (`PublicMessageRateLimit`).
+    let contact_for_limit = email
+        .as_deref()
+        .map(|v| format!("email:{v}"))
+        .or_else(|| phone.as_deref().map(|v| format!("sms:{v}")))
+        .or_else(|| slack_ws.as_deref().map(|v| format!("slack:{v}")))
+        .or_else(|| teams_ws.as_deref().map(|v| format!("teams:{v}")))
+        .or_else(|| webhook.as_deref().map(|v| format!("webhook:{v}")))
+        .unwrap_or_default();
+    enforce_subscriber_rate_limit(
+        &state,
+        SubscriberMessageKind::ManageLink,
+        headers.client_ip(),
+        &contact_for_limit,
+    )
+    .await?;
 
     let subscribers = state.store.list_subscribers_full(&page.id).await?;
     let matched: Vec<StatusPageSubscriberFull> = subscribers

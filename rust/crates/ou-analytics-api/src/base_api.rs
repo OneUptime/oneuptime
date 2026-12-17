@@ -241,6 +241,11 @@ async fn handle_get_list(
     )?;
 
     bind_post_auth_read_query(&state, &caller, table, &mut query).await?;
+    if table.table_name == "MetricItemV3" && looks_for_exemplars(&query) {
+        // Attributes have no index, and most metrics never carry an exemplar: the host's or
+        // cluster's own key column keeps the scan to its rows, and changes none of the answer.
+        query = MetricRollupRouter::with_raw_entity_key_prune(&query).0;
+    }
 
     // When a non-admin omits `select` (and `groupBy`), project only columns
     // the caller may read so denied columns (e.g. `retentionDate`) are never leaked.
@@ -1763,6 +1768,17 @@ fn list_csv_response(csv: String) -> Response {
         csv,
     )
         .into_response()
+}
+
+/// Whether a list of metrics asks for its exemplars: the rows that name a trace
+/// (`MetricService.isExemplarListQuery`).
+fn looks_for_exemplars(query: &Map<String, Value>) -> bool {
+    query.get("traceId").is_some_and(|filter| {
+        filter.get("_type").and_then(Value::as_str) == Some("NotEqual")
+            && filter
+                .get("value")
+                .is_none_or(|value| value.is_null() || value.as_str() == Some(""))
+    })
 }
 
 /// Runs post-authorization analytics query rewrites (`#14251`):

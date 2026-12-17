@@ -5,7 +5,7 @@ use crate::live_data_source::{clickhouse_config_from_settings, LiveDataSourceExe
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::not_served::NotServed;
 use crate::security_connections::SecurityConnections;
-use crate::status_page_subscribers::LiveSubscriberNotifier;
+use crate::status_page_subscribers::{LiveSubscriberNotifier, SubscriberMessageLimits};
 use crate::topology::{
     evaluate_collection_page, evaluate_collection_search, evaluate_entity,
     evaluate_entity_all_time, evaluate_entity_all_time_connections, evaluate_entity_connections,
@@ -32,7 +32,7 @@ use ou_db_pg::{
 };
 use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_notifications::email_service::MailService;
-use ou_security::subscriber_messages::{SubscriberMessageLimitConfig, SubscriberMessageLimits};
+use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
 use ou_security::{
     CaptchaVerifier, ClientIpResolver, FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore,
     OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig, PublicDashboardRateLimit,
@@ -210,6 +210,9 @@ pub struct PlatformConfig {
     pub subscription_plans: Vec<SubscriptionPlan>,
     /// hCaptcha verifier (`CAPTCHA_ENABLED` + `CAPTCHA_SECRET_KEY`).
     pub captcha: CaptchaVerifier,
+    /// How many sign-ups and manage links a client and a contact may ask
+    /// for (`PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_*`).
+    pub subscriber_message_limits: SubscriberMessageLimits,
     /// How many checked monitors a project on the Free plan may have
     /// (`ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN`, 10).
     pub free_plan_active_monitor_limit: u64,
@@ -243,6 +246,7 @@ impl Default for PlatformConfig {
             clickhouse: None,
             subscription_plans: Vec::new(),
             captcha: CaptchaVerifier::new(false, None),
+            subscriber_message_limits: SubscriberMessageLimits::default(),
             free_plan_active_monitor_limit: 10,
             blocks_private_addresses: true,
         }
@@ -312,6 +316,7 @@ impl PlatformConfig {
             )),
             subscription_plans: subscription_plans_from_env(env),
             captcha: CaptchaVerifier::from_env(env),
+            subscriber_message_limits: SubscriberMessageLimits::from_env(env, warnings),
             free_plan_active_monitor_limit: free_plan_active_monitor_limit_from_env(env),
             blocks_private_addresses: blocks_private_addresses_from_env(env, is_billing_enabled),
             ..Self::default()
@@ -4211,8 +4216,6 @@ pub struct PlatformDomainState {
     pub calendar_rate_limit: OnCallCalendarFeedRateLimit,
     /// Public dashboard rate limiter (`ou-security`).
     pub public_dashboard_rate_limit: PublicDashboardRateLimit,
-    /// What the messages a status page sends to a contact its visitors name are counted by.
-    pub subscriber_message_limits: SubscriberMessageLimits,
     /// Optional production mail service for form follow-ups and notifications.
     pub mail_service: Option<Arc<MailService>>,
     /// Render concurrency semaphore (`RENDER_CONCURRENCY = 4`).
@@ -4266,6 +4269,11 @@ pub struct PlatformDomainState {
     /// OneUptime AI's conversion of an imported dashboard's query; `None` on
     /// a server without OneUptime AI, where the route refuses as not served.
     pub import_query_converter: Option<Arc<dyn ImportQueryConverter>>,
+    /// What keeps the on-call user groups (Slack user groups, Microsoft Teams
+    /// tags) in step, for the schedule page's card: the server's, with its
+    /// Microsoft Teams app and its locks in Valkey; where none is set, one
+    /// made from the store's database for each request.
+    pub workspace_user_groups: Option<Arc<WorkspaceUserGroupSync>>,
 }
 
 impl fmt::Debug for PlatformDomainState {
@@ -4316,12 +4324,8 @@ impl PlatformDomainState {
                 OnCallCalendarFeedRateLimitConfig::default(),
             ),
             public_dashboard_rate_limit: PublicDashboardRateLimit::new(
-                rl_store.clone(),
-                PublicDashboardRateLimitConfig::default(),
-            ),
-            subscriber_message_limits: SubscriberMessageLimits::new(
                 rl_store,
-                SubscriberMessageLimitConfig::default(),
+                PublicDashboardRateLimitConfig::default(),
             ),
             mail_service: None,
             calendar_render_semaphore: Arc::new(Semaphore::new(concurrency)),
@@ -4341,6 +4345,7 @@ impl PlatformDomainState {
             security_connections: None,
             receiving_coverage,
             import_query_converter: None,
+            workspace_user_groups: None,
         }
     }
 
@@ -4490,12 +4495,8 @@ impl PlatformDomainState {
             store.clone(),
             OnCallCalendarFeedRateLimitConfig::from_env(env),
         );
-        self.public_dashboard_rate_limit = PublicDashboardRateLimit::new(
-            store.clone(),
-            PublicDashboardRateLimitConfig::from_env(env),
-        );
-        self.subscriber_message_limits =
-            SubscriberMessageLimits::new(store, SubscriberMessageLimitConfig::from_env(env));
+        self.public_dashboard_rate_limit =
+            PublicDashboardRateLimit::new(store, PublicDashboardRateLimitConfig::from_env(env));
         self
     }
 
@@ -4523,6 +4524,12 @@ impl PlatformDomainState {
     /// Attaches OneUptime AI's conversion of an imported dashboard's query.
     pub fn with_import_query_converter(mut self, converter: Arc<dyn ImportQueryConverter>) -> Self {
         self.import_query_converter = Some(converter);
+        self
+    }
+
+    /// Keeps the on-call user groups in step through `engine`.
+    pub fn with_workspace_user_groups(mut self, engine: Arc<WorkspaceUserGroupSync>) -> Self {
+        self.workspace_user_groups = Some(engine);
         self
     }
 

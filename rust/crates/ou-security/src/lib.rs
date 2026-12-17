@@ -15,6 +15,7 @@ mod node_env;
 mod node_text;
 pub mod normalized_event;
 pub mod rate_limit;
+pub mod record_reading;
 pub mod sigma;
 pub mod subscriber_messages;
 mod valkey_counters;
