@@ -3355,3 +3355,53 @@ async fn a_notification_rule_is_for_a_member_of_the_project_and_reaches_only_the
     assert_eq!(settings_kept, 1);
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// TelemetryIngestionKey: a change or a delete starts a new generation
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn an_ingestion_key_changed_or_deleted_starts_a_new_generation_every_ingest_reads(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool).await?;
+    let tbl = table("TelemetryIngestionKey")?;
+    let root = InteractionProps::root();
+    let made = h
+        .service
+        .create(
+            tbl,
+            row(json!({ "projectId": h.project_id.to_string(), "name": "Collector" })),
+            &root,
+            vec![],
+        )
+        .await?;
+    let id = Uuid::parse_str(made.record.get("_id").and_then(Value::as_str).ok_or("id")?)?;
+    // The generation every ingest process reads the key under, kept in Valkey.
+    let generation_key = format_cache_key(
+        "telemetry-ingestion-key-generation",
+        &id.to_string().to_lowercase(),
+    );
+    assert_eq!(
+        ou_model_hooks::resource_defaults::TELEMETRY_INGESTION_KEY_GENERATION_NAMESPACE,
+        "telemetry-ingestion-key-generation"
+    );
+    assert_eq!(h.cache.get(&generation_key).await?, None);
+
+    // Turning the key off starts a new generation.
+    h.service
+        .update_by(
+            tbl,
+            UpdateBy::by_id(id, row(json!({ "isEnabled": false })), owner_props(&h)),
+        )
+        .await?;
+    let after_update = h.cache.get(&generation_key).await?.ok_or("no generation")?;
+
+    // So does deleting it.
+    h.service
+        .delete_by(tbl, DeleteBy::by_id(id, owner_props(&h)))
+        .await?;
+    let after_delete = h.cache.get(&generation_key).await?.ok_or("no generation")?;
+    assert_ne!(after_update, after_delete);
+    Ok(())
+}

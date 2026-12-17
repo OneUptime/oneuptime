@@ -224,7 +224,9 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         ("Probe", Arc::new(resource_defaults::ProbeHooks)),
         (
             "TelemetryIngestionKey",
-            Arc::new(resource_defaults::TelemetryIngestionKeyHooks),
+            Arc::new(resource_defaults::TelemetryIngestionKeyHooks::new(
+                deps.cache.clone(),
+            )),
         ),
         (
             "OnCallDutyPolicyScheduleLayer",
