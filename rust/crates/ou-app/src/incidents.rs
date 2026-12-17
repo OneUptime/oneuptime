@@ -8,7 +8,8 @@
 //! - [`LiveNotificationDispatcher`] on `MailService`, `PgTwilioAccounts`,
 //!   Expo Push, Slack, Microsoft Teams, Telegram, WhatsApp, webhooks and
 //!   SSRF-guarded holiday calendar feeds,
-//! - [`LiveAiDraftProvider`] on `ou_ai::AiService` + PostgreSQL,
+//! - [`LiveAiDraftProvider`] on `ou_ai::AiService` + PostgreSQL (the "Generate with AI"
+//!   postmortems and notes of incidents, episodes, alerts and scheduled maintenance),
 //! - [`PgTranscriptProvider`] on `"IncidentVideoCall"` + `"VideoCallConnection"`,
 //! - [`ServerProducts`] enforcing Admin Dashboard > Settings > Products switches,
 //! - the datastores' shared cache (Valkey in HA mode) for the calendar feeds'
@@ -114,10 +115,10 @@ pub fn router(
             Some(token),
         ));
     }
-    let ai_drafts = Arc::new(LiveAiDraftProvider::from_ai_service(
-        ai_service,
-        pool.clone(),
-    ));
+    let ai_drafts = Arc::new(
+        LiveAiDraftProvider::from_ai_service(ai_service, pool.clone())
+            .with_encryption_secret(secret.clone()),
+    );
     let transcripts = Arc::new(PgTranscriptProvider::new(
         pool.clone(),
         secret.clone(),
