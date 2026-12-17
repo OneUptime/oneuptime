@@ -9,6 +9,9 @@
 //! on the others - while OneUptime's server reaches the host
 //! ([`CodeHostConnectionApi`]).
 //!
+//! A new pull request then asks the code owners of what it changes to review it
+//! ([`reviewers`]); that they cannot be asked never fails it.
+//!
 //! Nothing is opened but what the host opened: where the host cannot be reached through the
 //! connection now, or the server has nothing to reach it with, it is refused, saying so, as
 //! is a GitHub repository on a server with no GitHub App. A Git repository gets a pushed
@@ -17,6 +20,8 @@
 use std::fmt;
 use std::sync::Arc;
 
+use ou_code_host::code_owners::CodeOwnerReviewers;
+use ou_code_host::github::app::conversation::ConversationRepository;
 use ou_code_host::github::app::{FixPullRequest, GitHubApp, OpenedPullRequest};
 use ou_code_host::hosts::connection_api::CodeHostConnectionApi;
 use ou_code_host::hosts::http::{
@@ -28,6 +33,7 @@ use ou_db_pg::PgService;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use super::reviewers::{self, NewPullRequest};
 use crate::store::{AiPipelineStore, CodeFixRepositoryRecord};
 use crate::AiError;
 
@@ -101,6 +107,9 @@ pub struct FixPullRequestRequest {
     pub runner_verification_status: Option<String>,
     /// What that verification says.
     pub runner_verification_summary: Option<String>,
+    /// The files the change touches, whose code owners are asked to review it: none when the
+    /// worker said none, or asked for no reviews (`requestCodeOwnersReview: false`).
+    pub changed_files: Vec<String>,
 }
 
 /// The words a worker's build and test of a change can end in (`FixVerificationStatus`).
@@ -158,6 +167,11 @@ impl FixPullRequestRequest {
                 .get("runnerVerificationSummary")
                 .and_then(Value::as_str)
                 .map(ToString::to_string),
+            changed_files: if data.get("requestCodeOwnersReview") == Some(&Value::Bool(false)) {
+                Vec::new()
+            } else {
+                reviewers::read_changed_files(data.get("changedFiles"))
+            },
         })
     }
 }
@@ -333,6 +347,15 @@ impl fmt::Debug for CodeHosts {
     }
 }
 
+/// A fix's pull request, opened, and who was asked to review it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenedFix {
+    /// The pull request, as the host answered it.
+    pub pull_request: OpenedPullRequest,
+    /// The code owners asked to review it.
+    pub asked: CodeOwnerReviewers,
+}
+
 /// Opens the fix's pull request on the repository's host (`CodeFixPullRequestOpener.open`),
 /// and answers what the host answered - or why it was not opened.
 pub async fn open(
@@ -341,7 +364,7 @@ pub async fn open(
     code_hosts: Option<&CodeHosts>,
     repository: &CodeFixRepositoryRecord,
     request: &FixPullRequestRequest,
-) -> Result<OpenedPullRequest, AiError> {
+) -> Result<OpenedFix, AiError> {
     match CodeRepositoryType::read(Some(repository.repository_hosted_at.as_str())) {
         CodeRepositoryType::GitHub => open_on_github(store, github_app, repository, request).await,
         CodeRepositoryType::Git => Err(AiError::BadData(
@@ -369,7 +392,7 @@ async fn open_on_code_host(
     kind: CodeRepositoryType,
     repository: &CodeFixRepositoryRecord,
     request: &FixPullRequestRequest,
-) -> Result<OpenedPullRequest, AiError> {
+) -> Result<OpenedFix, AiError> {
     let term = kind.pull_request_term();
     let Some(mut api) = code_hosts.connection_api(&repository.id).await? else {
         return Err(AiError::BadData(format!(
@@ -445,13 +468,30 @@ async fn open_on_code_host(
     } else {
         opened.html_url
     };
-    Ok(OpenedPullRequest {
-        id: opened.id,
-        number: opened.number,
-        html_url,
-        title: request.title.clone(),
-        is_new,
+    let asked = if is_new {
+        reviewers::ask_on_code_host(&mut api, kind, new_pull_request(request, opened.number)).await
+    } else {
+        CodeOwnerReviewers::default()
+    };
+    Ok(OpenedFix {
+        pull_request: OpenedPullRequest {
+            id: opened.id,
+            number: opened.number,
+            html_url,
+            title: request.title.clone(),
+            is_new,
+        },
+        asked,
     })
+}
+
+/// The pull request `request` opened as `number`, for its reviewers.
+fn new_pull_request(request: &FixPullRequestRequest, number: i64) -> NewPullRequest<'_> {
+    NewPullRequest {
+        number,
+        base_ref_name: &request.base_ref_name,
+        changed_files: &request.changed_files,
+    }
 }
 
 /// Opens it on GitHub through the installation the repository's project is bound to - the
@@ -461,7 +501,7 @@ async fn open_on_github(
     github_app: Option<&GitHubApp>,
     repository: &CodeFixRepositoryRecord,
     request: &FixPullRequestRequest,
-) -> Result<OpenedPullRequest, AiError> {
+) -> Result<OpenedFix, AiError> {
     let app = github_app
         .ok_or_else(|| AiError::BadData(GITHUB_APP_NOT_CONFIGURED_MESSAGE.to_string()))?;
     let bound = store
@@ -484,17 +524,33 @@ async fn open_on_github(
             GITHUB_INSTALLATION_NOT_CONNECTED_MESSAGE.to_string(),
         ));
     }
-    app.open_fix_pull_request(&FixPullRequest {
-        installation_id,
-        organization_name: &repository.organization_name,
-        repository_name: &repository.repository_name,
-        base_branch_name: &request.base_ref_name,
-        head_branch_name: &request.head_ref_name,
-        title: &request.title,
-        body: &request.body,
+    let pull_request = app
+        .open_fix_pull_request(&FixPullRequest {
+            installation_id,
+            organization_name: &repository.organization_name,
+            repository_name: &repository.repository_name,
+            base_branch_name: &request.base_ref_name,
+            head_branch_name: &request.head_ref_name,
+            title: &request.title,
+            body: &request.body,
+        })
+        .await
+        .map_err(|error| AiError::BadData(error.to_string()))?;
+    let asked = if pull_request.is_new {
+        let repository = ConversationRepository {
+            installation_id,
+            organization_name: &repository.organization_name,
+            repository_name: &repository.repository_name,
+        };
+        let opened = new_pull_request(request, pull_request.number);
+        reviewers::ask_on_github(app, repository, opened).await
+    } else {
+        CodeOwnerReviewers::default()
+    };
+    Ok(OpenedFix {
+        pull_request,
+        asked,
     })
-    .await
-    .map_err(|error| AiError::BadData(error.to_string()))
 }
 
 #[cfg(test)]
@@ -528,6 +584,7 @@ mod tests {
                 "description": "Guards a null cart.",
                 "runnerVerificationStatus": "Passed",
                 "runnerVerificationSummary": "Build and tests passed.",
+                "changedFiles": ["src/cart.rs"],
             }))
             .ok(),
             Some(FixPullRequestRequest {
@@ -538,7 +595,22 @@ mod tests {
                 body: "Guards a null cart.".to_string(),
                 runner_verification_status: Some("Passed".to_string()),
                 runner_verification_summary: Some("Build and tests passed.".to_string()),
+                changed_files: vec!["src/cart.rs".to_string()],
             })
+        );
+        // A worker that wants no reviews asked for says so.
+        assert_eq!(
+            request(json!({
+                "codeRepositoryId": repository,
+                "headRefName": "oneuptime/fix-0f8fad5b",
+                "baseRefName": "main",
+                "title": "Fix",
+                "changedFiles": ["src/cart.rs"],
+                "requestCodeOwnersReview": false,
+            }))
+            .map(|request| request.changed_files)
+            .ok(),
+            Some(Vec::new())
         );
         // A word this server does not know is left out, not refused.
         assert_eq!(

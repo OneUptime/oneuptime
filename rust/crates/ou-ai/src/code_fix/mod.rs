@@ -25,6 +25,8 @@
 //!   once (`CodeFixPullRequestRecord`).
 //! - [`pull_request_sync`]: AI pull requests followed on their hosts until they are merged or
 //!   closed (`AIAgent:SyncPullRequestStates`, `FixPullRequestRead`).
+//! - [`reviewers`]: the code owners of what a fix changes, asked to review its pull request
+//!   (`CodeOwnersResolver`).
 //! - [`run_outcome`]: what a worker says a run's turn ended with, read and held to a length
 //!   (`CodeTaskOutcomeReader`).
 //! - `task_number`: the number a code task is cited by
@@ -43,6 +45,7 @@ pub mod github_run_reply;
 pub mod pull_request_opener;
 pub mod pull_request_record;
 pub mod pull_request_sync;
+pub mod reviewers;
 pub mod run_outcome;
 pub mod runner_token;
 pub(crate) mod task_number;

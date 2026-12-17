@@ -1,7 +1,8 @@
 //! A Forgejo or Gitea server - Codeberg among them - read with an access token through
 //! its v1 API (Node's `ForgejoApi`): Forgejo keeps Gitea's API, so one client reads both.
-//! Who the token is, what the server is, the repositories it can push to, a repository, a
-//! pull request opened or found open, its state, and the CI on a ref.
+//! Who the token is, what the server is, the repositories it can push to, a repository, its
+//! branches' names and a file's text, a pull request opened or found open, its reviewers,
+//! its state, and the CI on a ref.
 
 use std::sync::Arc;
 
@@ -13,11 +14,13 @@ use super::http::{
     CodeHostHttpError, CodeHostHttpErrorKind, CodeHostHttpMethod, CodeHostTransport,
 };
 use super::types::{
-    is_commit_sha, js_number, positive_integer, read_id, read_moment, read_string, CodeHostAccount,
-    CodeHostComment, CodeHostOpenedPullRequest, CodeHostPullRequestDetails,
-    CodeHostPullRequestStatus, CodeHostRepository, CodeHostRepositoryPage, CodeHostServerInfo,
+    decode_base64_text, is_commit_sha, js_number, positive_integer, read_id, read_moment,
+    read_string, CodeHostAccount, CodeHostBranchNames, CodeHostComment, CodeHostOpenedPullRequest,
+    CodeHostPullRequestDetails, CodeHostPullRequestStatus, CodeHostRepository,
+    CodeHostRepositoryPage, CodeHostServerInfo, MAX_BRANCH_NAMES,
 };
 use crate::ci_status::{CodeHostCiSummary, FixPullRequestCiCheckRunCounts};
+use crate::code_owners::CodeOwnerReviewers;
 use crate::pull_request_state::PullRequestState;
 
 /// What a Forgejo or Gitea token needs, said when the server refuses it a request
@@ -26,6 +29,9 @@ pub const FORGEJO_TOKEN_SCOPE_HINT: &str = "The token needs read and write acces
 
 /// Forgejo's and Gitea's largest page (`FORGEJO_PAGE_SIZE`).
 pub const FORGEJO_PAGE_SIZE: i64 = 50;
+
+/// The pages of branches looked through for a name (`MAX_BRANCH_PAGES`).
+const MAX_BRANCH_PAGES: i64 = 6;
 
 /// The pages of open pull requests looked through for one (`MAX_OPEN_PULL_REQUEST_PAGES`).
 const MAX_OPEN_PULL_REQUEST_PAGES: i64 = 5;
@@ -212,6 +218,119 @@ impl ForgejoApi {
             html_url: read_string(pull_request.get("html_url")),
             state,
         })
+    }
+
+    /// A repository's branch names (`listBranchNames`): the first page the server lists, or -
+    /// given what a person typed - those whose names start with it, looked for over the first
+    /// few pages.
+    pub async fn branch_names(
+        &self,
+        owner: &str,
+        name: &str,
+        search: &str,
+        limit: usize,
+    ) -> Result<CodeHostBranchNames, CodeHostHttpError> {
+        let search = search.trim();
+        let limit = limit.clamp(1, MAX_BRANCH_NAMES);
+        let page_size = usize::try_from(FORGEJO_PAGE_SIZE).unwrap_or(usize::MAX);
+        let mut names: Vec<String> = Vec::new();
+        let mut is_complete = false;
+        for page in 1..=MAX_BRANCH_PAGES {
+            let answer = self
+                .client
+                .get_json(
+                    &format!("{}/branches", repository_path(owner, name)),
+                    vec![
+                        ("page", Some(page.into())),
+                        ("limit", Some(FORGEJO_PAGE_SIZE.into())),
+                    ],
+                )
+                .await?;
+            let entries = match &answer.json {
+                Some(Value::Array(entries)) => entries.as_slice(),
+                _ => &[],
+            };
+            for entry in entries {
+                let branch = read_string(entry.get("name"));
+                if !branch.is_empty() && branch.starts_with(search) && !names.contains(&branch) {
+                    names.push(branch);
+                }
+            }
+            if entries.len() < page_size {
+                is_complete = names.len() <= limit;
+                break;
+            }
+            if names.len() > limit || (search.is_empty() && names.len() >= limit) {
+                break;
+            }
+        }
+        names.truncate(limit);
+        Ok(CodeHostBranchNames { names, is_complete })
+    }
+
+    /// The text of the file at `file_path` on `reference` (`getFileContent`): none when there
+    /// is no such file, it is a folder, or it is binary.
+    pub async fn file_text(
+        &self,
+        owner: &str,
+        name: &str,
+        reference: &str,
+        file_path: &str,
+    ) -> Result<Option<String>, CodeHostHttpError> {
+        let answer = self
+            .client
+            .get_json(
+                &format!(
+                    "{}/contents/{}",
+                    repository_path(owner, name),
+                    encode_path(file_path)
+                ),
+                vec![("ref", Some(reference.into()))],
+            )
+            .await;
+        let file = match answer {
+            Ok(answer) => answer.json.unwrap_or(Value::Null),
+            Err(error) if error.kind == CodeHostHttpErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        // A folder is a list of its entries.
+        if file.get("type").and_then(Value::as_str) != Some("file") {
+            return Ok(None);
+        }
+        match file.get("content").and_then(Value::as_str) {
+            Some(encoded) => Ok(decode_base64_text(encoded)),
+            None => Err(CodeHostHttpError::new(
+                CodeHostHttpErrorKind::BadResponse,
+                format!("{file_path} is more than the server returns at once."),
+            )),
+        }
+    }
+
+    /// Asks `asked` to review pull request `number` (`requestPullRequestReviewers`).
+    pub async fn request_reviewers(
+        &self,
+        owner: &str,
+        name: &str,
+        number: i64,
+        asked: &CodeOwnerReviewers,
+    ) -> Result<(), CodeHostHttpError> {
+        let mut body = json!({});
+        if !asked.reviewers.is_empty() {
+            body["reviewers"] = json!(asked.reviewers);
+        }
+        if !asked.team_reviewers.is_empty() {
+            body["team_reviewers"] = json!(asked.team_reviewers);
+        }
+        self.client
+            .post_json(
+                &format!(
+                    "{}/pulls/{number}/requested_reviewers",
+                    repository_path(owner, name)
+                ),
+                &body,
+            )
+            .await?;
+        Ok(())
     }
 
     /// The open pull request of `head_branch` into `base_branch` from the repository
