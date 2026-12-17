@@ -10,15 +10,15 @@ use axum::body::Body;
 use axum::Router;
 use http::{Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
+use ou_auth::pg_store::PgIdentityStore;
+use ou_auth::store::{IdentityStore, PrivateResourceKind, PrivateSsoBinding, PrivateSsoMethod};
+use ou_auth::{AuthConfig, HttpProtocol};
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{BaseApiConfig, BaseApiRouter, PgAuthResolver, PgAuthSettings};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{PgHookRegistry, PgServiceConfig, SqlxPgExecutor};
-use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps};
-use ou_auth::store::{IdentityStore, PrivateResourceKind, PrivateSsoBinding, PrivateSsoMethod};
-use ou_auth::pg_store::PgIdentityStore;
-use ou_auth::{AuthConfig, HttpProtocol};
 use ou_domain_core::hooks::register_model_hooks as register_domain_hooks;
+use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -282,7 +282,6 @@ fn assert_refused(answer: &Answer, status: StatusCode, message: &str) {
     );
 }
 
-
 /// A team of the scene's project giving `rows`: its id.
 async fn team(world: &World, name: &str, rows: &[Row]) -> TestResult<String> {
     let id = Uuid::new_v4().to_string();
@@ -313,7 +312,13 @@ async fn team(world: &World, name: &str, rows: &[Row]) -> TestResult<String> {
 }
 
 /// `PUT /api/<path>/<id>` of `data`, as `token`'s person.
-async fn change(world: &World, token: &str, path: &str, id: &str, data: Value) -> TestResult<Answer> {
+async fn change(
+    world: &World,
+    token: &str,
+    path: &str,
+    id: &str,
+    data: Value,
+) -> TestResult<Answer> {
     let (name, value) = signed_in(token);
     ask(
         world,
@@ -359,7 +364,10 @@ async fn a_dashboard_providers_sign_ins_end_when_it_is_turned_off(world: &World)
     .bind(&provider)
     .fetch_one(&world.pool)
     .await?;
-    assert!(!discovery.is_empty() && !scopes.is_empty(), "{discovery} {scopes}");
+    assert!(
+        !discovery.is_empty() && !scopes.is_empty(),
+        "{discovery} {scopes}"
+    );
 
     // A reader signed in with it.
     let reader = Uuid::new_v4().to_string();
@@ -395,7 +403,14 @@ async fn a_dashboard_providers_sign_ins_end_when_it_is_turned_off(world: &World)
 
     // Turned off and on again: the sign-in it gave before does not come back.
     for on in [false, true] {
-        let changed = change(world, &owner, "dashboard-oidc", &provider, json!({"isEnabled": on})).await?;
+        let changed = change(
+            world,
+            &owner,
+            "dashboard-oidc",
+            &provider,
+            json!({"isEnabled": on}),
+        )
+        .await?;
         assert_eq!(changed.status, StatusCode::OK, "{}", changed.body);
     }
     assert!(store
@@ -463,7 +478,12 @@ async fn a_project_provider_hands_people_only_to_teams_its_saver_could_invite_th
         json!({"teams": [{ "_id": owners }]}),
     )
     .await?;
-    assert_eq!(widened.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", widened.body);
+    assert_eq!(
+        widened.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        widened.body
+    );
     let owner = person(world, &[allow("ProjectOwner")]).await?;
     let by_owner = change(
         world,
@@ -474,7 +494,14 @@ async fn a_project_provider_hands_people_only_to_teams_its_saver_could_invite_th
     )
     .await?;
     assert_eq!(by_owner.status, StatusCode::OK, "{}", by_owner.body);
-    let off = change(world, &admin, "project-sso", &id, json!({"isEnabled": false})).await?;
+    let off = change(
+        world,
+        &admin,
+        "project-sso",
+        &id,
+        json!({"isEnabled": false}),
+    )
+    .await?;
     assert_eq!(off.status, StatusCode::OK, "{}", off.body);
     Ok(())
 }

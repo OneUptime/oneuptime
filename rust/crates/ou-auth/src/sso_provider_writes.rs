@@ -18,8 +18,8 @@ use ou_db_pg::grant_ceiling::{
     assert_can_save_provider_teams, is_only_switching_off, SsoProviderKind,
 };
 use ou_db_pg::{
-    relation_id, CreateBy, DbError, HookContext, HookRegistryError, ModelHooks, OnCreate,
-    OnUpdate, PgHookRegistry, UpdateBy,
+    relation_id, CreateBy, DbError, HookContext, HookRegistryError, ModelHooks, OnCreate, OnUpdate,
+    PgHookRegistry, UpdateBy,
 };
 use serde_json::{json, Map, Value};
 use std::sync::Arc;

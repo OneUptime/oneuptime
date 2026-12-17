@@ -1101,7 +1101,10 @@ pub async fn teams_caller_cannot_grant(
     }
     let mut refused: Vec<String> = Vec::new();
     for row in team_rows(service, team_ids, project_id, false).await? {
-        if refused.iter().any(|team| team.eq_ignore_ascii_case(&row.team_id)) {
+        if refused
+            .iter()
+            .any(|team| team.eq_ignore_ascii_case(&row.team_id))
+        {
             continue;
         }
         if !may_give_team_permission(props, &row.permission, row.scope, &row.label_ids, None) {
@@ -1237,7 +1240,9 @@ async fn provider_project_teams(
                 "_id": { "_type": "Includes", "value": team_ids },
                 "projectId": project_id,
             })),
-            Some(&object(json!({ "_id": true, "name": true, "createdAt": true }))),
+            Some(&object(
+                json!({ "_id": true, "name": true, "createdAt": true }),
+            )),
             Some(&object(json!({ "createdAt": "ASC" }))),
             0,
             LIMIT_MAX,
@@ -1281,14 +1286,20 @@ pub async fn assert_can_save_provider_teams(
     }
     let tenant = props.normalized_tenant_id();
     let (Some(project), Some(tenant)) = (project_id, tenant.as_deref()) else {
-        return Err(DbError::NotAuthorized(provider_outside_project_message(kind)));
+        return Err(DbError::NotAuthorized(provider_outside_project_message(
+            kind,
+        )));
     };
     if !project.trim().eq_ignore_ascii_case(tenant) {
-        return Err(DbError::NotAuthorized(provider_outside_project_message(kind)));
+        return Err(DbError::NotAuthorized(provider_outside_project_message(
+            kind,
+        )));
     }
     let can_grant_every_team = can_grant_every_permission(props);
     if kind == SsoProviderKind::Scim && !can_grant_every_team {
-        return Err(DbError::NotAuthorized(SCIM_SAVE_REFUSAL_MESSAGE.to_string()));
+        return Err(DbError::NotAuthorized(
+            SCIM_SAVE_REFUSAL_MESSAGE.to_string(),
+        ));
     }
     let teams = provider_project_teams(service, Some(project), &team_ids).await?;
     if can_grant_every_team {
@@ -1304,7 +1315,9 @@ pub async fn assert_can_save_provider_teams(
         .filter(|(id, _)| refused.iter().any(|team| team.eq_ignore_ascii_case(id)))
         .map(|(_, name)| name.clone())
         .collect();
-    Err(DbError::NotAuthorized(provider_teams_refusal_message(kind, &names)))
+    Err(DbError::NotAuthorized(provider_teams_refusal_message(
+        kind, &names,
+    )))
 }
 
 /// A column's value as text, to tell whether an update changes it (Node's `asText`): nothing
@@ -1318,7 +1331,12 @@ fn as_text(value: Option<&Value>) -> Option<String> {
         Some(Value::Number(number)) => number.to_string(),
         Some(Value::Array(_) | Value::Object(_)) => return None,
     };
-    Some(text.replace("\r\n", "\n").replace('\r', "\n").trim().to_string())
+    Some(
+        text.replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .trim()
+            .to_string(),
+    )
 }
 
 /// The ids a relation's value names, as a set.
