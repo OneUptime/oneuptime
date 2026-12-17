@@ -5,6 +5,7 @@
 use crate::channel_verification::{live_row, row, CODE, OTHER_ROW, ROW};
 use crate::support::*;
 use axum::http::StatusCode;
+use ou_db_pg::UserPermission;
 use ou_domain_core::users::CHANNEL_NOT_FOUND_MESSAGE;
 use ou_domain_core::users::CHANNEL_NO_ITEM_MESSAGE;
 use ou_domain_core::users::{mint_telegram_verification_token, telegram_token_issued_at_ms};
@@ -628,6 +629,102 @@ async fn making_a_key_over_takes_permission_and_a_key_of_the_project() -> TestRe
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid API key ID.");
+    Ok(())
+}
+
+const PAYMENTS: &str = "6d000000-0000-4000-8000-0000000000c1";
+const SEARCH: &str = "6d000000-0000-4000-8000-0000000000c2";
+
+/// The refusal of a reset of the key `Deploys` to someone who could not give it `title`.
+fn take_refused(title: &str) -> String {
+    format!(
+        "You can't reset the API key \"Deploys\": it has {title}, and your own access doesn't include that permission at the same or a broader scope. Resetting a key hands you everything it can do, so ask someone who has all of its permissions, such as a Project Owner, to reset it."
+    )
+}
+
+/// Resetting a key answers its new value to whoever reset it, and with the value everything
+/// the key may do: it goes only to someone who could give the key each permission it allows,
+/// at its labels (Node's `ApiKeyResetHeldToItsPermissions`). Whoever may not keeps the key's
+/// old value working, and is told which permission they lack.
+#[tokio::test]
+async fn a_key_is_reset_only_by_someone_who_could_give_it_all_it_holds() -> TestResult {
+    let fx = Fixture::new()?;
+    let before = a_key_of_the_project(&fx).await?;
+    fx.store
+        .insert_api_key_allow(API_KEY, PROJECT, "ProjectOwner", &[]);
+    let reset = format!("/api/api-key/{API_KEY}/reset-key");
+
+    // A Project Admin may not reset the Project Owner key: it would hand them Project Owner.
+    fx.make_member_rows(vec![UserPermission::allow("ProjectAdmin")]);
+    fx.post(&reset).by_member().send().await?.assert_error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &take_refused("Project Owner"),
+    );
+    // Nor Edit API Key alone.
+    fx.make_member_rows(vec![UserPermission::allow("EditProjectApiKey")]);
+    fx.post(&reset).by_member().send().await?.assert_error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &take_refused("Project Owner"),
+    );
+    let unchanged = fx
+        .store
+        .get_api_key(API_KEY)
+        .await?
+        .ok_or("the key is gone")?;
+    assert_eq!(unchanged.key_hash, before.key_hash);
+
+    // A Project Owner resets any key, and gets its new value.
+    fx.post(&reset).by_owner().send().await?.assert_ok();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_key_is_reset_by_whoever_holds_each_of_its_permissions_at_its_labels() -> TestResult {
+    let fx = Fixture::new()?;
+    a_key_of_the_project(&fx).await?;
+    fx.store
+        .insert_api_key_allow(API_KEY, PROJECT, "MonitorViewer", &[PAYMENTS]);
+    fx.store
+        .insert_api_key_allow(API_KEY, PROJECT, "ReadProjectIncident", &[]);
+    let reset = format!("/api/api-key/{API_KEY}/reset-key");
+    let label_scoped = |permission: &str, labels: &[&str]| UserPermission {
+        scope: Some(ou_db_pg::PermissionScope::Labels),
+        ..UserPermission::allow(permission).with_labels(labels.iter().copied())
+    };
+
+    // Holding the monitors on another label only is holding less than the key.
+    fx.make_member_rows(vec![
+        UserPermission::allow("EditProjectApiKey"),
+        UserPermission::allow("ReadProjectIncident"),
+        label_scoped("MonitorViewer", &[SEARCH]),
+    ]);
+    fx.post(&reset).by_member().send().await?.assert_error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &take_refused("Monitor Viewer"),
+    );
+    // Holding every permission the key allows, at its labels, resets it: its blocks ask
+    // nothing.
+    fx.make_member_rows(vec![
+        UserPermission::allow("EditProjectApiKey"),
+        UserPermission::allow("ReadProjectIncident"),
+        label_scoped("MonitorViewer", &[PAYMENTS, SEARCH]),
+    ]);
+    let reset_by_holder = fx.post(&reset).by_member().send().await?;
+    reset_by_holder.assert_ok();
+    assert!(reset_by_holder.json["apiKey"].as_str().is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_key_that_allows_nothing_is_reset_by_anyone_who_may_change_keys() -> TestResult {
+    let fx = Fixture::new()?;
+    a_key_of_the_project(&fx).await?;
+    fx.make_member_rows(vec![UserPermission::allow("EditProjectApiKey")]);
+    fx.post(&format!("/api/api-key/{API_KEY}/reset-key"))
+        .by_member()
+        .send()
+        .await?
+        .assert_ok();
     Ok(())
 }
 

@@ -784,7 +784,7 @@ pub fn owned_records_condition(
 /// A permission the caller holds globally - `Public` and `CurrentUser`, which every caller holds,
 /// among them - grants as a row over the whole project does, as Node reads the rows of the
 /// caller's global permissions.
-fn owned_only_team_ids(
+pub fn owned_only_team_ids(
     table: &PgTableDescriptor,
     props: &InteractionProps,
     op: DatabaseRequestType,

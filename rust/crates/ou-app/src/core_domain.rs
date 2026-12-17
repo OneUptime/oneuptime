@@ -11,6 +11,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
+use ou_admin::certificates::EncryptionSecrets;
 use ou_ai::AiService;
 use ou_auth::HttpProtocol;
 use ou_base_api::AuthResolver;
@@ -233,7 +234,55 @@ pub(crate) fn acme_config_from_env(env: &EnvSource) -> AcmeConfig {
     }
 }
 
-/// Builds an [`AcmeOrderExecutor`] configured from `env`.
+/// What Node answered when it would order no free certificate: no account key
+/// set, and nothing set that has OneUptime make one
+/// (`getOrCreateAcmeAccountKeyInBase64`).
+pub(crate) const FREE_CERTIFICATES_REFUSAL: &str = "No Let's Encrypt account key found in environment variables. Set CUSTOM_DOMAIN_CERTIFICATES=letsencrypt (letsEncrypt.enabled: true in the Helm chart) to have OneUptime create one, or set LETS_ENCRYPT_ACCOUNT_KEY.";
+
+/// `CUSTOM_DOMAIN_CERTIFICATES`' value that turns free certificates on
+/// (`LETS_ENCRYPT_CUSTOM_DOMAIN_CERTIFICATES`).
+const LETS_ENCRYPT_CUSTOM_DOMAIN_CERTIFICATES: &str = "letsencrypt";
+
+/// Why this server orders no certificate from Let's Encrypt, as Node refused
+/// to (`getOrCreateAcmeAccountKeyInBase64`): no `LETS_ENCRYPT_ACCOUNT_KEY`,
+/// `PROVISION_SSL` not exactly `true` (`ProvisionSsl`), and
+/// `CUSTOM_DOMAIN_CERTIFICATES` not `letsencrypt`, trimmed and in any case
+/// (`CustomDomainCertificatesFromLetsEncrypt`). `None` when it orders them.
+pub(crate) fn free_certificates_refusal(env: &EnvSource) -> Option<String> {
+    let mut warnings = Vec::new();
+    let has_account_key = env.get_non_empty("LETS_ENCRYPT_ACCOUNT_KEY").is_some();
+    let provisions_ssl = env.parse_switch("PROVISION_SSL", false, true, &mut warnings);
+    let from_lets_encrypt = env.parse_enum(
+        "CUSTOM_DOMAIN_CERTIFICATES",
+        &[LETS_ENCRYPT_CUSTOM_DOMAIN_CERTIFICATES],
+        "",
+        &mut warnings,
+    ) == LETS_ENCRYPT_CUSTOM_DOMAIN_CERTIFICATES;
+    (!has_account_key && !provisions_ssl && !from_lets_encrypt)
+        .then(|| FREE_CERTIFICATES_REFUSAL.to_string())
+}
+
+/// The store of the Let's Encrypt certificates and of the account key,
+/// `"AcmeCertificate"`, its private keys kept encrypted with
+/// `ENCRYPTION_SECRET` as Node kept them (`ENCRYPTION_SECRET_PREVIOUS` read
+/// too during a rotation).
+pub(crate) fn acme_storage(pool: PgPool, env: &EnvSource) -> PgAcmeStorage {
+    PgAcmeStorage::new(
+        pool,
+        EncryptionSecrets::new(
+            keys::encryption_secret(env),
+            env.previous_encryption_secret(),
+        ),
+    )
+}
+
+/// Builds an [`AcmeOrderExecutor`] configured from `env`, or says why no
+/// order may be placed: [`free_certificates_refusal`], or a setting the
+/// order cannot be made with. Nothing reaches the CA then.
+///
+/// Orders are signed with `LETS_ENCRYPT_ACCOUNT_KEY`'s key when it is set,
+/// read as Node read it: a private key's PEM encoded in base64, or the PEM
+/// itself. Else with the key [`acme_storage`] keeps, made the first time.
 ///
 /// When `allow_dns01` is `true` (used only for the primary `HOST` certificate),
 /// honors `ACME_DNS_PROVIDER`; custom-domain orders always pass `false` and
@@ -242,6 +291,9 @@ pub(crate) fn build_acme_executor(
     env: &EnvSource,
     allow_dns01: bool,
 ) -> Result<AcmeOrderExecutor, String> {
+    if let Some(refusal) = free_certificates_refusal(env) {
+        return Err(refusal);
+    }
     let config = acme_config_from_env(env);
     let dns_provider: Option<Arc<dyn Dns01Provider>> = if allow_dns01 {
         match env
@@ -294,10 +346,10 @@ pub(crate) fn build_acme_executor(
         None
     };
 
-    let executor = AcmeOrderExecutor::new(config, AcmeChallengeStore::new(), dns_provider)
-        .map_err(|err| err.to_string())?
-        .with_account_key_pem(env.get_non_empty("LETS_ENCRYPT_ACCOUNT_KEY"));
-    Ok(executor)
+    let account_key = env.get_non_empty("LETS_ENCRYPT_ACCOUNT_KEY");
+    AcmeOrderExecutor::new(config, AcmeChallengeStore::new(), dns_provider)
+        .and_then(|executor| executor.with_account_key_setting(account_key.as_deref()))
+        .map_err(|err| err.to_string())
 }
 
 /// Live [`SslOrderer`] backed by [`AcmeOrderExecutor`] and [`PgAcmeStorage`]
@@ -323,7 +375,7 @@ impl PgAcmeSslOrderer {
         force_reissue: bool,
     ) -> Result<Value, DomainError> {
         let executor = build_acme_executor(&self.env, false).map_err(DomainError::BadData)?;
-        let storage = PgAcmeStorage::new(self.pool.clone());
+        let storage = acme_storage(self.pool.clone(), &self.env);
         let outcome = executor
             .ensure_certificate_for_domain(
                 full_domain,
@@ -373,5 +425,134 @@ impl SslOrderer for PgAcmeSslOrderer {
         full_domain: &str,
     ) -> Result<Value, DomainError> {
         self.run_order(domain_id, full_domain, true, true).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_frontend_host::acme::{
+        generate_p256_key_pair_pem, ACCOUNT_KEY_SETTING_UNREADABLE_MESSAGE,
+    };
+    use ou_frontend_host::testing::lets_encrypt_account_key_setting;
+
+    fn env(pairs: &[(&str, &str)]) -> EnvSource {
+        EnvSource::from_pairs(pairs.iter().copied())
+    }
+
+    #[test]
+    fn free_certificates_are_refused_as_node_refused_them() {
+        let refusal = |pairs: &[(&str, &str)]| free_certificates_refusal(&env(pairs));
+        assert_eq!(
+            refusal(&[]).as_deref(),
+            Some(
+                "No Let's Encrypt account key found in environment variables. Set CUSTOM_DOMAIN_CERTIFICATES=letsencrypt (letsEncrypt.enabled: true in the Helm chart) to have OneUptime create one, or set LETS_ENCRYPT_ACCOUNT_KEY."
+            )
+        );
+        // A key of the installation's own, PROVISION_SSL exactly true, or
+        // CUSTOM_DOMAIN_CERTIFICATES letsencrypt, trimmed and in any case.
+        for ordering in [
+            &[("LETS_ENCRYPT_ACCOUNT_KEY", "LS0tLS1CRUdJTg==")][..],
+            &[("PROVISION_SSL", "true")],
+            &[("CUSTOM_DOMAIN_CERTIFICATES", "letsencrypt")],
+            &[("CUSTOM_DOMAIN_CERTIFICATES", " LetsEncrypt ")],
+            &[
+                ("PROVISION_SSL", "false"),
+                ("CUSTOM_DOMAIN_CERTIFICATES", "LETSENCRYPT"),
+            ],
+        ] {
+            assert_eq!(refusal(ordering), None, "{ordering:?}");
+        }
+        // A blank key, PROVISION_SSL in any other spelling, any other value.
+        for refused in [
+            &[("LETS_ENCRYPT_ACCOUNT_KEY", "  \n ")][..],
+            &[("PROVISION_SSL", "TRUE")],
+            &[("PROVISION_SSL", " true")],
+            &[("PROVISION_SSL", "1")],
+            &[("PROVISION_SSL", "false")],
+            &[("CUSTOM_DOMAIN_CERTIFICATES", "")],
+            &[("CUSTOM_DOMAIN_CERTIFICATES", "uploaded")],
+            &[("CUSTOM_DOMAIN_CERTIFICATES", "lets encrypt")],
+        ] {
+            assert_eq!(
+                refusal(refused).as_deref(),
+                Some(FREE_CERTIFICATES_REFUSAL),
+                "{refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refused_server_builds_no_order() {
+        for allow_dns01 in [false, true] {
+            assert_eq!(
+                build_acme_executor(&env(&[]), allow_dns01).err().as_deref(),
+                Some(FREE_CERTIFICATES_REFUSAL)
+            );
+            assert_eq!(
+                build_acme_executor(&env(&[("PROVISION_SSL", "TRUE")]), allow_dns01)
+                    .err()
+                    .as_deref(),
+                Some(FREE_CERTIFICATES_REFUSAL)
+            );
+        }
+        // OneUptime makes the account key itself, and keeps it.
+        assert!(build_acme_executor(&env(&[("PROVISION_SSL", "true")]), true).is_ok());
+        assert!(build_acme_executor(
+            &env(&[("CUSTOM_DOMAIN_CERTIFICATES", "letsencrypt")]),
+            false
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn lets_encrypt_account_key_is_read_as_node_read_it() -> Result<(), String> {
+        let (_, pem) = generate_p256_key_pair_pem().map_err(|err| err.to_string())?;
+        let documented = lets_encrypt_account_key_setting(&pem);
+        assert!(documented.starts_with("LS0tLS"));
+        // As `base64` wraps it, and a PEM whose line breaks are written `\n`.
+        let wrapped = documented
+            .as_bytes()
+            .chunks(76)
+            .map(String::from_utf8_lossy)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let escaped = pem.trim_end().replace('\n', "\\n");
+        for value in [
+            documented.clone(),
+            wrapped,
+            lets_encrypt_account_key_setting(&escaped),
+            pem.clone(),
+            escaped,
+        ] {
+            let executor =
+                build_acme_executor(&env(&[("LETS_ENCRYPT_ACCOUNT_KEY", value.as_str())]), false)?;
+            let shown = format!("{executor:?}");
+            assert!(
+                shown.contains("account_key: Some(\"[REDACTED]\")"),
+                "{shown}"
+            );
+            assert!(!shown.contains("PRIVATE KEY"));
+        }
+        // Without one, the key OneUptime keeps signs.
+        let executor = build_acme_executor(&env(&[("PROVISION_SSL", "true")]), false)?;
+        assert!(format!("{executor:?}").contains("account_key: None"));
+
+        // No key in it: refused before any order is placed, the value never quoted.
+        for not_a_key in [
+            "bm90IGEga2V5",
+            "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----",
+        ] {
+            let refusal =
+                build_acme_executor(&env(&[("LETS_ENCRYPT_ACCOUNT_KEY", not_a_key)]), false)
+                    .err()
+                    .unwrap_or_default();
+            assert!(
+                refusal.ends_with(ACCOUNT_KEY_SETTING_UNREADABLE_MESSAGE),
+                "{refusal}"
+            );
+            assert!(!refusal.contains(not_a_key));
+        }
+        Ok(())
     }
 }

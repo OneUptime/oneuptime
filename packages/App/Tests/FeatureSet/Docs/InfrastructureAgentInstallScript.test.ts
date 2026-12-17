@@ -15,6 +15,12 @@ import path from "path";
  * is not on sudo's path, so the next step, `sudo oneuptime-infrastructure-agent
  * configure`, was not found. Without wget it ran `apt-get install wget`, with
  * no -y, on any distribution, though it had just used curl itself.
+ *
+ * On a system no agent is built for, such as FreeBSD, it asked for an archive
+ * no release has and said "Failed to download", which reads like a network
+ * problem; on a Linux without systemd, such as Alpine Linux, it installed an
+ * agent whose `configure` then failed (#14712). It says now that the system
+ * is not supported, and stops before it downloads or installs anything.
  */
 
 const INSTALL_SH: string = path.join(
@@ -22,8 +28,24 @@ const INSTALL_SH: string = path.join(
   "../../../FeatureSet/Docs/Static/scripts/infrastructure-agent/install.sh",
 );
 
+// The page the script sends people to on a system the agent does not run on.
+const SERVER_MONITOR_DOCS: string = path.join(
+  __dirname,
+  "../../../FeatureSet/Docs/Content/en/monitor/server-monitor.md",
+);
+
 const TAG: string = "14.0.1234";
-const RELEASE_URL: string = `https://github.com/oneuptime/oneuptime/releases/download/${TAG}/oneuptime-infrastructure-agent_linux_amd64.tar.gz`;
+const RELEASE_BASE: string = `https://github.com/oneuptime/oneuptime/releases/download/${TAG}`;
+const RELEASE_URL: string = `${RELEASE_BASE}/oneuptime-infrastructure-agent_linux_amd64.tar.gz`;
+const LATEST_RELEASE_URL: string =
+  "https://api.github.com/repos/oneuptime/oneuptime/releases/latest";
+
+// What the script says on every system the agent does not run on, after why.
+const NOT_SUPPORTED: string = [
+  "The agent runs on Linux with systemd, macOS and Windows, on x86-64 and ARM64. Nothing was downloaded or installed.",
+  "See https://oneuptime.com/docs/monitor/server-monitor#supported-systems",
+  "",
+].join("\n");
 
 // The programs the script runs besides the stand-ins, found on the host.
 const HOST_TOOLS: Array<string> = [
@@ -64,15 +86,19 @@ function writeExecutable(file: string, content: string): void {
 
 /*
  * A folder of programs for the script's PATH: the host tools it needs, an
- * `id` that answers uid, a `uname` of a Linux x86-64 machine, curl and wget
- * stand-ins when asked for, which serve the release, and an apt-get that only
- * records that it ran.
+ * `id` that answers uid, a `uname` of the system given (a Linux x86-64
+ * machine unless told otherwise), curl and wget stand-ins when asked for,
+ * which serve the release, and an apt-get that only records that it ran.
  */
 function makeBin(options: {
   uid: number;
   curl: boolean;
   wget: boolean;
   refuseToCreate?: string | undefined;
+  // What `uname -s`, `uname -m` and `uname -o` print.
+  system?: string | undefined;
+  machine?: string | undefined;
+  operatingSystem?: string | undefined;
 }): string {
   const bin: string = fs.mkdtempSync(path.join(workDir, "bin-"));
 
@@ -98,19 +124,27 @@ function makeBin(options: {
   );
   writeExecutable(
     path.join(bin, "uname"),
-    '#!/bin/sh\nif [ "$1" = "-m" ]; then echo x86_64; else echo Linux; fi\n',
+    [
+      "#!/bin/sh",
+      'case "$1" in',
+      `  -m) echo '${options.machine || "x86_64"}' ;;`,
+      `  -o) echo '${options.operatingSystem || "GNU/Linux"}' ;;`,
+      `  *) echo '${options.system || "Linux"}' ;;`,
+      "esac",
+      "",
+    ].join("\n"),
   );
   writeExecutable(
     path.join(bin, "apt-get"),
     '#!/bin/sh\necho "apt-get $*" >> "$CALLS"\nexit 1\n',
   );
 
-  // Answers the latest release, then serves its archive.
+  // Answers the latest release, then serves its archives.
   const serve: string = [
     'echo "$url" >> "$CALLS"',
     'case "$url" in',
     `  *api.github.com*) printf '{\\n  "tag_name": "${TAG}",\\n  "name": "${TAG}"\\n}\\n' ;;`,
-    `  ${RELEASE_URL}) if [ "$out" = "-" ]; then cat "$RELEASE"; else cat "$RELEASE" > "$out"; fi ;;`,
+    `  ${RELEASE_BASE}/oneuptime-infrastructure-agent_*.tar.gz) if [ "$out" = "-" ]; then cat "$RELEASE"; else cat "$RELEASE" > "$out"; fi ;;`,
     "  *) exit 22 ;;",
     "esac",
   ].join("\n");
@@ -151,15 +185,34 @@ interface Run {
   calls: Array<string>;
 }
 
+/*
+ * Runs the script. Unless told otherwise, systemd runs the system (the
+ * folder systemd makes when it does is there), whatever the machine running
+ * the tests runs; osRelease is the os-release file's content, or null for a
+ * system without one.
+ */
 function runInstaller(data: {
   bin: string;
   home: string;
   args?: Array<string> | undefined;
   extraPath?: string | undefined;
+  systemd?: boolean | undefined;
+  osRelease?: string | null | undefined;
 }): Run {
-  const calls: string = path.join(workDir, `calls-${path.basename(data.bin)}`);
+  const name: string = path.basename(data.bin);
+  const calls: string = path.join(workDir, `calls-${name}`);
+  const systemdDir: string = path.join(workDir, `systemd-${name}`);
+  const osRelease: string = path.join(workDir, `os-release-${name}`);
 
   fs.writeFileSync(calls, "");
+
+  if (data.systemd !== false) {
+    fs.mkdirSync(systemdDir, { recursive: true });
+  }
+
+  if (typeof data.osRelease === "string") {
+    fs.writeFileSync(osRelease, data.osRelease);
+  }
 
   const result: SpawnSyncReturns<string> = spawnSync(
     path.join(data.bin, "sh"),
@@ -172,6 +225,8 @@ function runInstaller(data: {
         CALLS: calls,
         RELEASE: releaseArchive,
         TMPDIR: workDir,
+        ONEUPTIME_SYSTEMD_DIR: systemdDir,
+        ONEUPTIME_OS_RELEASE: osRelease,
       },
       timeout: 20000,
     },
@@ -345,5 +400,220 @@ describe("the infrastructure agent's install script", () => {
     // apt-get is not run - on any distribution.
     expect(run.calls).toEqual([]);
     expect(fs.readdirSync(binDir)).toEqual([]);
+  });
+
+  test("on macOS, installs the macOS agent: it runs as a launchd job, with no systemd", () => {
+    const binDir: string = path.join(workDir, "on-macos");
+    const run: Run = runInstaller({
+      bin: makeBin({
+        uid: 0,
+        curl: true,
+        wget: false,
+        system: "Darwin",
+        machine: "arm64",
+      }),
+      home: path.join(workDir, "macos-home"),
+      args: ["-b", binDir],
+      systemd: false,
+    });
+
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+    expect(run.calls).toEqual([
+      LATEST_RELEASE_URL,
+      `${RELEASE_BASE}/oneuptime-infrastructure-agent_darwin_arm64.tar.gz`,
+    ]);
+    expect(fs.readdirSync(binDir)).toEqual(["oneuptime-infrastructure-agent"]);
+  });
+
+  test("on Linux on ARM64 with systemd, installs the ARM64 agent", () => {
+    const binDir: string = path.join(workDir, "on-arm64");
+    const run: Run = runInstaller({
+      bin: makeBin({ uid: 0, curl: true, wget: false, machine: "aarch64" }),
+      home: path.join(workDir, "arm64-home"),
+      args: ["-b", binDir],
+    });
+
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+    expect(run.calls).toEqual([
+      LATEST_RELEASE_URL,
+      `${RELEASE_BASE}/oneuptime-infrastructure-agent_linux_arm64.tar.gz`,
+    ]);
+    expect(fs.readdirSync(binDir)).toEqual(["oneuptime-infrastructure-agent"]);
+  });
+});
+
+/*
+ * On a system the agent does not run on, the script says why, naming the
+ * system, says what the agent runs on and where the docs are, and stops
+ * before it asks GitHub for anything or makes the folder to install in.
+ */
+describe("the infrastructure agent's install script, on a system the agent does not run on", () => {
+  function runOn(data: {
+    folder: string;
+    system?: string | undefined;
+    machine?: string | undefined;
+    operatingSystem?: string | undefined;
+    systemd?: boolean | undefined;
+    osRelease?: string | null | undefined;
+  }): Run & { binDir: string } {
+    const binDir: string = path.join(workDir, data.folder);
+    const run: Run = runInstaller({
+      bin: makeBin({
+        uid: 0,
+        curl: true,
+        wget: true,
+        system: data.system,
+        machine: data.machine,
+        operatingSystem: data.operatingSystem,
+      }),
+      home: path.join(workDir, `${data.folder}-home`),
+      args: ["-b", binDir],
+      systemd: data.systemd,
+      osRelease: data.osRelease,
+    });
+
+    return { ...run, binDir: binDir };
+  }
+
+  function expectNothingDone(run: Run & { binDir: string }): void {
+    expect(run.status).toBe(1);
+    expect(run.stderr).toBe("");
+    // Neither the latest release nor an archive was asked for.
+    expect(run.calls).toEqual([]);
+    // Nor was the folder to install in made.
+    expect(fs.existsSync(run.binDir)).toBe(false);
+    expect(run.stdout).not.toContain("Installing to");
+    expect(run.stdout).not.toContain("Failed to download");
+  }
+
+  test.each(["FreeBSD", "OpenBSD", "NetBSD"])(
+    "on %s, says that no agent is built for it",
+    (system: string) => {
+      const run: Run & { binDir: string } = runOn({
+        folder: `on-${system.toLowerCase()}`,
+        system: system,
+        machine: "amd64",
+        // As on a BSD: no systemd, and nothing to say that it should have.
+        systemd: false,
+      });
+
+      expectNothingDone(run);
+      expect(run.stdout).toBe(
+        `No OneUptime infrastructure agent is built for ${system}.\n${NOT_SUPPORTED}`,
+      );
+    },
+  );
+
+  test("on a Linux without systemd, names the system and says that the agent runs on Linux only as a systemd service", () => {
+    const run: Run & { binDir: string } = runOn({
+      folder: "on-alpine",
+      systemd: false,
+      osRelease: [
+        'NAME="Alpine Linux"',
+        "ID=alpine",
+        "VERSION_ID=3.20.3",
+        'PRETTY_NAME="Alpine Linux v3.20"',
+        'HOME_URL="https://alpinelinux.org/"',
+        "",
+      ].join("\n"),
+    });
+
+    expectNothingDone(run);
+    expect(run.stdout).toBe(
+      `This system (Alpine Linux v3.20) does not run systemd, and on Linux the OneUptime infrastructure agent runs only as a systemd service.\n${NOT_SUPPORTED}`,
+    );
+  });
+
+  test("names the system by NAME where its os-release file has no PRETTY_NAME, and reads a last line with no newline", () => {
+    const run: Run & { binDir: string } = runOn({
+      folder: "on-void",
+      systemd: false,
+      osRelease: "ID=void\nNAME='Void Linux'",
+    });
+
+    expectNothingDone(run);
+    expect(run.stdout).toBe(
+      `This system (Void Linux) does not run systemd, and on Linux the OneUptime infrastructure agent runs only as a systemd service.\n${NOT_SUPPORTED}`,
+    );
+  });
+
+  test("on Termux, which has no os-release file, names Android", () => {
+    const run: Run & { binDir: string } = runOn({
+      folder: "on-termux",
+      machine: "aarch64",
+      operatingSystem: "Android",
+      systemd: false,
+      osRelease: null,
+    });
+
+    expectNothingDone(run);
+    expect(run.stdout).toBe(
+      `This system (Android) does not run systemd, and on Linux the OneUptime infrastructure agent runs only as a systemd service.\n${NOT_SUPPORTED}`,
+    );
+  });
+
+  test("on a Linux without systemd that does not name itself, says this system", () => {
+    const run: Run & { binDir: string } = runOn({
+      folder: "on-unnamed",
+      systemd: false,
+      osRelease: null,
+    });
+
+    expectNothingDone(run);
+    expect(run.stdout).toBe(
+      `This system does not run systemd, and on Linux the OneUptime infrastructure agent runs only as a systemd service.\n${NOT_SUPPORTED}`,
+    );
+  });
+
+  test.each([
+    ["Linux", "armv7l", "Linux"],
+    ["Linux", "i686", "Linux"],
+    ["Darwin", "i386", "macOS"],
+  ])(
+    "on %s on %s, says that no agent is built for that processor",
+    (system: string, machine: string, label: string) => {
+      const run: Run & { binDir: string } = runOn({
+        folder: `on-${system.toLowerCase()}-${machine}`,
+        system: system,
+        machine: machine,
+      });
+
+      expectNothingDone(run);
+      expect(run.stdout).toBe(
+        `No OneUptime infrastructure agent is built for ${label} on ${machine}.\n${NOT_SUPPORTED}`,
+      );
+    },
+  );
+
+  test.each(["MINGW64_NT-10.0-19045", "MSYS_NT-10.0-22631", "CYGWIN_NT-10.0"])(
+    "on Windows (%s), gives the winget command that installs the agent there",
+    (system: string) => {
+      const run: Run & { binDir: string } = runOn({
+        folder: `on-${system.toLowerCase()}`,
+        system: system,
+        systemd: false,
+      });
+
+      expectNothingDone(run);
+      expect(run.stdout).toBe(
+        [
+          `This is Windows (${system}), where this script does not install the agent. Install it with winget, in an Administrator Command Prompt:`,
+          "  winget install --id OneUptime.InfrastructureAgent --exact --scope machine",
+          "Nothing was downloaded or installed. See https://oneuptime.com/docs/monitor/server-monitor#supported-systems",
+          "",
+        ].join("\n"),
+      );
+    },
+  );
+
+  test("sends people to a section the Server / VM Monitor page has", () => {
+    expect(fs.readFileSync(SERVER_MONITOR_DOCS, "utf8")).toMatch(
+      /^### Supported systems$/m,
+    );
+    expect(fs.readFileSync(INSTALL_SH, "utf8")).toContain(
+      '"https://oneuptime.com/docs/monitor/server-monitor#supported-systems"',
+    );
   });
 });
