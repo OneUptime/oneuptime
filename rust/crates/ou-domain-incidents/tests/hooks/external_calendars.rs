@@ -1,10 +1,10 @@
 //! `ScheduledMaintenanceExternalCalendarService`: a calendar from outside the project is kept as
 //! it is read, gets a colour and an interval of its own, and forgets what an old link held.
 
-use crate::common::{database, member, row, service, TestResult, PROJECT, USER_A};
+use crate::common::{database, member, row, service_with, TestResult, PROJECT, USER_A};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{DbError, PgService};
-use ou_domain_incidents::hooks::EXTERNAL_CALENDAR_LIMIT_MESSAGE;
+use ou_domain_incidents::hooks::{IncidentsHookDeps, EXTERNAL_CALENDAR_LIMIT_MESSAGE};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -63,7 +63,11 @@ async fn kept(pool: &PgPool, id: Uuid) -> Result<Kept, sqlx::Error> {
 #[tokio::test]
 async fn a_calendar_is_kept_as_it_is_read_and_a_new_link_forgets_the_old_one() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(database().await?);
-    let service = service(&pool)?;
+    // As the server runs them: when a calendar is read next is written to its table.
+    let service = service_with(
+        &pool,
+        &IncidentsHookDeps::default().with_postgres(pool.clone()),
+    )?;
     let table = find_table("ScheduledMaintenanceExternalCalendar").ok_or("the table")?;
     let refused = add(
         &service,
