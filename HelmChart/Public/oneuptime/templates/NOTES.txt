@@ -726,6 +726,35 @@ addresses").
 To keep things as they are, set nginx.service.externalTrafficPolicy=Cluster.
 {{- end }}
 {{- /*
+  nginx.trustedEdge.enabled has the gateway answer host only to connections
+  from the CDN's addresses and the cluster's private networks, by the address
+  each one reaches it from. Under externalTrafficPolicy Cluster every
+  connection reaches it from a node's address, a private one, so it lets
+  everyone in. Said with Cluster named too, unlike the note above: a setting
+  that guards nothing should not look like one that does.
+  oneuptime.gateway.trustedEdgeAtNode (templates/_edge.tpl) says when, for
+  the chart's findings too.
+*/}}
+{{- if include "oneuptime.gateway.trustedEdgeAtNode" . }}
+
+ACTION RECOMMENDED -- nginx.trustedEdge.enabled lets everyone in.
+
+The gateway answers host only to connections from your CDN's addresses and
+the cluster's own private networks, by the address each connection reaches it
+from. The {{ .Release.Name }}-nginx Service hands it every connection from the
+address of the node it came through (externalTrafficPolicy Cluster), a
+private one, so it lets everyone in, as if the setting were off.
+
+If your load balancer passes visitors' addresses through (MetalLB, and the
+network load balancers of most clouds), set
+nginx.service.externalTrafficPolicy=Local and run helm upgrade, at a quiet
+time: until the load balancer's health check catches up, a node without a
+gateway pod refuses visitors. A load balancer that ends the connection itself
+hides the address from the cluster either way: have it send the PROXY
+protocol, and set nginx.proxyProtocol.enabled (docs/configuration.md in the
+chart, "Accept host only through your CDN").
+{{- end }}
+{{- /*
   nginx.http2: false turns HTTP/2 off for host on the gateway, for when nginx
   fixes a vulnerability in HTTP/2 and OneUptime cannot be upgraded yet
   (#9846). Every helm upgrade keeps it off until it is set back, and OTLP
