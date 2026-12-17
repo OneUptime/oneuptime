@@ -6,15 +6,17 @@ use crate::escalation::schedule_layer_inputs;
 use crate::policy_runs::schedule_handoff::{
     single_attached_policy_id, tell_schedule_handoff, HandoffDeps, HandoffTurn, StoredRoster,
 };
+use crate::policy_runs::shift_reminders::{propagate_shift_config_change, ShiftReminderDeps};
 use crate::schedule_math::{
     is_turn_pausing, is_turn_resuming, roster_turn_key, ScheduleResolution, UserOverrideRecord,
 };
-use crate::state::DomainError;
+use crate::state::{DomainError, OnCallStore};
 use chrono::{DateTime, Utc};
-use ou_cache::redis_semaphore::LockRequest;
+use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_workers::user_notifications::UserNotificationService;
 use serde_json::{json, Map};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -326,14 +328,96 @@ pub async fn run_refresh_handoff_time(
     Ok(processed)
 }
 
+/// What tells a change of a schedule's layers at once, where it is saved
+/// (`ScheduleLayersSave`): the database, how people are told through their notification
+/// settings, and the locks that keep two refreshes of one schedule apart. The server gives
+/// it to the API; without it a save is held for `TellLayerChanges`.
+pub struct ScheduleChangeTeller {
+    pool: PgPool,
+    notifications: UserNotificationService,
+    locks: Semaphore,
+}
+
+impl std::fmt::Debug for ScheduleChangeTeller {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScheduleChangeTeller")
+            .finish_non_exhaustive()
+    }
+}
+
+impl ScheduleChangeTeller {
+    /// A teller writing to `pool`, telling through `notifications`, locking with `locks`.
+    pub fn new(pool: PgPool, notifications: UserNotificationService, locks: Semaphore) -> Self {
+        Self {
+            pool,
+            notifications,
+            locks,
+        }
+    }
+
+    /// Tells the change of `schedule_id`'s layers once (Node's `ScheduleLayersSave`, steps 6):
+    /// who is on call is worked out and its people told as a hand-off tells them
+    /// ([`refresh_one_schedule_roster`], best-effort), then the schedule's shift version moves
+    /// on and its reminders look again at its people and at `user_ids`, the people the change
+    /// names ([`propagate_shift_config_change`]).
+    pub async fn tell(
+        &self,
+        oncall_store: &dyn OnCallStore,
+        public_base_url: &str,
+        project_id: Uuid,
+        schedule_id: Uuid,
+        user_ids: &[Uuid],
+        now: DateTime<Utc>,
+    ) {
+        let handoff = HandoffDeps {
+            pool: &self.pool,
+            oncall_store,
+            notifications: &self.notifications,
+            public_base_url,
+            locks: &self.locks,
+        };
+        tell_layer_change(&handoff, Some(project_id), schedule_id, user_ids, now).await;
+    }
+}
+
+/// One change of a schedule's layers, told: its roster worked out and its people told
+/// (best-effort: the feeds and reminders hear of the change even when that fails), then its
+/// shift version and reminders (`ScheduleLayerChanges.tell`, before its hold is let go).
+pub async fn tell_layer_change(
+    deps: &HandoffDeps<'_>,
+    project_id: Option<Uuid>,
+    schedule_id: Uuid,
+    user_ids: &[Uuid],
+    now: DateTime<Utc>,
+) {
+    if let Err(err) = refresh_one_schedule_roster(deps, schedule_id, now).await {
+        tracing::error!(
+            schedule_id = %schedule_id,
+            error = %err,
+            "Error refreshing the roster of an on-call schedule after a change to its layers (best-effort)"
+        );
+    }
+    let reminders = ShiftReminderDeps {
+        pool: deps.pool,
+        oncall_store: deps.oncall_store,
+        notifications: deps.notifications,
+        public_base_url: deps.public_base_url,
+        cache: None,
+    };
+    let stats =
+        propagate_shift_config_change(&reminders, &[schedule_id], project_id, user_ids, now).await;
+    tracing::debug!(schedule_id = %schedule_id, ?stats, "Told the reminders of a change to an on-call schedule's layers");
+}
+
 /// At most how many waiting layer changes one run tells (Node's
 /// `ScheduleLayerChanges.MAX_CHANGES_PER_RUN`).
 const LAYER_CHANGES_PER_RUN: i64 = 100;
 
 /// Runs `OnCallDutySchedule:TellLayerChanges` (Node's `ScheduleLayerChanges.tellDueChanges`):
 /// each schedule whose layers were changed through the API and have been quiet since
-/// (`rosterRefreshDueAt`) has its roster worked out once, telling the people of the change
-/// as a hand-off does ([`refresh_one_schedule_roster`], best-effort), and its change is let
+/// (`rosterRefreshDueAt`), oldest first, has its change told once ([`tell_layer_change`]):
+/// its roster worked out and its people told as a hand-off tells them, its shift version
+/// moved on, and its reminders' catch-ups and reassigned notices sent. Its change is then let
 /// go - unless its layers were written again meanwhile, which waits for its own quiet period.
 pub async fn run_tell_layer_changes(
     deps: &HandoffDeps<'_>,
@@ -343,8 +427,8 @@ pub async fn run_tell_layer_changes(
     if has_passed() {
         return Ok(0);
     }
-    let due: Vec<(Uuid, DateTime<Utc>)> = sqlx::query_as(
-        r#"SELECT "_id", "rosterRefreshDueAt"
+    let due: Vec<(Uuid, Option<Uuid>, DateTime<Utc>)> = sqlx::query_as(
+        r#"SELECT "_id", "projectId", "rosterRefreshDueAt"
            FROM "OnCallDutyPolicySchedule"
            WHERE "deletedAt" IS NULL
              AND "rosterRefreshDueAt" <= $1
@@ -358,17 +442,11 @@ pub async fn run_tell_layer_changes(
     .map_err(db_err)?;
 
     let mut told = 0u64;
-    for (schedule_id, due_at) in due {
+    for (schedule_id, project_id, due_at) in due {
         if has_passed() {
             break;
         }
-        if let Err(err) = refresh_one_schedule_roster(deps, schedule_id, now).await {
-            tracing::error!(
-                schedule_id = %schedule_id,
-                error = %err,
-                "Error refreshing the roster of an on-call schedule after a change to its layers (best-effort)"
-            );
-        }
+        tell_layer_change(deps, project_id, schedule_id, &[], now).await;
         // Let go only of the change as read: a write since has moved it.
         sqlx::query(
             r#"UPDATE "OnCallDutyPolicySchedule" SET "rosterRefreshDueAt" = NULL

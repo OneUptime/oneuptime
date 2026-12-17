@@ -20,12 +20,19 @@
 //! - A sweep with a failure, or stopped by its deadline, holds the watermark where it was, so
 //!   the next sweep covers the same window again: what was sent comes back "already sent".
 //! - A schedule no policy pages from reminds nobody: it pages nobody.
+//!
+//! [`propagate_shift_config_change`] is what a change of who is on call tells besides the
+//! roster (`propagateShiftConfigChange`): the schedules' shift version moves on, and
+//! [`run_change_pass`] (`runChangePass`) sends one catch-up to whoever now holds a shift that
+//! starts inside one of their leads and was never reminded of it, and one notice ("User's
+//! upcoming on-call shift is reassigned") to whoever was reminded of a shift that is no longer
+//! theirs, naming who covers it.
 
 use crate::node_dates::clock_is_twelve_hour;
 use crate::policy_runs::schedule_handoff::cover_shift_link;
 use crate::policy_runs::shift_materializer::{
-    candidate_schedule_ids_for_users, materialize_for_schedules, Materialized, MaterializedShift,
-    ShiftPerson, ShiftPolicy,
+    candidate_schedule_ids_for_users, materialize_for_schedules, people_in_project, Materialized,
+    MaterializedShift, ShiftPerson, ShiftPolicy,
 };
 use crate::state::{DomainError, OnCallStore};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
@@ -40,7 +47,7 @@ use ou_workers::user_notifications::{
 };
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// The notification setting a reminder is sent under
@@ -1116,6 +1123,533 @@ async fn send_regular_reminder(
         stats.send_failures = stats.send_failures.saturating_add(1);
     }
     Ok(())
+}
+
+/// The notification setting a notice that a shift is no longer theirs is sent under
+/// (`NotificationSettingEventType.SEND_WHEN_USER_ON_CALL_SHIFT_IS_REASSIGNED`).
+pub const EVENT_SHIFT_REASSIGNED: &str = "User's upcoming on-call shift is reassigned";
+
+/// The words of a notice that a shift somebody was reminded of is no longer theirs
+/// (`buildReassignedMessage`): "Your on-call shift on Payments at Thu 3 Sep 18:00
+/// Europe/Berlin is now covered by Bob."
+pub(crate) fn reassigned_message(
+    schedule_name: &str,
+    project_id: Uuid,
+    schedule_id: Uuid,
+    shift_starts_at: DateTime<Utc>,
+    covered_by: Option<&str>,
+    reader: &Reader,
+    public_base_url: &str,
+) -> ShiftReminderMessage {
+    let when = reader.instant(shift_starts_at);
+    let covered_by = covered_by.filter(|name| !name.is_empty());
+    let outcome = match covered_by {
+        Some(name) => format!("is now covered by {name}"),
+        None => "is no longer assigned to you".to_string(),
+    };
+    let sentence = format!("Your on-call shift on {schedule_name} at {when} {outcome}.");
+    ShiftReminderMessage {
+        subject: format!("Your on-call shift on {schedule_name} {outcome}"),
+        text: format!(
+            "This is a message from OneUptime. {sentence} To change these notices go to User Settings in the OneUptime Dashboard."
+        ),
+        sms_text: build_notification_sms(&sentence),
+        push_title: "On-call shift reassigned".to_string(),
+        push_body: sentence.clone(),
+        vars: vec![
+            ("scheduleName", schedule_name.to_string()),
+            ("startsAt", when),
+            ("timezone", reader.timezone.clone()),
+            ("coveredBy", covered_by.unwrap_or_default().to_string()),
+            ("description", sentence),
+            (
+                "scheduleViewLink",
+                schedule_link(public_base_url, project_id, schedule_id),
+            ),
+        ],
+        template: "UserOnCallShiftReassigned.hbs",
+        event_type: EVENT_SHIFT_REASSIGNED,
+    }
+}
+
+/// A change of who is on call when (`OnCallShiftChangeEvent`): the schedules to look at
+/// again, and the people the change names.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShiftChange {
+    /// The project, when the change knows it.
+    pub project_id: Option<Uuid>,
+    /// The schedules it changed.
+    pub schedule_ids: Vec<Uuid>,
+    /// The people it names.
+    pub user_ids: Vec<Uuid>,
+}
+
+/// What one change pass did (`ShiftReminderChangePassStats`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChangePassStats {
+    /// The people looked at.
+    pub users: u64,
+    /// Catch-ups sent.
+    pub catch_ups_sent: u64,
+    /// Reassigned notices sent.
+    pub reassigned_sent: u64,
+    /// Claims another worker made first.
+    pub claim_collisions: u64,
+    /// Sends that failed.
+    pub send_failures: u64,
+    /// Failures.
+    pub errors: u64,
+    /// Why the pass ended early, when it did.
+    pub skipped_reason: Option<&'static str>,
+}
+
+fn dedupe(ids: impl IntoIterator<Item = Uuid>) -> Vec<Uuid> {
+    let mut seen = HashSet::new();
+    ids.into_iter().filter(|id| seen.insert(*id)).collect()
+}
+
+/// Looks again at the schedules and people a change names (Node's `runChangePass`): sends
+/// one catch-up to whoever now holds a shift that starts inside one of their leads and was
+/// never reminded of it (a late override, an edited rotation), and one "reassigned" notice
+/// to whoever was reminded of a shift that is no longer theirs. Never fails: what goes wrong
+/// is logged.
+pub async fn run_change_pass(
+    deps: &ShiftReminderDeps<'_>,
+    change: &ShiftChange,
+    now: DateTime<Utc>,
+) -> ChangePassStats {
+    let mut stats = ChangePassStats::default();
+    if let Err(err) = change_pass(deps, change, now, &mut stats).await {
+        stats.errors = stats.errors.saturating_add(1);
+        tracing::error!(error = %err, "shift-reminders: a change pass failed");
+    }
+    stats
+}
+
+async fn change_pass(
+    deps: &ShiftReminderDeps<'_>,
+    change: &ShiftChange,
+    now: DateTime<Utc>,
+    stats: &mut ChangePassStats,
+) -> Result<(), DomainError> {
+    let event_schedules = dedupe(change.schedule_ids.iter().copied());
+    let project_id = match change.project_id {
+        Some(project_id) => Some(project_id),
+        None if event_schedules.is_empty() => None,
+        None => sqlx::query_scalar::<_, Uuid>(
+            r#"SELECT "projectId" FROM "OnCallDutyPolicySchedule"
+               WHERE "_id" = ANY($1) AND "projectId" IS NOT NULL LIMIT 1"#,
+        )
+        .bind(&event_schedules)
+        .fetch_optional(deps.pool)
+        .await
+        .map_err(db_err)?,
+    };
+    let Some(project_id) = project_id else {
+        stats.skipped_reason = Some("no-project");
+        return Ok(());
+    };
+
+    // Everyone the change names, and everyone reminded of a shift still ahead on its
+    // schedules: they may need a notice the change did not name them for.
+    let schedule_rows = if event_schedules.is_empty() {
+        Vec::new()
+    } else {
+        load_ledger_rows(deps.pool, project_id, None, Some(&event_schedules), now).await?
+    };
+    let user_ids = dedupe(
+        change
+            .user_ids
+            .iter()
+            .copied()
+            .chain(schedule_rows.iter().map(|row| row.user_id)),
+    );
+    if user_ids.is_empty() {
+        stats.skipped_reason = Some("no-users");
+        return Ok(());
+    }
+    let reminders: Vec<(Uuid, Uuid, Option<f64>)> = sqlx::query_as(
+        r#"SELECT "projectId", "userId", "minutesBeforeShift"::double precision
+           FROM "UserOnCallShiftReminder"
+           WHERE "projectId" = $1 AND "userId" = ANY($2) AND "deletedAt" IS NULL
+           ORDER BY "_id" ASC"#,
+    )
+    .bind(project_id)
+    .bind(&user_ids)
+    .fetch_all(deps.pool)
+    .await
+    .map_err(db_err)?;
+    let plan = build_project_plans(&reminders)
+        .into_iter()
+        .find(|plan| plan.project_id == project_id);
+    let mut ledger =
+        Ledger::new(load_ledger_rows(deps.pool, project_id, Some(&user_ids), None, now).await?);
+    if plan.is_none() && ledger.rows.is_empty() {
+        stats.skipped_reason = Some("nothing-to-do");
+        return Ok(());
+    }
+
+    // Far enough for the longest lead, and for the farthest shift anyone was reminded of.
+    let mut window_minutes = plan.as_ref().map_or(0, |plan| i64::from(plan.max_lead));
+    for row in &ledger.rows {
+        let ahead = (row.shift_starts_at - now).num_milliseconds();
+        window_minutes =
+            window_minutes.max(ahead.div_euclid(60_000) + i64::from(ahead.rem_euclid(60_000) > 0));
+    }
+    let window_end = now + Duration::minutes(window_minutes + WINDOW_PADDING_MINUTES);
+
+    let mut schedule_ids = event_schedules.clone();
+    schedule_ids.extend(ledger.rows.iter().map(|row| row.schedule_id));
+    if let Some(plan) = &plan {
+        let planned: Vec<Uuid> = plan.users.iter().map(|user| user.user_id).collect();
+        let candidates =
+            candidate_schedule_ids_for_users(deps.pool, project_id, &planned, now, window_end)
+                .await?;
+        for user_id in &planned {
+            schedule_ids.extend(candidates.get(user_id).into_iter().flatten().copied());
+        }
+    }
+    let schedule_ids = dedupe(schedule_ids);
+    if schedule_ids.is_empty() {
+        stats.skipped_reason = Some("no-schedules");
+        return Ok(());
+    }
+    let materialized =
+        materialize_for_schedules(deps.pool, deps.oncall_store, &schedule_ids, now, window_end)
+            .await?;
+
+    // Whoever a notice goes to but no schedule names any more - just taken out of a layer -
+    // still reads it in their own zone.
+    let mut people = materialized.people.clone();
+    let missing: Vec<Uuid> = user_ids
+        .iter()
+        .filter(|user_id| !people.contains_key(&user_id.to_string()))
+        .filter(|user_id| ledger.rows.iter().any(|row| row.user_id == **user_id))
+        .copied()
+        .collect();
+    if !missing.is_empty() {
+        match people_in_project(deps.pool, project_id, &missing).await {
+            Ok(found) => people.extend(found),
+            Err(err) => {
+                tracing::warn!(error = %err, "shift-reminders: could not read the people a notice goes to; it reads in the schedule's zone");
+            }
+        }
+    }
+
+    stats.users = u64::try_from(user_ids.len()).unwrap_or(u64::MAX);
+    for user_id in &user_ids {
+        let user_key = user_id.to_string();
+        let held: Vec<&MaterializedShift> = materialized
+            .shifts_of(&user_key)
+            .filter(|shift| shift.start > now)
+            .collect();
+        let outcome = async {
+            if let Some(user) = plan
+                .as_ref()
+                .and_then(|plan| plan.users.iter().find(|user| user.user_id == *user_id))
+            {
+                send_catch_ups(
+                    deps,
+                    project_id,
+                    user,
+                    &held,
+                    &people,
+                    now,
+                    &mut ledger,
+                    stats,
+                )
+                .await?;
+            }
+            send_reassigned_notices(
+                deps,
+                project_id,
+                *user_id,
+                &held,
+                &materialized,
+                &people,
+                now,
+                &mut ledger,
+                stats,
+            )
+            .await
+        }
+        .await;
+        if let Err(err) = outcome {
+            stats.errors = stats.errors.saturating_add(1);
+            tracing::error!(user_id = %user_id, project_id = %project_id, error = %err, "shift-reminders: the change pass failed for a person");
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_catch_ups(
+    deps: &ShiftReminderDeps<'_>,
+    project_id: Uuid,
+    user: &UserPlan,
+    held: &[&MaterializedShift],
+    people: &HashMap<String, ShiftPerson>,
+    now: DateTime<Utc>,
+    ledger: &mut Ledger,
+    stats: &mut ChangePassStats,
+) -> Result<(), DomainError> {
+    for shift in held {
+        if shift.policies.is_empty() {
+            continue;
+        }
+        let remaining = shift.start - now;
+        let Some(lead) = user
+            .leads
+            .iter()
+            .copied()
+            .filter(|lead| remaining <= Duration::minutes(i64::from(*lead)))
+            .max()
+        else {
+            continue;
+        };
+        let of_this_shift = |row: &&LedgerRow| {
+            row.user_id == user.user_id
+                && row.schedule_id == shift.schedule_id
+                && row.shift_starts_at == shift.start
+        };
+        // Told already - unless a later notice took the shift away again.
+        let told: Vec<&LedgerRow> = ledger
+            .rows
+            .iter()
+            .filter(of_this_shift)
+            .filter(|row| matches!(row.kind, LedgerKind::Reminder | LedgerKind::CatchUp))
+            .collect();
+        let latest_told = told
+            .iter()
+            .map(|row| row.claimed_at)
+            .max()
+            .unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
+        let reassigned = ledger
+            .rows
+            .iter()
+            .filter(of_this_shift)
+            .find(|row| row.kind == LedgerKind::Reassigned)
+            .cloned();
+        let taken_back_later = reassigned
+            .as_ref()
+            .is_some_and(|row| row.claimed_at >= latest_told);
+        if !told.is_empty() && !taken_back_later {
+            continue;
+        }
+        let key = ClaimKey {
+            user_id: user.user_id,
+            schedule_id: shift.schedule_id,
+            shift_starts_at: truncate_to_minute(shift.start),
+            minutes_before_shift: lead,
+            kind: LedgerKind::CatchUp,
+        };
+        let claim_id = match claim(deps.pool, project_id, key, ledger, now).await? {
+            Claim::Claimed(id) | Claim::Reclaimed(id) => id,
+            Claim::Collision => {
+                stats.claim_collisions = stats.claim_collisions.saturating_add(1);
+                continue;
+            }
+            Claim::AlreadySent | Claim::InFlight => continue,
+        };
+        if yield_to_concurrent_sibling(deps.pool, project_id, &key, claim_id, now, ledger).await {
+            stats.claim_collisions = stats.claim_collisions.saturating_add(1);
+            continue;
+        }
+        let reader = Reader::of(
+            people.get(&user.user_id.to_string()),
+            shift.schedule_timezone.as_deref(),
+        );
+        let message = shift_message(shift, None, now, &reader, deps.public_base_url);
+        if !deliver(
+            deps,
+            claim_id,
+            project_id,
+            user.user_id,
+            shift.schedule_id,
+            &shift.policies,
+            &message,
+        )
+        .await
+        {
+            stats.send_failures = stats.send_failures.saturating_add(1);
+            continue;
+        }
+        stats.catch_ups_sent = stats.catch_ups_sent.saturating_add(1);
+        // The shift is theirs again: a later change gives a fresh notice.
+        if let Some(row) = reassigned.filter(|_| taken_back_later) {
+            delete_ledger_row(deps.pool, row.id).await?;
+            ledger.forget(row.id);
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_reassigned_notices(
+    deps: &ShiftReminderDeps<'_>,
+    project_id: Uuid,
+    user_id: Uuid,
+    held: &[&MaterializedShift],
+    materialized: &Materialized,
+    people: &HashMap<String, ShiftPerson>,
+    now: DateTime<Utc>,
+    ledger: &mut Ledger,
+    stats: &mut ChangePassStats,
+) -> Result<(), DomainError> {
+    // One notice for each shift, however many leads it was reminded at.
+    let mut seen = HashSet::new();
+    let reminded: Vec<LedgerRow> = ledger
+        .rows
+        .iter()
+        .filter(|row| {
+            row.user_id == user_id
+                && matches!(row.kind, LedgerKind::Reminder | LedgerKind::CatchUp)
+                && row.shift_starts_at > now
+        })
+        .cloned()
+        .collect();
+    for row in reminded {
+        if !seen.insert((row.schedule_id, row.shift_starts_at)) {
+            continue;
+        }
+        // Not worked out this pass, or not reliably: nothing can be said of it.
+        let Some(schedule) = materialized
+            .schedules
+            .iter()
+            .find(|schedule| schedule.schedule_id == row.schedule_id && !schedule.truncated)
+        else {
+            continue;
+        };
+        if held
+            .iter()
+            .any(|shift| shift.schedule_id == row.schedule_id && shift.start == row.shift_starts_at)
+        {
+            continue;
+        }
+        let latest_told = ledger
+            .rows
+            .iter()
+            .filter(|other| {
+                other.user_id == user_id
+                    && other.schedule_id == row.schedule_id
+                    && other.shift_starts_at == row.shift_starts_at
+                    && matches!(other.kind, LedgerKind::Reminder | LedgerKind::CatchUp)
+            })
+            .map(|other| other.claimed_at)
+            .max()
+            .unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
+        let key = ClaimKey {
+            user_id,
+            schedule_id: row.schedule_id,
+            shift_starts_at: row.shift_starts_at,
+            minutes_before_shift: 0,
+            kind: LedgerKind::Reassigned,
+        };
+        if ledger
+            .find(&key)
+            .is_some_and(|notice| notice.claimed_at >= latest_told)
+        {
+            continue;
+        }
+        let claim_id = match claim(deps.pool, project_id, key, ledger, now).await? {
+            Claim::Claimed(id) | Claim::Reclaimed(id) => id,
+            Claim::Collision => {
+                stats.claim_collisions = stats.claim_collisions.saturating_add(1);
+                continue;
+            }
+            Claim::AlreadySent | Claim::InFlight => continue,
+        };
+        let replacement = materialized.shifts.iter().find(|shift| {
+            shift.schedule_id == row.schedule_id
+                && shift.start == row.shift_starts_at
+                && !shift.user_id.eq_ignore_ascii_case(&user_id.to_string())
+                && shift.policy_variant_of.is_none()
+        });
+        let reader = Reader::of(
+            people.get(&user_id.to_string()),
+            schedule.schedule_timezone.as_deref(),
+        );
+        let message = reassigned_message(
+            &schedule.schedule_name,
+            schedule.project_id,
+            schedule.schedule_id,
+            row.shift_starts_at,
+            replacement.map(|shift| shift.user_name.as_str()),
+            &reader,
+            deps.public_base_url,
+        );
+        if !deliver(
+            deps,
+            claim_id,
+            project_id,
+            user_id,
+            schedule.schedule_id,
+            &schedule.attached_policies,
+            &message,
+        )
+        .await
+        {
+            stats.send_failures = stats.send_failures.saturating_add(1);
+            continue;
+        }
+        stats.reassigned_sent = stats.reassigned_sent.saturating_add(1);
+    }
+    Ok(())
+}
+
+/// What a change of who is on call tells besides the roster (Node's
+/// `propagateShiftConfigChange`): the schedules' shift version moves on, and the reminders
+/// look again at their people and at `user_ids` ([`run_change_pass`]). The server's calendar
+/// feeds are rendered from the database on every request, so no copy of them waits to be
+/// cleared. Never fails: what goes wrong is logged.
+pub async fn propagate_shift_config_change(
+    deps: &ShiftReminderDeps<'_>,
+    schedule_ids: &[Uuid],
+    project_id: Option<Uuid>,
+    user_ids: &[Uuid],
+    now: DateTime<Utc>,
+) -> ChangePassStats {
+    let schedule_ids = dedupe(schedule_ids.iter().copied());
+    if !schedule_ids.is_empty() {
+        if let Err(err) = sqlx::query(
+            r#"UPDATE "OnCallDutyPolicySchedule"
+               SET "shiftConfigVersion" = COALESCE("shiftConfigVersion", 0) + 1
+               WHERE "_id" = ANY($1)"#,
+        )
+        .bind(&schedule_ids)
+        .execute(deps.pool)
+        .await
+        {
+            tracing::error!(error = %err, "Could not move on the shift version of on-call schedules (best-effort)");
+        }
+    }
+    let mut people = user_ids.to_vec();
+    if !schedule_ids.is_empty() {
+        match sqlx::query_scalar::<_, Uuid>(
+            r#"SELECT "userId" FROM "OnCallDutyPolicyScheduleLayerUser"
+               WHERE "onCallDutyPolicyScheduleId" = ANY($1) AND "deletedAt" IS NULL
+                 AND "userId" IS NOT NULL"#,
+        )
+        .bind(&schedule_ids)
+        .fetch_all(deps.pool)
+        .await
+        {
+            Ok(members) => people.extend(members),
+            Err(err) => {
+                tracing::error!(error = %err, "Could not read the people of on-call schedules for their reminders (best-effort)");
+            }
+        }
+    }
+    run_change_pass(
+        deps,
+        &ShiftChange {
+            project_id,
+            schedule_ids,
+            user_ids: dedupe(people),
+        },
+        now,
+    )
+    .await
 }
 
 #[cfg(test)]

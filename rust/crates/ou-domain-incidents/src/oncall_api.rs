@@ -1114,65 +1114,61 @@ async fn run_after_save_schedule_layers(
     plan: &ScheduleLayersSavePlan,
     created_layer_user_ids: &[String],
 ) {
-    // 1. Refresh full roster snapshot + bump shiftConfigVersion + reconcile time logs (#14417, #14397).
+    // 1. Who is on call, worked out once for the whole save and told to the people it
+    // reaches, then the schedule's shift version and its reminders
+    // (`ScheduleLayersSave.refreshRoster`, `propagateShiftConfigChange`). Without a teller -
+    // a server with no way to tell people - the change is held for the workers'
+    // `OnCallDutySchedule:TellLayerChanges`, which tells it once it is quiet.
     let now = state.clock.now();
-    if let Ok(Some(updated)) = state.oncall_store.get_schedule(schedule_id).await {
-        let prev_user = updated
-            .current_user_id_on_roster
-            .as_deref()
-            .map(str::to_lowercase);
-        if let Ok(layers) = state.escalation_engine.build_layer_inputs(&updated).await {
-            let overrides: Vec<UserOverrideRecord> = state
-                .oncall_store
-                .list_overrides(project_id)
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .map(|o| o.record)
-                .collect();
-            let snapshot = ScheduleResolution::roster_snapshot(
-                &layers,
-                &overrides,
-                None,
-                updated.covers_only_active_hours,
-                now,
-            );
-            let _ = state
-                .oncall_store
-                .refresh_schedule_roster_snapshot(schedule_id, &snapshot, true)
+    let named: Vec<Uuid> = plan
+        .layer_user_deletes
+        .iter()
+        .chain(&plan.layer_users_of_deleted_layers)
+        .map(|row| row.user_id.as_str())
+        .chain(
+            plan.layer_user_order_updates
+                .iter()
+                .map(|write| write.layer_user.user_id.as_str()),
+        )
+        .chain(
+            plan.layer_user_creates
+                .iter()
+                .map(|create| create.user_id.as_str()),
+        )
+        .filter_map(|user_id| Uuid::parse_str(user_id).ok())
+        .collect::<BTreeSet<Uuid>>()
+        .into_iter()
+        .collect();
+    match (
+        state.schedule_change_teller(),
+        Uuid::parse_str(project_id),
+        Uuid::parse_str(schedule_id),
+    ) {
+        (Some(teller), Ok(project_uuid), Ok(schedule_uuid)) => {
+            let public_base_url = state.public_base_url().unwrap_or_default();
+            teller
+                .tell(
+                    state.oncall_store.as_ref(),
+                    &public_base_url,
+                    project_uuid,
+                    schedule_uuid,
+                    &named,
+                    now,
+                )
                 .await;
-
-            // Reconcile OnCallDutyPolicyTimeLog when the active on-call responder changes (#14397 F4).
-            let next_user = snapshot.current_user_id.as_deref().map(str::to_lowercase);
-            if prev_user != next_user {
-                if let Ok(existing_logs) = state.oncall_store.list_time_logs(project_id).await {
-                    if let Some(ref outgoing) = prev_user {
-                        for mut tl in existing_logs {
-                            if tl.user_id.eq_ignore_ascii_case(outgoing) && tl.ends_at.is_none() {
-                                tl.ends_at = Some(now);
-                                let _ = state.oncall_store.upsert_time_log(tl).await;
-                            }
-                        }
-                    }
-                }
-                if let Some(incoming) = next_user {
-                    let _ = state
-                        .oncall_store
-                        .upsert_time_log(OnCallTimeLogRecord {
-                            id: Uuid::new_v4().to_string(),
-                            project_id: project_id.to_string(),
-                            user_id: incoming,
-                            on_call_duty_policy_id: None,
-                            starts_at: now,
-                            ends_at: None,
-                        })
-                        .await;
-                }
+        }
+        _ => {
+            if let Err(err) = state
+                .oncall_store
+                .hold_schedule_layer_change(schedule_id)
+                .await
+            {
+                tracing::error!(schedule_id, error = %err, "The change to an on-call schedule's layers could not be held until it is quiet");
             }
         }
     }
 
-    // 2. propagateShiftConfigChange: purge calendar feed cache keys and clear readiness cache.
+    // 2. The readiness cache, and the calendar feed cache keys of earlier servers.
     state.clear_readiness_cache(Some(project_id));
     if let Some(cache) = state.cache_backend() {
         let sched_key = format!(

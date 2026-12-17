@@ -24,10 +24,12 @@ use std::sync::Arc;
 use axum::Router;
 use ou_ai::AiService;
 use ou_base_api::AuthResolver;
+use ou_cache::redis_semaphore::Semaphore;
 use ou_db_pg::server_products::ServerProducts;
 use ou_domain_incidents::pg::{
     PgIncidentsStore, PgOnCallStore, PgTwilioAccounts, ServerTwilioEnvironment,
 };
+use ou_domain_incidents::policy_runs::schedule_roster::ScheduleChangeTeller;
 use ou_domain_incidents::setup_health::SetupHealthSettings;
 use ou_domain_incidents::state::{
     DomainError, IncidentsDomainState, IncidentsSharedParts, SystemClock,
@@ -35,6 +37,7 @@ use ou_domain_incidents::state::{
 use ou_domain_incidents::{LiveAiDraftProvider, LiveNotificationDispatcher, PgTranscriptProvider};
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
 use ou_notifications::messaging_push::ExpoPushClient;
+use ou_workers::user_notifications::{ChannelDispatcher, UserNotificationService};
 
 use crate::features::{Context, WiredParts};
 use crate::keys;
@@ -70,6 +73,22 @@ pub fn router(
         context.database,
         Some(context.datastores.cache_backend()),
     ));
+    // How a save of a schedule's layers tells its people at once, through their
+    // notification settings, as the workers' hand-off does.
+    let schedule_change_teller = ScheduleChangeTeller::new(
+        pool.clone(),
+        UserNotificationService::new(
+            ChannelDispatcher::new(
+                pool.clone(),
+                Some(Arc::clone(&mail)),
+                context.env,
+                crate::billing_enabled(context.env),
+                context.config.base_url(),
+            )
+            .with_cache(context.datastores.cache_backend()),
+        ),
+        Semaphore::from_backend(context.datastores.cache.as_deref()),
+    );
     let mut dispatcher = LiveNotificationDispatcher::new(
         pool.clone(),
         Some(mail),
@@ -115,6 +134,7 @@ pub fn router(
     state.set_token_signing_key(context.signing_key.active_key())?;
     state.set_twilio_accounts(twilio_accounts);
     state.set_public_base_url(&context.config.base_url());
+    state.set_schedule_change_teller(schedule_change_teller);
     let mut warnings = Vec::new();
     let server_products =
         ServerProducts::from_env(context.database.service(), context.env, &mut warnings);
