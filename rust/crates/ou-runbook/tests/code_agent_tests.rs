@@ -1039,6 +1039,12 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
                     arguments: json!({ "path": "missing.txt" }),
                 }],
             },
+            // Stopped going round in a loop, the model is asked for a last answer, without tools.
+            LlmCompletionResponse {
+                limits: None,
+                content: "missing.txt is not in the repository.".to_string(),
+                tool_calls: Vec::new(),
+            },
         ])),
         opened_prs: Mutex::new(Vec::new()),
     });
@@ -1053,6 +1059,13 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
     let loop_out = loop_agent.run(&loop_ctx, ws.path(), "b", false).await?;
     assert!(loop_out.stopped_by_loop_detector);
     assert!(loop_out.loop_stop_reason.is_some());
+    assert!(
+        loop_out
+            .summary
+            .starts_with("missing.txt is not in the repository."),
+        "{}",
+        loop_out.summary
+    );
     Ok(())
 }
 

@@ -59,7 +59,7 @@ pub const INSIGHT_ALREADY_DISMISSED_MESSAGE: &str =
 pub const INVALID_VERDICT_MESSAGE: &str = "verdict must be \"Confirmed\" or \"Dismissed\".";
 
 /// What `/ai-insight/deploy-regression-revert` answers on this server.
-pub const DEPLOY_REGRESSION_REVERT_NOT_AVAILABLE_MESSAGE: &str = "Opening a revert pull request for a deploy regression is not available on this server yet. The insight was not changed.";
+pub const DEPLOY_REGRESSION_REVERT_NOT_AVAILABLE_MESSAGE: &str = "Opening a revert pull request for a deploy regression is not served by this OneUptime server yet. The insight was not changed.";
 
 /// Who may test and read AI connections (`LlmObservabilityConnectionAPI.assertCanOperate`).
 pub const LLM_CONNECTION_OPERATE_FORBIDDEN_MESSAGE: &str =
@@ -69,7 +69,7 @@ pub const LLM_CONNECTION_OPERATE_FORBIDDEN_MESSAGE: &str =
 pub const LLM_CONNECTION_INVALID_ID_MESSAGE: &str = "A valid connection ID is required.";
 
 /// What `/llm-observability-connection/{id}/read-now` answers on this server.
-pub const LLM_CONNECTION_READ_NOT_AVAILABLE_MESSAGE: &str = "Reading AI connections is not available on this server yet, so no read was queued and nothing was imported.";
+pub const LLM_CONNECTION_READ_NOT_AVAILABLE_MESSAGE: &str = "Reading AI connections is not served by this OneUptime server yet. No read was queued and nothing was imported.";
 
 /// A request made by someone other than a signed-in user (`CommonAPI.assertAuthenticatedUser`).
 const NOT_A_USER_MESSAGE: &str = "A logged-in user session is required.";
@@ -100,9 +100,9 @@ pub fn llm_connection_provider_title(provider: &str) -> Option<&'static str> {
 pub fn llm_connection_test_not_available_message(provider: Option<&str>) -> String {
     match provider.and_then(llm_connection_provider_title) {
         Some(title) => format!(
-            "Testing {title} connections is not available on this server yet, so these settings were not checked."
+            "Testing {title} connections is not served by this OneUptime server yet. These settings were not checked."
         ),
-        None => "Testing AI connections is not available on this server yet, so these settings were not checked."
+        None => "Testing AI connections is not served by this OneUptime server yet. These settings were not checked."
             .to_string(),
     }
 }
@@ -827,9 +827,16 @@ mod tests {
 
     #[test]
     fn connection_refusals_name_the_provider() {
-        assert_eq!(
-            llm_connection_test_not_available_message(Some("openai")),
-            "Testing OpenAI connections is not available on this server yet, so these settings were not checked."
+        // The register of what is not ported (`ou_app::not_ported`) names the refusal as
+        // written in the source, `{title}` and all.
+        let openai = llm_connection_test_not_available_message(Some("openai"));
+        assert!(
+            openai.starts_with("Testing OpenAI connections is not served"),
+            "{openai}"
+        );
+        assert!(
+            openai.ends_with(" These settings were not checked."),
+            "{openai}"
         );
         assert!(
             llm_connection_test_not_available_message(None).starts_with("Testing AI connections")

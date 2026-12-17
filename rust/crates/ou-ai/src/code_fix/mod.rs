@@ -3,6 +3,8 @@
 //!
 //! One module per Node file, named after it:
 //! - [`types`]: the code task types of Node's `Types/AI` only code tasks read.
+//! - [`auto_retry`]: an attempt that failed for a passing reason, queued again by itself
+//!   (`CodeFixAutoRetry`).
 //! - [`agent_completion`]: the limits a coding agent's model calls are held to, and told
 //!   with each answer (`CodeFixAgentCompletion`).
 //! - [`pull_request_opener`]: a fix's pull request, opened by OneUptime on the repository's
@@ -24,12 +26,15 @@
 //!   once (`CodeFixPullRequestRecord`).
 //! - [`pull_request_sync`]: AI pull requests followed on their hosts until they are merged or
 //!   closed (`AIAgent:SyncPullRequestStates`, `FixPullRequestRead`).
+//! - [`run_outcome`]: what a worker says a run's turn ended with, read and held to a length
+//!   (`CodeTaskOutcomeReader`).
 //! - `task_number`: the number a code task is cited by
 //!   (`ProjectService.incrementAndGetAIRunCounter`).
 //! - [`runner_token`]: what a Runner is handed to work in a repository, and with which
 //!   token (`CodeHostRunnerToken`, and `AIAgentDataAPI.getGitHubRunnerTokenScope`).
 
 pub mod agent_completion;
+pub mod auto_retry;
 pub mod code_host_run_reply;
 pub mod fix_pull_request_read;
 pub mod github_deliveries;
@@ -40,6 +45,7 @@ pub mod on_its_way;
 pub mod pull_request_opener;
 pub mod pull_request_record;
 pub mod pull_request_sync;
+pub mod run_outcome;
 pub mod runner_token;
 pub(crate) mod task_number;
 pub mod types;
