@@ -130,10 +130,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14464,
         "Revoked GitLab project access tokens no longer needed, marking them revoked only when GitLab confirmed; here they would be marked revoked without asking GitLab.",
     ),
-    not_run(
+    partial(
         "AIAgent:SyncPullRequestStates",
         14464,
-        "Read each open fix pull request's state and CI from GitHub or GitLab and started CI auto-repair; nothing here asks the code host.",
+        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea; Node also started a repair of failing CI, kept the repository's lessons from a merged or closed one, and set the production check a merged fix is watched with.",
     ),
     partial(
         "AIAgent:UpdateConnectionStatus",
@@ -268,7 +268,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "CloudConnection:Read",
         14468,
-        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what AWS accounts (Cost Explorer) and Google Cloud projects (the BigQuery billing export) cost; Node also read resources, metrics and inventory, Azure subscriptions' costs from Cost Management and AWS costs per resource.",
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts cost (Cost Explorer, Cost Management, the BigQuery billing export); Node also read resources, metrics and inventory, and AWS costs per resource.",
     ),
     not_run(
         "CloudStream:ReadDueEventHubs",
@@ -481,11 +481,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Makes one call to Esper, Intune, Workspace ONE or SOTI and records a device count; Node read the fleet's devices, groups, apps and check-ins.",
     ),
     partial(
-        "Docker:CleanupStaleResources",
-        14440,
-        "Archives stale containers, but does not refresh each host's running, stopped and paused counts as Node did.",
-    ),
-    partial(
         "EnterpriseLicense:SendCustomerLicenseEmails",
         14512,
         "Sends license-ready emails only; renewals are not told, and a failure is retried every minute without limit.",
@@ -494,11 +489,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "EnterpriseLicense:SendLicenseNotificationEmails",
         14512,
         "Sends expiry reminders only; Node also sent weekly emails when the user limit was exceeded.",
-    ),
-    partial(
-        "EnterpriseMarketplace:ReportUsage",
-        14512,
-        "Reports usage to Azure only; the AWS request is not signed as AWS takes it and Google Cloud gets nothing.",
     ),
     not_run(
         "FormCerts:CheckOrderStatus",
@@ -739,11 +729,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "OpenStack:SendProjectNotices",
         14440,
         "Sent per-project notices when an incident opened and closed; the job here matched none and marked status pages sent without posting.",
-    ),
-    partial(
-        "Podman:CleanupStaleResources",
-        14440,
-        "Archives stale containers, but does not refresh each host's running, stopped and paused counts as Node did.",
     ),
     not_run(
         "Probe:NotifyMajorReleaseBehind",
@@ -988,7 +973,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "Slo:EvaluateSlos",
         14514,
-        "Evaluates SLOs and raises alerts, but writes history under names nothing reads, and sends no feed, workspace, owner or metric output.",
+        "Evaluates SLOs, raises alerts and writes the history and oneuptime.slo.* metrics its charts read, but posts no feed item, workspace message or owner notification.",
     ),
     not_run(
         "StatusPageCerts:CheckOrderStatus",
