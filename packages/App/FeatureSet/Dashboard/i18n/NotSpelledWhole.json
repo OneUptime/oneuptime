@@ -1138,6 +1138,7 @@
   "Switch to the AI agent",
   "TCP connect time for this Port monitor",
   "TCP connect time for this monitor",
+  "TL;DR",
   "TLS handshake time for this monitor",
   "Tabs",
   "Tag database monitors with db-label",
