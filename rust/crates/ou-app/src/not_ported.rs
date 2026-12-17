@@ -1089,7 +1089,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Update],
         gap: Gap::Partial,
         issue: 14521,
-        missing: "Wrote the audit log entries of sessions revoked through the API, saying whose each was, how it signed in, why and when it ended.",
+        missing: "Wrote the audit log entries of revoked sessions, saying whose each was, how it signed in, why and when it ended.",
     },
     NotPortedHook {
         table: "VMwareHealthRuleOverride",

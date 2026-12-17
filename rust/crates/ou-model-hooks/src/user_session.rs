@@ -1,12 +1,12 @@
-//! Hooks for `UserSession` (Node's `UserSessionService`): a session that ends through the API -
-//! deleted, or revoked by an update - ends at once on every server.
+//! Hooks for `UserSession` (Node's `UserSessionService`): a session ended by a write of its table
+//! - revoked by an update, or deleted - ends at once on every server.
 //!
-//! The server's own revocations (signing out, a changed password, a blocked person, a session
-//! past its length) announce themselves where they are made (`ou-auth`); these hooks announce
-//! the ones a person makes through the CRUD routes - signing out of another device, say - with
-//! the same `SessionsEnded` change (Node's `RealtimeAccessChanges`, `forgetEndedSessions`): every
-//! server refuses their access tokens at their next request and closes the live updates opened
-//! with them.
+//! The server's own revocations (signing out, a session past its length) announce themselves
+//! where they are made (`ou-auth`); these hooks announce the ones made by writing the table: a
+//! model hook's, a job's. Each is the same `SessionsEnded` change (Node's
+//! `RealtimeAccessChanges`, `forgetEndedSessions`): every server refuses the sessions' access
+//! tokens at their next request and closes the live updates opened with them. No route serves
+//! the table, as Node served none.
 
 use async_trait::async_trait;
 use ou_db_pg::{
