@@ -69,6 +69,8 @@ license = "Apache-2.0"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+# How the probe's image is built (`rust/Dockerfile.probe`): see ou-probe's Cargo.toml.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ou_mssql_integrated_auth)"] }
 missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]
