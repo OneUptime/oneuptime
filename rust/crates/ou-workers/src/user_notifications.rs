@@ -188,6 +188,10 @@ pub const EVENT_PROBE_OWNER_ADDED: &str =
 pub const EVENT_AI_AGENT_OWNER_ADDED: &str =
     "Send notification when I am added as a owner to the AI agent";
 pub const EVENT_SLO_OWNER_ADDED: &str = "Send notification when I am added as a owner to the SLO";
+/// Exact `UserNotificationSetting.eventType` string for SLO status change owner notifications
+/// (`NotificationSettingEventType.SEND_SLO_OWNER_STATUS_CHANGE_NOTIFICATION`).
+pub const EVENT_SLO_OWNER_STATUS_CHANGE: &str =
+    "Send SLO status change notification when I am the owner of the SLO";
 pub const EVENT_DATA_ASSET_OWNER_ADDED: &str =
     "Send notification when I am added as an owner of a table";
 pub const EVENT_DATA_PIPELINE_OWNER_ADDED: &str =
@@ -393,6 +397,9 @@ pub struct NotificationAbout {
     pub user_on_call_log_timeline_id: Option<Uuid>,
     /// Optional explicit `ProjectCallSMSConfig` row ID (e.g. status page custom SMS config).
     pub project_call_sms_config_id: Option<Uuid>,
+    /// The security case a notice is about, which the person's webhook is told
+    /// (`securityCaseId`).
+    pub security_case_id: Option<Uuid>,
 }
 
 impl NotificationAbout {
@@ -512,6 +519,21 @@ pub async fn record_timeline_send_result(
     new_status: &str,
     status_message: &str,
 ) -> Result<bool, sqlx::Error> {
+    Ok(
+        record_timeline_send_result_from(pool, timeline_id, new_status, status_message)
+            .await?
+            .is_some(),
+    )
+}
+
+/// [`record_timeline_send_result`], saying the status it moved the notification from when it
+/// wrote it (`Sending`, or `Error` of the stuck check's verdict), and none when it did not.
+pub async fn record_timeline_send_result_from(
+    pool: &PgPool,
+    timeline_id: Uuid,
+    new_status: &str,
+    status_message: &str,
+) -> Result<Option<String>, sqlx::Error> {
     let clipped = clip_text(status_message, MAX_STATUS_MSG_LEN);
     for _ in 0..3 {
         let row: Option<(String, Option<String>, i32)> = sqlx::query_as(
@@ -524,13 +546,13 @@ pub async fn record_timeline_send_result(
         .await?;
 
         let Some((current_status, current_msg, version)) = row else {
-            return Ok(false);
+            return Ok(None);
         };
         let can_update = current_status == "Sending"
             || (current_status == "Error"
                 && current_msg.as_deref() == Some(STUCK_NOTIFICATION_STATUS_MESSAGE));
         if !can_update {
-            return Ok(false);
+            return Ok(None);
         }
 
         let updated = sqlx::query(
@@ -553,10 +575,20 @@ pub async fn record_timeline_send_result(
         .await?;
 
         if updated.rows_affected() == 1 {
-            return Ok(true);
+            return Ok(Some(current_status));
         }
     }
-    Ok(false)
+    Ok(None)
+}
+
+/// Told of each notification of an on-call page (`UserOnCallLogTimeline`) whose send result a
+/// [`ChannelDispatcher`] wrote: what Node's `UserOnCallLogTimelineService` hooks did on that
+/// write - the record's feed, the step's channel list, the run's chat message - lives with the
+/// paging engine, which this crate does not reach.
+#[async_trait]
+pub trait SendResultObserver: Send + Sync + fmt::Debug {
+    /// The notification `timeline_id` was given `status`, having `status_before`.
+    async fn send_result_written(&self, timeline_id: Uuid, status: &str, status_before: &str);
 }
 
 /// Optional hook invoked when a project's messaging balance falls below its
@@ -918,6 +950,7 @@ pub struct ChannelDispatcher {
     http_client: reqwest::Client,
     public_base_url: String,
     auto_recharge_handler: Option<Arc<dyn AutoRechargeHandler>>,
+    send_results: Option<Arc<dyn SendResultObserver>>,
 }
 
 impl fmt::Debug for ChannelDispatcher {
@@ -1030,7 +1063,35 @@ impl ChannelDispatcher {
             http_client,
             public_base_url: public_base_url.into().trim_end_matches('/').to_string(),
             auto_recharge_handler: None,
+            send_results: None,
         }
+    }
+
+    /// Tells `observer` of each send result this dispatcher writes on an on-call page's
+    /// notification.
+    #[must_use]
+    pub fn with_send_result_observer(mut self, observer: Arc<dyn SendResultObserver>) -> Self {
+        self.send_results = Some(observer);
+        self
+    }
+
+    /// Writes the send result of the on-call page's notification `timeline_id`
+    /// ([`record_timeline_send_result`]), and tells the observer when it was written.
+    async fn record_send_result(
+        &self,
+        timeline_id: Uuid,
+        status: &str,
+        status_message: &str,
+    ) -> Result<bool, sqlx::Error> {
+        let before =
+            record_timeline_send_result_from(&self.pool, timeline_id, status, status_message)
+                .await?;
+        if let (Some(observer), Some(before)) = (&self.send_results, &before) {
+            observer
+                .send_result_written(timeline_id, status, before)
+                .await;
+        }
+        Ok(before.is_some())
     }
 
     /// Attaches a cache backend (used for Expo push receipt queueing in Valkey).
@@ -1244,7 +1305,7 @@ impl ChannelDispatcher {
         let Some(mail) = &self.mail_service else {
             let msg = "Mail service is not configured.".to_string();
             if let Some(tid) = about.user_on_call_log_timeline_id {
-                let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                let _ = self.record_send_result(tid, "Error", &msg).await;
             }
             return ChannelDeliveryOutcome {
                 sent: false,
@@ -1283,7 +1344,7 @@ impl ChannelDispatcher {
             Err(err) => {
                 let msg = clip_text(&err.to_string(), MAX_STATUS_MSG_LEN);
                 if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                    let _ = self.record_send_result(tid, "Error", &msg).await;
                 }
                 ChannelDeliveryOutcome {
                     sent: false,
@@ -1562,7 +1623,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                        let _ = self.record_send_result(tid, "Error", &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -1589,7 +1650,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                        let _ = self.record_send_result(tid, "Error", &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -1617,7 +1678,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                        let _ = self.record_send_result(tid, "Error", &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -1633,7 +1694,7 @@ impl ChannelDispatcher {
                         MAX_STATUS_MSG_LEN,
                     );
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                        let _ = self.record_send_result(tid, "Error", &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -1872,7 +1933,7 @@ impl ChannelDispatcher {
                     .await;
                 }
                 if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = record_timeline_send_result(&self.pool, tid, "Sent", &msg).await;
+                    let _ = self.record_send_result(tid, "Sent", &msg).await;
                 }
                 ChannelDeliveryOutcome {
                     sent: true,
@@ -1917,7 +1978,7 @@ impl ChannelDispatcher {
                     .await;
                 }
                 if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                    let _ = self.record_send_result(tid, "Error", &msg).await;
                 }
                 ChannelDeliveryOutcome {
                     sent: false,
@@ -2108,7 +2169,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                        let _ = self.record_send_result(tid, "Error", &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -2126,7 +2187,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                        let _ = self.record_send_result(tid, "Error", &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -2154,7 +2215,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                        let _ = self.record_send_result(tid, "Error", &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -2170,7 +2231,7 @@ impl ChannelDispatcher {
                         MAX_STATUS_MSG_LEN,
                     );
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                        let _ = self.record_send_result(tid, "Error", &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -2461,7 +2522,7 @@ impl ChannelDispatcher {
                     .await;
                 }
                 if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = record_timeline_send_result(&self.pool, tid, "Sent", &msg).await;
+                    let _ = self.record_send_result(tid, "Sent", &msg).await;
                 }
                 ChannelDeliveryOutcome {
                     sent: true,
@@ -2506,7 +2567,7 @@ impl ChannelDispatcher {
                     .await;
                 }
                 if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                    let _ = self.record_send_result(tid, "Error", &msg).await;
                 }
                 ChannelDeliveryOutcome {
                     sent: false,
@@ -2776,7 +2837,9 @@ impl ChannelDispatcher {
 
         if let Some(tid) = about.user_on_call_log_timeline_id {
             let tl_status = if sent { "Sent" } else { "Error" };
-            let _ = record_timeline_send_result(&self.pool, tid, tl_status, &status_message).await;
+            let _ = self
+                .record_send_result(tid, tl_status, &status_message)
+                .await;
         }
 
         ChannelDeliveryOutcome {
@@ -2836,7 +2899,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                        let _ = self.record_send_result(tid, "Error", &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -2861,7 +2924,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                        let _ = self.record_send_result(tid, "Error", &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -2887,7 +2950,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                        let _ = self.record_send_result(tid, "Error", &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -2900,7 +2963,7 @@ impl ChannelDispatcher {
                 Err(err) => {
                     let msg = clip_text(&err.to_string(), MAX_STATUS_MSG_LEN);
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                        let _ = self.record_send_result(tid, "Error", &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -2946,7 +3009,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                        let _ = self.record_send_result(tid, "Error", &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -2973,7 +3036,7 @@ impl ChannelDispatcher {
                     )
                     .await;
                 if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                    let _ = self.record_send_result(tid, "Error", &msg).await;
                 }
                 return ChannelDeliveryOutcome {
                     sent: false,
@@ -3048,7 +3111,7 @@ impl ChannelDispatcher {
                 )
                 .await;
                 if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = record_timeline_send_result(&self.pool, tid, "Sent", &msg).await;
+                    let _ = self.record_send_result(tid, "Sent", &msg).await;
                 }
                 ChannelDeliveryOutcome {
                     sent: true,
@@ -3086,7 +3149,7 @@ impl ChannelDispatcher {
                     }
                 }
                 if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                    let _ = self.record_send_result(tid, "Error", &msg).await;
                 }
                 ChannelDeliveryOutcome {
                     sent: false,
@@ -3203,7 +3266,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                        let _ = self.record_send_result(tid, "Error", &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -3228,7 +3291,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                        let _ = self.record_send_result(tid, "Error", &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -3254,7 +3317,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                        let _ = self.record_send_result(tid, "Error", &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -3267,7 +3330,7 @@ impl ChannelDispatcher {
                 Err(err) => {
                     let msg = clip_text(&err.to_string(), MAX_STATUS_MSG_LEN);
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                        let _ = self.record_send_result(tid, "Error", &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -3310,7 +3373,7 @@ impl ChannelDispatcher {
                         )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
-                        let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                        let _ = self.record_send_result(tid, "Error", &msg).await;
                     }
                     return ChannelDeliveryOutcome {
                         sent: false,
@@ -3337,7 +3400,7 @@ impl ChannelDispatcher {
                     )
                     .await;
                 if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                    let _ = self.record_send_result(tid, "Error", &msg).await;
                 }
                 return ChannelDeliveryOutcome {
                     sent: false,
@@ -3382,7 +3445,7 @@ impl ChannelDispatcher {
                 )
                 .await;
                 if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = record_timeline_send_result(&self.pool, tid, "Sent", &msg).await;
+                    let _ = self.record_send_result(tid, "Sent", &msg).await;
                 }
                 ChannelDeliveryOutcome {
                     sent: true,
@@ -3417,7 +3480,7 @@ impl ChannelDispatcher {
                     )
                     .await;
                 if let Some(tid) = about.user_on_call_log_timeline_id {
-                    let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
+                    let _ = self.record_send_result(tid, "Error", &msg).await;
                 }
                 ChannelDeliveryOutcome {
                     sent: false,
@@ -3603,7 +3666,9 @@ impl ChannelDispatcher {
 
         if let Some(tid) = about.user_on_call_log_timeline_id {
             let tl_status = if sent { "Sent" } else { "Error" };
-            let _ = record_timeline_send_result(&self.pool, tid, tl_status, &status_message).await;
+            let _ = self
+                .record_send_result(tid, tl_status, &status_message)
+                .await;
         }
 
         ChannelDeliveryOutcome {
@@ -4039,7 +4104,9 @@ impl ChannelDispatcher {
 
         if let Some(tid) = about.user_on_call_log_timeline_id {
             let tl_status = if sent { "Sent" } else { "Error" };
-            let _ = record_timeline_send_result(&self.pool, tid, tl_status, &status_message).await;
+            let _ = self
+                .record_send_result(tid, tl_status, &status_message)
+                .await;
         }
 
         ChannelDeliveryOutcome {
@@ -4272,6 +4339,27 @@ impl UserNotificationService {
         req: &SendUserNotificationRequest,
         attachments: &[EmailFileAttachment],
     ) -> Result<SendUserNotificationSummary, sqlx::Error> {
+        self.send_user_notification_as(req, attachments, false)
+            .await
+    }
+
+    /// [`Self::send_user_notification`], sent at once: its emails are never held back for a
+    /// rollup, nor counted towards one (Node's `forceImmediate`) - for a message that is urgent
+    /// although its event type can be rolled up, such as a critical security case's, or a
+    /// deadline's.
+    pub async fn send_user_notification_at_once(
+        &self,
+        req: &SendUserNotificationRequest,
+    ) -> Result<SendUserNotificationSummary, sqlx::Error> {
+        self.send_user_notification_as(req, &[], true).await
+    }
+
+    async fn send_user_notification_as(
+        &self,
+        req: &SendUserNotificationRequest,
+        attachments: &[EmailFileAttachment],
+        at_once: bool,
+    ) -> Result<SendUserNotificationSummary, sqlx::Error> {
         let pool = self.dispatcher.pool();
         let row = sqlx::query(
             r#"SELECT s."alertByEmail", s."alertBySMS", s."alertByCall", s."alertByPush",
@@ -4348,7 +4436,8 @@ impl UserNotificationService {
                     .entry("notificationPreferencesUrl".to_string())
                     .or_insert_with(|| Value::String(prefs_url.clone()));
 
-                if attachments.is_empty()
+                if !at_once
+                    && attachments.is_empty()
                     && record_or_defer_owner_email(
                         pool,
                         req.project_id,
@@ -4645,7 +4734,7 @@ impl UserNotificationService {
             let rule_id_str = about
                 .on_call_duty_policy_escalation_rule_id
                 .map(|id| id.to_string());
-            let payload = build_personal_webhook_payload(
+            let mut payload = build_personal_webhook_payload(
                 &req.event_type,
                 Utc::now(),
                 &req.project_id.to_string(),
@@ -4656,6 +4745,13 @@ impl UserNotificationService {
                 Some(&req.email_envelope.subject),
                 Some(&req.sms_message),
             );
+            if let (Some(case_id), Some(fields)) = (about.security_case_id, payload.as_object_mut())
+            {
+                fields.insert(
+                    "securityCaseId".to_string(),
+                    Value::String(case_id.to_string()),
+                );
+            }
             for (url, raw_secret) in webhooks {
                 let secret = self.dispatcher.decrypt_secret(raw_secret);
                 let out = self

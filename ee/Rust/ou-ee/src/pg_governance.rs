@@ -3976,16 +3976,10 @@ impl PgGovernanceStore {
             env,
             run.started_at,
         ));
-        let cancelled = async {
-            let nobody_can_ask = cancel.wait_for(|requested| *requested).await.is_err();
-            match nobody_can_ask {
-                true => std::future::pending().await,
-                false => (),
-            }
-        };
         let outcome = tokio::select! {
             outcome = work => Some(outcome),
-            () = cancelled => None,
+            // When nobody can ask any more, the run goes on to its end.
+            Ok(_) = cancel.wait_for(|requested| *requested) => None,
         };
         match outcome {
             Some(Ok((location, pg_size, ch_size, manifest))) => {
@@ -5525,7 +5519,7 @@ async fn pg_admin_health_failed_jobs(
         .map_err(gov_db_error)?;
     let failed_jobs = admin_health::failed_jobs_for_queue(pool, queue)
         .await
-        .map_err(gov_db_error)?;
+        .map_err(|ou_jobs::JobError::Sqlx(err)| gov_db_error(err))?;
     let stats = counts.get(queue).copied().unwrap_or_default().to_json();
     Ok(Json(serde_json::json!({
         "name": queue,

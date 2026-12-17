@@ -263,8 +263,6 @@ Cliquez sur une adresse, ou recherchez-la, et la page se restreint à elle, avec
 
 ### Les noms DNS de la sonde
 
-La sonde de cette version ne résout pas encore les adresses dans le DNS : d'ici là, les flux arrivent sans noms DNS, une adresse que rien d'autre ne nomme n'en affiche aucun, et les variables ci-dessous n'ont aucun effet.
-
 Les noms DNS sont résolus par la sonde qui a reçu les flux, avec le résolveur qu'utilise son hôte : à l'intérieur de votre réseau, là où les adresses privées ont des noms. La sonde ne garde un nom que si les propres enregistrements A ou AAAA du nom pointent vers l'adresse ; un enregistrement inverse périmé ou falsifié ne nomme donc rien, et un nom du fichier hosts de l'hôte de la sonde est utilisé tel quel. Elle envoie les noms avec les flux, et ils sont conservés avec eux : une plage de temps montre les noms qu'avaient alors ses adresses.
 
 Les résolutions ne retardent jamais les flux. Les adresses les plus actives sont résolues en premier, au plus 300 par minute et huit à la fois ; un nom est gardé une heure, une adresse sans nom 30 minutes, et une résolution qui a échoué est retentée après 5 minutes. Les adresses de bouclage, lien-local, multicast et broadcast ne sont jamais résolues. Les sondes globales d'un OneUptime hébergé, partagées par tous les comptes, ne résolvent que les adresses publiques ; vos propres sondes, et celles de votre propre installation de OneUptime, résolvent aussi les adresses privées.
@@ -305,7 +303,8 @@ Si la page Trafic affiche encore ses étapes de mise en place :
 Si une adresse n'affiche aucun nom :
 
 - **Donnez-lui-en un.** Cliquez dessus, puis sur **Nommer cette adresse** dans la carte au-dessus des chiffres.
-- **Noms DNS.** La sonde de cette version ne résout pas encore les adresses dans le DNS, donc ni un enregistrement DNS ni `PROBE_FLOW_NAME_DNS_SERVERS` ne nomment une adresse : donnez-lui un nom comme ci-dessus.
+- **Ses noms DNS.** L'enregistrement A ou AAAA du nom doit pointer vers l'adresse ; un enregistrement inverse seul ne suffit pas. Un nom ajouté au DNS nomme les flux qui arrivent après lui.
+- **Le résolveur de la sonde.** Si l'hôte de la sonde ne voit pas votre DNS interne, définissez `PROBE_FLOW_NAME_DNS_SERVERS` sur un serveur DNS qui héberge vos zones inverses.
 
 Si une connexion Meraki indique qu'elle ne peut pas lire :
 

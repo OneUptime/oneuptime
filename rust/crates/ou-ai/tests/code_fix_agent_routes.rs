@@ -540,6 +540,39 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     assert_eq!(body["repositories"][0]["buildCommand"], Value::Null);
     assert_eq!(body["repositories"][0]["testCommand"], Value::Null);
 
+    // The token is the GitHub App installation's, minted for the one repository and doing
+    // no more than the run needs: a Runner that has OneUptime open its pull request pushes
+    // its branch and nothing more - never the token stored on the repository.
+    let (st, body) = post_json(
+        &app,
+        "/api/ai-agent-data/get-repository-token",
+        json!({
+            "aiAgentId": global_runner_id,
+            "aiAgentKey": global_runner_key,
+            "taskId": task_id,
+            "codeRepositoryId": repo_id,
+            "codeFixCapabilities": ["serverOpensPullRequests"],
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["token"], json!("installation-token-4242"));
+    assert_eq!(body["serverOpensPullRequest"], json!(true));
+    assert_eq!(
+        body["repositoryUrl"],
+        json!("https://github.com/acme/checkout.git")
+    );
+    let minted = github
+        .seen()
+        .into_iter()
+        .rfind(|seen| seen.path == "/app/installations/4242/access_tokens")
+        .ok_or("GitHub was asked for a token")?;
+    assert_eq!(minted.body["repositories"], json!(["checkout"]));
+    assert_eq!(
+        minted.body["permissions"],
+        json!({"contents": "write", "metadata": "read"})
+    );
+    // An older Runner opens its pull request with the token itself, as it always did.
     let (st, body) = post_json(
         &app,
         "/api/ai-agent-data/get-repository-token",
@@ -551,9 +584,17 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         }),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(body["token"], json!("ghs_live_repo_token_xyz"));
-    assert_eq!(body["serverOpensPullRequest"], json!(true));
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["serverOpensPullRequest"], json!(false));
+    let minted = github
+        .seen()
+        .into_iter()
+        .rfind(|seen| seen.path == "/app/installations/4242/access_tokens")
+        .ok_or("GitHub was asked for a token")?;
+    assert_eq!(
+        minted.body["permissions"],
+        json!({"contents": "write", "pull_requests": "write", "metadata": "read"})
+    );
 
     let (st, body) = post_json(
         &app,
@@ -674,6 +715,7 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     assert!(github.writes().is_empty(), "{:?}", github.writes());
 
     // open-pull-request opens only from the branch the run pushed.
+    let asked_before = github.seen().len();
     let (st, body) = post_json(
         &app,
         "/api/ai-agent-data/open-pull-request",
@@ -694,7 +736,7 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         body["message"],
         json!("OneUptime opens a pull request only from the branch this task pushed, whose name ends with the first eight characters of the task's id, into another branch.")
     );
-    assert!(github.seen().is_empty(), "{:?}", github.seen());
+    assert_eq!(github.seen().len(), asked_before, "{:?}", github.seen());
 
     // From the run's branch, it is opened on GitHub, as the App, with a token for the
     // repository alone, and what GitHub answered is what is recorded and answered.
@@ -724,7 +766,8 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     assert_eq!(body["hostPullRequestId"], json!(9_000_000_041_i64));
     assert_eq!(body["title"], json!("Fix checkout null dereference"));
     assert_eq!(body["isNew"], json!(true));
-    let seen = github.seen();
+    // What opening it asked GitHub, after the tokens the Runner was handed before.
+    let seen = github.seen().split_off(asked_before);
     assert_eq!(seen.len(), 2, "{seen:?}");
     assert_eq!(seen[0].path, "/app/installations/4242/access_tokens");
     assert_eq!(
@@ -792,7 +835,11 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     assert_eq!(again["pullRequestUrl"], json!(pr_url));
     assert_eq!(again["pullRequestId"], body["pullRequestId"]);
     assert_eq!(again["isNew"], json!(false));
-    assert_eq!(github.seen().len(), 2);
+    assert_eq!(
+        github.seen().len(),
+        asked_before + 2,
+        "GitHub is not asked again"
+    );
     assert_eq!(store.recorded_pull_requests().len(), 1);
 
     // update-task-status accepts InProgress (keeps run Running) then Completed.
@@ -1070,8 +1117,11 @@ async fn pg_code_fix_runner_auth_encrypted_keys_k8s_exclusion_and_fk_safe_prs() 
         }),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(body["token"], json!("ghp_pg_encrypted_repo_token"));
+    assert_eq!(st, StatusCode::OK, "{body}");
+    // The installation's token for the repository, minted from the GitHub App the project
+    // is bound to - never the token stored on the repository.
+    assert_eq!(body["token"], json!("installation-token-4242"));
+    assert_ne!(body["token"], json!("ghp_pg_encrypted_repo_token"));
 
     // 4. A Runner's pull request is opened on GitHub through the project's installation, and
     //    what GitHub answered is recorded - without the Runner in the AIAgent foreign key.
@@ -1509,6 +1559,8 @@ async fn no_pull_request_is_made_up_where_this_server_cannot_open_one() -> TestR
         "This OneUptime server has no GitHub App configured (GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY are not set), so it cannot open pull requests or post reviews on GitHub."
     );
     assert!(store.recorded_pull_requests().is_empty());
+    // Nor does it hand out a token stored on the repository: a GitHub repository's token
+    // is minted from the GitHub App, or there is none.
     let mut tokened = bound.clone();
     tokened.id = Uuid::new_v4().to_string();
     tokened.secret_token = Some("ghp_stored_token".to_string());
@@ -1521,11 +1573,115 @@ async fn no_pull_request_is_made_up_where_this_server_cannot_open_one() -> TestR
             "aiAgentKey": bare_key,
             "taskId": run_id,
             "codeRepositoryId": tokened.id,
+            "codeFixCapabilities": ["serverOpensPullRequests"],
         }),
     )
     .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{reply}");
+    assert_eq!(
+        refused(&reply),
+        "This OneUptime server has no GitHub App configured (GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY are not set), so it cannot open pull requests or post reviews on GitHub."
+    );
+    assert!(!reply.to_string().contains("ghp_stored_token"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_github_token_is_minted_only_for_a_bound_installation_and_as_narrow_as_the_run(
+) -> TestResult {
+    let store = Arc::new(InMemoryAiPipelinesStore::with_default_global_llm(
+        &default_provider(),
+    ));
+    let project_id = Uuid::new_v4().to_string();
+    store.bind_project_github_installation(&project_id, "4242");
+    let github = MockGitHub::default();
+    let (app, runner_id, runner_key) = runner_app(&store, &project_id, Some(github.serve().await?));
+    let ask = |run_id: &str, repository_id: &str| {
+        json!({
+            "aiAgentId": runner_id,
+            "aiAgentKey": runner_key,
+            "taskId": run_id,
+            "codeRepositoryId": repository_id,
+            "codeFixCapabilities": ["serverOpensPullRequests"],
+        })
+    };
+    let message = |reply: &Value| reply["message"].as_str().unwrap_or_default().to_string();
+
+    // No installation on the repository, or one its project is not bound to: no token.
+    let uninstalled = repository(&project_id, "GitHub", None);
+    store.seed_code_repository(uninstalled.clone());
+    let run_id = running_run(&store, &project_id, &runner_id, "FixException", None).await?;
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/get-repository-token",
+        ask(&run_id, &uninstalled.id),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message(&reply),
+        "No GitHub App installation ID found for this repository"
+    );
+    let unbound = repository(&project_id, "GitHub", Some("9999"));
+    store.seed_code_repository(unbound.clone());
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/get-repository-token",
+        ask(&run_id, &unbound.id),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message(&reply),
+        "This repository's GitHub App installation is not connected to its project. Please reconnect the GitHub App from Project Settings."
+    );
+    assert!(github.seen().is_empty(), "{:?}", github.seen());
+
+    // A review reads: its token cannot push, and OneUptime opens nothing for it. It is
+    // handed one even where fix pull requests are paused: it adds none to review.
+    let mut paused = repository(&project_id, "GitHub", Some("4242"));
+    paused.max_open_fix_pull_requests = Some(0);
+    store.seed_code_repository(paused.clone());
+    let review = running_run(
+        &store,
+        &project_id,
+        &runner_id,
+        "GitHubPullRequestReview",
+        None,
+    )
+    .await?;
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/get-repository-token",
+        ask(&review, &paused.id),
+    )
+    .await?;
     assert_eq!(st, StatusCode::OK, "{reply}");
+    assert_eq!(reply["token"], json!("installation-token-4242"));
     assert_eq!(reply["serverOpensPullRequest"], json!(false));
+    let minted = github.seen().pop().ok_or("GitHub was asked for a token")?;
+    assert_eq!(minted.path, "/app/installations/4242/access_tokens");
+    assert_eq!(
+        minted.body["permissions"],
+        json!({"contents": "read", "metadata": "read"})
+    );
+    assert_eq!(minted.body["repositories"], json!(["web"]));
+
+    // A fix that would open another pull request is stopped there.
+    let fix = running_run(&store, &project_id, &runner_id, "FixException", None).await?;
+    let asked_before = github.seen().len();
+    let (st, reply) = post_json(
+        &app,
+        "/api/ai-agent-data/get-repository-token",
+        ask(&fix, &paused.id),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message(&reply),
+        "Automated fix pull requests are paused for repository 'acme/web'."
+    );
+    assert_eq!(github.seen().len(), asked_before);
     Ok(())
 }
 

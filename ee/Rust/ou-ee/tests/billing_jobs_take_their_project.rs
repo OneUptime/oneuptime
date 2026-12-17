@@ -9,7 +9,7 @@
 mod stripe;
 
 use ou_billing::{BillingProvider, BillingService, BillingSettings, ProductType};
-use ou_cache::redis_semaphore::Semaphore;
+use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_config::EnvSource;
 use ou_db_ch::client::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::{
@@ -33,6 +33,7 @@ use ou_workers::execution::JobDeadline;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
+use std::time::Duration;
 use stripe::{reply, MockStripe};
 use uuid::Uuid;
 
@@ -363,11 +364,16 @@ async fn a_seat_sync_whose_lock_another_holds_fails_its_run() -> TestResult {
     };
     let project = insert_paid_project(&pool, "Locked").await?;
     let semaphore = Semaphore::in_process();
+    // Held for as long as the test can take on a busy machine: a lease that ran out before the
+    // sync asked would let the sync take the lock.
     let held = semaphore
-        .lock(ou_cache::redis_semaphore::LockRequest::new(
-            ou_ee::pg_billing::TEAM_MEMBER_SEAT_SYNC_LOCK_NAMESPACE,
-            project.to_string(),
-        ))
+        .lock(LockRequest {
+            lock_timeout: Some(Duration::from_secs(600)),
+            ..LockRequest::new(
+                ou_ee::pg_billing::TEAM_MEMBER_SEAT_SYNC_LOCK_NAMESPACE,
+                project.to_string(),
+            )
+        })
         .await?;
     let mock = MockStripe::default();
     let stripe = StripeBillingProvider::new("sk_test_seats", Some(mock.serve().await?))?
