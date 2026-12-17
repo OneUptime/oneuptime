@@ -534,7 +534,8 @@ impl DomainJobExecutor for NoRustExecutor {
 /// its network jobs roll sites up, import and age out what discovery found and provision
 /// alert policies' monitors through the services' hooks,
 /// `ou_domain_incidents`' reminders follow the reminder rules it matches,
-/// `ou_domain_platform` evaluates SLOs, `ou_telemetry_jobs` meters telemetry usage, erases
+/// `ou_domain_platform` evaluates SLOs and polls the security products a project is connected
+/// to, `ou_telemetry_jobs` meters telemetry usage, erases
 /// the session recordings people ask to have erased and publishes the session replay
 /// budgets, and `ou_monitor` judges the monitors checked on a schedule rather than by a
 /// result (telemetry, Probe Status, and silent Server, Incoming Request and Incoming Email
@@ -581,6 +582,8 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "Rum:ProcessSessionErasureRequests",
     "Rum:PublishSessionReplayBudgetMetrics",
     "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
+    "SecurityEvents:PollSecurityEventConnections",
+    "SecurityEvents:RunSecurityEventConnection",
     "ServerMonitor:CheckOnlineStatus",
     "Slo:EvaluateSlos",
     "StatusPageCerts:CheckOrderStatus",
