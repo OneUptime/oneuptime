@@ -579,15 +579,19 @@ impl TranscriptProviders {
         let mut items = Vec::new();
         let mut page_token = String::new();
         for _ in 0..MAX_PAGES {
-            let mut query = url::form_urlencoded::Serializer::new(String::new());
-            query.append_pair("pageSize", &list.page_size.to_string());
-            if let Some(filter) = &list.filter {
-                query.append_pair("filter", filter);
-            }
-            if !page_token.is_empty() {
-                query.append_pair("pageToken", &page_token);
-            }
-            let url = format!("{}/{}?{}", self.google_meet_api, list.path, query.finish());
+            // The query is written before the request is awaited: its writer is not `Send`.
+            let query = {
+                let mut query = url::form_urlencoded::Serializer::new(String::new());
+                query.append_pair("pageSize", &list.page_size.to_string());
+                if let Some(filter) = &list.filter {
+                    query.append_pair("filter", filter);
+                }
+                if !page_token.is_empty() {
+                    query.append_pair("pageToken", &page_token);
+                }
+                query.finish()
+            };
+            let url = format!("{}/{}?{query}", self.google_meet_api, list.path);
             let answer = self
                 .get(&url, &asker.access_token, "application/json", list.step)
                 .await?;
