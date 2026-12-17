@@ -15,18 +15,16 @@
 //! worker checks without making the write wait.
 
 use super::budget::{read_monthly_plan, BudgetPeriod, BudgetScope, PlanSplit};
-use super::page::{parse_scope, scope_text};
-use super::rules::read_rules;
 use super::evaluator::EVALUATE_BUDGETS_JOB;
+use super::page::{parse_scope, scope_text};
+use super::rules::{read_rules, rules_json};
 use crate::live_clients::WORKER_QUEUE_NAME;
 use async_trait::async_trait;
-use chrono::Utc;
 use ou_db_pg::relation_id::{is_present, read_into_id_column, stamp};
-use ou_db_pg::{
-    CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy,
-};
+use ou_db_pg::{CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_model_hooks::budgets::{normalize_amount, normalize_thresholds};
+use ou_model_hooks::js;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -93,7 +91,10 @@ fn bad(message: impl Into<String>) -> DbError {
 
 /// `normalizeCurrency`.
 pub fn normalize_currency(value: &Value) -> Result<Value, DbError> {
-    let currency = value.as_str().map(|text| text.trim().to_uppercase()).unwrap_or_default();
+    let currency = value
+        .as_str()
+        .map(|text| text.trim().to_uppercase())
+        .unwrap_or_default();
     if currency.len() != 3 || !currency.bytes().all(|b| b.is_ascii_uppercase()) {
         return Err(bad(CURRENCY_ERROR));
     }
@@ -103,9 +104,8 @@ pub fn normalize_currency(value: &Value) -> Result<Value, DbError> {
 /// A form's number - text or a number - as Node's `Number` reads it; `NaN` for anything else.
 fn number_of(value: &Value) -> f64 {
     match value {
-        Value::String(text) if text.trim().is_empty() => f64::NAN,
-        Value::String(text) => text.trim().parse().unwrap_or(f64::NAN),
-        Value::Number(number) => number.as_f64().unwrap_or(f64::NAN),
+        Value::String(text) if js::trim(text).is_empty() => f64::NAN,
+        Value::String(_) | Value::Number(_) => js::to_number(value),
         _ => f64::NAN,
     }
 }
@@ -146,7 +146,7 @@ pub fn normalize_unusual_day(
     if unit == "percent" && threshold > UNUSUAL_DAY_MAX_PERCENT {
         return Err(bad(unusual_day_error()));
     }
-    Ok((ou_model_hooks::js::number_value(threshold), json!(unit)))
+    Ok((js::number_value(threshold), json!(unit)))
 }
 
 /// `inferScope`: the scope a write means - the one it names, else the one its other columns
@@ -239,7 +239,8 @@ pub fn check_shape(input: ShapeInput<'_>) -> Result<Shape, DbError> {
         if !rules.iter().any(|rule| !rule.conditions.is_empty()) {
             return Err(bad(FILTER_ERROR));
         }
-        filter_rules = input.filter_rules.cloned().unwrap_or(Value::Null);
+        // Kept as they were read: trimmed, without repeats.
+        filter_rules = rules_json(&rules);
     }
     if let Some(period) = given(input.period) {
         if !matches!(period.as_str(), Some("month" | "quarter" | "year")) {
@@ -302,7 +303,7 @@ pub fn write_shape(data: &mut Map<String, Value>, shape: &Shape) {
     if let (Some(plan), PlanSplit::ByMonth) = (&shape.monthly_plan, shape.plan_split) {
         data.insert(
             "monthlyAmount".to_string(),
-            ou_model_hooks::js::number_value(plan.iter().sum::<f64>()),
+            js::number_value(plan.iter().sum::<f64>()),
         );
     }
 }
@@ -322,17 +323,14 @@ pub async fn evaluate_soon(pool: &PgPool, budget_id: Uuid) {
         );
         return;
     }
-    let mut job = EnqueueJob::new(
+    // One job a write: a change made while the budget's last check still runs is checked too.
+    let job = EnqueueJob::new(
         WORKER_QUEUE_NAME,
         json!({
             "jobName": EVALUATE_BUDGETS_JOB,
             "data": { "cloudBudgetId": budget_id.to_string() },
         }),
     );
-    job.idempotency_key = Some(format!(
-        "cloud-budget-evaluate:{budget_id}:{}",
-        Utc::now().timestamp() / 60
-    ));
     if let Err(error) = queue.enqueue(&job).await {
         tracing::error!(
             "Cloud budget {budget_id} could not be checked after it was saved: {error}"
@@ -340,24 +338,26 @@ pub async fn evaluate_soon(pool: &PgPool, budget_id: Uuid) {
     }
 }
 
-/// Each when the request sent it: an edit of the name leaves the rest.
-fn normalize_sent(data: &mut Map<String, Value>) -> Result<(), DbError> {
-    if let Some(amount) = given(data.get("monthlyAmount")).cloned() {
-        data.insert(
-            "monthlyAmount".to_string(),
-            normalize_amount(Some(&amount), AMOUNT_ERROR)?,
-        );
-    }
-    if let Some(currency) = given(data.get("currency")).cloned() {
+/// A column a write sends: any value of a create, as Node reads one, and any but `null` of an
+/// update, which leaves the rest of the budget alone.
+fn sent(data: &Map<String, Value>, column: &str, is_create: bool) -> Option<Value> {
+    data.get(column)
+        .filter(|value| is_create || !value.is_null())
+        .cloned()
+}
+
+/// The columns a write sends, each checked and tidied: an edit of the name leaves the rest.
+fn normalize_sent(data: &mut Map<String, Value>, is_create: bool) -> Result<(), DbError> {
+    if let Some(currency) = sent(data, "currency", is_create) {
         data.insert("currency".to_string(), normalize_currency(&currency)?);
     }
-    if let Some(thresholds) = given(data.get("alertThresholds")).cloned() {
+    if let Some(thresholds) = sent(data, "alertThresholds", is_create) {
         data.insert(
             "alertThresholds".to_string(),
             normalize_thresholds(&thresholds),
         );
     }
-    if let Some(month) = given(data.get("fiscalYearStartMonth")).cloned() {
+    if let Some(month) = sent(data, "fiscalYearStartMonth", false) {
         data.insert(
             "fiscalYearStartMonth".to_string(),
             normalize_fiscal_year_start_month(&month)?,
@@ -394,7 +394,7 @@ impl ModelHooks for CloudBudgetHooks {
         write_shape(data, &shape);
         let amount = normalize_amount(data.get("monthlyAmount"), AMOUNT_ERROR)?;
         data.insert("monthlyAmount".to_string(), amount);
-        normalize_sent(data)?;
+        normalize_sent(data, true)?;
         let (threshold, unit) = normalize_unusual_day(
             data.get("unusualDayThreshold"),
             data.get("unusualDayThresholdUnit"),
@@ -409,9 +409,16 @@ impl ModelHooks for CloudBudgetHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        normalize_sent(&mut update_by.data)?;
         let data = &mut update_by.data;
-        if data.contains_key("unusualDayThreshold") || data.contains_key("unusualDayThresholdUnit") {
+        if let Some(amount) = sent(data, "monthlyAmount", false) {
+            data.insert(
+                "monthlyAmount".to_string(),
+                normalize_amount(Some(&amount), AMOUNT_ERROR)?,
+            );
+        }
+        normalize_sent(data, false)?;
+        if data.contains_key("unusualDayThreshold") || data.contains_key("unusualDayThresholdUnit")
+        {
             let (threshold, unit) = normalize_unusual_day(
                 data.get("unusualDayThreshold"),
                 data.get("unusualDayThresholdUnit"),
@@ -419,13 +426,17 @@ impl ModelHooks for CloudBudgetHooks {
             data.insert("unusualDayThreshold".to_string(), threshold);
             data.insert("unusualDayThresholdUnit".to_string(), unit);
         }
-        if !SHAPE_KEYS.iter().any(|key| update_by.data.contains_key(*key)) {
+        if !SHAPE_KEYS
+            .iter()
+            .any(|key| update_by.data.contains_key(*key))
+        {
             return Ok(OnUpdate::new(update_by));
         }
         // `checkUpdatedShape`: each budget the update writes, as it would be once written.
         let sends_account = is_present(&update_by.data, &ACCOUNT_KEYS);
         let sends_group = is_present(&update_by.data, &COST_GROUP_KEYS);
-        let sent_account = read_into_id_column(&mut update_by.data, &ACCOUNT_KEYS, "Cloud Account")?;
+        let sent_account =
+            read_into_id_column(&mut update_by.data, &ACCOUNT_KEYS, "Cloud Account")?;
         let sent_group =
             read_into_id_column(&mut update_by.data, &COST_GROUP_KEYS, "Cloud Cost Group")?;
         let select: Map<String, Value> = [
@@ -468,11 +479,20 @@ impl ModelHooks for CloudBudgetHooks {
                     .is_some_and(|rules| !rules.is_empty());
             let scope_sent = data.get("scope");
             let scope = if scope_sent.is_some() {
-                infer_scope(scope_sent, account.as_deref(), group.as_deref(), filter_rules)?
+                infer_scope(
+                    scope_sent,
+                    account.as_deref(),
+                    group.as_deref(),
+                    filter_rules,
+                )?
             } else {
                 // Not written: the stored scope, unless the write names another scope's record.
                 infer_scope(
-                    if names_other_scope { None } else { budget.get("scope") },
+                    if names_other_scope {
+                        None
+                    } else {
+                        budget.get("scope")
+                    },
                     account.as_deref(),
                     group.as_deref(),
                     filter_rules,
@@ -584,7 +604,10 @@ mod tests {
             infer_scope(None, None, None, Some(&json!([{"conditions": []}])))?,
             BudgetScope::Filter
         );
-        assert_eq!(infer_scope(None, None, None, None)?, BudgetScope::AllAccounts);
+        assert_eq!(
+            infer_scope(None, None, None, None)?,
+            BudgetScope::AllAccounts
+        );
         assert_eq!(
             infer_scope(Some(&json!("allAccounts")), Some("a"), None, None)?,
             BudgetScope::AllAccounts

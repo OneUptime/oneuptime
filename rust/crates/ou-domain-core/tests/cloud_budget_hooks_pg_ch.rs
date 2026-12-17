@@ -6,8 +6,8 @@
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::testing::fresh_clickhouse;
 use ou_db_pg::{
-    find_table, testing::fresh_pool, InteractionProps, PgHookRegistry, PgService,
-    PgServiceConfig, SqlxPgExecutor,
+    find_table, testing::fresh_pool, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
+    SqlxPgExecutor,
 };
 use ou_domain_core::cloud_budgets::evaluator::EVALUATE_BUDGETS_JOB;
 use ou_domain_core::cloud_budgets::hooks::{
@@ -45,11 +45,13 @@ fn data(pairs: Value) -> Map<String, Value> {
 
 async fn seed(pool: &PgPool) -> Result<(Uuid, Uuid), AnyError> {
     let project = Uuid::new_v4();
-    sqlx::query(r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Acme', $2)"#)
-        .bind(project)
-        .bind(format!("p-{}", project.simple()))
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Acme', $2)"#,
+    )
+    .bind(project)
+    .bind(format!("p-{}", project.simple()))
+    .execute(pool)
+    .await?;
     let account = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "CloudAccount" ("_id", "version", "projectId", "name", "provider", "accountId")
@@ -65,7 +67,8 @@ async fn seed(pool: &PgPool) -> Result<(Uuid, Uuid), AnyError> {
 async fn stored(pool: &PgPool, id: Uuid) -> Result<Value, AnyError> {
     let row = sqlx::query(
         r#"SELECT "monthlyAmount"::float8 AS "amount", "currency", "alertThresholds", "scope",
-                  "cloudAccountId"::text AS "account", "period", "planSplit", "monthlyPlan",
+                  "cloudAccountId"::text AS "account", "filterRules", "period", "planSplit",
+                  "monthlyPlan",
                   "fiscalYearStartMonth", "unusualDayThreshold"::float8 AS "unusualDay",
                   "unusualDayThresholdUnit", "lastCheckedAt" IS NOT NULL AS "checked"
            FROM "CloudBudget" WHERE "_id" = $1"#,
@@ -79,6 +82,7 @@ async fn stored(pool: &PgPool, id: Uuid) -> Result<Value, AnyError> {
         "thresholds": row.try_get::<Option<String>, _>("alertThresholds")?,
         "scope": row.try_get::<Option<String>, _>("scope")?,
         "account": row.try_get::<Option<String>, _>("account")?,
+        "filterRules": row.try_get::<Option<Value>, _>("filterRules")?,
         "period": row.try_get::<Option<String>, _>("period")?,
         "planSplit": row.try_get::<Option<String>, _>("planSplit")?,
         "monthlyPlan": row.try_get::<Option<Value>, _>("monthlyPlan")?,
@@ -172,8 +176,39 @@ async fn a_budget_is_checked_and_tidied_as_it_is_written_and_measured_right_afte
         assert!(message.contains(&error), "{message}");
     }
 
+    // A filter's rules are kept as they are read: values trimmed, none twice.
+    let filtered = service
+        .create(
+            table,
+            data(json!({
+                "projectId": project.to_string(),
+                "name": "Payments",
+                "monthlyAmount": 20,
+                "filterRules": [{"conditions": [
+                    {"field": "tag", "operator": "is", "key": " team ", "values": [" payments ", "Payments"]},
+                    {"field": "provider", "operator": "is", "values": ["AWS"], "note": "dropped"},
+                ]}],
+            })),
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let filtered = Uuid::parse_str(filtered["_id"].as_str().ok_or("an id")?)?;
+    let budget = stored(&pool, filtered).await?;
+    assert_eq!(budget["scope"], "filter");
+    assert_eq!(
+        budget["filterRules"],
+        json!([{"conditions": [
+            {"field": "tag", "operator": "is", "key": "team", "values": ["payments"]},
+            {"field": "provider", "operator": "is", "values": ["aws"]},
+        ]}])
+    );
+
     // A yearly plan by month: its total is the year's amount.
-    let plan = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0, 110.0, 120.0];
+    let plan = [
+        10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0, 110.0, 120.0,
+    ];
     let yearly = service
         .create(
             table,
@@ -198,22 +233,35 @@ async fn a_budget_is_checked_and_tidied_as_it_is_written_and_measured_right_afte
 
     // A change of scope clears the account; a quarter is never split, its typed months kept.
     service
-        .update_one_by_id(table, id, data(json!({"scope": "allAccounts"})), None, &root)
+        .update_one_by_id(
+            table,
+            id,
+            data(json!({"scope": "allAccounts"})),
+            None,
+            &root,
+        )
         .await?;
     let budget = stored(&pool, id).await?;
     assert_eq!(budget["scope"], "allAccounts");
     assert_eq!(budget["account"], Value::Null);
     service
-        .update_one_by_id(table, yearly, data(json!({"period": "quarter"})), None, &root)
+        .update_one_by_id(
+            table,
+            yearly,
+            data(json!({"period": "quarter"})),
+            None,
+            &root,
+        )
         .await?;
     let year = stored(&pool, yearly).await?;
     assert_eq!(year["period"], "quarter");
     assert_eq!(year["planSplit"], "none");
     assert_eq!(year["monthlyPlan"], json!(plan));
 
-    // Each write queued the budget's own check; the check measures it.
+    // Each write queued the budget's own check - the second one too, made while the first
+    // check still waited - and the check measures it.
     let queued = queued_for(&pool, id).await?;
-    assert!(!queued.is_empty(), "the budget's check is queued");
+    assert_eq!(queued.len(), 2, "{queued:?}");
     let cache = Arc::new(LocalCacheBackend::new(1_000));
     let deps = ExecutorDeps::new(pool.clone(), Arc::new(hooked(&pool)?), cache.clone())
         .with_pubsub(cache)
