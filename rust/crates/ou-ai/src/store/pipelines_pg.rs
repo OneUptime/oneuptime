@@ -2,9 +2,9 @@
 //! exact PostgreSQL tables in `rust/crates/ou-db-pg/baseline/schema.sql`:
 //! `"AIConversation"`, `"AIConversationMessage"`, `"AIRun"`, `"AIRunEvent"`,
 //! `"AutoRemediationSuggestion"`, `"AutoRemediationDecision"`,
-//! `"AIAgentTaskPullRequest"`, `"AIInsight"`, `"ExternalMcpServer"`,
-//! `"SecurityCase"`, `"SecurityCaseAiAction"`, `"SecurityCaseEvidence"`,
-//! `"LlmProvider"`, and `"AIAgent"`.
+//! `"AIAgentTaskPullRequest"`, `"AIInsight"`, `"SecurityCase"`,
+//! `"SecurityCaseAiAction"`, `"SecurityCaseEvidence"`, `"LlmProvider"`, and
+//! `"AIAgent"`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -18,11 +18,10 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::code_fix::auto_retry::try_again_later;
-use crate::external_mcp_tools::read_external_mcp_server_tools;
 use crate::llm::LlmType;
 use crate::pipelines::{
-    CodeFixTaskRecord, ConfidenceLevel, ConfidenceSignal, ExternalMcpServerEntry, GlobalLlmEntry,
-    InvestigationRecord, InvestigationTldr, SecurityCaseAiRecord,
+    CodeFixTaskRecord, ConfidenceLevel, ConfidenceSignal, GlobalLlmEntry, InvestigationRecord,
+    InvestigationTldr, SecurityCaseAiRecord,
 };
 use crate::store::pipelines::{
     truncate_chars, AiAgentRecord, AiInsightAction, AiInsightHighlightRow, AiInsightRecord,
@@ -33,7 +32,7 @@ use crate::store::pipelines::{
     CodeFixRunEnd, CodeWorkerKind, CompleteInvestigationInput, ConversationMessageRecord,
     ConversationRecord, CreateConversationMessageInput, PullRequestRecord,
     RepositoryRunnerDecision, SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord,
-    UpsertConversationInput, UpsertExternalMcpServerInput,
+    UpsertConversationInput,
 };
 use crate::store::pipelines_memory::apply_tool_action_decision;
 
@@ -867,37 +866,6 @@ fn map_security_action_row(
         decided_at: row.try_get("decidedAt")?,
         decided_by_user_id: opt_uuid_str(row.try_get("decidedByUserId")?),
         done_at: row.try_get("doneAt")?,
-    })
-}
-
-fn map_external_mcp_row(
-    row: &sqlx::postgres::PgRow,
-) -> Result<ExternalMcpServerEntry, sqlx::Error> {
-    let tools_json: Option<Value> = row.try_get("tools")?;
-    let discovered_tools = match tools_json {
-        Some(ref value) => {
-            let parsed = read_external_mcp_server_tools(value);
-            if !parsed.is_empty() {
-                parsed.into_iter().map(|t| t.name).collect()
-            } else {
-                value
-                    .as_array()
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .map(ToString::to_string)
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            }
-        }
-        None => Vec::new(),
-    };
-    Ok(ExternalMcpServerEntry {
-        id: row.try_get::<Uuid, _>("_id")?.to_string(),
-        name: row.try_get("name")?,
-        url: row.try_get("url")?,
-        discovered_tools,
     })
 }
 
@@ -4163,171 +4131,12 @@ impl AiPipelineStore for PgAiPipelinesStore {
         Ok(list)
     }
 
-    async fn upsert_external_mcp_server(
-        &self,
-        input: UpsertExternalMcpServerInput,
-    ) -> Result<ExternalMcpServerEntry, DbError> {
-        let pid_str = input.project_id.as_deref().ok_or_else(|| {
-            DbError::BadData("projectId is required to upsert an ExternalMcpServer".to_string())
-        })?;
-        let project_uuid = parse_uuid("projectId", pid_str)?;
-        let tools_json = Value::Array(
-            input
-                .discovered_tools
-                .iter()
-                .map(|name| {
-                    json!({
-                        "name": name,
-                        "readsOnly": true
-                    })
-                })
-                .collect(),
-        );
-        let safe_name = truncate_chars(&input.name, 100);
-
-        if let Some(id_str) = input.id.as_deref() {
-            let server_uuid = parse_uuid("serverId", id_str)?;
-            let updated = sqlx::query(
-                r#"UPDATE "ExternalMcpServer"
-                   SET "name" = $1,
-                       "url" = $2,
-                       "tools" = $3,
-                       "lastCheckedAt" = CURRENT_TIMESTAMP,
-                       "lastConnectedAt" = CURRENT_TIMESTAMP,
-                       "lastError" = NULL,
-                       "version" = "version" + 1,
-                       "updatedAt" = CURRENT_TIMESTAMP
-                   WHERE "_id" = $4
-                     AND "projectId" = $5
-                     AND "deletedAt" IS NULL
-                   RETURNING "_id", "name", "url", "tools""#,
-            )
-            .bind(&safe_name)
-            .bind(&input.url)
-            .bind(&tools_json)
-            .bind(server_uuid)
-            .bind(project_uuid)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(failed("ExternalMcpServer"))?;
-
-            if let Some(row) = updated {
-                return map_external_mcp_row(&row).map_err(failed("ExternalMcpServer"));
-            }
-
-            let existing =
-                sqlx::query(r#"SELECT "projectId" FROM "ExternalMcpServer" WHERE "_id" = $1"#)
-                    .bind(server_uuid)
-                    .fetch_optional(&self.pool)
-                    .await
-                    .map_err(failed("ExternalMcpServer"))?;
-
-            if let Some(existing_row) = existing {
-                let owner_pid: Uuid = existing_row
-                    .try_get("projectId")
-                    .map_err(failed("ExternalMcpServer"))?;
-                if owner_pid != project_uuid {
-                    return Err(DbError::Forbidden(
-                        "You are not authorized to modify this ExternalMcpServer.".to_string(),
-                    ));
-                }
-                return Err(DbError::NotFound(format!(
-                    "ExternalMcpServer '{server_uuid}' not found."
-                )));
-            }
-
-            let row = sqlx::query(
-                r#"INSERT INTO "ExternalMcpServer" (
-                       "_id", "version", "projectId", "name", "url",
-                       "authType", "isEnabled", "tools",
-                       "lastCheckedAt", "lastConnectedAt"
-                   )
-                   VALUES ($1, 1, $2, $3, $4, 'None', true, $5, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-                   RETURNING "_id", "name", "url", "tools""#,
-            )
-            .bind(server_uuid)
-            .bind(project_uuid)
-            .bind(&safe_name)
-            .bind(&input.url)
-            .bind(&tools_json)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(failed("ExternalMcpServer"))?;
-            return map_external_mcp_row(&row).map_err(failed("ExternalMcpServer"));
-        }
-
-        let server_uuid = Uuid::new_v4();
-        let row = sqlx::query(
-            r#"INSERT INTO "ExternalMcpServer" (
-                   "_id", "version", "projectId", "name", "url",
-                   "authType", "isEnabled", "tools",
-                   "lastCheckedAt", "lastConnectedAt"
-               )
-               VALUES ($1, 1, $2, $3, $4, 'None', true, $5, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-               RETURNING "_id", "name", "url", "tools""#,
-        )
-        .bind(server_uuid)
-        .bind(project_uuid)
-        .bind(&safe_name)
-        .bind(&input.url)
-        .bind(&tools_json)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(failed("ExternalMcpServer"))?;
-
-        map_external_mcp_row(&row).map_err(failed("ExternalMcpServer"))
-    }
-
-    async fn get_external_mcp_server(
-        &self,
-        server_id: &str,
-    ) -> Result<Option<ExternalMcpServerEntry>, DbError> {
-        let Some(server_uuid) = parse_lookup_uuid(server_id) else {
-            return Ok(None);
-        };
-        let row = sqlx::query(
-            r#"SELECT "_id", "name", "url", "tools"
-               FROM "ExternalMcpServer"
-               WHERE "_id" = $1
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(server_uuid)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(failed("ExternalMcpServer"))?;
-        row.as_ref()
-            .map(map_external_mcp_row)
-            .transpose()
-            .map_err(failed("ExternalMcpServer"))
-    }
-
-    async fn list_external_mcp_servers(
-        &self,
-        project_id: &str,
-    ) -> Result<Vec<ExternalMcpServerEntry>, DbError> {
-        let Some(project_uuid) = parse_lookup_uuid(project_id) else {
-            return Ok(Vec::new());
-        };
-        let rows = sqlx::query(
-            r#"SELECT "_id", "name", "url", "tools"
-               FROM "ExternalMcpServer"
-               WHERE "projectId" = $1
-                 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" ASC"#,
-        )
-        .bind(project_uuid)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(failed("ExternalMcpServer"))?;
-        let mut list = Vec::with_capacity(rows.len());
-        for row in &rows {
-            list.push(map_external_mcp_row(row).map_err(failed("ExternalMcpServer"))?);
-        }
-        Ok(list)
-    }
-
     fn pg_pool(&self) -> Option<&sqlx::PgPool> {
         Some(&self.pool)
+    }
+
+    fn pg_service(&self) -> Option<Arc<PgService>> {
+        self.service.clone()
     }
 
     fn encryption_keys(&self) -> Option<(&str, Option<&str>)> {
