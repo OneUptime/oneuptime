@@ -116,7 +116,7 @@ async fn a_line_calls_and_mentions_somebody_by_the_account_they_connected_there(
     );
     exec(&pool, r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version") VALUES ($1, 'Acme', 'acme-' || $1::text, NOW(), NOW(), 1)"#, &[project]).await?;
     exec(&pool, r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version") VALUES ($1, $2, 'Payments', 'payments-' || $1::text, NOW(), NOW(), 1)"#, &[policy, project]).await?;
-    exec(&pool, r#"INSERT INTO "User" ("_id", "name", "slug", "createdAt", "updatedAt", "version") VALUES ($1, 'Ana', 'ana-' || $1::text, NOW(), NOW(), 1), ($2, 'Bob', 'bob-' || $2::text, NOW(), NOW(), 1)"#, &[ana, bob]).await?;
+    exec(&pool, r#"INSERT INTO "User" ("_id", "email", "name", "slug", "createdAt", "updatedAt", "version") VALUES ($1, 'ana-' || $1::text || '@example.com', 'Ana', 'ana-' || $1::text, NOW(), NOW(), 1), ($2, 'bob-' || $2::text || '@example.com', 'Bob', 'bob-' || $2::text, NOW(), NOW(), 1)"#, &[ana, bob]).await?;
     let mattermost_token = json!({ "serverUrl": url, "accessToken": "mm-token" }).to_string();
     for (workspace, token, channel) in [
         ("Slack", "xoxb-acme", "C_ON_CALL"),
