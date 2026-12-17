@@ -3399,6 +3399,7 @@ dependencies = [
  "ou-db-ch",
  "ou-db-pg",
  "ou-kubernetes",
+ "ou-model-hooks",
  "ou-network-events",
  "ou-tz",
  "ou-workers",

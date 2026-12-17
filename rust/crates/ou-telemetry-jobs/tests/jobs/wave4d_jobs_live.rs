@@ -8,8 +8,6 @@
 //! - `Cloud:CleanupStaleResources` (15m/60m disconnect + auto-archive + auto-restore + instance prune)
 //! - `MessageQueue:CleanupStaleResources` (`traces`/`broker-metrics` auto-archive, preserving `manual`)
 //! - `Rum:CleanupStaleResources` (`'disconnected'` without touching `updatedAt` + `ReceivingCoverage` gap skipping)
-//! - `Measurement:Backfill` (real `IncidentMeasurementValue` / `AlertMeasurementValue` /
-//!   `ScheduledMaintenanceMeasurementValue` computation, CAS cursor advancement, completion stamp).
 
 use crate::common::{deps, run_job, write_unchecked, TestResult};
 use chrono::{DateTime, Duration, Utc};
@@ -22,7 +20,6 @@ use ou_telemetry_jobs::liveness_sweeps::{
     DATABASE_SERVER_CLEANUP_JOB, DISCOVER_CONTAINER_DATABASES_JOB, MESSAGE_QUEUE_CLEANUP_JOB,
     RUM_CLEANUP_JOB, STATUS_CONNECTED, STATUS_DISCONNECTED,
 };
-use ou_telemetry_jobs::measurement_backfill::MEASUREMENT_BACKFILL_JOB;
 use ou_telemetry_jobs::register_executors;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::execution::JobDeadline;
@@ -507,112 +504,5 @@ async fn live_liveness_sweeps_container_db_discovery_and_receiving_coverage() ->
     );
     assert!(db_after.try_get::<bool, _>("isArchived")?);
 
-    Ok(())
-}
-
-#[tokio::test]
-async fn live_measurement_backfill_computes_incident_measurement_values_and_completes() -> TestResult
-{
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let pid = seed_project(&pool).await?;
-    let d = deps(&pool);
-    let mut reg = DomainExecutorRegistry::ported_only();
-    register_executors(&mut reg, &d);
-
-    let now = Utc::now();
-    let sev_id = Uuid::new_v4();
-    let st_created = Uuid::new_v4();
-    let st_resolved = Uuid::new_v4();
-    let inc_id = Uuid::new_v4();
-    let meas_id = Uuid::new_v4();
-
-    // Seed IncidentSeverity, IncidentStates (Created + Resolved), an Incident, its timeline
-    // (resolved 600s later), and a pending IncidentMeasurement backfill request.
-    let created = (now - Duration::seconds(600)).to_rfc3339();
-    let resolved = now.to_rfc3339();
-    write_unchecked(
-        &pool,
-        &format!(
-            r#"INSERT INTO "IncidentSeverity" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "color", "order")
-               VALUES ('{sev_id}', NOW(), NOW(), 1, '{pid}', 'Critical', 'critical', '#ef4444', 1)"#,
-        ),
-    )
-    .await?;
-    write_unchecked(
-        &pool,
-        &format!(
-            r#"INSERT INTO "IncidentState" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "color", "isCreatedState", "isResolvedState", "order")
-               VALUES
-                   ('{st_created}', NOW(), NOW(), 1, '{pid}', 'Investigating', 'investigating', '#ef4444', TRUE, FALSE, 1),
-                   ('{st_resolved}', NOW(), NOW(), 1, '{pid}', 'Resolved', 'resolved', '#22c55e', FALSE, TRUE, 2)"#,
-        ),
-    )
-    .await?;
-    write_unchecked(
-        &pool,
-        &format!(
-            r#"INSERT INTO "Incident" ("_id", "createdAt", "updatedAt", "version", "projectId", "title", "slug", "incidentSeverityId", "currentIncidentStateId", "declaredAt")
-               VALUES ('{inc_id}', '{created}', '{created}', 1, '{pid}', 'DB outage', 'db-outage', '{sev_id}', '{st_resolved}', '{created}')"#,
-        ),
-    )
-    .await?;
-    write_unchecked(
-        &pool,
-        &format!(
-            r#"INSERT INTO "IncidentStateTimeline" ("_id", "createdAt", "updatedAt", "version", "projectId", "incidentId", "incidentStateId", "startsAt")
-               VALUES
-                   ('{}', '{created}', '{created}', 1, '{pid}', '{inc_id}', '{st_created}', '{created}'),
-                   ('{}', '{resolved}', '{resolved}', 1, '{pid}', '{inc_id}', '{st_resolved}', '{resolved}')"#,
-            Uuid::new_v4(),
-            Uuid::new_v4(),
-        ),
-    )
-    .await?;
-    write_unchecked(
-        &pool,
-        &format!(
-            r#"INSERT INTO "IncidentMeasurement" (
-                   "_id", "createdAt", "updatedAt", "version", "projectId",
-                   "name", "key", "metricName",
-                   "startAnchorType", "endAnchorType", "endIncidentStateRole",
-                   "unit", "isEnabled", "backfillRequestedAt"
-               ) VALUES (
-                   '{meas_id}', NOW(), NOW(), 1, '{pid}',
-                   'Time to Resolve', 'time_to_resolve', 'oneuptime.incident.time_to_resolve',
-                   'CreatedAt', 'StateRoleEntered', 'Resolved',
-                   'seconds', TRUE, NOW()
-               )"#,
-        ),
-    )
-    .await?;
-
-    let res = run_registered(&reg, MEASUREMENT_BACKFILL_JOB).await?;
-    assert_eq!(res.records_processed, 1);
-
-    let val_row = sqlx::query(
-        r#"SELECT "status", "valueInSeconds"
-           FROM "IncidentMeasurementValue"
-           WHERE "incidentId" = $1 AND "incidentMeasurementId" = $2"#,
-    )
-    .bind(inc_id)
-    .bind(meas_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(val_row.try_get::<String, _>("status")?, "Computed");
-    assert_eq!(
-        val_row.try_get::<Option<i32>, _>("valueInSeconds")?,
-        Some(600)
-    );
-
-    let completed_at: Option<DateTime<Utc>> = sqlx::query_scalar(
-        r#"SELECT "backfillCompletedAt" FROM "IncidentMeasurement" WHERE "_id" = $1"#,
-    )
-    .bind(meas_id)
-    .fetch_one(&pool)
-    .await?;
-    assert!(
-        completed_at.is_some(),
-        "backfillCompletedAt must be stamped after finishing"
-    );
     Ok(())
 }

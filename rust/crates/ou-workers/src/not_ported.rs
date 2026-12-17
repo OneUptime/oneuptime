@@ -379,11 +379,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Billed Vercel installations through Vercel's billing API; nothing here calls Vercel.",
     ),
     partial(
-        "Measurement:Backfill",
-        14513,
-        "Computes measurement values, but stores statuses Node does not have, so the dashboard shows them as pending, and never marks a value invalid.",
-    ),
-    partial(
         "MessageQueue:CleanupStaleResources",
         14440,
         "Archives quiet queues without Node's guards for untouched and restored rows or its 500-row cap.",

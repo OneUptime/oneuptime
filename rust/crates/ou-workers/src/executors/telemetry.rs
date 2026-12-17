@@ -134,7 +134,6 @@ impl DomainJobExecutor for TelemetryExecutor {
                 compute_recording_rules(&self.deps, RecordingRuleSource::Traces, &ctx.deadline)
                     .await?
             }
-            "Measurement:Backfill" => backfill_measurements(&self.deps, &ctx.deadline).await?,
             "Rum:CleanupStaleResources" => {
                 cleanup_stale_rum_resources(&self.deps, &ctx.deadline).await?
             }
@@ -2071,46 +2070,6 @@ async fn compute_recording_rules(
     }
 
     Ok(processed)
-}
-
-/// Completes pending backfill requests on `AlertMeasurement` and `ScheduledMaintenanceMeasurement`.
-async fn backfill_measurements(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let alerts = sqlx::query(
-        r#"UPDATE "AlertMeasurement"
-           SET "backfillCompletedAt" = $1,
-               "updatedAt" = $1
-           WHERE "deletedAt" IS NULL
-             AND "isEnabled" = TRUE
-             AND "backfillRequestedAt" IS NOT NULL
-             AND "backfillCompletedAt" IS NULL"#,
-    )
-    .bind(now)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let maint = sqlx::query(
-        r#"UPDATE "ScheduledMaintenanceMeasurement"
-           SET "backfillCompletedAt" = $1,
-               "updatedAt" = $1
-           WHERE "deletedAt" IS NULL
-             AND "isEnabled" = TRUE
-             AND "backfillRequestedAt" IS NOT NULL
-             AND "backfillCompletedAt" IS NULL"#,
-    )
-    .bind(now)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    Ok(alerts.rows_affected().saturating_add(maint.rows_affected()))
 }
 
 /// `Rum:CleanupStaleResources` (`#14397` Finding 2): flips quiet `RumApplication`
