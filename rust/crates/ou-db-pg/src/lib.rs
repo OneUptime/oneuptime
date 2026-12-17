@@ -29,6 +29,7 @@ pub mod rbac;
 pub mod record_privacy;
 pub mod rehash_on_use;
 pub mod relation_id;
+pub mod release;
 pub mod schema_migrations;
 pub mod server_products;
 pub mod service;
@@ -62,6 +63,10 @@ pub use project_references::{
     resolve_reference_id, resolve_reference_ids, unavailable_references,
     validate_references_belong_to_project, ProjectReferenceTable, ProjectReferenceWrite,
     ProjectScopedReference, ReferenceColumn, ReferenceWriteKind,
+};
+pub use release::{
+    applied_rust_migrations, apply_pending_bridge_migrations, run_release_migrations,
+    rust_schema_migrations,
 };
 pub use schema_migrations::{
     plan_schema_migrations, run_schema_migrations, run_schema_migrations_then,

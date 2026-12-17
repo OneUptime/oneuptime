@@ -22,7 +22,7 @@ Do **not** edit the frozen PostgreSQL baseline files for new schema changes. Ins
    cargo run --bin oneuptime -- generate all
    ```
 
-2. **Add a `SqlMigration` entry.** Place the SQL file in `rust/crates/ou-db-pg/migrations/<13-digit-timestamp>-<Name>.sql` (included with `include_str!`) and append a new [`SqlMigration`](../../rust/crates/ou-db-pg/src/schema_migrations.rs) to `rust_schema_migrations()` in [`rust/bins/oneuptime/src/migrate.rs`](../../rust/bins/oneuptime/src/migrate.rs):
+2. **Add a `SqlMigration` entry.** Place the SQL file in `rust/crates/ou-db-pg/migrations/<13-digit-timestamp>-<Name>.sql` (included with `include_str!`) and append a new [`SqlMigration`](../../rust/crates/ou-db-pg/src/schema_migrations.rs) to `rust_schema_migrations()` in [`rust/crates/ou-db-pg/src/release.rs`](../../rust/crates/ou-db-pg/src/release.rs):
    - Give it a millisecond `timestamp` strictly greater than the previous migration's timestamp.
    - Give it a unique, descriptive `name` (recorded in `ou_schema_migrations`).
    - Set `non_transactional: true` for statements that must run outside a transaction (`CREATE INDEX CONCURRENTLY`, `DROP INDEX CONCURRENTLY`, `VALIDATE CONSTRAINT`), and make each non-transactional statement idempotent (`IF NOT EXISTS` / `IF EXISTS`) so an interrupted run can safely retry it.

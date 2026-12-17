@@ -17,7 +17,8 @@
 //! New backups need a license that includes backups, and so do restore drills; a restore
 //! never does.
 
-use crate::pg_governance::{ClaimedBackupRun, PgGovernanceStore};
+use crate::backup_store::ClaimedBackupRun;
+use crate::pg_governance::PgGovernanceStore;
 use chrono::{DateTime, Utc};
 use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore};
 use ou_config::EnvSource;
@@ -245,7 +246,7 @@ impl BackupScheduler {
             .claim_next_backup_run(is_backups_active, now)
             .await?;
         tick.refused = refused;
-        tick.started = claimed.as_ref().map(|run| run.id);
+        tick.started = claimed.as_ref().map(|run| run.identity.id);
         Ok((tick, claimed))
     }
 
@@ -255,7 +256,7 @@ impl BackupScheduler {
         let store = Arc::clone(&self.store);
         let semaphore = Arc::clone(&self.semaphore);
         let interval = self.heartbeat_interval;
-        let run_id = run.id;
+        let run_id = run.identity.id;
         let done = tokio::spawn(async move {
             let (cancel_tx, cancel_rx) = watch::channel(false);
             let heartbeat_store = Arc::clone(&store);
@@ -273,10 +274,8 @@ impl BackupScheduler {
                     }
                 }
             });
-            report_stopped_run(
-                run_id,
-                store.execute_backup_run(&run, &env, cancel_rx).await,
-            );
+            let run = store.execute_backup_run(run, &env, interval, &cancel_rx);
+            report_stopped_run(run_id, run.await);
             heartbeat.abort();
             let _ = semaphore.release(&lock).await;
         });

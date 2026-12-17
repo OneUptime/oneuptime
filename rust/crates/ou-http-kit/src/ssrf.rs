@@ -26,7 +26,7 @@ pub enum AddressTier {
 }
 
 /// SSRF validation errors.
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum SsrfError {
     /// URL could not be parsed or had no host.
     #[error("invalid URL: {0}")]

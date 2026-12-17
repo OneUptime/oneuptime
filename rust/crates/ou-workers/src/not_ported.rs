@@ -169,11 +169,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Settles verifications from execution only; no rollback on failure, no GitOps fix on success, and no telemetry or SLO recovery check.",
     ),
     partial(
-        "Backup:RunBackups",
-        14512,
-        "Runs each backup in the background under the backup lock, but a restore writes straight into the live database where Node restored into a side database and switched over, a restore drill only reads the dump's table of contents, and no run records its steps.",
-    ),
-    partial(
         "Cloud:CleanupStaleResources",
         14468,
         "Disconnects and archives stale cloud resources, but archives again those a person restored, and prunes no cloud apps or links.",

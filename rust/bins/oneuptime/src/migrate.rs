@@ -34,16 +34,12 @@ use ou_db_ch::{
     apply_clickhouse_baseline, plan_clickhouse_baseline, ClickHouseBaseline, ClickHouseClient,
     ClickHouseConfig, ClusterTarget,
 };
-use ou_db_pg::baseline::{
-    apply_bridge_migrations, decide, decide_with_bridge, inspect_database,
-    pending_bridge_migrations,
-};
-use ou_db_pg::migration_lock::{acquire_advisory_lock, release_advisory_lock};
+use ou_db_pg::baseline::{decide, decide_with_bridge, inspect_database, pending_bridge_migrations};
 use ou_db_pg::{
-    plan_schema_migrations, run_schema_migrations_then, run_schema_migrations_with,
-    validate_online_ddl, AdvisoryLockPolicy, Baseline, BaselineStep, BeforeApplying, DatabaseState,
-    MigrationOptions, PgError, SchemaMigrationPlan, SchemaMigrationReport, SqlMigration,
-    SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
+    applied_rust_migrations, apply_pending_bridge_migrations, plan_schema_migrations,
+    run_schema_migrations_then, run_schema_migrations_with, rust_schema_migrations,
+    validate_online_ddl, Baseline, BaselineStep, DatabaseState, MigrationOptions, PgError,
+    SchemaMigrationPlan, SchemaMigrationReport, SqlMigration,
 };
 use ou_http_kit::process_extra_certificates_pem;
 use ou_jobs::PgJobQueue;
@@ -66,7 +62,7 @@ use ou_setup::startup::{
 };
 use serde_json::{json, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
-use sqlx::{Connection, PgConnection, PgPool};
+use sqlx::PgPool;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -171,17 +167,6 @@ struct Run<'a> {
     /// This release's own schema migrations, which apply after the Node
     /// baseline.
     schema_migrations: &'a [SqlMigration],
-}
-
-/// Ordered registry of PostgreSQL schema migrations owned by the Rust server
-/// and applied after the frozen baseline (`rust/crates/ou-db-pg/baseline/`).
-///
-/// Each migration is recorded in `ou_schema_migrations`, checked against
-/// `ou_db_pg::validate_online_ddl`, and applied under the PostgreSQL schema
-/// migration advisory lock. Append new migrations here in ascending
-/// millisecond-timestamp order; see `Docs/migrations/README.md`.
-pub fn rust_schema_migrations() -> Vec<SqlMigration> {
-    Vec::new()
 }
 
 /// Runs `oneuptime migrate` with the settings in `env`; the report, as JSON.
@@ -602,74 +587,6 @@ fn schema_migrations_that_ran(
         &[]
     };
     baseline.iter().chain(&postgres.applied).cloned().collect()
-}
-
-async fn applied_rust_migrations(conn: &mut PgConnection) -> Result<BTreeSet<String>, PgError> {
-    let exists: bool =
-        sqlx::query_scalar("SELECT to_regclass('public.ou_schema_migrations') IS NOT NULL")
-            .fetch_one(&mut *conn)
-            .await?;
-    if !exists {
-        return Ok(BTreeSet::new());
-    }
-    let names: Vec<String> =
-        sqlx::query_scalar("SELECT name::text FROM public.ou_schema_migrations")
-            .fetch_all(&mut *conn)
-            .await?;
-    Ok(names.into_iter().collect())
-}
-
-async fn apply_pending_bridge_migrations(
-    pool: &PgPool,
-    baseline: &Baseline,
-    schema_migrations: &[SqlMigration],
-    lock_policy: AdvisoryLockPolicy,
-    before_applying: BeforeApplying<'_, '_>,
-) -> Result<(Vec<String>, bool), PgError> {
-    {
-        let mut conn = pool.acquire().await?;
-        let state = inspect_database(&mut conn).await?;
-        if pending_bridge_migrations(&state, baseline).is_empty() {
-            return Ok((Vec::new(), false));
-        }
-    }
-
-    let mut lock_conn = pool.acquire().await?.detach();
-    acquire_advisory_lock(
-        &mut lock_conn,
-        SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
-        lock_policy,
-    )
-    .await?;
-
-    let result = async {
-        let state = inspect_database(&mut lock_conn).await?;
-        let pending_bridge = pending_bridge_migrations(&state, baseline);
-        if pending_bridge.is_empty() {
-            return Ok((Vec::new(), false));
-        }
-        let applied_rust = applied_rust_migrations(&mut lock_conn).await?;
-        let all_pending: Vec<String> = pending_bridge
-            .iter()
-            .map(|bridge| bridge.name.to_string())
-            .chain(
-                schema_migrations
-                    .iter()
-                    .filter(|migration| !applied_rust.contains(&migration.name))
-                    .map(|migration| migration.name.clone()),
-            )
-            .collect();
-        before_applying(all_pending)
-            .await
-            .map_err(PgError::BeforeApplying)?;
-        let applied = apply_bridge_migrations(&mut lock_conn, baseline).await?;
-        Ok((applied, true))
-    }
-    .await;
-
-    release_advisory_lock(&mut lock_conn, SCHEMA_MIGRATION_ADVISORY_LOCK_ID).await;
-    let _ = lock_conn.close().await;
-    result
 }
 
 async fn plan_with_bridge(
@@ -2087,37 +2004,6 @@ mod tests {
         );
         pool.close().await;
         Ok(())
-    }
-
-    #[test]
-    fn rust_schema_migrations_are_ordered_unique_and_online_ddl_safe() {
-        let migrations = rust_schema_migrations();
-        let mut seen = BTreeSet::new();
-        let mut last_ts = i64::MIN;
-        for migration in &migrations {
-            assert!(
-                !migration.name.trim().is_empty(),
-                "migration name must not be empty"
-            );
-            assert!(
-                seen.insert(migration.name.as_str()),
-                "duplicate Rust schema migration name: {}",
-                migration.name
-            );
-            assert!(
-                migration.timestamp >= last_ts,
-                "Rust schema migration {} ({}) is out of timestamp order (previous {last_ts})",
-                migration.name,
-                migration.timestamp
-            );
-            last_ts = migration.timestamp;
-            let violations = ou_db_pg::validate_online_ddl(&migration.sql);
-            assert!(
-                violations.is_empty(),
-                "Rust schema migration {} violates OnlineDdl rules: {violations:?}",
-                migration.name
-            );
-        }
     }
 
     #[test]

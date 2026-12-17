@@ -142,8 +142,12 @@ describe("the Rust database baseline", () => {
     expect(run.stderr).toContain("frozen");
     expect(run.stderr).toContain("ou_schema_migrations");
 
+    // A restored backup is brought up to this release by the same list.
+    expect(read("rust/crates/ou-db-pg/src/release.rs")).toContain(
+      "pub fn rust_schema_migrations()",
+    );
     const migrateRs = read("rust/bins/oneuptime/src/migrate.rs");
-    expect(migrateRs).toContain("pub fn rust_schema_migrations()");
+    expect(migrateRs).toContain("let migrations = rust_schema_migrations();");
     expect(migrateRs).toContain("run_migrate_with(env, options, &migrations)");
 
     const docs = read("Docs/migrations/README.md");
