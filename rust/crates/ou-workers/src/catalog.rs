@@ -524,22 +524,36 @@ impl DomainJobExecutor for NoRustExecutor {
 /// the short-lived GitLab tokens code fixes pushed with on GitLab, `ou_domain_core`'s cloud
 /// budgets and commitments raise alerts from the costs read, its cloud cost reports read
 /// each reader's costs from ClickHouse, its cloud savings make changes in customers' clouds
-/// (stops, resizes, clean-ups), `ou_domain_incidents`' reminders follow the reminder rules
-/// it matches, `ou_domain_platform` evaluates SLOs, `ou_telemetry_jobs` meters telemetry
-/// usage, erases the session recordings people ask to have erased and works out the values of
-/// the measurements projects define, and `ou_monitor` judges Probe Status monitors and keeps
-/// how far behind each probe is. The domain's executor here refuses them, and a registry
-/// without the domain crate's executors neither schedules nor takes them.
+/// (stops, resizes, clean-ups), its custom domains' certificate jobs check CNAME records,
+/// order, re-order and renew certificates from the ACME server and tell the domains' owners
+/// (`ou_domain_core::custom_domain_certificates`, with the server's ACME client),
+/// `ou_domain_incidents`' reminders follow the reminder rules it matches,
+/// `ou_domain_platform` evaluates SLOs, `ou_telemetry_jobs` meters telemetry usage, erases
+/// the session recordings people ask to have erased and works out the values of the
+/// measurements projects define, and `ou_monitor` judges Probe Status monitors and keeps how
+/// far behind each probe is. The domain's executor here refuses them, and a registry without
+/// the domain crate's executors neither schedules nor takes them.
 pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AIAgent:ReportGitHubRunOutcomes",
     "AIAgent:RevokeMintedRepositoryTokens",
     "AIAgent:SyncPullRequestStates",
     "AlertOwner:SendUnresolvedReminderNotification",
+    "Certificates:NotifyCustomDomainOwners",
     "Cloud:EvaluateCloudBudgets",
     "Cloud:EvaluateCloudCommitments",
     "Cloud:SendCloudCostReports",
     "CloudSavings:RunOffHoursSchedules",
     "CloudSavings:StepActions",
+    "DashboardCerts:CheckOrderStatus",
+    "DashboardCerts:CheckSslProvisioningStatus",
+    "DashboardCerts:OrderSSL",
+    "DashboardCerts:RenewCerts",
+    "DashboardCerts:VerifyCnameWhoseCnameisNotVerified",
+    "FormCerts:CheckOrderStatus",
+    "FormCerts:CheckSslProvisioningStatus",
+    "FormCerts:OrderSSL",
+    "FormCerts:RenewCerts",
+    "FormCerts:VerifyCnameWhoseCnameisNotVerified",
     "IncidentOwner:SendUnresolvedReminderNotification",
     "Measurement:Backfill",
     "Probe:UpdateBehind",
@@ -547,6 +561,11 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "Rum:ProcessSessionErasureRequests",
     "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
     "Slo:EvaluateSlos",
+    "StatusPageCerts:CheckOrderStatus",
+    "StatusPageCerts:CheckSslProvisioningStatus",
+    "StatusPageCerts:OrderSSL",
+    "StatusPageCerts:RenewCerts",
+    "StatusPageCerts:VerifyCnameWhoseCnameisNotVerified",
     "TelemetryUsage:MeterTelemetryUsage",
 ];
 
