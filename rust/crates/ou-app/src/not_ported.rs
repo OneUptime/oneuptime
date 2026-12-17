@@ -580,6 +580,20 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Wrote a fix's run created through the API only while no fix of the same problem was queued or running (CodeFixOnItsWay's create limit).",
     },
     NotPortedHook {
+        table: "CephCluster",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, and refused an AI allowlist entry its AI agent never runs as a change.",
+    },
+    NotPortedHook {
+        table: "CloudResource",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, and named one after its identifier, stored trimmed.",
+    },
+    NotPortedHook {
         table: "DashboardOIDC",
         when: &[When::Create, When::Update],
         gap: Gap::NotRun,
@@ -622,6 +636,27 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked the issue, the pull request address and its connected repository, refused duplicates and closed pull requests, stored their details and wrote issue timeline entries.",
     },
     NotPortedHook {
+        table: "DatabaseServer",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, and refused an AI allowlist entry its AI agent never runs as a change.",
+    },
+    NotPortedHook {
+        table: "DockerHost",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, named one after its identifier, stored trimmed, and refused an AI allowlist entry its AI agent never runs as a change.",
+    },
+    NotPortedHook {
+        table: "DockerSwarmCluster",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, and refused an AI allowlist entry its AI agent never runs as a change.",
+    },
+    NotPortedHook {
         table: "ExceptionSavedView",
         when: &[When::Create, When::Update],
         gap: Gap::NotRun,
@@ -641,6 +676,13 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::NotRun,
         issue: 14521,
         missing: "Filled a new SAML provider's defaults and, when it was switched off, stamped when its form sign-ins ended.",
+    },
+    NotPortedHook {
+        table: "Host",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, named one after its identifier, stored trimmed, and refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "HostConnectionTest",
@@ -683,6 +725,13 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14521,
         missing: "Cleared the cached agent sign-in when an agent was edited or deleted, so a deleted agent's key stopped working at once on every server process.",
+    },
+    NotPortedHook {
+        table: "KubernetesCluster",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, named one after its identifier, stored trimmed, and refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "LlmCostBudget",
@@ -783,6 +832,13 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked override times, people and team permissions, refused overlapping overrides, protected past ones, posted feed and Slack or Teams messages and refreshed the roster at once.",
     },
     NotPortedHook {
+        table: "OpenStackCloud",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, and refused an AI allowlist entry its AI agent never runs as a change.",
+    },
+    NotPortedHook {
         table: "OpenStackCloudCheck",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
@@ -804,11 +860,32 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked the probe's capability and interface, the device, filter, limits and free capture slots, reset name, status and results, and deleted the stored capture file on delete.",
     },
     NotPortedHook {
+        table: "PodmanHost",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, named one after its identifier, stored trimmed, and refused an AI allowlist entry its AI agent never runs as a change.",
+    },
+    NotPortedHook {
+        table: "ProxmoxCluster",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, and refused an AI allowlist entry its AI agent never runs as a change.",
+    },
+    NotPortedHook {
         table: "ResourceAiAgent",
         when: &[When::Update, When::Delete],
         gap: Gap::Partial,
         issue: 14521,
         missing: "Dropped the cached agent credentials after an update or delete, so a deleted agent stopped signing in at once on every server process.",
+    },
+    NotPortedHook {
+        table: "RumApplication",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Named one after its identifier, stored trimmed, and refused by its identifier one that is already there.",
     },
     NotPortedHook {
         table: "RumProductAnalyticsSavedView",
@@ -916,6 +993,20 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Required a valid kind, refused a second source of that kind per project, and read from now on create and on re-enable, clearing the last error.",
     },
     NotPortedHook {
+        table: "ServerlessFunction",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Named one after its identifier, stored trimmed, and refused by its identifier one that is already there.",
+    },
+    NotPortedHook {
+        table: "Service",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored.",
+    },
+    NotPortedHook {
         table: "ServiceAINote",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
@@ -1007,6 +1098,13 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Applied the same incident-record check when a template was linked to a status page or a link was moved.",
     },
     NotPortedHook {
+        table: "StorageArray",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored.",
+    },
+    NotPortedHook {
         table: "StorageArrayConnection",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
@@ -1077,6 +1175,13 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked the scope and part, copied the part's names, allowed one override per target, and checked and tidied the rules for the scope.",
     },
     NotPortedHook {
+        table: "VMwareVCenter",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, and refused an AI allowlist entry its AI agent never runs as a change.",
+    },
+    NotPortedHook {
         table: "VMwareVCenterConnectionTest",
         when: &[When::Create],
         gap: Gap::Partial,
@@ -1089,6 +1194,13 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14523,
         missing: "Checked connection type, address, fingerprint and secrets, reused saved secrets, capped running tests and woke the probe.",
+    },
+    NotPortedHook {
+        table: "XcpNgPool",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14885,
+        missing: "Wrote on its feed when one was added, changed, archived or restored, named one after its identifier, stored trimmed, and refused an AI allowlist entry its AI agent never runs as a change.",
     },
 ];
 
