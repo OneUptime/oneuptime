@@ -11,7 +11,7 @@ use ou_app::datastores::{blob_store_is_explicitly_configured, Datastores};
 use ou_app::edition::decide;
 use ou_app::enterprise::{EnterpriseBranding, EnterpriseModule};
 use ou_app::workers::{self, requeue_waiting_workflows_on_boot, ServerProductsGate};
-use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
