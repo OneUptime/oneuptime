@@ -933,7 +933,7 @@ async fn ai_agent_routes_enforce_constant_time_key_auth_and_project_scope() -> T
     .await?;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
-    let (st, _) = send(
+    let (st, refused) = send(
         &f.app,
         Method::POST,
         "/api/ai-agent-task/update-task-status",
@@ -946,7 +946,9 @@ async fn ai_agent_routes_enforce_constant_time_key_auth_and_project_scope() -> T
         })),
     )
     .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    // Said as for a run that is not there, so a key that probes cannot tell them apart.
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["message"], json!("Task not found"));
 
     // 5. Project A agent calling get-pending-task without projectId is pinned to Project A
     //    and MUST NOT receive Project B's task!
@@ -1816,7 +1818,7 @@ async fn ai_connection_test_and_read_now_refuse_after_checking_the_caller() -> T
     assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
     assert_eq!(
         resp["message"],
-        json!("Testing OpenAI connections is not available on this server yet, so these settings were not checked.")
+        json!("Testing OpenAI connections is not served by this OneUptime server yet. These settings were not checked.")
     );
     assert!(
         resp.get("status").is_none(),
@@ -1954,7 +1956,7 @@ async fn ai_connection_routes_merge_with_the_generic_crud_routes() -> TestResult
     assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
     assert_eq!(
         resp["message"],
-        json!("Testing Anthropic connections is not available on this server yet, so these settings were not checked.")
+        json!("Testing Anthropic connections is not served by this OneUptime server yet. These settings were not checked.")
     );
 
     let (st, resp) = send(

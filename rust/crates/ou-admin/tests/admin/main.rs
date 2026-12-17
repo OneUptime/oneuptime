@@ -2,6 +2,7 @@
 //! tests hold them.
 
 mod custom_domain_allowed;
+mod datastore_health;
 mod ingress_certificates;
 mod status_health;
 mod support;

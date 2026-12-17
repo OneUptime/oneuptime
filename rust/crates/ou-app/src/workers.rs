@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_admin::scheduled_jobs::ScheduledJobsSource;
 use ou_ai::code_fix::code_host_run_reply::CodeHostRunOutcomeSweep;
 use ou_ai::code_fix::github_deliveries::GitHubDeliveries;
 use ou_ai::code_fix::github_run_outcome_sweep::{self, GitHubRunOutcomeSweep};
@@ -40,11 +41,6 @@ use ou_db_ch::ClickHouseClient;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::PgService;
-use ou_domain_core::network_parity::{
-    process_auto_import_rules, process_queued_discovery_imports,
-    recompute_due_network_site_rollups, reconcile_network_alert_policies,
-    requeue_recurring_discovery_scans,
-};
 use ou_domain_incidents::escalation::TriggeredRecordKind;
 use ou_domain_incidents::live_transcripts::PgTranscriptProvider;
 use ou_domain_incidents::record_on_call::schedule_on_call_policies_for_record;
@@ -53,7 +49,7 @@ use ou_domain_incidents::state::{
 };
 use ou_domain_platform::data_observability::bi_refresh_check::check_all_bi_refreshes;
 use ou_domain_platform::data_observability::metric_rows::{
-    MetricDefinition, MetricRowsWriter, MetricWriteError,
+    ClickHouseMetricRowsWriter, MetricCatalog,
 };
 use ou_domain_platform::data_observability::pipeline_schedule_check::check_all_pipelines;
 use ou_domain_platform::data_observability::product_check::check_all_products;
@@ -108,6 +104,7 @@ use ou_workers::owner_dispatch::{
     all_owner_notification_jobs, OwnerNotificationDispatcher, OwnerProductGate, PgOwnerProbeRunner,
 };
 use ou_workers::queues::QueueName;
+use ou_workers::scheduled_job_records::RegisteredJobRecords;
 use ou_workers::{
     register_executors, register_queue_consumers, BrandingSource, CacheServerAlertsCheckStore,
     DriverSettings, ExecutorDeps, InvestigationAdmission, OneUptimeBranding, PgProcessRegistry,
@@ -121,6 +118,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+use crate::datastores::Datastores;
 use crate::enterprise::EnterpriseBranding;
 use crate::features::Composition;
 use crate::{auth, core_domain, health};
@@ -367,9 +365,14 @@ pub async fn start_with_auth(
     ));
 
     // The jobs that queue an automatic investigation ask the project's AI service first.
-    let deps = executor_deps(composition, announces).with_investigation_admission(Arc::new(
-        AiInvestigationAdmission(Arc::clone(&ai_service) as Arc<dyn ou_ai::ProjectLlm>),
-    ));
+    let deps = executor_deps_watching(
+        composition,
+        announces,
+        scheduled_job_records(&runtime, &composition.datastores),
+    )
+    .with_investigation_admission(Arc::new(AiInvestigationAdmission(
+        Arc::clone(&ai_service) as Arc<dyn ou_ai::ProjectLlm>
+    )));
     let mut executors = DomainExecutorRegistry::ported_only();
     register_executors(&mut executors, &deps);
     ou_domain_incidents::register_executors(&mut executors, &deps);
@@ -392,6 +395,17 @@ pub async fn start_with_auth(
         Arc::new(AdaptiveAutonomyExecutor {
             pool: pool.clone(),
             cache: Arc::clone(&cache),
+        }),
+    );
+    executors.register_job(
+        AI_INSIGHT_SCAN_JOB_NAME,
+        Arc::new(AiInsightScanExecutor {
+            scanner: ou_ai::insight_scan::InsightScanner::new(
+                pool.clone(),
+                Some(composition.datastores.clickhouse.clone()),
+                server_products.clone(),
+                Some(Arc::clone(&cache)),
+            ),
         }),
     );
     executors.register_job(
@@ -465,7 +479,7 @@ pub async fn start_with_auth(
     );
     register_data_observability_executors(
         &mut executors,
-        pool.clone(),
+        &deps,
         composition.datastores.clickhouse.clone(),
         server_products.clone(),
     );
@@ -573,6 +587,20 @@ pub async fn start_with_auth(
     Ok(BackgroundJobs { runtime, driver })
 }
 
+/// The scheduled jobs `runtime` registers, with the records their runs leave
+/// in Valkey, for OneUptime Health; none where the server has no Valkey,
+/// which keeps no record.
+pub fn scheduled_job_records(
+    runtime: &WorkerRuntime,
+    datastores: &Datastores,
+) -> Option<Arc<dyn ScheduledJobsSource>> {
+    let valkey = datastores.cache.as_ref()?;
+    Some(Arc::new(RegisteredJobRecords::new(
+        Arc::clone(runtime.dictionary()),
+        Arc::clone(valkey),
+    )))
+}
+
 /// What the ported jobs' executors read and write through: `composition`'s
 /// PostgreSQL, records' service, ClickHouse, active cache backend (plus the
 /// concrete Valkey handle when running in HA mode), the name the product goes
@@ -580,6 +608,16 @@ pub async fn start_with_auth(
 /// workspace engine that posts to records' channels. Cache generations are
 /// announced through the active pub/sub backend where `announces`.
 pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps {
+    executor_deps_watching(composition, announces, None)
+}
+
+/// [`executor_deps`] of a process whose worker's scheduled jobs OneUptime
+/// Health looks at (`scheduled_jobs`), in what its record of findings checks.
+fn executor_deps_watching(
+    composition: &Composition,
+    announces: bool,
+    scheduled_jobs: Option<Arc<dyn ScheduledJobsSource>>,
+) -> ExecutorDeps {
     let cache: Arc<dyn CacheBackend> = composition.datastores.cache_backend();
     let branding: Arc<dyn BrandingSource> = match composition.edition.module() {
         Some(module) => Arc::new(EnterpriseBranding(Arc::clone(module))),
@@ -593,13 +631,16 @@ pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps
     ));
     // OneUptime Health's checks, as the Admin Dashboard makes them, for the
     // Workers' record of what they find (`InstanceHealth:RecordFindings`).
-    let installation_health = Arc::new(ou_admin::server_health_evaluator(
-        composition.datastores.postgres.clone(),
-        &composition.env,
-        composition.edition.is_enterprise(),
-        Some(Arc::new(composition.datastores.clickhouse.clone())),
-        Some(Arc::clone(&cache)),
-    ));
+    let installation_health = Arc::new(
+        ou_admin::server_health_evaluator(
+            composition.datastores.postgres.clone(),
+            &composition.env,
+            composition.edition.is_enterprise(),
+            Some(Arc::new(composition.datastores.clickhouse.clone())),
+            Some(Arc::clone(&cache)),
+        )
+        .with_scheduled_jobs(scheduled_jobs),
+    );
     let mut deps = ExecutorDeps::new(
         composition.datastores.postgres.clone(),
         composition.database.service(),
@@ -756,32 +797,6 @@ pub async fn shutting_down(gate: StartupGate) {
 }
 
 #[derive(Debug, Clone)]
-struct ClickHouseMetricRowsWriter {
-    clickhouse: ClickHouseClient,
-}
-
-#[async_trait]
-impl MetricRowsWriter for ClickHouseMetricRowsWriter {
-    async fn insert_rows(&self, rows: &[serde_json::Value]) -> Result<(), MetricWriteError> {
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let mut buf = Vec::with_capacity(rows.len() * 192);
-        for row in rows {
-            let line = serde_json::to_vec(row).map_err(|e| MetricWriteError(e.to_string()))?;
-            buf.extend_from_slice(&line);
-            buf.push(b'\n');
-        }
-        self.clickhouse
-            .insert_json_each_row_bytes("MetricItemV3", &buf)
-            .await
-            .map_err(|e| MetricWriteError(e.to_string()))
-    }
-
-    async fn index_metrics(&self, _project_id: uuid::Uuid, _metrics: &[MetricDefinition]) {}
-}
-
-#[derive(Debug, Clone)]
 struct DataObservabilityCheckExecutor {
     pool: PgPool,
     writer: ClickHouseMetricRowsWriter,
@@ -840,13 +855,21 @@ impl DomainJobExecutor for DataObservabilityCheckExecutor {
 
 fn register_data_observability_executors(
     executors: &mut DomainExecutorRegistry,
-    pool: PgPool,
+    deps: &ExecutorDeps,
     clickhouse: ClickHouseClient,
     server_products: ServerProducts,
 ) {
+    // The checks' metric names are listed in each project's metric catalog, as Node's are.
     let executor: Arc<dyn DomainJobExecutor> = Arc::new(DataObservabilityCheckExecutor {
-        pool,
-        writer: ClickHouseMetricRowsWriter { clickhouse },
+        pool: deps.pool.clone(),
+        writer: ClickHouseMetricRowsWriter::new(
+            clickhouse,
+            Some(MetricCatalog {
+                pool: deps.pool.clone(),
+                service: Arc::clone(&deps.service),
+                valkey: deps.valkey.clone(),
+            }),
+        ),
         server_products,
     });
     for job in [
@@ -1101,6 +1124,61 @@ impl DomainJobExecutor for AdaptiveAutonomyExecutor {
         Ok(JobExecutionResult {
             records_processed: demoted,
             summary: format!("{}: demoted {demoted} FullAuto rule(s)", spec.name),
+        })
+    }
+}
+
+/// Catalog job name of AI Insights' scan (#14466 finding 6).
+pub const AI_INSIGHT_SCAN_JOB_NAME: &str = "AIInsight:ScanForInsights";
+
+/// How near its deadline the scan starts no further project (Node's
+/// `INSIGHT_SCAN_START_RESERVE_IN_MS`).
+const AI_INSIGHT_SCAN_START_RESERVE_MS: u64 = 2 * 60 * 1000;
+
+/// `AIInsight:ScanForInsights`: AI Insights' scan (`ou_ai::insight_scan`), in place of
+/// `ou-workers`', which cannot reach `ou-ai`.
+#[derive(Debug, Clone)]
+pub struct AiInsightScanExecutor {
+    /// The scan.
+    pub scanner: ou_ai::insight_scan::InsightScanner,
+}
+
+#[async_trait]
+impl DomainJobExecutor for AiInsightScanExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let deadline = ctx.deadline.clone();
+        let out_of_time = move || {
+            deadline.has_passed()
+                || deadline
+                    .remaining_ms(Utc::now())
+                    .is_some_and(|remaining| remaining < AI_INSIGHT_SCAN_START_RESERVE_MS)
+        };
+        let summary = self.scanner.scan_all_projects(&out_of_time).await;
+        let text = match &summary.skipped {
+            Some(reason) => format!("{}: nothing scanned: {reason}", spec.name),
+            None => format!(
+                "{}: scanned {} projects{}; created {}, refreshed {}, routed {}, suppressed {}, dropped by the cap {}",
+                spec.name,
+                summary.projects_scanned,
+                if summary.stopped_early {
+                    " (out of time, the next run carries on)"
+                } else {
+                    ""
+                },
+                summary.created,
+                summary.refreshed,
+                summary.routed,
+                summary.suppressed,
+                summary.dropped_by_cap
+            ),
+        };
+        Ok(JobExecutionResult {
+            records_processed: summary.created + summary.refreshed,
+            summary: text,
         })
     }
 }
@@ -2289,7 +2367,7 @@ pub async fn requeue_waiting_workflows_on_boot(
 }
 
 /// Registers Wave 4 live domain job executors overriding base placeholders on
-/// `executors` (network parity sweeps, workspace messaging summaries/groups/reactions,
+/// `executors` (workspace messaging summaries/groups/reactions,
 /// video-call OAuth keepalive + transcript polling, and ACME SSL issuance/renewal).
 fn register_wave4_executors(
     executors: &mut DomainExecutorRegistry,
@@ -2297,18 +2375,8 @@ fn register_wave4_executors(
     service: Arc<PgService>,
     env: EnvSource,
 ) {
-    // 1. Network parity jobs (#14429)
-    let network_executor: Arc<dyn DomainJobExecutor> =
-        Arc::new(NetworkParityJobExecutor { pool: pool.clone() });
-    for job_name in [
-        "NetworkAlertPolicy:ReconcilePolicies",
-        "NetworkSite:RecomputeDueRollups",
-        "NetworkDeviceDiscovery:RequeueRecurringScans",
-        "NetworkDeviceDiscovery:RunDiscoveryImports",
-        "NetworkDeviceDiscovery:ProcessAutoImportRules",
-    ] {
-        executors.register_job(job_name, Arc::clone(&network_executor));
-    }
+    // 1. The network jobs - alert policies, site rollups, discovery - are
+    // `ou_domain_core::infra_jobs`'s.
 
     // 2. Workspace messaging summary, user-group sync, and Teams reaction notes (#14450)
     let teams_cloud =
@@ -2344,59 +2412,6 @@ fn register_wave4_executors(
     // `crate::custom_domain_certificates`' (#14509).
     let acme_executor: Arc<dyn DomainJobExecutor> = Arc::new(AcmeSslJobExecutor { pool, env });
     executors.register_job("CoreSSL:EnsurePrimaryHostCertificate", acme_executor);
-}
-
-#[derive(Debug, Clone)]
-struct NetworkParityJobExecutor {
-    pool: PgPool,
-}
-
-#[async_trait]
-impl DomainJobExecutor for NetworkParityJobExecutor {
-    async fn execute(
-        &self,
-        spec: &'static JobSpec,
-        ctx: &WorkerJobContext,
-    ) -> Result<JobExecutionResult, HandlerError> {
-        if ctx.deadline.has_passed() {
-            return Ok(JobExecutionResult {
-                records_processed: 0,
-                summary: format!("{} skipped: deadline exceeded", spec.name),
-            });
-        }
-        let records_processed = match spec.name {
-            "NetworkAlertPolicy:ReconcilePolicies" => reconcile_network_alert_policies(&self.pool)
-                .await
-                .map_err(|err| HandlerError::Failed(err.to_string()))?,
-            "NetworkSite:RecomputeDueRollups" => recompute_due_network_site_rollups(&self.pool)
-                .await
-                .map_err(|err| HandlerError::Failed(err.to_string()))?,
-            "NetworkDeviceDiscovery:RequeueRecurringScans" => {
-                requeue_recurring_discovery_scans(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?
-            }
-            "NetworkDeviceDiscovery:RunDiscoveryImports" => {
-                process_queued_discovery_imports(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?
-            }
-            "NetworkDeviceDiscovery:ProcessAutoImportRules" => {
-                process_auto_import_rules(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?
-            }
-            other => {
-                return Err(HandlerError::Failed(format!(
-                    "Unexpected network parity job '{other}'"
-                )));
-            }
-        };
-        Ok(JobExecutionResult {
-            records_processed,
-            summary: format!("{} processed {records_processed} items", spec.name),
-        })
-    }
 }
 
 struct WorkspaceMessagingJobExecutor {

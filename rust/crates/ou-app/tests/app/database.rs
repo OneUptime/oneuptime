@@ -1151,6 +1151,76 @@ async fn pg_service_with_access_changes_announces_project_usage_and_validates_te
         "expected BadData for invalid MetricRecordingRule outputMetricName, got {bad_recording:?}"
     );
 
+    // All three kinds of recording rule write into the metric store: none writes a metric of
+    // OneUptime's own, none is emptied, and a name made for one is not another rule's.
+    for (index, table) in [
+        "MetricRecordingRule",
+        "LogRecordingRule",
+        "TraceRecordingRule",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rule_table = find_table(table).ok_or("a recording rule table")?;
+        let definition = json!({
+            "aggregationType": "Count",
+            "sources": [{ "alias": "A", "metricName": "cpu", "aggregationType": "Count" }],
+            "expression": "A",
+        });
+        let row = |fields: Value| {
+            let mut row = fields.as_object().cloned().unwrap_or_default();
+            row.insert("projectId".to_string(), json!(project_id.to_string()));
+            row.insert("name".to_string(), json!("Error rate"));
+            row.insert("definition".to_string(), definition.clone());
+            row
+        };
+        for reserved in [
+            "oneuptime.telemetry.usage.bytes",
+            "OneUptime.Kubernetes.Cost.Total",
+        ] {
+            let refused = svc
+                .create(
+                    rule_table,
+                    row(json!({ "outputMetricName": reserved })),
+                    &props,
+                    Vec::new(),
+                )
+                .await;
+            assert!(
+                matches!(refused, Err(DbError::BadData(_))),
+                "{table} {reserved}: {refused:?}"
+            );
+        }
+        let made = svc
+            .create(rule_table, row(json!({})), &props, Vec::new())
+            .await?
+            .record;
+        let expected = match index {
+            0 => "error_rate".to_string(),
+            other => format!("error_rate_{}", other + 1),
+        };
+        assert_eq!(made["outputMetricName"], json!(expected), "{table}");
+        let id = made["_id"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or("the rule has an id")?;
+        for cleared in [json!(null), json!("  ")] {
+            let refused = svc
+                .update_one_by_id(
+                    rule_table,
+                    id,
+                    Map::from_iter([("outputMetricName".to_string(), cleared)]),
+                    None,
+                    &props,
+                )
+                .await;
+            assert!(
+                matches!(&refused, Err(DbError::BadData(message)) if message.contains("needs an output metric name")),
+                "{table}: {refused:?}"
+            );
+        }
+    }
+
     let service_table = find_table("Service").ok_or("Service table")?;
     let bad_retention = svc
         .create(
