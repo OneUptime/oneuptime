@@ -37,6 +37,17 @@ use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+/// What the adapter makes of a usage record: its outcome, the marketplace's ID of the record,
+/// what went wrong, and whether the buyer can no longer be billed.
+type Outcome<'a> = (UsageOutcome, Option<&'a str>, Option<&'a str>, bool);
+
+/// A marketplace's answer to a usage record (its status and body), and the outcome made of it.
+type AnswerCase<'a> = (u16, Value, Outcome<'a>);
+
+/// Service Control's answer to `check`, and the outcome made of it: no record ID is ever kept
+/// from a check.
+type CheckCase<'a> = (u16, Value, (UsageOutcome, Option<&'a str>, bool));
+
 fn at(text: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(text)
         .map(|moment| moment.with_timezone(&Utc))
@@ -75,7 +86,7 @@ fn record() -> MarketplaceUsageRecord {
     }
 }
 
-fn outcome(result: &MarketplaceUsageResult) -> (UsageOutcome, Option<&str>, Option<&str>, bool) {
+fn outcome(result: &MarketplaceUsageResult) -> Outcome<'_> {
     (
         result.outcome,
         result.external_report_id.as_deref(),
@@ -119,7 +130,7 @@ async fn each_answer_aws_gives_a_usage_record_is_its_outcome() -> TestResult {
     let adapter = aws(&fake).await?;
     let not_billed =
         "AWS already billed another record for this license in this hour (DuplicateRecord).";
-    let cases: Vec<(u16, Value, (UsageOutcome, Option<&str>, Option<&str>, bool))> = vec![
+    let cases: Vec<AnswerCase<'_>> = vec![
         (
             200,
             json!({ "Results": [{ "Status": "Success", "MeteringRecordId": "mr-1" }] }),
@@ -328,7 +339,7 @@ async fn each_answer_microsoft_gives_a_usage_event_is_its_outcome() -> TestResul
             "usageEventId": "ue-kept", "quantity": quantity,
         } } } })
     };
-    let cases: Vec<(u16, Value, (UsageOutcome, Option<&str>, Option<&str>, bool))> = vec![
+    let cases: Vec<AnswerCase<'_>> = vec![
         (
             200,
             event("Accepted", json!({ "usageEventId": "ue-1" })),
@@ -727,7 +738,7 @@ async fn each_answer_service_control_gives_is_its_outcome() -> TestResult {
         200,
         json!({ "access_token": "ya29.token", "expires_in": 3599 }),
     );
-    let checks: Vec<(u16, Value, (UsageOutcome, Option<&str>, bool))> = vec![
+    let checks: Vec<CheckCase<'_>> = vec![
         // A buyer who can no longer be billed: the purchase is read again.
         (
             200,
