@@ -22,7 +22,7 @@ use crate::network_import::model::ImportSource;
 use crate::network_import::routes::NetworkWork;
 use crate::network_parity::{
     has_appliance_reported_in_7d, host_log_file_name, ip_matches_cidr, matches_network_pattern,
-    normalize_mac_address, parse_delete_empty_site_ids,
+    parse_delete_empty_site_ids,
     query_host_log_session_lines_from_clickhouse, query_usage_appliances_from_clickhouse,
     rank_and_filter_usage_appliances, refile_appliance_traffic_in_clickhouse,
     request_network_site_rollups, validate_appliance_serial, TrafficUsageApplianceRow,
@@ -2579,7 +2579,7 @@ async fn controller_connection_add_devices(
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, true).await?;
     assert_can_operate_controllers(&props, &project_id)?;
-    let request = DeviceAddRequest::read(&payload)
+    let request = DeviceAddRequest::read(&Value::Object(payload))
         .map_err(|message| DomainError::BadData(message.to_string()))?;
     assert_may_add(&props, &request).map_err(ask_refusal)?;
     let pool = state.store.pg_pool().ok_or_else(|| {

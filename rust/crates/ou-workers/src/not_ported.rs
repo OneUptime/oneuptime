@@ -476,11 +476,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Evaluated real-time rules for each write as ingest queued them; nothing here queues or reads Node's payload.",
     ),
     partial(
-        "DeviceManagementConnection:Read",
-        14515,
-        "Makes one call to Esper, Intune, Workspace ONE or SOTI and records a device count; Node read the fleet's devices, groups, apps and check-ins.",
-    ),
-    partial(
         "EnterpriseLicense:SendCustomerLicenseEmails",
         14512,
         "Sends license-ready emails only; renewals are not told, and a failure is retried every minute without limit.",

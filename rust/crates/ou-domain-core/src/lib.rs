@@ -9,6 +9,7 @@ pub mod cloud_costs;
 pub mod cloud_parity;
 pub mod cloud_savings;
 pub mod custom_domains;
+pub mod device_management;
 pub mod device_monitors;
 pub mod file_uploads;
 pub mod files_settings;

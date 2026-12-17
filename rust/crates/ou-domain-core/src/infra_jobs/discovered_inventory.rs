@@ -419,10 +419,11 @@ pub async fn merge_discovered_details(
         written.extend(merge_rows(pool, project_id, chunk, WhenHeld::Leave).await?);
     }
     if when_held == WhenHeld::Wait {
-        for patch in patches
+        let left: Vec<&DiscoveredDetailsPatch> = patches
             .iter()
             .filter(|patch| !written.contains(&patch.device_id))
-        {
+            .collect();
+        for patch in left {
             match merge_rows(pool, project_id, std::slice::from_ref(patch), when_held).await {
                 Ok(merged) => written.extend(merged),
                 Err(error) if is_lock_contention(&error) => tracing::warn!(

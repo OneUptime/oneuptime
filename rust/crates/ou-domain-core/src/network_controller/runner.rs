@@ -79,7 +79,7 @@ pub fn read_interval(config: Option<&Value>) -> i64 {
 
 /// `nextPullAt`: an unfinished read carries on in a minute (five when Meraki asked for fewer
 /// requests), a refused key is tried again in an hour, anything else that failed in a quarter.
-fn next_pull_at(
+pub fn next_pull_at(
     now: DateTime<Utc>,
     interval: i64,
     status: ReadStatus,
@@ -97,6 +97,28 @@ fn next_pull_at(
         },
     };
     now + wait
+}
+
+/// `LlmConnectionPullRunner.isTelemetryAllowed`: ingestion is on, and a reseller's project may
+/// only when the reseller's plan has telemetry.
+pub async fn is_telemetry_allowed(
+    pool: &PgPool,
+    env: &EnvSource,
+    project_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    if env.parse_switch("DISABLE_TELEMETRY_INGESTION", false, false, &mut Vec::new()) {
+        return Ok(false);
+    }
+    let allowed: Option<bool> = sqlx::query_scalar(
+        r#"SELECT p."resellerId" IS NULL OR COALESCE(r."enableTelemetryFeatures", false)
+           FROM "Project" p
+           LEFT JOIN "Reseller" r ON r."_id" = p."resellerId" AND r."deletedAt" IS NULL
+           WHERE p."_id" = $1 AND p."deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(allowed.unwrap_or(false))
 }
 
 /// Reads connections.
@@ -143,7 +165,7 @@ impl ControllerReader<'_> {
             return Ok(ReadOutcome::Skipped);
         };
         let interval = read_interval(connection.config.as_ref());
-        if !self.is_telemetry_allowed(connection.project_id).await? {
+        if !is_telemetry_allowed(self.pool, self.env, connection.project_id).await? {
             sqlx::query(
                 r#"UPDATE "NetworkControllerConnection"
                    SET "lastPulledAt" = $2, "lastError" = $3, "nextPullAt" = $4, "updatedAt" = now()
@@ -214,27 +236,6 @@ impl ControllerReader<'_> {
             })
         })
         .transpose()
-    }
-
-    /// `LlmConnectionPullRunner.isTelemetryAllowed`: ingestion is on, and a reseller's project
-    /// may only when the reseller's plan has telemetry.
-    async fn is_telemetry_allowed(&self, project_id: Uuid) -> Result<bool, sqlx::Error> {
-        let is_off =
-            self.env
-                .parse_switch("DISABLE_TELEMETRY_INGESTION", false, false, &mut Vec::new());
-        if is_off {
-            return Ok(false);
-        }
-        let allowed: Option<bool> = sqlx::query_scalar(
-            r#"SELECT p."resellerId" IS NULL OR COALESCE(r."enableTelemetryFeatures", false)
-               FROM "Project" p
-               LEFT JOIN "Reseller" r ON r."_id" = p."resellerId" AND r."deletedAt" IS NULL
-               WHERE p."_id" = $1 AND p."deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .fetch_optional(self.pool)
-        .await?;
-        Ok(allowed.unwrap_or(false))
     }
 
     async fn read(

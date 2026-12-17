@@ -211,7 +211,7 @@ impl NetworkWork {
             plans: MonitorPlanCheck::new(
                 config.billing_enabled,
                 state.subscription_plans.clone(),
-                config.free_plan_active_monitor_limit,
+                usize::try_from(config.free_plan_active_monitor_limit).unwrap_or(usize::MAX),
             ),
             project_id: Uuid::parse_str(project_id).map_err(|_| bad("Invalid project ID."))?,
             props: enrich_props_for_project(pool, props, project_id).await?,

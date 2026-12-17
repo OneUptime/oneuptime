@@ -35,7 +35,7 @@ use crate::network_inventory::{
 };
 use crate::network_naming::{load_context, NamingContext};
 use chrono::{DateTime, Duration, Utc};
-use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
+use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
 use ou_workers::execution::JobDeadline;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
