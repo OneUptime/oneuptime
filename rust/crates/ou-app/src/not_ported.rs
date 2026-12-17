@@ -829,13 +829,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked a linked pull request (case, cap, address, connected readable repository, not linked, open), filled its details, wrote case timeline entries and matched merges to deploys.",
     },
     NotPortedHook {
-        table: "SecurityPlaybook",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14521,
-        missing: "Read a playbook's steps into their clean shape (each action's settings, the steps a step waits on, blocks that expire, a webhook's CA certificate) and refused a name, trigger or detection source Node refused.",
-    },
-    NotPortedHook {
         table: "ServiceAINote",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
