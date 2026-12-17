@@ -490,8 +490,6 @@ OneUptime がプロジェクトのために取り込むログ、メトリクス�
 
 プローブがこれらを記録します。ただし、`probe.scheduling.*`、`probe.dispatch.lag`、`probe.monitor_test.wait` は、プローブに作業を渡す `app` サーバーが記録します。
 
-The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
-
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
 | `probe.monitor.check.count` | カウンター | `1` | `monitor.type`, `outcome` | 実行したモニターのチェック。`monitor.type` と `outcome` ごと |

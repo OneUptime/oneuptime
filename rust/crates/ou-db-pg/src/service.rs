@@ -11,9 +11,12 @@ use crate::hooks::{
 use crate::metadata::{
     find_column, find_link_table_relation, find_relation, find_table, is_server_owned_on_create,
     is_server_owned_on_update, join_table_columns, list_order_spec, list_relation_columns,
-    operational_wildcard_for, target_table_of, OwnerTableRegistry,
+    operational_wildcard_for, parent_access_rule, parent_list_rule, target_table_of,
+    OwnerTableRegistry,
 };
-use crate::project_references::{self, refusal_message};
+use crate::project_references::{
+    self, refusal_message, resolve_reference_id, resolve_reference_ids,
+};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{
     compile_capped_count, compile_count_by_group, compile_delete, compile_insert,
@@ -2309,6 +2312,24 @@ fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePredicate) ->
         ScopePredicate::AllColumnsNull(cols) => cols
             .iter()
             .all(|col| row.get(col).is_none_or(Value::is_null)),
+        ScopePredicate::KeyLinkedToNoLabel {
+            column,
+            join_table,
+            label_ids,
+            ..
+        } => {
+            let Some(named) = row.get(column).filter(|v| !v.is_null()) else {
+                return true;
+            };
+            let Ok(named) = extract_uuid(named) else {
+                return true;
+            };
+            !state.m2m.get(join_table).is_some_and(|pairs| {
+                pairs
+                    .iter()
+                    .any(|(record, label)| *record == named && label_ids.contains(label))
+            })
+        }
         ScopePredicate::NotHasAnyLabel {
             join_table,
             label_ids,
@@ -3986,10 +4007,17 @@ impl PgService {
         normalize_bytea_base64_for_hooks(table, &mut create_by.data);
         let checked = hooks.map(|_| create_by.data.clone());
         // Node's CreatePermission.checkParentPermission, before the hooks: a part goes on a
-        // private record only through its owners.
+        // private record only through its owners, and under a parent its creator may read.
         let parent = self
             .check_created_under_private_parent(table, &create_by, None)
             .await?;
+        self.check_parents_readable(
+            table,
+            &create_by.data,
+            &create_by.props,
+            DatabaseRequestType::Create,
+        )
+        .await?;
         // Node's ProjectReferencesService.onBeforeCreate, which each of its services runs
         // before its own: the records the create names are its project's.
         if !create_by.props.ignore_hooks {
@@ -4000,8 +4028,18 @@ impl PgService {
                 let on_create = handed_back.insert(hooks.on_before_create(ctx, create_by).await?);
                 self.check_columns_hook_wrote(table, &checked, &on_create.create_by)?;
                 // And after them, when they named another parent.
-                self.check_created_under_private_parent(table, &on_create.create_by, parent)
+                let named = self
+                    .check_created_under_private_parent(table, &on_create.create_by, parent)
                     .await?;
+                if named != parent {
+                    self.check_parents_readable(
+                        table,
+                        &on_create.create_by.data,
+                        &on_create.create_by.props,
+                        DatabaseRequestType::Create,
+                    )
+                    .await?;
+                }
                 on_create
             }
             None => handed_back.insert(OnCreate::new(create_by)),
@@ -5138,6 +5176,13 @@ impl PgService {
             // through its owners.
             self.check_moved_private_parent(table, &update_by, pre_query.branches.clone())
                 .await?;
+            self.check_parents_readable(
+                table,
+                &update_by.data,
+                &update_by.props,
+                DatabaseRequestType::Update,
+            )
+            .await?;
             // Node's CreateScopePermission.checkOwnedUpdate: the parent it names, if it names one.
             self.check_owned_update(table, &update_by.data, &update_by.props)
                 .await?;
@@ -5187,6 +5232,13 @@ impl PgService {
             // through its owners.
             self.check_moved_private_parent(table, &update_by, checked.branches.clone())
                 .await?;
+            self.check_parents_readable(
+                table,
+                &update_by.data,
+                &update_by.props,
+                DatabaseRequestType::Update,
+            )
+            .await?;
             // Node's CreateScopePermission.checkOwnedUpdate: the parent it names, if it names one.
             self.check_owned_update(table, &update_by.data, &update_by.props)
                 .await?;
@@ -5919,6 +5971,8 @@ impl PgService {
         };
         self.check_created_under_private_parent(table, &create_by, None)
             .await?;
+        self.check_parents_readable(table, &create_by.data, props, DatabaseRequestType::Create)
+            .await?;
         let ctx = HookContext {
             service: self,
             table,
@@ -6008,6 +6062,94 @@ impl PgService {
         Err(DbError::BadData(refusal_message(
             Some(&table.singular_name.to_lowercase()),
             &[format!("{} \"{named}\"", records.singular_name)],
+        )))
+    }
+
+    /// Node's `CreatePermission.checkParentIds`, of the parents a part is created under or moved
+    /// to (`op`): every parent the write names - the one a key names, or those of a list (an
+    /// announcement's status pages) - is one the caller may read, read as the caller; one they
+    /// may not is refused as a record that does not exist, in the words of every reference
+    /// check. Nothing to ask of a caller not held to the parent's read (a model whose parent read
+    /// is optional, by a caller who reads none of the parents), whose write the reference checks
+    /// hold to the project, nor of root or a master admin. A private parent the write does not
+    /// reach is refused before this (`check_private_parent`).
+    async fn check_parents_readable(
+        &self,
+        table: &'static PgTableDescriptor,
+        data: &PgRow,
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+    ) -> Result<(), DbError> {
+        if props.is_root || props.is_master_admin {
+            return Ok(());
+        }
+        let (parent_table, named) = match (parent_access_rule(table), parent_list_rule(table)) {
+            (Some(rule), _) => {
+                let sent = data
+                    .get(&rule.parent_fk_column)
+                    .or_else(|| data.get(&rule.parent_relation));
+                let named: Vec<String> = sent.and_then(resolve_reference_id).into_iter().collect();
+                (rule.parent_table, named)
+            }
+            (None, Some(list)) => {
+                let named = data
+                    .get(&list.parent_relation)
+                    .map(resolve_reference_ids)
+                    .unwrap_or_default();
+                (list.parent_table, named)
+            }
+            (None, None) => return Ok(()),
+        };
+        let Some(parent) = find_table(&parent_table) else {
+            return Ok(());
+        };
+        let named: Vec<String> = named
+            .iter()
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty())
+            .collect();
+        if named.is_empty()
+            || !self
+                .config
+                .rbac
+                .is_held_to_parent_read(table, parent, props, op)?
+        {
+            return Ok(());
+        }
+        let ids: Vec<Uuid> = named
+            .iter()
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect();
+        let readable: Vec<Uuid> = if ids.is_empty() {
+            Vec::new()
+        } else {
+            let mut query = Map::new();
+            let wanted: Vec<String> = ids.iter().map(Uuid::to_string).collect();
+            query.insert(
+                "_id".to_string(),
+                json!({ "_type": "Includes", "value": wanted }),
+            );
+            let mut select = Map::new();
+            select.insert("_id".to_string(), Value::Bool(true));
+            let limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+            self.find_by(parent, query, Some(&select), None, 0, limit, props, false)
+                .await?
+                .rows
+                .iter()
+                .filter_map(|row| row.get("_id").and_then(|id| extract_uuid(id).ok()))
+                .collect()
+        };
+        let refused: Vec<String> = named
+            .iter()
+            .filter(|id| Uuid::parse_str(id).map_or(true, |id| !readable.contains(&id)))
+            .map(|id| format!("{} \"{id}\"", parent.singular_name))
+            .collect();
+        if refused.is_empty() {
+            return Ok(());
+        }
+        Err(DbError::BadData(refusal_message(
+            Some(&table.singular_name.to_lowercase()),
+            &refused,
         )))
     }
 
