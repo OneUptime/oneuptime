@@ -14,7 +14,7 @@ use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde_json::{json, Map, Value};
 
 /// How an issue resolved (`DataSecurityIssueResolution`).
-pub mod resolution {
+pub mod resolved {
     /// A code fix shipped, and its version writes no more of the data.
     pub const FIXED_IN_CODE: &str = "FixedInCode";
     /// A change to the code that declares the store merged, and its check passed.
@@ -37,7 +37,7 @@ pub mod resolution {
 pub fn is_verified_fix(value: Option<&str>) -> bool {
     matches!(
         value,
-        Some(resolution::FIXED_IN_CODE | resolution::FIXED_IN_INFRASTRUCTURE_CODE)
+        Some(resolved::FIXED_IN_CODE | resolved::FIXED_IN_INFRASTRUCTURE_CODE)
     )
 }
 
@@ -318,7 +318,7 @@ impl PendingResolution {
     /// `readDataSecurityIssuePendingResolution`.
     pub fn read(value: Option<&Value>) -> Option<Self> {
         let raw = value?.as_object()?;
-        if raw.get("resolution").and_then(Value::as_str) != Some(resolution::FIXED_FROM_HERE) {
+        if raw.get("resolution").and_then(Value::as_str) != Some(resolved::FIXED_FROM_HERE) {
             return None;
         }
         let response_action = raw

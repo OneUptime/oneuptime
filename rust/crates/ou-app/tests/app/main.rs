@@ -9,6 +9,7 @@ mod boot;
 mod client_routes;
 mod compose;
 mod custom_domain_certificates;
+mod data_observability_agent;
 mod database;
 mod datastores;
 mod edition;

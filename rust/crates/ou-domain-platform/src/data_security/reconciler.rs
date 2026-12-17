@@ -21,7 +21,7 @@ use super::feed::{
 };
 use super::issue_alerts::{settle_proposals, ClosedIssue};
 use super::resolution::{
-    describe_pull_request, is_verified_fix, resolution, PendingResolution, ResolutionDetails,
+    describe_pull_request, is_verified_fix, resolved, PendingResolution, ResolutionDetails,
 };
 use super::risk::{risk_score, RiskInput, Severity};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
@@ -189,11 +189,11 @@ pub struct Reconciler<'a> {
 /// Why an issue is no longer open, finishing "the issue is no longer open: ...".
 fn resolved_why(how: &str) -> &'static str {
     match how {
-        resolution::CONTAINED_AT_INGEST => {
+        resolved::CONTAINED_AT_INGEST => {
             "a scrub rule hides its data at ingest, though the code still writes it"
         }
-        resolution::FIXED_FROM_HERE => "it was fixed from here, and its check passes now",
-        resolution::NO_LONGER_CHECKED => "its check no longer runs on the store",
+        resolved::FIXED_FROM_HERE => "it was fixed from here, and its check passes now",
+        resolved::NO_LONGER_CHECKED => "its check no longer runs on the store",
         _ => "its check passes now",
     }
 }
@@ -278,13 +278,7 @@ impl Reconciler<'_> {
             .filter(|issue| !evaluated_ids.contains(issue.check_id.as_str()))
         {
             if let Err(error) = self
-                .resolve(
-                    input,
-                    issue,
-                    resolution::NO_LONGER_CHECKED,
-                    None,
-                    &mut output,
-                )
+                .resolve(input, issue, resolved::NO_LONGER_CHECKED, None, &mut output)
                 .await
             {
                 tracing::error!(
@@ -590,14 +584,14 @@ impl Reconciler<'_> {
         }
         let pending = PendingResolution::read(issue.pending_resolution.as_ref());
         let how = if is_contained {
-            resolution::CONTAINED_AT_INGEST
+            resolved::CONTAINED_AT_INGEST
         } else if pending
             .as_ref()
             .is_some_and(|pending| pending.is_current(input.now))
         {
-            resolution::FIXED_FROM_HERE
+            resolved::FIXED_FROM_HERE
         } else {
-            resolution::CHECK_PASSED
+            resolved::CHECK_PASSED
         };
         self.resolve(input, issue, how, pending.as_ref(), output)
             .await
@@ -614,7 +608,7 @@ impl Reconciler<'_> {
         if issue.status != status::OPEN && issue.status != status::ACCEPTED {
             return Ok(());
         }
-        let pending = pending.filter(|_| how == resolution::FIXED_FROM_HERE);
+        let pending = pending.filter(|_| how == resolved::FIXED_FROM_HERE);
         let mut details = ResolutionDetails::at(input.now);
         if let Some(pending) = pending {
             details = details.by_response_action(pending);
@@ -642,7 +636,7 @@ impl Reconciler<'_> {
         settle_proposals(
             self.pool,
             &[issue.id],
-            how != resolution::NO_LONGER_CHECKED,
+            how != resolved::NO_LONGER_CHECKED,
             input.now,
         )
         .await;
@@ -726,7 +720,7 @@ impl Reconciler<'_> {
                     json!({
                         "status": status::RESOLVED,
                         "resolvedAt": iso(now),
-                        "resolution": resolution::STORE_ARCHIVED,
+                        "resolution": resolved::STORE_ARCHIVED,
                         "resolutionDetails": ResolutionDetails::at(now).to_json(),
                         "pendingResolution": null,
                     }),
@@ -760,17 +754,17 @@ fn resolved_entry(
 ) -> (&'static str, &'static str, MarkdownText) {
     let plain = |text: &str| FeedMarkdown::template(&[text], &[]);
     match how {
-        resolution::NO_LONGER_CHECKED => (
+        resolved::NO_LONGER_CHECKED => (
             "Resolved",
             GRAY_500,
             plain("Resolved: the check no longer runs on this store - it was turned off, or no longer applies."),
         ),
-        resolution::CONTAINED_AT_INGEST => (
+        resolved::CONTAINED_AT_INGEST => (
             "Contained",
             YELLOW_500,
             plain("Contained at ingest, not fixed: a scrub rule hides this data before it is stored, but the code still writes it - to stdout, and everywhere else the service sends its telemetry. Fix the code to stop it where it starts."),
         ),
-        resolution::FIXED_FROM_HERE => (
+        resolved::FIXED_FROM_HERE => (
             "Resolved",
             GREEN_500,
             match pending {

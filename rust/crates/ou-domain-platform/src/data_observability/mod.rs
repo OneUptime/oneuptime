@@ -43,6 +43,7 @@ pub mod circuit_breaker;
 pub mod collection;
 pub mod data_type_catalog;
 pub mod database_agent_state;
+pub mod database_agents;
 pub mod dataverse_tables;
 pub mod js;
 pub mod metric_rows;

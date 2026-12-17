@@ -684,12 +684,15 @@ fn store_of_resource(
     })
 }
 
+/// A database server's id, name, engine and address.
+type DatabaseServerRow = (Uuid, Option<String>, Option<String>, Option<String>);
+
 /// `fromDatabaseServers`: every database server of the Database product.
 async fn from_database_servers(
     pool: &PgPool,
     project_id: Uuid,
 ) -> Result<Vec<DiscoveredStore>, sqlx::Error> {
-    let servers: Vec<(Uuid, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+    let servers: Vec<DatabaseServerRow> = sqlx::query_as(
         r#"SELECT "_id", "name", "dbSystem", "serverAddress" FROM "DatabaseServer"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL ORDER BY "_id""#,
     )

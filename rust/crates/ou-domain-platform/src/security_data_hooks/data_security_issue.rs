@@ -16,7 +16,7 @@ use crate::data_security::issue_alerts::{
     resolve_for_closed_issues, settle_proposals, ClosedIssue,
 };
 use crate::data_security::reconciler::status;
-use crate::data_security::resolution::{resolution, ResolutionDetails};
+use crate::data_security::resolution::{resolved, ResolutionDetails};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_database_agent::js::js_trim;
@@ -235,7 +235,7 @@ impl ModelHooks for DataSecurityIssueHooks {
             let at = now();
             data.insert("resolvedAt".to_string(), json!(date_text(at)));
             data.insert("recheckRequestedAt".to_string(), json!(date_text(at)));
-            how = json!(resolution::RESOLVED_BY_PERSON);
+            how = json!(resolved::RESOLVED_BY_PERSON);
             details = ResolutionDetails::at(at)
                 .by_person(user_id.as_deref())
                 .to_json();

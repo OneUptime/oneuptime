@@ -90,6 +90,12 @@ pub struct EvaluationResult {
 }
 
 type Facts = HashMap<Uuid, StoreFacts>;
+/// A custom data type's id, name, sensitivity and category.
+type CustomTypeRow = (Uuid, Option<String>, Option<String>, Option<String>);
+/// A flow's kind, the stores it goes from and to, and where else it goes.
+type FlowRow = (String, Option<Uuid>, Option<Uuid>, Option<String>);
+/// A residency rule's name, data categories, subjects' countries and allowed regions.
+type ResidencyRuleRow = (Option<String>, Option<Value>, Option<Value>, Option<Value>);
 
 /// `evaluateProject`: every store of the project, its checks and its issues. Does nothing for a
 /// project that turned its checks off.
@@ -369,7 +375,7 @@ async fn read_custom_types(
     pool: &PgPool,
     project_id: Uuid,
 ) -> Result<HashMap<String, CustomDataType>, sqlx::Error> {
-    let rows: Vec<(Uuid, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+    let rows: Vec<CustomTypeRow> = sqlx::query_as(
         r#"SELECT "_id", "name", "sensitivity", "category" FROM "DataSecurityCustomDataType"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL LIMIT 500"#,
     )
@@ -538,7 +544,7 @@ async fn read_flows(
         .filter(|store| store.is_production())
         .map(|store| (store.id, store.name()))
         .collect();
-    let flows: Vec<(String, Option<Uuid>, Option<Uuid>, Option<String>)> = sqlx::query_as(
+    let flows: Vec<FlowRow> = sqlx::query_as(
         r#"SELECT "kind", "sourceDataStoreId", "destinationDataStoreId", "destination"
            FROM "DataSecurityFlow"
            WHERE "projectId" = $1 AND "kind" IN ('Copy', 'AI Provider') AND "deletedAt" IS NULL
@@ -675,7 +681,7 @@ async fn read_residency_rules(
     pool: &PgPool,
     project_id: Uuid,
 ) -> Result<Vec<ResidencyRule>, sqlx::Error> {
-    let rows: Vec<(Option<String>, Option<Value>, Option<Value>, Option<Value>)> = sqlx::query_as(
+    let rows: Vec<ResidencyRuleRow> = sqlx::query_as(
         r#"SELECT "name", to_jsonb("dataCategories"), to_jsonb("subjectCountries"),
                   to_jsonb("allowedRegions")
            FROM "DataSecurityResidencyRule"
