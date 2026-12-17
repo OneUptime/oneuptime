@@ -8,7 +8,8 @@
 //!   handed to it (GitHub lets a bot user be assigned on few repositories, so the label is the
 //!   way that always works); a review requested from it asks for one;
 //! - one of OneUptime AI's pull requests that merged, closed, got new commits or finished its
-//!   CI is recorded as such.
+//!   CI is recorded as such, and a check or workflow run that failed on one is repaired
+//!   ([`crate::code_fix::ci_repair`]).
 //!
 //! Every command arrives from an untrusted party: a connected repository's conversations are
 //! open to anyone with a GitHub account. So only someone who can write to the repository -
@@ -17,8 +18,7 @@
 //!
 //! Not served here yet, and answered so: a review against production
 //! (`ProductionReviewQueue`), on its own for a pull request that opened or changed, or asked
-//! with `@oneuptime production review`. A failed check or workflow run on one of OneUptime
-//! AI's pull requests is not repaired on its own yet (`CiFailureAutoRepair`).
+//! with `@oneuptime production review`.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -41,6 +41,7 @@ use uuid::Uuid;
 
 use super::github_runs::{self, Enqueued, NewGitHubRun};
 use super::{CodeWebhooks, WebhookOutcome};
+use crate::code_fix::ci_repair::{CheckEvent, CheckFailure, CiRepairOutcome};
 use crate::code_fix::fix_pull_request_read::{FixPullRequestRead, FixPullRequestRow, RunTaskTypes};
 use crate::code_fix::github_run_reply::build_run_url;
 use crate::code_fix::pull_request_sync::GITHUB_PULL_REQUEST_READ_INTERVAL_MINUTES;
@@ -249,10 +250,57 @@ impl CodeWebhooks {
             "issues" => self.on_issue(delivery_id, payload).await,
             "pull_request" => self.on_pull_request(delivery_id, payload).await,
             "check_suite" => self.on_check_suite(payload).await,
-            "check_run" => Ok(WebhookOutcome::not_handled("check-run-not-actionable")),
-            "workflow_run" => Ok(WebhookOutcome::not_handled("workflow-run-not-actionable")),
+            "check_run" => {
+                self.on_failed_check(CheckEvent::CheckRun, delivery_id, payload)
+                    .await
+            }
+            "workflow_run" => {
+                self.on_failed_check(CheckEvent::WorkflowRun, delivery_id, payload)
+                    .await
+            }
             _ => Ok(WebhookOutcome::not_handled("event-not-interactive")),
         }
+    }
+
+    /// A check run or workflow run that finished (`handleCheckRunEvent`,
+    /// `handleWorkflowRunEvent`): one that failed on an open pull request of OneUptime AI's
+    /// queues a repair of it.
+    async fn on_failed_check(
+        &self,
+        event: CheckEvent,
+        delivery_id: Option<&str>,
+        payload: &Value,
+    ) -> Result<WebhookOutcome, AiError> {
+        let Some(repairs) = self.ci_repairs.as_ref() else {
+            return Ok(WebhookOutcome::not_handled("ci-repair-not-configured"));
+        };
+        let Some(failure) = CheckFailure::read(event, payload) else {
+            return Ok(WebhookOutcome::not_handled(
+                CiRepairOutcome::NotFailing.as_str(),
+            ));
+        };
+        let (Some((organization_name, repository_name)), Some(installation_id)) =
+            (repository_of(payload), installation_of(payload))
+        else {
+            return Ok(WebhookOutcome::not_handled(
+                CiRepairOutcome::NoMatchingPullRequest.as_str(),
+            ));
+        };
+        let result = repairs
+            .on_github_failure(
+                &failure,
+                &installation_id,
+                &organization_name,
+                &repository_name,
+                delivery_id,
+                self.app_slug().await.as_deref(),
+            )
+            .await?;
+        Ok(WebhookOutcome {
+            handled: result.outcome == CiRepairOutcome::Enqueued,
+            outcome: result.outcome.as_str().to_string(),
+            ai_run_id: result.ai_run_id,
+        })
     }
 
     /// What people type after the "@" to address the App, and what its bot login is named

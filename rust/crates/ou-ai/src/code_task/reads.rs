@@ -201,6 +201,31 @@ impl Runs<'_> {
             .next())
     }
 
+    /// Those of the runs `ids` that `reader` may read (`CodeTaskThread.findTasksHiddenFrom`, the
+    /// other way round).
+    pub(crate) async fn readable_ids(
+        &self,
+        ids: &[Uuid],
+        reader: &InteractionProps,
+    ) -> Result<HashSet<Uuid>, DbError> {
+        let mut binder = ParamBinder::new();
+        let Some(readable) = run_about_sql("\"AIRun\"", reader, &mut binder)? else {
+            return Ok(ids.iter().copied().collect());
+        };
+        let ids = binder.push(SqlParam::UuidArray(ids.to_vec()));
+        let project = binder.push(SqlParam::Uuid(self.project_id));
+        let sql = format!(
+            "SELECT \"_id\" FROM \"AIRun\" WHERE \"_id\" = ANY({ids}) AND \"projectId\" = \
+             {project} AND {readable}"
+        );
+        fetch(self.pool, sql, binder.into_params())
+            .await?
+            .iter()
+            .map(|row| row.try_get::<Uuid, _>("_id"))
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
     /// `CodeTaskThread.findTask`: the task `task_id` names - itself, or the task a reply of it
     /// answers - read as `reader` may read it.
     pub(crate) async fn find_task(

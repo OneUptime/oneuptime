@@ -10,10 +10,12 @@ use ou_workers::executors::runner_status::{
     decide, update_runner_live_status_at, RunnerLook, RunnerOfflineEpisodeAction, RunnerRead,
     RUNNER_DOWNTIME_GRACE_NAMESPACE,
 };
+use ou_workers::node_dates::dates_in_timezones;
 use sqlx::PgPool;
+use std::sync::Arc;
 use uuid::Uuid;
 
-use super::fixtures::{deps, TestResult};
+use super::fixtures::{deps, mail_to, server_email, Mailbox, TestResult};
 
 async fn create_project(pool: &PgPool) -> Result<Uuid, sqlx::Error> {
     sqlx::query_scalar(
@@ -92,8 +94,15 @@ async fn standing(
 async fn a_runners_owner_is_told_once_it_goes_offline_and_once_it_is_back() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (deps, _cache) = deps(&pool, Vec::new());
+    let mailbox = Arc::new(Mailbox::default());
+    let deps = deps.with_mail_service(mail_to(&pool, &mailbox));
+    server_email(&pool).await?;
     let project = create_project(&pool).await?;
     let owner = person(&pool, project, "runner-owner@example.com").await?;
+    sqlx::query(r#"UPDATE "User" SET "clockFormat" = '24-hour' WHERE _id = $1"#)
+        .bind(owner)
+        .execute(&pool)
+        .await?;
     let bystander = person(&pool, project, "bystander@example.com").await?;
     // Both are members of the project, as the people a Runner's owners are picked from are.
     let members: Uuid = sqlx::query_scalar(
@@ -144,6 +153,16 @@ async fn a_runners_owner_is_told_once_it_goes_offline_and_once_it_is_back() -> T
         vec!["[Runner Offline] Edge runner".to_string()]
     );
     assert!(emails_to(&pool, "bystander@example.com").await?.is_empty());
+    // Its last heartbeat is written in the owner's time zone, on their 24-hour clock.
+    let heartbeat =
+        dates_in_timezones(now - ChronoDuration::minutes(10), &["Europe/Berlin"], false);
+    let html = mailbox
+        .sent
+        .lock()
+        .first()
+        .map(|email| email.html.clone())
+        .unwrap_or_default();
+    assert!(html.contains(&heartbeat[0]), "{} in {html}", heartbeat[0]);
 
     // Still away a minute later: nobody is told again.
     let run = update_runner_live_status_at(

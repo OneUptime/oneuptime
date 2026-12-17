@@ -13,10 +13,11 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use base64::Engine as _;
 use chrono::{DateTime, Duration, Utc};
+use ou_ai::code_fix::ci_repair::CiRepairs;
 use ou_ai::code_webhooks::{CodeWebhooks, WebhookOutcome};
 use ou_ai::store::{AiPipelineStore, AiRunRecord, PgAiPipelinesStore, PullRequestRecord};
-use ou_ai::GitHubApp;
-use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_ai::{ClosedLoopEventNotification, ClosedLoopEventPublisher, GitHubApp};
+use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use parking_lot::Mutex;
@@ -46,6 +47,8 @@ const MERGE_COMMIT: &str = "4f2a9c1e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39";
 struct Seen {
     method: String,
     path: String,
+    /// Whether it carried a token.
+    is_authorized: bool,
     body: Value,
 }
 
@@ -70,6 +73,12 @@ struct FakeGitHub {
     check_runs: Arc<Mutex<Option<Vec<Value>>>>,
     /// Whether comments are refused.
     refuses_comments: Arc<Mutex<bool>>,
+    /// A workflow run -> its jobs.
+    jobs: Arc<Mutex<HashMap<String, Vec<Value>>>>,
+    /// A job -> its log, which GitHub keeps on another path and redirects to.
+    logs: Arc<Mutex<HashMap<String, String>>>,
+    /// A check run -> the lines it points at.
+    annotations: Arc<Mutex<HashMap<String, Value>>>,
 }
 
 impl FakeGitHub {
@@ -153,10 +162,32 @@ impl FakeGitHub {
             .collect()
     }
 
-    fn answer(&self, method: &Method, path: &str, body: &Value) -> Response {
+    fn answer(&self, method: &Method, path: &str, host: &str, body: &Value) -> Response {
         let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
         match (method.as_str(), segments.as_slice()) {
             ("GET", ["app"]) => answer(200, json!({ "slug": SLUG })),
+            ("GET", ["repos", "acme", "web", "actions", "runs", run, "jobs"]) => {
+                let jobs = self.jobs.lock().get(*run).cloned().unwrap_or_default();
+                answer(200, json!({ "jobs": jobs }))
+            }
+            ("GET", ["repos", "acme", "web", "actions", "jobs", job, "logs"]) => {
+                if !self.logs.lock().contains_key(*job) {
+                    return answer(404, json!({ "message": "Not Found" }));
+                }
+                (
+                    StatusCode::FOUND,
+                    [("location", format!("http://{host}/signed-logs/{job}"))],
+                )
+                    .into_response()
+            }
+            ("GET", ["signed-logs", job]) => {
+                let log = self.logs.lock().get(*job).cloned().unwrap_or_default();
+                (StatusCode::OK, log).into_response()
+            }
+            ("GET", ["repos", "acme", "web", "check-runs", check, "annotations"]) => {
+                let lines = self.annotations.lock().get(*check).cloned();
+                answer(200, lines.unwrap_or_else(|| json!([])))
+            }
             ("POST", ["app", "installations", _, "access_tokens"]) => {
                 let asks_checks = body["permissions"].get("checks").is_some();
                 if asks_checks && self.check_runs.lock().is_none() {
@@ -208,16 +239,21 @@ impl FakeGitHub {
             State(mock): State<FakeGitHub>,
             method: Method,
             uri: Uri,
-            _headers: HeaderMap,
+            headers: HeaderMap,
             body: Bytes,
         ) -> Response {
             let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
             mock.seen.lock().push(Seen {
                 method: method.to_string(),
                 path: uri.path().to_string(),
+                is_authorized: headers.contains_key("authorization"),
                 body: body.clone(),
             });
-            mock.answer(&method, uri.path(), &body)
+            let host = headers
+                .get("host")
+                .and_then(|host| host.to_str().ok())
+                .unwrap_or_default();
+            mock.answer(&method, uri.path(), host, &body)
         }
 
         let router = Router::new().fallback(github).with_state(self.clone());
@@ -238,6 +274,17 @@ impl FakeGitHub {
     }
 }
 
+/// What the coding agents that listen were told.
+#[derive(Debug, Clone, Default)]
+struct Told(Arc<Mutex<Vec<ClosedLoopEventNotification>>>);
+
+#[async_trait::async_trait]
+impl ClosedLoopEventPublisher for Told {
+    async fn publish(&self, event: ClosedLoopEventNotification) {
+        self.0.lock().push(event);
+    }
+}
+
 struct Harness {
     _db: ou_testkit::TestPgDatabase,
     pool: PgPool,
@@ -245,6 +292,7 @@ struct Harness {
     store: PgAiPipelinesStore,
     cache: Arc<LocalCacheBackend>,
     github: FakeGitHub,
+    told: Told,
     webhooks: CodeWebhooks,
     project_id: Uuid,
     repository_id: Uuid,
@@ -263,25 +311,32 @@ async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
     ));
     let cache = Arc::new(LocalCacheBackend::new(1_000));
     let github = FakeGitHub::new();
+    let app = Arc::new(github.serve().await?);
+    let told = Told::default();
+    let store = PgAiPipelinesStore::with_service(pool.clone(), Arc::clone(&service));
     let webhooks = CodeWebhooks::new(
         pool.clone(),
         Arc::clone(&service),
         Arc::clone(&cache) as Arc<dyn CacheBackend>,
         DASHBOARD,
     )
-    .with_github_app(
-        Arc::new(github.serve().await?),
-        Some("OneUptime AI (Acme)".to_string()),
+    .with_github_app(Arc::clone(&app), Some("OneUptime AI (Acme)".to_string()))
+    .with_ci_repairs(
+        CiRepairs::new(pool.clone(), store.clone())
+            .with_github_app(app, None)
+            .with_locks(Arc::clone(&cache) as Arc<dyn AtomicCacheBackend>)
+            .with_events(Arc::new(told.clone())),
     );
     let project_id = project(&pool, "Shop", &INSTALLATION.to_string()).await?;
     let repository_id = repository(&pool, project_id, &INSTALLATION.to_string()).await?;
     Ok(Some(Harness {
         _db: db,
-        store: PgAiPipelinesStore::with_service(pool.clone(), Arc::clone(&service)),
+        store,
         pool,
         service,
         cache,
         github,
+        told,
         webhooks,
         project_id,
         repository_id,
@@ -1281,6 +1336,292 @@ async fn new_commits_and_finished_ci_are_recorded_as_github_says_them() -> TestR
     assert_eq!(
         h.event("check_suite", &requested).await?.outcome,
         "not-tracked"
+    );
+    Ok(())
+}
+
+/// A workflow run `id` that failed on the commit `sha` of the fix's branch: GitHub lists no
+/// pull request of one a push started.
+fn failed_workflow(id: i64, sha: &str) -> Value {
+    delivered(
+        "octo",
+        json!({
+            "action": "completed",
+            "workflow_run": {
+                "id": id,
+                "name": "CI",
+                "status": "completed",
+                "conclusion": "failure",
+                "head_sha": sha,
+                "head_branch": "oneuptime/fix-1",
+                "pull_requests": [],
+            },
+        }),
+    )
+}
+
+/// A check run `id` of the App `app` that failed on pull request 41.
+fn failed_check(id: i64, app: &str) -> Value {
+    delivered(
+        "octo",
+        json!({
+            "action": "completed",
+            "check_run": {
+                "id": id,
+                "name": "lint",
+                "status": "completed",
+                "conclusion": "failure",
+                "head_sha": HEAD_SHA,
+                "app": { "slug": app },
+                "output": { "title": "2 problems", "summary": "src/checkout.ts" },
+                "check_suite": { "head_branch": "oneuptime/fix-1" },
+                "pull_requests": [{ "number": 41, "head": { "sha": HEAD_SHA } }],
+            },
+        }),
+    )
+}
+
+#[tokio::test]
+async fn a_failed_workflow_on_an_ai_pull_request_is_repaired_on_its_branch() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    sqlx::query(r#"UPDATE "Project" SET "enableInsightFixTasks" = true WHERE "_id" = $1"#)
+        .bind(h.project_id)
+        .execute(&h.pool)
+        .await?;
+    let (fix_run, pull_request) = h.fix_with_pull_request("FixException", None, 41).await?;
+    let incident = h.incident().await?;
+    sqlx::query(
+        r#"UPDATE "AIAgentTaskPullRequest" SET "carriedIncidentIds" = $2 WHERE "_id" = $1"#,
+    )
+    .bind(pull_request)
+    .bind(json!([incident]))
+    .execute(&h.pool)
+    .await?;
+    let failing = |id: i64, name: &str, app: &str| {
+        json!({ "id": id, "name": name, "status": "completed", "conclusion": "failure",
+                "head_sha": HEAD_SHA, "app": { "slug": app },
+                "output": { "title": "Types", "summary": "1 error" } })
+    };
+    *h.github.check_runs.lock() = Some(vec![
+        failing(501, "unit", "github-actions"),
+        failing(502, "types", "github-actions"),
+        failing(503, "OneUptime review", SLUG),
+        json!({ "id": 504, "name": "lint", "status": "completed", "conclusion": "success" }),
+    ]);
+    h.github.jobs.lock().insert(
+        "900".to_string(),
+        vec![json!({
+            "id": 501, "name": "unit", "status": "completed", "conclusion": "failure",
+            "steps": [{ "name": "Checkout", "conclusion": "success" },
+                      { "name": "Run npm test", "conclusion": "failure" }],
+        })],
+    );
+    let token = ["npm", "abcdefghijklmnopqrstuvwxyz"].join("_");
+    h.github.logs.lock().insert(
+        "501".to_string(),
+        format!("\u{1b}[31mFAIL\u{1b}[0m src/checkout.test.ts\nusing ({token})\nExpected: 2\nReceived: 3\n"),
+    );
+    h.github.annotations.lock().insert(
+        "502".to_string(),
+        json!([{ "path": "src/checkout.ts", "start_line": 12, "annotation_level": "failure",
+                 "title": "TS2322", "message": "Type 'string' is not assignable." }]),
+    );
+
+    let outcome = h
+        .event("workflow_run", &failed_workflow(900, HEAD_SHA))
+        .await?;
+    assert_eq!(
+        (outcome.handled, outcome.outcome.as_str()),
+        (true, "ci-repair-enqueued")
+    );
+    let repair = outcome.ai_run_id.ok_or("no run")?;
+    let row: Value =
+        sqlx::query_scalar(r#"SELECT to_jsonb(run) FROM "AIRun" run WHERE "_id" = $1"#)
+            .bind(repair)
+            .fetch_one(&h.pool)
+            .await?;
+    assert_eq!(row["status"], json!("Queued"));
+    assert_eq!(row["codeFixTaskType"], json!("GitHubPullRequestRevision"));
+    assert_eq!(row["codeRepositoryId"], json!(h.repository_id));
+    // Read by no one the pull request is hidden from.
+    assert_eq!(row["carriedIncidentIds"], json!([incident]));
+    let github = &row["taskContext"]["github"];
+    for (key, value) in [
+        ("commandType", json!("Revise")),
+        ("pullRequestNumber", json!(41)),
+        ("pullRequestHeadRefName", json!("oneuptime/fix-1")),
+        ("isPullRequestFromFork", json!(false)),
+        ("installationId", json!(INSTALLATION.to_string())),
+        ("webhookDeliveryId", json!("delivery-1")),
+        (
+            "instruction",
+            json!("Automated CI repair (attempt 1 of 2): fix the failing CI check(s): unit, types, CI."),
+        ),
+    ] {
+        assert_eq!(github[key], value, "{key}: {github}");
+    }
+    let told = &row["taskContext"]["ciFailureAutoRepair"];
+    for (key, value) in [
+        ("pullRequestRecordId", json!(pull_request)),
+        ("originatingAiRunId", json!(fix_run)),
+        ("headSha", json!(HEAD_SHA)),
+        ("attemptNumber", json!(1)),
+        ("maxAttempts", json!(2)),
+        ("triggerSource", json!("github_workflow_run")),
+        ("failingCheckNames", json!(["unit", "types", "CI"])),
+    ] {
+        assert_eq!(told[key], value, "{key}: {told}");
+    }
+    let summary = told["failureSummary"].as_str().unwrap_or_default();
+    for said in [
+        "### Job: unit\nConclusion: failure\nFailed step(s): Run npm test\nLog tail:\n```text\nFAIL src/checkout.test.ts\n",
+        "Expected: 2\nReceived: 3",
+        "### Check: types\nConclusion: failure\nTitle: Types\nSummary:\n1 error\nAnnotations:\n- [failure] src/checkout.ts:12 (TS2322): Type 'string' is not assignable.",
+    ] {
+        assert!(summary.contains(said), "{said:?} in {summary}");
+    }
+    // What the log printed of a secret is not kept, nor is OneUptime's own check.
+    assert!(!summary.contains(&token), "{summary}");
+    assert!(!summary.contains("OneUptime review"), "{summary}");
+    // The log is fetched from where GitHub keeps it without the App's token, and once.
+    let fetched: Vec<bool> = h
+        .github
+        .seen()
+        .into_iter()
+        .filter(|seen| seen.path == "/signed-logs/501")
+        .map(|seen| seen.is_authorized)
+        .collect();
+    assert_eq!(fetched, vec![false]);
+    let lines: Vec<Value> = sqlx::query_scalar(
+        r#"SELECT "resultSummary" FROM "AIRunEvent" WHERE "aiRunId" = $1 AND "eventType" = 'ProgressLog'"#,
+    )
+    .bind(Uuid::parse_str(&fix_run)?)
+    .fetch_all(&h.pool)
+    .await?;
+    assert_eq!(
+        lines,
+        vec![json!({
+            "message": "CI check(s) failed (unit, types, CI). Queued automatic CI repair attempt 1 of 2.",
+            "severity": "Warning",
+        })]
+    );
+    let events = h.told.0.lock().clone();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].event_type, "pr.ci_failed");
+    assert_eq!(events[0].pull_request_number, Some(41));
+    assert_eq!(events[0].details["aiRunId"], json!(repair));
+    assert_eq!(events[0].details["attemptNumber"], json!(1));
+
+    // The same commit's other webhooks start nothing more: not while it is repaired, nor after.
+    let again = h.event("check_run", &failed_check(502, "ci")).await?;
+    assert_eq!(again.outcome, "ci-repair-active-run-exists");
+    let end = r#"UPDATE "AIRun" SET "status" = 'Completed' WHERE "codeFixTaskType" = 'GitHubPullRequestRevision'"#;
+    sqlx::query(end).execute(&h.pool).await?;
+    let again = h.event("check_run", &failed_check(502, "ci")).await?;
+    assert_eq!(again.outcome, "ci-repair-already-attempted-commit");
+    // The repair's own commit failing too gets the second and last one.
+    let second = h
+        .event("workflow_run", &failed_workflow(901, MERGE_COMMIT))
+        .await?;
+    assert_eq!(second.outcome, "ci-repair-enqueued");
+    sqlx::query(end).execute(&h.pool).await?;
+    let third = h
+        .event("workflow_run", &failed_workflow(902, &"9".repeat(40)))
+        .await?;
+    assert_eq!(
+        (third.handled, third.outcome.as_str()),
+        (false, "ci-repair-max-attempts-reached")
+    );
+    let events = h.told.0.lock().clone();
+    assert_eq!(events.len(), 3);
+    assert!(events[2].details.get("aiRunId").is_none());
+    assert_eq!(events[2].details["attemptNumber"], json!(2));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failing_check_starts_no_repair_nobody_asked_for() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let check = failed_check(502, "ci");
+    let outcome = h.event("check_run", &check).await?;
+    assert_eq!(
+        (outcome.handled, outcome.outcome.as_str()),
+        (false, "ci-repair-no-matching-pr")
+    );
+    let (run_id, _) = h.fix_with_pull_request("FixException", None, 41).await?;
+    let set = |sql: &'static str| sqlx::query(sql).execute(&h.pool);
+    // The project asked for no automatic fixes; a regression test fails by design; a project
+    // or a repository with AI's fixes off has them off.
+    for (change, said) in [
+        (r#"SELECT 1"#, "ci-repair-not-opted-in"),
+        (
+            r#"UPDATE "AIRun" SET "codeFixTaskType" = 'WriteRegressionTest'"#,
+            "ci-repair-not-opted-in",
+        ),
+        (
+            r#"UPDATE "Project" SET "enableAutomaticIncidentRemediation" = true"#,
+            "ci-repair-expected-failure-task-type",
+        ),
+        (
+            r#"UPDATE "CodeRepository" SET "maxOpenFixPullRequests" = 0"#,
+            "ci-repair-repository-disabled",
+        ),
+        (
+            r#"UPDATE "CodeRepository" SET "maxOpenFixPullRequests" = NULL, "isGitHubCommandsEnabled" = false"#,
+            "ci-repair-repository-disabled",
+        ),
+        (
+            r#"UPDATE "Project" SET "enableAi" = false"#,
+            "ci-repair-project-ai-disabled",
+        ),
+    ] {
+        set(change).await?;
+        assert_eq!(
+            h.event("check_run", &check).await?.outcome,
+            said,
+            "{change}"
+        );
+    }
+    set(r#"UPDATE "Project" SET "enableAi" = true"#).await?;
+    set(r#"UPDATE "CodeRepository" SET "isGitHubCommandsEnabled" = true"#).await?;
+    // OneUptime's own check, and one that passed, are no failure to repair.
+    assert_eq!(
+        h.event("check_run", &failed_check(503, SLUG))
+            .await?
+            .outcome,
+        "ci-repair-self-check-ignored"
+    );
+    let mut passed = check.clone();
+    passed["check_run"]["conclusion"] = json!("cancelled");
+    assert_eq!(
+        h.event("check_run", &passed).await?.outcome,
+        "ci-repair-not-failing"
+    );
+    let told = h.told.0.lock().len();
+    assert_eq!((h.runs().await?.len(), told), (1, 0));
+
+    // One asked for on GitHub is repaired though the project asked for none - told what the
+    // webhook said, as GitHub may not be asked for its checks here.
+    set(r#"UPDATE "Project" SET "enableAutomaticIncidentRemediation" = false"#).await?;
+    set(r#"UPDATE "AIRun" SET "codeFixTaskType" = 'GitHubIssueFix'"#).await?;
+    let outcome = h.event("check_run", &check).await?;
+    assert_eq!(outcome.outcome, "ci-repair-enqueued");
+    let context: Value =
+        sqlx::query_scalar(r#"SELECT "taskContext" FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(outcome.ai_run_id)
+            .fetch_one(&h.pool)
+            .await?;
+    assert_eq!(
+        context["ciFailureAutoRepair"]["failureSummary"],
+        json!("### Check: lint\nConclusion: failure\nTitle: 2 problems\nSummary:\nsrc/checkout.ts")
+    );
+    assert_eq!(
+        context["ciFailureAutoRepair"]["originatingAiRunId"],
+        json!(run_id)
     );
     Ok(())
 }
