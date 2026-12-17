@@ -1,5 +1,6 @@
-//! Production executors for `Telemetry` (14), `Rum` (9), and `LlmObservability` (3)
-//! worker jobs (3 domains, 26 core jobs).
+//! Production executors for `Telemetry` (12), `Rum` (7), and `LlmObservability` (3)
+//! worker jobs (3 domains, 22 core jobs); the domains' other jobs are run by
+//! domain crates ([`crate::catalog::RUN_BY_A_DOMAIN_CRATE`]).
 
 use crate::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobSpec,
@@ -7,18 +8,14 @@ use crate::catalog::{
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
 use crate::executors::support::{failed, ExecutorDeps};
-use crate::user_notifications::{
-    ChannelDispatcher, ExceptionAssignmentNotice, NotificationAbout, UserNotificationService,
-};
+use crate::user_notifications::{ExceptionAssignmentNotice, UserNotificationService};
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, Utc};
-use ou_notifications::email_templates::EmailEnvelope;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
 use uuid::Uuid;
 
 const BATCH_LIMIT: i64 = 500;
@@ -32,7 +29,6 @@ const RECORDING_RULE_MAX_CATCHUP_MINUTES: i64 = 60;
 const RECORDING_RULE_INSERT_BATCH: usize = 5000;
 const RECORDING_RULE_MAX_SERIES_PER_MINUTE: usize = 1000;
 const RECORDING_RULE_EXPR_MAX_DEPTH: usize = 32;
-const BUDGET_NOTICE_DEDUPE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const DEFAULT_CLICKHOUSE_CLUSTER_NAME: &str = "oneuptime";
 const PA_DEFAULT_RETENTION_MONTHS: i32 = 13;
 const PA_MAX_TTL_MONTHS: i32 = 25;
@@ -107,9 +103,6 @@ impl DomainJobExecutor for TelemetryExecutor {
             "TelemetryUsage:PublishTelemetryUsageMetrics" => {
                 publish_telemetry_usage_metrics(&self.deps, &ctx.deadline).await?
             }
-            "TelemetryIngestionBudget:PublishTelemetryIngestionBudgetMetrics" => {
-                publish_ingestion_budget_metrics(&self.deps, &ctx.deadline).await?
-            }
             "TelemetryEntity:PruneStaleEntities" => {
                 prune_stale_entities(&self.deps, &ctx.deadline).await?
             }
@@ -161,9 +154,6 @@ impl DomainJobExecutor for TelemetryExecutor {
             }
             "Rum:ReconcilePinnedCopies" => {
                 reconcile_pinned_copies(&self.deps, &ctx.deadline).await?
-            }
-            "Rum:PublishSessionReplayBudgetMetrics" => {
-                publish_session_replay_budget_metrics(&self.deps, &ctx.deadline).await?
             }
             "Llm:EvaluateLlmCostBudgets" => {
                 return crate::executors::llm_budgets::evaluate_llm_cost_budgets(
@@ -592,275 +582,6 @@ async fn publish_telemetry_usage_metrics(
         .await
         .map_err(HandlerError::Failed)?;
     Ok(written)
-}
-
-/// Evaluates daily telemetry ingestion budgets, publishes `oneuptime.telemetry.budget.*`
-/// gauges to ClickHouse, and emails project owners on warning/exhausted thresholds.
-/// Uses 3 batched ClickHouse `GROUP BY projectId` queries instead of 3N per-project queries (`#14409`).
-async fn publish_ingestion_budget_metrics(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let rows = sqlx::query(
-        r#"SELECT "_id", "name",
-                  "totalDailyIngestionBudgetInGB"::float8 AS total_gb,
-                  "logsDailyIngestionBudgetInGB"::float8 AS logs_gb,
-                  "tracesDailyIngestionBudgetInGB"::float8 AS traces_gb,
-                  "metricsDailyIngestionBudgetInGB"::float8 AS metrics_gb
-           FROM "Project"
-           WHERE "deletedAt" IS NULL
-             AND (
-                 "totalDailyIngestionBudgetInGB" IS NOT NULL
-                 OR "logsDailyIngestionBudgetInGB" IS NOT NULL
-                 OR "tracesDailyIngestionBudgetInGB" IS NOT NULL
-                 OR "metricsDailyIngestionBudgetInGB" IS NOT NULL
-             )
-           ORDER BY "_id" ASC
-           LIMIT $1"#,
-    )
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    if rows.is_empty() {
-        return Ok(0);
-    }
-    let Some(ref ch) = deps.clickhouse else {
-        return Ok(0);
-    };
-
-    let now = Utc::now();
-    let day_start = now
-        .date_naive()
-        .and_hms_opt(0, 0, 0)
-        .map(|dt| DateTime::<Utc>::from_naive_utc_and_offset(dt, Utc))
-        .unwrap_or(now);
-    let day_str = day_start.format("%Y-%m-%d %H:%M:%S").to_string();
-    let day_key = day_start.format("%Y-%m-%d").to_string();
-    let dispatcher = ChannelDispatcher::from_executor_deps(deps);
-
-    #[derive(Debug, Deserialize)]
-    struct ProjectBytesRow {
-        #[serde(rename = "projectId")]
-        project_id: String,
-        bytes: f64,
-    }
-
-    let pids: Vec<Uuid> = rows
-        .iter()
-        .filter_map(|r| r.try_get::<Uuid, _>("_id").ok())
-        .collect();
-    let pid_list = pids
-        .iter()
-        .map(|id| format!("'{id}'"))
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    let mut total_bytes_by_proj: HashMap<Uuid, f64> = HashMap::new();
-    for (signal, sql) in [
-        (
-            "logs",
-            format!(
-                "SELECT toString(projectId) AS projectId, toFloat64(sum(length(body))) AS bytes \
-                 FROM LogItemV3 \
-                 WHERE projectId IN ({pid_list}) AND time >= '{day_str}' \
-                 GROUP BY projectId"
-            ),
-        ),
-        (
-            "traces",
-            format!(
-                "SELECT toString(projectId) AS projectId, toFloat64(count() * 1024) AS bytes \
-                 FROM SpanItemV3 \
-                 WHERE projectId IN ({pid_list}) AND startTime >= '{day_str}' \
-                 GROUP BY projectId"
-            ),
-        ),
-        (
-            "metrics",
-            format!(
-                "SELECT toString(projectId) AS projectId, toFloat64(count() * 256) AS bytes \
-                 FROM MetricItemV3 \
-                 WHERE projectId IN ({pid_list}) AND time >= '{day_str}' \
-                 GROUP BY projectId"
-            ),
-        ),
-    ] {
-        if deadline.has_passed() {
-            break;
-        }
-        match ch
-            .query_readonly_json_rows::<ProjectBytesRow>(&sql, 30)
-            .await
-        {
-            Ok(ch_rows) => {
-                for r in ch_rows {
-                    if let Ok(pid) = Uuid::parse_str(r.project_id.trim()) {
-                        if r.bytes.is_finite() && r.bytes > 0.0 {
-                            *total_bytes_by_proj.entry(pid).or_insert(0.0) += r.bytes;
-                        }
-                    }
-                }
-            }
-            Err(err) => {
-                tracing::warn!(
-                    signal,
-                    error = %err,
-                    "PublishIngestionBudgetMetrics ClickHouse aggregation failed"
-                );
-            }
-        }
-    }
-
-    let mut metric_rows = Vec::new();
-    let mut processed = 0u64;
-
-    for row in rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let pid: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_name: String = row
-            .try_get("name")
-            .unwrap_or_else(|_| "Project".to_string());
-        let total_budget: Option<f64> = row.try_get("total_gb").ok().flatten();
-
-        let total_gb =
-            total_bytes_by_proj.get(&pid).copied().unwrap_or(0.0) / (1024.0 * 1024.0 * 1024.0);
-        if let Some(budget_gb) = total_budget.filter(|b| *b > 0.0) {
-            let pct = (total_gb / budget_gb) * 100.0;
-            let mut attrs = Map::new();
-            attrs.insert("scope".to_string(), json!("total"));
-            metric_rows.push(build_gauge_metric_row_full(
-                pid,
-                "oneuptime.telemetry.budget.used_gb",
-                total_gb,
-                now,
-                attrs.clone(),
-                Some("GiBy"),
-                DEFAULT_METRIC_RETENTION_DAYS,
-                pid,
-                "Unknown",
-            ));
-            metric_rows.push(build_gauge_metric_row_full(
-                pid,
-                "oneuptime.telemetry.budget.limit_gb",
-                budget_gb,
-                now,
-                attrs,
-                Some("GiBy"),
-                DEFAULT_METRIC_RETENTION_DAYS,
-                pid,
-                "Unknown",
-            ));
-            ensure_metric_type_catalog_entries(
-                &deps.pool,
-                pid,
-                &[
-                    (
-                        "oneuptime.telemetry.budget.used_gb",
-                        Some("Daily telemetry ingestion budget used in GB"),
-                        Some("GiBy"),
-                    ),
-                    (
-                        "oneuptime.telemetry.budget.limit_gb",
-                        Some("Daily telemetry ingestion budget limit in GB"),
-                        Some("GiBy"),
-                    ),
-                ],
-            )
-            .await;
-
-            let level = if pct >= 100.0 {
-                Some("exhausted")
-            } else if pct >= 80.0 {
-                Some("warning")
-            } else {
-                None
-            };
-            if let Some(lvl) = level {
-                let cache_key = format!("telemetry-budget-notice:{pid}:{day_key}:{lvl}");
-                if deps.cache.get(&cache_key).await.ok().flatten().is_none() {
-                    if let Err(err) = deps
-                        .cache
-                        .set(&cache_key, "1".to_string(), BUDGET_NOTICE_DEDUPE_TTL)
-                        .await
-                    {
-                        tracing::debug!(cache_key, error = %err, "Failed to stamp telemetry budget notice cache key");
-                    }
-                    let owners: Vec<(Uuid, String)> = match sqlx::query_as(
-                        r#"SELECT DISTINCT u."_id", u."email"
-                           FROM "TeamMember" tm
-                           JOIN "User" u ON u."_id" = tm."userId" AND u."deletedAt" IS NULL
-                           WHERE tm."projectId" = $1
-                             AND tm."hasAcceptedInvitation" = TRUE
-                             AND tm."deletedAt" IS NULL
-                             AND u."email" IS NOT NULL
-                           LIMIT 50"#,
-                    )
-                    .bind(pid)
-                    .fetch_all(&deps.pool)
-                    .await
-                    {
-                        Ok(o) => o,
-                        Err(err) => {
-                            tracing::warn!(
-                                project_id = %pid,
-                                error = %err,
-                                "Failed to load project members for telemetry budget notice"
-                            );
-                            Vec::new()
-                        }
-                    };
-
-                    for (uid, email) in owners {
-                        let subj = format!(
-                            "[{project_name}] Daily telemetry ingestion budget {lvl} ({:.0}% used)",
-                            pct
-                        );
-                        let mut vars = Map::new();
-                        vars.insert("subject".to_string(), json!(subj));
-                        vars.insert(
-                            "message".to_string(),
-                            json!(format!(
-                                "Project {project_name} has ingested {:.2} GB of its {:.2} GB daily telemetry budget ({:.0}%).",
-                                total_gb, budget_gb, pct
-                            )),
-                        );
-                        let env = EmailEnvelope {
-                            subject: subj,
-                            is_subject_literal: true,
-                            template_type: Some("SimpleMessage.hbs".to_string()),
-                            vars,
-                            body: None,
-                            language: None,
-                        };
-                        let about = NotificationAbout {
-                            project_id: Some(pid),
-                            user_id: Some(uid),
-                            ..NotificationAbout::default()
-                        };
-                        let _ = dispatcher.send_email(&email, env, &about, None).await;
-                    }
-                }
-            }
-        }
-        processed += 1;
-    }
-
-    if let Err(err) = insert_derived_metric_rows(ch, &metric_rows).await {
-        tracing::error!(
-            rows = metric_rows.len(),
-            error = %err,
-            "PublishIngestionBudgetMetrics failed to insert derived budget gauges into ClickHouse"
-        );
-        return Err(HandlerError::Failed(err));
-    }
-    Ok(processed)
 }
 
 /// Hard-deletes stale `discovered` `InventoryItem` and `InventoryItemRelationship` rows.
@@ -3967,119 +3688,6 @@ async fn reconcile_pinned_copies(
     }
 
     Ok(reconciled)
-}
-
-/// Publishes `oneuptime.rum.session.replay.budget.*` gauges into ClickHouse `MetricItemV3`
-/// for `RumApplication` rows with a monthly session-replay budget configured.
-async fn publish_session_replay_budget_metrics(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let apps: Vec<(Uuid, Uuid, f64)> = sqlx::query_as(
-        r#"SELECT "_id", "projectId", "sessionReplayMonthlyBudgetInGB"::float8
-           FROM "RumApplication"
-           WHERE "deletedAt" IS NULL
-             AND COALESCE("isSessionReplayEnabled", FALSE) = TRUE
-             AND "sessionReplayMonthlyBudgetInGB" IS NOT NULL
-             AND "sessionReplayMonthlyBudgetInGB" > 0
-           ORDER BY "_id" ASC
-           LIMIT $1"#,
-    )
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    if apps.is_empty() {
-        return Ok(0);
-    }
-    let Some(ref ch) = deps.clickhouse else {
-        return Ok(0);
-    };
-
-    let now = Utc::now();
-    let month_start = now
-        .date_naive()
-        .with_day(1)
-        .and_then(|d| d.and_hms_opt(0, 0, 0))
-        .map(|dt| DateTime::<Utc>::from_naive_utc_and_offset(dt, Utc))
-        .unwrap_or(now);
-    let month_str = month_start.format("%Y-%m-%d %H:%M:%S").to_string();
-
-    #[derive(Debug, Deserialize)]
-    struct BytesRow {
-        bytes: f64,
-    }
-
-    let mut metric_rows = Vec::new();
-    for (app_id, project_id, budget_gb) in &apps {
-        if deadline.has_passed() {
-            break;
-        }
-        let used_bytes = ch
-            .query_readonly_json_rows::<BytesRow>(
-                &format!(
-                    "SELECT toFloat64(sum(payloadBytes)) AS bytes FROM RumSessionV1 \
-                     WHERE projectId = '{}' AND rumApplicationId = '{}' AND startTime >= '{month_str}'",
-                    project_id, app_id
-                ),
-                15,
-            )
-            .await
-            .ok()
-            .and_then(|v| v.first().map(|r| r.bytes))
-            .unwrap_or(0.0);
-        let used_gb = used_bytes / (1024.0 * 1024.0 * 1024.0);
-        let mut attrs = Map::new();
-        attrs.insert("rumApplicationId".to_string(), json!(app_id.to_string()));
-        metric_rows.push(build_gauge_metric_row_full(
-            *project_id,
-            "oneuptime.rum.session.replay.budget.used_gb",
-            used_gb,
-            now,
-            attrs.clone(),
-            Some("GiBy"),
-            DEFAULT_METRIC_RETENTION_DAYS,
-            *app_id,
-            "RealUserMonitor",
-        ));
-        metric_rows.push(build_gauge_metric_row_full(
-            *project_id,
-            "oneuptime.rum.session.replay.budget.limit_gb",
-            *budget_gb,
-            now,
-            attrs,
-            Some("GiBy"),
-            DEFAULT_METRIC_RETENTION_DAYS,
-            *app_id,
-            "RealUserMonitor",
-        ));
-        ensure_metric_type_catalog_entries(
-            &deps.pool,
-            *project_id,
-            &[
-                (
-                    "oneuptime.rum.session.replay.budget.used_gb",
-                    Some("Monthly session replay budget used in GB"),
-                    Some("GiBy"),
-                ),
-                (
-                    "oneuptime.rum.session.replay.budget.limit_gb",
-                    Some("Monthly session replay budget limit in GB"),
-                    Some("GiBy"),
-                ),
-            ],
-        )
-        .await;
-    }
-
-    insert_derived_metric_rows(ch, &metric_rows)
-        .await
-        .map_err(HandlerError::Failed)?;
-    Ok(u64::try_from(apps.len()).unwrap_or(0))
 }
 
 /// How long a connection waits before the next read is tried, after one this server could not
