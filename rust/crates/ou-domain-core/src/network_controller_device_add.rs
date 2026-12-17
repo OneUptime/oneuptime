@@ -2042,6 +2042,12 @@ pub struct PgPersonProps {
     resolver: PgAuthResolver,
 }
 
+impl std::fmt::Debug for PgPersonProps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PgPersonProps").finish_non_exhaustive()
+    }
+}
+
 impl PgPersonProps {
     /// Reads with the server's settings: its secret and its plans.
     pub fn new(pool: PgPool, env: &EnvSource, billing_enabled: bool) -> Self {
@@ -2131,7 +2137,7 @@ pub enum DeviceAddOutcome {
     /// Nothing queued to add, or another run is at it.
     Skipped,
     /// The ask ended, as its state says.
-    Ended(DeviceAddState),
+    Ended(Box<DeviceAddState>),
 }
 
 /// Why a run stopped: what `toFailureMessage` makes of it.
@@ -2231,6 +2237,12 @@ pub struct DeviceAddRunner<'a> {
     pub person: &'a dyn PersonProps,
     /// Where the Meraki requests go: the connection's region unless a test says otherwise.
     pub meraki: Option<MerakiEndpoint>,
+}
+
+impl std::fmt::Debug for DeviceAddRunner<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceAddRunner").finish_non_exhaustive()
+    }
 }
 
 impl DeviceAddRunner<'_> {
@@ -2336,7 +2348,7 @@ impl DeviceAddRunner<'_> {
                 );
             }
         }
-        Ok(DeviceAddOutcome::Ended(state))
+        Ok(DeviceAddOutcome::Ended(Box::new(state)))
     }
 
     #[allow(clippy::too_many_arguments)]

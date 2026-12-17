@@ -362,7 +362,7 @@ async fn run(
         meraki: Some(MerakiEndpoint::fixed(&meraki.origin)),
     };
     match runner.run(connection).await? {
-        DeviceAddOutcome::Ended(state) => Ok(state),
+        DeviceAddOutcome::Ended(state) => Ok(*state),
         DeviceAddOutcome::Skipped => Err("the queued ask was run".into()),
     }
 }
