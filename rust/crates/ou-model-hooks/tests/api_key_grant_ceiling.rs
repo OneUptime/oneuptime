@@ -936,6 +936,104 @@ async fn a_key_holds_a_permission_once_given_and_loses_it_once_taken(world: &Wor
     Ok(())
 }
 
+/// What a custom role gave a key goes with it (Node's `CustomRoleSync`): a permission taken out
+/// of the role is taken from the key, and so is everything once the role is taken from the key,
+/// at the key's next request past the second its server keeps the key's permissions.
+async fn a_custom_role_taken_away_takes_what_it_gave_with_it(world: &World) -> TestResult {
+    let owner = person(world, &[allow("ProjectOwner")]).await?;
+    let (name, value) = signed_in(&owner);
+    let as_key = ("apikey", world.key_secret.as_str());
+    let read = json!({"query": {}, "select": {"_id": true}, "skip": 0, "limit": 10});
+    let role = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "CustomRole" ("_id", "version", "projectId", "name", "slug") VALUES ($1::uuid, 1, $2::uuid, 'Readers', $1)"#,
+    )
+    .bind(&role)
+    .bind(&world.project)
+    .execute(&world.pool)
+    .await?;
+    let mut role_permissions = Vec::new();
+    for permission in ["ReadProjectIncident", "ReadAlert"] {
+        let id = Uuid::new_v4().to_string();
+        sqlx::query(
+            r#"INSERT INTO "CustomRolePermission" ("_id", "version", "projectId", "customRoleId", "permission", "scope")
+            VALUES ($1::uuid, 1, $2::uuid, $3::uuid, $4, 'All')"#,
+        )
+        .bind(&id)
+        .bind(&world.project)
+        .bind(&role)
+        .bind(permission)
+        .execute(&world.pool)
+        .await?;
+        role_permissions.push(id);
+    }
+    let (key, role_id) = (&world.key, &role);
+    let copies = || async move {
+        let mut copies: Vec<String> = sqlx::query_scalar(
+            r#"SELECT "permission" FROM "ApiKeyPermission" WHERE "apiKeyId" = $1::uuid AND "customRoleId" = $2::uuid AND "deletedAt" IS NULL"#,
+        )
+        .bind(key)
+        .bind(role_id)
+        .fetch_all(&world.pool)
+        .await?;
+        copies.sort();
+        TestResult::<Vec<String>>::Ok(copies)
+    };
+    let key_reads = |table: &'static str| {
+        let read = read.clone();
+        async move {
+            let path = format!("/api/{table}/get-list");
+            let answer = ask(world, Method::POST, &path, as_key, read).await?;
+            TestResult::<bool>::Ok(answer.status == StatusCode::OK)
+        }
+    };
+    assert!(!key_reads("incident").await?);
+
+    let given = ask(
+        world,
+        Method::POST,
+        "/api/api-key-custom-role",
+        (name, &value),
+        json!({"data": {"apiKeyId": world.key, "customRoleId": role}}),
+    )
+    .await?;
+    assert_eq!(given.status, StatusCode::OK, "{}", given.body);
+    assert_eq!(copies().await?, ["ReadAlert", "ReadProjectIncident"]);
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert!(key_reads("incident").await?);
+    assert!(key_reads("alert").await?);
+
+    // A permission taken out of the role is taken from the key.
+    let taken = ask(
+        world,
+        Method::DELETE,
+        &format!("/api/custom-role-permission/{}", role_permissions[0]),
+        (name, &value),
+        json!({}),
+    )
+    .await?;
+    assert_eq!(taken.status, StatusCode::OK, "{}", taken.body);
+    assert_eq!(copies().await?, ["ReadAlert"]);
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert!(!key_reads("incident").await?);
+    assert!(key_reads("alert").await?);
+
+    // The role taken from the key takes the rest.
+    let removed = ask(
+        world,
+        Method::DELETE,
+        &format!("/api/api-key-custom-role/{}", given.id()),
+        (name, &value),
+        json!({}),
+    )
+    .await?;
+    assert_eq!(removed.status, StatusCode::OK, "{}", removed.body);
+    assert_eq!(copies().await?, Vec::<String>::new());
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert!(!key_reads("alert").await?);
+    Ok(())
+}
+
 /// Deleting a label leaves what people and keys may do as it was: a permission limited to it
 /// alone goes with it - a role's, with its copies - and one that keeps another label keeps
 /// that limit.
@@ -1088,5 +1186,6 @@ async fn an_api_key_is_given_only_what_its_giver_holds_as_the_dashboard_asks_it(
     )
     .await?;
     a_key_holds_a_permission_once_given_and_loses_it_once_taken(&scene(&shared).await?).await?;
+    a_custom_role_taken_away_takes_what_it_gave_with_it(&scene(&shared).await?).await?;
     a_permission_goes_with_the_last_of_its_labels(&scene(&shared).await?).await
 }
