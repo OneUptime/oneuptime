@@ -22,13 +22,16 @@
 //!   `oneuptime.slo.*` metrics ([`crate::slo_metrics`]). A guard that stops the
 //!   measurement posts the SLO's target only.
 //! - Evaluates enabled `ServiceLevelObjectiveBurnRateRule`s (both long & short windows,
-//!   refire suppression): creates real `"Alert"` (with `AlertState`, `AlertStateTimeline`,
-//!   `AlertOnCallDutyPolicy`, and `on_call_policy_starter` paging) and/or `"Incident"`,
-//!   and auto-resolves on recovery!
-//! - Evaluates enabled `ServiceLevelObjectiveErrorBudgetPolicyTier`s (with hysteresis via
-//!   `compute_slo_policy_tier` and `evaluate_deploy_gate`): updates tier columns,
-//!   `deploymentsAllowed`/`deploymentsFrozenAt`, and creates/auto-resolves tier alerts
-//!   and incidents!
+//!   refire suppression) and the tier the SLO is in of its error budget policy
+//!   (`ServiceLevelObjectiveErrorBudgetPolicyTier`, with hysteresis via
+//!   `compute_slo_policy_tier` and `evaluate_deploy_gate`, which also sets
+//!   `deploymentsAllowed`/`deploymentsFrozenAt`). What they raise is created through the
+//!   records' service, as Node's `AlertService.create` and `IncidentService.create` created
+//!   it - so its number, first state, owners, label and owner rules, feed, channels and
+//!   on-call pages are the hooks' - in the rule's or tier's own words
+//!   ([`crate::slo_templates`]), with its root cause, remediation notes, privacy, labels,
+//!   on-call policies and owners, and the SLO as its resource. What they have open is
+//!   resolved through the state timeline's service, with why, once they recover.
 
 use crate::dashboards_integrations::resolve_in_progress_maintenance_state_ids;
 use crate::slo::{
@@ -39,11 +42,10 @@ use crate::slo::{
     CounterSeriesSample, HistogramBucket, TimeSliInput, SLO_REQUEST_STEP_MINUTES,
 };
 use crate::slo_feed::{
-    deployment_gate_changed_feed_parts, deployment_gate_color, format_budget_duration,
-    format_template_number, format_template_request_budget, is_unmeasured_status, js_round,
-    policy_tier_changed_feed_parts, policy_tier_color, post_slo_feed_item,
-    read_policy_tier_threshold, slo_feed_chat_markdown, slo_markdown_link, slo_status_color,
-    status_changed_feed_parts, text, to_slo_feed_markdown, SloFeedDeploymentGate,
+    deployment_gate_changed_feed_parts, deployment_gate_color, format_policy_tier_threshold,
+    is_unmeasured_status, js_round, policy_tier_changed_feed_parts, policy_tier_color,
+    post_slo_feed_item, read_policy_tier_threshold, slo_feed_chat_markdown, slo_markdown_link,
+    slo_status_color, status_changed_feed_parts, text, to_slo_feed_markdown, SloFeedDeploymentGate,
     SloFeedPolicyTier, SloFeedRequestBudget, SloFeedStatusMeasurement, AT_RISK, BUDGET_EXHAUSTED,
     BURN_RATE_ALERT_RAISED, BURN_RATE_ALERT_RESOLVED, BURN_RATE_INCIDENT_DECLARED,
     BURN_RATE_INCIDENT_RESOLVED, ERROR_BUDGET_POLICY_ALERT_RAISED,
@@ -60,6 +62,10 @@ use crate::slo_notifications::{
     error_budget_policy_changes, post_slo_policy_change, post_slo_status_change,
     send_slo_status_change_notification, DeploymentGateTransition, SloStatusChangeNotice,
 };
+use crate::slo_templates::{
+    burn_rate_description_template, SloBuiltInTemplates, SloRecordCopy, SloTemplateBurnRate,
+    SloTemplateContext, SloTemplatePolicyTier, SloTemplateVariables,
+};
 use crate::state::{
     MonitorTimelineEntry, SliType, SloErrorBudgetPolicyTierRecord, SloEventBucket, SloMetricKind,
     SloMetricQueryConfig, SloMultiMonitorMode, SloStatus, SloWindowType,
@@ -70,15 +76,19 @@ use ou_db_ch::{
     format_clickhouse_datetime, format_clickhouse_datetime64, parse_datetime_value, to_array_text,
     wire_value_to_f64, ChParamType, ClickHouseClient, QuerySettings, Statement,
 };
+use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
-use ou_model_hooks::DashboardUrl;
+use ou_model_hooks::{state_order, DashboardUrl};
 use ou_monitor::probe_store::ACTIVE_SUBSCRIPTION_STATUSES;
+use ou_monitor::records::RecordKind;
+use ou_schema_ir::PgTableDescriptor;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::executors::owner_notifications::resolve_resource_owners;
 use ou_workers::ExecutorDeps;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
 
 /// How far ahead an evaluation schedules the next, in minutes (`SLO_EVALUATION_CADENCE_MINUTES`).
@@ -854,6 +864,9 @@ pub async fn evaluate_single_slo(
     }
 
     // 9. The burn rate rules, then the tiers' alerts and incidents.
+    let current_tier = active_tier_id_opt
+        .as_deref()
+        .and_then(|id| all_tiers.iter().find(|t| t.record.id == id));
     let record_ctx = RecordContext {
         deps,
         project_id,
@@ -861,11 +874,23 @@ pub async fn evaluate_single_slo(
         measures_monitors: !is_event_sli,
         slo_name: &name,
         dashboard_url: &dashboard_url,
-        budget_remaining_pct: measurement.budget_remaining_pct,
-        budget_remaining_text: budget_remaining_text(
-            budget_remaining_seconds,
-            request_budget.as_ref(),
-        ),
+        // What the records' templates read: the numbers this evaluation just saved, and the
+        // tier it put the SLO in (`SloEvaluationContext`).
+        template: SloTemplateContext {
+            slo_id: slo_id.to_string(),
+            slo_name: &name,
+            slo_link: crate::slo_feed::slo_link(&dashboard_url, project_id, slo_id),
+            slo_status: new_status,
+            target_percentage,
+            current_sli_percentage: measurement.sli_percentage,
+            error_budget_remaining_percentage: measurement.budget_remaining_pct,
+            error_budget_remaining_seconds: budget_remaining_seconds,
+            request_budget: request_budget.as_ref(),
+            is_calendar_month: window_type == SloWindowType::CalendarMonth,
+            window_days,
+            timezone: timezone.as_deref(),
+            policy_tier: current_tier.map(template_policy_tier),
+        },
         now,
     };
     let rules = load_enabled_burn_rate_rules(&deps.pool, slo_id).await?;
@@ -889,9 +914,6 @@ pub async fn evaluate_single_slo(
             ),
         }
     }
-    let current_tier = active_tier_id_opt
-        .as_deref()
-        .and_then(|id| all_tiers.iter().find(|t| t.record.id == id));
     // The tiers the SLO is not in first, so a superseded record closes before the new
     // tier's opens.
     let mut ordered: Vec<&FullPolicyTier> = all_tiers
@@ -900,15 +922,7 @@ pub async fn evaluate_single_slo(
         .collect();
     ordered.extend(current_tier);
     for tier in ordered {
-        match evaluate_policy_tier_outputs(
-            &record_ctx,
-            tier,
-            current_tier,
-            &name,
-            measurement.burn_rate,
-        )
-        .await
-        {
+        match evaluate_policy_tier_outputs(&record_ctx, tier, current_tier).await {
             Ok(actions) => summary.policy_tier_actions += actions,
             Err(err) => tracing::error!(
                 slo_id = %slo_id,
@@ -993,8 +1007,7 @@ impl SloGuard<'_> {
             return Ok(());
         }
         save_slo_guard_metrics(self.deps, self.metric_subject, Some(self.target_percentage)).await;
-        resolve_open_burn_rate_records_for_slo(self.deps, self.project_id, self.slo_id, self.now)
-            .await?;
+        resolve_open_burn_rate_records_for_slo(self.deps, self.project_id, self.slo_id).await?;
         sqlx::query(
             r#"UPDATE "ServiceLevelObjective" SET "sloStatus" = $2, "updatedAt" = NOW()
                WHERE "_id" = $1"#,
@@ -1027,7 +1040,12 @@ impl SloGuard<'_> {
     }
 }
 
-/// Resolves what every burn rate rule of the SLO has open, alerts and incidents
+/// What a guard's resolve says closed the records (`SLO_DISABLED_OR_DELETED_ROOT_CAUSE`, the
+/// service's own wording, which the guard path never overrides).
+const SLO_DISABLED_OR_DELETED_ROOT_CAUSE: &str =
+    "Auto-resolved because the Service Level Objective was disabled or deleted.";
+
+/// Resolves what every burn rate rule of the SLO has open, alerts and then incidents
 /// (`resolveOpenBurnRateAlertsAndIncidentsForSlo`), and forgets that the rule had them open
 /// without stamping a resolve (`clearOpenOutputStateForRule`): nothing just recovered, and a
 /// resolve stamp would hold the rule back by its re-fire suppression once the SLO is
@@ -1036,7 +1054,6 @@ async fn resolve_open_burn_rate_records_for_slo(
     deps: &ExecutorDeps,
     project_id: Uuid,
     slo_id: Uuid,
-    now: DateTime<Utc>,
 ) -> Result<(), String> {
     let rule_ids: Vec<Uuid> = sqlx::query_scalar(
         r#"SELECT "_id" FROM "ServiceLevelObjectiveBurnRateRule"
@@ -1050,9 +1067,20 @@ async fn resolve_open_burn_rate_records_for_slo(
     let mut first_error = None;
     for rule_id in rule_ids {
         let fingerprint = burn_rate_fingerprint(slo_id, rule_id);
+        let source = format!("SLO burn rate rule {rule_id}");
+        let resolve = |output| {
+            resolve_open_slo_records(
+                deps,
+                output,
+                project_id,
+                &fingerprint,
+                SLO_DISABLED_OR_DELETED_ROOT_CAUSE,
+                &source,
+            )
+        };
         let resolved = match (
-            resolve_open_slo_alerts(&deps.pool, project_id, &fingerprint, now).await,
-            resolve_open_slo_incidents(&deps.pool, project_id, &fingerprint, now).await,
+            resolve(SloOutput::Alert).await,
+            resolve(SloOutput::Incident).await,
         ) {
             (Ok(_), Ok(_)) => Ok(()),
             (Err(err), _) | (_, Err(err)) => Err(err),
@@ -1224,15 +1252,6 @@ async fn post_policy_change(
     .await;
 }
 
-/// The budget left, as a raised item quotes it (`{{errorBudgetRemaining}}`): `-45m 36s`, or
-/// `-12 slow requests` for a request SLO.
-fn budget_remaining_text(seconds: f64, request_budget: Option<&SloFeedRequestBudget>) -> String {
-    match request_budget {
-        Some(budget) => format_template_request_budget(budget),
-        None => format_budget_duration(seconds),
-    }
-}
-
 /// What raising or resolving an SLO's records needs, whichever source raises them.
 struct RecordContext<'a> {
     deps: &'a ExecutorDeps,
@@ -1243,14 +1262,212 @@ struct RecordContext<'a> {
     measures_monitors: bool,
     slo_name: &'a str,
     dashboard_url: &'a DashboardUrl,
-    budget_remaining_pct: f64,
-    budget_remaining_text: String,
+    /// What the records' templates read of the SLO: the numbers this evaluation saved, and
+    /// the tier of its error budget policy it put the SLO in.
+    template: SloTemplateContext<'a>,
     now: DateTime<Utc>,
+}
+
+impl RecordContext<'_> {
+    /// Whether the SLO's budget is counted in requests (or in a metric's events), so its
+    /// records say so rather than a duration.
+    fn is_request_sli(&self) -> bool {
+        self.template.request_budget.is_some()
+    }
+}
+
+/// One of the two records a rule or a tier raises (`SloRecordOutputKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SloOutput {
+    Alert,
+    Incident,
+}
+
+impl SloOutput {
+    /// Both, the alert first, as Node handles them.
+    const BOTH: [Self; 2] = [Self::Alert, Self::Incident];
+
+    const fn kind(self) -> RecordKind {
+        match self {
+            Self::Alert => RecordKind::Alert,
+            Self::Incident => RecordKind::Incident,
+        }
+    }
+
+    const fn noun(self) -> &'static str {
+        match self {
+            Self::Alert => "alert",
+            Self::Incident => "incident",
+        }
+    }
+
+    const fn state_table(self) -> &'static str {
+        match self {
+            Self::Alert => "AlertState",
+            Self::Incident => "IncidentState",
+        }
+    }
+
+    const fn severity_table(self) -> &'static str {
+        match self {
+            Self::Alert => "AlertSeverity",
+            Self::Incident => "IncidentSeverity",
+        }
+    }
+
+    const fn severity_column(self) -> &'static str {
+        match self {
+            Self::Alert => "alertSeverityId",
+            Self::Incident => "incidentSeverityId",
+        }
+    }
+
+    /// The record's number with the project's prefix, and its number.
+    const fn number_columns(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Alert => ("alertNumberWithPrefix", "alertNumber"),
+            Self::Incident => ("incidentNumberWithPrefix", "incidentNumber"),
+        }
+    }
+
+    /// Where the Dashboard shows the record, under the project.
+    const fn route(self) -> &'static str {
+        match self {
+            Self::Alert => "alerts",
+            Self::Incident => "incidents",
+        }
+    }
+
+    /// The source's stamp of when it last raised this output.
+    const fn created_column(self) -> &'static str {
+        match self {
+            Self::Alert => "lastAlertCreatedAt",
+            Self::Incident => "lastIncidentCreatedAt",
+        }
+    }
+
+    /// The source's stamp of when this output last closed.
+    const fn resolved_column(self) -> &'static str {
+        match self {
+            Self::Alert => "lastAlertResolvedAt",
+            Self::Incident => "lastIncidentResolvedAt",
+        }
+    }
+}
+
+/// A burn rate rule or a tier of the error budget policy, and where its outputs' lists are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceKind {
+    BurnRateRule,
+    PolicyTier,
+}
+
+/// The join tables one output's lists are kept in.
+#[derive(Debug, Clone, Copy)]
+struct OutputListTables {
+    on_call_policies: &'static str,
+    labels: &'static str,
+    owner_users: &'static str,
+    owner_teams: &'static str,
+}
+
+impl SourceKind {
+    /// The column of the join tables that names the source.
+    const fn source_column(self) -> &'static str {
+        match self {
+            Self::BurnRateRule => "serviceLevelObjectiveBurnRateRuleId",
+            Self::PolicyTier => "serviceLevelObjectiveErrorBudgetPolicyTierId",
+        }
+    }
+
+    /// The join tables of `output`'s on-call policies, labels and owners.
+    const fn list_tables(self, output: SloOutput) -> OutputListTables {
+        match (self, output) {
+            (Self::BurnRateRule, SloOutput::Alert) => OutputListTables {
+                on_call_policies: "ServiceLevelObjectiveBurnRateRuleOnCallDutyPolicy",
+                labels: "ServiceLevelObjectiveBurnRateRuleAlertLabel",
+                owner_users: "ServiceLevelObjectiveBurnRateRuleAlertOwnerUser",
+                owner_teams: "ServiceLevelObjectiveBurnRateRuleAlertOwnerTeam",
+            },
+            (Self::BurnRateRule, SloOutput::Incident) => OutputListTables {
+                on_call_policies: "ServiceLevelObjectiveBurnRateRuleIncidentOnCallDutyPolicy",
+                labels: "ServiceLevelObjectiveBurnRateRuleIncidentLabel",
+                owner_users: "ServiceLevelObjectiveBurnRateRuleIncidentOwnerUser",
+                owner_teams: "ServiceLevelObjectiveBurnRateRuleIncidentOwnerTeam",
+            },
+            (Self::PolicyTier, SloOutput::Alert) => OutputListTables {
+                on_call_policies: "SloErrorBudgetPolicyTierAlertOnCallDutyPolicy",
+                labels: "SloErrorBudgetPolicyTierAlertLabel",
+                owner_users: "SloErrorBudgetPolicyTierAlertOwnerUser",
+                owner_teams: "SloErrorBudgetPolicyTierAlertOwnerTeam",
+            },
+            (Self::PolicyTier, SloOutput::Incident) => OutputListTables {
+                on_call_policies: "SloErrorBudgetPolicyTierIncidentOnCallDutyPolicy",
+                labels: "SloErrorBudgetPolicyTierIncidentLabel",
+                owner_users: "SloErrorBudgetPolicyTierIncidentOwnerUser",
+                owner_teams: "SloErrorBudgetPolicyTierIncidentOwnerTeam",
+            },
+        }
+    }
+}
+
+/// What a rule or a tier sets for one of its two records.
+#[derive(Debug, Clone, Default)]
+struct OutputSettings {
+    severity_id: Option<Uuid>,
+    title_template: Option<String>,
+    description_template: Option<String>,
+    remediation_notes_template: Option<String>,
+    /// Only its owners and the project's admins see it (`isAlertPrivate`, `isIncidentPrivate`).
+    is_private: bool,
+}
+
+/// What a rule or a tier sets for its records.
+#[derive(Debug, Clone, Default)]
+struct SourceOutputs {
+    alert: OutputSettings,
+    incident: OutputSettings,
+    /// Whether the SLO's owners own its records too (`addSloOwnersAsOwners`).
+    add_slo_owners: bool,
+}
+
+impl SourceOutputs {
+    fn of(&self, output: SloOutput) -> &OutputSettings {
+        match output {
+            SloOutput::Alert => &self.alert,
+            SloOutput::Incident => &self.incident,
+        }
+    }
+}
+
+/// A source row's output settings, each flag read as Node reads it (`=== true`).
+fn read_outputs(row: &sqlx::postgres::PgRow) -> SourceOutputs {
+    let flag = |column: &str| row.try_get::<Option<bool>, _>(column).ok().flatten() == Some(true);
+    let text = |column: &str| row.try_get::<Option<String>, _>(column).ok().flatten();
+    let id = |column: &str| row.try_get::<Option<Uuid>, _>(column).ok().flatten();
+    SourceOutputs {
+        alert: OutputSettings {
+            severity_id: id("alertSeverityId"),
+            title_template: text("alertTitleTemplate"),
+            description_template: text("alertDescriptionTemplate"),
+            remediation_notes_template: text("alertRemediationNotes"),
+            is_private: flag("isAlertPrivate"),
+        },
+        incident: OutputSettings {
+            severity_id: id("incidentSeverityId"),
+            title_template: text("incidentTitleTemplate"),
+            description_template: text("incidentDescriptionTemplate"),
+            remediation_notes_template: text("incidentRemediationNotes"),
+            is_private: flag("isIncidentPrivate"),
+        },
+        add_slo_owners: flag("addSloOwnersAsOwners"),
+    }
 }
 
 /// What raises a record - a burn rate rule or a tier of the error budget policy - and the
 /// words its feed items use (`SloRecordSource`).
 struct RecordSource<'a> {
+    kind: SourceKind,
     table: &'static str,
     id: Uuid,
     name: &'a str,
@@ -1266,11 +1483,50 @@ struct RecordSource<'a> {
     alert_resolved: &'static str,
     incident_declared: &'static str,
     incident_resolved: &'static str,
+    should_create_alert: bool,
+    should_create_incident: bool,
     auto_resolve_alert: bool,
     auto_resolve_incident: bool,
+    /// The quiet time after an output closed before it may be raised again, in minutes.
+    refire_suppression_minutes: i64,
     lifecycle: Lifecycle,
-    /// The numbers a raised item quotes.
-    measurement_lines: Vec<MarkdownText>,
+    outputs: &'a SourceOutputs,
+}
+
+impl RecordSource<'_> {
+    /// "Burn rate rule <id>", how a log line opens about the source
+    /// (`getSloRecordSourceLabel`).
+    fn label(&self) -> String {
+        format!("{} {}", self.feed_noun, self.id)
+    }
+
+    fn should_create(&self, output: SloOutput) -> bool {
+        match output {
+            SloOutput::Alert => self.should_create_alert,
+            SloOutput::Incident => self.should_create_incident,
+        }
+    }
+
+    fn auto_resolves(&self, output: SloOutput) -> bool {
+        match output {
+            SloOutput::Alert => self.auto_resolve_alert,
+            SloOutput::Incident => self.auto_resolve_incident,
+        }
+    }
+
+    fn raised_event(&self, output: SloOutput) -> &'static str {
+        match output {
+            SloOutput::Alert => self.alert_raised,
+            SloOutput::Incident => self.incident_declared,
+        }
+    }
+
+    fn resolved_event(&self, output: SloOutput) -> &'static str {
+        match output {
+            SloOutput::Alert => self.alert_resolved,
+            SloOutput::Incident => self.incident_resolved,
+        }
+    }
 }
 
 /// A source's four lifecycle stamps: an output is open while it was created after it was
@@ -1292,15 +1548,21 @@ fn is_open(created: Option<DateTime<Utc>>, resolved: Option<DateTime<Utc>>) -> b
 }
 
 impl Lifecycle {
-    fn is_alert_open(&self) -> bool {
-        is_open(self.last_alert_created_at, self.last_alert_resolved_at)
+    fn is_open(&self, output: SloOutput) -> bool {
+        match output {
+            SloOutput::Alert => is_open(self.last_alert_created_at, self.last_alert_resolved_at),
+            SloOutput::Incident => is_open(
+                self.last_incident_created_at,
+                self.last_incident_resolved_at,
+            ),
+        }
     }
 
-    fn is_incident_open(&self) -> bool {
-        is_open(
-            self.last_incident_created_at,
-            self.last_incident_resolved_at,
-        )
+    fn last_resolved_at(&self, output: SloOutput) -> Option<DateTime<Utc>> {
+        match output {
+            SloOutput::Alert => self.last_alert_resolved_at,
+            SloOutput::Incident => self.last_incident_resolved_at,
+        }
     }
 }
 
@@ -1313,15 +1575,20 @@ fn is_within_refire_suppression(
     last_resolved_at.is_some_and(|at| (now - at).num_minutes() < minutes)
 }
 
-/// Stamps `column` of the source's row at the evaluation's clock.
+/// Stamps `columns` of the source's row at the evaluation's clock, in one write.
 async fn stamp_source(
     ctx: &RecordContext<'_>,
     source: &RecordSource<'_>,
-    column: &str,
+    columns: &[&str],
 ) -> Result<(), String> {
+    let assignments: Vec<String> = columns
+        .iter()
+        .map(|column| format!(r#""{column}" = $2"#))
+        .collect();
     let sql = format!(
-        r#"UPDATE "{}" SET "{column}" = $2, "updatedAt" = NOW() WHERE "_id" = $1"#,
-        source.table
+        r#"UPDATE "{}" SET {}, "updatedAt" = NOW() WHERE "_id" = $1"#,
+        source.table,
+        assignments.join(", ")
     );
     sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(source.id)
@@ -1330,54 +1597,268 @@ async fn stamp_source(
         .await
         .map_err(|err| {
             format!(
-                "Failed to stamp {column} of {} {}: {err}",
-                source.noun, source.id
+                "Failed to stamp {} of {} {}: {err}",
+                columns.join(", "),
+                source.noun,
+                source.id
             )
         })?;
     Ok(())
 }
 
+/// What a fired source's records say (`SloRecordDeclaration`).
+#[derive(Debug)]
+struct SloRecordDeclaration {
+    /// Why the records exist, in the evaluation's own words: never templated.
+    root_cause: String,
+    /// The template variables, which the raised items quote too.
+    variables: SloTemplateVariables,
+    alert: SloRecordCopy,
+    incident: SloRecordCopy,
+}
+
+impl SloRecordDeclaration {
+    fn copy(&self, output: SloOutput) -> &SloRecordCopy {
+        match output {
+            SloOutput::Alert => &self.alert,
+            SloOutput::Incident => &self.incident,
+        }
+    }
+}
+
+/// A tier as `{{policyTier}}` and its siblings read it (`toPolicyTierTemplateValues`).
+fn template_policy_tier(tier: &FullPolicyTier) -> SloTemplatePolicyTier<'_> {
+    SloTemplatePolicyTier {
+        name: &tier.record.name,
+        threshold_percentage: tier.record.threshold_percentage,
+        what_we_do: &tier.record.what_we_do,
+    }
+}
+
+/// A burn rate rule's records (`buildBurnRateDeclaration`): its templates rendered with the
+/// SLO and the burn that made it fire, or the built-in words - a request SLO's say requests.
+fn build_burn_rate_declaration(
+    ctx: &RecordContext<'_>,
+    rule: &FullBurnRateRule,
+    long_burn: f64,
+    short_burn: f64,
+) -> SloRecordDeclaration {
+    let burn = SloTemplateBurnRate {
+        rule_name: &rule.name,
+        threshold: rule.burn_rate_threshold,
+        long_window_burn_rate: long_burn,
+        short_window_burn_rate: short_burn,
+        long_window_in_minutes: rule.long_window_minutes,
+        short_window_in_minutes: rule.short_window_minutes,
+    };
+    let variables = SloTemplateVariables::new(&ctx.template, Some(&burn));
+    let is_request_sli = ctx.is_request_sli();
+    let built_in = SloBuiltInTemplates::burn_rate(is_request_sli);
+    let render = |settings: &OutputSettings| {
+        SloRecordCopy::render(
+            settings.title_template.as_deref(),
+            burn_rate_description_template(
+                settings.description_template.as_deref(),
+                is_request_sli,
+            ),
+            settings.remediation_notes_template.as_deref(),
+            &built_in,
+            &variables,
+        )
+    };
+    let alert = render(&rule.outputs.alert);
+    let incident = render(&rule.outputs.incident);
+    let root_cause = FeedMarkdown::template(
+        &[
+            "Error budget burn rate breached the \"",
+            "\" rule of SLO \"",
+            "\".",
+        ],
+        &[
+            MarkdownArg::Text(&rule.name),
+            MarkdownArg::Text(ctx.slo_name),
+        ],
+    );
+    SloRecordDeclaration {
+        root_cause: root_cause.into_string(),
+        variables,
+        alert,
+        incident,
+    }
+}
+
+/// A tier's records (`buildPolicyTierDeclaration`): its templates rendered with the SLO, its
+/// budget and the tier, or the built-in policy tier words.
+fn build_policy_tier_declaration(
+    ctx: &RecordContext<'_>,
+    tier: &FullPolicyTier,
+) -> SloRecordDeclaration {
+    // The tier raising the records is the tier the SLO is in.
+    let template = SloTemplateContext {
+        policy_tier: Some(template_policy_tier(tier)),
+        ..ctx.template.clone()
+    };
+    let variables = SloTemplateVariables::new(&template, None);
+    let built_in = SloBuiltInTemplates::POLICY_TIER;
+    let render = |settings: &OutputSettings| {
+        SloRecordCopy::render(
+            settings.title_template.as_deref(),
+            settings.description_template.as_deref(),
+            settings.remediation_notes_template.as_deref(),
+            &built_in,
+            &variables,
+        )
+    };
+    let alert = render(&tier.outputs.alert);
+    let incident = render(&tier.outputs.incident);
+    let threshold = format_policy_tier_threshold(Some(tier.record.threshold_percentage));
+    let root_cause = FeedMarkdown::template(
+        &[
+            "The error budget left of SLO \"",
+            "\" is at or below ",
+            ", the \"",
+            "\" tier of its error budget policy.",
+        ],
+        &[
+            MarkdownArg::Text(ctx.slo_name),
+            MarkdownArg::Text(&threshold),
+            MarkdownArg::Text(&tier.record.name),
+        ],
+    );
+    SloRecordDeclaration {
+        root_cause: root_cause.into_string(),
+        variables,
+        alert,
+        incident,
+    }
+}
+
+/// The numbers a raised item quotes, the ones the record carries
+/// (`getBurnRateFeedMeasurementLines`, `getPolicyTierFeedMeasurementLines`). SLO data, so a
+/// private record's item shows them too.
+fn feed_measurement_lines(kind: SourceKind, variables: &SloTemplateVariables) -> Vec<MarkdownText> {
+    let budget = FeedMarkdown::template(
+        &["**Error budget remaining:** ", "% (", ")"],
+        &[
+            MarkdownArg::Text(&variables.error_budget_remaining_percentage),
+            MarkdownArg::Text(&variables.error_budget_remaining),
+        ],
+    );
+    match kind {
+        SourceKind::BurnRateRule => vec![
+            FeedMarkdown::template(
+                &["**Burn rate over the last ", " minutes:** ", "x"],
+                &[
+                    MarkdownArg::Text(&variables.long_window_in_minutes),
+                    MarkdownArg::Text(&variables.long_window_burn_rate),
+                ],
+            ),
+            FeedMarkdown::template(
+                &["**Burn rate over the last ", " minutes:** ", "x"],
+                &[
+                    MarkdownArg::Text(&variables.short_window_in_minutes),
+                    MarkdownArg::Text(&variables.short_window_burn_rate),
+                ],
+            ),
+            FeedMarkdown::template(
+                &["**Threshold:** ", "x"],
+                &[MarkdownArg::Text(&variables.burn_rate_threshold)],
+            ),
+            budget,
+        ],
+        SourceKind::PolicyTier => vec![
+            budget,
+            FeedMarkdown::template(
+                &[
+                    "**Tier applies while:** the error budget left is at or below ",
+                    "%",
+                ],
+                &[MarkdownArg::Text(
+                    &variables.policy_tier_threshold_percentage,
+                )],
+            ),
+        ],
+    }
+}
+
 /// A raised record on the SLO's feed (`postSloRecordRaisedFeedItem`): "Burn rate rule X
-/// raised [Alert #12](...)", with its title and the numbers it carries.
+/// raised [Alert #12](...)", with its title and the numbers it carries. A private record's
+/// item says only that the source raised a private one, and the numbers: every project
+/// member reads the SLO's feed, and only the record's owners and the project's admins may
+/// read the record.
 async fn post_record_raised(
     ctx: &RecordContext<'_>,
     source: &RecordSource<'_>,
-    is_alert: bool,
-    record_id: Uuid,
-    record_number: i32,
-    title: &str,
+    output: SloOutput,
+    record_id: Option<Uuid>,
+    record_number: Option<&str>,
+    is_private: bool,
+    declaration: &SloRecordDeclaration,
 ) {
-    let label = format!(
-        "{} #{record_number}",
-        if is_alert { "Alert" } else { "Incident" }
-    );
-    let route = if is_alert { "alerts" } else { "incidents" };
-    let link = ctx
-        .dashboard_url
-        .add_route(&format!("/{}/{route}/{record_id}", ctx.project_id));
-    let reference = FeedMarkdown::link(MarkdownArg::Text(&label), &link);
-    let feed_info = FeedMarkdown::template(
-        &["", " **", "** ", " ", "."],
-        &[
-            MarkdownArg::Text(source.feed_noun),
-            MarkdownArg::Text(source.name),
-            MarkdownArg::Text(if is_alert { "raised" } else { "declared" }),
-            MarkdownArg::Markdown(&reference),
-        ],
-    );
-    let title_line = FeedMarkdown::template(&["**Title:** ", ""], &[MarkdownArg::Text(title)]);
-    let mut lines: Vec<MarkdownArg<'_>> = vec![MarkdownArg::Markdown(&title_line)];
-    lines.extend(source.measurement_lines.iter().map(MarkdownArg::from));
+    let is_alert = output == SloOutput::Alert;
+    let measurement_lines = feed_measurement_lines(source.kind, &declaration.variables);
+    let (feed_info, first_line) = if is_private {
+        (
+            FeedMarkdown::template(
+                &["", " **", "** ", "."],
+                &[
+                    MarkdownArg::Text(source.feed_noun),
+                    MarkdownArg::Text(source.name),
+                    MarkdownArg::Text(if is_alert {
+                        "raised a private alert"
+                    } else {
+                        "declared a private incident"
+                    }),
+                ],
+            ),
+            FeedMarkdown::template(
+                &[
+                    "**Visibility:** Private - only its owners and Project Admins can see this ",
+                    ".",
+                ],
+                &[MarkdownArg::Text(output.noun())],
+            ),
+        )
+    } else {
+        let label = match record_number {
+            Some(number) => format!("{} {number}", if is_alert { "Alert" } else { "Incident" }),
+            None => (if is_alert { "an alert" } else { "an incident" }).to_string(),
+        };
+        let reference = match record_id {
+            Some(id) => {
+                let link = ctx.dashboard_url.add_route(&format!(
+                    "/{}/{}/{id}",
+                    ctx.project_id,
+                    output.route()
+                ));
+                FeedMarkdown::link(MarkdownArg::Text(&label), &link)
+            }
+            None => text(&label),
+        };
+        (
+            FeedMarkdown::template(
+                &["", " **", "** ", " ", "."],
+                &[
+                    MarkdownArg::Text(source.feed_noun),
+                    MarkdownArg::Text(source.name),
+                    MarkdownArg::Text(if is_alert { "raised" } else { "declared" }),
+                    MarkdownArg::Markdown(&reference),
+                ],
+            ),
+            FeedMarkdown::template(
+                &["**Title:** ", ""],
+                &[MarkdownArg::Text(&declaration.copy(output).title)],
+            ),
+        )
+    };
+    let mut lines: Vec<MarkdownArg<'_>> = vec![MarkdownArg::Markdown(&first_line)];
+    lines.extend(measurement_lines.iter().map(MarkdownArg::from));
     let more = FeedMarkdown::bullet_list(&lines, None);
     post_slo_feed_item(
         &ctx.deps.service,
         ctx.project_id,
         ctx.slo_id,
-        if is_alert {
-            source.alert_raised
-        } else {
-            source.incident_declared
-        },
+        source.raised_event(output),
         RED_500,
         feed_info.into_string(),
         more.into_string(),
@@ -1391,12 +1872,16 @@ async fn post_record_raised(
 async fn post_record_resolved(
     ctx: &RecordContext<'_>,
     source: &RecordSource<'_>,
-    is_alert: bool,
+    output: SloOutput,
     by_hand: bool,
     root_cause: &MarkdownText,
 ) {
-    let record = if is_alert { "alert" } else { "incident" };
-    let created_verb = if is_alert { "raised" } else { "declared" };
+    let record = output.noun();
+    let created_verb = if output == SloOutput::Alert {
+        "raised"
+    } else {
+        "declared"
+    };
     let (feed_info, more) = if by_hand {
         (
             FeedMarkdown::template(
@@ -1439,11 +1924,7 @@ async fn post_record_resolved(
         &ctx.deps.service,
         ctx.project_id,
         ctx.slo_id,
-        if is_alert {
-            source.alert_resolved
-        } else {
-            source.incident_resolved
-        },
+        source.resolved_event(output),
         GREEN_500,
         feed_info.into_string(),
         more.into_string(),
@@ -1453,167 +1934,716 @@ async fn post_record_resolved(
 }
 
 /// Closes whichever of the source's outputs is open (`resolveSloRecordOutputs`), each from
-/// its own lifecycle stamps, stamping and posting only those that closed. With
-/// `honour_auto_resolve` (a measured recovery) an output whose auto-resolve is off is left
-/// open, and only noticed once someone closed it. Says how many closed.
+/// its own lifecycle stamps: both are tried, those that closed are stamped in one write and
+/// then posted, and the first failure is the answer. With `honour_auto_resolve` (a measured
+/// recovery) an output whose auto-resolve is off is left open, and only noticed once
+/// someone closed it. Says how many closed.
 async fn resolve_source_outputs(
     ctx: &RecordContext<'_>,
     source: &RecordSource<'_>,
     root_cause: &MarkdownText,
     honour_auto_resolve: bool,
 ) -> Result<u64, String> {
-    let mut closed = 0;
+    // Each output that closed, and whether by hand.
+    let mut closed: Vec<(SloOutput, bool)> = Vec::new();
     let mut first_error = None;
-    for is_alert in [true, false] {
-        let (is_open, auto_resolve) = if is_alert {
-            (source.lifecycle.is_alert_open(), source.auto_resolve_alert)
-        } else {
-            (
-                source.lifecycle.is_incident_open(),
-                source.auto_resolve_incident,
-            )
-        };
-        if !is_open {
+    for output in SloOutput::BOTH {
+        if !source.lifecycle.is_open(output) {
             continue;
         }
-        let pool = &ctx.deps.pool;
-        let outcome = if honour_auto_resolve && !auto_resolve {
-            let still_open = if is_alert {
-                has_open_slo_alert(pool, ctx.project_id, &source.fingerprint).await
-            } else {
-                has_open_slo_incident(pool, ctx.project_id, &source.fingerprint).await
-            };
-            still_open.map(|open| (!open).then_some(true))
-        } else if is_alert {
-            resolve_open_slo_alerts(pool, ctx.project_id, &source.fingerprint, ctx.now)
-                .await
-                .map(|_| Some(false))
-        } else {
-            resolve_open_slo_incidents(pool, ctx.project_id, &source.fingerprint, ctx.now)
-                .await
-                .map(|_| Some(false))
-        };
-        match outcome {
-            Ok(Some(by_hand)) => {
-                let column = if is_alert {
-                    "lastAlertResolvedAt"
-                } else {
-                    "lastIncidentResolvedAt"
-                };
-                stamp_source(ctx, source, column).await?;
-                post_record_resolved(ctx, source, is_alert, by_hand, root_cause).await;
-                closed += 1;
-            }
+        match close_output(ctx, source, output, root_cause, honour_auto_resolve).await {
+            Ok(Some(by_hand)) => closed.push((output, by_hand)),
             Ok(None) => {}
             Err(err) => {
                 first_error.get_or_insert(err);
             }
         }
     }
-    first_error.map_or(Ok(closed), Err)
+    if !closed.is_empty() {
+        let columns: Vec<&str> = closed
+            .iter()
+            .map(|(output, _)| output.resolved_column())
+            .collect();
+        stamp_source(ctx, source, &columns).await?;
+        // Posted once the stamp is written: a stamp that fails leaves the output to close
+        // again on the next evaluation, which must not post it twice.
+        for (output, by_hand) in &closed {
+            post_record_resolved(ctx, source, *output, *by_hand, root_cause).await;
+        }
+    }
+    first_error.map_or(Ok(closed.len() as u64), Err)
 }
 
-/// What a fired source creates, per output.
-struct RecordCopy {
-    title: String,
-    description: String,
-    severity_id: Option<Uuid>,
-    on_call_policy_ids: Vec<Uuid>,
+/// One output of [`resolve_source_outputs`] (`closeSloRecordOutput`): `Some(true)` once
+/// someone closed it by hand while its auto-resolve is off, `Some(false)` once resolved
+/// here, `None` while it must stay open.
+async fn close_output(
+    ctx: &RecordContext<'_>,
+    source: &RecordSource<'_>,
+    output: SloOutput,
+    root_cause: &MarkdownText,
+    honour_auto_resolve: bool,
+) -> Result<Option<bool>, String> {
+    if honour_auto_resolve && !source.auto_resolves(output) {
+        let still_open =
+            find_open_slo_record(ctx.deps, output, ctx.project_id, &source.fingerprint)
+                .await?
+                .is_some();
+        return Ok((!still_open).then_some(true));
+    }
+    resolve_open_slo_records(
+        ctx.deps,
+        output,
+        ctx.project_id,
+        &source.fingerprint,
+        root_cause.as_str(),
+        &format!("SLO {} {}", source.noun, source.id),
+    )
+    .await?;
+    Ok(Some(false))
 }
 
 /// The source fired (`fireSloRecordSource`): each output it raises that is not open yet,
-/// and not within its re-fire suppression, is created - or an open one adopted - stamped,
-/// and posted. Scheduled maintenance of a monitor of the SLO holds creation back.
+/// and not within its re-fire suppression, is created - or an open one adopted - and those
+/// that opened are stamped in one write, even when the other failed, whose failure is then
+/// the answer. Scheduled maintenance of a monitor of the SLO holds creation back.
 async fn fire_source(
     ctx: &RecordContext<'_>,
     source: &RecordSource<'_>,
-    refire_suppression_minutes: i64,
-    alert: Option<RecordCopy>,
-    incident: Option<RecordCopy>,
+    declaration: &SloRecordDeclaration,
 ) -> Result<u64, String> {
-    let wants_alert = alert.is_some() && !source.lifecycle.is_alert_open();
-    let wants_incident = incident.is_some() && !source.lifecycle.is_incident_open();
-    if !wants_alert && !wants_incident {
+    let wants =
+        |output: SloOutput| source.should_create(output) && !source.lifecycle.is_open(output);
+    if !SloOutput::BOTH.into_iter().any(wants) {
         return Ok(0);
     }
     if is_any_slo_monitor_under_ongoing_maintenance(ctx).await? {
         tracing::debug!(
             slo_id = %ctx.slo_id,
+            project_id = %ctx.project_id,
             "Slo:EvaluateSlos - Skipping {} {}: a monitor of this SLO is under an active scheduled maintenance window.",
             source.noun,
             source.id
         );
         return Ok(0);
     }
+    // The SLO's owners, read once for both outputs and only when one asks for them.
+    let mut slo_owners: Option<Vec<Uuid>> = None;
+    let mut opened: Vec<&str> = Vec::new();
     let mut created = 0;
     let mut first_error = None;
-    if let (true, Some(copy)) = (wants_alert, alert) {
-        if !is_within_refire_suppression(
+    for output in SloOutput::BOTH {
+        if !wants(output) {
+            continue;
+        }
+        if is_within_refire_suppression(
             ctx.now,
-            source.lifecycle.last_alert_resolved_at,
-            refire_suppression_minutes,
+            source.lifecycle.last_resolved_at(output),
+            source.refire_suppression_minutes,
         ) {
-            match ensure_open_slo_alert(
-                ctx.deps,
-                ctx.project_id,
-                &source.fingerprint,
-                &copy.title,
-                &copy.description,
-                copy.severity_id,
-                &copy.on_call_policy_ids,
-                ctx.now,
-            )
-            .await
-            {
-                Ok(SloRecordOpen::Created { id, number }) => {
-                    stamp_source(ctx, source, "lastAlertCreatedAt").await?;
-                    post_record_raised(ctx, source, true, id, number, &copy.title).await;
-                    created += 1;
-                }
-                Ok(SloRecordOpen::Adopted) => {
-                    stamp_source(ctx, source, "lastAlertCreatedAt").await?;
-                }
-                Ok(SloRecordOpen::NotCreated) => {}
-                Err(err) => {
-                    first_error.get_or_insert(err);
-                }
+            tracing::debug!(
+                slo_id = %ctx.slo_id,
+                project_id = %ctx.project_id,
+                "Slo:EvaluateSlos - Skipping the {noun} of {} {}: within the {}-minute re-fire suppression window after the last {noun} resolve.",
+                source.noun,
+                source.id,
+                source.refire_suppression_minutes,
+                noun = output.noun()
+            );
+            continue;
+        }
+        match open_slo_record(ctx, source, output, declaration, &mut slo_owners).await {
+            Ok(SloRecordOpen::Created) => {
+                opened.push(output.created_column());
+                created += 1;
+            }
+            Ok(SloRecordOpen::Adopted) => opened.push(output.created_column()),
+            Ok(SloRecordOpen::NotCreated) => {}
+            Err(err) => {
+                first_error.get_or_insert(err);
             }
         }
     }
-    if let (true, Some(copy)) = (wants_incident, incident) {
-        if !is_within_refire_suppression(
-            ctx.now,
-            source.lifecycle.last_incident_resolved_at,
-            refire_suppression_minutes,
-        ) {
-            match ensure_open_slo_incident(
-                ctx.deps,
-                ctx.project_id,
-                &source.fingerprint,
-                &copy.title,
-                &copy.description,
-                copy.severity_id,
-                &copy.on_call_policy_ids,
-                ctx.now,
-            )
-            .await
-            {
-                Ok(SloRecordOpen::Created { id, number }) => {
-                    stamp_source(ctx, source, "lastIncidentCreatedAt").await?;
-                    post_record_raised(ctx, source, false, id, number, &copy.title).await;
-                    created += 1;
-                }
-                Ok(SloRecordOpen::Adopted) => {
-                    stamp_source(ctx, source, "lastIncidentCreatedAt").await?;
-                }
-                Ok(SloRecordOpen::NotCreated) => {}
-                Err(err) => {
-                    first_error.get_or_insert(err);
-                }
-            }
-        }
+    if !opened.is_empty() {
+        stamp_source(ctx, source, &opened).await?;
     }
     first_error.map_or(Ok(created), Err)
+}
+
+/// What asking for an SLO record found.
+enum SloRecordOpen {
+    /// One was created.
+    Created,
+    /// One with the fingerprint was open already, which a previous evaluation created and
+    /// did not record: it is adopted rather than created twice.
+    Adopted,
+    /// None was created: creation is switched off, or the project has no severity for it.
+    NotCreated,
+}
+
+/// Raises `output` of the source (`createSloRecordAlert`, `declareSloRecordIncident`) through
+/// the records' service, as OneUptime itself: with the declaration's words, the source's
+/// severity (else the project's first that is not archived), its privacy, the on-call
+/// policies and labels of its that the project still has, its owners - and the SLO's, when
+/// it asks - and the SLO as the record's resource, never the SLO's monitors (a resolve
+/// would give them back their status). An incident is shown on no status page and tells
+/// no subscriber. An open record it had not recorded is adopted instead.
+async fn open_slo_record(
+    ctx: &RecordContext<'_>,
+    source: &RecordSource<'_>,
+    output: SloOutput,
+    declaration: &SloRecordDeclaration,
+    slo_owners: &mut Option<Vec<Uuid>>,
+) -> Result<SloRecordOpen, String> {
+    let deps = ctx.deps;
+    let noun = output.noun();
+    let label = source.label();
+    let is_alert = output == SloOutput::Alert;
+    if find_open_slo_record(deps, output, ctx.project_id, &source.fingerprint)
+        .await?
+        .is_some()
+    {
+        tracing::debug!(
+            slo_id = %ctx.slo_id,
+            project_id = %ctx.project_id,
+            "Slo:EvaluateSlos - {label} already has an open {noun} that it had not recorded; adopting it instead of {} a duplicate.",
+            if is_alert { "creating" } else { "declaring" }
+        );
+        return Ok(SloRecordOpen::Adopted);
+    }
+    if is_creation_disabled(deps, output) {
+        tracing::debug!(
+            slo_id = %ctx.slo_id,
+            project_id = %ctx.project_id,
+            "Slo:EvaluateSlos - Skipping the {noun} of {} {}: automatic {noun} creation is disabled by environment configuration.",
+            source.noun,
+            source.id
+        );
+        return Ok(SloRecordOpen::NotCreated);
+    }
+    let settings = source.outputs.of(output);
+    let severity_id = match settings.severity_id {
+        Some(severity_id) => Some(severity_id),
+        None => default_severity(deps, output, ctx.project_id).await?,
+    };
+    let Some(severity_id) = severity_id else {
+        tracing::error!(
+            slo_id = %ctx.slo_id,
+            project_id = %ctx.project_id,
+            "Slo:EvaluateSlos - Cannot {} the {noun} of {} {}: project has no {noun} severity.",
+            if is_alert { "create" } else { "declare" },
+            source.noun,
+            source.id
+        );
+        return Ok(SloRecordOpen::NotCreated);
+    };
+    let copy = declaration.copy(output);
+    let lists = load_output_lists(&deps.pool, source, output).await?;
+
+    let mut data = Map::new();
+    data.insert("projectId".to_string(), json!(ctx.project_id.to_string()));
+    data.insert("title".to_string(), json!(copy.title));
+    data.insert("description".to_string(), json!(copy.description));
+    data.insert("rootCause".to_string(), json!(declaration.root_cause));
+    data.insert(
+        output.severity_column().to_string(),
+        json!(severity_id.to_string()),
+    );
+    data.insert("seriesFingerprint".to_string(), json!(source.fingerprint));
+    data.insert("isCreatedAutomatically".to_string(), json!(true));
+    if output == SloOutput::Incident {
+        // An engineering signal about the error budget: both default to true on the model.
+        data.insert("isVisibleOnStatusPage".to_string(), json!(false));
+        data.insert(
+            "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated".to_string(),
+            json!(false),
+        );
+    }
+    if let Some(notes) = &copy.remediation_notes {
+        data.insert("remediationNotes".to_string(), json!(notes));
+    }
+    if settings.is_private {
+        data.insert("isPrivate".to_string(), json!(true));
+    }
+    let on_call_policies = usable_in_project(
+        ctx,
+        &label,
+        output,
+        &lists.on_call_policies,
+        "OnCallDutyPolicy",
+        "on-call policy",
+    )
+    .await?;
+    data.insert(
+        "onCallDutyPolicies".to_string(),
+        json!(uuid_texts(&on_call_policies)),
+    );
+    let labels = usable_in_project(ctx, &label, output, &lists.labels, "Label", "label").await?;
+    if !labels.is_empty() {
+        data.insert("labels".to_string(), json!(uuid_texts(&labels)));
+    }
+    data.insert(
+        "serviceLevelObjectives".to_string(),
+        json!([ctx.slo_id.to_string()]),
+    );
+
+    let mut create = CreateBy::new(data, InteractionProps::root());
+    create.misc_data_props = record_owners(ctx, source, output, &lists, slo_owners).await;
+    let created = deps
+        .service
+        .create_with(record_table(output.kind().table())?, create)
+        .await
+        .map_err(|err| {
+            format!(
+                "Failed to create the {noun} of {} {}: {err}",
+                source.noun, source.id
+            )
+        })?;
+
+    // The record exists from here on: nothing below may fail, so it is stamped.
+    let record = &created.record;
+    let record_id = record
+        .get("_id")
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok());
+    let (number_with_prefix_column, number_column) = output.number_columns();
+    // "ALT-12" when the project numbers with a prefix, "#12" otherwise (`formatRecordNumber`).
+    let record_number = record
+        .get(number_with_prefix_column)
+        .and_then(Value::as_str)
+        .filter(|number| !number.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            record
+                .get(number_column)
+                .and_then(Value::as_i64)
+                .map(|number| format!("#{number}"))
+        });
+    // The source's switch, or a create hook that made it private.
+    let is_private = settings.is_private || record.get("isPrivate") == Some(&Value::Bool(true));
+    post_record_raised(
+        ctx,
+        source,
+        output,
+        record_id,
+        record_number.as_deref(),
+        is_private,
+        declaration,
+    )
+    .await;
+    Ok(SloRecordOpen::Created)
+}
+
+/// Whether `DISABLE_AUTOMATIC_ALERT_CREATION` or `DISABLE_AUTOMATIC_INCIDENT_CREATION` turns
+/// off what OneUptime raises of `output` on its own (`DisableAutomatic*Creation`).
+fn is_creation_disabled(deps: &ExecutorDeps, output: SloOutput) -> bool {
+    // A value that is not a switch is warned about where the server starts.
+    let mut warnings = Vec::new();
+    deps.env
+        .parse_switch(output.kind().disabling_env(), false, false, &mut warnings)
+}
+
+/// The project's first severity of `output` that is not archived: a default OneUptime
+/// picks itself is never an archived one.
+async fn default_severity(
+    deps: &ExecutorDeps,
+    output: SloOutput,
+    project_id: Uuid,
+) -> Result<Option<Uuid>, String> {
+    let sql = format!(
+        r#"SELECT "_id" FROM "{}"
+           WHERE "projectId" = $1 AND "isArchived" = false AND "deletedAt" IS NULL
+           ORDER BY "order" ASC, "createdAt" ASC, "_id" ASC LIMIT 1"#,
+        output.severity_table()
+    );
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(project_id)
+        .fetch_optional(&deps.pool)
+        .await
+        .map_err(|err| format!("Failed to read the {}: {err}", output.severity_table()))
+}
+
+/// What one output's lists hold.
+#[derive(Debug, Default)]
+struct OutputListIds {
+    on_call_policies: Vec<Uuid>,
+    labels: Vec<Uuid>,
+    owner_users: Vec<Uuid>,
+    owner_teams: Vec<Uuid>,
+}
+
+/// The on-call policies, labels and owners the source sets for `output`, read only when it
+/// raises one.
+async fn load_output_lists(
+    pool: &PgPool,
+    source: &RecordSource<'_>,
+    output: SloOutput,
+) -> Result<OutputListIds, String> {
+    let tables = source.kind.list_tables(output);
+    let column = source.kind.source_column();
+    Ok(OutputListIds {
+        on_call_policies: read_join_ids(
+            pool,
+            tables.on_call_policies,
+            column,
+            "onCallDutyPolicyId",
+            source.id,
+        )
+        .await?,
+        labels: read_join_ids(pool, tables.labels, column, "labelId", source.id).await?,
+        owner_users: read_join_ids(pool, tables.owner_users, column, "userId", source.id).await?,
+        owner_teams: read_join_ids(pool, tables.owner_teams, column, "teamId", source.id).await?,
+    })
+}
+
+/// The `target` ids `join_table` holds for `source_id`.
+async fn read_join_ids(
+    pool: &PgPool,
+    join_table: &str,
+    source_column: &str,
+    target: &str,
+    source_id: Uuid,
+) -> Result<Vec<Uuid>, String> {
+    let sql = format!(
+        r#"SELECT "{target}" FROM "{join_table}" WHERE "{source_column}" = $1 ORDER BY "{target}" ASC"#
+    );
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(source_id)
+        .fetch_all(pool)
+        .await
+        .map_err(|err| format!("Failed to read {join_table} of {source_id}: {err}"))
+}
+
+/// Of `ids`, each once, those `table_name` holds in the project; the rest are named in an
+/// error and left out (`getRecordsUsableInProject`): the records' service refuses a record
+/// of another project, and a refused create would stop the source raising anything.
+async fn usable_in_project(
+    ctx: &RecordContext<'_>,
+    label: &str,
+    output: SloOutput,
+    ids: &[Uuid],
+    table_name: &str,
+    model: &str,
+) -> Result<Vec<Uuid>, String> {
+    let mut seen = HashSet::new();
+    let unique: Vec<Uuid> = ids.iter().copied().filter(|id| seen.insert(*id)).collect();
+    if unique.is_empty() {
+        return Ok(unique);
+    }
+    let sql = format!(
+        r#"SELECT "_id" FROM "{table_name}"
+           WHERE "_id" = ANY($1) AND "projectId" = $2 AND "deletedAt" IS NULL"#
+    );
+    let found: HashSet<Uuid> = sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(&unique)
+        .bind(ctx.project_id)
+        .fetch_all(&ctx.deps.pool)
+        .await
+        .map_err(|err| format!("Failed to read the {table_name} rows {label} names: {err}"))?
+        .into_iter()
+        .collect();
+    let (usable, dropped): (Vec<Uuid>, Vec<Uuid>) =
+        unique.into_iter().partition(|id| found.contains(id));
+    if !dropped.is_empty() {
+        let dropped: Vec<String> = uuid_texts(&dropped);
+        tracing::error!(
+            slo_id = %ctx.slo_id,
+            project_id = %ctx.project_id,
+            "Slo:EvaluateSlos - {label} references {model} {}, which does not exist in this project. Creating the {} without it.",
+            dropped.join(", "),
+            output.noun()
+        );
+    }
+    Ok(usable)
+}
+
+fn uuid_texts(ids: &[Uuid]) -> Vec<String> {
+    ids.iter().map(Uuid::to_string).collect()
+}
+
+/// The owners `output` is created with (`getSloRecordOwners`), as its create hands them over
+/// (`HandedOverOwners.toMiscDataProps`), notified: the source's own and, when it asks, the
+/// SLO's. A user who is a member of a team being added is left out - the team covers them,
+/// and its members would be told twice. Never fails: a read that fails costs the
+/// de-duplication, or the SLO's owners, never the record.
+async fn record_owners(
+    ctx: &RecordContext<'_>,
+    source: &RecordSource<'_>,
+    output: SloOutput,
+    lists: &OutputListIds,
+    slo_owners: &mut Option<Vec<Uuid>>,
+) -> Map<String, Value> {
+    if source.outputs.add_slo_owners && slo_owners.is_none() {
+        *slo_owners = Some(load_slo_owner_users(ctx).await);
+    }
+    let slo_owner_ids: &[Uuid] = match slo_owners.as_deref() {
+        Some(ids) if source.outputs.add_slo_owners => ids,
+        _ => &[],
+    };
+    let mut seen = HashSet::new();
+    let mut users: Vec<Uuid> = lists
+        .owner_users
+        .iter()
+        .chain(slo_owner_ids)
+        .copied()
+        .filter(|id| seen.insert(*id))
+        .collect();
+    let mut seen = HashSet::new();
+    let teams: Vec<Uuid> = lists
+        .owner_teams
+        .iter()
+        .copied()
+        .filter(|id| seen.insert(*id))
+        .collect();
+    if !users.is_empty() && !teams.is_empty() {
+        match team_member_ids(&ctx.deps.pool, &teams).await {
+            Ok(covered) => users.retain(|id| !covered.contains(id)),
+            Err(err) => tracing::error!(
+                slo_id = %ctx.slo_id,
+                project_id = %ctx.project_id,
+                "Slo:EvaluateSlos - Could not de-duplicate the owners of the {} {} {} is creating; handing them over as requested: {err}",
+                output.noun(),
+                source.noun,
+                source.id
+            ),
+        }
+    }
+    let mut misc = Map::new();
+    if users.is_empty() && teams.is_empty() {
+        return misc;
+    }
+    let ids = |ids: &[Uuid]| {
+        Value::Array(
+            ids.iter()
+                .map(|id| json!({"_type": "ObjectID", "value": id.to_string()}))
+                .collect(),
+        )
+    };
+    misc.insert("ownerUsers".to_string(), ids(&users));
+    misc.insert("ownerTeams".to_string(), ids(&teams));
+    misc.insert("notifyOwners".to_string(), Value::Bool(true));
+    misc
+}
+
+/// The SLO's owners - its owner users and its owner teams' members, who are members of the
+/// project (`ServiceLevelObjectiveService.findOwners`). A read that fails is logged and
+/// reads as none: the source's own owners are still added.
+async fn load_slo_owner_users(ctx: &RecordContext<'_>) -> Vec<Uuid> {
+    match resolve_resource_owners(
+        &ctx.deps.pool,
+        ctx.project_id,
+        "ServiceLevelObjectiveOwnerUser",
+        "ServiceLevelObjectiveOwnerTeam",
+        "serviceLevelObjectiveId",
+        ctx.slo_id,
+        false,
+    )
+    .await
+    {
+        Ok((owners, _)) => owners,
+        Err(err) => {
+            tracing::error!(
+                slo_id = %ctx.slo_id,
+                project_id = %ctx.project_id,
+                "Slo:EvaluateSlos - Could not load the owners of SLO {} to add to its burn rate alerts and incidents: {err}",
+                ctx.slo_id
+            );
+            Vec::new()
+        }
+    }
+}
+
+/// The members of `teams` (`TeamMemberService.getUsersInTeams`).
+async fn team_member_ids(pool: &PgPool, teams: &[Uuid]) -> Result<HashSet<Uuid>, sqlx::Error> {
+    Ok(sqlx::query_scalar::<_, Uuid>(
+        r#"SELECT DISTINCT "userId" FROM "TeamMember"
+           WHERE "teamId" = ANY($1) AND "userId" IS NOT NULL AND "deletedAt" IS NULL"#,
+    )
+    .bind(teams)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .collect())
+}
+
+/// The table `name`.
+fn record_table(name: &str) -> Result<&'static PgTableDescriptor, String> {
+    find_table(name).ok_or_else(|| format!("No table is named {name}."))
+}
+
+/// The project's states of `output`'s records, as Node's `ResolvedStateUtil` tells them
+/// apart: the resolved state is the first state from the top flagged resolved, and every
+/// state at or below it is resolved.
+#[derive(Debug, Default)]
+struct RecordStates {
+    resolved: Option<Uuid>,
+    unresolved: Vec<Uuid>,
+}
+
+async fn record_states(
+    deps: &ExecutorDeps,
+    output: SloOutput,
+    project_id: Uuid,
+) -> Result<RecordStates, String> {
+    let state_table = output.state_table();
+    let definition = state_order::state_list_of_table(state_table)
+        .ok_or_else(|| format!("No state list is defined for {state_table}."))?;
+    let select: Map<String, Value> = [
+        "_id",
+        "order",
+        "createdAt",
+        "isCreatedState",
+        "isAcknowledgedState",
+        "isResolvedState",
+    ]
+    .into_iter()
+    .map(|column| (column.to_string(), Value::Bool(true)))
+    .collect();
+    let found = deps
+        .service
+        .find_by(
+            record_table(state_table)?,
+            Map::from_iter([("projectId".to_string(), json!(project_id.to_string()))]),
+            Some(&select),
+            None,
+            0,
+            500,
+            &InteractionProps::root(),
+            false,
+        )
+        .await
+        .map_err(|err| format!("Failed to read the project's {state_table} rows: {err}"))?;
+    let rows: Vec<state_order::StateListRow> = found
+        .rows
+        .iter()
+        .map(|row| state_order::to_state_list_row(definition, row))
+        .collect();
+    let resolved = state_order::built_in_row(&rows, "isResolvedState")
+        .and_then(|row| Uuid::parse_str(&row.id).ok());
+    let unresolved = state_order::sort_rows(&rows)
+        .into_iter()
+        .filter(|row| {
+            !row.has("isResolvedState")
+                && state_order::reached_built_in(definition, &rows, row) != Some("isResolvedState")
+        })
+        .filter_map(|row| Uuid::parse_str(&row.id).ok())
+        .collect();
+    Ok(RecordStates {
+        resolved,
+        unresolved,
+    })
+}
+
+/// The open records of `output` with `fingerprint`: those in a state above the project's
+/// resolved one.
+async fn open_slo_records(
+    deps: &ExecutorDeps,
+    output: SloOutput,
+    project_id: Uuid,
+    fingerprint: &str,
+    unresolved: &[Uuid],
+) -> Result<Vec<Uuid>, String> {
+    if unresolved.is_empty() {
+        return Ok(Vec::new());
+    }
+    let kind = output.kind();
+    let sql = format!(
+        r#"SELECT "_id" FROM "{}"
+           WHERE "projectId" = $1 AND "seriesFingerprint" = $2 AND "{}" = ANY($3)
+             AND "deletedAt" IS NULL
+           ORDER BY "createdAt" ASC, "_id" ASC"#,
+        kind.table(),
+        kind.current_state_column()
+    );
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(project_id)
+        .bind(fingerprint)
+        .bind(unresolved)
+        .fetch_all(&deps.pool)
+        .await
+        .map_err(|err| format!("Failed to read the open SLO {}s: {err}", output.noun()))
+}
+
+/// The one open record of `output` a source may have, found by its fingerprint
+/// (`findOpenSloRecordAlert`, `findOpenSloRecordIncident`).
+async fn find_open_slo_record(
+    deps: &ExecutorDeps,
+    output: SloOutput,
+    project_id: Uuid,
+    fingerprint: &str,
+) -> Result<Option<Uuid>, String> {
+    let states = record_states(deps, output, project_id).await?;
+    Ok(
+        open_slo_records(deps, output, project_id, fingerprint, &states.unresolved)
+            .await?
+            .into_iter()
+            .next(),
+    )
+}
+
+/// Resolves every open record of `output` with `fingerprint`, saying `root_cause`
+/// (`resolveOpenAlertsByFingerprint`, `resolveOpenIncidentsByFingerprint`): a state timeline
+/// row into the project's resolved state, through its service, whose hooks move the record.
+/// One that is resolved already - a race with a hook resolving it too - is left alone; one
+/// that fails costs the others nothing, and the first failure is the answer.
+async fn resolve_open_slo_records(
+    deps: &ExecutorDeps,
+    output: SloOutput,
+    project_id: Uuid,
+    fingerprint: &str,
+    root_cause: &str,
+    source_description: &str,
+) -> Result<(), String> {
+    let states = record_states(deps, output, project_id).await?;
+    let open = open_slo_records(deps, output, project_id, fingerprint, &states.unresolved).await?;
+    if open.is_empty() {
+        return Ok(());
+    }
+    // Read only once something is open: a project with nothing open needs no resolved state.
+    let resolved = states
+        .resolved
+        .ok_or_else(|| "No resolved state found for the project".to_string())?;
+    let kind = output.kind();
+    let timeline = record_table(kind.timeline_table())?;
+    let mut first_error = None;
+    for record_id in open {
+        let mut data = Map::new();
+        data.insert(
+            kind.timeline_record_column().to_string(),
+            json!(record_id.to_string()),
+        );
+        data.insert(
+            kind.timeline_state_column().to_string(),
+            json!(resolved.to_string()),
+        );
+        data.insert("projectId".to_string(), json!(project_id.to_string()));
+        data.insert("rootCause".to_string(), json!(root_cause));
+        match deps
+            .service
+            .create(timeline, data, &InteractionProps::root(), Vec::new())
+            .await
+        {
+            Ok(_) => {}
+            Err(DbError::BadData(message)) if message == kind.same_state_message() => {
+                tracing::debug!(
+                    "{record_id} - {} already in resolved state; skipping duplicate state timeline (concurrent race).",
+                    kind.table()
+                );
+            }
+            Err(err) => {
+                tracing::error!(
+                    project_id = %project_id,
+                    "Error resolving open {} {record_id} for {source_description}: {err}",
+                    output.noun()
+                );
+                first_error.get_or_insert(format!(
+                    "Failed to resolve {} {record_id}: {err}",
+                    output.noun()
+                ));
+            }
+        }
+    }
+    first_error.map_or(Ok(()), Err)
 }
 
 /// Whether a monitor of the SLO is attached to a scheduled maintenance event in progress -
@@ -1671,13 +2701,12 @@ async fn evaluate_burn_rate_rule(
     multi_mode: SloMultiMonitorMode,
     target_percentage: f64,
 ) -> Result<u64, String> {
-    let fingerprint = burn_rate_fingerprint(ctx.slo_id, rule.id);
-    let lifecycle = rule.lifecycle;
-    let mut source = RecordSource {
+    let source = RecordSource {
+        kind: SourceKind::BurnRateRule,
         table: "ServiceLevelObjectiveBurnRateRule",
         id: rule.id,
         name: &rule.name,
-        fingerprint,
+        fingerprint: burn_rate_fingerprint(ctx.slo_id, rule.id),
         noun: "burn rate rule",
         feed_noun: "Burn rate rule",
         short_noun: "rule",
@@ -1686,10 +2715,16 @@ async fn evaluate_burn_rate_rule(
         alert_resolved: BURN_RATE_ALERT_RESOLVED,
         incident_declared: BURN_RATE_INCIDENT_DECLARED,
         incident_resolved: BURN_RATE_INCIDENT_RESOLVED,
+        should_create_alert: rule.should_create_alert,
+        should_create_incident: rule.should_create_incident,
         auto_resolve_alert: rule.auto_resolve_alert,
         auto_resolve_incident: rule.auto_resolve_incident,
-        lifecycle,
-        measurement_lines: Vec::new(),
+        // Its long window unless it says otherwise.
+        refire_suppression_minutes: rule
+            .refire_suppression_minutes
+            .map_or(i64::from(rule.long_window_minutes), i64::from),
+        lifecycle: rule.lifecycle,
+        outputs: &rule.outputs,
     };
     if rule.burn_rate_threshold.is_nan()
         || rule.burn_rate_threshold <= 0.0
@@ -1732,65 +2767,8 @@ async fn evaluate_burn_rate_rule(
             if !is_slo_still_evaluated(&ctx.deps.pool, ctx.slo_id).await? {
                 return Ok(0);
             }
-            source.measurement_lines = burn_rate_measurement_lines(
-                rule,
-                long_burn,
-                short_burn,
-                ctx.budget_remaining_pct,
-                &ctx.budget_remaining_text,
-            );
-            let template_burn = long_burn;
-            let render = |template: &Option<String>, fallback: String| {
-                template
-                    .as_deref()
-                    .filter(|s| !s.trim().is_empty())
-                    .map(|t| {
-                        render_slo_template(
-                            t,
-                            ctx.slo_name,
-                            &rule.name,
-                            ctx.budget_remaining_pct,
-                            template_burn,
-                        )
-                    })
-                    .unwrap_or(fallback)
-            };
-            let default_description = format!(
-                "SLO **{}** breached burn-rate rule **{}** (threshold {:.2}x): long {}m burn = {:.2}x, short {}m burn = {:.2}x.",
-                ctx.slo_name,
-                rule.name,
-                threshold,
-                rule.long_window_minutes,
-                long_burn,
-                rule.short_window_minutes,
-                short_burn
-            );
-            let alert = rule.should_create_alert.then(|| RecordCopy {
-                title: render(
-                    &rule.alert_title_template,
-                    format!("SLO Burn Rate Alert: {} — {}", ctx.slo_name, rule.name),
-                ),
-                description: render(
-                    &rule.alert_description_template,
-                    default_description.clone(),
-                ),
-                severity_id: rule.alert_severity_id,
-                on_call_policy_ids: rule.alert_on_call_policy_ids.clone(),
-            });
-            let incident = rule.should_create_incident.then(|| RecordCopy {
-                title: render(
-                    &rule.incident_title_template,
-                    format!("SLO Burn Rate Incident: {} — {}", ctx.slo_name, rule.name),
-                ),
-                description: render(&rule.incident_description_template, default_description),
-                severity_id: rule.incident_severity_id,
-                on_call_policy_ids: rule.incident_on_call_policy_ids.clone(),
-            });
-            let refire = rule
-                .refire_suppression_minutes
-                .map(i64::from)
-                .unwrap_or(long_minutes);
-            return fire_source(ctx, &source, refire, alert, incident).await;
+            let declaration = build_burn_rate_declaration(ctx, rule, long_burn, short_burn);
+            return fire_source(ctx, &source, &declaration).await;
         }
         // A breached long window with a recovered short one is neither firing nor resolved.
         if long_burn >= threshold {
@@ -1819,47 +2797,6 @@ async fn evaluate_burn_rate_rule(
     resolve_source_outputs(ctx, &source, &root_cause, has_full_long_window).await
 }
 
-/// The numbers a burn rate rule's raised item quotes (`getBurnRateFeedMeasurementLines`).
-fn burn_rate_measurement_lines(
-    rule: &FullBurnRateRule,
-    long_burn: f64,
-    short_burn: f64,
-    budget_remaining_pct: f64,
-    budget_remaining_text: &str,
-) -> Vec<MarkdownText> {
-    let long_window = format_template_number(f64::from(rule.long_window_minutes));
-    let short_window = format_template_number(f64::from(rule.short_window_minutes));
-    let long_rate = format_template_number(long_burn);
-    let short_rate = format_template_number(short_burn);
-    let threshold = format_template_number(rule.burn_rate_threshold);
-    let percent = format_template_number(budget_remaining_pct);
-    vec![
-        FeedMarkdown::template(
-            &["**Burn rate over the last ", " minutes:** ", "x"],
-            &[
-                MarkdownArg::Text(&long_window),
-                MarkdownArg::Text(&long_rate),
-            ],
-        ),
-        FeedMarkdown::template(
-            &["**Burn rate over the last ", " minutes:** ", "x"],
-            &[
-                MarkdownArg::Text(&short_window),
-                MarkdownArg::Text(&short_rate),
-            ],
-        ),
-        FeedMarkdown::template(&["**Threshold:** ", "x"], &[MarkdownArg::Text(&threshold)]),
-        budget_measurement_line(&percent, budget_remaining_text),
-    ]
-}
-
-fn budget_measurement_line(percent: &str, remaining: &str) -> MarkdownText {
-    FeedMarkdown::template(
-        &["**Error budget remaining:** ", "% (", ")"],
-        &[MarkdownArg::Text(percent), MarkdownArg::Text(remaining)],
-    )
-}
-
 /// One tier of the error budget policy (`evaluatePolicyTierOutputs`): the tier the SLO is in
 /// raises what it is set to raise; any other resolves what it has open - superseded by a
 /// more severe tier whatever its auto-resolve switches say, recovered as a burn rate rule
@@ -1868,11 +2805,9 @@ async fn evaluate_policy_tier_outputs(
     ctx: &RecordContext<'_>,
     tier: &FullPolicyTier,
     current_tier: Option<&FullPolicyTier>,
-    slo_name: &str,
-    burn_rate: f64,
 ) -> Result<u64, String> {
-    let threshold = format_template_number(tier.record.threshold_percentage);
-    let mut source = RecordSource {
+    let source = RecordSource {
+        kind: SourceKind::PolicyTier,
         table: "ServiceLevelObjectiveErrorBudgetPolicyTier",
         id: tier.id_uuid,
         name: &tier.record.name,
@@ -1885,67 +2820,22 @@ async fn evaluate_policy_tier_outputs(
         alert_resolved: ERROR_BUDGET_POLICY_ALERT_RESOLVED,
         incident_declared: ERROR_BUDGET_POLICY_INCIDENT_DECLARED,
         incident_resolved: ERROR_BUDGET_POLICY_INCIDENT_RESOLVED,
+        should_create_alert: tier.should_create_alert,
+        should_create_incident: tier.should_create_incident,
         auto_resolve_alert: tier.auto_resolve_alert,
         auto_resolve_incident: tier.auto_resolve_incident,
+        // A tier has no re-fire suppression: its hysteresis keeps it from flapping.
+        refire_suppression_minutes: 0,
         lifecycle: tier.lifecycle,
-        measurement_lines: Vec::new(),
+        outputs: &tier.outputs,
     };
     let is_current = current_tier.is_some_and(|c| c.id_uuid == tier.id_uuid);
     if is_current {
         if !is_slo_still_evaluated(&ctx.deps.pool, ctx.slo_id).await? {
             return Ok(0);
         }
-        let percent = format_template_number(ctx.budget_remaining_pct);
-        source.measurement_lines = vec![
-            budget_measurement_line(&percent, &ctx.budget_remaining_text),
-            FeedMarkdown::template(
-                &[
-                    "**Tier applies while:** the error budget left is at or below ",
-                    "%",
-                ],
-                &[MarkdownArg::Text(&threshold)],
-            ),
-        ];
-        let render = |template: &Option<String>, fallback: String| {
-            template
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .map(|t| {
-                    render_slo_template(
-                        t,
-                        slo_name,
-                        &tier.record.name,
-                        ctx.budget_remaining_pct,
-                        burn_rate,
-                    )
-                })
-                .unwrap_or(fallback)
-        };
-        let default_title = format!(
-            "SLO Error Budget Policy Tier: {} ({})",
-            slo_name, tier.record.name
-        );
-        let default_description = format!(
-            "SLO **{slo_name}** entered error budget policy tier **{}** (remaining budget: {:.2}%). Action: {}",
-            tier.record.name, ctx.budget_remaining_pct, tier.record.what_we_do
-        );
-        let alert = tier.should_create_alert.then(|| RecordCopy {
-            title: render(&tier.alert_title_template, default_title.clone()),
-            description: render(
-                &tier.alert_description_template,
-                default_description.clone(),
-            ),
-            severity_id: tier.alert_severity_id,
-            on_call_policy_ids: Vec::new(),
-        });
-        let incident = tier.should_create_incident.then(|| RecordCopy {
-            title: render(&tier.incident_title_template, default_title),
-            description: render(&tier.incident_description_template, default_description),
-            severity_id: tier.incident_severity_id,
-            on_call_policy_ids: Vec::new(),
-        });
-        // A tier has no re-fire suppression: its hysteresis keeps it from flapping.
-        return fire_source(ctx, &source, 0, alert, incident).await;
+        let declaration = build_policy_tier_declaration(ctx, tier);
+        return fire_source(ctx, &source, &declaration).await;
     }
     let superseded = current_tier
         .filter(|current| current.record.threshold_percentage < tier.record.threshold_percentage);
@@ -1957,7 +2847,7 @@ async fn evaluate_policy_tier_outputs(
                 "\" tier of its error budget policy.",
             ],
             &[
-                MarkdownArg::Text(slo_name),
+                MarkdownArg::Text(ctx.slo_name),
                 MarkdownArg::Text(&current.record.name),
             ],
         ),
@@ -1968,7 +2858,7 @@ async fn evaluate_policy_tier_outputs(
                 "\" tier of its error budget policy.",
             ],
             &[
-                MarkdownArg::Text(slo_name),
+                MarkdownArg::Text(ctx.slo_name),
                 MarkdownArg::Text(&tier.record.name),
             ],
         ),
@@ -2041,14 +2931,9 @@ struct FullPolicyTier {
     lifecycle: Lifecycle,
     should_create_alert: bool,
     should_create_incident: bool,
-    alert_severity_id: Option<Uuid>,
-    incident_severity_id: Option<Uuid>,
-    alert_title_template: Option<String>,
-    alert_description_template: Option<String>,
-    incident_title_template: Option<String>,
-    incident_description_template: Option<String>,
     auto_resolve_alert: bool,
     auto_resolve_incident: bool,
+    outputs: SourceOutputs,
 }
 
 struct FullBurnRateRule {
@@ -2062,16 +2947,9 @@ struct FullBurnRateRule {
     lifecycle: Lifecycle,
     should_create_alert: bool,
     should_create_incident: bool,
-    alert_severity_id: Option<Uuid>,
-    incident_severity_id: Option<Uuid>,
-    alert_title_template: Option<String>,
-    alert_description_template: Option<String>,
-    incident_title_template: Option<String>,
-    incident_description_template: Option<String>,
     auto_resolve_alert: bool,
     auto_resolve_incident: bool,
-    alert_on_call_policy_ids: Vec<Uuid>,
-    incident_on_call_policy_ids: Vec<Uuid>,
+    outputs: SourceOutputs,
 }
 
 fn measure_subwindow_burn_rate(
@@ -2716,8 +3594,10 @@ async fn load_policy_tiers(pool: &PgPool, slo_id: Uuid) -> Result<Vec<FullPolicy
                   COALESCE("shouldCreateAlert", false) AS "shouldCreateAlert",
                   COALESCE("shouldCreateIncident", false) AS "shouldCreateIncident",
                   "alertSeverityId", "incidentSeverityId",
-                  "alertTitleTemplate", "alertDescriptionTemplate",
+                  "alertTitleTemplate", "alertDescriptionTemplate", "alertRemediationNotes",
                   "incidentTitleTemplate", "incidentDescriptionTemplate",
+                  "incidentRemediationNotes",
+                  "isAlertPrivate", "isIncidentPrivate", "addSloOwnersAsOwners",
                   COALESCE("autoResolveAlert", true) AS "autoResolveAlert",
                   COALESCE("autoResolveIncident", true) AS "autoResolveIncident",
                   "lastAlertCreatedAt", "lastAlertResolvedAt",
@@ -2751,14 +3631,9 @@ async fn load_policy_tiers(pool: &PgPool, slo_id: Uuid) -> Result<Vec<FullPolicy
             lifecycle: read_lifecycle(&r),
             should_create_alert: r.try_get("shouldCreateAlert").unwrap_or(false),
             should_create_incident: r.try_get("shouldCreateIncident").unwrap_or(false),
-            alert_severity_id: r.try_get("alertSeverityId").unwrap_or(None),
-            incident_severity_id: r.try_get("incidentSeverityId").unwrap_or(None),
-            alert_title_template: r.try_get("alertTitleTemplate").unwrap_or(None),
-            alert_description_template: r.try_get("alertDescriptionTemplate").unwrap_or(None),
-            incident_title_template: r.try_get("incidentTitleTemplate").unwrap_or(None),
-            incident_description_template: r.try_get("incidentDescriptionTemplate").unwrap_or(None),
             auto_resolve_alert: r.try_get("autoResolveAlert").unwrap_or(true),
             auto_resolve_incident: r.try_get("autoResolveIncident").unwrap_or(true),
+            outputs: read_outputs(&r),
         });
     }
     Ok(out)
@@ -2778,8 +3653,10 @@ async fn load_enabled_burn_rate_rules(
                   COALESCE("shouldCreateAlert", true) AS "shouldCreateAlert",
                   COALESCE("shouldCreateIncident", false) AS "shouldCreateIncident",
                   "alertSeverityId", "incidentSeverityId",
-                  "alertTitleTemplate", "alertDescriptionTemplate",
+                  "alertTitleTemplate", "alertDescriptionTemplate", "alertRemediationNotes",
                   "incidentTitleTemplate", "incidentDescriptionTemplate",
+                  "incidentRemediationNotes",
+                  "isAlertPrivate", "isIncidentPrivate", "addSloOwnersAsOwners",
                   COALESCE("autoResolveAlert", true) AS "autoResolveAlert",
                   COALESCE("autoResolveIncident", true) AS "autoResolveIncident"
            FROM "ServiceLevelObjectiveBurnRateRule"
@@ -2795,28 +3672,8 @@ async fn load_enabled_burn_rate_rules(
 
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
-        let id: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
-        let alert_policies: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT "onCallDutyPolicyId"
-               FROM "ServiceLevelObjectiveBurnRateRuleOnCallDutyPolicy"
-               WHERE "serviceLevelObjectiveBurnRateRuleId" = $1"#,
-        )
-        .bind(id)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-        let incident_policies: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT "onCallDutyPolicyId"
-               FROM "ServiceLevelObjectiveBurnRateRuleIncidentOnCallDutyPolicy"
-               WHERE "serviceLevelObjectiveBurnRateRuleId" = $1"#,
-        )
-        .bind(id)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-
         out.push(FullBurnRateRule {
-            id,
+            id: r.try_get("_id").map_err(|e| e.to_string())?,
             name: r.try_get("name").unwrap_or_default(),
             burn_rate_threshold: r.try_get("burnRateThreshold").unwrap_or(14.4),
             long_window_minutes: u32::try_from(
@@ -2832,531 +3689,12 @@ async fn load_enabled_burn_rate_rules(
             lifecycle: read_lifecycle(&r),
             should_create_alert: r.try_get("shouldCreateAlert").unwrap_or(true),
             should_create_incident: r.try_get("shouldCreateIncident").unwrap_or(false),
-            alert_severity_id: r.try_get("alertSeverityId").unwrap_or(None),
-            incident_severity_id: r.try_get("incidentSeverityId").unwrap_or(None),
-            alert_title_template: r.try_get("alertTitleTemplate").unwrap_or(None),
-            alert_description_template: r.try_get("alertDescriptionTemplate").unwrap_or(None),
-            incident_title_template: r.try_get("incidentTitleTemplate").unwrap_or(None),
-            incident_description_template: r.try_get("incidentDescriptionTemplate").unwrap_or(None),
             auto_resolve_alert: r.try_get("autoResolveAlert").unwrap_or(true),
             auto_resolve_incident: r.try_get("autoResolveIncident").unwrap_or(true),
-            alert_on_call_policy_ids: alert_policies,
-            incident_on_call_policy_ids: incident_policies,
+            outputs: read_outputs(&r),
         });
     }
     Ok(out)
-}
-
-/// What asking for an SLO record found.
-enum SloRecordOpen {
-    /// One was created, with its number.
-    Created { id: Uuid, number: i32 },
-    /// One with the fingerprint was open already, which a previous evaluation created and
-    /// did not record: it is adopted rather than created twice.
-    Adopted,
-    /// None could be created: the project has no state or severity for it.
-    NotCreated,
-}
-
-/// Whether an alert with `fingerprint` is open (`findOpenSloRecordAlert`).
-async fn has_open_slo_alert(
-    pool: &PgPool,
-    project_id: Uuid,
-    fingerprint: &str,
-) -> Result<bool, String> {
-    sqlx::query_scalar(
-        r#"SELECT EXISTS (
-               SELECT 1 FROM "Alert" a
-               JOIN "AlertState" s ON s."_id" = a."currentAlertStateId" AND s."deletedAt" IS NULL
-               WHERE a."projectId" = $1 AND a."deletedAt" IS NULL
-                 AND a."seriesFingerprint" = $2
-                 AND COALESCE(s."isResolvedState", false) = false
-           )"#,
-    )
-    .bind(project_id)
-    .bind(fingerprint)
-    .fetch_one(pool)
-    .await
-    .map_err(|err| format!("Failed to check for an open SLO alert: {err}"))
-}
-
-/// Whether an incident with `fingerprint` is open (`findOpenSloRecordIncident`).
-async fn has_open_slo_incident(
-    pool: &PgPool,
-    project_id: Uuid,
-    fingerprint: &str,
-) -> Result<bool, String> {
-    sqlx::query_scalar(
-        r#"SELECT EXISTS (
-               SELECT 1 FROM "Incident" i
-               JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId" AND s."deletedAt" IS NULL
-               WHERE i."projectId" = $1 AND i."deletedAt" IS NULL
-                 AND i."seriesFingerprint" = $2
-                 AND COALESCE(s."isResolvedState", false) = false
-           )"#,
-    )
-    .bind(project_id)
-    .bind(fingerprint)
-    .fetch_one(pool)
-    .await
-    .map_err(|err| format!("Failed to check for an open SLO incident: {err}"))
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn ensure_open_slo_alert(
-    deps: &ExecutorDeps,
-    project_id: Uuid,
-    fingerprint: &str,
-    title: &str,
-    description: &str,
-    preferred_severity_id: Option<Uuid>,
-    on_call_policy_ids: &[Uuid],
-    now: DateTime<Utc>,
-) -> Result<SloRecordOpen, String> {
-    let existing: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT a."_id"
-           FROM "Alert" a
-           JOIN "AlertState" s ON s."_id" = a."currentAlertStateId" AND s."deletedAt" IS NULL
-           WHERE a."projectId" = $1
-             AND a."deletedAt" IS NULL
-             AND a."seriesFingerprint" = $2
-             AND COALESCE(s."isResolvedState", false) = false
-           LIMIT 1"#,
-    )
-    .bind(project_id)
-    .bind(fingerprint)
-    .fetch_optional(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to check existing SLO Alert: {err}"))?;
-    if existing.is_some() {
-        return Ok(SloRecordOpen::Adopted);
-    }
-
-    let created_state_id: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "AlertState"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY COALESCE("isCreatedState", false) DESC, "order" ASC
-           LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_optional(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to load AlertState: {err}"))?;
-    let Some(alert_state_id) = created_state_id else {
-        return Ok(SloRecordOpen::NotCreated);
-    };
-
-    let severity_id: Option<Uuid> = if let Some(sev) = preferred_severity_id {
-        Some(sev)
-    } else {
-        sqlx::query_scalar(
-            r#"SELECT "_id" FROM "AlertSeverity"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               ORDER BY "order" ASC LIMIT 1"#,
-        )
-        .bind(project_id)
-        .fetch_optional(&deps.pool)
-        .await
-        .map_err(|err| format!("Failed to load AlertSeverity: {err}"))?
-    };
-    let Some(alert_severity_id) = severity_id else {
-        return Ok(SloRecordOpen::NotCreated);
-    };
-
-    let mut tx = deps
-        .pool
-        .begin()
-        .await
-        .map_err(|err| format!("Failed to begin SLO alert tx: {err}"))?;
-
-    let next_num: i32 = sqlx::query_scalar(
-        r#"UPDATE "Project"
-           SET "alertCounter" = COALESCE("alertCounter", 0) + 1
-           WHERE "_id" = $1
-           RETURNING "alertCounter""#,
-    )
-    .bind(project_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .unwrap_or(None)
-    .unwrap_or(1);
-
-    let alert_id = Uuid::new_v4();
-    let num_prefix = format!("#{next_num}");
-    sqlx::query(
-        r#"INSERT INTO "Alert" (
-               "_id", "projectId", "title", "description", "currentAlertStateId",
-               "alertSeverityId", "alertNumber", "alertNumberWithPrefix",
-               "seriesFingerprint", "isCreatedAutomatically", "version",
-               "createdByActorType", "createdAt", "updatedAt"
-           )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, true, 1, 'System', $10, $10)"#,
-    )
-    .bind(alert_id)
-    .bind(project_id)
-    .bind(title.chars().take(100).collect::<String>())
-    .bind(description)
-    .bind(alert_state_id)
-    .bind(alert_severity_id)
-    .bind(next_num)
-    .bind(&num_prefix)
-    .bind(fingerprint)
-    .bind(now)
-    .execute(&mut *tx)
-    .await
-    .map_err(|err| format!("Failed to insert SLO Alert: {err}"))?;
-
-    sqlx::query(
-        r#"INSERT INTO "AlertStateTimeline" (
-               "_id", "projectId", "alertId", "alertStateId", "startsAt",
-               "isOwnerNotified", "version", "createdByActorType", "createdAt", "updatedAt"
-           )
-           VALUES ($1, $2, $3, $4, $5, false, 1, 'System', $5, $5)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(alert_id)
-    .bind(alert_state_id)
-    .bind(now)
-    .execute(&mut *tx)
-    .await
-    .map_err(|err| format!("Failed to insert SLO AlertStateTimeline: {err}"))?;
-
-    for policy_id in on_call_policy_ids {
-        let _ = sqlx::query(
-            r#"INSERT INTO "AlertOnCallDutyPolicy" ("alertId", "onCallDutyPolicyId")
-               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-        )
-        .bind(alert_id)
-        .bind(*policy_id)
-        .execute(&mut *tx)
-        .await;
-    }
-
-    tx.commit()
-        .await
-        .map_err(|err| format!("Failed to commit SLO Alert: {err}"))?;
-
-    if !on_call_policy_ids.is_empty() {
-        if let Some(starter) = deps.on_call_policy_starter.as_ref() {
-            let _ = starter
-                .start_policies_for_record("Alert", project_id, alert_id)
-                .await;
-        }
-    }
-
-    Ok(SloRecordOpen::Created {
-        id: alert_id,
-        number: next_num,
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn ensure_open_slo_incident(
-    deps: &ExecutorDeps,
-    project_id: Uuid,
-    fingerprint: &str,
-    title: &str,
-    description: &str,
-    preferred_severity_id: Option<Uuid>,
-    on_call_policy_ids: &[Uuid],
-    now: DateTime<Utc>,
-) -> Result<SloRecordOpen, String> {
-    let existing: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT i."_id"
-           FROM "Incident" i
-           JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId" AND s."deletedAt" IS NULL
-           WHERE i."projectId" = $1
-             AND i."deletedAt" IS NULL
-             AND i."seriesFingerprint" = $2
-             AND COALESCE(s."isResolvedState", false) = false
-           LIMIT 1"#,
-    )
-    .bind(project_id)
-    .bind(fingerprint)
-    .fetch_optional(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to check existing SLO Incident: {err}"))?;
-    if existing.is_some() {
-        return Ok(SloRecordOpen::Adopted);
-    }
-
-    let created_state_id: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "IncidentState"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY COALESCE("isCreatedState", false) DESC, "order" ASC
-           LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_optional(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to load IncidentState: {err}"))?;
-    let Some(incident_state_id) = created_state_id else {
-        return Ok(SloRecordOpen::NotCreated);
-    };
-
-    let severity_id: Option<Uuid> = if let Some(sev) = preferred_severity_id {
-        Some(sev)
-    } else {
-        sqlx::query_scalar(
-            r#"SELECT "_id" FROM "IncidentSeverity"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               ORDER BY "order" ASC LIMIT 1"#,
-        )
-        .bind(project_id)
-        .fetch_optional(&deps.pool)
-        .await
-        .map_err(|err| format!("Failed to load IncidentSeverity: {err}"))?
-    };
-    let Some(incident_severity_id) = severity_id else {
-        return Ok(SloRecordOpen::NotCreated);
-    };
-
-    let mut tx = deps
-        .pool
-        .begin()
-        .await
-        .map_err(|err| format!("Failed to begin SLO incident tx: {err}"))?;
-
-    let next_num: i32 = sqlx::query_scalar(
-        r#"UPDATE "Project"
-           SET "incidentCounter" = COALESCE("incidentCounter", 0) + 1
-           WHERE "_id" = $1
-           RETURNING "incidentCounter""#,
-    )
-    .bind(project_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .unwrap_or(None)
-    .unwrap_or(1);
-
-    let incident_id = Uuid::new_v4();
-    let num_prefix = format!("#{next_num}");
-    let slug = format!("slo-incident-{}", incident_id.simple());
-    sqlx::query(
-        r#"INSERT INTO "Incident" (
-               "_id", "projectId", "title", "slug", "description", "currentIncidentStateId",
-               "incidentSeverityId", "incidentNumber", "incidentNumberWithPrefix",
-               "seriesFingerprint", "isCreatedAutomatically", "declaredAt", "version",
-               "createdByActorType", "createdAt", "updatedAt"
-           )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, true, $11, 1, 'System', $11, $11)"#,
-    )
-    .bind(incident_id)
-    .bind(project_id)
-    .bind(title.chars().take(100).collect::<String>())
-    .bind(&slug)
-    .bind(description)
-    .bind(incident_state_id)
-    .bind(incident_severity_id)
-    .bind(next_num)
-    .bind(&num_prefix)
-    .bind(fingerprint)
-    .bind(now)
-    .execute(&mut *tx)
-    .await
-    .map_err(|err| format!("Failed to insert SLO Incident: {err}"))?;
-
-    sqlx::query(
-        r#"INSERT INTO "IncidentStateTimeline" (
-               "_id", "projectId", "incidentId", "incidentStateId", "startsAt",
-               "isOwnerNotified", "shouldStatusPageSubscribersBeNotified",
-               "version", "createdByActorType", "createdAt", "updatedAt"
-           )
-           VALUES ($1, $2, $3, $4, $5, false, false, 1, 'System', $5, $5)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(incident_id)
-    .bind(incident_state_id)
-    .bind(now)
-    .execute(&mut *tx)
-    .await
-    .map_err(|err| format!("Failed to insert SLO IncidentStateTimeline: {err}"))?;
-
-    for policy_id in on_call_policy_ids {
-        let _ = sqlx::query(
-            r#"INSERT INTO "IncidentOnCallDutyPolicy" ("incidentId", "onCallDutyPolicyId")
-               VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
-        )
-        .bind(incident_id)
-        .bind(*policy_id)
-        .execute(&mut *tx)
-        .await;
-    }
-
-    tx.commit()
-        .await
-        .map_err(|err| format!("Failed to commit SLO Incident: {err}"))?;
-
-    if !on_call_policy_ids.is_empty() {
-        if let Some(starter) = deps.on_call_policy_starter.as_ref() {
-            let _ = starter
-                .start_policies_for_record("Incident", project_id, incident_id)
-                .await;
-        }
-    }
-
-    Ok(SloRecordOpen::Created {
-        id: incident_id,
-        number: next_num,
-    })
-}
-
-async fn resolve_open_slo_alerts(
-    pool: &PgPool,
-    project_id: Uuid,
-    fingerprint: &str,
-    now: DateTime<Utc>,
-) -> Result<u64, String> {
-    let resolved_state: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "AlertState"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND COALESCE("isResolvedState", false) = true
-           ORDER BY "order" ASC LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|err| format!("Failed to load resolved AlertState: {err}"))?;
-    let Some(resolved_id) = resolved_state else {
-        return Ok(0);
-    };
-
-    let open_ids: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT a."_id"
-           FROM "Alert" a
-           JOIN "AlertState" s ON s."_id" = a."currentAlertStateId" AND s."deletedAt" IS NULL
-           WHERE a."projectId" = $1 AND a."deletedAt" IS NULL
-             AND a."seriesFingerprint" = $2
-             AND COALESCE(s."isResolvedState", false) = false"#,
-    )
-    .bind(project_id)
-    .bind(fingerprint)
-    .fetch_all(pool)
-    .await
-    .map_err(|err| format!("Failed to find open SLO alerts to resolve: {err}"))?;
-
-    for alert_id in &open_ids {
-        let _ = sqlx::query(
-            r#"UPDATE "AlertStateTimeline" SET "endsAt" = $2, "updatedAt" = NOW()
-               WHERE "alertId" = $1 AND "endsAt" IS NULL AND "deletedAt" IS NULL"#,
-        )
-        .bind(*alert_id)
-        .bind(now)
-        .execute(pool)
-        .await;
-        let _ = sqlx::query(
-            r#"INSERT INTO "AlertStateTimeline" (
-                   "_id", "projectId", "alertId", "alertStateId", "startsAt",
-                   "isOwnerNotified", "version", "createdByActorType", "createdAt", "updatedAt"
-               ) VALUES ($1, $2, $3, $4, $5, true, 1, 'System', $5, $5)"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(*alert_id)
-        .bind(resolved_id)
-        .bind(now)
-        .execute(pool)
-        .await;
-        let _ = sqlx::query(
-            r#"UPDATE "Alert" SET "currentAlertStateId" = $2, "updatedAt" = NOW() WHERE "_id" = $1"#,
-        )
-        .bind(*alert_id)
-        .bind(resolved_id)
-        .execute(pool)
-        .await;
-    }
-    Ok(open_ids.len() as u64)
-}
-
-async fn resolve_open_slo_incidents(
-    pool: &PgPool,
-    project_id: Uuid,
-    fingerprint: &str,
-    now: DateTime<Utc>,
-) -> Result<u64, String> {
-    let resolved_state: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "IncidentState"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND COALESCE("isResolvedState", false) = true
-           ORDER BY "order" ASC LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|err| format!("Failed to load resolved IncidentState: {err}"))?;
-    let Some(resolved_id) = resolved_state else {
-        return Ok(0);
-    };
-
-    let open_ids: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT i."_id"
-           FROM "Incident" i
-           JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId" AND s."deletedAt" IS NULL
-           WHERE i."projectId" = $1 AND i."deletedAt" IS NULL
-             AND i."seriesFingerprint" = $2
-             AND COALESCE(s."isResolvedState", false) = false"#,
-    )
-    .bind(project_id)
-    .bind(fingerprint)
-    .fetch_all(pool)
-    .await
-    .map_err(|err| format!("Failed to find open SLO incidents to resolve: {err}"))?;
-
-    for inc_id in &open_ids {
-        let _ = sqlx::query(
-            r#"UPDATE "IncidentStateTimeline" SET "endsAt" = $2, "updatedAt" = NOW()
-               WHERE "incidentId" = $1 AND "endsAt" IS NULL AND "deletedAt" IS NULL"#,
-        )
-        .bind(*inc_id)
-        .bind(now)
-        .execute(pool)
-        .await;
-        let _ = sqlx::query(
-            r#"INSERT INTO "IncidentStateTimeline" (
-                   "_id", "projectId", "incidentId", "incidentStateId", "startsAt",
-                   "isOwnerNotified", "shouldStatusPageSubscribersBeNotified",
-                   "version", "createdByActorType", "createdAt", "updatedAt"
-               ) VALUES ($1, $2, $3, $4, $5, true, false, 1, 'System', $5, $5)"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(*inc_id)
-        .bind(resolved_id)
-        .bind(now)
-        .execute(pool)
-        .await;
-        let _ = sqlx::query(
-            r#"UPDATE "Incident" SET "currentIncidentStateId" = $2, "updatedAt" = NOW() WHERE "_id" = $1"#,
-        )
-        .bind(*inc_id)
-        .bind(resolved_id)
-        .execute(pool)
-        .await;
-    }
-    Ok(open_ids.len() as u64)
-}
-
-fn render_slo_template(
-    template: &str,
-    slo_name: &str,
-    item_name: &str,
-    budget_remaining_pct: f64,
-    burn_rate: f64,
-) -> String {
-    let mut vars = HashMap::new();
-    vars.insert("{{sloName}}", slo_name.to_string());
-    vars.insert("{{ruleName}}", item_name.to_string());
-    vars.insert("{{tierName}}", item_name.to_string());
-    vars.insert(
-        "{{errorBudgetRemainingPercentage}}",
-        format!("{budget_remaining_pct:.2}"),
-    );
-    vars.insert("{{burnRate}}", format!("{burn_rate:.2}"));
-    let mut out = template.to_string();
-    for (k, v) in vars {
-        out = out.replace(k, &v);
-    }
-    out
 }
 
 fn floor_to_minute(at: DateTime<Utc>) -> DateTime<Utc> {

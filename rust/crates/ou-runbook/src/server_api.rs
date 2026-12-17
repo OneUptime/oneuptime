@@ -18,7 +18,7 @@ use crate::js_json::js_text_or_empty;
 use crate::kubectl_policy::js_trim;
 use crate::pg_store::{
     deterministic_cluster_uuid, deterministic_resource_uuid, parse_cloud_ai_agent_key,
-    CloudAiAgentAuthResult, PgRunbookStore, PgRunbookStoreError,
+    CloudAiAgentAuthResult, PgRunbookStore, PgRunbookStoreError, DATABASE_SERVER_RESOURCE_TYPE,
 };
 use crate::variables::{
     get_runbook_job_variable_references, job_uses_runbook_variables, prepare_job_variables,
@@ -543,6 +543,27 @@ pub struct RunbookServerState {
     rate_limit_store: Option<Arc<dyn RateLimitStore>>,
     /// Key prefix for shared `rate_limit_store` entries.
     rate_limit_prefix: String,
+    /// What a Database Agent's Data Observability conversation is answered with (#11148):
+    /// none answers that this server serves none.
+    data_observability: RwLock<Option<Arc<dyn DatabaseAgentDataObservability>>>,
+}
+
+/// What a Database Agent's Data Observability conversation is answered with (#11148, Node's
+/// `DataObservabilityAgentCollect`): the agent the request authenticated is handed only the
+/// databases of the server it registered as, and heard only about those.
+#[async_trait::async_trait]
+pub trait DatabaseAgentDataObservability: Send + Sync + std::fmt::Debug {
+    /// `POST .../data-observability/work`: the agent's due databases, as `{ stores }`.
+    async fn work(&self, agent_id: Uuid, project_id: Uuid) -> Result<Value, String>;
+
+    /// `POST .../data-observability/result`: one collection's report recorded - its answer, or
+    /// why it was refused (a 400) - or what failed on the server.
+    async fn result(
+        &self,
+        agent_id: Uuid,
+        project_id: Uuid,
+        body: &Value,
+    ) -> Result<Result<Value, String>, String>;
 }
 
 impl std::fmt::Debug for RunbookServerState {
@@ -586,7 +607,23 @@ impl RunbookServerState {
             auth_resolver: None,
             rate_limit_store: None,
             rate_limit_prefix: "runbook:".to_string(),
+            data_observability: RwLock::new(None),
         }
+    }
+
+    /// Serves a Database Agent's Data Observability conversation with `desk`.
+    pub fn set_data_observability(&self, desk: Arc<dyn DatabaseAgentDataObservability>) {
+        *self.data_observability.write() = Some(desk);
+    }
+
+    /// Whether a Database Agent's Data Observability conversation is served.
+    pub fn serves_data_observability(&self) -> bool {
+        self.data_observability.read().is_some()
+    }
+
+    /// What serves a Database Agent's Data Observability conversation, if anything does.
+    fn data_observability_desk(&self) -> Option<Arc<dyn DatabaseAgentDataObservability>> {
+        self.data_observability.read().clone()
     }
 
     /// Attaches a PostgreSQL [`PgRunbookStore`] for durable read-through / write-through persistence.
@@ -4170,6 +4207,64 @@ async fn handle_resource_ai_register(
     register_resource_ai_agent_inner(state, headers, raw_body, None).await
 }
 
+/// Why a Database Agent given a database's id is refused one that is not its project's
+/// (`resolveDatabaseServerId`).
+fn unknown_database_server(pinned: &str) -> String {
+    let shown: String = pinned.chars().take(64).collect();
+    format!("DATABASE_SERVER_ID \"{shown}\" is not a database in this project. Copy the id from the database's page in OneUptime, or unset DATABASE_SERVER_ID to register the database by its endpoint.")
+}
+
+/// The row of the resource a registering agent serves (Node's `resolveResource`): the one whose
+/// id it was given, or the one its identity names; none while OneUptime has not seen it - the
+/// agent is tied to it at a heartbeat once it has ([`PgRunbookStore::tie_agent_to_resource`]).
+async fn resource_row_of_agent(
+    store: &PgRunbookStore,
+    project_id: Uuid,
+    resource_type: &str,
+    resource_identifier: &str,
+    explicit: Option<Uuid>,
+) -> Result<Option<Uuid>, Response> {
+    let failed = |error: PgRunbookStoreError| {
+        tracing::error!(
+            project_id = %project_id,
+            resource_type = %resource_type,
+            error = %error,
+            "could not look up the resource an AI agent registers for"
+        );
+        json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to load the resource this AI agent serves.",
+        )
+    };
+    if resource_type == DATABASE_SERVER_RESOURCE_TYPE {
+        let pinned = explicit.or_else(|| Uuid::parse_str(resource_identifier).ok());
+        if let Some(pinned) = pinned.map(|id| id.to_string()) {
+            return match store
+                .find_agent_resource(project_id, resource_type, &pinned)
+                .await
+            {
+                Ok(Some(found)) => Ok(Some(found)),
+                Ok(None) => Err((
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "message": unknown_database_server(&pinned),
+                        "reason": "resource_not_found",
+                    })),
+                )
+                    .into_response()),
+                Err(error) => Err(failed(error)),
+            };
+        }
+    }
+    if explicit.is_some() {
+        return Ok(explicit);
+    }
+    store
+        .find_agent_resource(project_id, resource_type, resource_identifier)
+        .await
+        .map_err(failed)
+}
+
 async fn register_resource_ai_agent_inner(
     state: Arc<RunbookServerState>,
     headers: HeaderMap,
@@ -4246,6 +4341,27 @@ async fn register_resource_ai_agent_inner(
         body_resource_id
     };
 
+    // The row of the resource the agent names, so its page shows it and what it may serve is
+    // known: a database an agent was given by its id must be the project's.
+    let explicit_resource_id = if cloud_auth.is_some() {
+        explicit_resource_id
+    } else if let Some(ref store) = state.pg_store {
+        match resource_row_of_agent(
+            store,
+            project_id,
+            resource_type,
+            resource_identifier,
+            explicit_resource_id,
+        )
+        .await
+        {
+            Ok(found) => found,
+            Err(refusal) => return refusal,
+        }
+    } else {
+        explicit_resource_id
+    };
+
     let prev_key = body
         .get("previousAgentKey")
         .and_then(Value::as_str)
@@ -4262,7 +4378,12 @@ async fn register_resource_ai_agent_inner(
     // PostgreSQL-first read + 40s silent reconnect takeover (#14471).
     let mut existing = if let Some(ref store) = state.pg_store {
         match store
-            .find_resource_ai_agent(project_id, resource_type, resource_identifier)
+            .find_resource_ai_agent(
+                project_id,
+                resource_type,
+                resource_identifier,
+                explicit_resource_id,
+            )
             .await
         {
             Ok(found) => found,
@@ -4316,6 +4437,7 @@ async fn register_resource_ai_agent_inner(
         }
         let agent_key = generate_webhook_secret_key();
         ex.key = agent_key.clone();
+        ex.resource_identifier = resource_identifier.to_string();
         ex.resource_name = resource_name.clone();
         ex.connection_status = RunnerConnectionStatus::Connected;
         ex.last_alive = Some(now);
@@ -4349,6 +4471,7 @@ async fn register_resource_ai_agent_inner(
             })
         };
         state.upsert_resource_ai_agent(ex.clone());
+        keep_agent_posture(&state, &ex, body.get("posture")).await;
         return resource_ai_agent_identity(ex.id, &agent_key, resource_id, &resource_name);
     }
 
@@ -4391,7 +4514,14 @@ async fn register_resource_ai_agent_inner(
             deterministic_resource_uuid(project_id, resource_type, resource_identifier)
         })
     };
-    state.upsert_resource_ai_agent(created);
+    state.upsert_resource_ai_agent(created.clone());
+    // A registration that says nothing of itself keeps a posture that allows nothing.
+    keep_agent_posture(
+        &state,
+        &created,
+        Some(body.get("posture").unwrap_or(&Value::Null)),
+    )
+    .await;
     resource_ai_agent_identity(agent_id, &agent_key, resource_id, &resource_name)
 }
 
@@ -4443,6 +4573,13 @@ async fn handle_resource_ai_heartbeat(
                 error = %err,
                 "failed to persist Resource AI agent heartbeat in PostgreSQL"
             );
+        }
+    }
+    keep_agent_posture(&state, &agent, body.get("posture")).await;
+    if let Some(ref store) = state.pg_store {
+        // An agent that registered before its resource was seen is tied to it once it is.
+        if let Err(err) = store.tie_agent_to_resource(agent.id).await {
+            tracing::warn!(agent_id = %agent.id, error = %err, "could not tie an AI agent to its resource");
         }
     }
     (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
@@ -4640,48 +4777,76 @@ async fn handle_resource_ai_disconnect(
 }
 
 /// What a Database Agent asking for its databases' Data Observability work, or reporting
-/// what it read, is answered once it is who it says it is: Data Observability is not ported
-/// (#14516). Node handed out `DatabaseAgentWork` (version 2: the tables, columns, checks and
-/// freshness reads of each due database) and recorded the report into the database's assets
-/// and checks; claiming databases without their checks, and keeping reports nothing reads,
-/// would only say they were collected. 501 with `code: api_missing` is what a Rust agent
+/// what it read, is answered once it is who it says it is, where no desk serves the
+/// conversation (a server built without one): 501 with `code: api_missing` is what an agent
 /// reads as "this server has no Data Observability", and it asks again later.
 pub const DATA_OBSERVABILITY_NOT_SERVED_MESSAGE: &str =
     "Data Observability is not served by this OneUptime server yet.";
 
-/// `POST /resource-ai-agent-ingest/data-observability/work` and the host agent's: see
-/// [`DATA_OBSERVABILITY_NOT_SERVED_MESSAGE`].
+/// `POST /resource-ai-agent-ingest/data-observability/work` and the host agent's: the agent's
+/// due databases, claimed for it (`{ stores: DatabaseAgentWork[] }`).
 async fn handle_db_agent_work(
     State(state): State<Arc<RunbookServerState>>,
     headers: HeaderMap,
     raw_body: Bytes,
 ) -> Response {
-    refuse_data_observability(&state, &headers, &raw_body).await
+    let body =
+        match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+    let agent = match authenticate_resource_ai_agent(&state, &headers, &body).await {
+        Ok((agent, _)) => agent,
+        Err(refused) => return refused,
+    };
+    let Some(desk) = state.data_observability_desk() else {
+        return data_observability_not_served();
+    };
+    match desk.work(agent.id, agent.project_id).await {
+        Ok(answer) => (StatusCode::OK, Json(answer)).into_response(),
+        Err(error) => {
+            tracing::error!(agent_id = %agent.id, error = %error, "Data Observability work could not be handed out");
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Data Observability work could not be handed out.",
+            )
+        }
+    }
 }
 
-/// `POST /resource-ai-agent-ingest/data-observability/result` and the host agent's: see
-/// [`DATA_OBSERVABILITY_NOT_SERVED_MESSAGE`].
+/// `POST /resource-ai-agent-ingest/data-observability/result` and the host agent's: what one
+/// collection read, recorded for a database of the agent's own server and project.
 async fn handle_db_agent_result(
     State(state): State<Arc<RunbookServerState>>,
     headers: HeaderMap,
     raw_body: Bytes,
 ) -> Response {
-    refuse_data_observability(&state, &headers, &raw_body).await
+    let body =
+        match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+    let agent = match authenticate_resource_ai_agent(&state, &headers, &body).await {
+        Ok((agent, _)) => agent,
+        Err(refused) => return refused,
+    };
+    let Some(desk) = state.data_observability_desk() else {
+        return data_observability_not_served();
+    };
+    match desk.result(agent.id, agent.project_id, &body).await {
+        Ok(Ok(answer)) => (StatusCode::OK, Json(answer)).into_response(),
+        Ok(Err(refusal)) => json_error(StatusCode::BAD_REQUEST, &refusal),
+        Err(error) => {
+            tracing::error!(agent_id = %agent.id, error = %error, "a Data Observability collection could not be recorded");
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The Data Observability collection could not be recorded.",
+            )
+        }
+    }
 }
 
-async fn refuse_data_observability(
-    state: &RunbookServerState,
-    headers: &HeaderMap,
-    raw_body: &Bytes,
-) -> Response {
-    let body = match inflate_ingest_json_body(headers, raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES)
-    {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    if let Err(refused) = authenticate_resource_ai_agent(state, headers, &body).await {
-        return refused;
-    }
+fn data_observability_not_served() -> Response {
     (
         StatusCode::NOT_IMPLEMENTED,
         Json(json!({
@@ -4690,6 +4855,30 @@ async fn refuse_data_observability(
         })),
     )
         .into_response()
+}
+
+/// Keeps what an agent reports about itself on its row, read strictly
+/// ([`crate::agent_posture::stored_posture`]); a heartbeat without a posture keeps the one
+/// stored (`ResourceAiAgentService.heartbeat`).
+async fn keep_agent_posture(
+    state: &RunbookServerState,
+    agent: &RegisteredResourceAiAgent,
+    reported: Option<&Value>,
+) {
+    let (Some(store), Some(reported)) = (&state.pg_store, reported) else {
+        return;
+    };
+    let posture = crate::agent_posture::stored_posture(
+        reported,
+        &agent.resource_type,
+        &agent.resource_identifier,
+    );
+    if let Err(err) = store
+        .set_resource_ai_agent_posture(agent.id, &posture)
+        .await
+    {
+        tracing::warn!(agent_id = %agent.id, error = %err, "could not keep what an AI agent reports about itself");
+    }
 }
 
 fn parse_job_result_payload(body: &Value) -> RunnerJobResult {

@@ -109,6 +109,13 @@ pub fn node_tls_config_trusting(check: CertificateCheck, ca: &str) -> Result<Cli
     client_config(check, Arc::new(roots))
 }
 
+/// Whether `pem` holds a certificate a client can trust, in PEM: text of a certificate's shape
+/// that does not parse as one is none.
+pub fn is_certificate_pem(pem: &str) -> bool {
+    CertificateDer::from_pem_slice(pem.as_bytes())
+        .is_ok_and(|certificate| RootCertStore::empty().add(certificate).is_ok())
+}
+
 /// The TLS config of a client of its own that trusts `roots`, checking an
 /// HTTPS server's certificate as [`node_tls_config`] does.
 pub fn node_tls_config_with(
