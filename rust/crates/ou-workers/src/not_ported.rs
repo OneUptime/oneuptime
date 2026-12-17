@@ -639,11 +639,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Checks the Twilio, Telegram and WhatsApp credentials only, every run; Node also checked each email provider, when due, and kept the results apart from sends.",
     ),
     partial(
-        "Slo:EvaluateSlos",
-        14514,
-        "A Metric SLO counts its metric's points read into memory - at most 200,000 of each stretch of time it reads, and of every service of the project - rather than each series' increases for its own services in ClickHouse, and when it counts nothing does not say that its metric is a gauge or of the other kind.",
-    ),
-    partial(
         "TelemetryEntity:ComputeServiceDependencies",
         14440,
         "Builds service-to-service edges only; Node also found the database servers and message queues services use, with their edges.",
