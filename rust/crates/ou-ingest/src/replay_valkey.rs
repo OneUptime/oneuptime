@@ -6,6 +6,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use fred::prelude::{Client, ClientLike, Expiration, KeysInterface, SetOptions};
+use fred::types::{ClusterHash, CustomCommand};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use std::fmt;
@@ -18,6 +19,10 @@ pub const DAILY_PROJECT_BYTE_KEY_PREFIX: &str = "replay:rate:bytes:";
 pub const MONTHLY_APP_BYTE_KEY_PREFIX: &str = "replay:rate:bytes-month:";
 /// A target's prefix: project and digest follow (`TARGET_KEY_PREFIX`).
 pub const TARGET_KEY_PREFIX: &str = "session-replay:target:";
+/// The set of a project's erased sessions: the project follows
+/// (`getErasedSessionsKey`). `Rum:ProcessSessionErasureRequests` writes it
+/// before it deletes anything.
+pub const ERASED_SESSIONS_KEY_PREFIX: &str = "replay:erased:";
 /// The longest user reference a target is kept for (`SESSION_REPLAY_MAX_USER_REF_LENGTH`).
 pub const SESSION_REPLAY_MAX_USER_REF_LENGTH: usize = 512;
 
@@ -46,6 +51,8 @@ pub trait ReplayValkey: Send + Sync + fmt::Debug {
     ) -> Result<bool, ValkeyError>;
     /// `DEL key`: how many keys went.
     async fn delete(&self, key: &str) -> Result<u64, ValkeyError>;
+    /// `SISMEMBER key member`: whether the set holds it.
+    async fn is_member(&self, key: &str, member: &str) -> Result<bool, ValkeyError>;
 }
 
 /// The commands, run on the App's Valkey client.
@@ -107,6 +114,35 @@ impl ReplayValkey for ValkeyReplay {
         let deleted: u64 = self.connected()?.del(key).await?;
         Ok(deleted)
     }
+
+    async fn is_member(&self, key: &str, member: &str) -> Result<bool, ValkeyError> {
+        let held: i64 = self
+            .connected()?
+            .custom(
+                CustomCommand::new_static("SISMEMBER", ClusterHash::FirstKey, false),
+                vec![key.to_string(), member.to_string()],
+            )
+            .await?;
+        Ok(held == 1)
+    }
+}
+
+/// Whether erasure took the session (`isSessionErased`): an error when Valkey
+/// cannot answer, so a chunk is never written unchecked.
+pub async fn is_session_erased(
+    valkey: &dyn ReplayValkey,
+    project_id: &str,
+    session_id: &str,
+) -> Result<bool, ValkeyError> {
+    if session_id.is_empty() {
+        return Ok(false);
+    }
+    valkey
+        .is_member(
+            &format!("{ERASED_SESSIONS_KEY_PREFIX}{project_id}"),
+            session_id,
+        )
+        .await
 }
 
 /// A byte counter as Node reads it (`parseCounterValue`): its leading

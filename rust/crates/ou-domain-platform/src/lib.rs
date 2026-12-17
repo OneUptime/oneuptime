@@ -715,10 +715,4 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
             deps.clone(),
         )),
     );
-    registry.register_job(
-        "Rum:ProcessSessionErasureRequests",
-        Arc::new(privacy_erasure::RumSessionErasureExecutor::new(
-            deps.clone(),
-        )),
-    );
 }
