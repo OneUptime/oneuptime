@@ -1786,6 +1786,17 @@ const GITHUB_MAX_PAGES: usize = 1000;
 /// What a person reads when GitHub will not list their installations (Node's words).
 pub const GITHUB_INSTALLATIONS_UNREADABLE_MESSAGE: &str = "Could not read your GitHub App installations from GitHub. Please restart the installation from OneUptime.";
 
+/// Node's refusal while GitHub does not say who the person is.
+const GITHUB_ACCOUNT_UNREADABLE_MESSAGE: &str =
+    "Could not read your GitHub account from GitHub. Please restart the installation from OneUptime.";
+
+/// Node's refusal while GitHub does not say what the person may do in an installation's
+/// repositories.
+const GITHUB_ACCESS_UNREADABLE_MESSAGE: &str = "Could not read your access to the installation's repositories from GitHub. Please restart the installation from OneUptime.";
+
+/// Node's refusal while GitHub does not say which repositories an installation has.
+const GITHUB_REPOSITORIES_UNREADABLE_MESSAGE: &str = "Could not read the installation's repositories from GitHub. Please restart the installation from OneUptime.";
+
 /// At most the first 300 characters of what GitHub answered, for an error message.
 fn truncate_for_error(text: &str) -> String {
     const MAX_CHARS: usize = 300;
@@ -1975,18 +1986,32 @@ impl LiveGitHubClient {
     }
 
     async fn mint_installation_token(&self, installation_id: &str) -> Result<String, DomainError> {
+        self.mint_installation_token_for(installation_id, None)
+            .await
+    }
+
+    /// [`Self::mint_installation_token`], for `permissions` alone when some are given.
+    async fn mint_installation_token_for(
+        &self,
+        installation_id: &str,
+        permissions: Option<Value>,
+    ) -> Result<String, DomainError> {
         let jwt = self.mint_app_jwt()?;
         let url = format!(
             "{}/app/installations/{}/access_tokens",
             self.api_base,
             encode_uri_component(installation_id)
         );
-        let resp = self
+        let mut request = self
             .http_client()?
             .post(&url)
             .bearer_auth(&jwt)
             .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+            .header("X-GitHub-Api-Version", GITHUB_API_VERSION);
+        if let Some(permissions) = permissions {
+            request = request.json(&json!({ "permissions": permissions }));
+        }
+        let resp = request
             .send()
             .await
             .map_err(|e| DomainError::Internal(format!("GitHub token request failed: {e}")))?;
@@ -2048,6 +2073,181 @@ impl LiveGitHubClient {
     }
 }
 
+/// An installation GitHub lists to a person, with the account it is on.
+struct ListedInstallation {
+    installation: GitHubUserInstallation,
+    account_id: Option<i64>,
+}
+
+/// Who may connect an installation of the app to a project (Node's
+/// `GitHubUtil.userAdministersInstallation`).
+///
+/// Connecting one gives the project write access, through the app, to every repository in it, so
+/// only somebody who holds that access may: the owner of a personal account, or on an
+/// organization somebody with admin on every repository the installation can access. GitHub lists
+/// an installation to anybody who can read one of its repositories, which is not enough.
+impl LiveGitHubClient {
+    /// What GitHub answers at `path_and_query`, or `refusal`.
+    async fn read_json(
+        &self,
+        path_and_query: &str,
+        bearer_token: &str,
+        refusal: &str,
+    ) -> Result<Value, DomainError> {
+        let refused = |why: String| {
+            tracing::warn!("GitHub: {refusal} {why}");
+            DomainError::BadData(refusal.to_string())
+        };
+        let resp = self
+            .http_client()?
+            .get(format!("{}{path_and_query}", self.api_base))
+            .bearer_auth(bearer_token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+            .send()
+            .await
+            .map_err(|e| refused(format!("It could not be reached: {e}")))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(refused(format!(
+                "It answered HTTP {}: {}",
+                status.as_u16(),
+                truncate_for_error(&text)
+            )));
+        }
+        resp.json()
+            .await
+            .map_err(|e| refused(format!("Its answer was not JSON: {e}")))
+    }
+
+    /// The installations of the app GitHub lists to the person behind `user_token`
+    /// (`listInstallationsForUserAccessToken`), whether or not they administer them.
+    async fn installations_listed_to(
+        &self,
+        user_token: &str,
+    ) -> Result<Vec<ListedInstallation>, DomainError> {
+        let items = self
+            .list_every_page(
+                "/user/installations",
+                "installations",
+                user_token,
+                GITHUB_INSTALLATIONS_UNREADABLE_MESSAGE,
+            )
+            .await
+            .map_err(|err| {
+                tracing::warn!(error = %err, "GitHub: could not list the user's installations");
+                DomainError::BadData(GITHUB_INSTALLATIONS_UNREADABLE_MESSAGE.to_string())
+            })?;
+        Ok(items
+            .iter()
+            .filter_map(|item| {
+                let installation_id = match item.get("id")? {
+                    Value::Number(id) => id.to_string(),
+                    Value::String(id) if !id.is_empty() => id.clone(),
+                    _ => return None,
+                };
+                let account = item.get("account");
+                let text = |key: &str| {
+                    account
+                        .and_then(|account| account.get(key))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string()
+                };
+                Some(ListedInstallation {
+                    installation: GitHubUserInstallation {
+                        installation_id,
+                        account_login: text("login"),
+                        account_type: text("type"),
+                    },
+                    account_id: account
+                        .and_then(|account| account.get("id"))
+                        .and_then(Value::as_i64),
+                })
+            })
+            .collect())
+    }
+
+    /// The GitHub account behind `user_token` (`getUserForAccessToken`).
+    async fn account_id_of(&self, user_token: &str) -> Result<i64, DomainError> {
+        self.read_json("/user", user_token, GITHUB_ACCOUNT_UNREADABLE_MESSAGE)
+            .await?
+            .get("id")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| DomainError::BadData(GITHUB_ACCOUNT_UNREADABLE_MESSAGE.to_string()))
+    }
+
+    /// How many repositories an installation can access, as the app itself sees it
+    /// (`countRepositoriesForInstallation`).
+    async fn repositories_in_installation(
+        &self,
+        installation_id: &str,
+    ) -> Result<u64, DomainError> {
+        let app_token = self
+            .mint_installation_token_for(installation_id, Some(json!({ "metadata": "read" })))
+            .await?;
+        self.read_json(
+            "/installation/repositories?per_page=1",
+            &app_token,
+            GITHUB_REPOSITORIES_UNREADABLE_MESSAGE,
+        )
+        .await?
+        .get("total_count")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| DomainError::BadData(GITHUB_REPOSITORIES_UNREADABLE_MESSAGE.to_string()))
+    }
+
+    /// Whether the account `account_id`, behind `user_token`, administers `listed`.
+    async fn administers(
+        &self,
+        user_token: &str,
+        account_id: i64,
+        listed: &ListedInstallation,
+    ) -> Result<bool, DomainError> {
+        match listed.installation.account_type.as_str() {
+            "User" => return Ok(listed.account_id == Some(account_id)),
+            "Organization" => {}
+            _ => return Ok(false),
+        }
+        let installation_id = listed.installation.installation_id.as_str();
+        let in_installation = self.repositories_in_installation(installation_id).await?;
+        if in_installation == 0 {
+            return Ok(false);
+        }
+        let mut administered: u64 = 0;
+        for page in 1..=GITHUB_MAX_PAGES {
+            let answer = self
+                .read_json(
+                    &format!(
+                        "/user/installations/{}/repositories?per_page={GITHUB_PAGE_SIZE}&page={page}",
+                        encode_uri_component(installation_id)
+                    ),
+                    user_token,
+                    GITHUB_ACCESS_UNREADABLE_MESSAGE,
+                )
+                .await?;
+            let Some(repositories) = answer.get("repositories").and_then(Value::as_array) else {
+                return Err(DomainError::BadData(
+                    GITHUB_ACCESS_UNREADABLE_MESSAGE.to_string(),
+                ));
+            };
+            for repository in repositories {
+                if repository.pointer("/permissions/admin") != Some(&Value::Bool(true)) {
+                    return Ok(false);
+                }
+                administered += 1;
+            }
+            if repositories.len() < GITHUB_PAGE_SIZE || administered >= in_installation {
+                break;
+            }
+        }
+        // GitHub lists only the repositories the person can see, so a shorter list means
+        // repositories in the installation they cannot even read.
+        Ok(administered == in_installation)
+    }
+}
+
 #[async_trait]
 impl GitHubClient for LiveGitHubClient {
     async fn list_installation_choices(&self, _user_id: &str) -> Result<Vec<Value>, DomainError> {
@@ -2058,44 +2258,15 @@ impl GitHubClient for LiveGitHubClient {
         &self,
         oauth_code: &str,
     ) -> Result<Vec<GitHubUserInstallation>, DomainError> {
-        let access_token = self.exchange_oauth_code(oauth_code).await?;
-        let items = self
-            .list_every_page(
-                "/user/installations",
-                "installations",
-                &access_token,
-                GITHUB_INSTALLATIONS_UNREADABLE_MESSAGE,
-            )
-            .await
-            .map_err(|err| {
-                tracing::warn!(error = %err, "GitHub: could not list the user's installations");
-                DomainError::BadData(GITHUB_INSTALLATIONS_UNREADABLE_MESSAGE.to_string())
-            })?;
-        let mut out = Vec::new();
-        for inst in &items {
-            let id = match inst.get("id") {
-                Some(Value::Number(n)) => n.to_string(),
-                Some(Value::String(s)) => s.clone(),
-                _ => continue,
-            };
-            let account = inst.get("account");
-            let account_login = account
-                .and_then(|a| a.get("login"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let account_type = account
-                .and_then(|a| a.get("type"))
-                .and_then(Value::as_str)
-                .unwrap_or("Organization")
-                .to_string();
-            out.push(GitHubUserInstallation {
-                installation_id: id,
-                account_login,
-                account_type,
-            });
+        let user_token = self.exchange_oauth_code(oauth_code).await?;
+        let account_id = self.account_id_of(&user_token).await?;
+        let mut administered = Vec::new();
+        for listed in self.installations_listed_to(&user_token).await? {
+            if self.administers(&user_token, account_id, &listed).await? {
+                administered.push(listed.installation);
+            }
         }
-        Ok(out)
+        Ok(administered)
     }
 
     async fn verify_user_controls_installation(
@@ -2103,10 +2274,17 @@ impl GitHubClient for LiveGitHubClient {
         oauth_code: &str,
         installation_id: &str,
     ) -> Result<bool, DomainError> {
-        let list = self.list_installations_for_oauth_code(oauth_code).await?;
-        Ok(list
-            .iter()
-            .any(|inst| inst.installation_id == installation_id))
+        let user_token = self.exchange_oauth_code(oauth_code).await?;
+        let listed = self
+            .installations_listed_to(&user_token)
+            .await?
+            .into_iter()
+            .find(|listed| listed.installation.installation_id == installation_id);
+        let Some(listed) = listed else {
+            return Ok(false);
+        };
+        let account_id = self.account_id_of(&user_token).await?;
+        self.administers(&user_token, account_id, &listed).await
     }
 
     async fn list_installation_repositories(
@@ -2214,13 +2392,29 @@ mod live_client_tests {
 
     /// A GitHub with `repositories` repositories and `installations` installations, which
     /// answers `failure.1` on page `failure.0` of either list, and refuses tokens for the
-    /// installation `"gone"`.
+    /// installation `"gone"`. The person signed in is account 42, and sees every repository
+    /// of an installation as an admin, but for those `access` says otherwise of.
     #[derive(Clone)]
     struct MockGitHub {
         seen: Arc<Mutex<Vec<Seen>>>,
         repositories: usize,
         installations: usize,
         failure: Option<(usize, u16)>,
+        access: Arc<Mutex<Access>>,
+    }
+
+    /// What the person signed in sees, and where the installations are.
+    #[derive(Clone)]
+    struct Access {
+        /// How many of an installation's repositories they see: all of them when `None`.
+        sees: Option<usize>,
+        /// The first repository they have no admin on.
+        reads_from: usize,
+        account_type: &'static str,
+        /// The account the first installation is on.
+        first_account: i64,
+        /// What `/user` answers instead.
+        user_failure: Option<u16>,
     }
 
     fn header(headers: &HeaderMap, name: &str) -> String {
@@ -2238,7 +2432,19 @@ mod live_client_tests {
                 repositories,
                 installations,
                 failure,
+                access: Arc::new(Mutex::new(Access {
+                    sees: None,
+                    reads_from: usize::MAX,
+                    account_type: "Organization",
+                    first_account: 901,
+                    user_failure: None,
+                })),
             }
+        }
+
+        fn with_access(self, change: impl FnOnce(&mut Access)) -> Self {
+            change(&mut self.access.lock());
+            self
         }
 
         fn record(&self, route: String, query: &HashMap<String, String>, headers: &HeaderMap) {
@@ -2345,10 +2551,48 @@ mod live_client_tests {
                 headers: HeaderMap,
             ) -> Response {
                 mock.record("GET /user/installations".to_string(), &query, &headers);
+                let access = mock.access.lock().clone();
                 mock.page(&query, mock.installations, "installations", |n| {
                     json!({
                         "id": 5000 + n,
-                        "account": { "login": format!("org-{n}"), "type": "Organization" },
+                        "account": {
+                            "id": access.first_account + n as i64 - 1,
+                            "login": format!("org-{n}"),
+                            "type": access.account_type,
+                        },
+                    })
+                })
+            }
+            async fn user(
+                State(mock): State<MockGitHub>,
+                Query(query): Query<HashMap<String, String>>,
+                headers: HeaderMap,
+            ) -> Response {
+                mock.record("GET /user".to_string(), &query, &headers);
+                let failure = mock.access.lock().user_failure;
+                if let Some(status) = failure.and_then(|code| StatusCode::from_u16(code).ok()) {
+                    return status.into_response();
+                }
+                Json(json!({ "id": 42, "login": "person" })).into_response()
+            }
+            async fn seen_repositories(
+                State(mock): State<MockGitHub>,
+                Path(installation_id): Path<String>,
+                Query(query): Query<HashMap<String, String>>,
+                headers: HeaderMap,
+            ) -> Response {
+                mock.record(
+                    format!("GET /user/installations/{installation_id}/repositories"),
+                    &query,
+                    &headers,
+                );
+                let access = mock.access.lock().clone();
+                let sees = access.sees.unwrap_or(mock.repositories);
+                mock.page(&query, sees, "repositories", |n| {
+                    json!({
+                        "id": n,
+                        "full_name": format!("acme/repo-{n}"),
+                        "permissions": { "admin": n < access.reads_from, "pull": true },
                     })
                 })
             }
@@ -2360,7 +2604,12 @@ mod live_client_tests {
                 )
                 .route("/installation/repositories", get(repositories))
                 .route("/login/oauth/access_token", post(oauth_token))
+                .route("/user", get(user))
                 .route("/user/installations", get(installations))
+                .route(
+                    "/user/installations/{installation_id}/repositories",
+                    get(seen_repositories),
+                )
                 .with_state(self.clone());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
             let address = listener.local_addr()?;
@@ -2494,7 +2743,7 @@ mod live_client_tests {
 
     #[tokio::test]
     async fn every_page_of_a_persons_installations_is_read_and_an_error_says_so() -> TestResult {
-        let mock = MockGitHub::new(0, 120, None);
+        let mock = MockGitHub::new(1, 120, None);
         let base = mock.serve().await?;
         let installations = client_of(&base)?
             .list_installations_for_oauth_code("oauth-code")
@@ -2512,7 +2761,7 @@ mod live_client_tests {
         assert_eq!(pages[1].authorization, "Bearer user-token");
         assert_eq!(pages[1].api_version, GITHUB_API_VERSION);
 
-        let failing = MockGitHub::new(0, 120, Some((2, 500)));
+        let failing = MockGitHub::new(1, 120, Some((2, 500)));
         let base = failing.serve().await?;
         let result = client_of(&base)?
             .list_installations_for_oauth_code("oauth-code")
@@ -2529,6 +2778,112 @@ mod live_client_tests {
             .verify_user_controls_installation("oauth-code", "5001")
             .await;
         assert!(verified.is_err(), "{verified:?}");
+        Ok(())
+    }
+
+    /// Connecting an installation gives a project write access to all of its repositories, so it
+    /// takes admin on each of them: GitHub lists the installation to anybody who may read one.
+    #[tokio::test]
+    async fn only_an_admin_of_every_repository_may_connect_an_organizations_installation(
+    ) -> TestResult {
+        for (repositories, sees, reads_from, may_connect) in [
+            // An owner of the organization: admin on all of them, on two pages.
+            (150, None, usize::MAX, true),
+            (100, None, usize::MAX, true),
+            (1, None, usize::MAX, true),
+            // Admin on the first page, but only read on one of the second.
+            (150, None, 120, false),
+            // Somebody who may read one repository, and one who administers that one.
+            (150, Some(1), 1, false),
+            (150, Some(1), usize::MAX, false),
+            // All but one.
+            (150, Some(149), usize::MAX, false),
+            // An installation that reaches nothing has nobody who administers it.
+            (0, None, usize::MAX, false),
+        ] {
+            let case = format!("{repositories} {sees:?} {reads_from}");
+            let mock = MockGitHub::new(repositories, 1, None).with_access(|access| {
+                access.sees = sees;
+                access.reads_from = reads_from;
+            });
+            let base = mock.serve().await?;
+            let client = client_of(&base)?;
+            let offered = client
+                .list_installations_for_oauth_code("oauth-code")
+                .await?;
+            assert_eq!(!offered.is_empty(), may_connect, "{case}");
+            assert_eq!(
+                client
+                    .verify_user_controls_installation("oauth-code", "5001")
+                    .await?,
+                may_connect,
+                "{case}"
+            );
+            // One that is not listed to the person at all.
+            assert!(
+                !client
+                    .verify_user_controls_installation("oauth-code", "9999")
+                    .await?,
+                "{case}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_personal_accounts_installation_is_connected_by_its_owner() -> TestResult {
+        for (account_type, account, may_connect) in [
+            ("User", 42, true),
+            // A collaborator with admin on every repository, but not the account's owner.
+            ("User", 43, false),
+            // No kind of account GitHub has told of.
+            ("Enterprise", 42, false),
+            ("", 42, false),
+        ] {
+            let mock = MockGitHub::new(3, 1, None).with_access(|access| {
+                access.account_type = account_type;
+                access.first_account = account;
+            });
+            let base = mock.serve().await?;
+            let client = client_of(&base)?;
+            assert_eq!(
+                client
+                    .verify_user_controls_installation("oauth-code", "5001")
+                    .await?,
+                may_connect,
+                "{account_type} {account}"
+            );
+            assert_eq!(
+                client
+                    .list_installations_for_oauth_code("oauth-code")
+                    .await?
+                    .len(),
+                usize::from(may_connect),
+                "{account_type} {account}"
+            );
+        }
+        Ok(())
+    }
+
+    /// What GitHub does not say is no yes.
+    #[tokio::test]
+    async fn an_access_github_cannot_tell_is_refused() -> TestResult {
+        let unknown_person =
+            MockGitHub::new(3, 1, None).with_access(|access| access.user_failure = Some(502));
+        let unread_repositories = MockGitHub::new(150, 1, Some((2, 403)));
+        for mock in [unknown_person, unread_repositories] {
+            let base = mock.serve().await?;
+            let client = client_of(&base)?;
+            let verified = client
+                .verify_user_controls_installation("oauth-code", "5001")
+                .await;
+            assert!(
+                matches!(verified, Err(DomainError::BadData(_))),
+                "{verified:?}"
+            );
+            let listed = client.list_installations_for_oauth_code("oauth-code").await;
+            assert!(matches!(listed, Err(DomainError::BadData(_))), "{listed:?}");
+        }
         Ok(())
     }
 }

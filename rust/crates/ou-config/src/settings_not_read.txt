@@ -55,9 +55,6 @@ FLUENT_LOGS_CONCURRENCY	18.4.0	Nothing in OneUptime read it.
 GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES	18.7.0	Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.	268435456
 GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES	18.7.0	Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.	1610612736
 GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET	18.7.0	OneUptime does not send billing conversions to Google Analytics yet (#14695).
-GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY	18.7.0	OneUptime does not approve Google Cloud Marketplace accounts or entitlements, or report usage to Google Cloud, yet (#14512).
-GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME	18.7.0	OneUptime does not report usage to Google Cloud Marketplace yet (#14512).
-GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC	18.7.0	OneUptime does not report usage to Google Cloud Marketplace yet (#14512).
 GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS		Nothing in this release of OneUptime reads it.
 INBOUND_EMAIL_PROVIDER	18.7.0	SendGrid is the only inbound email provider OneUptime supports, so there is nothing to choose.	SendGrid
 INCOMING_REQUEST_INGEST_COALESCE_ENABLED	18.7.0	OneUptime queues each request an Incoming Request monitor receives as a job of its own, and does not coalesce a monitor's requests yet (#14207).

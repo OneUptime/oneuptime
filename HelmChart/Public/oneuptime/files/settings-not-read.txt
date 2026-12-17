@@ -55,9 +55,6 @@ FLUENT_LOGS_CONCURRENCY	Nothing in OneUptime read it.
 GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES	Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.
 GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES	Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.
 GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET	OneUptime does not send billing conversions to Google Analytics yet (#14695).
-GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY	OneUptime does not approve Google Cloud Marketplace accounts or entitlements, or report usage to Google Cloud, yet (#14512).
-GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME	OneUptime does not report usage to Google Cloud Marketplace yet (#14512).
-GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC	OneUptime does not report usage to Google Cloud Marketplace yet (#14512).
 GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS	Nothing in this release of OneUptime reads it.
 INBOUND_EMAIL_PROVIDER	SendGrid is the only inbound email provider OneUptime supports, so there is nothing to choose.
 INCOMING_REQUEST_INGEST_COALESCE_ENABLED	OneUptime queues each request an Incoming Request monitor receives as a job of its own, and does not coalesce a monitor's requests yet (#14207).
@@ -161,10 +158,6 @@ billing.watchedTables.includedPerProject	OneUptime does not price or limit watch
 billing.watchedTables.pricePerTableInUSD	OneUptime does not price or limit watched tables yet (#14516).	1
 billing.watchedTables.volumePricePerTableInUSD	OneUptime does not price or limit watched tables yet (#14516).	0.25
 billing.watchedTables.volumeThreshold	OneUptime does not price or limit watched tables yet (#14516).	1000
-cloudMarketplace.googleCloud.existingSecret.name	OneUptime does not approve Google Cloud Marketplace accounts or entitlements, or report usage to Google Cloud, yet (#14512).
-cloudMarketplace.googleCloud.serviceAccountKey	OneUptime does not approve Google Cloud Marketplace accounts or entitlements, or report usage to Google Cloud, yet (#14512).
-cloudMarketplace.googleCloud.serviceName	OneUptime does not report usage to Google Cloud Marketplace yet (#14512).
-cloudMarketplace.googleCloud.usageMetric	OneUptime does not report usage to Google Cloud Marketplace yet (#14512).
 externalValkey.ipFamily	OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.
 inboundEmail.provider	SendGrid is the only inbound email provider OneUptime supports, so there is nothing to choose.	SendGrid
 incomingRequests.maxPendingMegabytesPerMonitor	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
