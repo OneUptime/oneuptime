@@ -526,8 +526,7 @@ impl DomainJobExecutor for NoRustExecutor {
 /// resizes, clean-ups), its certificate jobs check custom domains' CNAME records, order,
 /// re-order and renew their certificates and `HOST`'s from the ACME server and tell the
 /// domains' owners (`ou_domain_core::custom_domain_certificates`, with the server's ACME
-/// client),
-/// `ou_domain_incidents`' reminders follow the reminder rules it matches,
+/// client), `ou_domain_incidents`' reminders follow the reminder rules it matches,
 /// `ou_domain_platform` evaluates SLOs, `ou_telemetry_jobs` meters telemetry usage and erases
 /// the session recordings people ask to have erased, and `ou_monitor` judges Probe Status
 /// monitors and keeps how far behind each probe is. The domain's executor here refuses them,
