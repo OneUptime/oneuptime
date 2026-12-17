@@ -12,33 +12,43 @@
 //! - Manage On-Call Policy User Overrides for Own Team reaches the people of the teams that
 //!   give it only, unless another grant reaches everyone (`UserOverrideTeamAccess`, #9733);
 //! - one person's overrides in one scope - a policy, or global - may not overlap
-//!   (`UserOverrideOverlap`, #7630);
+//!   (`UserOverrideOverlap`, #7630): adds, and edits that move a time, are decided one after
+//!   another in a project, so two that overlap cannot both be saved;
 //! - an override that has ended stays as it was, a start that has passed stays, and no time
 //!   is moved to the past (`UserOverrideEdit`, #7631); a time sent back as it is stays as it
 //!   was saved.
 //!
-//! Each add, edit and delete is told in the policy's feed, and the rosters of the schedules
-//! the person away is in are worked out again at once.
+//! Each add, edit and delete is told in the policy's feed and channels. The rosters of the
+//! schedules the person away is in are then worked out again at once, and whoever comes on
+//! call, or is no longer, is told as at a hand-off ([`ScheduleChangeTellerRelay`]).
 
+use super::lifecycle::TimelineStateLock;
 use super::{columns, id_of, moment_of, refuse, table, IncidentsHookDeps};
 use crate::node_dates::{dates_in_timezones, prefers_twelve_hour};
 use crate::pg::PgOnCallStore;
-use crate::policy_runs::schedule_roster::refresh_one_schedule_roster;
+use crate::policy_runs::chat_people::PolicyLine;
+use crate::policy_runs::chat_text::{self, MomentText, OverrideLine};
+use crate::policy_runs::schedule_roster::{OverriddenPeople, ScheduleChangeTellerRelay};
+use crate::state::DomainError;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Timelike, Utc};
 use ou_db_pg::rbac::{HeldPermissions, RbacEngine};
 use ou_db_pg::relation_id::{read as read_id, read_consistent};
+use ou_db_pg::workspace_messaging::WorkspaceUpdateKind;
 use ou_db_pg::{
-    CarryForward, CreateBy, DatabaseRequestType, DbError, DeleteBy, HookContext,
-    HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate,
-    PgHookRegistry, PgRow, PgService, UpdateBy, UserPermission,
+    CarryForward, CreateBy, DatabaseRequestType, DbError, DeleteBy, HookContext, HookRegistryError,
+    InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PgService,
+    UpdateBy, UserPermission,
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
-use ou_model_hooks::feed::{create_feed_item, user_markdown, FeedItem, GRAY_500, ON_CALL_DUTY_POLICY_FEED};
+use ou_model_hooks::feed::{
+    create_feed_item, text_markdown, user_markdown, FeedItem, FEED_NOBODY_NAMED, GRAY_500,
+    ON_CALL_DUTY_POLICY_FEED,
+};
 use ou_model_hooks::DashboardUrl;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -77,6 +87,10 @@ pub const USER_OVERRIDE_END_IN_PAST_REFUSAL: &str =
 /// What to do about an overlap (`USER_OVERRIDE_CONFLICT_WHAT_TO_DO`).
 pub const USER_OVERRIDE_CONFLICT_WHAT_TO_DO: &str = "Change the times, or edit that override.";
 
+/// An override the caller may not read, or that is gone, has no end to change.
+pub(crate) const USER_OVERRIDE_NOT_FOUND_MESSAGE: &str =
+    "This user override was not found. It may have been deleted: read the overrides again.";
+
 const TIMES_REQUIRED: &str = "Start time and end time are required";
 const START_BEFORE_END: &str = "Start time must be before end time";
 const AWAY_REQUIRED: &str = "Override user is required";
@@ -104,6 +118,7 @@ pub(super) fn register(
             dashboard_url: deps.dashboard_url.clone(),
             encryption_secret: deps.encryption_secret.clone(),
             previous_encryption_secret: deps.previous_encryption_secret.clone(),
+            teller: deps.schedule_change_teller.clone(),
         }),
     )
 }
@@ -147,7 +162,9 @@ fn is_granted_any(held: &HeldPermissions, accepted: &[&str], project_wide_only: 
     } else {
         &held.allowed
     };
-    accepted.iter().any(|permission| grants.contains(*permission))
+    accepted
+        .iter()
+        .any(|permission| grants.contains(*permission))
 }
 
 /// Whether `held` holds one of `accepted` and no block takes it away (`holdsAnyOf`).
@@ -180,7 +197,12 @@ fn may_change_global(props: &InteractionProps, write: Write) -> Result<bool, DbE
     if props.is_root || props.is_master_admin {
         return Ok(true);
     }
-    Ok(holds_any_of(&held_of(props), write.permissions()?, true, true))
+    Ok(holds_any_of(
+        &held_of(props),
+        write.permissions()?,
+        true,
+        true,
+    ))
 }
 
 /// A global override takes a grant over the whole project (`checkGlobalOverrideAccess`).
@@ -300,15 +322,13 @@ async fn reached(
     props: &InteractionProps,
 ) -> Result<HashSet<String>, DbError> {
     let outcome = match reach {
-        Reach::Create { policy_id } => may_caller_add(ctx, *policy_id, props)
-            .await
-            .map(|may| {
-                if may {
-                    HashSet::from([NEW_OVERRIDE_KEY.to_string()])
-                } else {
-                    HashSet::new()
-                }
-            }),
+        Reach::Create { policy_id } => may_caller_add(ctx, *policy_id, props).await.map(|may| {
+            if may {
+                HashSet::from([NEW_OVERRIDE_KEY.to_string()])
+            } else {
+                HashSet::new()
+            }
+        }),
         Reach::Rows { write, ids, data } => rows_reached(ctx, *write, ids, *data, props).await,
     };
     match outcome {
@@ -348,6 +368,85 @@ async fn may_caller_add(
         return Ok(false);
     }
     Ok(true)
+}
+
+/// Where the caller may add an override (`UserOverrideAddAccess`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct AddAccess {
+    /// Whether they may add a global one.
+    pub(crate) global: bool,
+    /// The policies they may add one on, of those asked about.
+    pub(crate) policy_ids: Vec<String>,
+}
+
+/// Where the caller may add an override, asked without adding one (`getAddAccess`): on each of
+/// `policy_ids`, and globally, by an add's own checks.
+pub(crate) async fn add_access(
+    service: &PgService,
+    policy_ids: &[String],
+    props: &InteractionProps,
+) -> Result<AddAccess, DbError> {
+    let ctx = HookContext {
+        service,
+        table: table("OnCallDutyPolicyUserOverride")?,
+    };
+    let may = |policy_id: Option<String>| async move {
+        match may_caller_add(ctx, policy_id.as_deref(), props).await {
+            Err(error) if is_refusal(&error) => Ok(false),
+            other => other,
+        }
+    };
+    let mut access = AddAccess {
+        global: may(None).await?,
+        policy_ids: Vec::new(),
+    };
+    for policy_id in policy_ids {
+        if may(Some(policy_id.clone())).await? {
+            access.policy_ids.push(policy_id.clone());
+        }
+    }
+    Ok(access)
+}
+
+/// Ends override `id`, under way, at the server's `now`, for the caller (`endNow`): read as
+/// they read it, so one they may not read is not found, then written as an edit of its end by
+/// them. Returns when it ends now.
+pub(crate) async fn end_override_now(
+    service: &PgService,
+    id: Uuid,
+    props: &InteractionProps,
+    now: DateTime<Utc>,
+) -> Result<DateTime<Utc>, DomainError> {
+    let table = table("OnCallDutyPolicyUserOverride")?;
+    let times = service
+        .find_one_by_id(
+            table,
+            id,
+            Some(&columns(&["_id", "startsAt", "endsAt"])),
+            props,
+        )
+        .await?
+        .and_then(|row| {
+            Some((
+                row.get("startsAt").and_then(moment_of)?,
+                row.get("endsAt").and_then(moment_of)?,
+            ))
+        });
+    let Some((starts_at, ends_at)) = times else {
+        return Err(DomainError::NotFound(
+            USER_OVERRIDE_NOT_FOUND_MESSAGE.to_string(),
+        ));
+    };
+    let ends_at = crate::oncall_api::end_now(starts_at, ends_at, now)?;
+    let mut data = Map::new();
+    data.insert(
+        "endsAt".to_string(),
+        json!(ends_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+    );
+    service
+        .update_one_by_id(table, id, data, None, props)
+        .await?;
+    Ok(ends_at)
 }
 
 /// The rows of `ids` an edit (with `data`) or a delete by `props` may write, by the write's own
@@ -469,7 +568,10 @@ async fn teams_of_people(
         };
         let team = team.to_lowercase();
         if team_ids.contains(&team) {
-            teams_of.entry(user.to_lowercase()).or_default().insert(team);
+            teams_of
+                .entry(user.to_lowercase())
+                .or_default()
+                .insert(team);
         }
     }
     Ok(teams_of)
@@ -553,8 +655,16 @@ async fn check_team_access(
     let mut people: Vec<String> = Vec::new();
     for user in limited
         .iter()
-        .flat_map(|override_| [override_.away_user_id.clone(), override_.cover_user_id.clone()])
-        .chain([sent_away.map(str::to_string), sent_cover.map(str::to_string)])
+        .flat_map(|override_| {
+            [
+                override_.away_user_id.clone(),
+                override_.cover_user_id.clone(),
+            ]
+        })
+        .chain([
+            sent_away.map(str::to_string),
+            sent_cover.map(str::to_string),
+        ])
         .flatten()
     {
         let user = user.to_lowercase();
@@ -660,7 +770,10 @@ fn edit_refusal(
         return Some(USER_OVERRIDE_ENDED_REFUSAL);
     }
     let earliest = start_of_minute(now);
-    if let Some(start) = change.starts_at.filter(|at| !is_same_minute(*at, starts_at)) {
+    if let Some(start) = change
+        .starts_at
+        .filter(|at| !is_same_minute(*at, starts_at))
+    {
         if starts_at <= now {
             return Some(USER_OVERRIDE_STARTED_REFUSAL);
         }
@@ -821,7 +934,11 @@ async fn name_in_project(pool: &PgPool, project_id: Uuid, user_id: Uuid) -> Stri
     let Some((name, email, is_member, invitee_name, invitee_email)) = row else {
         return "Someone else".to_string();
     };
-    let trim = |value: Option<String>| value.map(|text| text.trim().to_string()).filter(|text| !text.is_empty());
+    let trim = |value: Option<String>| {
+        value
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+    };
     let email = trim(email);
     let named = if !is_member && (invitee_name.is_some() || invitee_email.is_some()) {
         trim(invitee_name).or(trim(invitee_email)).or(email)
@@ -850,14 +967,14 @@ async fn overlap_refusal(pool: &PgPool, conflict: &Conflict, props: &Interaction
         .as_deref()
         .and_then(|id| Uuid::parse_str(id).ok())
     {
-        Some(user) => sqlx::query_as(
-            r#"SELECT "timezone", "clockFormat" FROM "User" WHERE "_id" = $1"#,
-        )
-        .bind(user)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten(),
+        Some(user) => {
+            sqlx::query_as(r#"SELECT "timezone", "clockFormat" FROM "User" WHERE "_id" = $1"#)
+                .bind(user)
+                .fetch_optional(pool)
+                .await
+                .ok()
+                .flatten()
+        }
         None => None,
     };
     let (timezone, clock) = caller.unwrap_or_default();
@@ -892,7 +1009,9 @@ async fn refuse_overlap(
     props: &InteractionProps,
 ) -> Result<(), DbError> {
     match overlap_of(pool, candidate).await? {
-        Some(conflict) => Err(DbError::BadData(overlap_refusal(pool, &conflict, props).await)),
+        Some(conflict) => Err(DbError::BadData(
+            overlap_refusal(pool, &conflict, props).await,
+        )),
         None => Ok(()),
     }
 }
@@ -904,9 +1023,10 @@ struct UserOverrideHooks {
     dashboard_url: DashboardUrl,
     encryption_secret: String,
     previous_encryption_secret: Option<String>,
+    teller: ScheduleChangeTellerRelay,
 }
 
-/// An override as an edit found it, before the edit (`OverrideBeforeEdit`).
+/// An override as a write left it or found it, before the write (`OverrideBeforeEdit`).
 #[derive(Debug, Clone)]
 struct OverrideBefore {
     id: Uuid,
@@ -918,13 +1038,64 @@ struct OverrideBefore {
     ends_at: DateTime<Utc>,
 }
 
-/// What `on_before_update` and `on_before_delete` hand on: the overrides as they were.
-#[derive(Debug, Clone, Default)]
-struct OverridesBefore(Vec<OverrideBefore>);
+/// What `on_before_update` and `on_before_delete` hand on: the overrides as they were, and the
+/// locks their times were decided under, held until they are saved.
+#[derive(Debug, Default)]
+struct OverridesBefore {
+    rows: Vec<OverrideBefore>,
+    times: TimesHeld,
+}
 
-/// A row of the table, as an edit or a delete read it.
+/// The locks the writes of override times take in their projects (Node's `ProjectLimitLock`,
+/// `USER_OVERRIDE_TIMES_LIMIT_NAME`): while one is held, no other add, and no edit that moves
+/// a time, is decided there.
+#[derive(Debug, Default)]
+struct TimesHeld(Vec<TimelineStateLock>);
+
+impl TimesHeld {
+    /// Takes the lock of each of `projects`, always in one order.
+    async fn take(
+        pool: Option<&PgPool>,
+        projects: impl IntoIterator<Item = String>,
+    ) -> Result<Self, DbError> {
+        let projects: BTreeSet<String> = projects
+            .into_iter()
+            .map(|project| project.to_lowercase())
+            .collect();
+        let mut held = Vec::with_capacity(projects.len());
+        for project in projects {
+            held.push(TimelineStateLock::acquire(pool, OVERRIDE_TIMES_LOCK, &project).await?);
+        }
+        Ok(Self(held))
+    }
+
+    /// Lets go of them, once what they decided is saved.
+    async fn release(self) {
+        for lock in self.0 {
+            lock.release().await;
+        }
+    }
+}
+
+/// What the lock on a project's override times is held under.
+const OVERRIDE_TIMES_LOCK: &str = "OnCallDutyPolicyUserOverride.times";
+
+impl OverrideBefore {
+    /// The person away and the one who covers, if anybody does.
+    fn people(&self) -> Vec<&str> {
+        std::iter::once(self.away_user_id.as_str())
+            .chain(self.cover_user_id.as_deref())
+            .collect()
+    }
+}
+
+/// A row of the table, as a write read it.
 fn before_of(row: &PgRow) -> Option<OverrideBefore> {
-    let text = |column: &str| row.get(column).and_then(read_id).map(|id| id.to_lowercase());
+    let text = |column: &str| {
+        row.get(column)
+            .and_then(read_id)
+            .map(|id| id.to_lowercase())
+    };
     Some(OverrideBefore {
         id: Uuid::parse_str(&id_of(row, "_id")).ok()?,
         project_id: text("projectId")?,
@@ -948,73 +1119,128 @@ const BEFORE_COLUMNS: [&str; 7] = [
 ];
 
 impl UserOverrideHooks {
-    /// Works out again at once the rosters of the schedules `user_id` is in, in `project_id`
-    /// (`refreshRostersForOverrideUser`): best-effort, logged when it fails.
-    async fn refresh_rosters_of(&self, project_id: &str, user_id: &str) {
-        let Some(pool) = &self.pool else {
+    /// Works out again at once who is on call in the schedules of everybody `overrides` cover,
+    /// and tells whoever it changes, then has the reminders look again at all of them
+    /// (`refreshRostersForOverrideUser`, `propagateShiftChangeForOverrides`). Without a teller,
+    /// the schedules' next hand-off tells it.
+    async fn tell_who_is_on_call<'a>(&self, overrides: impl Iterator<Item = &'a OverrideBefore>) {
+        let (Some(teller), Some(pool)) = (self.teller.get(), &self.pool) else {
             return;
         };
-        let (Ok(project), Ok(user)) = (Uuid::parse_str(project_id), Uuid::parse_str(user_id)) else {
-            return;
-        };
-        let schedules: Vec<Uuid> = match sqlx::query_scalar(
-            r#"SELECT DISTINCT "onCallDutyPolicyScheduleId" FROM "OnCallDutyPolicyScheduleLayerUser"
-               WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
-                 AND "onCallDutyPolicyScheduleId" IS NOT NULL"#,
-        )
-        .bind(project)
-        .bind(user)
-        .fetch_all(pool)
-        .await
-        {
-            Ok(schedules) => schedules,
-            Err(err) => {
-                tracing::error!("Error refreshing rosters after a user override change: {err}");
-                return;
+        let id = |text: &str| Uuid::parse_str(text).ok();
+        let mut by_project: BTreeMap<Uuid, OverriddenPeople> = BTreeMap::new();
+        for entry in overrides {
+            let (Some(project), Some(away)) = (id(&entry.project_id), id(&entry.away_user_id))
+            else {
+                continue;
+            };
+            let people = by_project.entry(project).or_default();
+            if !people.overridden.contains(&away) {
+                people.overridden.push(away);
             }
-        };
+            if let Some(cover) = entry.cover_user_id.as_deref().and_then(id) {
+                if !people.covers.contains(&cover) {
+                    people.covers.push(cover);
+                }
+            }
+        }
         let store = PgOnCallStore::new(
             pool.clone(),
             self.encryption_secret.clone(),
             self.previous_encryption_secret.clone(),
         );
-        for schedule in schedules {
-            if let Err(err) = refresh_one_schedule_roster(
-                pool,
-                &store,
-                &schedule.to_string(),
-                Utc::now(),
-                None,
-                "",
-                false,
-            )
-            .await
-            {
-                tracing::error!(
-                    "Error refreshing roster for schedule {schedule} after a user override change: {err}"
-                );
-            }
+        let host = self
+            .dashboard_url
+            .as_str()
+            .trim_end_matches("/dashboard")
+            .to_string();
+        for (project, people) in &by_project {
+            teller
+                .tell_overrides(&store, &host, *project, people, Utc::now())
+                .await;
         }
+    }
+
+    /// Posts an override's line to its policy's channels, opened by `author`: `say` is handed
+    /// the line as each workspace names its people.
+    async fn post_line(
+        &self,
+        entry: &OverrideBefore,
+        author: Option<&str>,
+        say: impl Fn(&OverrideLine<'_>, MomentText<'_>) -> MarkdownText + Send + Sync,
+    ) {
+        let (Some(teller), Some(pool)) = (self.teller.get(), &self.pool) else {
+            return;
+        };
+        let id = |text: &str| Uuid::parse_str(text).ok();
+        let (Some(project_id), Some(policy_id), Some(away)) = (
+            id(&entry.project_id),
+            entry.policy_id.as_deref().and_then(id),
+            id(&entry.away_user_id),
+        ) else {
+            return;
+        };
+        let people: Vec<Uuid> = std::iter::once(away)
+            .chain(entry.cover_user_id.as_deref().and_then(id))
+            .collect();
+        let (name, link) = self
+            .policy_of(&entry.project_id, &policy_id.to_string())
+            .await;
+        let policy = chat_text::policy(&name, &link, None);
+        let cover_not_joined = match &entry.cover_user_id {
+            Some(cover) => self.cover_not_joined(&entry.project_id, cover).await,
+            None => None,
+        };
+        teller
+            .channels()
+            .post_line(
+                pool,
+                PolicyLine {
+                    project_id,
+                    policy_id,
+                    kind: WorkspaceUpdateKind::Overrides,
+                    people: &people,
+                    author: author.and_then(id),
+                },
+                Utc::now(),
+                |names, moment| {
+                    let Some(person) = names.first() else {
+                        return MarkdownText::default();
+                    };
+                    let line = OverrideLine {
+                        policy: &policy,
+                        person,
+                        cover: names.get(1),
+                        cover_not_joined,
+                        from: entry.starts_at,
+                        until: entry.ends_at,
+                    };
+                    say(&line, moment)
+                },
+            )
+            .await;
     }
 
     /// A person, as the policy's feed names them.
     async fn person(&self, service: &PgService, user_id: &str, project_id: &str) -> MarkdownText {
         user_markdown(service, &self.dashboard_url, user_id, Some(project_id))
             .await
-            .unwrap_or_default()
+            .ok()
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| text_markdown(FEED_NOBODY_NAMED))
     }
 
     /// The policy's name and its page in the Dashboard.
     async fn policy_of(&self, project_id: &str, policy_id: &str) -> (String, String) {
         let name: Option<String> = match (&self.pool, Uuid::parse_str(policy_id)) {
-            (Some(pool), Ok(id)) => sqlx::query_scalar(
-                r#"SELECT "name" FROM "OnCallDutyPolicy" WHERE "_id" = $1"#,
-            )
-            .bind(id)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten(),
+            (Some(pool), Ok(id)) => {
+                sqlx::query_scalar(r#"SELECT "name" FROM "OnCallDutyPolicy" WHERE "_id" = $1"#)
+                    .bind(id)
+                    .fetch_optional(pool)
+                    .await
+                    .ok()
+                    .flatten()
+            }
             _ => None,
         };
         let link = self
@@ -1057,7 +1283,10 @@ impl UserOverrideHooks {
     /// until they join, and whether the invitation names them (`getCoverNotJoined`).
     async fn cover_not_joined(&self, project_id: &str, user_id: &str) -> Option<bool> {
         let pool = self.pool.as_ref()?;
-        let (project, user) = (Uuid::parse_str(project_id).ok()?, Uuid::parse_str(user_id).ok()?);
+        let (project, user) = (
+            Uuid::parse_str(project_id).ok()?,
+            Uuid::parse_str(user_id).ok()?,
+        );
         let (members, invited_name): (i64, Option<String>) = sqlx::query_as(
             r#"SELECT (SELECT COUNT(*) FROM "TeamMember" WHERE "projectId" = $1 AND "userId" = $2
                        AND "hasAcceptedInvitation" = true AND "deletedAt" IS NULL),
@@ -1116,7 +1345,10 @@ impl UserOverrideHooks {
                 &[m(cover), m(away)],
             ),
             Some(false) => md(
-                &["Nobody is paged in place of **", "** until they join the project."],
+                &[
+                    "Nobody is paged in place of **",
+                    "** until they join the project.",
+                ],
                 &[m(away)],
             ),
             None => MarkdownText::default(),
@@ -1124,17 +1356,34 @@ impl UserOverrideHooks {
         if spaced {
             // The add's words: two spaces before "to", and the sentence on after a space.
             md(
-                &["All alerts will be routed to **", "** from **", "**  to **", "**. ", ""],
+                &[
+                    "All alerts will be routed to **",
+                    "** from **",
+                    "**  to **",
+                    "**. ",
+                    "",
+                ],
                 &[m(cover), t(from), t(until), m(&not_joined)],
             )
         } else if not_joined.is_empty() {
             md(
-                &["All alerts will be routed to **", "** from **", "** to **", "**."],
+                &[
+                    "All alerts will be routed to **",
+                    "** from **",
+                    "** to **",
+                    "**.",
+                ],
                 &[m(cover), t(from), t(until)],
             )
         } else {
             md(
-                &["All alerts will be routed to **", "** from **", "** to **", "**. ", ""],
+                &[
+                    "All alerts will be routed to **",
+                    "** from **",
+                    "** to **",
+                    "**. ",
+                    "",
+                ],
                 &[m(cover), t(from), t(until), m(&not_joined)],
             )
         }
@@ -1163,34 +1412,28 @@ impl UserOverrideHooks {
         let _ = create_feed_item(service, ON_CALL_DUTY_POLICY_FEED, item).await;
     }
 
-    /// The policy's feed hears of an override added (`onCreateSuccess`).
-    async fn tell_added(&self, service: &PgService, created: &PgRow) {
-        let text = |column: &str| created.get(column).and_then(read_id);
-        let (Some(project_id), Some(policy_id), Some(away_id), Some(starts_at), Some(ends_at)) = (
-            text("projectId"),
-            text("onCallDutyPolicyId"),
-            text("overrideUserId"),
-            created.get("startsAt").and_then(moment_of),
-            created.get("endsAt").and_then(moment_of),
-        ) else {
+    /// The policy's feed and channels hear of an override added (`onCreateSuccess`).
+    async fn tell_added(&self, service: &PgService, added: &OverrideBefore, author: Option<&str>) {
+        let Some(policy_id) = added.policy_id.as_deref() else {
             return;
         };
-        let cover_id = text("routeAlertsToUserId");
-        let (policy_name, policy_link) = self.policy_of(&project_id, &policy_id).await;
-        let zones = self
-            .timezones_of(&[Some(away_id.as_str()), cover_id.as_deref()].into_iter().flatten().collect::<Vec<_>>())
-            .await;
-        let (from, until) = (Self::in_zones(starts_at, &zones), Self::in_zones(ends_at, &zones));
-        let away = self.person(service, &away_id, &project_id).await;
-        let cover = match &cover_id {
-            Some(cover_id) => Some(self.person(service, cover_id, &project_id).await),
+        let project_id = added.project_id.as_str();
+        let (policy_name, policy_link) = self.policy_of(project_id, policy_id).await;
+        let zones = self.timezones_of(&added.people()).await;
+        let (from, until) = (
+            Self::in_zones(added.starts_at, &zones),
+            Self::in_zones(added.ends_at, &zones),
+        );
+        let away = self.person(service, &added.away_user_id, project_id).await;
+        let cover = match &added.cover_user_id {
+            Some(cover) => Some(self.person(service, cover, project_id).await),
             None => None,
         };
         let what = self
             .what_it_does(
-                &project_id,
+                project_id,
                 &away,
-                cover_id.as_deref().zip(cover.as_ref()),
+                added.cover_user_id.as_deref().zip(cover.as_ref()),
                 (&from, &until),
                 true,
             )
@@ -1203,12 +1446,14 @@ impl UserOverrideHooks {
         );
         self.write_feed(
             service,
-            (&project_id, &policy_id),
+            (project_id, policy_id),
             "UserOverrideAdded",
             markdown,
-            text("createdByUserId").as_deref(),
+            author,
         )
         .await;
+        self.post_line(added, author, chat_text::override_added)
+            .await;
     }
 }
 
@@ -1235,7 +1480,11 @@ impl ModelHooks for UserOverrideHooks {
         create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         let data = &create_by.data;
-        let policy = read_consistent(data, &["onCallDutyPolicyId", "onCallDutyPolicy"], "On-Call Policy")?;
+        let policy = read_consistent(
+            data,
+            &["onCallDutyPolicyId", "onCallDutyPolicy"],
+            "On-Call Policy",
+        )?;
         if policy.is_none() {
             check_global_override_access(&create_by.props, Write::Create)?;
         }
@@ -1269,8 +1518,12 @@ impl ModelHooks for UserOverrideHooks {
     ) -> Result<(), DbError> {
         let data = &on_create.create_by.data;
         let props = &on_create.create_by.props;
-        let policy = read_consistent(data, &["onCallDutyPolicyId", "onCallDutyPolicy"], "On-Call Policy")?
-            .map(|id| id.to_lowercase());
+        let policy = read_consistent(
+            data,
+            &["onCallDutyPolicyId", "onCallDutyPolicy"],
+            "On-Call Policy",
+        )?
+        .map(|id| id.to_lowercase());
         let (away, cover) = people_of_write(data)?;
         let candidate = OverridePeople {
             id: None,
@@ -1300,6 +1553,7 @@ impl ModelHooks for UserOverrideHooks {
             data.get("startsAt").and_then(moment_of),
             data.get("endsAt").and_then(moment_of),
         ) {
+            let times = TimesHeld::take(Some(pool), [project.clone()]).await?;
             refuse_overlap(
                 pool,
                 &OverrideTimes {
@@ -1313,24 +1567,27 @@ impl ModelHooks for UserOverrideHooks {
                 props,
             )
             .await?;
+            on_create.carry_forward = CarryForward::new(times);
         }
         Ok(())
     }
 
-    /// An override added: told in its policy's feed, and the rosters of the person away worked
-    /// out again at once.
+    /// An override added: told in its policy's feed and channels, and who is on call worked out
+    /// again at once.
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
-        _on_create: &mut OnCreate,
+        on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
-        self.tell_added(ctx.service, &created).await;
-        if let (Some(project), Some(away)) = (
-            created.get("projectId").and_then(read_id),
-            created.get("overrideUserId").and_then(read_id),
-        ) {
-            self.refresh_rosters_of(&project, &away).await;
+        if let Some(times) = on_create.carry_forward.take::<TimesHeld>() {
+            times.release().await;
+        }
+        if let Some(added) = before_of(&created) {
+            let author = created.get("createdByUserId").and_then(read_id);
+            self.tell_added(ctx.service, &added, author.as_deref())
+                .await;
+            self.tell_who_is_on_call(std::iter::once(&added)).await;
         }
         Ok(created)
     }
@@ -1343,10 +1600,25 @@ impl ModelHooks for UserOverrideHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        let rows = ctx
+        let read = columns(&BEFORE_COLUMNS);
+        let mut rows = ctx
             .service
-            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &columns(&BEFORE_COLUMNS))
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &read)
             .await?;
+        // A time is moved with the project's override times held, read again under the hold.
+        let moves = TimesChange::of(&update_by.data);
+        let mut times = TimesHeld::default();
+        if moves.starts_at.is_some() || moves.ends_at.is_some() {
+            let projects: Vec<String> = rows
+                .iter()
+                .filter_map(|row| row.get("projectId").and_then(read_id))
+                .collect();
+            times = TimesHeld::take(self.pool.as_ref(), projects).await?;
+            rows = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &read)
+                .await?;
+        }
         if rows
             .iter()
             .any(|row| row.get("onCallDutyPolicyId").and_then(read_id).is_none())
@@ -1373,15 +1645,19 @@ impl ModelHooks for UserOverrideHooks {
         )
         .await?;
         let before: Vec<OverrideBefore> = rows.iter().filter_map(before_of).collect();
-        self.check_edit(&mut update_by, &before, sent_cover.as_deref()).await?;
+        self.check_edit(&mut update_by, &before, sent_cover.as_deref())
+            .await?;
         Ok(OnUpdate::with_carry_forward(
             update_by,
-            CarryForward::new(OverridesBefore(before)),
+            CarryForward::new(OverridesBefore {
+                rows: before,
+                times,
+            }),
         ))
     }
 
-    /// An override edited: told in its policy's feed, what changed of it, and the rosters of the
-    /// person away worked out again at once.
+    /// An override edited: told in its policy's feed and channels, and who is on call worked out
+    /// again at once - in the schedules of whoever was away before it too.
     async fn on_update_success(
         &self,
         ctx: HookContext<'_>,
@@ -1390,41 +1666,34 @@ impl ModelHooks for UserOverrideHooks {
     ) -> Result<(), DbError> {
         let before = on_update
             .carry_forward
-            .get::<OverridesBefore>()
-            .cloned()
+            .take::<OverridesBefore>()
             .unwrap_or_default();
-        let mut refreshed: HashSet<(String, String)> = HashSet::new();
-        for entry in &before.0 {
-            if refreshed.insert((entry.project_id.clone(), entry.away_user_id.clone())) {
-                self.refresh_rosters_of(&entry.project_id, &entry.away_user_id)
-                    .await;
-            }
-        }
+        before.times.release().await;
         let author = on_update.update_by.props.user_id.clone();
+        let read = columns(&BEFORE_COLUMNS);
+        let mut named = before.rows.clone();
         for id in updated_ids {
             let Some(after) = ctx
                 .service
-                .find_one_by_id(ctx.table, *id, Some(&columns(&BEFORE_COLUMNS)), &InteractionProps::root())
+                .find_one_by_id(ctx.table, *id, Some(&read), &InteractionProps::root())
                 .await?
                 .as_ref()
                 .and_then(before_of)
             else {
                 continue;
             };
-            if refreshed.insert((after.project_id.clone(), after.away_user_id.clone())) {
-                self.refresh_rosters_of(&after.project_id, &after.away_user_id)
-                    .await;
-            }
-            if let Some(was) = before.0.iter().find(|entry| entry.id == *id) {
+            if let Some(was) = before.rows.iter().find(|entry| entry.id == *id) {
                 self.tell_changed(ctx.service, was, &after, author.as_deref())
                     .await;
             }
+            named.push(after);
         }
+        self.tell_who_is_on_call(named.iter()).await;
         Ok(())
     }
 
     /// A delete is held to the overrides it removes as they are now: a global one takes a grant
-    /// over the whole project, and the team rule. Each is told in its policy's feed.
+    /// over the whole project, and the team rule.
     async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,
@@ -1458,36 +1727,35 @@ impl ModelHooks for UserOverrideHooks {
             },
         )
         .await?;
-        let before: Vec<OverrideBefore> = rows.iter().filter_map(before_of).collect();
-        let author = delete_by.props.user_id.clone();
-        for entry in &before {
-            self.tell_removed(ctx.service, entry, author.as_deref()).await;
-        }
         Ok(OnDelete::with_carry_forward(
             delete_by,
-            CarryForward::new(OverridesBefore(before)),
+            CarryForward::new(OverridesBefore {
+                rows: rows.iter().filter_map(before_of).collect(),
+                times: TimesHeld::default(),
+            }),
         ))
     }
 
-    /// The rosters of the people whose overrides were removed, worked out again at once.
+    /// The overrides removed: each told in its policy's feed and channels, and who is on call
+    /// worked out again at once.
     async fn on_delete_success(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_delete: &mut OnDelete,
-        _deleted_ids: &[Uuid],
+        deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        let before = on_delete
+        let mut removed = on_delete
             .carry_forward
-            .get::<OverridesBefore>()
-            .cloned()
-            .unwrap_or_default();
-        let mut refreshed: HashSet<(String, String)> = HashSet::new();
-        for entry in &before.0 {
-            if refreshed.insert((entry.project_id.clone(), entry.away_user_id.clone())) {
-                self.refresh_rosters_of(&entry.project_id, &entry.away_user_id)
-                    .await;
-            }
+            .take::<OverridesBefore>()
+            .unwrap_or_default()
+            .rows;
+        removed.retain(|entry| deleted_ids.contains(&entry.id));
+        let author = on_delete.delete_by.props.user_id.clone();
+        for entry in &removed {
+            self.tell_removed(ctx.service, entry, author.as_deref())
+                .await;
         }
+        self.tell_who_is_on_call(removed.iter()).await;
         Ok(())
     }
 }
@@ -1529,7 +1797,8 @@ impl UserOverrideHooks {
             if cover.is_some_and(|cover| cover.eq_ignore_ascii_case(&row.away_user_id)) {
                 return refuse(COVERS_THEMSELVES);
             }
-            if let (Some(pool), true) = (&self.pool, adds_time((row.starts_at, row.ends_at), next)) {
+            if let (Some(pool), true) = (&self.pool, adds_time((row.starts_at, row.ends_at), next))
+            {
                 refuse_overlap(
                     pool,
                     &OverrideTimes {
@@ -1551,7 +1820,11 @@ impl UserOverrideHooks {
             };
             let unchanged = !rows.is_empty()
                 && rows.iter().all(|row| {
-                    let saved = if key == "startsAt" { row.starts_at } else { row.ends_at };
+                    let saved = if key == "startsAt" {
+                        row.starts_at
+                    } else {
+                        row.ends_at
+                    };
                     is_same_minute(sent, saved)
                 });
             if unchanged {
@@ -1561,7 +1834,8 @@ impl UserOverrideHooks {
         Ok(())
     }
 
-    /// The policy's feed hears what an edit changed of an override (`addChangedFeedItem`).
+    /// The policy's feed and channels hear what an edit changed of an override
+    /// (`addChangedFeedItem`).
     async fn tell_changed(
         &self,
         service: &PgService,
@@ -1582,9 +1856,8 @@ impl UserOverrideHooks {
         let (policy_name, policy_link) = self.policy_of(project_id, policy_id).await;
         let zones = self
             .timezones_of(
-                &[Some(before.away_user_id.as_str()), after.cover_user_id.as_deref()]
-                    .into_iter()
-                    .flatten()
+                &std::iter::once(before.away_user_id.as_str())
+                    .chain(after.cover_user_id.as_deref())
                     .collect::<Vec<_>>(),
             )
             .await;
@@ -1613,7 +1886,10 @@ impl UserOverrideHooks {
                     let was = self.person(service, was, project_id).await;
                     md(&["who covers (it was **", "**)"], &[m(&was)])
                 }
-                None => md(&["who covers (it was the next person in the rotation)"], &[]),
+                None => md(
+                    &["who covers (it was the next person in the rotation)"],
+                    &[],
+                ),
             });
         }
         if start_changed {
@@ -1640,10 +1916,18 @@ impl UserOverrideHooks {
             author,
         )
         .await;
+        // The channels hear the override as it is now; what it was stays in the feed.
+        self.post_line(after, author, chat_text::override_changed)
+            .await;
     }
 
-    /// The policy's feed hears of an override removed (`onBeforeDelete`).
-    async fn tell_removed(&self, service: &PgService, before: &OverrideBefore, author: Option<&str>) {
+    /// The policy's feed and channels hear of an override removed.
+    async fn tell_removed(
+        &self,
+        service: &PgService,
+        before: &OverrideBefore,
+        author: Option<&str>,
+    ) {
         let Some(policy_id) = before.policy_id.as_deref() else {
             return;
         };
@@ -1663,6 +1947,10 @@ impl UserOverrideHooks {
             markdown,
             author,
         )
+        .await;
+        self.post_line(before, author, |line, _| {
+            chat_text::override_removed(line.policy, line.person)
+        })
         .await;
     }
 }
@@ -1698,15 +1986,38 @@ mod tests {
         let under_way = (at(11, 0, 0), at(13, 0, 0));
         let later = (at(14, 0, 0), at(15, 0, 0));
         let over = (at(9, 0, 0), at(10, 0, 0));
-        let change = |starts_at: Option<DateTime<Utc>>, ends_at: Option<DateTime<Utc>>| TimesChange { starts_at, ends_at };
-        assert_eq!(edit_refusal(over, change(None, Some(at(16, 0, 0))), now), Some(USER_OVERRIDE_ENDED_REFUSAL));
-        assert_eq!(edit_refusal(under_way, change(Some(at(12, 30, 0)), None), now), Some(USER_OVERRIDE_STARTED_REFUSAL));
+        let change = |starts_at: Option<DateTime<Utc>>, ends_at: Option<DateTime<Utc>>| {
+            TimesChange { starts_at, ends_at }
+        };
+        assert_eq!(
+            edit_refusal(over, change(None, Some(at(16, 0, 0))), now),
+            Some(USER_OVERRIDE_ENDED_REFUSAL)
+        );
+        assert_eq!(
+            edit_refusal(under_way, change(Some(at(12, 30, 0)), None), now),
+            Some(USER_OVERRIDE_STARTED_REFUSAL)
+        );
         // The start sent back within its minute is no move.
-        assert_eq!(edit_refusal(under_way, change(Some(at(11, 0, 40)), None), now), None);
-        assert_eq!(edit_refusal(later, change(Some(at(11, 59, 0)), None), now), Some(USER_OVERRIDE_START_IN_PAST_REFUSAL));
-        assert_eq!(edit_refusal(later, change(Some(at(12, 0, 0)), None), now), None);
-        assert_eq!(edit_refusal(under_way, change(None, Some(at(11, 30, 0))), now), Some(USER_OVERRIDE_END_IN_PAST_REFUSAL));
-        assert_eq!(edit_refusal(under_way, change(None, Some(at(12, 0, 0))), now), None);
+        assert_eq!(
+            edit_refusal(under_way, change(Some(at(11, 0, 40)), None), now),
+            None
+        );
+        assert_eq!(
+            edit_refusal(later, change(Some(at(11, 59, 0)), None), now),
+            Some(USER_OVERRIDE_START_IN_PAST_REFUSAL)
+        );
+        assert_eq!(
+            edit_refusal(later, change(Some(at(12, 0, 0)), None), now),
+            None
+        );
+        assert_eq!(
+            edit_refusal(under_way, change(None, Some(at(11, 30, 0))), now),
+            Some(USER_OVERRIDE_END_IN_PAST_REFUSAL)
+        );
+        assert_eq!(
+            edit_refusal(under_way, change(None, Some(at(12, 0, 0))), now),
+            None
+        );
     }
 
     #[test]
@@ -1724,7 +2035,8 @@ mod tests {
     fn a_global_override_takes_a_grant_over_the_whole_project() -> Result<(), DbError> {
         let project = "11111111-1111-4111-8111-111111111111";
         let props_with = |rows: Vec<UserPermission>| {
-            let mut props = InteractionProps::for_user("22222222-2222-4222-8222-222222222222", Some(project));
+            let mut props =
+                InteractionProps::for_user("22222222-2222-4222-8222-222222222222", Some(project));
             props.user_tenant_access_permission.insert(
                 project.to_string(),
                 ou_db_pg::UserTenantAccessPermission {
@@ -1734,7 +2046,9 @@ mod tests {
             );
             props
         };
-        let wide = props_with(vec![UserPermission::allow("CreateOnCallDutyPolicyUserOverride")]);
+        let wide = props_with(vec![UserPermission::allow(
+            "CreateOnCallDutyPolicyUserOverride",
+        )]);
         assert!(may_change_global(&wide, Write::Create)?);
         let mut labelled = UserPermission::allow("CreateOnCallDutyPolicyUserOverride");
         labelled.label_ids = vec!["33333333-3333-4333-8333-333333333333".to_string()];
@@ -1742,7 +2056,9 @@ mod tests {
         assert!(!may_change_global(&narrow, Write::Create)?);
         assert_eq!(
             check_global_override_access(&narrow, Write::Delete),
-            Err(DbError::NotAuthorized(GLOBAL_USER_OVERRIDE_DELETE_REFUSAL.to_string()))
+            Err(DbError::NotAuthorized(
+                GLOBAL_USER_OVERRIDE_DELETE_REFUSAL.to_string()
+            ))
         );
         Ok(())
     }

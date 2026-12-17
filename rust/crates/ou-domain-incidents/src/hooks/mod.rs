@@ -19,7 +19,7 @@ mod public_notes;
 mod records;
 mod shift_reminder_logs;
 mod state_lists;
-mod user_overrides;
+pub(crate) mod user_overrides;
 
 pub use calendar_feeds::CALENDAR_FEEDS_FROM_THE_API_MESSAGE;
 pub(crate) use feeds::{enqueue_episode_members_added_post, sync_episode_after_member_change};
@@ -43,14 +43,15 @@ pub use shift_reminder_logs::SHIFT_REMINDER_LOGS_WORKER_ONLY_MESSAGE;
 pub use user_overrides::{
     GLOBAL_USER_OVERRIDE_ADD_REFUSAL, GLOBAL_USER_OVERRIDE_DELETE_REFUSAL,
     GLOBAL_USER_OVERRIDE_EDIT_REFUSAL, USER_OVERRIDE_CONFLICT_WHAT_TO_DO,
-    USER_OVERRIDE_ENDED_REFUSAL, USER_OVERRIDE_END_IN_PAST_REFUSAL,
-    USER_OVERRIDE_STARTED_REFUSAL, USER_OVERRIDE_START_IN_PAST_REFUSAL,
-    USER_OVERRIDE_TEAM_AWAY_REFUSAL, USER_OVERRIDE_TEAM_COVER_REFUSAL,
-    USER_OVERRIDE_TEAM_DELETE_REFUSAL, USER_OVERRIDE_TEAM_EDIT_REFUSAL,
-    USER_OVERRIDE_TEAM_NO_TEAM_REFUSAL, USER_OVERRIDE_TEAM_PERMISSION,
+    USER_OVERRIDE_ENDED_REFUSAL, USER_OVERRIDE_END_IN_PAST_REFUSAL, USER_OVERRIDE_STARTED_REFUSAL,
+    USER_OVERRIDE_START_IN_PAST_REFUSAL, USER_OVERRIDE_TEAM_AWAY_REFUSAL,
+    USER_OVERRIDE_TEAM_COVER_REFUSAL, USER_OVERRIDE_TEAM_DELETE_REFUSAL,
+    USER_OVERRIDE_TEAM_EDIT_REFUSAL, USER_OVERRIDE_TEAM_NO_TEAM_REFUSAL,
+    USER_OVERRIDE_TEAM_PERMISSION,
 };
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
+use crate::policy_runs::schedule_roster::ScheduleChangeTellerRelay;
 use ou_db_pg::{DbError, HookContext, HookRegistryError, InteractionProps, PgHookRegistry, PgRow};
 use ou_model_hooks::js;
 use ou_model_hooks::DashboardUrl;
@@ -93,6 +94,8 @@ pub struct IncidentsHookDeps {
     pub previous_encryption_secret: Option<String>,
     /// Where the Dashboard is, for the links the on-call feed entries hold.
     pub dashboard_url: DashboardUrl,
+    /// What tells a change of who is on call at once, once the server hands it over.
+    pub schedule_change_teller: ScheduleChangeTellerRelay,
     /// Optional live collaborative postmortem Markdown reader (e.g. Yjs state + edit log).
     pub postmortem_markdown_reader: Option<PostmortemMarkdownReader>,
     /// The project's AI service, once the server hands it over. A new incident's or alert's
@@ -122,6 +125,7 @@ impl IncidentsHookDeps {
             encryption_secret: String::new(),
             previous_encryption_secret: None,
             dashboard_url: DashboardUrl::default(),
+            schedule_change_teller: ScheduleChangeTellerRelay::default(),
             postmortem_markdown_reader: None,
             project_llm: ou_ai::ProjectLlmRelay::new(),
         }
@@ -153,6 +157,13 @@ impl IncidentsHookDeps {
     #[must_use]
     pub fn with_dashboard_url(mut self, dashboard_url: DashboardUrl) -> Self {
         self.dashboard_url = dashboard_url;
+        self
+    }
+
+    /// These deps, telling a change of who is on call through the teller `relay` holds.
+    #[must_use]
+    pub fn with_schedule_change_teller(mut self, relay: ScheduleChangeTellerRelay) -> Self {
+        self.schedule_change_teller = relay;
         self
     }
 

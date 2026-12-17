@@ -5272,9 +5272,9 @@ impl IncidentsDomainState {
     /// people, its shift version and its reminders (`ScheduleLayersSave`, step 6).
     pub fn set_schedule_change_teller(
         &self,
-        teller: crate::policy_runs::schedule_roster::ScheduleChangeTeller,
+        teller: impl Into<Arc<crate::policy_runs::schedule_roster::ScheduleChangeTeller>>,
     ) {
-        *self.schedule_change_teller.write() = Some(Arc::new(teller));
+        *self.schedule_change_teller.write() = Some(teller.into());
     }
 
     /// What tells a save of a schedule's layers at once, when the server gave one.

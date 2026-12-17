@@ -9,9 +9,12 @@
 
 use crate::policy_runs::chat_text::{MomentText, NotPagedBecause, NotPagedPerson};
 use chrono::{DateTime, Utc};
-use ou_db_pg::workspace_messaging::{WorkspaceMention, WorkspaceMessaging, WorkspaceType};
+use ou_db_pg::workspace_messaging::{
+    WorkspaceEventType, WorkspaceMention, WorkspaceMessage, WorkspaceMessaging, WorkspaceRecord,
+    WorkspaceType, WorkspaceUpdateKind,
+};
 use ou_db_pg::PgService;
-use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_markdown::{lead_with_author, FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{
     display_name, member_name, pending_invitee_name, text_markdown, user_markdown, user_name_parts,
     FEED_NOBODY_NAMED,
@@ -19,6 +22,7 @@ use ou_model_hooks::feed::{
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::{workspace_message_time, workspace_people};
 use ou_workers::ExecutorDeps;
+use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -130,6 +134,100 @@ impl PolicyChannels {
                 FeedMarkdown::template(&["**", "**"], &[MarkdownArg::Text(&name)])
             },
             because,
+        }
+    }
+}
+
+/// A line about a policy that names people, for the channels whose rules want it.
+#[derive(Debug, Clone, Copy)]
+pub struct PolicyLine<'a> {
+    /// The project.
+    pub project_id: Uuid,
+    /// The policy.
+    pub policy_id: Uuid,
+    /// What the line is, for the rules that choose the updates they post.
+    pub kind: WorkspaceUpdateKind,
+    /// Whom it names.
+    pub people: &'a [Uuid],
+    /// Who made the change it says, whose name opens it.
+    pub author: Option<Uuid>,
+}
+
+impl PolicyChannels {
+    /// Posts `line` to its policy's channels, as each workspace reads it
+    /// (`OnCallChatByWorkspace.write`): `say` is handed the names of the line's people, in
+    /// their order, and how a moment reads there.
+    pub async fn post_line(
+        &self,
+        pool: &PgPool,
+        line: PolicyLine<'_>,
+        now: DateTime<Utc>,
+        say: impl Fn(&[MarkdownText], MomentText<'_>) -> MarkdownText + Send + Sync,
+    ) {
+        let project = line.project_id.to_string();
+        let workspaces = self.workspaces.connected_workspaces(&project).await;
+        if workspaces.is_empty() {
+            return;
+        }
+        let zone = policy_timezone(pool, line.policy_id).await;
+        let mut written = Vec::with_capacity(workspaces.len() + 1);
+        for workspace in std::iter::once(None).chain(workspaces.into_iter().map(Some)) {
+            let mut names = Vec::with_capacity(line.people.len() + 1);
+            for user_id in line.people.iter().chain(line.author.iter()) {
+                names.push(match workspace {
+                    Some(workspace) => self.person_in(workspace, line.project_id, *user_id).await.0,
+                    None => self.name_in_feed(line.project_id, *user_id).await,
+                });
+            }
+            let (people, author) = names.split_at(line.people.len());
+            let says = with_moments_in(workspace, zone.as_deref(), now, |moment| {
+                say(people, moment)
+            });
+            let author = author.first().map(MarkdownText::as_str).unwrap_or_default();
+            written.push((workspace, lead_with_author(author, says.as_str())));
+        }
+        let anywhere = written
+            .iter()
+            .find(|(workspace, _)| workspace.is_none())
+            .map(|(_, says)| says.clone())
+            .unwrap_or_default();
+        let mut message = WorkspaceMessage::new(
+            WorkspaceRecord::new(
+                project,
+                WorkspaceEventType::OnCallDutyPolicy,
+                line.policy_id.to_string(),
+            ),
+            anywhere,
+        );
+        message.update_kinds = Some(vec![line.kind]);
+        message.markdown_by_workspace_type = written
+            .into_iter()
+            .filter_map(|(workspace, says)| Some((workspace?, says)))
+            .collect();
+        self.workspaces.post_message(&message).await;
+    }
+}
+
+/// The zone the schedules a policy pages set their hand-offs in, when it is one for all of them
+/// (`OnCallChatByWorkspace.getPolicyTimezone`).
+async fn policy_timezone(pool: &PgPool, policy_id: Uuid) -> Option<String> {
+    let zones: Result<Vec<String>, sqlx::Error> = sqlx::query_scalar(
+        r#"SELECT DISTINCT COALESCE(NULLIF(s."timezone", ''), 'UTC')
+           FROM "OnCallDutyPolicyEscalationRuleSchedule" r
+           JOIN "OnCallDutyPolicySchedule" s ON s."_id" = r."onCallDutyPolicyScheduleId"
+           WHERE r."onCallDutyPolicyId" = $1 AND r."deletedAt" IS NULL AND s."deletedAt" IS NULL"#,
+    )
+    .bind(policy_id)
+    .fetch_all(pool)
+    .await;
+    match zones {
+        Ok(zones) => match zones.as_slice() {
+            [zone] => Some(zone.clone()),
+            _ => None,
+        },
+        Err(error) => {
+            tracing::warn!(%policy_id, %error, "Could not read the zone of an on-call policy's schedules");
+            None
         }
     }
 }

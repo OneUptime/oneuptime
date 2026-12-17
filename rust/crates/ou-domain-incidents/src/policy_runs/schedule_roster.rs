@@ -3,6 +3,7 @@
 //! (`#14414` Finding 7, `#14417` Finding 1, `#14397` Finding 4).
 
 use crate::escalation::schedule_layer_inputs;
+use crate::policy_runs::chat_people::PolicyChannels;
 use crate::policy_runs::schedule_handoff::{
     single_attached_policy_id, tell_schedule_handoff, HandoffDeps, HandoffTurn, StoredRoster,
 };
@@ -20,7 +21,7 @@ use ou_workers::user_notifications::UserNotificationService;
 use serde_json::{json, Map};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
 
 /// Job name for refreshing on-call schedule rosters & handoffs.
@@ -386,6 +387,96 @@ impl ScheduleChangeTeller {
             channels: &self.channels,
         };
         tell_layer_change(&handoff, Some(project_id), schedule_id, user_ids, now).await;
+    }
+
+    /// The policies' feeds and channels it tells.
+    pub fn channels(&self) -> &PolicyChannels {
+        &self.channels
+    }
+
+    /// Tells a write of user overrides once it is saved (Node's
+    /// `refreshRostersForOverrideUser` and `propagateShiftChangeForOverrides`): the roster of
+    /// every schedule somebody overridden is in is worked out again and its people told, then
+    /// those schedules' shift version moves on and the reminders look again at their people and
+    /// at everyone the overrides name. Never fails: what goes wrong is logged.
+    pub async fn tell_overrides(
+        &self,
+        oncall_store: &dyn OnCallStore,
+        public_base_url: &str,
+        project_id: Uuid,
+        people: &OverriddenPeople,
+        now: DateTime<Utc>,
+    ) {
+        let schedules: Vec<Uuid> = match sqlx::query_scalar(
+            r#"SELECT DISTINCT "onCallDutyPolicyScheduleId" FROM "OnCallDutyPolicyScheduleLayerUser"
+               WHERE "projectId" = $1 AND "userId" = ANY($2) AND "deletedAt" IS NULL
+                 AND "onCallDutyPolicyScheduleId" IS NOT NULL"#,
+        )
+        .bind(project_id)
+        .bind(&people.overridden)
+        .fetch_all(&self.pool)
+        .await
+        {
+            Ok(schedules) => schedules,
+            Err(err) => {
+                tracing::error!(%project_id, error = %err, "Could not read the schedules a user override changes (best-effort)");
+                return;
+            }
+        };
+        let handoff = HandoffDeps {
+            pool: &self.pool,
+            oncall_store,
+            notifications: &self.notifications,
+            public_base_url,
+            locks: &self.locks,
+            channels: &self.channels,
+        };
+        for schedule_id in &schedules {
+            if let Err(err) = refresh_one_schedule_roster(&handoff, *schedule_id, now).await {
+                tracing::error!(%schedule_id, error = %err, "Error refreshing the roster of an on-call schedule after a user override change (best-effort)");
+            }
+        }
+        let reminders = ShiftReminderDeps {
+            pool: &self.pool,
+            oncall_store,
+            notifications: &self.notifications,
+            public_base_url,
+            cache: None,
+        };
+        let everyone: Vec<Uuid> = people
+            .overridden
+            .iter()
+            .chain(&people.covers)
+            .copied()
+            .collect();
+        propagate_shift_config_change(&reminders, &schedules, Some(project_id), &everyone, now)
+            .await;
+    }
+}
+
+/// The people a write of user overrides names, as they were before it and as they are after.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OverriddenPeople {
+    /// Who is away.
+    pub overridden: Vec<Uuid>,
+    /// Who covers for them.
+    pub covers: Vec<Uuid>,
+}
+
+/// Where the app puts its [`ScheduleChangeTeller`] once it is built: the hooks that tell
+/// through it are registered before there is one.
+#[derive(Debug, Clone, Default)]
+pub struct ScheduleChangeTellerRelay(Arc<OnceLock<Arc<ScheduleChangeTeller>>>);
+
+impl ScheduleChangeTellerRelay {
+    /// Puts `teller` here; `false` when one was put here before, which stays.
+    pub fn fill(&self, teller: Arc<ScheduleChangeTeller>) -> bool {
+        self.0.set(teller).is_ok()
+    }
+
+    /// The teller, once there is one.
+    pub fn get(&self) -> Option<&ScheduleChangeTeller> {
+        self.0.get().map(Arc::as_ref)
     }
 }
 

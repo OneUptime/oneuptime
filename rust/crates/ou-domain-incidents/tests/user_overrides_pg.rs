@@ -204,10 +204,17 @@ impl World {
         let response = self.app.clone().oneshot(request).await?;
         let status = response.status();
         let bytes = response.into_body().collect().await?.to_bytes();
-        Ok((status, serde_json::from_slice(&bytes).unwrap_or(Value::Null)))
+        Ok((
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        ))
     }
 
-    async fn add(&self, who: &str, body: Value) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    async fn add(
+        &self,
+        who: &str,
+        body: Value,
+    ) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
         self.send(Method::POST, PATH, who, Some(body)).await
     }
 
@@ -269,20 +276,41 @@ fn hours(from: i64, to: i64) -> (DateTime<Utc>, DateTime<Utc>) {
 #[tokio::test]
 async fn an_override_names_who_is_away_a_start_before_its_end_and_another_cover() -> TestResult {
     let w = ou_testkit::or_skip!(world().await?);
-    let (status, answer) = w.add("owner", body(ADA, Some(BO), hours(2, 1), false)).await?;
-    assert_eq!((status, message(&answer)), (StatusCode::BAD_REQUEST, "Start time must be before end time"));
-    let (status, answer) = w.add("owner", body(ADA, Some(ADA), hours(1, 2), false)).await?;
+    let (status, answer) = w
+        .add("owner", body(ADA, Some(BO), hours(2, 1), false))
+        .await?;
     assert_eq!(
         (status, message(&answer)),
-        (StatusCode::BAD_REQUEST, "Override user and route alerts to user cannot be the same")
+        (
+            StatusCode::BAD_REQUEST,
+            "Start time must be before end time"
+        )
+    );
+    let (status, answer) = w
+        .add("owner", body(ADA, Some(ADA), hours(1, 2), false))
+        .await?;
+    assert_eq!(
+        (status, message(&answer)),
+        (
+            StatusCode::BAD_REQUEST,
+            "Override user and route alerts to user cannot be the same"
+        )
     );
     let mut no_one = body(ADA, None, hours(1, 2), false);
-    no_one["data"].as_object_mut().ok_or("not an object")?.remove("overrideUserId");
+    no_one["data"]
+        .as_object_mut()
+        .ok_or("not an object")?
+        .remove("overrideUserId");
     let (status, answer) = w.add("owner", no_one).await?;
-    assert_eq!((status, message(&answer)), (StatusCode::BAD_REQUEST, "Override user is required"));
+    assert_eq!(
+        (status, message(&answer)),
+        (StatusCode::BAD_REQUEST, "Override user is required")
+    );
     assert!(w.policy_feed().await?.is_empty());
 
-    let (status, answer) = w.add("owner", body(ADA, Some(BO), hours(1, 2), false)).await?;
+    let (status, answer) = w
+        .add("owner", body(ADA, Some(BO), hours(1, 2), false))
+        .await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let feed = w.policy_feed().await?;
     assert_eq!(feed.len(), 1, "{feed:?}");
@@ -300,9 +328,13 @@ async fn an_override_names_who_is_away_a_start_before_its_end_and_another_cover(
 #[tokio::test]
 async fn one_person_s_overrides_in_one_scope_may_not_overlap() -> TestResult {
     let w = ou_testkit::or_skip!(world().await?);
-    let (status, answer) = w.add("owner", body(ADA, Some(BO), hours(1, 3), false)).await?;
+    let (status, answer) = w
+        .add("owner", body(ADA, Some(BO), hours(1, 3), false))
+        .await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    let (status, answer) = w.add("owner", body(ADA, Some(CY), hours(2, 4), false)).await?;
+    let (status, answer) = w
+        .add("owner", body(ADA, Some(CY), hours(2, 4), false))
+        .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
     let refusal = message(&answer);
     assert!(
@@ -311,13 +343,18 @@ async fn one_person_s_overrides_in_one_scope_may_not_overlap() -> TestResult {
         "{refusal}"
     );
     // Back to back is no overlap, and a global override is another scope.
-    let (status, answer) = w.add("owner", body(ADA, Some(CY), hours(3, 4), false)).await?;
+    let (status, answer) = w
+        .add("owner", body(ADA, Some(CY), hours(3, 4), false))
+        .await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let (status, answer) = w.add("owner", body(ADA, None, hours(2, 4), true)).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let (status, answer) = w.add("owner", body(ADA, None, hours(3, 5), true)).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
-    assert!(message(&answer).contains("is already away on every policy from "), "{answer}");
+    assert!(
+        message(&answer).contains("is already away on every policy from "),
+        "{answer}"
+    );
     Ok(())
 }
 
@@ -327,18 +364,49 @@ async fn a_team_manager_reaches_the_people_of_their_own_team_only() -> TestResul
     let (status, answer) = w.add("bo", body(ADA, Some(BO), hours(1, 2), false)).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let (status, answer) = w.add("bo", body(CY, None, hours(1, 2), false)).await?;
-    assert_eq!((status, message(&answer)), (StatusCode::UNPROCESSABLE_ENTITY, USER_OVERRIDE_TEAM_AWAY_REFUSAL));
+    assert_eq!(
+        (status, message(&answer)),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            USER_OVERRIDE_TEAM_AWAY_REFUSAL
+        )
+    );
     let (status, answer) = w.add("bo", body(ADA, Some(CY), hours(3, 4), false)).await?;
-    assert_eq!((status, message(&answer)), (StatusCode::UNPROCESSABLE_ENTITY, USER_OVERRIDE_TEAM_COVER_REFUSAL));
+    assert_eq!(
+        (status, message(&answer)),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            USER_OVERRIDE_TEAM_COVER_REFUSAL
+        )
+    );
 
     // An override the owner gave Cy is not Bo's to change or remove.
     let cys = w.saved(CY, Some(OWNER), hours(5, 6)).await?;
     let (status, answer) = w
-        .send(Method::PUT, &format!("{PATH}/{cys}"), "bo", Some(json!({"data": {"routeAlertsToUserId": BO}})))
+        .send(
+            Method::PUT,
+            &format!("{PATH}/{cys}"),
+            "bo",
+            Some(json!({"data": {"routeAlertsToUserId": BO}})),
+        )
         .await?;
-    assert_eq!((status, message(&answer)), (StatusCode::UNPROCESSABLE_ENTITY, USER_OVERRIDE_TEAM_EDIT_REFUSAL));
-    let (status, answer) = w.send(Method::DELETE, &format!("{PATH}/{cys}"), "bo", None).await?;
-    assert_eq!((status, message(&answer)), (StatusCode::UNPROCESSABLE_ENTITY, USER_OVERRIDE_TEAM_DELETE_REFUSAL));
+    assert_eq!(
+        (status, message(&answer)),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            USER_OVERRIDE_TEAM_EDIT_REFUSAL
+        )
+    );
+    let (status, answer) = w
+        .send(Method::DELETE, &format!("{PATH}/{cys}"), "bo", None)
+        .await?;
+    assert_eq!(
+        (status, message(&answer)),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            USER_OVERRIDE_TEAM_DELETE_REFUSAL
+        )
+    );
     let still: bool = sqlx::query_scalar(
         r#"SELECT "deletedAt" IS NULL FROM "OnCallDutyPolicyUserOverride" WHERE "_id" = $1"#,
     )
@@ -354,18 +422,39 @@ async fn an_override_over_stays_as_it_was_and_no_time_moves_to_the_past() -> Tes
     let w = ou_testkit::or_skip!(world().await?);
     let over = w.saved(ADA, Some(BO), hours(-3, -1)).await?;
     let (status, answer) = w
-        .send(Method::PUT, &format!("{PATH}/{over}"), "owner", Some(json!({"data": {"routeAlertsToUserId": CY}})))
+        .send(
+            Method::PUT,
+            &format!("{PATH}/{over}"),
+            "owner",
+            Some(json!({"data": {"routeAlertsToUserId": CY}})),
+        )
         .await?;
-    assert_eq!((status, message(&answer)), (StatusCode::BAD_REQUEST, USER_OVERRIDE_ENDED_REFUSAL));
+    assert_eq!(
+        (status, message(&answer)),
+        (StatusCode::BAD_REQUEST, USER_OVERRIDE_ENDED_REFUSAL)
+    );
     let later = w.saved(ADA, Some(BO), hours(2, 3)).await?;
     let past = iso(Utc::now() - Duration::hours(1));
     let (status, answer) = w
-        .send(Method::PUT, &format!("{PATH}/{later}"), "owner", Some(json!({"data": {"startsAt": past}})))
+        .send(
+            Method::PUT,
+            &format!("{PATH}/{later}"),
+            "owner",
+            Some(json!({"data": {"startsAt": past}})),
+        )
         .await?;
-    assert_eq!((status, message(&answer)), (StatusCode::BAD_REQUEST, USER_OVERRIDE_START_IN_PAST_REFUSAL));
+    assert_eq!(
+        (status, message(&answer)),
+        (StatusCode::BAD_REQUEST, USER_OVERRIDE_START_IN_PAST_REFUSAL)
+    );
     // Who covers can change: the policy's feed says what it was.
     let (status, answer) = w
-        .send(Method::PUT, &format!("{PATH}/{later}"), "owner", Some(json!({"data": {"routeAlertsToUserId": CY}})))
+        .send(
+            Method::PUT,
+            &format!("{PATH}/{later}"),
+            "owner",
+            Some(json!({"data": {"routeAlertsToUserId": CY}})),
+        )
         .await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let feed = w.policy_feed().await?;
@@ -379,7 +468,9 @@ async fn an_override_over_stays_as_it_was_and_no_time_moves_to_the_past() -> Tes
         feed[0].1
     );
     // Removed: the feed says so, and the pages go back to Ada.
-    let (status, answer) = w.send(Method::DELETE, &format!("{PATH}/{later}"), "owner", None).await?;
+    let (status, answer) = w
+        .send(Method::DELETE, &format!("{PATH}/{later}"), "owner", None)
+        .await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let feed = w.policy_feed().await?;
     assert_eq!(feed.len(), 2, "{feed:?}");

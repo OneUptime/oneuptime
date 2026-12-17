@@ -43,6 +43,9 @@ use ou_db_pg::{
 use ou_domain_core::hooks::ProjectBillingConfig;
 use ou_domain_core::monitors_parity::MonitorLifecycleHooks;
 use ou_domain_core::network_parity::register_network_hooks;
+use ou_domain_incidents::policy_runs::schedule_roster::{
+    ScheduleChangeTeller, ScheduleChangeTellerRelay,
+};
 use ou_model_hooks::{DashboardUrl, ModelHookDeps};
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
@@ -1207,8 +1210,18 @@ pub fn register_model_hooks(
         workflow,
         ProjectBillingConfig::default(),
         (keys::DEFAULT_ENCRYPTION_SECRET, None),
-        &ProjectLlmRelay::new(),
+        &HookRelays::default(),
     )
+}
+
+/// What the incidents' and on-call models' hooks reach that is built after them: the app puts
+/// each here once it has it.
+#[derive(Debug, Clone, Default)]
+struct HookRelays {
+    /// The project's AI service.
+    project_llm: ProjectLlmRelay,
+    /// What tells a change of who is on call at once.
+    schedule_change_teller: ScheduleChangeTellerRelay,
 }
 
 fn register_model_hooks_inner(
@@ -1217,14 +1230,15 @@ fn register_model_hooks_inner(
     workflow: &WorkflowHookDeps,
     project_billing: ProjectBillingConfig,
     (encryption_secret, previous_encryption_secret): (&str, Option<String>),
-    project_llm: &ProjectLlmRelay,
+    relays: &HookRelays,
 ) -> Result<(), HookRegistryError> {
     ou_model_hooks::register_model_hooks(registry, deps)?;
     let mut incidents = ou_domain_incidents::hooks::IncidentsHookDeps::new(deps.billing_enabled)
         .with_encryption_secret(encryption_secret)
         .with_previous_encryption_secret(previous_encryption_secret)
         .with_dashboard_url(deps.dashboard_url.clone())
-        .with_project_llm(project_llm.clone());
+        .with_project_llm(relays.project_llm.clone())
+        .with_schedule_change_teller(relays.schedule_change_teller.clone());
     if let Some(pool) = &deps.postgres {
         incidents = incidents.with_postgres(pool.clone());
     }
@@ -1333,7 +1347,7 @@ pub struct AppDatabase {
     licensing: LicensingRelay,
     billing_provider: BillingProviderRelay,
     workspace_messaging: WorkspaceMessagingRelay,
-    project_llm: ProjectLlmRelay,
+    relays: HookRelays,
 }
 
 impl AppDatabase {
@@ -1388,14 +1402,14 @@ impl AppDatabase {
         let previous_encryption_secret = env.previous_encryption_secret();
         let mut hooks = PgHookRegistry::new();
         let workflow = workflow_hook_deps(env, &datastores.postgres);
-        let project_llm = ProjectLlmRelay::new();
+        let relays = HookRelays::default();
         register_model_hooks_inner(
             &mut hooks,
             &deps,
             &workflow,
             project_billing,
             (&encryption_secret, previous_encryption_secret.clone()),
-            &project_llm,
+            &relays,
         )?;
         if billing_enabled {
             let billing_service = Arc::new(BillingService::new(
@@ -1510,7 +1524,7 @@ impl AppDatabase {
             licensing,
             billing_provider: billing_relay,
             workspace_messaging,
-            project_llm,
+            relays,
         })
     }
 
@@ -1569,7 +1583,13 @@ impl AppDatabase {
     /// Hands the project's AI service to the model hooks: a new incident's or alert's
     /// automatic investigation asks it whether today's AI budget still lets one be queued.
     pub fn set_project_llm(&self, llm: Arc<dyn ProjectLlm>) {
-        self.project_llm.set(llm);
+        self.relays.project_llm.set(llm);
+    }
+
+    /// Hands what tells a change of who is on call to the model hooks: a user override's write
+    /// tells through it at once whoever it puts on call.
+    pub fn set_schedule_change_teller(&self, teller: Arc<ScheduleChangeTeller>) {
+        self.relays.schedule_change_teller.fill(teller);
     }
 
     /// The shared [`WorkspaceMessagingRelay`] filled with [`LiveWorkspaceMessaging`]

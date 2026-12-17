@@ -1561,6 +1561,14 @@ async fn override_add_access(
         }
     }
 
+    if let Some(service) = state.record_service() {
+        let access = user_overrides::add_access(&service, &asked_ids, &props).await?;
+        return Ok(json_no_cache(&json!({
+            "global": access.global,
+            "onCallDutyPolicyIds": access.policy_ids,
+        })));
+    }
+
     let can_add_for_others = holds_any_permission(&props, &project_id, OVERRIDE_WRITE_PERMS);
     let global = holds_global_permission(&props, &project_id, OVERRIDE_WRITE_PERMS);
 
@@ -1614,8 +1622,9 @@ async fn override_add_access(
 }
 
 /// `POST /on-call-duty-policy-user-override/:id/end-now`: ends an override under way at the
-/// server's own now, as `OnCallDutyPolicyUserOverrideService.endNow` does, and answers
-/// `{_id, endsAt}`.
+/// server's own now, as `OnCallDutyPolicyUserOverrideService.endNow` does - an edit of its end
+/// by the caller, with the permission, the rules and what is told of any edit of one - and
+/// answers `{_id, endsAt}`.
 async fn override_end_now(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(id): Path<String>,
@@ -1627,6 +1636,14 @@ async fn override_end_now(
     let project_id = assert_authenticated_project_principal(&props)?;
     assert_credential_can_write(&props)?;
     let override_id = parse_uuid(&id, "Invalid override ID.")?;
+    if let (Some(service), Ok(id)) = (state.record_service(), Uuid::parse_str(&override_id)) {
+        let ends_at =
+            user_overrides::end_override_now(&service, id, &props, state.clock.now()).await?;
+        return Ok(json_no_cache(&json!({
+            "_id": override_id,
+            "endsAt": ends_at,
+        })));
+    }
 
     let mut ov = state
         .oncall_store
@@ -1637,10 +1654,7 @@ async fn override_end_now(
                 && holds_any_permission(&props, &project_id, OVERRIDE_READ_PERMS)
         })
         .ok_or_else(|| {
-            DomainError::NotFound(
-                "This user override was not found. It may have been deleted: read the overrides again."
-                    .to_string(),
-            )
+            DomainError::NotFound(user_overrides::USER_OVERRIDE_NOT_FOUND_MESSAGE.to_string())
         })?;
 
     let ends_at = end_now(ov.record.starts_at, ov.record.ends_at, state.clock.now())?;
@@ -1661,7 +1675,7 @@ async fn override_end_now(
 /// (`UserOverrideEdit.getEndNow`): the start of the current minute, as a picker holds it -
 /// or now itself for one that started within this minute. One that has ended, has not
 /// started, or ends within this minute anyway is refused (`getEndNowRefusal`).
-fn end_now(
+pub(crate) fn end_now(
     starts_at: DateTime<Utc>,
     ends_at: DateTime<Utc>,
     now: DateTime<Utc>,

@@ -77,9 +77,9 @@ pub fn router(
         context.database,
         Some(context.datastores.cache_backend()),
     ));
-    // How a save of a schedule's layers tells its people at once, through their
-    // notification settings, as the workers' hand-off does.
-    let schedule_change_teller = ScheduleChangeTeller::new(
+    // How a save of a schedule's layers and a write of a user override tell the people they
+    // put on call at once, through their notification settings, as the workers' hand-off does.
+    let schedule_change_teller = Arc::new(ScheduleChangeTeller::new(
         pool.clone(),
         UserNotificationService::new(
             ChannelDispatcher::new(
@@ -97,7 +97,10 @@ pub fn router(
             workspaces: Arc::new(context.database.workspace_messaging()),
             dashboard_url: DashboardUrl::from_env(context.env),
         },
-    );
+    ));
+    context
+        .database
+        .set_schedule_change_teller(Arc::clone(&schedule_change_teller));
     let mut dispatcher = LiveNotificationDispatcher::new(
         pool.clone(),
         Some(mail),
