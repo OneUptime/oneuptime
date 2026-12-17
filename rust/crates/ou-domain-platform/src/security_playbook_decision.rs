@@ -421,8 +421,16 @@ pub async fn decide_step(
             index + 1,
             action,
             decision.approved,
-            if targets.is_some() { &kept } else { &[] },
-            if targets.is_some() { &left_out } else { &[] },
+            if targets.is_some() {
+                kept.as_slice()
+            } else {
+                &[]
+            },
+            if targets.is_some() {
+                left_out.as_slice()
+            } else {
+                &[]
+            },
             decision.from,
         );
         let more = (!decision.comment.is_empty())
@@ -732,7 +740,7 @@ impl PlaybookApprovalPresses for PlatformPlaybookApprovalPresses {
                 approved: !is_reject,
                 comment: "",
                 targets: kept.as_deref(),
-                expected: Some((&round.step_id, &round.targets_digest)),
+                expected: Some((round.step_id.as_str(), round.targets_digest.as_str())),
                 from: Some(press.pressed_in.display_name()),
             },
         )

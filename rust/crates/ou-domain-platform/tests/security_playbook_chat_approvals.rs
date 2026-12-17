@@ -17,7 +17,7 @@ use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
 use aws_lc_rs::signature::{KeyPair, RsaKeyPair, RSA_PKCS1_SHA256};
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -262,16 +262,14 @@ impl World {
 async fn fake_slack() -> Result<(String, Asked), BoxError> {
     let asked: Asked = Arc::default();
     let record = Arc::clone(&asked);
-    let app = Router::new().fallback(post(
-        move |uri: axum::http::Uri, body: axum::body::Bytes| {
-            let record = Arc::clone(&record);
-            async move {
-                let body = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
-                record.lock().push((uri.path().to_owned(), body));
-                Json(json!({ "ok": true }))
-            }
-        },
-    ));
+    let app = Router::new().fallback(move |uri: axum::http::Uri, body: axum::body::Bytes| {
+        let record = Arc::clone(&record);
+        async move {
+            let body = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
+            record.lock().push((uri.path().to_owned(), body));
+            Json(json!({ "ok": true }))
+        }
+    });
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}", listener.local_addr()?);
     tokio::spawn(async move {
