@@ -20,6 +20,7 @@ pub mod cloud_cost;
 pub mod created_rows;
 pub mod hashed_address;
 pub mod llm_conversations;
+pub(crate) mod network_traffic;
 pub mod network_traffic_api;
 pub mod pprof;
 pub mod product_analytics_api;
