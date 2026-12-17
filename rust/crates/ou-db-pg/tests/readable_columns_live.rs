@@ -4,8 +4,9 @@
 //! permission that reads it reads its columns too, as Node's `AccessControlPermission
 //! .getColumnsKeptToLabels` and `OwnedScopePermission.getColumnsKeptToOwners` have it - a state
 //! carries no labels to weigh, and a runner is picked by whoever owns another. And of the
-//! exceptions, those of the resources the permission reaches, as Node's `TelemetryExceptionService
-//! .addExceptionScope` keeps them.
+//! exceptions and the metric catalogue, what the resources the permission reaches reported, as
+//! Node's `TelemetryExceptionService.addExceptionScope` and `MetricTypeService.addCatalogueScope`
+//! keep them.
 
 use ou_db_pg::{
     InteractionProps, PermissionScope, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
@@ -93,7 +94,16 @@ async fn read(
 ) -> Result<BTreeSet<String>, Box<dyn std::error::Error>> {
     let select = object(json!({ column: true }));
     let found = service
-        .find_by(table(name)?, Map::new(), Some(&select), None, 0, 100, props, false)
+        .find_by(
+            table(name)?,
+            Map::new(),
+            Some(&select),
+            None,
+            0,
+            100,
+            props,
+            false,
+        )
         .await?;
     Ok(found
         .rows
@@ -131,7 +141,11 @@ async fn a_permission_limited_to_labels_reads_the_columns_of_what_carries_none()
         ("IncidentState", "name", "Identified"),
         ("IncidentSeverity", "name", "Critical"),
         // Read by the incident it is on, whose label it is.
-        ("IncidentInternalNote", "note", "Rolled back the payments deploy"),
+        (
+            "IncidentInternalNote",
+            "note",
+            "Rolled back the payments deploy",
+        ),
         ("Incident", "title", "Checkout is down"),
     ] {
         assert_eq!(
@@ -156,9 +170,8 @@ async fn a_permission_scoped_to_owned_reads_every_runner_and_the_keys_of_its_own
         format!("INSERT INTO \"IncidentState\" (_id, version, \"projectId\", name, slug, color, \"order\") VALUES ('{STATE}', 1, '{PROJECT}', 'Identified', 'identified', '#ff0000', 1)"),
     ])
     .await?;
-    let owned = |permission: &str| {
-        UserPermission::allow(permission).with_scope(PermissionScope::Owned)
-    };
+    let owned =
+        |permission: &str| UserPermission::allow(permission).with_scope(PermissionScope::Owned);
     let admin = caller(vec![owned("RunbookAdmin"), owned("ProjectMember")]);
     assert_eq!(
         read(&service, "Runner", "name", &admin).await?,
@@ -210,7 +223,13 @@ async fn an_exception_is_reached_by_the_labels_of_what_sent_it() -> TestResult {
         of_payments
     );
     let counted = service
-        .count_by(table("TelemetryException")?, Map::new(), None, &member, false)
+        .count_by(
+            table("TelemetryException")?,
+            Map::new(),
+            None,
+            &member,
+            false,
+        )
         .await?;
     assert_eq!(counted.count, 2, "a count is of what the list reads");
 
@@ -221,7 +240,12 @@ async fn an_exception_is_reached_by_the_labels_of_what_sent_it() -> TestResult {
     ]);
     assert_eq!(
         read(&service, "TelemetryException", "message", &kept_out).await?,
-        texts(&["Card declined", "Till is offline", "Index missing", "Sent by nobody"])
+        texts(&[
+            "Card declined",
+            "Till is offline",
+            "Index missing",
+            "Sent by nobody"
+        ])
     );
 
     // A change reaches what its own permission reaches, of what is read.
@@ -229,11 +253,7 @@ async fn an_exception_is_reached_by_the_labels_of_what_sent_it() -> TestResult {
         UserPermission::allow("Viewer"),
         UserPermission::allow("EditTelemetryException").with_labels([PAYMENTS]),
     ]);
-    let resolve = UpdateBy::new(
-        Map::new(),
-        object(json!({ "isResolved": true })),
-        editor,
-    );
+    let resolve = UpdateBy::new(Map::new(), object(json!({ "isResolved": true })), editor);
     service
         .update_by(table("TelemetryException")?, resolve)
         .await?;
@@ -243,5 +263,60 @@ async fn an_exception_is_reached_by_the_labels_of_what_sent_it() -> TestResult {
     .fetch_all(&pool)
     .await?;
     assert_eq!(resolved, ["Card declined", "Till is offline"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_metric_catalogue_follows_the_services_that_report_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = project(&pool).await?;
+    let named = |id: &str, name: &str| format!("('{id}', 1, '{PROJECT}', '{name}', '{name}')");
+    const LATENCY: &str = "f5000000-0000-4000-8000-000000000001";
+    const SEALS: &str = "f5000000-0000-4000-8000-000000000002";
+    const CPU: &str = "f5000000-0000-4000-8000-000000000003";
+    let metric = |id: &str, name: &str| format!("('{id}', 1, '{PROJECT}', '{name}')");
+    run(&pool, vec![
+        format!("INSERT INTO \"Service\" (_id, version, \"projectId\", name, slug) VALUES {}, {}", named(SERVICE_OF_PAYMENTS, "checkout"), named(SERVICE_OF_SECRET, "vault")),
+        format!("INSERT INTO \"ServiceLabel\" (\"serviceId\", \"labelId\") VALUES ('{SERVICE_OF_PAYMENTS}', '{PAYMENTS}'), ('{SERVICE_OF_SECRET}', '{SECRET}')"),
+        format!("INSERT INTO \"ServiceOwnerUser\" (_id, version, \"projectId\", \"serviceId\", \"userId\") VALUES (gen_random_uuid(), 1, '{PROJECT}', '{SERVICE_OF_SECRET}', '{CALLER}')"),
+        format!("INSERT INTO \"MetricType\" (_id, version, \"projectId\", name) VALUES {}, {}, {}", metric(LATENCY, "checkout.latency"), metric(SEALS, "vault.seals"), metric(CPU, "system.cpu")),
+        format!("INSERT INTO \"MetricTypeService\" (\"metricTypeId\", \"serviceId\") VALUES ('{LATENCY}', '{SERVICE_OF_PAYMENTS}'), ('{SEALS}', '{SERVICE_OF_SECRET}')"),
+    ])
+    .await?;
+    let every = texts(&["checkout.latency", "vault.seals", "system.cpu"]);
+    let payments = || UserPermission::allow("TelemetryMember").with_labels([PAYMENTS]);
+    let labelled = caller(vec![payments()]);
+    assert_eq!(
+        read(&service, "MetricType", "name", &labelled).await?,
+        texts(&["checkout.latency", "system.cpu"]),
+        "what its services report, and what no service does"
+    );
+    let owner = caller(vec![
+        UserPermission::allow("TelemetryMember").with_scope(PermissionScope::Owned)
+    ]);
+    assert_eq!(
+        read(&service, "MetricType", "name", &owner).await?,
+        texts(&["vault.seals", "system.cpu"])
+    );
+    let kept_out = caller(vec![
+        UserPermission::allow("Viewer"),
+        UserPermission::block("ReadTelemetryServiceMetrics").with_labels([SECRET]),
+    ]);
+    assert_eq!(
+        read(&service, "MetricType", "name", &kept_out).await?,
+        every,
+        "a grant over the project reads every one"
+    );
+
+    // A host the same label reaches may report any of them.
+    run(&pool, vec![
+        format!("INSERT INTO \"Host\" (_id, version, \"projectId\", name, slug, \"hostIdentifier\") VALUES ('{HOST_OF_PAYMENTS}', 1, '{PROJECT}', 'till-1', 'till-1', 'till-1')"),
+        format!("INSERT INTO \"HostLabel\" (\"hostId\", \"labelId\") VALUES ('{HOST_OF_PAYMENTS}', '{PAYMENTS}')"),
+    ])
+    .await?;
+    assert_eq!(
+        read(&service, "MetricType", "name", &labelled).await?,
+        every
+    );
     Ok(())
 }

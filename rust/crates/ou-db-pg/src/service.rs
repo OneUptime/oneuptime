@@ -2495,6 +2495,26 @@ fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePredicate) ->
                         .all(|pp| eval_scope_pred(state, pr, pp))
             })
         }
+        ScopePredicate::LinkedToNothing { join_table, .. } => {
+            let links = state.m2m.get(join_table);
+            !links.is_some_and(|links| links.iter().any(|(source, _)| Some(*source) == row_id))
+        }
+        ScopePredicate::ProjectHasRecord {
+            table,
+            project_id,
+            predicates,
+        } => state.tables.get(table).is_some_and(|records| {
+            records.iter().any(|record| {
+                record.get("deletedAt").is_none_or(Value::is_null)
+                    && record
+                        .get("projectId")
+                        .and_then(|id| extract_uuid(id).ok())
+                        .is_some_and(|id| id == *project_id)
+                    && predicates
+                        .iter()
+                        .all(|pred| eval_scope_pred(state, record, pred))
+            })
+        }),
         ScopePredicate::PrivateRecord(condition) => eval_private_record(state, row, condition),
         // The rows in memory are not read as an AI run's rule reads them, in SQL: a rule on AI
         // runs keeps every row from the reader it narrows.
