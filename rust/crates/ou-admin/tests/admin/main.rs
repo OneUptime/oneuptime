@@ -5,3 +5,4 @@ mod custom_domain_allowed;
 mod ingress_certificates;
 mod status_health;
 mod support;
+mod tls_certificates;

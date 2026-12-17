@@ -10,9 +10,13 @@ use crate::ai_activity::{
 };
 use crate::escalation::{OnCallDutyPolicyStatus, TriggeredRecordKind};
 use crate::fire_drill::{build_who_is_told_from_monitor, MonitorWhoIsToldContext, WhoIsToldResult};
+use crate::owner_rule_preview::{
+    assert_caller_may_preview, build_owner_rule_preview, parse_draft, OwnerRulePreviewEvent,
+};
 use crate::postmortem::{
     find_project_attachment, PUBLIC_NOTE_APPROVAL_SUMMARY_LIMIT, PUBLIC_NOTE_DECIDER_NOT_A_PERSON,
 };
+use crate::record_access::{build_record_access, parse_record_id, RecordAccessKind};
 use crate::schedule_math::UserOverrideRecord;
 use crate::state::{
     apply_no_cache_headers, assert_authenticated_project_member,
@@ -272,7 +276,102 @@ pub fn router(state: Arc<IncidentsDomainState>) -> Router {
         "ScheduledMaintenance",
     );
 
+    // RecordAccessRoute, under each record's API: answered while the record's product is off,
+    // as a read is.
+    for kind in RecordAccessKind::ALL {
+        r = r.route(
+            &format!("{}/record-access/{{recordId}}", kind.api_path()),
+            get(move |state, headers, path| get_record_access(state, headers, path, kind)),
+        );
+    }
+    // OwnerRulePreviewRoute, under each event's API: it only reads.
+    for event in OwnerRulePreviewEvent::ALL {
+        r = r.route(
+            &format!("{}/owner-rule-preview", event.api_path()),
+            post(move |state, headers, body| post_owner_rule_preview(state, headers, body, event)),
+        );
+    }
+
     r.with_state(state)
+}
+
+/// `Response.setNoCacheHeaders`, on a JSON answer that is never kept.
+fn json_never_kept(value: &Value) -> Response {
+    let mut response = (StatusCode::OK, Json(value)).into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+    );
+    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    headers.insert(header::EXPIRES, HeaderValue::from_static("0"));
+    response
+}
+
+/// `GET /<record>/record-access/:recordId` (`RecordAccessRoute`): what the reader may do on one
+/// incident, alert, episode or maintenance event and on its parts, each operation allowed or
+/// refused with why. Behind the session guards: a request with no session is answered 401, so
+/// an idle tab refreshes it rather than showing an error. The project is the request's tenant;
+/// a project API key is admitted like a member, its permissions deciding. A record the caller
+/// may not read is answered as missing, as its own GET answers it.
+async fn get_record_access(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path(record_id_raw): Path<String>,
+    kind: RecordAccessKind,
+) -> Result<Response, DomainError> {
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        None,
+    )
+    .await?;
+    assert_credentials_present(&props)?;
+    assert_tenant_scoped(&props)?;
+    let (record_id, record_id_text) = parse_record_id(&record_id_raw)?;
+    let service = state.record_service().ok_or_else(|| {
+        DomainError::ServiceUnavailable(crate::pg::STORE_UNAVAILABLE_MESSAGE.to_string())
+    })?;
+    let answer = build_record_access(&service, kind, record_id, &record_id_text, &props).await?;
+    Ok(json_never_kept(&answer))
+}
+
+/// `POST /<event>/owner-rule-preview` (`OwnerRulePreviewRoute`): which owner rules would run for
+/// an incident, alert or episode being created, and whom they would add. A POST because the
+/// event being created travels in the body. Behind the same guards as the record access route;
+/// a project API key has no creator.
+async fn post_owner_rule_preview(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+    event: OwnerRulePreviewEvent,
+) -> Result<Response, DomainError> {
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    assert_credentials_present(&props)?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_caller_may_preview(&props, &project_id, event)?;
+    let draft = parse_draft(&body_map, event)?;
+    let project_uuid = Uuid::parse_str(&project_id).map_err(|_| {
+        DomainError::BadData(
+            "Project ID is required. Please pass the project ID in the 'tenantid' header."
+                .to_string(),
+        )
+    })?;
+    let pool = state.incidents_store.pg_pool().ok_or_else(|| {
+        DomainError::ServiceUnavailable(crate::pg::STORE_UNAVAILABLE_MESSAGE.to_string())
+    })?;
+    let answer = build_owner_rule_preview(pool, event, project_uuid, &props, &draft).await?;
+    Ok(json_never_kept(&answer))
 }
 
 /// `PublicNoteApprovalRoutes.register`: `product` is the product the notes are of, which

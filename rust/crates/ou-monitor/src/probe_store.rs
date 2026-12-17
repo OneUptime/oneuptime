@@ -435,6 +435,101 @@ fn pollable_sql(statuses: &str) -> String {
     .join("\n          AND ")
 }
 
+/// How many probes one read of [`oldest_waiting_check_due_at`] or
+/// [`oldest_waiting_poll_due_at`] asks about (`PROBES_PER_LATE_CHECK_READ`,
+/// `PROBES_PER_LATE_POLL_READ`): each probe is one short index range, so a
+/// server with thousands of probes reads them in a few statements a minute.
+pub const PROBES_PER_LATE_WORK_READ: usize = 500;
+
+/// When each probe's longest-waiting check was due: the earliest next check,
+/// due by `due_at`, of the monitor probes its claim may hand out
+/// (`MonitorProbeService.getOldestWaitingCheckDueAt`, by the claim's own rule
+/// of what may be checked). `None` for a probe none of whose checks waits.
+pub async fn oldest_waiting_check_due_at(
+    pool: &PgPool,
+    probe_ids: &[Uuid],
+    due_at: DateTime<Utc>,
+) -> Result<HashMap<Uuid, Option<DateTime<Utc>>>, sqlx::Error> {
+    let statement = format!(
+        r#"SELECT pr."probeId" AS "probeId",
+             (
+               SELECT mp."nextPingAt"
+               FROM "MonitorProbe" mp
+               INNER JOIN "Monitor" m ON mp."monitorId" = m."_id"
+               INNER JOIN "Project" p ON mp."projectId" = p."_id"
+               WHERE mp."probeId" = pr."probeId"
+                 AND mp."isEnabled" = true
+                 AND mp."nextPingAt" <= $2
+                 AND {}
+               ORDER BY mp."nextPingAt" ASC
+               LIMIT 1
+             ) AS "oldestDueAt"
+           FROM unnest($1::uuid[]) AS pr("probeId")"#,
+        probeable_sql("$3")
+    );
+    oldest_due_at(pool, &statement, probe_ids, due_at).await
+}
+
+/// When each probe's longest-waiting network device poll was due: the earliest
+/// next poll, due by `due_at`, of the devices it may poll
+/// (`NetworkDeviceService.getOldestWaitingPollDueAt`, by the device claim's rule).
+/// `None` for a probe none of whose polls waits.
+pub async fn oldest_waiting_poll_due_at(
+    pool: &PgPool,
+    probe_ids: &[Uuid],
+    due_at: DateTime<Utc>,
+) -> Result<HashMap<Uuid, Option<DateTime<Utc>>>, sqlx::Error> {
+    // `watched`, not `pr`: the pollable rule names the device's probe `pr`.
+    let statement = format!(
+        r#"SELECT watched."probeId" AS "probeId",
+             (
+               SELECT nd."nextPollAt"
+               FROM "NetworkDevice" nd
+               INNER JOIN "Project" p ON nd."projectId" = p."_id"
+               INNER JOIN "Probe" pr ON nd."probeId" = pr."_id"
+               WHERE nd."probeId" = watched."probeId"
+                 AND nd."nextPollAt" <= $2
+                 AND {}
+               ORDER BY nd."nextPollAt" ASC
+               LIMIT 1
+             ) AS "oldestDueAt"
+           FROM unnest($1::uuid[]) AS watched("probeId")"#,
+        pollable_sql("$3")
+    );
+    oldest_due_at(pool, &statement, probe_ids, due_at).await
+}
+
+/// Runs an oldest-due read a chunk of probes at a time; every probe asked
+/// about has an answer, `None` when nothing of it waits.
+async fn oldest_due_at(
+    pool: &PgPool,
+    statement: &str,
+    probe_ids: &[Uuid],
+    due_at: DateTime<Utc>,
+) -> Result<HashMap<Uuid, Option<DateTime<Utc>>>, sqlx::Error> {
+    let mut seen = HashSet::new();
+    let probe_ids: Vec<Uuid> = probe_ids
+        .iter()
+        .copied()
+        .filter(|id| seen.insert(*id))
+        .collect();
+    let mut oldest = HashMap::with_capacity(probe_ids.len());
+    for chunk in probe_ids.chunks(PROBES_PER_LATE_WORK_READ) {
+        let rows: Vec<(Uuid, Option<DateTime<Utc>>)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(statement.to_string()))
+                .bind(chunk)
+                .bind(due_at)
+                .bind(active_statuses())
+                .fetch_all(pool)
+                .await?;
+        oldest.extend(rows);
+    }
+    for id in probe_ids {
+        oldest.entry(id).or_insert(None);
+    }
+    Ok(oldest)
+}
+
 /// The rows a claim takes (`MonitorProbeService.getClaimableSql`).
 fn claimable_sql(limits_synthetic: bool) -> String {
     let columns = r#"mp."_id", mp."nextPingAt" AS "dueAt",
