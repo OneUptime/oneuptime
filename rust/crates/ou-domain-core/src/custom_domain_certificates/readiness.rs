@@ -152,6 +152,13 @@ impl PortCheck for LivePorts {
 /// Makes a proof only this installation answers, at a moment.
 pub type CreateProof = Arc<dyn Fn(DateTime<Utc>) -> String + Send + Sync>;
 
+/// An answer, and when it was read.
+#[derive(Debug)]
+struct Kept {
+    read_at: Instant,
+    answer: ServerReadiness,
+}
+
 /// The check, and the answers it keeps.
 pub struct CustomDomainServerReadiness {
     reach: Arc<dyn DomainReach>,
@@ -159,7 +166,8 @@ pub struct CustomDomainServerReadiness {
     ports: Arc<dyn PortCheck>,
     create_proof: CreateProof,
     issues_free_certificates: bool,
-    kept: Mutex<HashMap<(String, &'static str), (Instant, ServerReadiness)>>,
+    /// By target, and the variable that sets it.
+    kept: Mutex<HashMap<(String, &'static str), Kept>>,
 }
 
 impl fmt::Debug for CustomDomainServerReadiness {
@@ -196,9 +204,9 @@ impl CustomDomainServerReadiness {
     pub async fn check(&self, kind: CustomDomainKind, target: &str) -> ServerReadiness {
         let target = normalize_dns_name(target);
         let key = (target.clone(), kind.cname_env_var());
-        if let Some((read_at, answer)) = self.kept.lock().get(&key) {
-            if read_at.elapsed() < KEPT_FOR {
-                return answer.clone();
+        if let Some(kept) = self.kept.lock().get(&key) {
+            if kept.read_at.elapsed() < KEPT_FOR {
+                return kept.answer.clone();
             }
         }
         let answer = ServerReadiness {
@@ -210,7 +218,13 @@ impl CustomDomainServerReadiness {
         if kept.len() >= MAX_KEPT {
             kept.clear();
         }
-        kept.insert(key, (Instant::now(), answer.clone()));
+        kept.insert(
+            key,
+            Kept {
+                read_at: Instant::now(),
+                answer: answer.clone(),
+            },
+        );
         answer
     }
 
