@@ -169,8 +169,8 @@ pub async fn assign_site(
     let Some(site_id) = pick_site(&rules, &target).filter(|site| Some(*site) != current) else {
         return Ok(false);
     };
-    let table =
-        find_table("NetworkDevice").ok_or_else(|| DbError::NotFound("NetworkDevice".to_string()))?;
+    let table = find_table("NetworkDevice")
+        .ok_or_else(|| DbError::NotFound("NetworkDevice".to_string()))?;
     let mut data = PgRow::new();
     data.insert("siteId".to_string(), json!(site_id.to_string()));
     let written = service
@@ -221,7 +221,11 @@ mod tests {
     fn the_first_rule_about_a_device_wins() {
         let mut first = rule(Some("10.0.0.0/8"), None, None);
         first.site_id = Some(Uuid::from_u128(5));
-        let rules = [rule(Some("192.168.0.0/16"), None, None), first, rule(Some("10.48.0.0/16"), None, None)];
+        let rules = [
+            rule(Some("192.168.0.0/16"), None, None),
+            first,
+            rule(Some("10.48.0.0/16"), None, None),
+        ];
         assert_eq!(pick_site(&rules, &target()), Some(Uuid::from_u128(5)));
         assert_eq!(pick_site(&rules[..1], &target()), None);
     }

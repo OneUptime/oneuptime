@@ -183,15 +183,22 @@ fn record_reason(reasons: &mut Vec<String>, error: &str) {
     }
 }
 
+/// What a run tried to make so far, against its caps (`ImportAttemptBudget`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Attempts {
+    /// Devices.
+    pub devices: usize,
+    /// Monitors.
+    pub monitors: usize,
+}
+
 /// What a run remembers from one scan, and one host, to the next.
 #[derive(Debug, Default)]
 struct RunState {
     /// The devices known at an address, as the probe of a scan sees it.
     devices: HashMap<(Option<Uuid>, String), ListedDevice>,
-    /// Devices it tried to make.
-    devices_tried: usize,
-    /// Monitors it tried to make.
-    monitors_tried: usize,
+    /// What it tried to make.
+    tried: Attempts,
     /// The monitors it would make, by device: a dry run makes none to find again.
     would_make: HashMap<Uuid, Vec<DeviceMonitor>>,
     /// Devices and templates it is done with.
@@ -292,10 +299,12 @@ impl AutoImporter<'_> {
     }
 
     /// Takes a scan's new results through its project's rules (`processCompletedScan`): `None`
-    /// when there was nothing to import.
+    /// when there was nothing to import. `tried` is what the sweep made of each project so far:
+    /// its scans share the caps.
     pub async fn process_scan(
         &self,
         scan_id: Uuid,
+        tried: &mut HashMap<Uuid, Attempts>,
         now: DateTime<Utc>,
     ) -> Result<Option<AutoImportResult>, DbError> {
         let db = |err: sqlx::Error| DbError::Database(err.to_string());
@@ -353,12 +362,14 @@ impl AutoImporter<'_> {
             self.stamp(&scan, false).await.map_err(db)?;
             return Ok(None);
         }
-        let templates = self
-            .templates(scan.project_id, &rules)
-            .await
-            .map_err(db)?;
+        let templates = self.templates(scan.project_id, &rules).await.map_err(db)?;
+        let tried = tried.entry(scan.project_id).or_default();
+        let shares_caps = *tried != Attempts::default();
         let mut result = AutoImportResult::default();
-        let mut state = RunState::default();
+        let mut state = RunState {
+            tried: *tried,
+            ..RunState::default()
+        };
         let pass = Pass {
             scan: &scan,
             rules: &rules,
@@ -366,13 +377,14 @@ impl AutoImporter<'_> {
             actor: &Actor::Rules(None),
             is_dry_run: false,
         };
-        self.import_scan(&pass, &mut state, &mut result)
-            .await
-            .map_err(db)?;
-        // A scan a cap cut short is looked at again by the next sweep, as long as each pass
-        // gets somewhere.
-        let made_something = result.devices_created > 0 || result.monitors_created > 0;
-        if result.is_truncated && !made_something {
+        let imported = self.import_scan(&pass, &mut state, &mut result).await;
+        *tried = state.tried;
+        imported.map_err(db)?;
+        // A scan a cap cut short is looked at again by the next sweep, as long as this pass got
+        // somewhere, or had only what another scan's left it.
+        let resumes = result.is_truncated
+            && (result.devices_created > 0 || result.monitors_created > 0 || shares_caps);
+        if result.is_truncated && !resumes {
             tracing::error!(
                 project_id = %scan.project_id,
                 "Auto-import: scan {} hit a per-pass cap without making progress ({} device failure(s), {} monitor failure(s)); stamping it processed so the sweep does not retry it forever. Inspect the failures and use the rule's Run Now to retry deliberately.",
@@ -381,7 +393,7 @@ impl AutoImporter<'_> {
                 result.monitors_failed
             );
         }
-        if !(result.is_truncated && made_something) {
+        if !resumes {
             self.stamp(&scan, false).await.map_err(db)?;
         }
         Ok(Some(result))
@@ -605,14 +617,14 @@ impl AutoImporter<'_> {
             let device = match known {
                 Some(device) => device,
                 None => {
-                    if state.devices_tried >= MAX_DEVICES_PER_RUN {
+                    if state.tried.devices >= MAX_DEVICES_PER_RUN {
                         result.is_truncated = true;
                         if pending_hosts.insert(address) {
                             result.hosts_pending_import += 1;
                         }
                         continue;
                     }
-                    state.devices_tried += 1;
+                    state.tried.devices += 1;
                     let options = ScanDeviceOptions {
                         apply_vendor_template: true,
                         oid_template_id: matched.iter().find_map(|rule| rule.oid_template_id),
@@ -779,12 +791,16 @@ impl AutoImporter<'_> {
             result.monitor_provisioning_halted = true;
             return Ok(true);
         }
-        let mut monitors = if device.hostname.is_some() {
-            monitors_of_device(self.pool, project_id, device.id, device.monitor_id).await?
-        } else {
-            Vec::new()
-        };
-        monitors.extend(state.would_make.get(&device.id).into_iter().flatten().cloned());
+        let mut monitors =
+            monitors_of_device(self.pool, project_id, device.id, device.monitor_id).await?;
+        monitors.extend(
+            state
+                .would_make
+                .get(&device.id)
+                .into_iter()
+                .flatten()
+                .cloned(),
+        );
         let is_there = template
             .is_some_and(|template| find_duplicate(&template.as_monitor(), &monitors).is_some());
         if is_there {
@@ -792,10 +808,10 @@ impl AutoImporter<'_> {
             result.monitors_skipped_already_existing += 1;
             return Ok(true);
         }
-        if state.monitors_tried >= MAX_MONITORS_PER_RUN {
+        if state.tried.monitors >= MAX_MONITORS_PER_RUN {
             return Ok(false);
         }
-        state.monitors_tried += 1;
+        state.tried.monitors += 1;
         state.settled.insert(key);
         let Some(template) = template else {
             state.unreadable.insert(template_id);
@@ -883,7 +899,14 @@ mod tests {
     #[test]
     fn a_runs_failures_are_told_once_and_a_few() {
         let mut reasons = Vec::new();
-        for error in ["The  name is taken.", "The name is taken.", "", "b", "c", "d"] {
+        for error in [
+            "The  name is taken.",
+            "The name is taken.",
+            "",
+            "b",
+            "c",
+            "d",
+        ] {
             record_reason(&mut reasons, error);
         }
         assert_eq!(reasons, ["The name is taken.", "b", "c"]);

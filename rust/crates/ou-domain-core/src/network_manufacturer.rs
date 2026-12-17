@@ -210,10 +210,7 @@ const FINGERPRINT: &str = r#"md5(jsonb_build_array(nd."vendor", nd."sysDescr", n
 /// Works the devices' manufacturers out again and writes those that changed. One whose answers
 /// changed meanwhile is read again: what is written is always of what is stored. Returns how
 /// many were written.
-pub async fn refresh_manufacturer(
-    pool: &PgPool,
-    device_ids: &[Uuid],
-) -> Result<u64, sqlx::Error> {
+pub async fn refresh_manufacturer(pool: &PgPool, device_ids: &[Uuid]) -> Result<u64, sqlx::Error> {
     let mut written = 0u64;
     for chunk in device_ids.chunks(REFRESH_CHUNK_SIZE) {
         let mut pending = chunk.to_vec();
@@ -293,12 +290,30 @@ mod tests {
     #[test]
     fn a_description_names_its_maker() {
         for (description, maker) in [
-            ("Cisco IOS Software [Amsterdam], Catalyst L3 Switch Software", Some("Cisco")),
-            ("Meraki MS220-8P Cloud Managed PoE Switch", Some("Cisco Meraki")),
-            ("Cisco NX-OS(tm) m9100, Software (m9100-s5ek9-mz)", Some("Cisco")),
-            ("Aruba JL253A 2930F-24G-4SFP+ Switch, revision WC.16.10.0003, ROM WC.16.01.0006", Some("Aruba")),
-            ("HP J9773A 2530-24G-PoEP Switch, revision YA.16.05, ROM YA.15.20", Some("HPE")),
-            ("S5735-L24T4S-A1\r\nHuawei Versatile Routing Platform Software", Some("Huawei")),
+            (
+                "Cisco IOS Software [Amsterdam], Catalyst L3 Switch Software",
+                Some("Cisco"),
+            ),
+            (
+                "Meraki MS220-8P Cloud Managed PoE Switch",
+                Some("Cisco Meraki"),
+            ),
+            (
+                "Cisco NX-OS(tm) m9100, Software (m9100-s5ek9-mz)",
+                Some("Cisco"),
+            ),
+            (
+                "Aruba JL253A 2930F-24G-4SFP+ Switch, revision WC.16.10.0003, ROM WC.16.01.0006",
+                Some("Aruba"),
+            ),
+            (
+                "HP J9773A 2530-24G-PoEP Switch, revision YA.16.05, ROM YA.15.20",
+                Some("HPE"),
+            ),
+            (
+                "S5735-L24T4S-A1\r\nHuawei Versatile Routing Platform Software",
+                Some("Huawei"),
+            ),
             ("U6-Lite 6.5.28.14491", Some("Ubiquiti")),
             ("Linux store-nas 5.10.0-21-amd64", None),
         ] {

@@ -180,7 +180,8 @@ async fn an_auto_import_rule_needs_a_condition_an_interval_and_a_template_that_f
 
     // A template no device's monitor can be made from: of another kind, or with steps that would
     // make every monitor of the rule fail.
-    let ping = json!({ "data": { "monitorDestination": { "_type": "Hostname", "value": "device" } } });
+    let ping =
+        json!({ "data": { "monitorDestination": { "_type": "Hostname", "value": "device" } } });
     let mut ping_template = Uuid::nil();
     for (kind, step, message) in [
         ("DNS", Some(ping.clone()), Some("Pick a Network Device, Ping, IP, Port, NTP, Website, API or SSL Certificate monitor template: a monitor made from any other kind cannot check a device.")),

@@ -263,10 +263,7 @@ impl NamingResult {
     /// Its fields, beside `item`'s.
     fn into_item(self, mut item: Map<String, Value>) -> Value {
         item.insert("outcome".to_string(), json!(self.outcome.as_str()));
-        let (rule_id, rule_name) = self
-            .rule
-            .map(|(id, name)| (id.to_string(), name))
-            .unzip();
+        let (rule_id, rule_name) = self.rule.map(|(id, name)| (id.to_string(), name)).unzip();
         let texts = [
             ("name", self.name),
             ("ruleId", rule_id),
@@ -386,13 +383,14 @@ impl NamingSession {
         device: Option<Uuid>,
         current_name: &str,
     ) -> NamingResult {
-        let result = |outcome: NamingOutcome, name: String, taken_name: Option<String>| NamingResult {
-            outcome,
-            name: Some(name),
-            rule: rule.clone(),
-            missing: None,
-            taken_name,
-        };
+        let result =
+            |outcome: NamingOutcome, name: String, taken_name: Option<String>| NamingResult {
+                outcome,
+                name: Some(name),
+                rule: rule.clone(),
+                missing: None,
+                taken_name,
+            };
         if rendered.counter_width.is_none() {
             let name = rendered.prefix;
             if !fits(&name) {
@@ -808,8 +806,7 @@ async fn devices_to_plan(
                 is_named_by_person: is_named_by_person(&name, &hostname, &discovered, &assigned),
                 facts: NamingFacts {
                     ip_address: given(hostname),
-                    mac_address: given(text("macAddress")?)
-                        .or_else(|| read_mac(details.as_ref())),
+                    mac_address: given(text("macAddress")?).or_else(|| read_mac(details.as_ref())),
                     vendor,
                     discovered_name: given(discovered).or_else(|| given(name.clone())),
                     ..NamingFacts::default()
@@ -833,7 +830,14 @@ fn read_mac(details: Option<&Value>) -> Option<String> {
     };
     let detail = |field: &str| details.get(field)?.get("value").and_then(text);
     detail("macAddress")
-        .or_else(|| text(details.get("controller")?.get("values")?.get("macAddress")?))
+        .or_else(|| {
+            text(
+                details
+                    .get("controller")?
+                    .get("values")?
+                    .get("macAddress")?,
+            )
+        })
         .or_else(|| detail("ownMacAddress"))
         .or_else(|| detail("scannedMacAddress"))
 }
@@ -928,8 +932,8 @@ pub async fn apply_renames(
     .map_err(db)?
     .into_iter()
     .collect();
-    let table =
-        find_table("NetworkDevice").ok_or_else(|| DbError::NotFound("NetworkDevice".to_string()))?;
+    let table = find_table("NetworkDevice")
+        .ok_or_else(|| DbError::NotFound("NetworkDevice".to_string()))?;
     let on_behalf = on_behalf_of(props, project_id);
     for rename in renames {
         let device = id_of(rename).and_then(|id| names.get(&id).map(|name| (id, name)));
@@ -940,9 +944,7 @@ pub async fn apply_renames(
             {
                 Some(NAME_CHANGED_REASON.to_string())
             }
-            Some((id, _))
-                if planned.get(id).map(String::as_str) != Some(js::trim(&rename.to)) =>
-            {
+            Some((id, _)) if planned.get(id).map(String::as_str) != Some(js::trim(&rename.to)) => {
                 Some(RULES_CHANGED_REASON.to_string())
             }
             Some((id, _)) => {
@@ -1094,9 +1096,21 @@ mod tests {
             );
             rule.matches(&facts("10.0.0.9"))
         };
-        assert!(condition("macAddressPattern", "StartsWith", json!("0005.0B")));
-        assert!(condition("macAddressPattern", "MatchesPattern", json!("^00:05:0b")));
-        assert!(!condition("macAddressPattern", "NotEquals", json!("00-05-0B-B0-7F-FC")));
+        assert!(condition(
+            "macAddressPattern",
+            "StartsWith",
+            json!("0005.0B")
+        ));
+        assert!(condition(
+            "macAddressPattern",
+            "MatchesPattern",
+            json!("^00:05:0b")
+        ));
+        assert!(!condition(
+            "macAddressPattern",
+            "NotEquals",
+            json!("00-05-0B-B0-7F-FC")
+        ));
         assert!(condition("vendorPattern", "DoesNotContain", json!("cisco")));
         assert!(!condition("vendorPattern", "Contains", json!("cisco")));
         let site = json!([Uuid::from_u128(4).to_string()]);

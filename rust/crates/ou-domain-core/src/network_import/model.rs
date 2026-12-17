@@ -2,8 +2,8 @@
 //! its settings, what came of each host, the counts of those, and the view the import dialog
 //! and the lists read.
 
-use super::hosts::{DiscoveredHost, EndpointFacts, ExistingDevice};
 use super::details::iso;
+use super::hosts::{DiscoveredHost, EndpointFacts, ExistingDevice};
 use chrono::{DateTime, Utc};
 use ou_model_hooks::js;
 use serde::{Deserialize, Serialize};
@@ -470,7 +470,8 @@ impl ImportProgress {
                 DeviceOutcome::Failed => progress.devices_failed += 1,
                 DeviceOutcome::NotReached => progress.devices_not_reached += 1,
             }
-            progress.monitors_requested += u64::from(result.monitor != MonitorOutcome::NotRequested);
+            progress.monitors_requested +=
+                u64::from(result.monitor != MonitorOutcome::NotRequested);
             match result.monitor {
                 MonitorOutcome::NotRequested | MonitorOutcome::Pending => {}
                 MonitorOutcome::Created => progress.monitors_created += 1,
@@ -663,7 +664,10 @@ mod tests {
         );
         assert_eq!(
             read(json!({ "pollingIntervalInMinutes": 3 })),
-            Err("Pick how often devices are checked: every 1, 2, 5, 10, 15, 30 or 60 minutes.".to_string())
+            Err(
+                "Pick how often devices are checked: every 1, 2, 5, 10, 15, 30 or 60 minutes."
+                    .to_string()
+            )
         );
         assert_eq!(
             read(json!({ "alerting": "MonitorTemplate" })),
@@ -674,7 +678,9 @@ mod tests {
             "alerting": "MonitorTemplate", "monitorTemplateId": template.to_string()
         }));
         assert_eq!(
-            settings.as_ref().map(|settings| settings.monitor_template_id),
+            settings
+                .as_ref()
+                .map(|settings| settings.monitor_template_id),
             Ok(Some(template))
         );
         // A template is kept only for an import that makes monitors.
@@ -725,8 +731,14 @@ mod tests {
             (ended[2].device, ended[2].monitor),
             (DeviceOutcome::NotReached, MonitorOutcome::Skipped)
         );
-        assert_eq!(ended[2].monitor_error.as_deref(), Some(NO_DEVICE_NO_MONITOR_REASON));
+        assert_eq!(
+            ended[2].monitor_error.as_deref(),
+            Some(NO_DEVICE_NO_MONITOR_REASON)
+        );
         assert_eq!(ImportProgress::of(&ended).hosts_done, 4);
-        assert_eq!(ended.iter().filter(|result| result.is_retryable()).count(), 3);
+        assert_eq!(
+            ended.iter().filter(|result| result.is_retryable()).count(),
+            3
+        );
     }
 }

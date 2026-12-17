@@ -655,16 +655,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14515,
         "Makes one Meraki call and records counts and status; Node read traffic, devices, topology and clients.",
     ),
-    partial(
-        "NetworkDeviceDiscovery:ProcessAutoImportRules",
-        14515,
-        "Imports the hosts the rules take as Node did, but makes their devices and monitors past their create hooks and per-sweep caps, and neither renames devices nor records what the scan read about those at its addresses.",
-    ),
-    partial(
-        "NetworkDeviceDiscovery:SweepDiscoveryImports",
-        14515,
-        "Picks up and fails stalled imports as Node did, but an import picked up again goes over its hosts from the first, and keeps no per-host results for the import dialog to list.",
-    ),
     not_run(
         "OnCallDutyPolicy:BackfillNotificationRulesForNewSeverities",
         14513,

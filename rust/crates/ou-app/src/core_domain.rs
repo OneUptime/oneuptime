@@ -134,6 +134,7 @@ where
         Arc::clone(&cache),
         env,
     );
+    core.records = Some(database.service());
     let cache_backend: Arc<dyn CacheBackend> = cache;
     core.savings_mail = Some(Arc::new(crate::mail::mail_service(
         app,

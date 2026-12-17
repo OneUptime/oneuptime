@@ -976,7 +976,9 @@ async fn a_refused_login_and_an_agents_connection_are_not_claimed_again() -> Tes
             )
         }
     };
-    let insert_vcenter = |name: &'static str, method: &'static str, status: Option<&'static str>| {
+    let insert_vcenter = |name: &'static str,
+                          method: &'static str,
+                          status: Option<&'static str>| {
         let id = Uuid::new_v4();
         let pool = pool.clone();
         async move {
@@ -1083,7 +1085,12 @@ async fn a_tests_secret_is_wiped_as_it_is_handed_out() -> TestResult {
             "HostConnectionTest",
             r#""protocol", "address", "authMethod", "username""#,
             "'SSH', '10.0.1.5', 'SshPassword', 'ops'",
-            &["password", "sshPrivateKey", "sshPassphrase", "snmpCommunity"],
+            &[
+                "password",
+                "sshPrivateKey",
+                "sshPassphrase",
+                "snmpCommunity",
+            ],
         ),
     ] {
         let id = Uuid::new_v4();
@@ -1109,9 +1116,7 @@ async fn a_tests_secret_is_wiped_as_it_is_handed_out() -> TestResult {
             .map(|column| format!(r#""{column}""#))
             .collect::<Vec<_>>()
             .join(", ");
-        let left = format!(
-            r#"SELECT "status", COALESCE({held}) FROM "{table}" WHERE "_id" = $1"#
-        );
+        let left = format!(r#"SELECT "status", COALESCE({held}) FROM "{table}" WHERE "_id" = $1"#);
         let (status, left): (String, Option<String>) =
             sqlx::query_as(sqlx::AssertSqlSafe(left.as_str()))
                 .bind(id)
@@ -1119,7 +1124,10 @@ async fn a_tests_secret_is_wiped_as_it_is_handed_out() -> TestResult {
                 .await?;
         assert_eq!((status.as_str(), left), ("Running", None), "{table}");
         for secret in secrets {
-            assert_eq!(work["tests"][0][*secret], "typed-secret", "{table} {secret}");
+            assert_eq!(
+                work["tests"][0][*secret], "typed-secret",
+                "{table} {secret}"
+            );
         }
         // Once: the next poll finds nothing.
         let (_, work) = post_json(&router, path, body).await?;

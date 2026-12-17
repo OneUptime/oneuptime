@@ -499,7 +499,10 @@ mod tests {
         assert_eq!(set["model"]["value"], json!("C9300"));
         assert!(set.contains_key(FOUND_BY));
         // The device answered SNMP and did not say where it is: what it said before goes.
-        assert_eq!(patches[0].unset, ["otherMachine", "sysLocation", "sysContact"]);
+        assert_eq!(
+            patches[0].unset,
+            ["otherMachine", "sysLocation", "sysContact"]
+        );
     }
 
     #[test]
@@ -525,10 +528,16 @@ mod tests {
         };
         let mut device = device(None);
         device.sys_name = None;
-        assert_eq!(match_machine(&device, &found(None)), MachineMatch::AddressOnly);
+        assert_eq!(
+            match_machine(&device, &found(None)),
+            MachineMatch::AddressOnly
+        );
         device.discovered_name = Some("ap-7.example.com".to_string());
         device.discovered_name_source = Some("dns-name".to_string());
-        assert_eq!(match_machine(&device, &found(None)), MachineMatch::Unverified);
+        assert_eq!(
+            match_machine(&device, &found(None)),
+            MachineMatch::Unverified
+        );
         assert_eq!(
             match_machine(&device, &found(Some("AP-7.example.com"))),
             MachineMatch::Same

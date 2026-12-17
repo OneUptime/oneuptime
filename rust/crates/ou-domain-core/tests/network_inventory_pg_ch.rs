@@ -1687,7 +1687,9 @@ async fn wave4_network_hooks_policies_rollups_discovery_rules_and_monitor_lifecy
 #[tokio::test]
 async fn adding_a_connections_devices_records_the_ask_and_queues_its_job_pg() -> TestResult {
     let (_pg_db, pool) = or_skip!(fresh_pool().await?);
-    ou_jobs::PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
     let (project_id, owner_id, viewer_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     insert_project_and_users(&pool, project_id, owner_id, viewer_id).await?;
     let other_project = Uuid::new_v4();
@@ -1720,7 +1722,8 @@ async fn adding_a_connections_devices_records_the_ask_and_queues_its_job_pg() ->
     .await?;
     let (app, owner_jwt, _) =
         build_live_app(pool.clone(), None, project_id, owner_id, viewer_id).await?;
-    let add = |connection: Uuid| format!("/api/network-controller-connection/{connection}/add-devices");
+    let add =
+        |connection: Uuid| format!("/api/network-controller-connection/{connection}/add-devices");
 
     let (status, refused) = send_json(
         &app,

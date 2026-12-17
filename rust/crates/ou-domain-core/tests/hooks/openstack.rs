@@ -164,7 +164,11 @@ async fn a_clouds_saved_credential_stays_where_it_was_entered_for() -> TestResul
     .execute(&api.pool)
     .await?;
     ok(api
-        .update(CLOUDS, &id, json!({ "trustedCertificateFingerprints": [found] }))
+        .update(
+            CLOUDS,
+            &id,
+            json!({ "trustedCertificateFingerprints": [found] }),
+        )
         .await?);
     let row = api.saved("OpenStackCloud", &id).await?;
     assert_eq!(row["credentialSecret"], json!("app-secret"));

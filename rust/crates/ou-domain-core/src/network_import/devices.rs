@@ -212,9 +212,7 @@ pub async fn devices_at(
     };
     Ok(at_address
         .into_iter()
-        .filter_map(|(address, devices)| {
-            pick(&devices, probe, &reach).map(|seen| (address, seen))
-        })
+        .filter_map(|(address, devices)| pick(&devices, probe, &reach).map(|seen| (address, seen)))
         .collect())
 }
 
@@ -299,7 +297,10 @@ mod tests {
     fn the_device_a_probe_polls_at_the_address_is_the_one_it_found() {
         let probe = Some(Uuid::from_u128(90));
         let devices = [device(1, Some(10), Some(91)), device(2, Some(11), Some(90))];
-        assert_eq!(picked(pick(&devices, probe, &ProbeReach::default())), Some(2));
+        assert_eq!(
+            picked(pick(&devices, probe, &ProbeReach::default())),
+            Some(2)
+        );
         let both = [device(1, Some(10), Some(90)), device(2, Some(11), Some(90))];
         assert_eq!(
             pick(&both, probe, &ProbeReach::default()),

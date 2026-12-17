@@ -29,7 +29,8 @@ use uuid::Uuid;
 const READ_CHUNK_SIZE: usize = 500;
 
 /// Why an import cannot be started by nobody.
-const NEEDS_A_PERSON: &str = "An import acts as the person who asks for it, so it needs a person signed in to the project.";
+const NEEDS_A_PERSON: &str =
+    "An import acts as the person who asks for it, so it needs a person signed in to the project.";
 /// Why monitors cannot be made by nobody.
 const MONITORS_NEED_A_PERSON: &str = "Creating monitors acts as the person who asks for it, so it needs a person signed in to the project.";
 
@@ -169,7 +170,9 @@ fn check_has_results(scan: &ImportScan) -> Result<(), ImportError> {
     if has_results {
         Ok(())
     } else {
-        Err(bad("This scan has no results to import yet. Wait for it to report the hosts it finds."))
+        Err(bad(
+            "This scan has no results to import yet. Wait for it to report the hosts it finds.",
+        ))
     }
 }
 
@@ -494,7 +497,16 @@ impl Asker<'_> {
             let limit = u32::try_from(chunk.len()).unwrap_or(u32::MAX);
             let found = self
                 .service
-                .find_by(table, query, Some(&select), None, 0, limit, self.props, false)
+                .find_by(
+                    table,
+                    query,
+                    Some(&select),
+                    None,
+                    0,
+                    limit,
+                    self.props,
+                    false,
+                )
                 .await
                 .map_err(|err| {
                     if is_refusal(&err) {
@@ -637,8 +649,11 @@ mod tests {
             Err(bad("Select the hosts to import."))
         );
         let many: Vec<Value> = (0..5001).map(|n| json!(format!("10.0.{n}"))).collect();
-        assert!(read_addresses(Some(&Value::Array(many)))
-            .is_err_and(|err| err.message().contains("up to 5,000 hosts, and 5,001 are selected")));
+        assert!(
+            read_addresses(Some(&Value::Array(many))).is_err_and(|err| err
+                .message()
+                .contains("up to 5,000 hosts, and 5,001 are selected"))
+        );
         let id = Uuid::from_u128(7).to_string();
         assert_eq!(
             read_device_ids(Some(&json!([id, id, "x"]))),

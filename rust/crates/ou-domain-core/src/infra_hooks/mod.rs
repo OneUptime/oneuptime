@@ -61,11 +61,15 @@ pub fn register_infra_hooks(
     )?;
     registry.register(
         "StorageArrayConnection",
-        Arc::new(storage_arrays::StorageArrayConnectionHooks::new(cache.clone())),
+        Arc::new(storage_arrays::StorageArrayConnectionHooks::new(
+            cache.clone(),
+        )),
     )?;
     registry.register(
         "StorageArrayConnectionTest",
-        Arc::new(storage_arrays::StorageArrayConnectionTestHooks::new(cache.clone())),
+        Arc::new(storage_arrays::StorageArrayConnectionTestHooks::new(
+            cache.clone(),
+        )),
     )?;
     registry.register(
         "XcpNgConnection",
@@ -73,7 +77,9 @@ pub fn register_infra_hooks(
     )?;
     registry.register(
         "XcpNgConnectionTest",
-        Arc::new(xcp_ng_connection_tests::XcpNgConnectionTestHooks::new(cache.clone())),
+        Arc::new(xcp_ng_connection_tests::XcpNgConnectionTestHooks::new(
+            cache.clone(),
+        )),
     )?;
     registry.register(
         "OpenStackCloud",
@@ -81,9 +87,7 @@ pub fn register_infra_hooks(
     )?;
     registry.register(
         "OpenStackCloudConnectionTest",
-        Arc::new(
-            openstack_connection_tests::OpenStackCloudConnectionTestHooks::new(cache.clone()),
-        ),
+        Arc::new(openstack_connection_tests::OpenStackCloudConnectionTestHooks::new(cache.clone())),
     )?;
     registry.register(
         "OpenStackCloudCheck",

@@ -162,10 +162,7 @@ impl DeviceTemplate {
         hostname: Option<&str>,
     ) -> Result<PgRow, String> {
         let steps = if self.monitor_type == NETWORK_DEVICE_MONITOR_TYPE {
-            rebind_network_device_monitor_steps(
-                self.monitor_steps.as_ref(),
-                &device_id.to_string(),
-            )
+            rebind_network_device_monitor_steps(self.monitor_steps.as_ref(), &device_id.to_string())
         } else if self.checks_the_address() {
             retarget_device_monitor_steps(
                 self.monitor_steps.as_ref(),
@@ -425,8 +422,10 @@ mod tests {
             destination(&monitor),
             json!({ "_type": "URL", "value": "https://10.0.0.9:8443/login?a=1" })
         );
-        assert!(monitor_for(&template("IP", json!({})), "core-1.example.com")
-            .is_err_and(|reason| reason.contains("checks an IP address")));
+        assert!(
+            monitor_for(&template("IP", json!({})), "core-1.example.com")
+                .is_err_and(|reason| reason.contains("checks an IP address"))
+        );
         assert!(monitor_for(&ping, " ").is_err_and(|reason| reason.contains("no address")));
         assert!(monitor_for(&template("Server", json!({})), "10.0.0.9").is_err());
     }
@@ -439,7 +438,8 @@ mod tests {
             template_ids: vec![],
             check_keys: check_keys(monitor_type, steps(step).as_ref()),
         };
-        let port = |port: i64| json!({ "monitorDestinationPort": { "_type": "Port", "value": port } });
+        let port =
+            |port: i64| json!({ "monitorDestinationPort": { "_type": "Port", "value": port } });
         let wants = |monitor_type: &str, step: Value| template(monitor_type, step).as_monitor();
         let monitors = [has("Port", port(22)), has("NTP", json!({}))];
         assert!(find_duplicate(&wants("Port", port(22)), &monitors).is_some());
@@ -461,7 +461,10 @@ mod tests {
             url_check_key("SSL Certificate", "https://host:8443/").as_deref(),
             Some("tls:8443")
         );
-        assert_eq!(url_check_key("API", "http://host").as_deref(), Some("http:80/"));
+        assert_eq!(
+            url_check_key("API", "http://host").as_deref(),
+            Some("http:80/")
+        );
     }
 
     #[test]

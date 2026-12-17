@@ -23,11 +23,10 @@ use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
 use ou_config::EnvSource;
-use ou_db_pg::table_permission::{check_model_permissions, ModelPermissions, NETWORK_DEVICE};
 use ou_db_pg::metadata::find_table;
+use ou_db_pg::table_permission::{check_model_permissions, ModelPermissions, NETWORK_DEVICE};
 use ou_db_pg::{
-    is_server_owned_on_create, DatabaseRequestType, DbError, DeleteBy, InteractionProps,
-    PgService,
+    is_server_owned_on_create, DatabaseRequestType, DbError, DeleteBy, InteractionProps, PgService,
 };
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use serde_json::{json, Map, Value};
@@ -347,8 +346,7 @@ fn read_failure_reasons(
             };
             let reason = read_short_text(entry.get("reason"), MAX_FAILURE_TEXT_LENGTH);
             let count = read_count(entry.get("count"));
-            if reason.is_empty() || count == 0 || reasons.iter().any(|kept| kept.reason == reason)
-            {
+            if reason.is_empty() || count == 0 || reasons.iter().any(|kept| kept.reason == reason) {
                 continue;
             }
             let names = entry
@@ -1182,8 +1180,7 @@ fn read_api_key(value: Option<&Value>) -> Result<String, String> {
     if key.is_empty() {
         return Err("Enter the Meraki dashboard API key. Make one in the Meraki dashboard under Organization > API & Webhooks.".to_string());
     }
-    if key.len() < 20 || key.len() > 256 || !key.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
-    {
+    if key.len() < 20 || key.len() > 256 || !key.bytes().all(|byte| (0x21..=0x7e).contains(&byte)) {
         return Err("This is not a Meraki dashboard API key: a key is 40 letters and digits, with no spaces. Copy it again from the Meraki dashboard.".to_string());
     }
     Ok(key.to_string())
@@ -1906,8 +1903,12 @@ pub fn assert_may_add(
     props: &InteractionProps,
     request: &DeviceAddRequest,
 ) -> Result<(), AskRefusal> {
-    let refused =
-        |error: &DbError| matches!(error, DbError::NotAuthorized(_) | DbError::PaymentRequired(_));
+    let refused = |error: &DbError| {
+        matches!(
+            error,
+            DbError::NotAuthorized(_) | DbError::PaymentRequired(_)
+        )
+    };
     if let Err(error) = check_model_permissions(&NETWORK_DEVICE, props, DatabaseRequestType::Create)
     {
         return Err(if refused(&error) {
@@ -1978,7 +1979,9 @@ pub async fn ask(
             DEVICE_ADD_CONNECTION_OFF.to_string(),
         )));
     }
-    let last: Option<Value> = row.try_get("lastDeviceAdd").map_err(|err| err.to_string())?;
+    let last: Option<Value> = row
+        .try_get("lastDeviceAdd")
+        .map_err(|err| err.to_string())?;
     if DeviceAddState::read(last.as_ref()).is_some_and(|state| state.is_under_way(now)) {
         return Ok(Err(AskRefusal::BadData(DEVICE_ADD_UNDER_WAY.to_string())));
     }
@@ -2888,9 +2891,8 @@ impl DeviceAddRunner<'_> {
             }
             Err(error) => return Err(DeviceFailure::Reason(to_reason(&error.to_string()))),
         };
-        let id = record_id(&created.record).ok_or_else(|| {
-            DeviceFailure::Reason("The device was added with no id.".to_string())
-        })?;
+        let id = record_id(&created.record)
+            .ok_or_else(|| DeviceFailure::Reason("The device was added with no id.".to_string()))?;
         let mut owned = Map::new();
         owned.insert("serialNumber".to_string(), json!(device.serial));
         if let Some(reading) = reading {
@@ -3124,9 +3126,7 @@ mod tests {
             },
             InventoryCandidate {
                 id: "b".to_string(),
-                discovered_details: Some(
-                    json!({"ownMacAddress": {"value": "aa:bb:cc:00:01:00"}}),
-                ),
+                discovered_details: Some(json!({"ownMacAddress": {"value": "aa:bb:cc:00:01:00"}})),
                 ..InventoryCandidate::default()
             },
             InventoryCandidate {

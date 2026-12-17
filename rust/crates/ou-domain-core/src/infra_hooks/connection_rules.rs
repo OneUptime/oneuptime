@@ -92,10 +92,7 @@ pub(super) fn uuid_in(row: &Map<String, Value>, column: &str) -> Option<Uuid> {
 }
 
 /// The project a write is made in: the one it names, else the request's.
-pub(super) fn project_of(
-    data: &Map<String, Value>,
-    props: &InteractionProps,
-) -> Option<String> {
+pub(super) fn project_of(data: &Map<String, Value>, props: &InteractionProps) -> Option<String> {
     id_in(data, "projectId").or_else(|| props.normalized_tenant_id())
 }
 
@@ -685,10 +682,16 @@ mod tests {
             Ok((address.https_url(address.port), address.path))
         };
         let is = |url: &str, path: &str| Ok((url.to_string(), path.to_string()));
-        assert_eq!(read(" Host.Example.com. "), is("https://host.example.com", ""));
+        assert_eq!(
+            read(" Host.Example.com. "),
+            is("https://host.example.com", "")
+        );
         assert_eq!(read("https://h:443/a/"), is("https://h", "/a"));
         assert_eq!(read("//h:8443"), is("https://h:8443", ""));
-        assert_eq!(read("[2001:DB8::5]:9443"), is("https://[2001:db8::5]:9443", ""));
+        assert_eq!(
+            read("[2001:DB8::5]:9443"),
+            is("https://[2001:db8::5]:9443", "")
+        );
         assert_eq!(read(" "), Err(AddressFault::Empty));
         assert_eq!(read("HTTP://h"), Err(AddressFault::Http));
         assert_eq!(read("u@h"), Err(AddressFault::Credentials));
@@ -716,7 +719,11 @@ mod tests {
         assert_eq!(read(json!(5)), Ok(json!(5)));
         assert_eq!(read(json!("15")), Ok(json!(15)));
         for raw in [json!(0), json!(61), json!(2.5), json!("often"), Value::Null] {
-            assert_eq!(read(raw.clone()), Err(refuse("Every 1 to 60 minutes.")), "{raw}");
+            assert_eq!(
+                read(raw.clone()),
+                Err(refuse("Every 1 to 60 minutes.")),
+                "{raw}"
+            );
         }
     }
 

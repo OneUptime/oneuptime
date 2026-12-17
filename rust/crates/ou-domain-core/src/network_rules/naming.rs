@@ -283,7 +283,9 @@ impl ParsedNamePattern {
                 NameSegment::Value(placeholder, filters) => {
                     let value = filters
                         .iter()
-                        .fold(values.read(placeholder), |value, filter| filter.apply(&value));
+                        .fold(values.read(placeholder), |value, filter| {
+                            filter.apply(&value)
+                        });
                     let value = js::trim(&value);
                     if value.is_empty() {
                         return Err(*placeholder);
@@ -397,8 +399,11 @@ fn read_placeholder(inside: &str) -> Result<NameSegment, String> {
             ],
         ));
     };
-    let filters: Result<Vec<NameFilter>, String> =
-        parts.iter().skip(1).map(|filter| read_filter(filter)).collect();
+    let filters: Result<Vec<NameFilter>, String> = parts
+        .iter()
+        .skip(1)
+        .map(|filter| read_filter(filter))
+        .collect();
     Ok(NameSegment::Value(placeholder, filters?))
 }
 
@@ -950,7 +955,12 @@ mod tests {
         assert_eq!(table("serial", &[("1", "x")]), None);
         assert_eq!(
             mac_address_spellings(device.mac_address),
-            ["00:05:0b:b0:7f:fc", "00-05-0b-b0-7f-fc", "0005.0bb0.7ffc", "00050bb07ffc"]
+            [
+                "00:05:0b:b0:7f:fc",
+                "00-05-0b-b0-7f-fc",
+                "0005.0bb0.7ffc",
+                "00050bb07ffc"
+            ]
         );
         assert!(is_address_in_range(device.ip_address, "10.*.*.50-60"));
         assert!(!is_address_in_range(device.ip_address, "10.48.144.0/24"));

@@ -109,12 +109,7 @@ impl Api {
     }
 
     /// Each update of the record is refused, in these words.
-    pub async fn refuses_updates(
-        &self,
-        path: &str,
-        id: &str,
-        cases: &[(Value, &str)],
-    ) -> Res<()> {
+    pub async fn refuses_updates(&self, path: &str, id: &str, cases: &[(Value, &str)]) -> Res<()> {
         for (data, message) in cases {
             let (status, body) = self.update(path, id, data.clone()).await?;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{data}: {body}");

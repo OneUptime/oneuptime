@@ -6,6 +6,7 @@
 //! - [`auto_import`] imports what the project's auto import rules take of each scan;
 //! - [`hosts`], [`names`], [`details`] and [`vendor`] say what a host is and what device is
 //!   made of it, [`name_upgrades`] gives a device the better name a later scan finds;
+//! - `routes` answers the Dashboard's requests about all of them;
 //! - [`devices`] tells which device an address is, [`make`] makes what is missing, under the
 //!   locks of [`lock`].
 
@@ -18,6 +19,7 @@ pub mod make;
 pub mod model;
 pub mod name_upgrades;
 pub mod names;
+pub(crate) mod routes;
 pub mod runner;
 pub mod start;
 pub mod store;

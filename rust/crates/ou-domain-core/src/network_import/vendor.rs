@@ -60,8 +60,8 @@ fn describes_unifi_access_point(sys_descr: &str) -> bool {
         .iter()
         .filter_map(|model| sys_descr.strip_prefix(model))
         .any(|rest| {
-            let after_model =
-                rest.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-'));
+            let after_model = rest
+                .trim_start_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-'));
             let version = after_model.trim_start_matches(' ');
             version.len() < after_model.len()
                 && version.starts_with(|c: char| c.is_ascii_digit() || c == '*')
@@ -103,12 +103,18 @@ mod tests {
 
     #[test]
     fn the_maker_is_read_from_what_the_device_answers() {
-        assert_eq!(vendor_name(Some(".1.3.6.1.4.1.9.1.1208"), None), Some("Cisco"));
+        assert_eq!(
+            vendor_name(Some(".1.3.6.1.4.1.9.1.1208"), None),
+            Some("Cisco")
+        );
         assert_eq!(vendor_name(Some("1.3.6.1.4.1.94.1"), None), None);
         assert_eq!(vendor_name(Some("1.3.6.1.2.1.1"), None), None);
         assert_eq!(vendor_name(None, Some("Cisco IOS")), None);
         assert_eq!(
-            vendor_name(Some("1.3.6.1.4.1.8072.3.2.10"), Some("Linux store-nas 5.10")),
+            vendor_name(
+                Some("1.3.6.1.4.1.8072.3.2.10"),
+                Some("Linux store-nas 5.10")
+            ),
             Some("Net-SNMP")
         );
         assert_eq!(

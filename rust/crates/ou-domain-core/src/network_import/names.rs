@@ -53,9 +53,8 @@ pub fn normalize_dns_name(value: Option<&str>) -> Option<String> {
     {
         return None;
     }
-    let is_edge = |byte: Option<&u8>| {
-        byte.is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
-    };
+    let is_edge =
+        |byte: Option<&u8>| byte.is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
     let mut all_numeric = true;
     for label in name.split('.') {
         let bytes = label.as_bytes();
@@ -241,9 +240,11 @@ pub fn choose_device_name(
         return Some(choose(name, DeviceNameSource::SystemName));
     }
     let dns_name = normalize_dns_name(facts.dns_name);
-    if let Some(name) = normalize_netbios_name(facts.netbios_name)
-        .filter(|name| !dns_name.as_deref().is_some_and(|dns| is_cut_from(name, dns)))
-    {
+    if let Some(name) = normalize_netbios_name(facts.netbios_name).filter(|name| {
+        !dns_name
+            .as_deref()
+            .is_some_and(|dns| is_cut_from(name, dns))
+    }) {
         return Some(choose(name, DeviceNameSource::NetbiosName));
     }
     if let Some(name) = dns_name {
@@ -323,7 +324,10 @@ mod tests {
 
     #[test]
     fn short_names_need_a_domain() {
-        assert_eq!(short_hostname("ap-7.store.example.com").as_deref(), Some("ap-7"));
+        assert_eq!(
+            short_hostname("ap-7.store.example.com").as_deref(),
+            Some("ap-7")
+        );
         assert_eq!(short_hostname("ap-7.xn--p1ai").as_deref(), Some("ap-7"));
         assert_eq!(short_hostname("ap-7"), None);
         assert_eq!(short_hostname("10.store.example"), None);
@@ -332,7 +336,10 @@ mod tests {
 
     #[test]
     fn a_taken_name_gets_the_address_and_still_fits() {
-        assert_eq!(name_with_address("printer", "10.0.0.9"), "printer (10.0.0.9)");
+        assert_eq!(
+            name_with_address("printer", "10.0.0.9"),
+            "printer (10.0.0.9)"
+        );
         let long = "p".repeat(200);
         let fitted = name_with_address(&long, "10.0.0.9");
         assert_eq!(fitted.len(), MAX_DEVICE_NAME_LENGTH);

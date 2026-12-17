@@ -182,9 +182,7 @@ impl Connection {
     /// where the check now connects, or none when it does.
     fn binding_refusal(&self, saved: Option<&Value>) -> Option<&'static str> {
         let Some(saved) = saved.and_then(Value::as_object) else {
-            return Some(
-                "Enter the credential again: nothing says where it was entered for.",
-            );
+            return Some("Enter the credential again: nothing says where it was entered for.");
         };
         // The saved endpoint key is one already, where an address would be read.
         let mut entered_for = CredentialBinding::new(
@@ -273,12 +271,8 @@ fn normalize_settings(values: &mut PgRow) -> Result<(), DbError> {
         };
         values.insert("authUrl".to_string(), address);
     }
-    let set = |values: &PgRow, column: &str| {
-        values
-            .get(column)
-            .filter(|value| !value.is_null())
-            .cloned()
-    };
+    let set =
+        |values: &PgRow, column: &str| values.get(column).filter(|value| !value.is_null()).cloned();
     if set(values, "endpointInterface").is_some_and(|value| !is_endpoint_interface(&value)) {
         return Err(refuse("Check the public, internal or admin endpoints."));
     }
@@ -484,7 +478,9 @@ fn prepare_write(
             return Err(refuse("Pick a probe to run these checks, outside the cloud. A check inside a failed cloud says nothing."));
         }
         if !(is_secret_saved || connection.is_clouds_own && is_true(cloud, "isCredentialSet")) {
-            return Err(refuse("Give these checks a credential: this cloud has no saved one a probe can use."));
+            return Err(refuse(
+                "Give these checks a credential: this cloud has no saved one a probe can use.",
+            ));
         }
     }
     if is_lifecycle_on {
@@ -582,11 +578,7 @@ struct Change {
 }
 
 /// `readCloudFacts`: the cloud a check is of, one of `project`'s.
-async fn read_cloud(
-    ctx: HookContext<'_>,
-    cloud: &str,
-    project: &str,
-) -> Result<PgRow, DbError> {
+async fn read_cloud(ctx: HookContext<'_>, cloud: &str, project: &str) -> Result<PgRow, DbError> {
     let query = json!({ "_id": cloud, "projectId": project });
     read_one(ctx, "OpenStackCloud", query, CLOUD_COLUMNS)
         .await?
@@ -659,9 +651,7 @@ async fn after_write(
 }
 
 /// Each column once, with the last value decided for it, as a JavaScript object keeps it.
-fn last_of_each(
-    values: Vec<(&'static str, ServerValue)>,
-) -> Vec<(&'static str, ServerValue)> {
+fn last_of_each(values: Vec<(&'static str, ServerValue)>) -> Vec<(&'static str, ServerValue)> {
     let mut kept: Vec<(&'static str, ServerValue)> = Vec::new();
     for (column, value) in values {
         match kept.iter_mut().find(|(name, _)| *name == column) {
@@ -696,13 +686,7 @@ impl ModelHooks for OpenStackCloudCheckHooks {
         {
             return Err(refuse("This OpenStack cloud has its checks already."));
         }
-        let change = decide(
-            ctx,
-            &mut create_by.data,
-            &PgRow::new(),
-            (cloud, project),
-        )
-        .await?;
+        let change = decide(ctx, &mut create_by.data, &PgRow::new(), (cloud, project)).await?;
         Ok(OnCreate::with_carry_forward(
             create_by,
             CarryForward::new(change),
@@ -799,11 +783,7 @@ mod tests {
         }))
     }
 
-    fn written(
-        values: Value,
-        saved: &PgRow,
-        cloud: &PgRow,
-    ) -> Result<(PgRow, Decision), DbError> {
+    fn written(values: Value, saved: &PgRow, cloud: &PgRow) -> Result<(PgRow, Decision), DbError> {
         let mut values = row(values);
         let decision = prepare_write(&mut values, saved, cloud, Utc::now())?;
         Ok((values, decision))
@@ -848,8 +828,7 @@ mod tests {
             refusal(json!({ "isLifecycleCheckEnabled": true })),
             Some(refuse("Give the lifecycle check a credential of its own, on a project it has to itself. It writes, so it never uses the one that collects this cloud."))
         );
-        let credential =
-            json!({ "applicationCredentialId": "id", "credentialSecret": "secret", "isLifecycleCheckEnabled": true });
+        let credential = json!({ "applicationCredentialId": "id", "credentialSecret": "secret", "isLifecycleCheckEnabled": true });
         assert_eq!(
             refusal(credential.clone()),
             Some(refuse("Say which project the lifecycle check has to itself. A credential on any other is refused before anything is written."))
@@ -895,8 +874,11 @@ mod tests {
             "lifecycleProjectName": "canary",
             "lastLifecycleCheckAt": "2026-12-01T00:00:00.000Z",
         }));
-        let (values, decision) =
-            written(json!({ "isApiCheckEnabled": false }), &running, &collected())?;
+        let (values, decision) = written(
+            json!({ "isApiCheckEnabled": false }),
+            &running,
+            &collected(),
+        )?;
         assert_eq!(values.get("isLifecycleCheckEnabled"), Some(&json!(false)));
         assert_eq!(
             server_value(&decision, "isSweepPending"),
@@ -907,8 +889,11 @@ mod tests {
         // It never ran: nothing is left, and the secret goes with the last check.
         let mut never_ran = running.clone();
         never_ran.remove("lastLifecycleCheckAt");
-        let (values, decision) =
-            written(json!({ "isApiCheckEnabled": false }), &never_ran, &collected())?;
+        let (values, decision) = written(
+            json!({ "isApiCheckEnabled": false }),
+            &never_ran,
+            &collected(),
+        )?;
         assert_eq!(values.get("credentialSecret"), Some(&Value::Null));
         assert_eq!(
             server_value(&decision, "isCredentialSet"),
@@ -917,7 +902,10 @@ mod tests {
 
         // Where the credential was entered for moves with the cloud's own address.
         let mut moved = collected();
-        moved.insert("authUrl".to_string(), json!("https://elsewhere.example.com"));
+        moved.insert(
+            "authUrl".to_string(),
+            json!("https://elsewhere.example.com"),
+        );
         assert_eq!(
             written(json!({ "apiCheckIntervalInMinutes": 2 }), &running, &moved).err(),
             Some(refuse("Enter the credential again: a saved credential is only sent to the Keystone it was entered for."))
@@ -934,14 +922,38 @@ mod tests {
             Ok(json!({ "flavor": "m1.tiny", "isVolumeEnabled": true, "volumeSizeInGiB": 1 }))
         );
         for (values, refusal) in [
-            (json!({ "lifecycleCheckOptions": { "isVolumeEnabled": true, "volumeSizeInGiB": 17 } }), "The lifecycle check's volume is 1 to 16\u{a0}GiB, in whole GiB."),
-            (json!({ "lifecycleCheckOptions": { "image": 5 } }), "The lifecycle check's image has to be text."),
-            (json!({ "apiCheckIntervalInMinutes": 3 }), "Run the API checks every 1, 2, 5 minutes."),
-            (json!({ "lifecycleCheckIntervalInMinutes": 10 }), "Run the lifecycle check every 15 minutes to every 24 hours, in whole minutes."),
-            (json!({ "endpointInterface": "private" }), "Check the public, internal or admin endpoints."),
-            (json!({ "regions": ["RegionOne", " "] }), "Regions are a list of the catalog's region names."),
-            (json!({ "trustedCertificateFingerprints": ["nope"] }), "That is not a certificate's SHA-256 fingerprint."),
-            (json!({ RUN_REQUESTED: "now" }), "Turn the lifecycle check on to run it."),
+            (
+                json!({ "lifecycleCheckOptions": { "isVolumeEnabled": true, "volumeSizeInGiB": 17 } }),
+                "The lifecycle check's volume is 1 to 16\u{a0}GiB, in whole GiB.",
+            ),
+            (
+                json!({ "lifecycleCheckOptions": { "image": 5 } }),
+                "The lifecycle check's image has to be text.",
+            ),
+            (
+                json!({ "apiCheckIntervalInMinutes": 3 }),
+                "Run the API checks every 1, 2, 5 minutes.",
+            ),
+            (
+                json!({ "lifecycleCheckIntervalInMinutes": 10 }),
+                "Run the lifecycle check every 15 minutes to every 24 hours, in whole minutes.",
+            ),
+            (
+                json!({ "endpointInterface": "private" }),
+                "Check the public, internal or admin endpoints.",
+            ),
+            (
+                json!({ "regions": ["RegionOne", " "] }),
+                "Regions are a list of the catalog's region names.",
+            ),
+            (
+                json!({ "trustedCertificateFingerprints": ["nope"] }),
+                "That is not a certificate's SHA-256 fingerprint.",
+            ),
+            (
+                json!({ RUN_REQUESTED: "now" }),
+                "Turn the lifecycle check on to run it.",
+            ),
         ] {
             assert_eq!(
                 written(values.clone(), &PgRow::new(), &collected()).err(),

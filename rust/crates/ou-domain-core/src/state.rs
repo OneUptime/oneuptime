@@ -7058,6 +7058,10 @@ pub struct CoreDomainState {
     /// do - a schedule's stop it could not start again - as the step job tells them.
     /// `None` until a deployment wires its mail.
     pub savings_mail: Option<Arc<ou_notifications::email_service::MailService>>,
+    /// The server's records, with every table's hooks: what a route makes a record through when
+    /// the record's own rules are to run, as a person's run of an auto import rule makes
+    /// devices and monitors. `None` until a deployment wires it.
+    pub records: Option<Arc<ou_db_pg::PgService>>,
 }
 
 /// In-memory label/permission filtering for `list_custom_domains_for_parent_as_caller`.
@@ -7181,6 +7185,7 @@ impl CoreDomainState {
             client_ip: ClientIpResolver::default(),
             clouds: None,
             savings_mail: None,
+            records: None,
             clock,
             domain_verifier: Arc::new(InMemoryDomainVerifier::default()),
             dns_checker: Arc::new(InMemoryDnsChecker),
@@ -7335,6 +7340,7 @@ impl CoreDomainState {
             monitor_locks: cache,
             clouds,
             savings_mail: None,
+            records: None,
         }
     }
 

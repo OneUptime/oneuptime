@@ -26,9 +26,7 @@ use super::model::{
     UNFINISHED_REASON,
 };
 use super::store;
-use crate::device_monitors::{
-    load_device_templates, DeviceTemplate, NETWORK_DEVICE_MONITOR_TYPE,
-};
+use crate::device_monitors::{load_device_templates, DeviceTemplate, NETWORK_DEVICE_MONITOR_TYPE};
 use crate::network_alert_policy_engine::MonitorPlanCheck;
 use crate::network_controller_device_add::{AskRefusal, PersonProps, NOT_A_PROJECT_MEMBER_MESSAGE};
 use crate::network_inventory::{
@@ -188,7 +186,13 @@ pub fn initial_results(
         .iter()
         .map(|host| {
             let address = host_address(host).to_string();
-            let named = |name: String| if name.is_empty() { address.clone() } else { name };
+            let named = |name: String| {
+                if name.is_empty() {
+                    address.clone()
+                } else {
+                    name
+                }
+            };
             let blank = HostResult {
                 ip_address: address.clone(),
                 monitor,
@@ -307,11 +311,7 @@ impl ImportRunner<'_> {
         ran
     }
 
-    async fn run_held(
-        &self,
-        project_id: Uuid,
-        deadline: &JobDeadline,
-    ) -> Result<u64, sqlx::Error> {
+    async fn run_held(&self, project_id: Uuid, deadline: &JobDeadline) -> Result<u64, sqlx::Error> {
         let started = Instant::now();
         let is_out_of_time = || started.elapsed() >= self.timing.budget || deadline.has_passed();
         let mut ended = 0;
@@ -435,8 +435,7 @@ impl ImportRunner<'_> {
         let user_id = row
             .created_by_user_id
             .ok_or_else(|| ImportError::NotAuthorized(PERSON_IS_GONE.to_string()))?;
-        let settings =
-            ImportSettings::read(Some(&row.settings)).map_err(ImportError::BadData)?;
+        let settings = ImportSettings::read(Some(&row.settings)).map_err(ImportError::BadData)?;
         let props = self.read_person(user_id, project_id).await?;
         let source = row.source();
         Self::check_person(&props, source, settings.monitor_template_id.is_some())?;
@@ -508,9 +507,10 @@ impl ImportRunner<'_> {
 
     /// Brings one host in (`importHost`). Whatever goes wrong is the host's result.
     async fn import_host(&self, run: &mut Run, index: usize) {
-        let (Some(host), Some(mut result)) =
-            (run.hosts.get(index).cloned(), run.results.get(index).cloned())
-        else {
+        let (Some(host), Some(mut result)) = (
+            run.hosts.get(index).cloned(),
+            run.results.get(index).cloned(),
+        ) else {
             return;
         };
         if let Err(err) = self.settle_host(run, &host, &mut result).await {
@@ -590,9 +590,14 @@ impl ImportRunner<'_> {
     ) -> Result<Found, sqlx::Error> {
         let project_id = run.row.project_id;
         if let Some(facts) = facts {
-            let device =
-                device_of_endpoint(self.pool, project_id, address, &facts.mac_address, facts.site_id)
-                    .await?;
+            let device = device_of_endpoint(
+                self.pool,
+                project_id,
+                address,
+                &facts.mac_address,
+                facts.site_id,
+            )
+            .await?;
             return Ok(device.map_or(Found::Nothing, Found::Device));
         }
         let probe = run.scan.as_ref().and_then(|scan| scan.probe_id);
@@ -867,7 +872,8 @@ pub async fn sweep(pool: &PgPool, now: DateTime<Utc>) -> Result<ImportSweep, sql
     let mut sweep = ImportSweep::default();
     for row in store::silent_imports(pool, now - STALE_QUEUED).await? {
         let is_running = row.status == ImportStatus::Running;
-        let is_past = |at: Option<DateTime<Utc>>, long: Duration| at.is_none_or(|at| now - at >= long);
+        let is_past =
+            |at: Option<DateTime<Utc>>, long: Duration| at.is_none_or(|at| now - at >= long);
         if is_running && !is_past(row.updated_at, STALE_RUNNING) {
             continue;
         }

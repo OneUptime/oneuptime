@@ -133,11 +133,7 @@ impl MonitorPlanCheck {
         })
     }
 
-    async fn ask(
-        &self,
-        pool: &PgPool,
-        project_id: Uuid,
-    ) -> Result<Option<PlanRefusal>, String> {
+    async fn ask(&self, pool: &PgPool, project_id: Uuid) -> Result<Option<PlanRefusal>, String> {
         if !self.billing_enabled {
             return Ok(None);
         }

@@ -248,10 +248,9 @@ impl ModelHooks for HostCredentialProfileHooks {
         let data = &update_by.data;
         let mut changes = Vec::new();
         for saved in &profiles {
-            let (Some(profile), Some(protocol)) = (
-                uuid_in(saved, "_id"),
-                Protocol::read(saved.get("protocol")),
-            ) else {
+            let (Some(profile), Some(protocol)) =
+                (uuid_in(saved, "_id"), Protocol::read(saved.get("protocol")))
+            else {
                 continue;
             };
             let method = auth_method(data, text(saved, "authMethod").unwrap_or_default())?;

@@ -196,10 +196,7 @@ fn prepare_create(create_by: &mut CreateBy) -> Result<Change, DbError> {
         let host = text(data, "address")
             .and_then(|address| normalize_address(address, connection_type).ok())
             .map(|address| address.host);
-        data.insert(
-            "name".to_string(),
-            host.map_or(Value::Null, Value::String),
-        );
+        data.insert("name".to_string(), host.map_or(Value::Null, Value::String));
     }
     let is_xen_orchestra = connection_type == XEN_ORCHESTRA;
     Ok(Change {
@@ -313,8 +310,8 @@ fn prepare_update(update_by: &mut UpdateBy, saved: &PgRow) -> Result<Change, DbE
     // `isBindingKept`: the very same binding, or one that trusts what the probe found there.
     // Trusting no certificate of its own any more is another binding: stricter, so the required
     // secret stays, but an API token is forgotten.
-    let is_binding_kept = saved_binding == next_binding
-        || (refusal.is_none() && next_binding.fingerprint.is_some());
+    let is_binding_kept =
+        saved_binding == next_binding || (refusal.is_none() && next_binding.fingerprint.is_some());
 
     let mut change = Change {
         connection: uuid_in(saved, "_id"),

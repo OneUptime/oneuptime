@@ -274,8 +274,8 @@ pub async fn improve_names(
         .map_err(db)?;
     let mut plans = plan_upgrades(scan, &devices);
     plans.extend(plan_run_renames(scan, &devices));
-    let table =
-        find_table("NetworkDevice").ok_or_else(|| DbError::NotFound("NetworkDevice".to_string()))?;
+    let table = find_table("NetworkDevice")
+        .ok_or_else(|| DbError::NotFound("NetworkDevice".to_string()))?;
     let mut taken: HashSet<String> = HashSet::new();
     let mut worked_on: HashSet<Uuid> = HashSet::new();
     let (mut renamed, mut tried) = (0u64, 0usize);
@@ -407,7 +407,10 @@ mod tests {
         // The address is another machine's now.
         assert!(plan_upgrades(&scan, &[device("ap-7.example.com", "dns-name")]).is_empty());
         assert_eq!(
-            names(&plan_upgrades(&scan, &[device("core-1.example.com", "dns-name")])),
+            names(&plan_upgrades(
+                &scan,
+                &[device("core-1.example.com", "dns-name")]
+            )),
             ["core-1"]
         );
         Ok(())

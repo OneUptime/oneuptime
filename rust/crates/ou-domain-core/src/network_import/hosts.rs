@@ -59,8 +59,12 @@ pub fn normalize_hosts(hosts: &Value) -> Vec<DiscoveredHost> {
                     normalize_netbios_name(host_text(&host, "netbiosName")),
                 ),
             ];
-            let hardware = HARDWARE_FIELDS
-                .map(|field| (field, normalize_discovered_value(field, host_text(&host, field))));
+            let hardware = HARDWARE_FIELDS.map(|field| {
+                (
+                    field,
+                    normalize_discovered_value(field, host_text(&host, field)),
+                )
+            });
             for (field, value) in names.into_iter().chain(hardware) {
                 match value {
                     Some(value) => host.insert(field.to_string(), json!(value)),
@@ -79,7 +83,10 @@ pub fn normalize_hosts(hosts: &Value) -> Vec<DiscoveredHost> {
         .filter(|address| !address.is_empty())
         .collect();
     for host in &mut cleaned {
-        if registered.iter().any(|address| address == host_address(host)) {
+        if registered
+            .iter()
+            .any(|address| address == host_address(host))
+        {
             host.insert("isAlreadyRegistered".to_string(), Value::Bool(true));
         }
     }
@@ -237,10 +244,7 @@ const SNMP_TEXT_COLUMNS: [&str; 7] = [
 
 /// `SnmpScanConfigUtil.toStoredVersion`: `V1`, `V2c` or `V3`, whichever way it was written.
 fn stored_version(value: Option<&str>) -> &'static str {
-    match js::trim(value.unwrap_or_default())
-        .to_lowercase()
-        .as_str()
-    {
+    match js::trim(value.unwrap_or_default()).to_lowercase().as_str() {
         "3" | "v3" => "V3",
         "1" | "v1" => "V1",
         _ => "V2c",
@@ -569,7 +573,10 @@ pub fn device_of_endpoint(
         ("siteId", facts.site_id),
         ("probeId", facts.probe_id),
         ("networkDeviceRoleId", options.network_device_role_id),
-        ("snmpCredentialProfileId", options.snmp_credential_profile_id),
+        (
+            "snmpCredentialProfileId",
+            options.snmp_credential_profile_id,
+        ),
     ];
     for (column, id) in ids {
         if let Some(id) = id {
@@ -693,7 +700,10 @@ mod tests {
             device.get("siteId"),
             Some(&json!(Uuid::from_u128(4).to_string()))
         );
-        assert_eq!(device["discoveredDetails"]["vendor"]["value"], json!("Zebra"));
+        assert_eq!(
+            device["discoveredDetails"]["vendor"]["value"],
+            json!("Zebra")
+        );
         assert_eq!(fallback_endpoint_name(&facts, "10.0.0.8"), "10.0.0.8");
     }
 }
