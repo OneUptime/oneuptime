@@ -8,6 +8,7 @@ use crate::toolbox::{
     EnqueueResourceCommandJobRequest,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_telemetry::exception::sha256_hex;
 use regex_automata::meta::Regex;
 use serde::{Deserialize, Serialize};
@@ -329,47 +330,25 @@ fn build_step_executions_snapshot(steps: Option<&Value>) -> Value {
     )
 }
 
-/// Ensures `"ou_jobs"` exists and inserts a durable job row (matching `ou-jobs` schema).
+/// Queues `payload` on the server's job queue `queue`, once: while a job of the same
+/// `idempotency_key` waits or runs, it is that job. It is tried once; what it works has sweeps
+/// of its own that find what was left undone.
 pub async fn enqueue_ou_job(
     pool: &PgPool,
     queue: &str,
     idempotency_key: &str,
     payload: Value,
-) -> Result<Uuid, String> {
-    let _ = sqlx::query(
-        r#"CREATE TABLE IF NOT EXISTS "ou_jobs" (
-               id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-               queue TEXT NOT NULL,
-               payload JSONB NOT NULL,
-               status TEXT NOT NULL DEFAULT 'queued',
-               run_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-               attempts INT NOT NULL DEFAULT 0,
-               max_attempts INT NOT NULL DEFAULT 3,
-               last_error TEXT,
-               locked_by TEXT,
-               locked_at TIMESTAMPTZ,
-               lease_expires_at TIMESTAMPTZ,
-               idempotency_key TEXT,
-               created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-               updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-           )"#,
-    )
-    .execute(pool)
-    .await;
-
-    let job_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "ou_jobs" (id, queue, payload, status, run_at, attempts, max_attempts, idempotency_key)
-           VALUES ($1, $2, $3, 'queued', NOW(), 0, 1, $4)"#,
-    )
-    .bind(job_id)
-    .bind(queue)
-    .bind(&payload)
-    .bind(idempotency_key)
-    .execute(pool)
-    .await
-    .map_err(|e| format!("failed to enqueue job onto '{queue}': {e}"))?;
-    Ok(job_id)
+) -> Result<(), String> {
+    let job = EnqueueJob {
+        max_attempts: 1,
+        idempotency_key: Some(idempotency_key.to_string()),
+        ..EnqueueJob::new(queue, payload)
+    };
+    PgJobQueue::new(pool.clone())
+        .enqueue(&job)
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("failed to enqueue job onto '{queue}': {e}"))
 }
 
 /// Result of approving and dispatching an `AutoRemediationSuggestion` in PostgreSQL.

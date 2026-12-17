@@ -3,5 +3,7 @@
 //! it makes them, and what is checked is what a person sees: the fix, its incident's or
 //! alert's feed, and the messages its channels get.
 
+mod queue;
+mod service;
 mod stranded;
 mod support;

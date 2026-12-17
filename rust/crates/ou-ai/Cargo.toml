@@ -27,6 +27,7 @@ ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
+ou-jobs.workspace = true
 ou-markdown.workspace = true
 # The entry an incident's feed gets when a merged AI pull request did one of its postmortem's
 # action items.

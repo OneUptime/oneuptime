@@ -13,6 +13,7 @@ use ou_db_pg::workspace_messaging::{
     WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
 };
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_jobs::PgJobQueue;
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -117,6 +118,8 @@ impl World {
         let Some((database, pool)) = fresh_pool().await? else {
             return Ok(None);
         };
+        // The job queue, as the server makes it when it starts.
+        PgJobQueue::new(pool.clone()).ensure_schema().await?;
         let project_id: Uuid = sqlx::query_scalar(
             r#"INSERT INTO "Project" (version, name, slug, "enableAi",
                    "enableAutomaticIncidentRemediation", "enableAutomaticAlertRemediation")
