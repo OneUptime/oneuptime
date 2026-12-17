@@ -805,13 +805,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Marked devices as edited by a person when people changed their vendor, address or site, or created them with an API key or workflow, so age-out would not remove them.",
     },
     NotPortedHook {
-        table: "OnCallDutyPolicyUserOverride",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Posted each add, edit and removal to Slack and Microsoft Teams, sent the handoff notices of the rosters it refreshed, told the people's schedules, calendar feeds and shift reminders of the change, decided adds and edits one after another so two that overlap could not both be saved, and ran End Now as an edit, with its feed entry, its roster refresh and the team rule.",
-    },
-    NotPortedHook {
         table: "OpenStackCloudCheck",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,

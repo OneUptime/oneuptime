@@ -1,6 +1,7 @@
 //! User overrides through the CRUD API (`/api/on-call-duty-policy-user-override`), over Node's
 //! tables: what Node's `OnCallDutyPolicyUserOverrideService` held an add, an edit and a delete
-//! to, and what it told - each refusal in Node's words and status, and the policy's feed.
+//! to, and what it told - each refusal in Node's words and status, the policy's feed and
+//! channels, and whoever it puts on call, at once.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -10,9 +11,15 @@ use http_body_util::BodyExt;
 use ou_base_api::{
     BaseApiConfig, BaseApiRouter, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims,
 };
+use ou_cache::redis_semaphore::Semaphore;
+use ou_cache::LocalCacheBackend;
+use ou_db_pg::testing::RecordedChannels;
+use ou_db_pg::workspace_messaging::{
+    WorkspaceAccount, WorkspaceMessaging, WorkspaceType, WorkspaceUpdateKind,
+};
 use ou_db_pg::{
-    PgHookRegistry, PgServiceConfig, PlanType, SqlxPgExecutor, UserGlobalAccessPermission,
-    UserPermission, UserTenantAccessPermission,
+    PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_incidents::hooks::{
     register_model_hooks, IncidentsHookDeps, GLOBAL_USER_OVERRIDE_ADD_REFUSAL,
@@ -20,8 +27,14 @@ use ou_domain_incidents::hooks::{
     USER_OVERRIDE_TEAM_AWAY_REFUSAL, USER_OVERRIDE_TEAM_COVER_REFUSAL,
     USER_OVERRIDE_TEAM_DELETE_REFUSAL, USER_OVERRIDE_TEAM_EDIT_REFUSAL,
 };
+use ou_domain_incidents::policy_runs::chat_people::PolicyChannels;
+use ou_domain_incidents::policy_runs::schedule_roster::{
+    ScheduleChangeTeller, ScheduleChangeTellerRelay,
+};
 use ou_model_hooks::DashboardUrl;
 use ou_testkit::TestPgDatabase;
+use ou_workers::user_notifications::UserNotificationService;
+use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -42,6 +55,8 @@ const CY: &str = "22222222-2222-4222-8222-222222222224";
 const PAYMENTS: &str = "33333333-3333-4333-8333-333333333331";
 const PLATFORM: &str = "33333333-3333-4333-8333-333333333332";
 const POLICY: &str = "44444444-4444-4444-8444-444444444441";
+const LABEL: &str = "55555555-5555-4555-8555-555555555551";
+const SCHEDULE: &str = "66666666-6666-4666-8666-666666666661";
 const HOST: &str = "oneuptime.example.com";
 const PATH: &str = "/api/on-call-duty-policy-user-override";
 
@@ -49,6 +64,7 @@ struct World {
     _db: TestPgDatabase,
     pool: PgPool,
     app: Router,
+    channels: Arc<RecordedChannels>,
     sessions: HashMap<&'static str, String>,
 }
 
@@ -83,12 +99,51 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
     };
     seed(&pool).await?;
     let mut hooks = PgHookRegistry::new();
+    let teller = ScheduleChangeTellerRelay::default();
     register_model_hooks(
         &mut hooks,
         &IncidentsHookDeps::new(false)
             .with_postgres(pool.clone())
-            .with_dashboard_url(DashboardUrl::new(true, HOST)),
+            .with_dashboard_url(DashboardUrl::new(true, HOST))
+            .with_schedule_change_teller(teller.clone()),
     )?;
+    let service_config = PgServiceConfig {
+        hooks,
+        ..PgServiceConfig::default()
+    };
+    // The project's Slack, where Olga connected her account.
+    let channels = Arc::new(RecordedChannels {
+        connected: vec![WorkspaceType::Slack],
+        accounts: vec![(
+            OWNER.to_string(),
+            WorkspaceType::Slack,
+            WorkspaceAccount {
+                id: "U0OLGA".to_string(),
+                name: Some("olga".to_string()),
+                connected_as: None,
+            },
+        )],
+        ..RecordedChannels::default()
+    });
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        service_config.clone(),
+    ));
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        Arc::clone(&service),
+        Arc::new(LocalCacheBackend::new(100)),
+    );
+    teller.fill(Arc::new(ScheduleChangeTeller::new(
+        pool.clone(),
+        UserNotificationService::from_executor_deps(&deps),
+        Semaphore::in_process(),
+        PolicyChannels {
+            service,
+            workspaces: Arc::clone(&channels) as Arc<dyn WorkspaceMessaging>,
+            dashboard_url: DashboardUrl::new(true, HOST),
+        },
+    )));
     let auth = Arc::new(InMemoryAuthResolver::new("user-override-test"));
     auth.add_project(ProjectAuthState {
         project_id: PROJ.to_string(),
@@ -100,8 +155,16 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
     let mut team_manager = UserPermission::allow("ManageTeamOnCallDutyPolicyUserOverride");
     team_manager.team_id = Some(PAYMENTS.to_string());
     team_manager.team_name = Some("Payments".to_string());
-    let roles: [(&'static str, &str, Vec<UserPermission>); 2] = [
+    // Cy may add overrides on the policies with one label only.
+    let mut labelled = UserPermission::allow("CreateOnCallDutyPolicyUserOverride");
+    labelled.label_ids = vec![LABEL.to_string()];
+    let roles: [(&'static str, &str, Vec<UserPermission>); 3] = [
         ("owner", OWNER, vec![UserPermission::allow("ProjectOwner")]),
+        (
+            "cy",
+            CY,
+            vec![labelled, UserPermission::allow("OnCallViewer")],
+        ),
         (
             "bo",
             BO,
@@ -139,10 +202,7 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
     let app = BaseApiRouter::build(BaseApiConfig {
         executor: Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         auth_resolver: auth,
-        service_config: PgServiceConfig {
-            hooks,
-            ..PgServiceConfig::default()
-        },
+        service_config,
         hooks: HashMap::new(),
         markdown_files_resolver: None,
         mount_prefix: "/api".to_string(),
@@ -151,6 +211,7 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
         _db: db,
         pool,
         app,
+        channels,
         sessions,
     }))
 }
@@ -487,9 +548,161 @@ async fn an_override_over_stays_as_it_was_and_no_time_moves_to_the_past() -> Tes
 #[tokio::test]
 async fn a_global_override_takes_a_grant_over_the_whole_project() -> TestResult {
     let w = ou_testkit::or_skip!(world().await?);
-    // Bo's team grant reaches the whole project, so a global override of his team's people is his.
+    // Bo's team grant reaches the whole project, so a global override of his team's people is
+    // his to add. Cy's covers the policies with one label only.
     let (status, answer) = w.add("bo", body(ADA, Some(BO), hours(1, 2), true)).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    let _ = GLOBAL_USER_OVERRIDE_ADD_REFUSAL;
+    let (status, answer) = w.add("cy", body(CY, Some(BO), hours(1, 2), true)).await?;
+    assert_eq!(
+        (status, message(&answer)),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            GLOBAL_USER_OVERRIDE_ADD_REFUSAL
+        )
+    );
+    Ok(())
+}
+
+/// Two overrides of one person over the same hours, added at once: one is saved, and the other
+/// is refused as it would be after it.
+#[tokio::test]
+async fn of_two_overlapping_overrides_added_at_once_one_is_saved() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let (first, second) = tokio::join!(
+        w.add("owner", body(ADA, Some(BO), hours(1, 3), false)),
+        w.add("owner", body(ADA, Some(CY), hours(2, 4), false)),
+    );
+    let mut answers = [first?, second?];
+    answers.sort_by_key(|(status, _)| *status);
+    assert_eq!(answers[0].0, StatusCode::OK, "{answers:?}");
+    assert_eq!(answers[1].0, StatusCode::BAD_REQUEST, "{answers:?}");
+    assert!(
+        message(&answers[1].1).starts_with("Ada Lovelace is already covered by "),
+        "{answers:?}"
+    );
+    let saved: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "OnCallDutyPolicyUserOverride" WHERE "deletedAt" IS NULL"#,
+    )
+    .fetch_one(&w.pool)
+    .await?;
+    assert_eq!(saved, 1);
+    Ok(())
+}
+
+/// Ada is on call in a schedule the policy pages. An override under way puts Bo on call the
+/// moment it is saved, and its end puts Ada back: the schedule's roster, the policy's feed and
+/// its channels each say so at once. The line about the override opens with who added it.
+#[tokio::test]
+async fn an_override_is_told_and_puts_its_cover_on_call_the_moment_it_is_saved() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "OnCallDutyPolicySchedule" ("_id", "projectId", "name", "slug", "timezone", "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ('{SCHEDULE}', '{PROJ}', 'Primary', 'primary', 'UTC', 1, 'User', now(), now());
+           INSERT INTO "OnCallDutyPolicyScheduleLayer" ("_id", "projectId", "onCallDutyPolicyScheduleId", "name", "order", "startsAt", "handOffTime", "rotation", "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ('{SCHEDULE}', '{PROJ}', '{SCHEDULE}', 'Layer 1', 1, now() - interval '2 hours', now() - interval '2 hours',
+                   '{{"_type": "Recurring", "value": {{"intervalType": "Week", "intervalCount": {{"_type": "PositiveNumber", "value": 1}}}}}}', 1, 'User', now(), now());
+           INSERT INTO "OnCallDutyPolicyScheduleLayerUser" ("_id", "projectId", "onCallDutyPolicyScheduleId", "onCallDutyPolicyScheduleLayerId", "userId", "order", "version", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{PROJ}', '{SCHEDULE}', '{SCHEDULE}', '{ADA}', 1, 1, now(), now());
+           INSERT INTO "OnCallDutyPolicyEscalationRule" ("_id", "projectId", "onCallDutyPolicyId", "name", "order", "escalateAfterInMinutes", "version", "createdAt", "updatedAt")
+           VALUES ('{SCHEDULE}', '{PROJ}', '{POLICY}', 'First line', 1, 10, 1, now(), now());
+           INSERT INTO "OnCallDutyPolicyEscalationRuleSchedule" ("_id", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId", "onCallDutyPolicyScheduleId", "pageNextInRotation", "version", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{PROJ}', '{POLICY}', '{SCHEDULE}', '{SCHEDULE}', false, 1, now(), now());"#
+    )))
+    .execute(&w.pool)
+    .await?;
+    let on_call = || async {
+        sqlx::query_as::<_, (Option<Uuid>, Option<i32>)>(
+            r#"SELECT "currentUserIdOnRoster", "shiftConfigVersion"::int FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1::uuid"#,
+        )
+        .bind(SCHEDULE)
+        .fetch_one(&w.pool)
+        .await
+    };
+    let (ada, bo) = (Uuid::parse_str(ADA)?, Uuid::parse_str(BO)?);
+
+    // Added, from a minute ago, for the next two hours.
+    let (status, answer) = w
+        .add(
+            "owner",
+            body(
+                ADA,
+                Some(BO),
+                (Utc::now() - Duration::minutes(1), hours(1, 2).1),
+                false,
+            ),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let id = answer["_id"]
+        .as_str()
+        .ok_or("the override's id")?
+        .to_string();
+    assert_eq!(on_call().await?, (Some(bo), Some(1)));
+    let events =
+        |feed: Vec<(String, String)>| feed.into_iter().map(|(event, _)| event).collect::<Vec<_>>();
+    assert_eq!(
+        events(w.policy_feed().await?),
+        vec!["UserOverrideAdded", "RosterHandoff"]
+    );
+    let posted = w.channels.take();
+    let policy =
+        format!("[Payments](https://{HOST}/dashboard/{PROJ}/on-call-duty/policies/{POLICY})");
+    let person =
+        |name: &str, id: &str| format!("[{name}](https://{HOST}/dashboard/{PROJ}/users/{id})");
+    let (ada_named, bo_named) = (person("Ada Lovelace", ADA), person("Bo Bear", BO));
+    let in_slack = |at: usize| {
+        posted
+            .get(at)
+            .and_then(|message| {
+                message
+                    .markdown_by_workspace_type
+                    .iter()
+                    .find(|(workspace, _)| *workspace == WorkspaceType::Slack)
+            })
+            .map(|(_, says)| says.clone())
+            .unwrap_or_default()
+    };
+    // Olga, by the name Slack gives her, then what she did; whom she names by their names.
+    assert_eq!(
+        posted[0].update_kinds,
+        Some(vec![WorkspaceUpdateKind::Overrides])
+    );
+    let added = in_slack(0);
+    assert!(
+        added.starts_with(&format!(
+            "🔁 @olga added an override on {policy}: {bo_named} covers for {ada_named} from {{{{DATE("
+        )),
+        "{added}"
+    );
+    // And the hand-off it made.
+    assert_eq!(
+        posted[1].update_kinds,
+        Some(vec![WorkspaceUpdateKind::OnCallNow])
+    );
+    assert!(
+        in_slack(1).starts_with(&format!("📞 {bo_named} is now on call for {policy}")),
+        "{}",
+        in_slack(1)
+    );
+
+    // Taken back: Ada is on call again, and the channels hear both.
+    let (status, answer) = w
+        .send(Method::DELETE, &format!("{PATH}/{id}"), "owner", None)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(on_call().await?, (Some(ada), Some(2)));
+    assert_eq!(
+        events(w.policy_feed().await?)[2..],
+        ["UserOverrideRemoved", "RosterHandoff"]
+    );
+    let posted = w.channels.take();
+    assert_eq!(
+        posted[0].markdown_by_workspace_type,
+        vec![(
+            WorkspaceType::Slack,
+            format!("❌ @olga removed an override on {policy}: {ada_named} is paged on their turns again.")
+        )]
+    );
+    assert!(posted.len() > 1, "{posted:?}");
     Ok(())
 }
