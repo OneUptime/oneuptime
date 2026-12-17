@@ -518,6 +518,8 @@ async fn a_count_of_indicators_stops_at_what_a_tenant_can_hold() -> TestResult {
 
 // ---- Sentinel ----------------------------------------------------------------------------------
 
+const INCIDENTS: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/security-rg/providers/Microsoft.OperationalInsights/workspaces/sentinel-ws/providers/Microsoft.SecurityInsights/incidents";
+
 fn incident(id: usize, minutes: i64) -> Value {
     json!({
         "name": format!("incident-{id}"), "type": "Microsoft.SecurityInsights/incidents",
@@ -529,9 +531,10 @@ fn incident(id: usize, minutes: i64) -> Value {
 async fn sentinel_s_incidents_are_read_oldest_first_and_a_bounded_read_goes_on_from_the_last(
 ) -> TestResult {
     let connection = settings(Provider::MicrosoftSentinel, json!({ "cloud": "usgov" }));
+    // Azure's next link is the same list's, with where it got to: the fake counts the pages of it.
     let pages = |_: &HttpRequest, before: usize| {
         let at = before as i64 * 10;
-        let next = "https://management.usgovcloudapi.net/next?$skipToken=t";
+        let next = format!("https://management.usgovcloudapi.net{INCIDENTS}?$skipToken=t{before}");
         Ok(answer(
             200,
             &json!({ "value": [incident(before, at), incident(before + 100, at + 5)], "nextLink": next }),
@@ -551,9 +554,10 @@ async fn sentinel_s_incidents_are_read_oldest_first_and_a_bounded_read_goes_on_f
         field_of(&requests[0], "scope").as_deref(),
         Some("https://management.usgovcloudapi.net/.default")
     );
+    assert_eq!(path_of(&requests[1]), INCIDENTS);
     assert_eq!(
-        path_of(&requests[1]),
-        "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/security-rg/providers/Microsoft.OperationalInsights/workspaces/sentinel-ws/providers/Microsoft.SecurityInsights/incidents"
+        requests[2].url,
+        format!("https://management.usgovcloudapi.net{INCIDENTS}?$skipToken=t0")
     );
     assert_eq!(
         query_of(&requests[1], "$orderby").as_deref(),
