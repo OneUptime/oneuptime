@@ -15,6 +15,7 @@ use ou_db_ch::{ClickHouseClient, ClickHouseError, IngestBuffer, WalRecord};
 use ou_ingest::auth::PgJobEnqueuer;
 use ou_ingest::probe_heartbeat::ProbeHeartbeatStores;
 use ou_ingest::probe_ingest::{self, ProbeIngestState};
+use ou_ingest::probe_scheduling::{ProbeSchedulingLimiter, ProbeSchedulingShares};
 use ou_ingest::probe_work::PgProbeWorkStore;
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::probe_extras::ProbeSchedulingMetrics;
@@ -81,9 +82,25 @@ pub fn router(env: &EnvSource, datastores: &Datastores, database: &AppDatabase) 
         pending_hints,
     );
     let work_store = PgProbeWorkStore::new(postgres.clone(), key_secrets);
-    let replica_name = env
-        .get_non_empty("HOSTNAME")
-        .unwrap_or_else(|| "oneuptime-app".to_string());
+    // Each App replica writes its probe scheduling view under its own name, its host and
+    // process as Node's (`${os.hostname()}:${process.pid}`), so no two replicas share one.
+    let replica_name = format!(
+        "{}:{}",
+        env.get_non_empty("HOSTNAME")
+            .unwrap_or_else(|| "oneuptime-app".to_string()),
+        std::process::id()
+    );
+    // The probes' requests run in lanes sized from the pool they hold connections of, unless
+    // PROBE_SCHEDULING_MAX_CONCURRENT_* set them (`ConnectionShares.ts`).
+    let mut warnings = Vec::new();
+    let shares = ProbeSchedulingShares::from_env(
+        env,
+        postgres.options().get_max_connections(),
+        &mut warnings,
+    );
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
     let mut state = ProbeIngestState::new(
         Arc::new(PgJobEnqueuer::new(postgres)),
         Arc::new(ClickHouseInserts::new(datastores.clickhouse.clone())),
@@ -93,7 +110,11 @@ pub fn router(env: &EnvSource, datastores: &Datastores, database: &AppDatabase) 
     .with_work_store(work_store)
     .with_clickhouse(datastores.clickhouse.clone())
     .with_billing_enabled(crate::billing_enabled(env))
-    .with_scheduling_metrics(ProbeSchedulingMetrics::new(replica_name));
+    .with_scheduling_metrics(
+        ProbeSchedulingMetrics::new(replica_name).with_publisher(datastores.cache_backend()),
+    )
+    .with_scheduling_limiter(ProbeSchedulingLimiter::of_shares(shares))
+    .with_pending_count_cache(datastores.cache_backend());
     state.client_ip = ClientIpResolver::from_env(env);
     state.set_register_probe_key(env.get_non_empty("REGISTER_PROBE_KEY"));
     let domain = env.get_non_empty("INBOUND_EMAIL_DOMAIN");

@@ -7,11 +7,18 @@
 //!   (`Common/Types/Kubernetes/KubernetesCostEfficiency`), so a row created through the API
 //!   weighs in every efficiency exactly as an ingested one does. Idle and unallocated capacity
 //!   is no workload's, and weighs nothing.
+//! - `SecurityEvent` (`SecurityEventService.onBeforeCreate`): an event names an Azure resource
+//!   by its ID in lower case, once, as ingest stores it, so an event created through the API is
+//!   found with the resource's other events however Azure wrote the ID.
 
+use ou_security::log_parsers::helpers::{fold_resource_id_observables, get_resource_id_match_key};
+use ou_security::log_parsers::log_line::SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE;
 use serde_json::{Map, Number, Value};
 
 /// The table of `KubernetesCostAllocation` rows.
 const KUBERNETES_COST_ALLOCATION_TABLE: &str = "KubernetesCostAllocationV1";
+/// The table of `SecurityEvent` rows.
+const SECURITY_EVENT_TABLE: &str = "SecurityEventItemV1";
 
 /// `isKubernetesCostSentinelNamespace`: idle and unallocated capacity.
 fn is_sentinel_namespace(namespace: Option<&Value>) -> bool {
@@ -54,9 +61,30 @@ fn number(value: f64) -> Value {
     Number::from_f64(value).map_or(Value::from(0), Value::Number)
 }
 
+/// An event's Azure resource IDs by their keys (`foldResourceIdObservables`,
+/// `foldCloudResourceAttribute`).
+fn fold_resource_ids(event: &mut Map<String, Value>) {
+    if let Some(Value::Array(observables)) = event.get_mut("observables") {
+        let names: Vec<&str> = observables.iter().filter_map(Value::as_str).collect();
+        *observables = fold_resource_id_observables(&names)
+            .into_iter()
+            .map(Value::String)
+            .collect();
+    }
+    if let Some(Value::String(resource)) = event
+        .get_mut("attributes")
+        .and_then(|attributes| attributes.get_mut(SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE))
+    {
+        *resource = get_resource_id_match_key(resource);
+    }
+}
+
 /// Writes into `row`, about to be created in `table_name`, the columns the server works out of
 /// it on create.
 pub fn fill_columns_worked_out_on_create(table_name: &str, row: &mut Map<String, Value>) {
+    if table_name == SECURITY_EVENT_TABLE {
+        fold_resource_ids(row);
+    }
     if table_name == KUBERNETES_COST_ALLOCATION_TABLE {
         let weight = efficiency_weight(row);
         let weighted = weighted_efficiency(row, weight);
@@ -74,6 +102,26 @@ mod tests {
         let mut row = row.as_object().cloned().unwrap_or_default();
         fill_columns_worked_out_on_create(table, &mut row);
         Value::Object(row)
+    }
+
+    #[test]
+    fn an_event_names_an_azure_resource_once_in_lower_case() {
+        let vault = "/subscriptions/1/resourceGroups/Prod/providers/Microsoft.KeyVault/vaults/Keys";
+        let event = filled(
+            SECURITY_EVENT_TABLE,
+            json!({
+                "observables": ["Alice", vault, vault.to_uppercase(), format!("{vault}/")],
+                "attributes": { "oneuptime.log.cloud.resource_id": vault, "Case": "Kept" },
+            }),
+        );
+        let key = vault.to_lowercase();
+        assert_eq!(event["observables"], json!(["Alice", key]));
+        assert_eq!(
+            event["attributes"],
+            json!({ "oneuptime.log.cloud.resource_id": key, "Case": "Kept" })
+        );
+        let bare = filled(SECURITY_EVENT_TABLE, json!({ "message": "x" }));
+        assert_eq!(bare, json!({ "message": "x" }));
     }
 
     #[test]
