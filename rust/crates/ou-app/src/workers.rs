@@ -70,6 +70,7 @@ use ou_monitor::ingest_jobs::{IngestJob, ProbeCheckJob};
 use ou_monitor::monitor_keys::{KeySecrets, MonitorKeyColumn, MonitorKeys, PresentedKey};
 use ou_monitor::network_device_stale::run_stale_poll_sweep;
 use ou_monitor::network_device_walk::process_network_device_poll;
+use ou_monitor::probe_behind::{register_probe_behind_executor, ProbeBehindExecutor};
 use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_monitor::records::MonitorRecords;
 use ou_monitor::snmp_trap_routing::process_snmp_trap;
@@ -410,6 +411,13 @@ pub async fn start_with_auth(
     );
     ou_monitor::incoming_jobs::register_executors(&mut executors, check_heartbeat);
     register_server_monitor_executor(&mut executors, server_monitor_executor);
+    register_probe_behind_executor(
+        &mut executors,
+        Arc::new(ProbeBehindExecutor::new(
+            pool.clone(),
+            Arc::clone(&probe_status_evaluator),
+        )),
+    );
     register_probe_status_monitor_executor(&mut executors, probe_status_evaluator);
     executors.register_job(
         "IncomingEmailMonitor:CheckOnlineStatus",
