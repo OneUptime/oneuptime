@@ -646,6 +646,83 @@ fn finding_of<'a>(report: &'a Value, id: &str) -> Option<&'a Value> {
         .find(|entry| entry["id"] == id)
 }
 
+/// A service still starting while it waits for a datastore, and one failing
+/// its health check while it applies a migration, are said so, from the
+/// lines the server logs (#14924, `DatastoreWaitLine.js` and
+/// `MigrationProgress.js`).
+#[tokio::test]
+async fn it_says_which_datastore_a_service_waits_for_and_which_migration_it_applies() -> TestResult
+{
+    let port = closed_port().await?;
+    let install = Install::with(&format!("ONEUPTIME_HTTP_PORT={port}\n"))?;
+    let app_log = "app-1  | 2026-12-17T10:00:00.000000Z  INFO ou_app: Starting OneUptime\napp-1  | 2026-12-17T10:00:01.000000Z  WARN ou_app::startup: Waiting for PostgreSQL at postgres:5432: authentication failed (28P01). Check DATABASE_USERNAME and DATABASE_PASSWORD in config.env (Helm: postgresql.auth.postgresPassword, or externalPostgres.username and externalPostgres.password or its existingSecret). Trying again in 20 s. operator_notice=true\n";
+    let worker_log = "worker-1  | 2026-12-17T10:00:00.000000Z  WARN ou_app::startup: Waiting for PostgreSQL at postgres:5432: still starting. Trying again in 5 s.\nworker-1  | 2026-12-17T10:00:05.000000Z  INFO ou_db_pg::migration_progress: Applying schema migration AddFooIndex1809230000000 (3 of 12). operator_notice=true\nworker-1  | 2026-12-17T10:00:35.000000Z  INFO ou_db_pg::migration_progress: Still applying schema migration AddFooIndex1809230000000 (3 of 12), 30s so far. operator_notice=true\n";
+    let services = "app\nworker\npostgres\n";
+    let containers = [
+        json!({"Service": "app", "Name": "oneuptime-app-1", "State": "running", "Health": "starting"}),
+        json!({"Service": "worker", "Name": "oneuptime-worker-1", "State": "running", "Health": "unhealthy"}),
+        json!({"Service": "postgres", "Name": "oneuptime-postgres-1", "State": "running", "Health": "healthy"}),
+    ];
+    let runner = docker_with_services(
+        services,
+        &containers,
+        &[
+            (
+                "docker compose logs --no-color --tail 200 app",
+                Finished::exited(0, app_log),
+            ),
+            (
+                "docker compose logs --no-color --tail 200 worker",
+                Finished::exited(0, worker_log),
+            ),
+            (
+                "docker compose config --format json",
+                Finished::exited(0, r#"{"services":{}}"#),
+            ),
+        ],
+    );
+    let ran = doctor_with(
+        &DoctorArgs {
+            json: true,
+            ..install.args()
+        },
+        runner,
+    )
+    .await;
+    let report: Value = serde_json::from_str(&ran.said)?;
+    assert_eq!(schema_errors(&report)?, Vec::<String>::new());
+    let waiting = finding_of(&report, "service-waiting-for-datastore")
+        .ok_or("no service-waiting-for-datastore")?;
+    assert_eq!(
+        (&waiting["level"], &waiting["component"], &waiting["title"]),
+        (
+            &json!("warn"),
+            &json!("app"),
+            &json!("The app service is waiting for PostgreSQL at postgres:5432: authentication failed (28P01). Its last lines:")
+        )
+    );
+    assert_eq!(
+        waiting["fix"],
+        "Check DATABASE_USERNAME and DATABASE_PASSWORD in config.env. Then run npm start. PostgreSQL's own log: npm run logs -- postgres."
+    );
+    let migrating = finding_of(&report, "service-migrating").ok_or("no service-migrating")?;
+    assert_eq!(
+        (&migrating["level"], &migrating["component"], &migrating["title"]),
+        (
+            &json!("warn"),
+            &json!("worker"),
+            &json!("The worker service is applying schema migration AddFooIndex1809230000000 (3 of 12), and answers once the migrations are done. Its last lines:")
+        )
+    );
+    assert!(migrating["fix"].as_str().is_some_and(|fix| fix.starts_with(
+        "Let it finish: stopping or restarting worker now rolls this migration back"
+    )));
+    // Neither is said as a service starting or failing its health check.
+    assert!(finding_of(&report, "service-starting").is_none());
+    assert!(finding_of(&report, "service-unhealthy").is_none());
+    Ok(())
+}
+
 #[tokio::test]
 async fn it_says_which_services_stopped_restart_or_fail_their_health_check() -> TestResult {
     let port = closed_port().await?;
