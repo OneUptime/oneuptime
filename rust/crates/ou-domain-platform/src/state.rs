@@ -361,19 +361,12 @@ impl PlatformConfig {
 }
 
 /// How many checked monitors a project on the Free plan may have
-/// (`ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN`), as the server reads it: an
-/// integer from 0, and 10 when it is not set or is not one. The server's own
-/// configuration warns of a value that is not one when it starts.
+/// (`ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN`), read as the core routes
+/// read it ([`ou_config::free_plan_active_monitor_limit`]): an integer from
+/// 0, and 10 when it is not set or is not one. The server warns of a value
+/// that is not one once, when it starts.
 pub fn free_plan_active_monitor_limit_from_env(env: &EnvSource) -> u64 {
-    const DEFAULT: i64 = 10;
-    let limit = env.parse_int(
-        "ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN",
-        DEFAULT,
-        Some(0),
-        None,
-        &mut Vec::new(),
-    );
-    u64::try_from(limit).unwrap_or(10)
+    ou_config::free_plan_active_monitor_limit(env, &mut Vec::new())
 }
 
 /// Whether an address a project member names may not be on a private
