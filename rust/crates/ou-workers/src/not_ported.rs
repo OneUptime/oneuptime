@@ -881,7 +881,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "UserOnCallLogTimeline:SettleStuckNotifications",
         14513,
-        "Marks stuck notifications as errors only; Node also wrote the feed entry, refreshed the run's message and escalated early when a whole level went undelivered.",
+        "Settles stuck notifications and tells the record's feed and the run's message; Node also moved the run on at once when a whole level went undelivered.",
     ),
     partial(
         "VideoCall:DeleteTranscriptsOfRemovedSignIns",
