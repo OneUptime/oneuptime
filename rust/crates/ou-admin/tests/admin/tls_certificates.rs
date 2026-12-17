@@ -16,7 +16,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use http_body_util::BodyExt;
-use ou_admin::health_catalogue::{catalogue, HealthFinding};
+use ou_admin::health_catalogue::{catalogue, HealthFinding, PluralCount};
 use ou_admin::health_findings::PgInstallationHealthFindings;
 use ou_admin::status_health::InstallationHealthLevel;
 use ou_admin::tls_certificates::{
@@ -678,7 +678,7 @@ fn hosts_certificate_failing_renewal_expired_or_expiring_is_told_with_its_reason
             .as_ref()
             .and_then(|plurals| plurals.get("expiresIn"))
             .map(|plural| plural.count),
-        Some(9)
+        Some(PluralCount::whole(9))
     );
 
     // A reason longer than the finding shows is cut.

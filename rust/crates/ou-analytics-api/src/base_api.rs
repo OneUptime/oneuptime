@@ -168,6 +168,14 @@ pub fn build_base_analytics_router(state: Arc<AnalyticsApiState>) -> Router {
             "/cloud-cost/export",
             post(crate::cloud_cost::routes::handle_cloud_cost_export),
         )
+        .route(
+            "/cloud-cost-view/{id}/allocation",
+            post(crate::cloud_cost::view_routes::handle_allocation),
+        )
+        .route(
+            "/cloud-cost-group/{id}/spend",
+            post(crate::cloud_cost::view_routes::handle_group_spend),
+        )
         .with_state(state)
         .layer(axum::middleware::from_fn(crate::attach_request_id))
 }
@@ -1184,6 +1192,51 @@ fn reads_original_occurrences(table: &ChTableDescriptor, query: &mut Map<String,
     }
 }
 
+/// Rows of `table` as `caller` may read them, held as the list route holds its reads (a
+/// service's `findBy` with the caller's props): the occurrences that repeat none, the query
+/// held to the caller's projects, resources and columns, then its post-authorization
+/// rewrites. For a route that reads telemetry on a person's behalf; the rows as ClickHouse
+/// writes them.
+pub(crate) async fn find_as_caller(
+    state: &AnalyticsApiState,
+    caller: &CallerContext,
+    table: &'static ChTableDescriptor,
+    mut query: Map<String, Value>,
+    select: Vec<String>,
+    sort: Vec<(String, SortOrder)>,
+    limit: u32,
+) -> Result<Vec<Value>, AnalyticsApiError> {
+    reads_original_occurrences(table, &mut query);
+    let query_columns: Vec<String> = query.keys().cloned().collect();
+    let sort_columns: Vec<String> = sort.iter().map(|(column, _)| column.clone()).collect();
+    authorize_and_scope_query_with_columns(
+        caller,
+        table,
+        OperationKind::Read,
+        &mut query,
+        CheckedColumns {
+            query: &query_columns,
+            select: &select,
+            sort: &sort_columns,
+        },
+    )?;
+    bind_post_auth_read_query(state, caller, table, &mut query).await?;
+    let compiled = StatementGenerator::new(table, state.client.database()).to_find_statement(
+        &FindRequest {
+            query,
+            select,
+            sort,
+            group_by: Vec::new(),
+            limit,
+            skip: 0,
+        },
+    )?;
+    Ok(state
+        .client
+        .query_statement_json_values(&compiled.statement, &compiled.settings)
+        .await?)
+}
+
 /// Maximum metric names inspected for point-type lookup on an `Includes` query.
 const MAX_POINT_TYPE_LOOKUP_NAMES: usize = 200;
 const POINT_TYPE_HIT_TTL: Duration = Duration::from_secs(300);
@@ -1254,15 +1307,6 @@ async fn resolve_metric_routing_hints(
     if req.aggregate_column_name != "value" || req.aggregation_type.percentile_level().is_some() {
         return MetricRoutingHints::default();
     }
-    // Skip lookup when top_k disables distribution-scalar routing and MVs aren't eligible.
-    let mv_possible = req.group_by_attribute_keys.is_empty()
-        && req.aggregation_timestamp_column_name == "time"
-        && !(req.top_k.is_some() && !req.group_by.is_empty())
-        && req.query.contains_key("time");
-    if req.top_k.is_some() && !mv_possible {
-        return MetricRoutingHints::default();
-    }
-
     let Some(project_id) = extract_project_id_from_query(&req.query) else {
         return MetricRoutingHints::default();
     };

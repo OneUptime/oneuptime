@@ -16,10 +16,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::workspace_messaging::{
-    ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelsCreated,
-    WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageBlocks,
-    WorkspaceMessageOfMany, WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord,
-    WorkspaceRecordChannel, WorkspaceType, WorkspaceUpdateKind,
+    ChannelMembersNotAdded, PlaybookApproval, WorkspaceAccount, WorkspaceChannelNameSource,
+    WorkspaceChannelsCreated, WorkspaceEventType, WorkspaceInviteReason, WorkspaceMention,
+    WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessageOfMany, WorkspaceMessaging,
+    WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel, WorkspaceType,
+    WorkspaceUpdateKind,
 };
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
 use ou_http_kit::{trusting_process_roots, SsrfPolicy};
@@ -31,11 +32,17 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::chat_members::{
+    create_as_member, member_in_project, read_as_member, ChatRecordKind, ChatWorkspace,
+};
 use crate::custom_channel::webhook_ssrf_policy_from_process_env;
+use crate::rules::{does_condition_value_match, ConditionType, ConditionValue};
 use crate::slack::{
     build_slack_blocks, sanitize_slack_channel_name, SlackBlockInput, SlackButton, SlackClient,
 };
 use crate::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsCardButton};
+use crate::workspace_people::without_mentions;
+use crate::{mattermost_text, workspace_message_time, workspace_people};
 
 /// Decrypted workspace project authentication row loaded from `WorkspaceProjectAuthToken`.
 #[derive(Debug, Clone)]
@@ -266,6 +273,71 @@ impl LiveWorkspaceMessaging {
                 })
             })
             .collect()
+    }
+
+    /// What the SLO a message is about holds for its rules' conditions, read as it is now
+    /// (`getValuesBasedOnNotificationFor` of an SLO): its name, itself, its labels and - when
+    /// a rule asks - its owners, and what moved as the message says. `None` for an SLO that
+    /// is not there, of which nothing is posted, as Node refuses it.
+    async fn load_slo_condition_values(
+        &self,
+        record: &WorkspaceRecord,
+        rules: &[LoadedWorkspaceRule],
+    ) -> Option<SloConditionValues> {
+        let id = Uuid::try_parse(&record.id).ok()?;
+        let project_id = Uuid::try_parse(&record.project_id).ok()?;
+        let name: Option<String> = sqlx::query_scalar(
+            r#"SELECT "name" FROM "ServiceLevelObjective"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()??;
+        let label_ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT sl."labelId" FROM "ServiceLevelObjectiveLabel" sl
+               JOIN "Label" l ON l."_id" = sl."labelId" AND l."deletedAt" IS NULL
+               WHERE sl."serviceLevelObjectiveId" = $1"#,
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+        let asks_owners = rules.iter().any(|loaded| {
+            loaded
+                .rule
+                .get("filters")
+                .and_then(Value::as_array)
+                .is_some_and(|filters| {
+                    filters
+                        .iter()
+                        .any(|f| f.get("checkOn").and_then(Value::as_str) == Some("SLO Owner"))
+                })
+        });
+        let owner_ids: Vec<Uuid> = if asks_owners {
+            sqlx::query_scalar(
+                r#"SELECT "userId" FROM "ServiceLevelObjectiveOwnerUser"
+                   WHERE "serviceLevelObjectiveId" = $1 AND "deletedAt" IS NULL
+                   UNION ALL
+                   SELECT "teamId" FROM "ServiceLevelObjectiveOwnerTeam"
+                   WHERE "serviceLevelObjectiveId" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(id)
+            .fetch_all(&self.pool)
+            .await
+            .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        Some(SloConditionValues {
+            name: name.unwrap_or_default(),
+            slo_ids: vec![record.id.clone()],
+            label_ids: label_ids.iter().map(Uuid::to_string).collect(),
+            owner_ids: owner_ids.iter().map(Uuid::to_string).collect(),
+            policy_changes: record.slo_changes.policy_changes.clone(),
+            status_change: record.slo_changes.status_change.iter().cloned().collect(),
+        })
     }
 
     /// Loads a lightweight snapshot of the target record from Postgres for rule matching,
@@ -736,6 +808,48 @@ impl LiveWorkspaceMessaging {
             .await;
     }
 
+    /// The people of `user_ids` who are members of the project - who accepted an invitation to one
+    /// of its teams - in order (`ProjectMembership.getMemberUserIds`): a channel of the project is
+    /// joined by nobody else. None when they cannot be read.
+    async fn members_among(&self, project_id: &str, user_ids: &[String]) -> Vec<String> {
+        let Ok(project_id) = Uuid::try_parse(project_id) else {
+            return Vec::new();
+        };
+        let ids: Vec<Uuid> = user_ids
+            .iter()
+            .filter_map(|id| Uuid::try_parse(id).ok())
+            .collect();
+        let members: Vec<Uuid> = match sqlx::query_scalar(
+            r#"
+            SELECT DISTINCT "userId"
+            FROM "TeamMember"
+            WHERE "projectId" = $1
+              AND "userId" = ANY($2)
+              AND "hasAcceptedInvitation" = true
+              AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(project_id)
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await
+        {
+            Ok(members) => members,
+            Err(error) => {
+                tracing::error!(
+                    project_id = %project_id,
+                    error = %error,
+                    "who of the people to invite to a record's channels is in the project could not be read; nobody is invited"
+                );
+                return Vec::new();
+            }
+        };
+        ids.iter()
+            .filter(|id| members.contains(id))
+            .map(Uuid::to_string)
+            .collect()
+    }
+
     async fn resolve_workspace_user_ids(
         &self,
         project_id: &str,
@@ -941,7 +1055,7 @@ impl LiveWorkspaceMessaging {
         team_id: Option<&str>,
         is_chat: bool,
         title: &str,
-        markdown: &str,
+        (markdown, mentions): (&str, &[WorkspaceMention]),
         slack_buttons: &[SlackButton],
         teams_buttons: &[TeamsCardButton],
         thread_ts: Option<&str>,
@@ -958,12 +1072,12 @@ impl LiveWorkspaceMessaging {
                 }
                 let built = build_slack_blocks(&inputs, &HashMap::new(), false);
                 let fallback = if title.trim().is_empty() {
-                    markdown
+                    workspace_message_time::to_plain_text(&without_mentions(markdown, mentions))
                 } else {
-                    title
+                    title.to_owned()
                 };
                 self.slack
-                    .chat_post_message(&auth.auth_token, channel_id, fallback, &built, thread_ts)
+                    .chat_post_message(&auth.auth_token, channel_id, &fallback, &built, thread_ts)
                     .await
                     .ok()
                     .map(|r| r.ts)
@@ -979,13 +1093,13 @@ impl LiveWorkspaceMessaging {
                     channel_id.to_owned()
                 };
                 self.teams
-                    .send_proactive_card(
+                    .send_proactive_card_mentioning(
                         service_url.as_deref(),
                         &target_conv,
                         &bot_token,
-                        title,
-                        markdown,
+                        (title, markdown),
                         teams_buttons,
+                        mentions,
                     )
                     .await
                     .ok()
@@ -1002,7 +1116,7 @@ impl LiveWorkspaceMessaging {
                 }
                 let mut body = json!({
                     "channel_id": channel_id,
-                    "message": markdown
+                    "message": mattermost_text::message_text(markdown, mentions)
                 });
                 if let Some(root_id) = thread_ts {
                     body["root_id"] = json!(root_id);
@@ -1039,16 +1153,24 @@ impl LiveWorkspaceMessaging {
                 let txn_id = Uuid::new_v4().to_string();
                 let encoded_room =
                     url::form_urlencoded::byte_serialize(channel_id.as_bytes()).collect::<String>();
+                let mut event = json!({
+                    "msgtype": "m.text",
+                    "body": workspace_message_time::to_plain_text(markdown)
+                });
+                if !mentions.is_empty() {
+                    let user_ids: Vec<&str> = mentions
+                        .iter()
+                        .map(|mention| mention.workspace_user_id.as_str())
+                        .collect();
+                    event["m.mentions"] = json!({ "user_ids": user_ids });
+                }
                 let resp = self
                     .http
                     .put(format!(
                         "{homeserver}/_matrix/client/v3/rooms/{encoded_room}/send/m.room.message/{txn_id}"
                     ))
                     .bearer_auth(&token)
-                    .json(&json!({
-                        "msgtype": "m.text",
-                        "body": markdown
-                    }))
+                    .json(&event)
                     .send()
                     .await
                     .ok()?;
@@ -1132,7 +1254,7 @@ impl LiveWorkspaceMessaging {
                 self.http
                     .put(format!("{server_url}/api/v4/posts/{message_id}/patch"))
                     .bearer_auth(&token)
-                    .json(&json!({ "message": markdown }))
+                    .json(&json!({ "message": mattermost_text::message_text(markdown, &[]) }))
                     .send()
                     .await
                     .is_ok_and(|r| r.status().is_success())
@@ -1705,6 +1827,58 @@ fn rule_bool(rule: &Value, keys: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether `rule`, for records of `event_type`, adds the people `reason` names to the channels it
+/// opens (`NotificationRuleInvites.isInviting`): its switch for them is on. A rule that does not
+/// say whether it adds the people given a role adds them when it adds the owners or the people
+/// paged. Only incidents and their episodes give roles, and only they, alerts and alert episodes
+/// page.
+fn rule_invites(
+    rule: &Value,
+    event_type: WorkspaceEventType,
+    reason: WorkspaceInviteReason,
+) -> bool {
+    use WorkspaceEventType as Kind;
+    let gives_roles = matches!(event_type, Kind::Incident | Kind::IncidentEpisode);
+    let pages = gives_roles || matches!(event_type, Kind::Alert | Kind::AlertEpisode);
+    let owners =
+        event_type.has_record_channels() && rule_bool(rule, &["shouldInviteOwnersToNewChannel"]);
+    let on_call = pages && rule_bool(rule, &["shouldAutomaticallyInviteOnCallUsersToNewChannel"]);
+    match reason {
+        WorkspaceInviteReason::Owners => owners,
+        WorkspaceInviteReason::OnCall => on_call,
+        WorkspaceInviteReason::Roles => {
+            gives_roles
+                && rule
+                    .get("shouldInviteIncidentRolesToNewChannel")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(owners || on_call)
+        }
+    }
+}
+
+/// The channels of a record people are invited to for `reason`: those one of the rules that asked
+/// for the channel adds them to (`getRulesOfRecordChannelsInviting`, `isChannelOfRule`).
+fn channels_inviting<'a>(
+    rules: &[LoadedWorkspaceRule],
+    channels: &'a [WorkspaceRecordChannel],
+    event_type: WorkspaceEventType,
+    reason: WorkspaceInviteReason,
+) -> Vec<&'a WorkspaceRecordChannel> {
+    channels
+        .iter()
+        .filter(|channel| {
+            rules.iter().any(|rule| {
+                rule.workspace_type == channel.workspace_type
+                    && channel
+                        .notification_rule_ids
+                        .iter()
+                        .any(|id| id.eq_ignore_ascii_case(&rule.id))
+                    && rule_invites(&rule.rule, event_type, reason)
+            })
+        })
+        .collect()
+}
+
 fn rule_str<'a>(rule: &'a Value, keys: &[&str]) -> Option<&'a str> {
     keys.iter()
         .find_map(|k| rule.get(*k).and_then(Value::as_str))
@@ -1958,6 +2132,161 @@ fn message_destinations_wanting(
                 .is_none_or(|channels| Some(channels.contains(&key)) == message.mentioning)
     });
     destinations
+}
+
+/// `NotificationRuleConditionCheckOn.SloErrorBudgetPolicyChange`.
+const SLO_POLICY_CHANGE_CHECK_ON: &str = "Error Budget Policy Change";
+/// `NotificationRuleConditionCheckOn.SloStatusChange`.
+const SLO_STATUS_CHANGE_CHECK_ON: &str = "SLO Status Change";
+
+/// What an SLO a message is about holds for its rules' conditions (`getRecordValues` of an
+/// SLO, and its owners): its name, itself, its labels and its owners as they are now, and
+/// what moved, as the evaluation that committed it says.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct SloConditionValues {
+    name: String,
+    slo_ids: Vec<String>,
+    label_ids: Vec<String>,
+    owner_ids: Vec<String>,
+    policy_changes: Vec<String>,
+    status_change: Vec<String>,
+}
+
+impl SloConditionValues {
+    /// What the SLO holds for the condition on `check_on`; `None` for a field an SLO does
+    /// not have, on which no condition matches.
+    fn get(&self, check_on: &str) -> Option<ConditionValue> {
+        let list = |values: &[String]| Some(ConditionValue::List(values.to_vec()));
+        match check_on {
+            "SLO Name" => Some(ConditionValue::Text(self.name.clone())),
+            "SLOs" => list(&self.slo_ids),
+            "SLO Labels" => list(&self.label_ids),
+            "SLO Owner" => list(&self.owner_ids),
+            SLO_POLICY_CHANGE_CHECK_ON => list(&self.policy_changes),
+            SLO_STATUS_CHANGE_CHECK_ON => list(&self.status_change),
+            _ => None,
+        }
+    }
+}
+
+/// A condition with nothing in it (`isEmptyCondition`): no value, an empty list, or blank
+/// text.
+fn is_empty_condition(filter: &Value) -> bool {
+    match filter.get("value") {
+        None | Some(Value::Null) => true,
+        Some(Value::Array(values)) => values.is_empty(),
+        Some(Value::String(text)) => text.trim().is_empty(),
+        Some(Value::Bool(flag)) => !flag,
+        Some(Value::Number(number)) => number.as_f64() == Some(0.0),
+        Some(Value::Object(_)) => false,
+    }
+}
+
+/// A condition type as Node writes it (`ConditionType`).
+fn parse_condition_type(value: &str) -> Option<ConditionType> {
+    Some(match value {
+        "Equal To" => ConditionType::EqualTo,
+        "Not Equal To" => ConditionType::NotEqualTo,
+        "Greater Than" => ConditionType::GreaterThan,
+        "Less Than" => ConditionType::LessThan,
+        "Greater Than Or Equal To" => ConditionType::GreaterThanOrEqualTo,
+        "Less Than Or Equal To" => ConditionType::LessThanOrEqualTo,
+        "Contains" => ConditionType::Contains,
+        "Contains Any" => ConditionType::ContainsAny,
+        "Not Contains" => ConditionType::NotContains,
+        "Starts With" => ConditionType::StartsWith,
+        "Ends With" => ConditionType::EndsWith,
+        "Is Empty" => ConditionType::IsEmpty,
+        "Is Not Empty" => ConditionType::IsNotEmpty,
+        "True" => ConditionType::True,
+        "False" => ConditionType::False,
+        "Contains All" => ConditionType::ContainsAll,
+        _ => return None,
+    })
+}
+
+/// A condition's value as it was saved: one text, or a list of texts.
+fn filter_value(filter: &Value) -> Option<ConditionValue> {
+    match filter.get("value")? {
+        Value::String(text) => Some(ConditionValue::Text(text.clone())),
+        Value::Array(values) => Some(ConditionValue::List(
+            values
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect(),
+        )),
+        _ => None,
+    }
+}
+
+/// Whether a rule posts the SLO change a message is (`SloRuleChanges.getRuleForKind`, then
+/// `WorkspaceNotificationRuleUtil.isRuleMatching`): a rule with no change condition posts
+/// the error budget policy's changes, one with an SLO Status Change condition posts status
+/// changes (and the policy's only with an Error Budget Policy Change condition too), and the
+/// other kind's condition is left out of the match.
+fn slo_rule_matches(rule: &Value, values: &SloConditionValues, is_status_change: bool) -> bool {
+    let filters: Vec<&Value> = rule
+        .get("filters")
+        .and_then(Value::as_array)
+        .map(|filters| filters.iter().collect())
+        .unwrap_or_default();
+    let picks = |check_on: &str| {
+        filters.iter().any(|filter| {
+            filter.get("checkOn").and_then(Value::as_str) == Some(check_on)
+                && !is_empty_condition(filter)
+        })
+    };
+    let picks_status = picks(SLO_STATUS_CHANGE_CHECK_ON);
+    let picks_policy = picks(SLO_POLICY_CHANGE_CHECK_ON);
+    let posts = if is_status_change {
+        picks_status
+    } else {
+        !picks_status || picks_policy
+    };
+    if !posts {
+        return false;
+    }
+    let other_kind = if is_status_change {
+        SLO_POLICY_CHANGE_CHECK_ON
+    } else {
+        SLO_STATUS_CHANGE_CHECK_ON
+    };
+    let filters: Vec<&Value> = filters
+        .into_iter()
+        .filter(|filter| filter.get("checkOn").and_then(Value::as_str) != Some(other_kind))
+        .collect();
+    if filters.is_empty() {
+        return true;
+    }
+    let match_all = match rule.get("filterCondition").and_then(Value::as_str) {
+        Some("All") => true,
+        Some("Any") => false,
+        _ => return false,
+    };
+    for filter in filters {
+        let Some(condition) = filter
+            .get("conditionType")
+            .and_then(Value::as_str)
+            .filter(|c| !c.is_empty())
+        else {
+            continue;
+        };
+        let check_on = filter.get("checkOn").and_then(Value::as_str).unwrap_or("");
+        let matched = parse_condition_type(condition).is_some_and(|condition| {
+            does_condition_value_match(
+                values.get(check_on).as_ref(),
+                condition,
+                filter_value(filter).as_ref(),
+            )
+        });
+        if match_all && !matched {
+            return false;
+        }
+        if !match_all && matched {
+            return true;
+        }
+    }
+    match_all
 }
 
 fn rule_matches_snapshot(rule: &Value, snap: Option<&RecordSnapshot>) -> bool {
@@ -2241,7 +2570,7 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
                         ch.team_id.as_deref(),
                         false,
                         "",
-                        &notice,
+                        (&notice, &[]),
                         &[],
                         &[],
                         None,
@@ -2262,6 +2591,27 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
         let rules = self
             .load_rules(&message.record.project_id, message.record.event_type)
             .await;
+        // An SLO's message is one kind of change - of its error budget policy, or of its
+        // status - and its rules are matched against the SLO as it is now and that change,
+        // each with the conditions that pick its kind (`SloRuleChanges`). An SLO has no
+        // channels of its own, and nothing is posted of one that is not there.
+        let (rules, snap) =
+            if message.record.event_type == WorkspaceEventType::ServiceLevelObjective {
+                let Some(values) = self
+                    .load_slo_condition_values(&message.record, &rules)
+                    .await
+                else {
+                    return Vec::new();
+                };
+                let is_status_change = message.record.slo_changes.status_change.is_some();
+                let matching: Vec<LoadedWorkspaceRule> = rules
+                    .into_iter()
+                    .filter(|loaded| slo_rule_matches(&loaded.rule, &values, is_status_change))
+                    .collect();
+                (matching, None)
+            } else {
+                (rules, snap)
+            };
 
         let wants_created_card = message
             .blocks
@@ -2302,12 +2652,20 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
                 .find(|(wt, _)| *wt == ws_type)
                 .map(|(_, s)| s.as_str())
                 .unwrap_or(message.markdown.as_str());
+            let mentions = message
+                .mentions_by_workspace_type
+                .iter()
+                .find(|(wt, _)| *wt == ws_type)
+                .map_or(&[][..], |(_, mentions)| mentions.as_slice());
 
             let title_for_post = if wants_created_card {
                 header_title.as_str()
             } else {
                 ""
             };
+            // As a log shows it: whom it mentions by name, its moments in UTC.
+            let logged =
+                workspace_message_time::to_plain_text(&without_mentions(body_md, mentions));
             if let Some(msg_id) = self
                 .post_to_channel(
                     auth,
@@ -2315,7 +2673,7 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
                     team_id.as_deref(),
                     is_chat,
                     title_for_post,
-                    body_md,
+                    (body_md, mentions),
                     &slack_buttons,
                     &teams_buttons,
                     None,
@@ -2355,7 +2713,7 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
                     &channel_id,
                     channel_name.as_deref(),
                     Some(&msg_id),
-                    body_md,
+                    &logged,
                     "Success",
                     None,
                 )
@@ -2372,7 +2730,7 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
                     &channel_id,
                     channel_name.as_deref(),
                     None,
-                    body_md,
+                    &logged,
                     "Error",
                     Some("Failed to deliver workspace message"),
                 )
@@ -2380,6 +2738,43 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
             }
         }
         posted
+    }
+
+    async fn connected_workspaces(&self, project_id: &str) -> Vec<WorkspaceType> {
+        let mut workspaces = Vec::new();
+        for auth in self.load_project_workspace_auths(project_id).await {
+            if !workspaces.contains(&auth.workspace_type) {
+                workspaces.push(auth.workspace_type);
+            }
+        }
+        workspaces
+    }
+
+    async fn account_in_workspace(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        workspace_type: WorkspaceType,
+    ) -> Option<WorkspaceAccount> {
+        // Only Slack is asked what it calls somebody, with the project's token.
+        let auth_token = if workspace_type == WorkspaceType::Slack {
+            self.load_project_workspace_auths(project_id)
+                .await
+                .into_iter()
+                .find(|auth| auth.workspace_type == workspace_type)?
+                .auth_token
+        } else {
+            String::new()
+        };
+        workspace_people::account(
+            &self.pool,
+            &self.slack,
+            &auth_token,
+            project_id,
+            user_id,
+            workspace_type,
+        )
+        .await
     }
 
     async fn post_messages_together(&self, messages: &[WorkspaceMessageOfMany]) {
@@ -2417,7 +2812,7 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
         &self,
         record: &WorkspaceRecord,
         user_ids: &[String],
-        _reason: WorkspaceInviteReason,
+        reason: WorkspaceInviteReason,
     ) {
         if user_ids.is_empty() {
             return;
@@ -2428,13 +2823,23 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
         if snap.existing_channels.is_empty() {
             return;
         }
+        let rules = self.load_rules(&record.project_id, record.event_type).await;
+        let channels =
+            channels_inviting(&rules, &snap.existing_channels, record.event_type, reason);
+        if channels.is_empty() {
+            return;
+        }
+        let user_ids = self.members_among(&record.project_id, user_ids).await;
+        if user_ids.is_empty() {
+            return;
+        }
         let auths = self.load_project_workspace_auths(&record.project_id).await;
-        for ch in &snap.existing_channels {
+        for ch in channels {
             let Some(auth) = auths.iter().find(|a| a.workspace_type == ch.workspace_type) else {
                 continue;
             };
             let (ws_users, _) = self
-                .resolve_workspace_user_ids(&record.project_id, ch.workspace_type, user_ids)
+                .resolve_workspace_user_ids(&record.project_id, ch.workspace_type, &user_ids)
                 .await;
             if ws_users.is_empty() {
                 continue;
@@ -2545,7 +2950,7 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
                         ch.team_id.as_deref(),
                         false,
                         "",
-                        markdown,
+                        (markdown, &[]),
                         &[],
                         &[],
                         None,
@@ -2909,7 +3314,7 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
                         team_id,
                         false,
                         &title,
-                        &markdown,
+                        (&markdown, &[]),
                         &slack_buttons,
                         &teams_buttons,
                         None,
@@ -3277,7 +3682,17 @@ pub async fn send_workspace_notification_summary(
     let mut delivered = 0usize;
     for ch in &channel_names {
         if engine
-            .post_to_channel(auth, ch, None, false, &name, &markdown, &[], &[], None)
+            .post_to_channel(
+                auth,
+                ch,
+                None,
+                false,
+                &name,
+                (&markdown, &[]),
+                &[],
+                &[],
+                None,
+            )
             .await
             .is_some()
         {
@@ -3322,7 +3737,10 @@ pub fn build_workspace_app_health_status(ok: bool, error: Option<&str>) -> Value
 }
 
 /// Polls Microsoft Teams channel messages for reaction-saved notes (📌 / pushpin / megaphone)
-/// on active incidents with Teams channels and inserts deduplicated `IncidentInternalNote` rows (`#14450` Finding 8).
+/// on active incidents with Teams channels (`#14450` Finding 8): a message is saved once, as a
+/// private note on the incident, by the first person who reacted whose Microsoft Teams account
+/// is connected in the incident's project and who may add the note - created as that member
+/// through `PgService` ([`crate::chat_members`]). A reaction of anybody else saves nothing.
 pub async fn sync_microsoft_teams_reaction_notes(
     pool: &PgPool,
     service: &Arc<PgService>,
@@ -3401,17 +3819,8 @@ pub async fn sync_microsoft_teams_reaction_notes(
                 let Some(msg_id) = msg.get("id").and_then(Value::as_str) else {
                     continue;
                 };
-                let has_note_reaction =
-                    msg.get("reactions")
-                        .and_then(Value::as_array)
-                        .is_some_and(|rxns| {
-                            rxns.iter().any(|r| {
-                                let kind =
-                                    r.get("reactionType").and_then(Value::as_str).unwrap_or("");
-                                matches!(kind, "📌" | "pushpin" | "megaphone" | "📣")
-                            })
-                        });
-                if !has_note_reaction {
+                let reactors = note_reactors(msg);
+                if reactors.is_empty() {
                     continue;
                 }
                 let content = msg
@@ -3444,25 +3853,17 @@ pub async fn sync_microsoft_teams_reaction_notes(
                 if exists > 0 {
                     continue;
                 }
-                let note_id = Uuid::new_v4();
-                let now = Utc::now();
-                if sqlx::query(
-                    r#"
-                    INSERT INTO "IncidentInternalNote" (
-                        "_id", "projectId", "incidentId", "note", "postedAt",
-                        "savedFromChatMessage", "createdAt", "updatedAt", "version"
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $5, $5, 1)
-                    "#,
+                if save_teams_reaction_note(
+                    pool,
+                    service,
+                    ChatWorkspace::MicrosoftTeams(&auth.workspace_project_id),
+                    project_id,
+                    incident_id,
+                    &reactors,
+                    note_text,
+                    &marker,
                 )
-                .bind(note_id)
-                .bind(project_id)
-                .bind(incident_id)
-                .bind(note_text)
-                .bind(now)
-                .bind(marker)
-                .execute(pool)
                 .await
-                .is_ok()
                 {
                     created_notes += 1;
                 }
@@ -3470,4 +3871,296 @@ pub async fn sync_microsoft_teams_reaction_notes(
         }
     }
     created_notes
+}
+
+/// Who reacted to a Microsoft Teams message with a note's reaction (📌, 📣), as Microsoft Graph
+/// names them: their Microsoft Teams (Azure AD) account ids, in the order they reacted.
+pub fn note_reactors(message: &Value) -> Vec<String> {
+    let mut reactors: Vec<String> = Vec::new();
+    for reaction in message
+        .get("reactions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let kind = reaction
+            .get("reactionType")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !matches!(kind, "📌" | "pushpin" | "megaphone" | "📣") {
+            continue;
+        }
+        let Some(id) = reaction
+            .pointer("/user/user/id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        if !reactors.iter().any(|kept| kept == id) {
+            reactors.push(id.to_owned());
+        }
+    }
+    reactors
+}
+
+/// Saves `note_text` as a private note on the incident `incident_id`, as the first of
+/// `reactors` whose Microsoft Teams account is connected in `project_id` and who may add it:
+/// created through `PgService` as that member, so their permissions, the plan, private
+/// incidents and the note's hooks hold. `marker` - which message it came from - is written by
+/// OneUptime itself. Whether a note was saved.
+#[allow(clippy::too_many_arguments)]
+pub async fn save_teams_reaction_note(
+    pool: &PgPool,
+    service: &PgService,
+    workspace: ChatWorkspace<'_>,
+    project_id: Uuid,
+    incident_id: Uuid,
+    reactors: &[String],
+    note_text: &str,
+    marker: &Value,
+) -> bool {
+    const ACTION: &str = "add a private note to this incident";
+    for reactor in reactors {
+        let saved = async {
+            let member = member_in_project(pool, None, workspace, project_id, reactor).await?;
+            read_as_member(
+                service,
+                pool,
+                &member,
+                ChatRecordKind::Incident,
+                incident_id,
+                &[],
+                ACTION,
+            )
+            .await?;
+            let mut data = Map::new();
+            data.insert("incidentId".to_owned(), json!(incident_id.to_string()));
+            data.insert("note".to_owned(), json!(note_text));
+            let mut server_set = Map::new();
+            server_set.insert("savedFromChatMessage".to_owned(), marker.clone());
+            create_as_member(
+                service,
+                &member,
+                "IncidentInternalNote",
+                data,
+                server_set,
+                ACTION,
+            )
+            .await
+        }
+        .await;
+        match saved {
+            Ok(_) => return true,
+            Err(refusal) => tracing::debug!(
+                refusal = %refusal.text(workspace),
+                "A Microsoft Teams reaction was not saved as a note for this person."
+            ),
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod slo_rule_tests {
+    use super::*;
+
+    fn values() -> SloConditionValues {
+        SloConditionValues {
+            name: "Checkout availability".to_owned(),
+            slo_ids: vec!["slo-1".to_owned()],
+            label_ids: vec!["label-1".to_owned()],
+            owner_ids: vec!["user-1".to_owned()],
+            policy_changes: vec!["Entered a more severe tier".to_owned()],
+            status_change: Vec::new(),
+        }
+    }
+
+    fn status_values(change: &str) -> SloConditionValues {
+        SloConditionValues {
+            policy_changes: Vec::new(),
+            status_change: vec![change.to_owned()],
+            ..values()
+        }
+    }
+
+    #[test]
+    fn a_rule_without_a_change_condition_posts_policy_changes_only() {
+        let rule = json!({ "filterCondition": "All", "filters": [] });
+        assert!(slo_rule_matches(&rule, &values(), false));
+        assert!(!slo_rule_matches(
+            &rule,
+            &status_values("Budget exhausted"),
+            true
+        ));
+    }
+
+    #[test]
+    fn a_status_change_condition_picks_status_changes() {
+        let rule = json!({
+            "filterCondition": "All",
+            "filters": [
+                { "checkOn": "SLO Status Change", "conditionType": "Contains Any", "value": ["Budget exhausted"] },
+                { "checkOn": "SLO Name", "conditionType": "Contains", "value": "Checkout" }
+            ]
+        });
+        assert!(slo_rule_matches(
+            &rule,
+            &status_values("Budget exhausted"),
+            true
+        ));
+        assert!(!slo_rule_matches(
+            &rule,
+            &status_values("Became At Risk"),
+            true
+        ));
+        // It posts no policy change without an Error Budget Policy Change condition.
+        assert!(!slo_rule_matches(&rule, &values(), false));
+    }
+
+    #[test]
+    fn a_rule_picking_both_matches_each_kind_without_the_other_kinds_condition() {
+        let rule = json!({
+            "filterCondition": "All",
+            "filters": [
+                { "checkOn": "SLO Status Change", "conditionType": "Contains Any", "value": ["Healthy again"] },
+                { "checkOn": "Error Budget Policy Change", "conditionType": "Contains Any", "value": ["Entered a more severe tier"] }
+            ]
+        });
+        assert!(slo_rule_matches(&rule, &values(), false));
+        assert!(slo_rule_matches(
+            &rule,
+            &status_values("Healthy again"),
+            true
+        ));
+    }
+
+    #[test]
+    fn labels_names_ids_and_owners_are_matched() {
+        let rule = |check_on: &str, condition: &str, value: Value| {
+            json!({
+                "filterCondition": "Any",
+                "filters": [{ "checkOn": check_on, "conditionType": condition, "value": value }]
+            })
+        };
+        assert!(slo_rule_matches(
+            &rule("SLO Labels", "Contains Any", json!(["label-1"])),
+            &values(),
+            false
+        ));
+        assert!(!slo_rule_matches(
+            &rule("SLO Labels", "Contains Any", json!(["label-2"])),
+            &values(),
+            false
+        ));
+        assert!(slo_rule_matches(
+            &rule("SLOs", "Contains Any", json!(["slo-1"])),
+            &values(),
+            false
+        ));
+        assert!(slo_rule_matches(
+            &rule("SLO Owner", "Contains Any", json!(["user-1"])),
+            &values(),
+            false
+        ));
+        assert!(slo_rule_matches(
+            &rule("SLO Name", "Starts With", json!("Checkout")),
+            &values(),
+            false
+        ));
+        // A field an SLO does not have matches nothing.
+        assert!(!slo_rule_matches(
+            &rule("Incident Title", "Contains", json!("x")),
+            &values(),
+            false
+        ));
+        // A rule saved without a filter condition matches nothing it filters.
+        let no_condition = json!({ "filters": [{ "checkOn": "SLOs", "conditionType": "Contains Any", "value": ["slo-1"] }] });
+        assert!(!slo_rule_matches(&no_condition, &values(), false));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rule_invites_the_people_its_switches_name() {
+        use WorkspaceEventType as Kind;
+        use WorkspaceInviteReason as Why;
+        let on = |switches: &[&str]| {
+            Value::Object(
+                switches
+                    .iter()
+                    .map(|switch| ((*switch).to_string(), json!(true)))
+                    .collect(),
+            )
+        };
+        let owners = on(&["shouldInviteOwnersToNewChannel"]);
+        let on_call = on(&["shouldAutomaticallyInviteOnCallUsersToNewChannel"]);
+        let roles = on(&["shouldInviteIncidentRolesToNewChannel"]);
+        let no_roles = json!({
+            "shouldInviteOwnersToNewChannel": true,
+            "shouldInviteIncidentRolesToNewChannel": false,
+        });
+        for (rule, kind, why, invites) in [
+            (&owners, Kind::Monitor, Why::Owners, true),
+            (&owners, Kind::OnCallDutyPolicy, Why::Owners, true),
+            (&owners, Kind::SecurityCase, Why::Owners, false),
+            (&on_call, Kind::Monitor, Why::Owners, false),
+            (&on_call, Kind::Alert, Why::OnCall, true),
+            (&on_call, Kind::ScheduledMaintenance, Why::OnCall, false),
+            (&roles, Kind::IncidentEpisode, Why::Roles, true),
+            (&roles, Kind::AlertEpisode, Why::Roles, false),
+            (&roles, Kind::Incident, Why::Owners, false),
+            // A rule that does not say adds the roles with the owners or the people paged.
+            (&owners, Kind::Incident, Why::Roles, true),
+            (&on_call, Kind::IncidentEpisode, Why::Roles, true),
+            (&no_roles, Kind::Incident, Why::Roles, false),
+            (&Value::Null, Kind::Incident, Why::Roles, false),
+        ] {
+            assert_eq!(
+                rule_invites(rule, kind, why),
+                invites,
+                "{rule} {kind:?} {why:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn people_join_the_channels_of_the_rules_that_invite_them() {
+        let channel = |id: &str, workspace: WorkspaceType, rules: &[&str]| {
+            let mut channel = WorkspaceRecordChannel::new(workspace, id, id);
+            channel.notification_rule_ids = rules.iter().map(|id| (*id).to_string()).collect();
+            channel
+        };
+        let rule = |id: &str, workspace: WorkspaceType, invites: bool| LoadedWorkspaceRule {
+            id: id.to_string(),
+            workspace_type: workspace,
+            rule: json!({ "shouldInviteOwnersToNewChannel": invites }),
+        };
+        let rules = [
+            rule("inviting", WorkspaceType::Slack, true),
+            rule("quiet", WorkspaceType::Slack, false),
+            rule("teams", WorkspaceType::MicrosoftTeams, true),
+        ];
+        let channels = [
+            channel("C_ITS", WorkspaceType::Slack, &["INVITING"]),
+            channel("C_QUIET", WorkspaceType::Slack, &["quiet"]),
+            channel("C_BOTH", WorkspaceType::Slack, &["quiet", "inviting"]),
+            channel("C_NOBODY_S", WorkspaceType::Slack, &[]),
+            channel("C_OTHER", WorkspaceType::Slack, &["teams"]),
+        ];
+        let joined: Vec<&str> = channels_inviting(
+            &rules,
+            &channels,
+            WorkspaceEventType::Monitor,
+            WorkspaceInviteReason::Owners,
+        )
+        .into_iter()
+        .map(|channel| channel.id.as_str())
+        .collect();
+        assert_eq!(joined, ["C_ITS", "C_BOTH"]);
+    }
 }

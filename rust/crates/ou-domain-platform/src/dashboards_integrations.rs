@@ -2279,7 +2279,7 @@ async fn resolve_unresolved_state_ids(
 }
 
 /// Resolves in-progress scheduled maintenance state IDs (`ScheduledMaintenanceStartUtil.getInProgressStateIds`).
-async fn resolve_in_progress_maintenance_state_ids(
+pub(crate) async fn resolve_in_progress_maintenance_state_ids(
     service: &PgService,
     project_id: &str,
 ) -> Result<Vec<String>, DbError> {
@@ -4499,17 +4499,22 @@ static MATTERMOST_TEST_SEND: Unserved = Unserved::sent(
     MATTERMOST_NOT_SERVED,
 );
 
+/// What a press of a Mattermost button, or a form it opened, is answered with when its context
+/// is not one OneUptime signed (`MattermostActions.UNVERIFIED_PRESS_MESSAGE`).
+pub const MATTERMOST_UNVERIFIED_PRESS: &str =
+    "This button could not be verified, so nothing was done. Open the record in OneUptime instead.";
+
 /// `/mattermost/interactive`: a press of a button in Mattermost.
 static MATTERMOST_PRESS: Unserved = Unserved {
     checks: &[],
-    refusal: MATTERMOST_NOT_SERVED,
+    refusal: MATTERMOST_UNVERIFIED_PRESS,
     envelope: Envelope::MattermostPress,
 };
 
 /// `/mattermost/dialog`: a dialog submitted in Mattermost.
 static MATTERMOST_DIALOG: Unserved = Unserved {
     checks: &[],
-    refusal: MATTERMOST_NOT_SERVED,
+    refusal: MATTERMOST_UNVERIFIED_PRESS,
     envelope: Envelope::MattermostDialog,
 };
 
@@ -6953,253 +6958,39 @@ async fn mattermost_sign_in_link(
     resp
 }
 
-async fn apply_mattermost_action_on_pg(
-    pool: &sqlx::PgPool,
-    action: &str,
-    record_id: Uuid,
-    project_id: Uuid,
-    actor_user_id: Option<Uuid>,
-    note_text: Option<&str>,
-) -> Result<String, String> {
-    match action {
-        "AcknowledgeIncident" => {
-            sqlx::query(
-                r#"UPDATE "Incident" i
-                   SET "currentIncidentStateId" = ack."_id",
-                       "version" = i."version" + 1,
-                       "updatedAt" = NOW()
-                   FROM "IncidentState" ack
-                   WHERE i."_id" = $1 AND i."projectId" = $2 AND i."deletedAt" IS NULL
-                     AND ack."projectId" = $2 AND ack."isAcknowledgedState" = true AND ack."deletedAt" IS NULL"#,
-            )
-            .bind(record_id)
-            .bind(project_id)
-            .execute(pool)
-            .await
-            .map_err(|e| e.to_string())?;
-            Ok("Incident acknowledged.".to_owned())
-        }
-        "ResolveIncident" => {
-            sqlx::query(
-                r#"UPDATE "Incident" i
-                   SET "currentIncidentStateId" = res."_id",
-                       "version" = i."version" + 1,
-                       "updatedAt" = NOW()
-                   FROM "IncidentState" res
-                   WHERE i."_id" = $1 AND i."projectId" = $2 AND i."deletedAt" IS NULL
-                     AND res."projectId" = $2 AND res."isResolvedState" = true AND res."deletedAt" IS NULL"#,
-            )
-            .bind(record_id)
-            .bind(project_id)
-            .execute(pool)
-            .await
-            .map_err(|e| e.to_string())?;
-            Ok("Incident resolved.".to_owned())
-        }
-        "AcknowledgeAlert" => {
-            sqlx::query(
-                r#"UPDATE "Alert" a
-                   SET "currentAlertStateId" = ack."_id",
-                       "version" = a."version" + 1,
-                       "updatedAt" = NOW()
-                   FROM "AlertState" ack
-                   WHERE a."_id" = $1 AND a."projectId" = $2 AND a."deletedAt" IS NULL
-                     AND ack."projectId" = $2 AND ack."isAcknowledgedState" = true AND ack."deletedAt" IS NULL"#,
-            )
-            .bind(record_id)
-            .bind(project_id)
-            .execute(pool)
-            .await
-            .map_err(|e| e.to_string())?;
-            Ok("Alert acknowledged.".to_owned())
-        }
-        "ResolveAlert" => {
-            sqlx::query(
-                r#"UPDATE "Alert" a
-                   SET "currentAlertStateId" = res."_id",
-                       "version" = a."version" + 1,
-                       "updatedAt" = NOW()
-                   FROM "AlertState" res
-                   WHERE a."_id" = $1 AND a."projectId" = $2 AND a."deletedAt" IS NULL
-                     AND res."projectId" = $2 AND res."isResolvedState" = true AND res."deletedAt" IS NULL"#,
-            )
-            .bind(record_id)
-            .bind(project_id)
-            .execute(pool)
-            .await
-            .map_err(|e| e.to_string())?;
-            Ok("Alert resolved.".to_owned())
-        }
-        "MarkAsOngoing" => {
-            sqlx::query(
-                r#"UPDATE "ScheduledMaintenance" m
-                   SET "currentScheduledMaintenanceStateId" = st."_id",
-                       "version" = m."version" + 1,
-                       "updatedAt" = NOW()
-                   FROM "ScheduledMaintenanceState" st
-                   WHERE m."_id" = $1 AND m."projectId" = $2 AND m."deletedAt" IS NULL
-                     AND st."projectId" = $2 AND st."isOngoingState" = true AND st."deletedAt" IS NULL"#,
-            )
-            .bind(record_id)
-            .bind(project_id)
-            .execute(pool)
-            .await
-            .map_err(|e| e.to_string())?;
-            Ok("Maintenance marked as ongoing.".to_owned())
-        }
-        "MarkAsComplete" => {
-            sqlx::query(
-                r#"UPDATE "ScheduledMaintenance" m
-                   SET "currentScheduledMaintenanceStateId" = st."_id",
-                       "version" = m."version" + 1,
-                       "updatedAt" = NOW()
-                   FROM "ScheduledMaintenanceState" st
-                   WHERE m."_id" = $1 AND m."projectId" = $2 AND m."deletedAt" IS NULL
-                     AND st."projectId" = $2 AND st."isEndedState" = true AND st."deletedAt" IS NULL"#,
-            )
-            .bind(record_id)
-            .bind(project_id)
-            .execute(pool)
-            .await
-            .map_err(|e| e.to_string())?;
-            Ok("Maintenance marked as complete.".to_owned())
-        }
-        "AddIncidentNote" => {
-            let note = note_text.unwrap_or("").trim();
-            if note.is_empty() {
-                return Err("Note text is required.".to_owned());
-            }
-            sqlx::query(
-                r#"INSERT INTO "IncidentInternalNote" (
-                       "_id", "createdAt", "updatedAt", "version",
-                       "projectId", "incidentId", "note", "createdByUserId", "isOwnerNotified"
-                   ) VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, false)"#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(project_id)
-            .bind(record_id)
-            .bind(note)
-            .bind(actor_user_id)
-            .execute(pool)
-            .await
-            .map_err(|e| e.to_string())?;
-            Ok("Note added to incident.".to_owned())
-        }
-        other => Err(format!("Unsupported Mattermost action '{other}'.")),
-    }
-}
-
+/// `/mattermost/interactive`: a press of a button on a OneUptime message in Mattermost.
+///
+/// Mattermost signs nothing it POSTs here, so Node acted only on a press whose context
+/// OneUptime had signed when it posted the message (`MattermostActionContext`), as the member
+/// the presser's Mattermost account is connected to. This server posts no Mattermost message
+/// with buttons and signs no context, so no press can be verified: each is answered as Node
+/// answers one it cannot verify, and nothing is done.
 async fn mattermost_interactive(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     body: Bytes,
 ) -> Response {
     let payload = parse_json_body(&body);
-    let Some(pool) = state.store.pg_pool() else {
-        return MATTERMOST_PRESS
-            .answer_with_state(&state, &headers, &HashMap::new(), &payload)
-            .await;
-    };
-    let context = payload.get("context").unwrap_or(&payload);
-    let action = context
-        .get("action")
-        .or_else(|| context.get("actionType"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let record_id = context
-        .get("recordId")
-        .or_else(|| context.get("incidentId"))
-        .or_else(|| context.get("alertId"))
-        .or_else(|| context.get("scheduledMaintenanceId"))
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::parse_str(s).ok());
-    let project_id = context
-        .get("projectId")
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::parse_str(s).ok());
-    let mm_user_id = payload.get("user_id").and_then(Value::as_str);
-
-    let (Some(rid), Some(pid)) = (record_id, project_id) else {
-        return Json(json!({ "ephemeral_text": "Missing action context." })).into_response();
-    };
-    let actor_user_id: Option<Uuid> = if let Some(muid) = mm_user_id {
-        sqlx::query_scalar(
-            r#"SELECT "userId" FROM "WorkspaceUserAuthToken"
-               WHERE "projectId" = $1 AND "workspaceType" = 'Mattermost'
-                 AND "workspaceUserId" = $2 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(pid)
-        .bind(muid)
-        .fetch_optional(pool)
+    MATTERMOST_PRESS
+        .answer_with_state(&state, &headers, &HashMap::new(), &payload)
         .await
-        .ok()
-        .flatten()
-    } else {
-        None
-    };
-    match apply_mattermost_action_on_pg(pool, action, rid, pid, actor_user_id, None).await {
-        Ok(msg) => Json(json!({ "ephemeral_text": msg })).into_response(),
-        Err(err) => Json(json!({ "ephemeral_text": err })).into_response(),
-    }
 }
 
+/// `/mattermost/dialog`: a form a press opened, submitted in Mattermost. Like a press, it
+/// carries nothing this server signed, so nothing is done; a cancelled form is answered with
+/// nothing, as Node answers it.
 async fn mattermost_dialog(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     body: Bytes,
 ) -> Response {
     let payload = parse_json_body(&body);
-    let Some(pool) = state.store.pg_pool() else {
-        return MATTERMOST_DIALOG
-            .answer_with_state(&state, &headers, &HashMap::new(), &payload)
-            .await;
-    };
-    let state_json: Value = payload
-        .get("state")
-        .and_then(Value::as_str)
-        .and_then(|s| serde_json::from_str(s).ok())
-        .unwrap_or_else(|| json!({}));
-    let action = state_json
-        .get("action")
-        .or_else(|| payload.get("callback_id"))
-        .and_then(Value::as_str)
-        .unwrap_or("AddIncidentNote");
-    let record_id = state_json
-        .get("recordId")
-        .or_else(|| state_json.get("incidentId"))
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::parse_str(s).ok());
-    let project_id = state_json
-        .get("projectId")
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::parse_str(s).ok());
-    let note = payload.pointer("/submission/note").and_then(Value::as_str);
-
-    let (Some(rid), Some(pid)) = (record_id, project_id) else {
-        return Json(json!({ "error": "Missing dialog state." })).into_response();
-    };
-    let mm_user_id = payload.get("user_id").and_then(Value::as_str);
-    let actor_user_id: Option<Uuid> = if let Some(muid) = mm_user_id {
-        sqlx::query_scalar(
-            r#"SELECT "userId" FROM "WorkspaceUserAuthToken"
-               WHERE "projectId" = $1 AND "workspaceType" = 'Mattermost'
-                 AND "workspaceUserId" = $2 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(pid)
-        .bind(muid)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-    } else {
-        None
-    };
-    match apply_mattermost_action_on_pg(pool, action, rid, pid, actor_user_id, note).await {
-        Ok(msg) => Json(json!({ "ok": true, "message": msg })).into_response(),
-        Err(err) => Json(json!({ "error": err })).into_response(),
+    if payload.get("cancelled") == Some(&Value::Bool(true)) {
+        return Json(json!({})).into_response();
     }
+    MATTERMOST_DIALOG
+        .answer_with_state(&state, &headers, &HashMap::new(), &payload)
+        .await
 }
 
 // ---------- VideoCallConnectionAPI (/test & /zoom-transcript-reconnect) ----------

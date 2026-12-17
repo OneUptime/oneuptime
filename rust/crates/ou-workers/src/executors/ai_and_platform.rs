@@ -18,7 +18,7 @@ use crate::catalog::{
 use crate::cron::{CronExpression, HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
 use crate::executors::code_fix_queue;
-use crate::executors::platform_jobs::{self, CustomDomainCertAction, CustomDomainKind};
+use crate::executors::platform_jobs;
 use crate::executors::retention;
 use crate::executors::runner_status;
 use crate::executors::status_page_subscribers;
@@ -60,6 +60,10 @@ const REPAIR_LOOKUP_HASHES_MARKER: &str = "RepairPresentedKeyLookupHashes";
 const STORED_HASH_PREFIX: &str = "sha256$";
 const STORED_HASH_SQL_PATTERN: &str = "^sha256\\$[0-9a-f]{64}$";
 const RUNBOOK_STEP_INTERRUPTED_MESSAGE: &str = "This step stopped being tracked because the server running it restarted or stopped responding. It may have partially run — check the target system before running this runbook again.";
+
+/// What `AIInsight:ScanForInsights` says in a worker composition that did not register
+/// `ou-ai`'s scan for it (the app does).
+pub const AI_INSIGHT_SCAN_NOT_REGISTERED: &str = "AIInsight:ScanForInsights runs from ou-ai's insight scan, which this worker composition does not register; no project was scanned.";
 
 /// Registers executors for all 13 AI, platform, health, workflow, runbook,
 /// certificate, and integration domains.
@@ -163,9 +167,13 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             "AI:EvaluateAdaptiveAutonomy" => {
                 platform_jobs::evaluate_adaptive_autonomy(&self.deps, &ctx.deadline).await?
             }
-            // AI Insight
+            // AI Insight: the scan reads what only `ou-ai` has (its redaction, its
+            // detectors), so the app registers `ou_ai::insight_scan` for this job
+            // (`RUN_BY_A_DOMAIN_CRATE`).
             "AIInsight:ScanForInsights" => {
-                platform_jobs::scan_for_ai_insights(&self.deps, &ctx.deadline).await?
+                return Err(HandlerError::Failed(
+                    AI_INSIGHT_SCAN_NOT_REGISTERED.to_string(),
+                ));
             }
             // Auto-Remediation
             // What a stranded fix's run left undone is read from its plan and said on its
@@ -259,144 +267,6 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             }
             "Certificates:RemoveExpiredUnownedCertificates" => {
                 remove_expired_unowned_certificates(&self.deps, &ctx.deadline).await?
-            }
-            "Certificates:NotifyCustomDomainOwners" => {
-                platform_jobs::notify_custom_domain_owners(&self.deps, &ctx.deadline).await?
-            }
-            "StatusPageCerts:VerifyCnameWhoseCnameisNotVerified" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::StatusPage,
-                    CustomDomainCertAction::VerifyCname,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "StatusPageCerts:OrderSSL" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::StatusPage,
-                    CustomDomainCertAction::OrderSsl,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "StatusPageCerts:CheckOrderStatus" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::StatusPage,
-                    CustomDomainCertAction::CheckOrderStatus,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "StatusPageCerts:CheckSslProvisioningStatus" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::StatusPage,
-                    CustomDomainCertAction::CheckSslProvisioningStatus,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "StatusPageCerts:RenewCerts" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::StatusPage,
-                    CustomDomainCertAction::RenewCerts,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "DashboardCerts:VerifyCnameWhoseCnameisNotVerified" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Dashboard,
-                    CustomDomainCertAction::VerifyCname,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "DashboardCerts:OrderSSL" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Dashboard,
-                    CustomDomainCertAction::OrderSsl,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "DashboardCerts:CheckOrderStatus" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Dashboard,
-                    CustomDomainCertAction::CheckOrderStatus,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "DashboardCerts:CheckSslProvisioningStatus" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Dashboard,
-                    CustomDomainCertAction::CheckSslProvisioningStatus,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "DashboardCerts:RenewCerts" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Dashboard,
-                    CustomDomainCertAction::RenewCerts,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "FormCerts:VerifyCnameWhoseCnameisNotVerified" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Form,
-                    CustomDomainCertAction::VerifyCname,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "FormCerts:OrderSSL" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Form,
-                    CustomDomainCertAction::OrderSsl,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "FormCerts:CheckOrderStatus" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Form,
-                    CustomDomainCertAction::CheckOrderStatus,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "FormCerts:CheckSslProvisioningStatus" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Form,
-                    CustomDomainCertAction::CheckSslProvisioningStatus,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "FormCerts:RenewCerts" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Form,
-                    CustomDomainCertAction::RenewCerts,
-                    &ctx.deadline,
-                )
-                .await?
             }
             // Integrations
             "EmailRollup:FlushDueRollups" => {
@@ -2664,10 +2534,7 @@ async fn protect_presented_keys_at_rest(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let Some(secret) = deps.env.encryption_secret() else {
-        tracing::warn!("PresentedKeys:ProtectAtRest skipped because ENCRYPTION_SECRET is not set");
-        return Ok(0);
-    };
+    let secret = deps.env.encryption_secret_or_default();
     let previous_secret = deps.env.previous_encryption_secret();
 
     let already_protected = has_data_migration_marker(&deps.pool, PROTECTED_AT_REST_MARKER).await?;
