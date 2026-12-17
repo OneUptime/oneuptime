@@ -11,6 +11,7 @@
 mod address_names;
 mod flows;
 mod request;
+pub(crate) mod usage;
 
 use crate::audit_log_access::interaction_props_for_caller;
 use crate::caller::RequestCaller;
@@ -72,9 +73,24 @@ impl Reader {
     async fn read(
         &self,
         table: &str,
+        query: Row,
+        select: &[&str],
+        limit: usize,
+    ) -> Result<Vec<Row>, AnalyticsApiError> {
+        self.read_as(table, query, select, limit, None, &self.props)
+            .await
+    }
+
+    /// The rows of `table` in the caller's project that `props` may read, of those `query` asks
+    /// for, in `sort`'s order.
+    async fn read_as(
+        &self,
+        table: &str,
         mut query: Row,
         select: &[&str],
         limit: usize,
+        sort: Option<&Row>,
+        props: &InteractionProps,
     ) -> Result<Vec<Row>, AnalyticsApiError> {
         let table = find_pg_table(table).ok_or_else(|| {
             AnalyticsApiError::Internal(format!("{table} missing from Schema-IR"))
@@ -93,10 +109,10 @@ impl Reader {
                 table,
                 query,
                 Some(&select),
-                None,
+                sort,
                 0,
                 u32::try_from(limit).unwrap_or(LIMIT_PER_PROJECT),
-                &self.props,
+                props,
                 false,
             )
             .await
