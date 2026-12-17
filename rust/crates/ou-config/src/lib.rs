@@ -4,6 +4,7 @@
 
 pub mod datastores;
 pub mod js;
+pub mod limits;
 pub mod settings_read;
 pub mod setup;
 
@@ -11,6 +12,7 @@ pub use datastores::{
     postgres_pool_size, ClickHouseSettings, ClickHouseTls, DatastoreConfig, PostgresSettings,
     PostgresTls,
 };
+pub use limits::{FreePlanLimits, SourceMapLimits};
 pub use settings_read::{
     describe_setting_not_read, is_setting_read, setting_not_read, settings_not_read, settings_read,
     settings_set_and_not_read, SettingNotRead,

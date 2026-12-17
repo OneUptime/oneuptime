@@ -5,7 +5,7 @@ use crate::live_data_source::{clickhouse_config_from_settings, LiveDataSourceExe
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::not_served::NotServed;
 use crate::security_connections::SecurityConnections;
-use crate::status_page_subscribers::LiveSubscriberNotifier;
+use crate::status_page_subscribers::{LiveSubscriberNotifier, SubscriberMessageLimits};
 use crate::topology::{
     evaluate_collection_page, evaluate_collection_search, evaluate_entity,
     evaluate_entity_all_time, evaluate_entity_all_time_connections, evaluate_entity_connections,
@@ -211,6 +211,9 @@ pub struct PlatformConfig {
     pub subscription_plans: Vec<SubscriptionPlan>,
     /// hCaptcha verifier (`CAPTCHA_ENABLED` + `CAPTCHA_SECRET_KEY`).
     pub captcha: CaptchaVerifier,
+    /// How many sign-ups and manage links a client and a contact may ask
+    /// for (`PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_*`).
+    pub subscriber_message_limits: SubscriberMessageLimits,
     /// How many checked monitors a project on the Free plan may have
     /// (`ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN`, 10).
     pub free_plan_active_monitor_limit: u64,
@@ -244,6 +247,7 @@ impl Default for PlatformConfig {
             clickhouse: None,
             subscription_plans: Vec::new(),
             captcha: CaptchaVerifier::new(false, None),
+            subscriber_message_limits: SubscriberMessageLimits::default(),
             free_plan_active_monitor_limit: 10,
             blocks_private_addresses: true,
         }
@@ -313,6 +317,7 @@ impl PlatformConfig {
             )),
             subscription_plans: subscription_plans_from_env(env),
             captcha: CaptchaVerifier::from_env(env),
+            subscriber_message_limits: SubscriberMessageLimits::from_env(env, warnings),
             free_plan_active_monitor_limit: free_plan_active_monitor_limit_from_env(env),
             blocks_private_addresses: blocks_private_addresses_from_env(env, is_billing_enabled),
             ..Self::default()

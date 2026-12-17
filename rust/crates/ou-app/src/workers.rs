@@ -391,6 +391,7 @@ pub async fn start_with_auth(
             cache: Arc::clone(&cache),
         }),
     );
+    crate::remediation_jobs::register_executors(&mut executors, &deps);
     // The queue of OneUptime AI's runs, and what waits for its turn in it.
     let run_queue: Arc<dyn DomainJobExecutor> = Arc::new(AiRunQueueExecutor {
         pool: pool.clone(),

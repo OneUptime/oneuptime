@@ -118,11 +118,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14464,
         "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea, and repairs failing CI; Node also kept the repository's lessons from a merged or closed one, and set the production check a merged fix is watched with.",
     ),
-    partial(
-        "AIAgent:UpdateConnectionStatus",
-        14464,
-        "Flips agents connected or disconnected, but tells no owner, and does not allow for gaps in receiving as Node did.",
-    ),
     not_run(
         "AIAgent:VerifyFixesInProduction",
         14464,
@@ -137,11 +132,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "AlertOwner:SendUnresolvedReminderNotification",
         14513,
         "Reminds the owners and the alert's channels; moving a reminder on starts none of the workflows that watch it.",
-    ),
-    partial(
-        "AutoRemediation:SettleStrandedSuggestions",
-        14507,
-        "Settles stranded suggestions with a generic reason and posts no incident or alert feed item as Node did.",
     ),
     partial(
         "AutoRemediation:VerifyRemediations",

@@ -1020,6 +1020,235 @@
     }
   },
   {
+    "name": "query_telemetry_resources",
+    "title": "Query Infrastructure Resources",
+    "description": "List monitored infrastructure resources (hosts, K8s clusters, Docker/Podman hosts, databases, cloud resources).",
+    "toolsets": [
+      "sre",
+      "infrastructure"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "resourceType": {
+          "type": "string",
+          "description": "Infrastructure resource kind (required).",
+          "enum": [
+            "Host",
+            "DockerHost",
+            "PodmanHost",
+            "KubernetesCluster",
+            "DockerSwarmCluster",
+            "ProxmoxCluster",
+            "OpenStackCloud",
+            "VMwareVCenter",
+            "XcpNgPool",
+            "CephCluster",
+            "StorageArray",
+            "ServerlessFunction",
+            "CloudResource",
+            "IoTFleet",
+            "NetworkDevice",
+            "DatabaseServer"
+          ]
+        },
+        "resourceId": {
+          "type": "string",
+          "description": "OneUptime resource UUID, resolved with query_te…"
+        },
+        "search": {
+          "type": "string",
+          "description": "Only resource names containing this text."
+        },
+        "includeArchived": {
+          "type": "boolean",
+          "description": "Include archived resources (default false; an e…"
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max results."
+        },
+        "skip": {
+          "type": "number",
+          "description": "Pagination offset."
+        }
+      },
+      "required": [
+        "resourceType"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "query_resource_telemetry",
+    "title": "Query Resource Telemetry",
+    "description": "Query aggregated metrics, logs, or traces scoped to a specific infrastructure resource.",
+    "toolsets": [
+      "sre",
+      "telemetry",
+      "infrastructure"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "resourceType": {
+          "type": "string",
+          "description": "Infrastructure resource kind (required).",
+          "enum": [
+            "Host",
+            "DockerHost",
+            "PodmanHost",
+            "KubernetesCluster",
+            "DockerSwarmCluster",
+            "ProxmoxCluster",
+            "OpenStackCloud",
+            "VMwareVCenter",
+            "XcpNgPool",
+            "CephCluster",
+            "StorageArray",
+            "ServerlessFunction",
+            "CloudResource",
+            "IoTFleet",
+            "NetworkDevice",
+            "DatabaseServer"
+          ]
+        },
+        "resourceId": {
+          "type": "string",
+          "description": "OneUptime resource UUID, resolved with query_te…"
+        },
+        "startTime": {
+          "type": "string",
+          "description": "ISO 8601 start."
+        },
+        "endTime": {
+          "type": "string",
+          "description": "ISO 8601 end."
+        },
+        "signal": {
+          "type": "string",
+          "enum": [
+            "metrics",
+            "logs",
+            "traces"
+          ]
+        },
+        "attributes": {
+          "type": "object",
+          "description": "Only data points whose attributes equal these v…",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "groupBy": {
+          "type": "array",
+          "description": "Up to 3 attribute keys to read one series per v…",
+          "items": {
+            "type": "string"
+          }
+        },
+        "metricName": {
+          "type": "string",
+          "description": "Exact metric name; omit to discover scoped metr…"
+        },
+        "aggregationType": {
+          "type": "string",
+          "description": "Metric aggregation (default Avg, or Sum for a c…",
+          "enum": [
+            "Avg",
+            "Min",
+            "Max",
+            "Sum",
+            "Count",
+            "P50",
+            "P75",
+            "P90",
+            "P95",
+            "P99"
+          ]
+        },
+        "mode": {
+          "type": "string",
+          "description": "Metric mode (defaulttrend); trend uses at most4…",
+          "enum": [
+            "trend",
+            "summary"
+          ]
+        },
+        "severityText": {
+          "type": "string",
+          "description": "Logs only: match this exact severity before cou…"
+        },
+        "rootOnly": {
+          "type": "boolean",
+          "description": "Traces only: restrict to root spans."
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max results."
+        }
+      },
+      "required": [
+        "resourceType",
+        "resourceId",
+        "signal"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "query_containers",
+    "title": "Query Host Containers",
+    "description": "Inspect containers on a Docker or Podman host: busiest CPU/memory consumers, restarts, and stopped containers.",
+    "toolsets": [
+      "sre",
+      "infrastructure"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "resourceType": {
+          "type": "string",
+          "description": "DockerHost or PodmanHost (required).",
+          "enum": [
+            "DockerHost",
+            "PodmanHost"
+          ]
+        },
+        "resourceId": {
+          "type": "string",
+          "description": "The host's OneUptime UUID (required), from the…"
+        },
+        "startTime": {
+          "type": "string",
+          "description": "ISO 8601 start."
+        },
+        "endTime": {
+          "type": "string",
+          "description": "ISO 8601 end."
+        },
+        "sortBy": {
+          "type": "string",
+          "description": "What 'busiest' means: cpu (default, average CPU…",
+          "enum": [
+            "cpu",
+            "memory",
+            "restarts"
+          ]
+        },
+        "limit": {
+          "type": "number",
+          "description": "Max results."
+        }
+      },
+      "required": [
+        "resourceType",
+        "resourceId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "search_security_events",
     "title": "Search Security Events",
     "description": "Search OCSF-normalized SIEM security events by time range, severity, class, actor, host, process, or observable.",
