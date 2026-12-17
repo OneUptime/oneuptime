@@ -154,11 +154,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Moved monitors, dashboards, SLOs and feeds off retired Azure and Pub/Sub metrics; the job here matched none of Node's metric names.",
     ),
     partial(
-        "Cloud:SendCloudCostReports",
-        14598,
-        "Sends due reports to their people, teams, addresses and Slack channels; Node also posted them in the Microsoft Teams channels they name.",
-    ),
-    partial(
         "CloudConnection:Read",
         14468,
         "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts cost (Cost Explorer, Cost Management, the BigQuery billing export); Node also read resources, metrics and inventory, and AWS costs per resource.",
