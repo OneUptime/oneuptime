@@ -98,7 +98,7 @@ use ou_code_host::github::app::{GitHubApp, PullRequestReview};
 use ou_code_host::kind::CodeRepositoryType;
 use ou_code_host::task_type::CodeFixTaskType;
 use ou_db_pg::{InteractionProps, UserType};
-use ou_http_kit::{is_forbidden_hostname, PinnedDnsResolver};
+use ou_http_kit::PinnedDnsResolver;
 use ou_telemetry::exception::sha256_hex;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -1896,11 +1896,12 @@ async fn validate_ssrf_url(
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(host);
-    if is_forbidden_hostname(bare_host) {
-        return Err(AiError::BadData(format!(
-            "{label} blocked: forbidden host '{bare_host}'"
-        )));
-    }
+    policy.validate_hostname(bare_host).map_err(|e| {
+        AiError::BadData(format!(
+            "{label} blocked: {}",
+            scrub_internal_addresses(&e.to_string())
+        ))
+    })?;
     let port = parsed.port_or_known_default().unwrap_or(443);
     let resolved_ips: Vec<IpAddr> = if let Ok(ip) = bare_host.parse::<IpAddr>() {
         vec![ip]

@@ -1,0 +1,545 @@
+//! `DataObservability:CollectDueStores` and `DataObservability:CollectStore`: a real
+//! PostgreSQL database, saved on a store as Node's dashboard saves it, claimed, queued and
+//! collected - its tables written as assets with their timeline and metrics, its view's lineage
+//! kept, its due checks run in the same session and their values recorded, and what changed
+//! between two collections said - as Node's `DataObservabilityRunner`, `TableHealthIngest` and
+//! `DataCheckIngest` did.
+
+use crate::support::{database, project, RecordingWriter, TestResult};
+use async_trait::async_trait;
+use chrono::{Duration, Utc};
+use ou_crypto::encrypt;
+use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_platform::data_observability::collection::{
+    claim_and_queue_due_stores, collect_store, CollectionContext, DatabaseHostGuard,
+    EgressDatabaseHostGuard, COLLECT_STORE_JOB, NO_CONNECTION_STRING,
+};
+use ou_domain_platform::data_observability::table_health_ingest::NoWatchedTableLimit;
+use ou_testkit::TestPgDatabase;
+use serde_json::Value;
+use sqlx::{PgPool, Row};
+use std::sync::Arc;
+use uuid::Uuid;
+
+const SECRET: &str = "data-observability-collection-secret-0123456789";
+
+/// The test's customer database is on the loopback the egress guard keeps every worker off:
+/// the guard of a test lets it through, as a probe's network would.
+#[derive(Debug)]
+struct ThisMachine;
+
+#[async_trait]
+impl DatabaseHostGuard for ThisMachine {
+    async fn refusal(&self, _host: &str) -> Option<String> {
+        None
+    }
+}
+
+fn service(pool: &PgPool) -> PgService {
+    PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: SECRET.to_string(),
+            hooks: PgHookRegistry::new(),
+            ..PgServiceConfig::default()
+        },
+    )
+}
+
+async fn store(
+    pool: &PgPool,
+    project_id: Uuid,
+    kind: &str,
+    connection_string: Option<&str>,
+) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DataStore" (_id, version, "projectId", name, "storeKey", kind,
+                                    "connectionString", "isTableHealthEnabled")
+           VALUES ($1, 1, $2, 'Shop database', $3, $4, $5, true)"#,
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(format!("manual:{id}"))
+    .bind(kind)
+    .bind(connection_string.map(|text| encrypt(text, SECRET)))
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn run_on(pool: &PgPool, statements: &[&str]) -> Result<(), sqlx::Error> {
+    for statement in statements {
+        sqlx::query(sqlx::AssertSqlSafe(*statement))
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn store_state(pool: &PgPool, store_id: Uuid) -> Result<sqlx::postgres::PgRow, sqlx::Error> {
+    sqlx::query(
+        r#"SELECT "tableHealthStatus", "tableHealthMessage", "tableHealthAssetCount",
+                  "tableHealthTarget", "nextTableHealthCollectionAt", "tableHealthCollectedAt",
+                  "newPersonalDataColumns"
+           FROM "DataStore" WHERE _id = $1"#,
+    )
+    .bind(store_id)
+    .fetch_one(pool)
+    .await
+}
+
+async fn feed_of(pool: &PgPool, asset_id: Uuid) -> Result<Vec<(String, String)>, sqlx::Error> {
+    let rows = sqlx::query(
+        r#"SELECT "dataAssetFeedEventType", "feedInfoInMarkdown" FROM "DataAssetFeed"
+           WHERE "dataAssetId" = $1 ORDER BY "createdAt", "feedInfoInMarkdown""#,
+    )
+    .bind(asset_id)
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok((
+                row.try_get("dataAssetFeedEventType")?,
+                row.try_get("feedInfoInMarkdown")?,
+            ))
+        })
+        .collect()
+}
+
+async fn asset(
+    pool: &PgPool,
+    store_id: Uuid,
+    key: &str,
+) -> Result<sqlx::postgres::PgRow, sqlx::Error> {
+    sqlx::query(
+        r#"SELECT _id, "assetKind", "columnCount", "columns", "rowCount", "isDropped",
+                  "lastChangedAt", "dataStoreName", "dataStoreKind", "schemaName", name
+           FROM "DataAsset" WHERE "dataStoreId" = $1 AND "assetKey" = $2"#,
+    )
+    .bind(store_id)
+    .bind(key)
+    .fetch_one(pool)
+    .await
+}
+
+fn metric_names_of(writer: &RecordingWriter, table_key: &str) -> Vec<String> {
+    let mut names: Vec<String> = writer
+        .rows()
+        .iter()
+        .filter(|row| row["attributes"]["oneuptime.data.table.key"] == table_key)
+        .filter_map(|row| row["name"].as_str().map(str::to_string))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+#[tokio::test]
+async fn a_postgresql_store_is_claimed_collected_and_checked_as_node_did() -> TestResult {
+    let Some((_db, pool)) = database().await? else {
+        return Ok(());
+    };
+    let Some(customer) = TestPgDatabase::create_empty().await? else {
+        return Ok(());
+    };
+    let customer_pool = customer.connect().await?;
+    run_on(
+        &customer_pool,
+        &[
+            "CREATE TABLE customers (id INT PRIMARY KEY, name TEXT)",
+            "CREATE TABLE orders (id SERIAL PRIMARY KEY, customer_id INT, status TEXT, updated_at TIMESTAMPTZ)",
+            "CREATE VIEW open_orders AS SELECT o.id, c.name FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.status = 'open'",
+            "CREATE TABLE audit_log (id INT)",
+            "INSERT INTO customers VALUES (1, 'Ada')",
+            "INSERT INTO orders (customer_id, status, updated_at) VALUES
+               (1, 'open', '2026-01-01T00:00:00Z'), (1, 'paid', '2026-01-02T00:00:00Z'),
+               (1, NULL, '2026-01-03T00:00:00Z'), (1, 'paid', '2026-01-04T00:00:00Z')",
+        ],
+    )
+    .await?;
+
+    // The worker queue, as the server makes it at start-up.
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
+    let project_id = Uuid::new_v4();
+    project(&pool, project_id).await?;
+    let store_id = store(&pool, project_id, "PostgreSQL", Some(customer.url())).await?;
+    sqlx::query(r#"UPDATE "DataStore" SET "scanExclusions" = '["audit_log"]' WHERE _id = $1"#)
+        .bind(store_id)
+        .execute(&pool)
+        .await?;
+    // A store a probe reads, and one of a kind this server does not read, are never claimed
+    // for this server's collection but by their own collector, or recorded as not collected.
+    let probe_store = store(&pool, project_id, "PostgreSQL", Some(customer.url())).await?;
+    sqlx::query(
+        r#"INSERT INTO "Probe" (_id, version, "projectId", name, slug, key, "probeVersion", "isGlobalProbe",
+                                "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'p', $3, 'k', '1.0.0', false, 'System', NOW(), NOW())"#,
+    )
+    .bind(probe_store)
+    .bind(project_id)
+    .bind(format!("p-{probe_store}"))
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"UPDATE "DataStore" SET "scanProbeId" = $1 WHERE _id = $1"#)
+        .bind(probe_store)
+        .execute(&pool)
+        .await?;
+    let snowflake = store(&pool, project_id, "Snowflake", Some("{\"account\":\"x\"}")).await?;
+
+    // The schedule claims the due stores and queues one collection each, deduplicated by store.
+    let queued = claim_and_queue_due_stores(&pool, &|| false).await?;
+    assert_eq!(queued, 2);
+    let jobs: Vec<(Value, Option<String>)> = sqlx::query_as(
+        r#"SELECT payload, idempotency_key FROM ou_jobs WHERE queue = 'Worker' ORDER BY idempotency_key"#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    let mut keys: Vec<String> = jobs.iter().filter_map(|(_, key)| key.clone()).collect();
+    keys.sort();
+    let mut expected = vec![
+        format!("data-observability-collect-{store_id}"),
+        format!("data-observability-collect-{snowflake}"),
+    ];
+    expected.sort();
+    assert_eq!(keys, expected);
+    assert!(jobs
+        .iter()
+        .all(|(payload, _)| payload["jobName"] == COLLECT_STORE_JOB));
+    let held: Option<chrono::DateTime<Utc>> = store_state(&pool, store_id)
+        .await?
+        .try_get("nextTableHealthCollectionAt")?;
+    assert!(held.is_some_and(|at| at > Utc::now() + Duration::minutes(14)));
+    // Held: the next run claims nothing.
+    assert_eq!(claim_and_queue_due_stores(&pool, &|| false).await?, 0);
+
+    let service = service(&pool);
+    let writer = RecordingWriter::default();
+    let ctx = CollectionContext {
+        pool: &pool,
+        service: &service,
+        writer: &writer,
+        watched_tables: &NoWatchedTableLimit,
+        guard: &ThisMachine,
+        encryption_secret: SECRET,
+        previous_encryption_secret: None,
+    };
+
+    // The first collection: every table and the view found, the excluded table left out.
+    let first = collect_store(&ctx, project_id, store_id)
+        .await?
+        .ok_or("the store was not collected")?;
+    assert_eq!((first.created, first.dropped), (3, 0));
+    let state = store_state(&pool, store_id).await?;
+    assert_eq!(
+        state
+            .try_get::<Option<String>, _>("tableHealthStatus")?
+            .as_deref(),
+        Some("Collected")
+    );
+    assert_eq!(
+        state.try_get::<Option<i32>, _>("tableHealthAssetCount")?,
+        Some(3)
+    );
+    let target: Option<Value> = state.try_get("tableHealthTarget")?;
+    assert_eq!(
+        target.as_ref().and_then(|t| t["databaseName"].as_str()),
+        Some(customer.name())
+    );
+    assert_eq!(
+        target.as_ref().and_then(|t| t["host"].as_str()),
+        Some("127.0.0.1")
+    );
+    let next: Option<chrono::DateTime<Utc>> = state.try_get("nextTableHealthCollectionAt")?;
+    assert!(next.is_some_and(|at| at < Utc::now() + Duration::minutes(5)));
+
+    let orders = asset(&pool, store_id, "public.orders").await?;
+    let orders_id: Uuid = orders.try_get("_id")?;
+    assert_eq!(orders.try_get::<String, _>("assetKind")?, "Table");
+    assert_eq!(orders.try_get::<Option<i32>, _>("columnCount")?, Some(4));
+    assert_eq!(
+        orders
+            .try_get::<Option<String>, _>("dataStoreName")?
+            .as_deref(),
+        Some("Shop database")
+    );
+    let columns: Value = orders.try_get("columns")?;
+    assert_eq!(columns[2]["name"], "status");
+    assert_eq!(columns[2]["dataType"], "text");
+    assert_eq!(columns[0]["isNullable"], false);
+    let view = asset(&pool, store_id, "public.open_orders").await?;
+    assert_eq!(view.try_get::<String, _>("assetKind")?, "View");
+    assert_eq!(
+        feed_of(&pool, orders_id).await?,
+        vec![(
+            "AssetDiscovered".to_string(),
+            "Found table **public.orders** in Shop database, with 4 columns.".to_string()
+        )]
+    );
+    assert!(sqlx::query(
+        r#"SELECT 1 FROM "DataAsset" WHERE "dataStoreId" = $1 AND name = 'audit_log'"#
+    )
+    .bind(store_id)
+    .fetch_optional(&pool)
+    .await?
+    .is_none());
+    // The metrics of a table: what is known, never a zero for what is not.
+    let names = metric_names_of(&writer, "public.orders");
+    assert!(
+        names.contains(&"oneuptime.data.table.row_count".to_string()),
+        "{names:?}"
+    );
+    assert!(names.contains(&"oneuptime.data.table.schema_changes".to_string()));
+    assert!(!names.contains(&"oneuptime.data.table.seconds_since_change".to_string()));
+    assert!(writer
+        .rows()
+        .iter()
+        .all(|row| row["primaryEntityType"] == "DataStore"
+            && row["primaryEntityId"] == store_id.to_string()));
+    // The view's lineage: it reads both tables.
+    let lineage: Vec<(Option<Uuid>, String)> = sqlx::query_as(
+        r#"SELECT "upstreamDataAssetId", source FROM "DataAssetLineage"
+           WHERE "downstreamDataAssetId" = $1 AND "deletedAt" IS NULL ORDER BY "edgeKey""#,
+    )
+    .bind(view.try_get::<Uuid, _>("_id")?)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(lineage.len(), 2);
+    assert!(lineage
+        .iter()
+        .all(|(_, source)| source == "View Definition"));
+    assert!(lineage
+        .iter()
+        .any(|(upstream, _)| *upstream == Some(orders_id)));
+
+    // A check due on the table, one on a column gone, and the table's freshness column.
+    let null_check = Uuid::new_v4();
+    let broken_check = Uuid::new_v4();
+    for (id, column) in [(null_check, "status"), (broken_check, "nope")] {
+        sqlx::query(
+            r#"INSERT INTO "DataCheck" (_id, version, "projectId", "dataAssetId", "dataStoreId", name, "checkType", "columnName")
+               VALUES ($1, 1, $2, $3, $4, $5, 'Null Percent', $6)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(orders_id)
+        .bind(store_id)
+        .bind(format!("status {id}"))
+        .bind(column)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(r#"UPDATE "DataAsset" SET "freshnessColumn" = 'updated_at' WHERE _id = $1"#)
+        .bind(orders_id)
+        .execute(&pool)
+        .await?;
+    // And the database changes: a column holding personal data is added, the view no longer
+    // reads the customers, and their table is dropped.
+    run_on(
+        &customer_pool,
+        &[
+            "ALTER TABLE orders ADD COLUMN email TEXT",
+            "DROP VIEW open_orders",
+            "CREATE VIEW open_orders AS SELECT id FROM orders WHERE status = 'open'",
+            "DROP TABLE customers",
+        ],
+    )
+    .await?;
+    // An hour later: lineage is read at each hour's first collection.
+    sqlx::query(r#"UPDATE "DataStore" SET "tableHealthCollectedAt" = NOW() - INTERVAL '2 hours' WHERE _id = $1"#)
+        .bind(store_id)
+        .execute(&pool)
+        .await?;
+
+    let second = collect_store(&ctx, project_id, store_id)
+        .await?
+        .ok_or("the store was not collected again")?;
+    assert_eq!(second.dropped, 1);
+    // A column added to the table, one gone from the view.
+    assert_eq!(second.schema_changes, 2);
+
+    let ran: (Option<String>, Option<String>, Option<i32>, Option<chrono::DateTime<Utc>>) = sqlx::query_as(
+        r#"SELECT "lastRunStatus", "lastValue"::text, "lastSegmentCount", "nextRunAt" FROM "DataCheck" WHERE _id = $1"#,
+    )
+    .bind(null_check)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(ran.0.as_deref(), Some("Ran"));
+    assert_eq!(ran.1.as_deref(), Some("25"));
+    assert_eq!(ran.2, Some(1));
+    // Hourly by default, a minute's slack keeping it on the five-minute tick.
+    assert!(ran
+        .3
+        .is_some_and(|at| at > Utc::now() + Duration::minutes(55)));
+    let broken: (Option<String>, Option<String>) = sqlx::query_as(
+        r#"SELECT "lastRunStatus", "lastRunMessage" FROM "DataCheck" WHERE _id = $1"#,
+    )
+    .bind(broken_check)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(broken.0.as_deref(), Some("Failed"));
+    assert_eq!(broken.1.as_deref(), Some("column \"nope\" does not exist"));
+    let check_rows: Vec<Value> = writer
+        .rows()
+        .into_iter()
+        .filter(|row| row["name"] == "oneuptime.data.check.value")
+        .collect();
+    assert_eq!(check_rows.len(), 1);
+    assert_eq!(check_rows[0]["value"], 25);
+    assert_eq!(
+        check_rows[0]["attributes"]["oneuptime.data.check.id"],
+        null_check.to_string()
+    );
+    assert_eq!(
+        check_rows[0]["attributes"]["oneuptime.data.table.key"],
+        "public.orders"
+    );
+
+    // The freshness column says when the table's data last changed, to the second.
+    let orders = asset(&pool, store_id, "public.orders").await?;
+    let changed: Option<chrono::DateTime<Utc>> = orders.try_get("lastChangedAt")?;
+    let newest = crate::support::at("2026-01-04T00:00:00Z");
+    assert!(
+        changed.is_some_and(|at| at >= newest && at < newest + Duration::seconds(1)),
+        "{changed:?}"
+    );
+    let feed = feed_of(&pool, orders_id).await?;
+    assert!(
+        feed.contains(&(
+            "ColumnAdded".to_string(),
+            "Column **email** (`text`) was added.".to_string()
+        )),
+        "{feed:?}"
+    );
+    let customers = asset(&pool, store_id, "public.customers").await?;
+    assert!(customers.try_get::<bool, _>("isDropped")?);
+    assert!(feed_of(&pool, customers.try_get("_id")?).await?.contains(&(
+        "AssetDropped".to_string(),
+        "**public.customers** is gone from Shop database.".to_string()
+    )));
+    // The view no longer reads the customers: that edge went, the whole view lineage having
+    // been read; the one from the orders stays.
+    let edges: Vec<Option<Uuid>> = sqlx::query_scalar(
+        r#"SELECT "upstreamDataAssetId" FROM "DataAssetLineage" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(edges, vec![Some(orders_id)]);
+    // The new column's name says it holds personal data: Data Security is told on the store.
+    let personal: Option<Value> = store_state(&pool, store_id)
+        .await?
+        .try_get("newPersonalDataColumns")?;
+    assert_eq!(
+        personal.as_ref().and_then(|p| p[0]["column"].as_str()),
+        Some("public.orders.email")
+    );
+
+    // A store of a kind this server does not read says so, and is tried again later.
+    assert!(collect_store(&ctx, project_id, snowflake).await?.is_none());
+    let state = store_state(&pool, snowflake).await?;
+    assert_eq!(
+        state
+            .try_get::<Option<String>, _>("tableHealthStatus")?
+            .as_deref(),
+        Some("Failed")
+    );
+    assert_eq!(
+        state.try_get::<Option<String>, _>("tableHealthMessage")?.as_deref(),
+        Some("OneUptime does not collect Snowflake stores on this server yet: it collects PostgreSQL, MySQL and MariaDB databases.")
+    );
+    // A probe's store is its probe's.
+    assert!(collect_store(&ctx, project_id, probe_store)
+        .await?
+        .is_none());
+    assert_eq!(
+        store_state(&pool, probe_store)
+            .await?
+            .try_get::<Option<String>, _>("tableHealthStatus")?,
+        None
+    );
+    // A store with no connection string says so.
+    let empty = store(&pool, project_id, "PostgreSQL", None).await?;
+    assert!(collect_store(&ctx, project_id, empty).await?.is_none());
+    assert_eq!(
+        store_state(&pool, empty)
+            .await?
+            .try_get::<Option<String>, _>("tableHealthMessage")?
+            .as_deref(),
+        Some(NO_CONNECTION_STRING)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_store_on_the_loopback_is_refused_and_its_password_never_said() -> TestResult {
+    let Some((_db, pool)) = database().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    project(&pool, project_id).await?;
+    let store_id = store(
+        &pool,
+        project_id,
+        "PostgreSQL",
+        Some("postgres://reader:hunter2-secret@127.0.0.1:5432/shop"),
+    )
+    .await?;
+    let service = service(&pool);
+    let writer = RecordingWriter::default();
+    let guard = EgressDatabaseHostGuard {
+        block_private_addresses: false,
+    };
+    let ctx = CollectionContext {
+        pool: &pool,
+        service: &service,
+        writer: &writer,
+        watched_tables: &NoWatchedTableLimit,
+        guard: &guard,
+        encryption_secret: SECRET,
+        previous_encryption_secret: None,
+    };
+    assert!(collect_store(&ctx, project_id, store_id).await?.is_none());
+    let state = store_state(&pool, store_id).await?;
+    assert_eq!(
+        state
+            .try_get::<Option<String>, _>("tableHealthStatus")?
+            .as_deref(),
+        Some("Failed")
+    );
+    assert_eq!(
+        state
+            .try_get::<Option<String>, _>("tableHealthMessage")?
+            .as_deref(),
+        Some("Database host 127.0.0.1 is not allowed: loopback address.")
+    );
+    assert!(writer.rows().is_empty());
+
+    // A database that cannot be reached fails with the driver's words, its password out.
+    let unreachable = store(
+        &pool,
+        project_id,
+        "PostgreSQL",
+        Some("postgres://reader:hunter2-secret@127.0.0.1:1/shop"),
+    )
+    .await?;
+    let open = CollectionContext {
+        guard: &ThisMachine,
+        ..ctx
+    };
+    assert!(collect_store(&open, project_id, unreachable)
+        .await?
+        .is_none());
+    let message: Option<String> = store_state(&pool, unreachable)
+        .await?
+        .try_get("tableHealthMessage")?;
+    assert!(
+        message
+            .as_deref()
+            .is_some_and(|m| !m.is_empty() && !m.contains("hunter2")),
+        "{message:?}"
+    );
+    Ok(())
+}
