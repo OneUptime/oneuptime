@@ -560,7 +560,7 @@ impl World {
              GROUP BY resourceId HAVING abs(billed) > 0.000001 ORDER BY resourceId",
             self.project_id
         );
-        let rows = self.clickhouse.query_json_rows(&sql).await?;
+        let rows: Vec<Value> = self.clickhouse.query_json_rows(&sql).await?;
         Ok(rows
             .iter()
             .map(|row| {
