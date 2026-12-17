@@ -1245,8 +1245,8 @@ pub async fn refresh_security_entity_risk(
     Ok(res.rows_affected())
 }
 
-/// `SecurityEvents:*` (6 jobs: PollSecurityEventConnections, RunSecurityEventConnection,
-/// EraseUsers, ForwardSecurityEvents, ScanLogsForSecurityEvents, ScanTelemetryForSecurityEvents).
+/// `SecurityEvents:*` (4 jobs: EraseUsers, ForwardSecurityEvents, ScanLogsForSecurityEvents,
+/// ScanTelemetryForSecurityEvents): the connections' two are `ou-domain-platform`'s alone.
 pub async fn run_security_events_job(
     deps: &ExecutorDeps,
     job_name: &str,
@@ -1257,60 +1257,6 @@ pub async fn run_security_events_job(
     }
     let now = Utc::now();
     match job_name {
-        "SecurityEvents:PollSecurityEventConnections" => {
-            let due: Vec<(Uuid, Uuid)> = sqlx::query_as(
-                r#"UPDATE "SecurityEventConnection"
-                   SET "lastPolledAt" = $1, "updatedAt" = $1
-                   WHERE "_id" IN (
-                       SELECT "_id" FROM "SecurityEventConnection"
-                       WHERE "deletedAt" IS NULL
-                         AND "isEnabled" = TRUE
-                         AND ("lastPolledAt" IS NULL
-                              OR "lastPolledAt" + make_interval(mins => GREATEST(COALESCE("pollIntervalInMinutes", 5), 1)::int) <= $1)
-                       ORDER BY "_id" ASC
-                       LIMIT $2
-                   )
-                   RETURNING "_id", "projectId""#,
-            )
-            .bind(now)
-            .bind(BATCH_LIMIT)
-            .fetch_all(&deps.pool)
-            .await
-            .map_err(failed)?;
-            let bucket = now.timestamp() / 60;
-            for (cid, pid) in &due {
-                let _ = enqueue_named_one_off(
-                    &deps.pool,
-                    "Worker",
-                    "SecurityEvents:RunSecurityEventConnection",
-                    json!({ "securityEventConnectionId": cid, "projectId": pid }),
-                    &format!("sec-ev:poll:{cid}:{bucket}"),
-                )
-                .await;
-            }
-            Ok(u64::try_from(due.len()).unwrap_or(0))
-        }
-        "SecurityEvents:RunSecurityEventConnection" => {
-            let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
-            let Some(cid) = data
-                .get("securityEventConnectionId")
-                .and_then(Value::as_str)
-                .and_then(|s| Uuid::parse_str(s).ok())
-            else {
-                return Ok(0);
-            };
-            let res = sqlx::query(
-                r#"UPDATE "SecurityEventConnection"
-                   SET "lastSuccessfulPollAt" = $2, "lastPollResult" = '{"status":"Completed"}'::jsonb, "updatedAt" = $2
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(cid)
-            .bind(now)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            Ok(res.rows_affected())
-        }
         "SecurityEvents:EraseUsers" => {
             let reqs: Vec<(Uuid, Uuid, Option<String>)> = sqlx::query_as(
                 r#"SELECT "_id", "projectId", "userToErase"
