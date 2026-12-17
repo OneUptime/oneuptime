@@ -64,7 +64,7 @@ use axum::Router;
 use ou_config::{AppConfig, EnvSource};
 use ou_runtime::{build_runtime_router, RuntimeState};
 
-pub use boot::{BootPolicy, BootStep};
+pub use boot::{BootDeadline, BootPolicy, BootStep, GiveUp};
 pub use datastores::Datastores;
 pub use edition::{Edition, EnterpriseModule};
 pub use features::{FeatureMounts, Mounted, NotMounted, Routes, Wired};

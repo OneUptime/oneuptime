@@ -256,6 +256,7 @@ async fn build_stateless_docs_server(
     Ok((router, None))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn build_app_server_with_context(
     config: &AppConfig,
     env: &EnvSource,
@@ -264,7 +265,9 @@ async fn build_app_server_with_context(
     datastore_wait: Duration,
     shutdown_signal: ShutdownSignal,
     fatal_tx: Option<watch::Sender<Option<String>>>,
+    boot_deadline: Option<ou_app::BootDeadline>,
 ) -> Result<(Router, Option<ou_app::Routes>), String> {
+    let give_up_tx = fatal_tx.clone();
     if config.role == AppRole::Home {
         let home_cfg = ou_home::HomeServerConfig {
             host: config.host.clone(),
@@ -383,6 +386,17 @@ async fn build_app_server_with_context(
             boot_steps.push(startup_migrations_boot_step(env.clone()));
         }
     }
+    // A boot step still failing past DATASTORE_BOOT_WAIT_TIMEOUT_MS ends the
+    // process, as Node's boot gave up waiting for its datastores (#14400).
+    if let (Some(deadline), Some(tx)) = (boot_deadline, give_up_tx) {
+        let give_up: ou_app::GiveUp = Arc::new(move |why| {
+            tx.send_replace(Some(why));
+        });
+        boot_steps = boot_steps
+            .into_iter()
+            .map(|step| step.giving_up_at(deadline, Arc::clone(&give_up)))
+            .collect();
+    }
     let server = ou_app::compose(ou_app::ServerInputs {
         config,
         env,
@@ -423,10 +437,14 @@ async fn build_app_server_for_serve(
             Duration::from_secs(1),
             shutdown_signal,
             Some(fatal_tx),
+            None,
         )
         .await
         .map(Some);
     }
+    let boot_deadline = ou_app::BootDeadline::from_env(env);
+    // Datastores::connect says what is wrong with these settings.
+    let valkey_timeouts = ou_cache::ValkeyTimeouts::from_env(env, &mut Vec::new());
 
     let valkey_target = if config.has_valkey_configured() {
         match CacheMode::from_env(env).map_err(|error| format!("Valkey: {error}"))? {
@@ -444,12 +462,18 @@ async fn build_app_server_for_serve(
             loop {
                 let connected = tokio::select! {
                     () = shutdown_signal.clone().wait() => return Ok(None),
-                    res = ou_app::datastores::connect_valkey(url, tls, VALKEY_BOOT_ATTEMPT_WAIT) => res,
+                    res = ou_app::datastores::connect_valkey(url, tls, valkey_timeouts, VALKEY_BOOT_ATTEMPT_WAIT) => res,
                 };
                 match connected {
                     Ok(_) => break,
                     Err(err) => {
                         let detail = err.to_string();
+                        let what = format!("Valkey at {endpoint}");
+                        if let Some(why) = boot_deadline.and_then(|d| d.gave_up_on(&what, &detail))
+                        {
+                            tracing::error!("{why}");
+                            return Err(why);
+                        }
                         state
                             .gate()
                             .set_waiting_for(format!("Valkey ({endpoint}): {detail}"));
@@ -477,11 +501,16 @@ async fn build_app_server_for_serve(
                 Duration::from_secs(10),
                 shutdown_signal.clone(),
                 Some(fatal_tx.clone()),
+                boot_deadline,
             ) => res,
         };
         match composed {
             Ok(pair) => return Ok(Some(pair)),
             Err(err) if valkey_target.is_some() && err.contains("could not be reached") => {
+                if let Some(why) = boot_deadline.and_then(|d| d.gave_up_on("Valkey", &err)) {
+                    tracing::error!("{why}");
+                    return Err(why);
+                }
                 state.gate().set_waiting_for(err.clone());
                 tracing::warn!(
                     error = %err,
@@ -546,6 +575,7 @@ pub async fn build_app_router(
         std::time::Duration::from_secs(300),
         signal,
         None,
+        None,
     )
     .await
     .map(|(router, _)| router)?;
@@ -600,15 +630,32 @@ pub async fn serve_with_shutdown(
     shutdown_signal: ou_runtime::ShutdownSignal,
     enterprise: Enterprise,
 ) -> Result<String, String> {
+    let drain_timeout = handler_drain_timeout(config, env);
     serve_with_shutdown_and_drain(
         config,
         env,
         state,
         shutdown_signal,
         enterprise,
-        HTTP_DRAIN_TIMEOUT,
+        drain_timeout,
     )
     .await
+}
+
+/// How long one part of the shutdown - the open HTTP connections, the
+/// OTLP/gRPC and MQTT listeners - may take: `GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS`,
+/// never past the whole shutdown's deadline, else [`HTTP_DRAIN_TIMEOUT`] (#14400).
+fn handler_drain_timeout(config: &AppConfig, env: &EnvSource) -> Duration {
+    let mut warnings = Vec::new();
+    let ms = ou_config::graceful_shutdown_handler_timeout_ms(
+        env,
+        config.graceful_shutdown_timeout_ms,
+        &mut warnings,
+    );
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    ms.map_or(HTTP_DRAIN_TIMEOUT, Duration::from_millis)
 }
 
 /// `GRPC_MAX_CONCURRENT_STREAMS`: the streams one OTLP/gRPC connection may
