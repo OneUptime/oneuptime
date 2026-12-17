@@ -36,17 +36,21 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_cache::CacheBackend;
 use ou_db_ch::{ClickHouseClient, IngestBuffer};
 use ou_http_kit::is_shipped_secret_value;
 use ou_jobs::EnqueueJob;
 use ou_monitor::ingest_jobs::{
     ingest_job, jobs as ingest_jobs, PROBE_REPORTS_ONLY_ITS_OWN_RESULTS_MESSAGE,
 };
-use ou_monitor::probe_extras::{pending_work_feature, ProbeSchedulingMetrics};
+use ou_monitor::probe_extras::{
+    pending_work_feature, ProbeSchedulingLaneState, ProbeSchedulingMetrics,
+};
 use ou_monitor::probe_flow_syslog::{
     build_network_flow_v1_rows, build_probe_syslog_log_item_v3_rows,
     insert_network_flows_clickhouse, insert_syslog_rows_clickhouse, DEFAULT_SYSLOG_RETENTION_DAYS,
 };
+use ou_monitor::probe_refusal_alarm::SchedulingOutcome;
 use ou_monitor::probe_store::{
     claim_limit, monitors_due_header, read_synthetic_limit, reported_version_of,
     GlobalProbeRegistration, PgProbeStore, ProbeHeartbeat, ProbeStoreError, StoredProbe,
@@ -432,6 +436,74 @@ pub struct ProbeIngestState {
     pub is_billing_enabled: bool,
     /// Rolling scheduling metrics recorder (#14055).
     pub scheduling_metrics: Arc<ProbeSchedulingMetrics>,
+    /// Each probe's last pending count (`ProbePendingCount`).
+    pub pending_counts: PendingCounts,
+}
+
+/// How long a probe waits for its pending count when its last one is kept
+/// (`PENDING_COUNT_ANSWER_WITHIN_MS`).
+pub const PENDING_COUNT_ANSWER_WITHIN: Duration = Duration::from_secs(2);
+/// How long a probe's last pending count is kept (`LAST_PENDING_COUNT_KEPT_FOR_SECONDS`).
+pub const LAST_PENDING_COUNT_KEPT_FOR: Duration = Duration::from_secs(15 * 60);
+
+/// Each probe's last pending count, which every `app` server keeps in Valkey
+/// (`ProbePendingCount.ts`): what a probe is answered when a count is refused a slot, fails or
+/// is slow. Never 0, which would scale its KEDA autoscaler down: three reads that fail drop it
+/// to one replica.
+#[derive(Clone, Default)]
+pub struct PendingCounts {
+    cache: Option<Arc<dyn CacheBackend>>,
+}
+
+impl std::fmt::Debug for PendingCounts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingCounts")
+            .field("is_kept", &self.cache.is_some())
+            .finish()
+    }
+}
+
+impl PendingCounts {
+    /// Counts kept in `cache`.
+    pub fn in_cache(cache: Arc<dyn CacheBackend>) -> Self {
+        Self { cache: Some(cache) }
+    }
+
+    fn key(probe_id: &str) -> String {
+        format!("probe-pending-count-{probe_id}")
+    }
+
+    /// The probe's last count, when one is kept and is a whole number.
+    pub async fn last(&self, probe_id: &str) -> Option<i64> {
+        let cache = self.cache.as_ref()?;
+        match cache.get(&Self::key(probe_id)).await {
+            Ok(Some(value)) if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) => {
+                value.parse().ok()
+            }
+            Ok(_) => None,
+            Err(error) => {
+                tracing::debug!(%error, "could not read probe {probe_id}'s last pending count");
+                None
+            }
+        }
+    }
+
+    /// Keeps the probe's count for [`LAST_PENDING_COUNT_KEPT_FOR`].
+    pub async fn keep(&self, probe_id: &str, count: i64) {
+        let Some(cache) = &self.cache else {
+            return;
+        };
+        let kept = cache
+            .set(
+                &Self::key(probe_id),
+                count.max(0).to_string(),
+                LAST_PENDING_COUNT_KEPT_FOR,
+            )
+            .await;
+        if let Err(error) = kept {
+            tracing::debug!(%error, "could not keep probe {probe_id}'s pending count");
+        }
+    }
 }
 
 impl std::fmt::Debug for ProbeIngestState {
@@ -469,7 +541,33 @@ impl ProbeIngestState {
             clickhouse: None,
             is_billing_enabled: false,
             scheduling_metrics: Arc::new(ProbeSchedulingMetrics::new("oneuptime-app")),
+            pending_counts: PendingCounts::default(),
         }
+        .observing_scheduling_lanes()
+    }
+
+    /// Has the scheduling metrics report what the limiter's lanes hold
+    /// (`ProbeSchedulingMetrics.observe`): requests running, waiting, and the slots each
+    /// lane has, by Node's lane names.
+    fn observing_scheduling_lanes(self) -> Self {
+        let limiter = Arc::downgrade(&self.scheduling_limiter);
+        self.scheduling_metrics.observe(Arc::new(move |name: &str| {
+            let Some(lane) = ProbeSchedulingLane::ALL
+                .into_iter()
+                .find(|lane| lane.name() == name)
+            else {
+                return ProbeSchedulingLaneState::default();
+            };
+            limiter
+                .upgrade()
+                .map(|limiter| ProbeSchedulingLaneState {
+                    running: limiter.active_count(lane) as u64,
+                    waiting: limiter.waiting_count(lane) as u64,
+                    max_concurrent_requests: limiter.limits(lane).max_running as u64,
+                })
+                .unwrap_or_default()
+        }));
+        self
     }
 
     /// Serves probes from Node's probe tables.
@@ -510,11 +608,17 @@ impl ProbeIngestState {
     /// Attaches a [`ProbeSchedulingMetrics`] recorder.
     pub fn with_scheduling_metrics(mut self, metrics: ProbeSchedulingMetrics) -> Self {
         self.scheduling_metrics = Arc::new(metrics);
-        self
+        self.observing_scheduling_lanes()
     }
 
     /// Holds the probes' requests for work to `limiter`, whose lanes are then read as
     /// OneUptime's own metrics.
+    /// Keeps each probe's last pending count in `cache` (Valkey, or the process's own).
+    pub fn with_pending_count_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.pending_counts = PendingCounts::in_cache(cache);
+        self
+    }
+
     pub fn with_scheduling_limiter(mut self, limiter: ProbeSchedulingLimiter) -> Self {
         let limiter = Arc::new(limiter);
         observe_scheduling_lanes(&limiter);
@@ -1013,18 +1117,31 @@ async fn scheduling_slot(
     required_capability: &str,
     busy_answer: Value,
 ) -> Result<Option<SchedulingSlot>, Response> {
+    // From the first probe request this replica schedules, it writes its view for the
+    // others to read (`ProbeSchedulingFleetMetrics.ensurePublishing`).
+    state.scheduling_metrics.ensure_publishing();
     let asked_at = Instant::now();
     match state.scheduling_limiter.acquire(lane, probe_id).await {
         Ok(slot) => {
             state
                 .scheduling_metrics
                 .record_slot_wait(lane.name(), asked_at.elapsed().as_secs_f64() * 1000.0);
+            state.scheduling_metrics.note_outcome(
+                lane.name(),
+                SchedulingOutcome::Granted,
+                Some(probe_id),
+            );
             Ok(hold_until_answered(slot))
         }
         Err(refusal) => {
             state
                 .scheduling_metrics
                 .record_refusal(lane.name(), refusal.is_queue_full());
+            state.scheduling_metrics.note_outcome(
+                lane.name(),
+                SchedulingOutcome::Refused,
+                Some(probe_id),
+            );
             state.scheduling_limiter.note_busy(lane);
             if probe_has_capability(body, required_capability) {
                 return Err(json_error_with_retry_after(
@@ -1574,6 +1691,18 @@ async fn probe_metrics_queue_size(
     }
 }
 
+/// Why a pending count was not made.
+enum PendingCountFailure {
+    Busy,
+    Store(ProbeStoreError),
+}
+
+/// `POST /monitor/pending-count`: how much of the probe's work is due, which its KEDA
+/// autoscaler scales by (`ProbePendingCount.get`). The count runs in the work lane, as the
+/// probe's other requests do, and is kept for next time. With a last count kept, a count that
+/// is refused a slot, fails or takes longer than [`PENDING_COUNT_ANSWER_WITHIN`] answers it
+/// instead, and a slow one is still kept once it is made. With none, a busy lane is 429 with
+/// Retry-After, as Node answered it.
 async fn monitor_pending_count(
     State(state): State<ProbeIngestState>,
     ClientPeer(peer): ClientPeer,
@@ -1581,14 +1710,58 @@ async fn monitor_pending_count(
     body: Bytes,
 ) -> Result<Response, Response> {
     let (probe, _) = state.authorize_json_request(&headers, peer, &body).await?;
-    let count = match &state.probe_store {
-        Some(store) => store
-            .count_pending_work(&probe.id, Utc::now())
-            .await
-            .map_err(|err| store_failure(&err))?,
-        None => 0,
+    let answer = |count: i64| (StatusCode::OK, Json(json!({ "count": count }))).into_response();
+    let Some(store) = state.probe_store.clone() else {
+        return Ok(answer(0));
     };
-    Ok((StatusCode::OK, Json(json!({ "count": count }))).into_response())
+    let probe_id = probe.id.clone();
+    let last = state.pending_counts.last(&probe_id).await;
+    let counting = tokio::spawn({
+        let state = state.clone();
+        let probe_id = probe_id.clone();
+        async move {
+            let lane = ProbeSchedulingLane::Work;
+            let Ok(slot) = state
+                .scheduling_limiter
+                .acquire(lane, &format!("{probe_id}:pending-count"))
+                .await
+            else {
+                state.scheduling_limiter.note_busy(lane);
+                return Err(PendingCountFailure::Busy);
+            };
+            let count = store
+                .count_pending_work(&probe_id, Utc::now())
+                .await
+                .map_err(PendingCountFailure::Store)?;
+            drop(slot);
+            state.pending_counts.keep(&probe_id, count).await;
+            Ok(count)
+        }
+    });
+    let Some(last) = last else {
+        return match counting.await {
+            Ok(Ok(count)) => Ok(answer(count)),
+            Ok(Err(PendingCountFailure::Busy)) => Err(json_error_with_retry_after(
+                StatusCode::TOO_MANY_REQUESTS,
+                PROBE_SCHEDULING_BUSY_MESSAGE,
+                PROBE_SCHEDULING_BUSY_RETRY_AFTER_SECS,
+            )),
+            Ok(Err(PendingCountFailure::Store(err))) => Err(store_failure(&err)),
+            Err(err) => Err(json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("The pending count stopped: {err}"),
+            )),
+        };
+    };
+    match tokio::time::timeout(PENDING_COUNT_ANSWER_WITHIN, counting).await {
+        Ok(Ok(Ok(count))) => Ok(answer(count)),
+        _ => {
+            tracing::debug!(
+                "Probe {probe_id}'s pending count could not be made now; answered with its last count, {last}."
+            );
+            Ok(answer(last))
+        }
+    }
 }
 
 async fn monitor_list(
@@ -1645,14 +1818,10 @@ async fn monitor_list(
     }
 
     if !claim.monitors.is_empty() {
-        let handed: Vec<(Option<DateTime<Utc>>, Option<i64>)> = claim
-            .monitors
-            .iter()
-            .map(|_| (Some(poll_started_at), None))
-            .collect();
+        // How late each monitor was handed out, past the time its interval made it due.
         state
             .scheduling_metrics
-            .record_monitors_handed_out(Utc::now(), &handed);
+            .record_monitors_handed_out(poll_started_at, &claim.handed_out);
     } else if let Some(next_at) = next_due {
         record_pending_work_hint(
             &state,
@@ -1704,7 +1873,7 @@ async fn monitor_test_list(
     )
     .await?;
     let now = Utc::now();
-    let (tests, withheld) = match &state.probe_store {
+    let (tests, withheld, asked_at) = match &state.probe_store {
         Some(store) => store
             .claim_monitor_tests_for_request(
                 &probe.id,
@@ -1713,7 +1882,7 @@ async fn monitor_test_list(
             )
             .await
             .map_err(|err| store_failure(&err))?,
-        None => (Vec::new(), Vec::new()),
+        None => (Vec::new(), Vec::new(), Vec::new()),
     };
 
     for report in &withheld {
@@ -1736,11 +1905,11 @@ async fn monitor_test_list(
         }
     }
 
-    if !tests.is_empty() {
-        let asked: Vec<DateTime<Utc>> = vec![now; tests.len()];
+    if !asked_at.is_empty() {
+        // How long each test waited for a probe, from when someone asked for it.
         state
             .scheduling_metrics
-            .record_monitor_tests_handed_out(Utc::now(), &asked);
+            .record_monitor_tests_handed_out(now, &asked_at);
     }
 
     Ok((StatusCode::OK, Json(entity_list(tests))).into_response())

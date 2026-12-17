@@ -27,6 +27,7 @@ members = [
     "crates/ou-security",
     "crates/ou-security-connectors",
     "crates/ou-realtime",
+    "crates/ou-kubernetes",
     "crates/ou-telemetry",
     "crates/ou-telemetry-jobs",
     "crates/ou-ingest",
@@ -35,12 +36,14 @@ members = [
     "crates/ou-sandbox",
     "crates/ou-workflow",
     "crates/ou-kubectl-policy",
+    "crates/ou-database-agent",
     "crates/ou-runbook",
     "crates/ou-ai",
     "crates/ou-mcp",
     "crates/ou-model-hooks",
     "crates/ou-markdown",
     "crates/ou-log-redaction",
+    "crates/ou-data-classifier",
     "crates/ou-notifications",
     "crates/ou-ops",
     "crates/ou-domain-core",
@@ -136,6 +139,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha1 = "0.10"
 sha2 = "0.10"
+# An IPv6-only socket beside the IPv4 one: what the probe's receivers listen on (ou-probe).
+socket2 = "0.6"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json"] }
 subtle = "2"
 tempfile = "3"
@@ -175,6 +180,7 @@ ou-codegen = { version = "18.8.0", path = "crates/ou-codegen" }
 ou-config = { version = "18.8.0", path = "crates/ou-config" }
 ou-crypto = { version = "18.8.0", path = "crates/ou-crypto" }
 ou-db-ch = { version = "18.8.0", path = "crates/ou-db-ch" }
+ou-database-agent = { version = "18.8.0", path = "crates/ou-database-agent" }
 ou-db-pg = { version = "18.8.0", path = "crates/ou-db-pg" }
 ou-home = { version = "18.8.0", path = "crates/ou-home" }
 ou-http-kit = { version = "18.8.0", path = "crates/ou-http-kit" }
@@ -182,6 +188,7 @@ ou-i18n = { version = "18.8.0", path = "crates/ou-i18n" }
 ou-ingress = { version = "18.8.0", path = "crates/ou-ingress" }
 ou-jobs = { version = "18.8.0", path = "crates/ou-jobs" }
 ou-kubectl-policy = { version = "18.8.0", path = "crates/ou-kubectl-policy" }
+ou-kubernetes = { version = "18.8.0", path = "crates/ou-kubernetes" }
 ou-markdown = { version = "18.8.0", path = "crates/ou-markdown" }
 ou-mcp = { version = "18.8.0", path = "crates/ou-mcp" }
 ou-monitor = { version = "18.8.0", path = "crates/ou-monitor" }
