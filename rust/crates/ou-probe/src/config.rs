@@ -1065,7 +1065,7 @@ fn parse_otlp_headers(raw: &str) -> BTreeMap<String, String> {
 const SETTINGS_THIS_PROBE_IGNORES: &[(&str, &str)] = &[
     (
         "SQL_SERVER_ODBC_DRIVER",
-        "SQL_SERVER_ODBC_DRIVER is set, but this probe connects to SQL Server without ODBC and ignores it. Windows Integrated Authentication is not available in this probe build; give SQL Server monitors a SQL Server login.",
+        "SQL_SERVER_ODBC_DRIVER is set, but this probe connects to SQL Server without ODBC and ignores it.",
     ),
 ];
 
