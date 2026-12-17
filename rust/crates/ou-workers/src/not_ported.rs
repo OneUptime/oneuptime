@@ -394,16 +394,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Reads no LLM provider: each due connection records a failed read saying the provider cannot be read here, where Node pulled its usage.",
     ),
     not_run(
-        "Marketplace:ReportUsage",
-        14512,
-        "Reported each marketplace-billed project's usage to AWS, Azure or Google Cloud; no marketplace is connected here.",
-    ),
-    not_run(
-        "Marketplace:SyncPurchases",
-        14512,
-        "Read each live marketplace purchase back and ended or resumed it; no marketplace is connected here.",
-    ),
-    not_run(
         "Marketplace:VercelBilling",
         14512,
         "Billed Vercel installations through Vercel's billing API; nothing here calls Vercel.",
@@ -652,11 +642,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "ServerSending:CheckServerCredentials",
         14998,
         "Checks the Twilio, Telegram and WhatsApp credentials only, every run; Node also checked each email provider, when due, and kept the results apart from sends.",
-    ),
-    partial(
-        "SignInSettingsCleared:SendEmail",
-        14752,
-        "Sends Node's email to each person whose sign-in settings were cleared, but writes when they were cleared the English way for every reader, where Node wrote it in the reader's language.",
     ),
     partial(
         "Slo:EvaluateSlos",

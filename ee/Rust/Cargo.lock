@@ -2665,6 +2665,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-domain-core",
  "ou-frontend-host",
  "ou-http-kit",
  "ou-jobs",
@@ -2805,6 +2806,7 @@ dependencies = [
 name = "ou-i18n"
 version = "18.8.0"
 dependencies = [
+ "chrono",
  "serde",
  "serde_json",
 ]
@@ -2999,6 +3001,7 @@ dependencies = [
  "ou-jobs",
  "ou-log-redaction",
  "ou-markdown",
+ "ou-network-events",
  "ou-runtime",
  "ou-sandbox",
  "ou-tz",
@@ -3015,6 +3018,13 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "ou-network-events"
+version = "18.8.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

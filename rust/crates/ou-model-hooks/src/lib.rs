@@ -69,6 +69,7 @@ pub mod runner;
 pub mod runner_job;
 pub mod saved_views;
 pub mod security_playbook;
+pub mod security_playbook_steps;
 pub mod service_ai_note;
 pub mod service_references;
 pub mod settings;
