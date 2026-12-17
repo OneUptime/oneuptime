@@ -157,7 +157,15 @@ Un valore sopra il massimo viene abbassato al massimo.
 
 ### Autenticazione integrata di Windows
 
-Per Microsoft SQL Server, **Autenticazione** offre **Windows Integrated Authentication**, che apre una connessione attendibile con l'identità del processo della sonda invece di un nome utente e una password. La sonda di questa release non può ancora accedere in questo modo: un controllo non riesce con `Windows Integrated Authentication is not available in this probe build` oppure, quando la sonda non ha un ticket Kerberos, con `Windows Integrated Authentication requires a valid Kerberos ticket on the probe`. Nel frattempo, date al monitor un accesso SQL Server di sola lettura in **Nome utente e password**.
+Per Microsoft SQL Server, scegliete **Windows Integrated Authentication** in **Autenticazione** per aprire una connessione attendibile con l'identità del processo della sonda. Il modulo nasconde allora **Nome utente** e **Password**, e nessuno dei due viene passato al driver. Poiché la sonda ha bisogno di un'identità considerata attendibile dal vostro dominio, usate una sonda self-hosted per questa modalità di autenticazione.
+
+La sonda accede con Kerberos, incluso solo nell'immagine ufficiale della sonda (`oneuptime/probe`). Le servono:
+
+1. **Un account** del vostro dominio per la sonda, con un accesso SQL Server in sola lettura.
+2. **La configurazione Kerberos** del dominio di SQL Server. Montatela nel container come `/etc/krb5.conf`, oppure impostate `KRB5_CONFIG` sulla sua posizione. La sonda deve raggiungere un controller di dominio sulla porta `88`.
+3. **Un keytab** di quell'account. Montatelo nel container, rendetelo leggibile dal processo della sonda, che gira come utente `65532`, e impostate `KRB5_CLIENT_KTNAME` sul suo percorso. La sonda ottiene allora da sola i propri ticket Kerberos e li rinnova. Se mantenete voi una cache dei ticket, impostate invece `KRB5CCNAME` su di essa.
+
+SQL Server deve avere un nome dell'entità servizio `MSSQLSvc` adeguato, gli orologi della sonda e del controller di dominio devono essere sincronizzati, e la sonda deve risolvere e raggiungere SQL Server con il nome host coperto da quell'entità servizio. Concedete all'identità attendibile solo i permessi sul database di cui ha bisogno la query di monitoraggio.
 
 ## Scrivere la query
 
@@ -265,7 +273,7 @@ Il certificato del database è autofirmato, oppure la sonda non lo considera att
 :::
 
 :::details L'autenticazione integrata di Windows fallisce
-La sonda di questa release non può ancora accedere a SQL Server con un account Windows: vedete [Autenticazione integrata di Windows](#autenticazione-integrata-di-windows). Date al monitor un accesso SQL Server di sola lettura in **Nome utente e password**.
+La sonda ha bisogno dell'immagine ufficiale della sonda e di un'identità considerata attendibile dal vostro dominio. L'errore del controllo dice perché Kerberos ha rifiutato, per esempio perché la sonda non ha un ticket, o perché il dominio non ha quel nome dell'entità servizio. Controllate la configurazione in [Autenticazione integrata di Windows](#autenticazione-integrata-di-windows).
 :::
 
 ## Passi successivi
