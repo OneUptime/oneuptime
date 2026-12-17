@@ -15,8 +15,10 @@
 //! Secrets never leave a connector: not in an error, a check or a log line ([`redaction`]).
 
 pub mod catalog;
+pub mod crowdstrike_falcon;
 pub mod okta;
 pub mod redaction;
+pub mod response_http;
 pub mod settings;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -32,7 +34,10 @@ use std::sync::Arc;
 /// Whether this server reads `provider`. A connection to one it does not read fails its runs,
 /// saying so, and keeps its cursor, so nothing is missed once it is read.
 pub const fn is_read_by_this_server(provider: Provider) -> bool {
-    matches!(provider, Provider::OktaSystemLog)
+    matches!(
+        provider,
+        Provider::OktaSystemLog | Provider::CrowdStrikeFalcon
+    )
 }
 
 /// The connector of `provider`, asking its API through `transport`
@@ -47,6 +52,9 @@ pub fn connector(
 ) -> Result<Arc<dyn SecurityEventConnector>, ConnectorError> {
     Ok(match provider {
         Provider::OktaSystemLog => Arc::new(okta::OktaConnector::new(transport)),
+        Provider::CrowdStrikeFalcon => {
+            Arc::new(crowdstrike_falcon::CrowdStrikeFalconConnector::new(transport))
+        }
         other => {
             return Err(ConnectorError::new(format!(
                 "{} is not read by this OneUptime server yet. The connection keeps its place, and is read from there once it is.",
