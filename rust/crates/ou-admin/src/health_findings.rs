@@ -886,6 +886,8 @@ impl PgInstallationHealthFindings {
         checks.merge(valkey_checks);
 
         // Each within a deadline of its own, at once: none holds up the answer.
+        // Each on the heap: held in this one future, they made it too large for
+        // a thread's stack to build in a build without optimizations.
         let (
             valkey_health,
             postgres_health,
@@ -898,21 +900,21 @@ impl PgInstallationHealthFindings {
             delivery,
             processes,
         ) = tokio::join!(
-            async {
+            Box::pin(async {
                 let cache = self.cache.as_ref()?;
                 if !valkey.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
                 }
                 let read = read_valkey_health(cache.as_valkey()?, &self.valkey_readings_key);
                 Some(within_deadline(read).await)
-            },
-            async {
+            }),
+            Box::pin(async {
                 if !postgres.reachable {
                     return Err(UncheckedReason::DatastoreDown("postgres"));
                 }
                 within_deadline(read_postgres_health(&self.pool, &self.postgres_health)).await
-            },
-            async {
+            }),
+            Box::pin(async {
                 let client = self.clickhouse.as_deref()?;
                 if !clickhouse.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("clickhouse")));
@@ -920,36 +922,36 @@ impl PgInstallationHealthFindings {
                 let cache = self.cache.as_deref().filter(|_| valkey.reachable);
                 let read = read_clickhouse_health(client, &self.clickhouse_cluster, cache);
                 Some(within_deadline(read).await)
-            },
-            async {
+            }),
+            Box::pin(async {
                 if !postgres.reachable {
                     return Err(UncheckedReason::DatastoreDown("postgres"));
                 }
                 within_deadline(read_receiving_history(&self.pool, 1)).await
-            },
-            async {
+            }),
+            Box::pin(async {
                 let cache = self.cache.as_ref().filter(|_| valkey.reachable);
                 Some(within_deadline(read_own_check_runs(cache?)).await)
-            },
-            async {
+            }),
+            Box::pin(async {
                 if !postgres.reachable {
                     return Err(UncheckedReason::DatastoreDown("postgres"));
                 }
                 within_deadline(read_global_runners(&self.pool, &self.server_products)).await
-            },
-            async {
+            }),
+            Box::pin(async {
                 let source = self.scheduled_jobs.as_ref()?;
                 if !valkey.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
                 }
                 Some(within_deadline(source.read(Utc::now())).await)
-            },
-            read_clocks(
+            }),
+            Box::pin(read_clocks(
                 postgres.reachable.then_some(&self.pool),
                 self.clickhouse.as_deref().filter(|_| clickhouse.reachable),
                 self.cache.as_deref().filter(|_| valkey.reachable),
-            ),
-            async {
+            )),
+            Box::pin(async {
                 let backend = self.cache.as_deref()?.as_valkey()?;
                 if !valkey.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
@@ -964,8 +966,8 @@ impl PgInstallationHealthFindings {
                         .map(|minutes| delivery_facts(&minutes, now))
                 };
                 Some(within_deadline(read).await)
-            },
-            async {
+            }),
+            Box::pin(async {
                 let backend = self.cache.as_deref()?.as_valkey()?;
                 if !valkey.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
@@ -981,7 +983,7 @@ impl PgInstallationHealthFindings {
                     crate::health_catalogue::install_kind_name(self.install_kind),
                 );
                 Some(within_deadline(read).await)
-            },
+            }),
         );
         self.judge_postgres_health(&mut checks, postgres_health);
         self.judge_clickhouse_health(&mut checks, clickhouse_health);
