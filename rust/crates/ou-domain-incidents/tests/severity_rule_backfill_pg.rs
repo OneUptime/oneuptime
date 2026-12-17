@@ -407,7 +407,7 @@ async fn a_new_severity_gets_its_responders_rules_and_no_other_severity_is_touch
     );
 
     let cache: Arc<dyn ou_cache::CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(64));
-    let deps = ExecutorDeps::new(pool.clone(), records, cache);
+    let deps = ExecutorDeps::new(pool.clone(), Arc::new(records), cache);
     let written = run(&deps).await?;
 
     let email = |id: Uuid| format!("email:{id}");

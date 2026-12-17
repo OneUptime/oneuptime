@@ -1,0 +1,781 @@
+//! "Generate with AI" writes from the record (#14462): each route's draft is asked for with
+//! the record, its state timeline, its notes as the caller may read them and the rest Node's
+//! context builders read, under Node's prompt; and the AI log names what was drafted, by
+//! Node's feature label. Over the real routes, on live PostgreSQL, with a model that only
+//! records what it is asked.
+
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use axum::Router;
+use chrono::{Duration, Utc};
+use http_body_util::BodyExt;
+use ou_ai::store::{LlmLogRecord, LlmLogStatus};
+use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm, INTERACTIVE_AI_GENERATION_TIMEOUT_MS};
+use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
+use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::{
+    DbError, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
+};
+use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
+use ou_domain_incidents::state::{
+    IncidentsDomainState, IncidentsSharedParts, ManualClock, RecordingNotificationDispatcher,
+    ReferenceTranscriptProvider,
+};
+use ou_domain_incidents::{build_router, LiveAiDraftProvider};
+use ou_testkit::TestPgDatabase;
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const PROJ: &str = "11111111-1111-4111-8111-111111111111";
+const ADA: &str = "22222222-2222-4222-8222-222222222222";
+const GRACE: &str = "33333333-3333-4333-8333-333333333333";
+const TEAM_1: &str = "99999999-9999-4999-8999-999999999991";
+const MON_STATUS: &str = "88888888-8888-4888-8888-888888888883";
+const INC_STATE: &str = "77777777-7777-4777-8777-777777777771";
+const INC_RESOLVED: &str = "77777777-7777-4777-8777-777777777773";
+const ALERT_STATE: &str = "77777777-7777-4777-8777-777777777772";
+const INC_SEV: &str = "88888888-8888-4888-8888-888888888881";
+const ALERT_SEV: &str = "88888888-8888-4888-8888-888888888882";
+const SM_STATE: &str = "77777777-7777-4777-8777-777777777774";
+const MON_1: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
+const LABEL_1: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2";
+const SLO_1: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb3";
+/// An incident with a timeline, notes, calls, monitors, labels and an SLO.
+const INC_1: &str = "55555555-5555-4555-8555-555555555551";
+/// A private incident nobody owns.
+const INC_2: &str = "55555555-5555-4555-8555-555555555552";
+/// An incident with nothing recorded but its title.
+const INC_3: &str = "55555555-5555-4555-8555-555555555553";
+const ALERT_1: &str = "66666666-6666-4666-8666-666666666661";
+const EP_1: &str = "cccccccc-cccc-4ccc-8ccc-ccccccccccc1";
+const SM_1: &str = "dddddddd-dddd-4ddd-8ddd-ddddddddddd1";
+const GLOBAL_CONFIG_ID: &str = "00000000-0000-0000-0000-000000000000";
+
+const REPLY: &str = "Drafted by the model.";
+
+/// The project's AI context, as its team wrote it.
+const AI_CONTEXT: &str = "Payments run on pg-main; the SRE team owns checkout.";
+
+/// A model that answers every request with [`REPLY`] and records what it was asked.
+#[derive(Debug, Default)]
+struct RecordingLlm {
+    requests: Mutex<Vec<AiLogRequest>>,
+}
+
+impl RecordingLlm {
+    fn taken(&self) -> Vec<AiLogRequest> {
+        std::mem::take(&mut *self.requests.lock())
+    }
+}
+
+#[async_trait]
+impl ProjectLlm for RecordingLlm {
+    async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
+        let mut log = LlmLogRecord::new(request.project_id, LlmLogStatus::Success);
+        log.feature = Some(request.feature.clone());
+        self.requests.lock().push(request);
+        Ok(AiLogResponse {
+            content: REPLY.to_string(),
+            tool_calls: None,
+            stop_reason: None,
+            reasoning: None,
+            llm_log_id: Uuid::new_v4(),
+            llm_log: log,
+        })
+    }
+}
+
+async fn seed(pool: &PgPool) -> TestResult {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "User" ("_id", "name", "email", "slug", "version", "createdAt", "updatedAt")
+           VALUES ('{ADA}', 'Ada Lovelace', 'ada@example.com', 'ada-1', 1, now(), now()),
+                  ('{GRACE}', NULL, 'grace@example.com', 'grace-2', 1, now(), now());
+           INSERT INTO "Project" ("_id", "name", "slug", "aiContext", "version", "createdAt", "updatedAt")
+           VALUES ('{PROJ}', 'Acme Corp', 'acme-corp-1', '  {AI_CONTEXT}  ', 1, now(), now());
+           INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt")
+           VALUES ('{TEAM_1}', '{PROJ}', 'SRE Primary', 'sre-primary-1', 1, now(), now());
+           INSERT INTO "TeamMember" ("_id", "teamId", "projectId", "userId", "hasAcceptedInvitation", "invitationAcceptedAt", "version", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{TEAM_1}', '{PROJ}', '{ADA}', true, now(), 1, now(), now());
+           INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "isOperationalState", "version", "createdAt", "updatedAt")
+           VALUES ('{MON_STATUS}', '{PROJ}', 'Operational', 'operational-1', '#16a34a', 1, true, 1, now(), now());
+           INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState", "version", "createdAt", "updatedAt")
+           VALUES ('{INC_STATE}', '{PROJ}', 'Investigating', 'investigating-1', '#dc2626', 1, true, false, false, 1, now(), now()),
+                  ('{INC_RESOLVED}', '{PROJ}', 'Resolved', 'resolved-1', '#16a34a', 3, false, false, true, 1, now(), now());
+           INSERT INTO "AlertState" ("_id", "projectId", "name", "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState", "version", "createdAt", "updatedAt")
+           VALUES ('{ALERT_STATE}', '{PROJ}', 'Triggered', '#dc2626', 1, true, false, false, 1, now(), now());
+           INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version", "createdAt", "updatedAt")
+           VALUES ('{INC_SEV}', '{PROJ}', 'Critical Incident', 'crit-inc-1', '#dc2626', 1, 1, now(), now());
+           INSERT INTO "AlertSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version", "createdAt", "updatedAt")
+           VALUES ('{ALERT_SEV}', '{PROJ}', 'Critical Alert', 'crit-alt-1', '#dc2626', 1, 1, now(), now());
+           INSERT INTO "ScheduledMaintenanceState" ("_id", "projectId", "name", "slug", "color", "order", "isOngoingState", "version", "createdAt", "updatedAt")
+           VALUES ('{SM_STATE}', '{PROJ}', 'Ongoing', 'ongoing-1', '#f59e0b', 2, true, 1, now(), now());
+           INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "version", "createdAt", "updatedAt")
+           VALUES ('{MON_1}', '{PROJ}', 'Checkout API', 'checkout-api-1', 'Manual', '{MON_STATUS}', 1, now(), now());
+           INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version", "createdAt", "updatedAt")
+           VALUES ('{LABEL_1}', '{PROJ}', 'payments', 'payments-1', '#000000', 1, now(), now());
+           INSERT INTO "ServiceLevelObjective" ("_id", "projectId", "name", "slug", "targetPercentage", "version", "createdAt", "updatedAt")
+           VALUES ('{SLO_1}', '{PROJ}', 'Checkout availability', 'checkout-availability-1', 99.9, 1, now(), now());
+
+           INSERT INTO "Incident" ("_id", "projectId", "title", "description", "slug", "currentIncidentStateId", "incidentSeverityId", "incidentNumber", "incidentNumberWithPrefix", "rootCause", "remediationNotes", "isPrivate", "version", "createdAt", "updatedAt")
+           VALUES ('{INC_1}', '{PROJ}', 'API Outage', 'Elevated 500s on checkout', 'api-outage-1', '{INC_RESOLVED}', '{INC_SEV}', 1, 'INC-1', 'Connection pool exhausted', 'Raised the pool size', false, 1, '2026-03-05T05:10:00Z', now()),
+                  ('{INC_2}', '{PROJ}', 'Replica lag', 'Replica 3 behind', 'replica-lag-2', '{INC_STATE}', '{INC_SEV}', 2, 'INC-2', NULL, NULL, true, 1, '2026-03-05T05:12:00Z', now()),
+                  ('{INC_3}', '{PROJ}', 'Mystery blip', NULL, 'mystery-blip-3', '{INC_STATE}', '{INC_SEV}', 3, 'INC-3', NULL, NULL, false, 1, '2026-03-01T09:00:00Z', now());
+           INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ('{INC_1}', '{MON_1}');
+           INSERT INTO "IncidentLabel" ("incidentId", "labelId") VALUES ('{INC_1}', '{LABEL_1}');
+           INSERT INTO "IncidentServiceLevelObjective" ("incidentId", "serviceLevelObjectiveId") VALUES ('{INC_1}', '{SLO_1}');
+           INSERT INTO "IncidentStateTimeline" ("_id", "projectId", "incidentId", "incidentStateId", "createdByUserId", "rootCause", "startsAt", "version", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{PROJ}', '{INC_1}', '{INC_STATE}', '{ADA}', NULL, '2026-03-05T05:14:00Z', 1, now(), now()),
+                  (gen_random_uuid(), '{PROJ}', '{INC_1}', '{INC_RESOLVED}', NULL, 'Pool limit reached', '2026-03-05T05:40:00Z', 1, now(), now());
+           INSERT INTO "IncidentInternalNote" ("_id", "projectId", "incidentId", "createdByUserId", "note", "postedAt", "savedFromChatMessage", "version", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{PROJ}', '{INC_1}', '{ADA}', 'Rolled back deploy 42', '2026-03-05T05:20:00Z', NULL, 1, '2026-03-05T05:20:00Z', now()),
+                  (gen_random_uuid(), '{PROJ}', '{INC_1}', '{ADA}', 'DB pool at 100% on pg-main', '2026-03-05T05:18:00Z', '{{"workspaceType": "Slack", "authorName": "Priya Shah"}}', 1, '2026-03-05T05:30:00Z', now());
+           INSERT INTO "IncidentPublicNote" ("_id", "projectId", "incidentId", "createdByUserId", "note", "postedAt", "isPublished", "version", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{PROJ}', '{INC_1}', '{ADA}', 'We are investigating elevated errors', '2026-03-05T05:25:00Z', true, 1, '2026-03-05T05:25:00Z', now()),
+                  (gen_random_uuid(), '{PROJ}', '{INC_1}', '{ADA}', 'Waiting for approval: blame the vendor', '2026-03-05T05:26:00Z', false, 1, '2026-03-05T05:26:00Z', now());
+           INSERT INTO "IncidentVideoCall" ("_id", "projectId", "incidentId", "provider", "joinUrl", "transcript", "transcriptAddedAt", "callSummary", "callSummaryStatus", "rootCauseSuggestionStatus", "version", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{PROJ}', '{INC_1}', 'Zoom', 'https://zoom.us/j/1',
+                   E'00:00:05\tPriya\tPool is at 100%\n00:01:10\tSam\tRaising the limit', now(),
+                   '{{"version": 1, "runId": "r1", "generatedAt": "2026-03-05T06:00:00Z",
+                     "rootCause": {{"outcome": "Suggested", "summary": "The pool ran out of connections.", "basis": "StatedOnCall",
+                                   "citations": [{{"line": 1, "time": "00:00:05", "speaker": "Priya", "text": "Pool is at 100%"}}]}},
+                     "findings": [{{"text": "Pool at 100%", "kind": "Confirmed", "citations": [{{"line": 1, "text": "Pool is at 100%"}}]}}],
+                     "stepsTried": [], "decisions": [{{"text": "Raise the pool limit", "citations": []}}],
+                     "actions": [{{"text": "Add pool alerts", "owner": "Sam", "citations": []}}],
+                     "openQuestions": [], "linesRead": 2, "partsRead": 1}}',
+                   'Ready', 'Accepted', 1, '2026-03-05T05:15:00Z', now()),
+                  (gen_random_uuid(), '{PROJ}', '{INC_1}', 'GoogleMeet', 'https://meet.google.com/abc',
+                   E'00:00:01\tSam\tChecking replicas', now(), NULL, 'Failed', NULL, 1, '2026-03-05T05:16:00Z', now()),
+                  (gen_random_uuid(), '{PROJ}', '{INC_1}', 'Zoom', 'https://zoom.us/j/2',
+                   NULL, NULL, NULL, NULL, NULL, 1, '2026-03-05T05:17:00Z', now());
+
+           INSERT INTO "Alert" ("_id", "projectId", "title", "description", "monitorId", "currentAlertStateId", "alertSeverityId", "alertNumber", "alertNumberWithPrefix", "version", "createdAt", "updatedAt")
+           VALUES ('{ALERT_1}', '{PROJ}', 'High Latency', 'p99 > 2s', '{MON_1}', '{ALERT_STATE}', '{ALERT_SEV}', 1, 'ALT-1', 1, '2026-03-06T08:00:00Z', now());
+           INSERT INTO "AlertLabel" ("alertId", "labelId") VALUES ('{ALERT_1}', '{LABEL_1}');
+           INSERT INTO "AlertStateTimeline" ("_id", "projectId", "alertId", "alertStateId", "createdByUserId", "rootCause", "startsAt", "version", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{PROJ}', '{ALERT_1}', '{ALERT_STATE}', NULL, 'Cache misses after deploy', '2026-03-06T08:00:00Z', 1, now(), now());
+           INSERT INTO "AlertInternalNote" ("_id", "projectId", "alertId", "createdByUserId", "note", "postedAt", "version", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{PROJ}', '{ALERT_1}', '{ADA}', 'Warming the cache by hand', '2026-03-06T08:05:00Z', 1, now(), now());
+
+           INSERT INTO "IncidentEpisode" ("_id", "projectId", "title", "description", "currentIncidentStateId", "incidentSeverityId", "episodeNumber", "episodeNumberWithPrefix", "rootCause", "version", "createdAt", "updatedAt")
+           VALUES ('{EP_1}', '{PROJ}', 'Checkout degradation', 'Several checkout incidents', '{INC_STATE}', '{INC_SEV}', 7, 'EP-7', 'Shared database saturation', 1, '2026-03-05T05:11:00Z', now());
+           INSERT INTO "IncidentEpisodeLabel" ("incidentEpisodeId", "labelId") VALUES ('{EP_1}', '{LABEL_1}');
+           INSERT INTO "IncidentEpisodeMember" ("_id", "projectId", "incidentEpisodeId", "incidentId", "version", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{PROJ}', '{EP_1}', '{INC_1}', 1, '2026-03-05T05:11:00Z', now()),
+                  (gen_random_uuid(), '{PROJ}', '{EP_1}', '{INC_2}', 1, '2026-03-05T05:13:00Z', now());
+           INSERT INTO "IncidentEpisodeStateTimeline" ("_id", "projectId", "incidentEpisodeId", "incidentStateId", "createdByUserId", "startsAt", "version", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{PROJ}', '{EP_1}', '{INC_STATE}', '{GRACE}', '2026-03-05T05:11:00Z', 1, now(), now());
+           INSERT INTO "IncidentEpisodeInternalNote" ("_id", "projectId", "incidentEpisodeId", "createdByUserId", "note", "postedAt", "version", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{PROJ}', '{EP_1}', '{ADA}', 'Paged the database on-call', '2026-03-05T05:21:00Z', 1, now(), now());
+
+           INSERT INTO "ScheduledMaintenance" ("_id", "projectId", "title", "description", "slug", "currentScheduledMaintenanceStateId", "startsAt", "endsAt", "version", "createdAt", "updatedAt")
+           VALUES ('{SM_1}', '{PROJ}', 'Database upgrade', 'Upgrading pg-main to 17', 'database-upgrade-1', '{SM_STATE}', '2026-03-10T02:00:00Z', '2026-03-10T04:00:00Z', 1, '2026-03-08T12:00:00Z', now());
+           INSERT INTO "ScheduledMaintenanceMonitor" ("scheduledMaintenanceId", "monitorId") VALUES ('{SM_1}', '{MON_1}');
+           INSERT INTO "ScheduledMaintenanceLabel" ("scheduledMaintenanceId", "labelId") VALUES ('{SM_1}', '{LABEL_1}');
+           INSERT INTO "ScheduledMaintenanceStateTimeline" ("_id", "projectId", "scheduledMaintenanceId", "scheduledMaintenanceStateId", "createdByUserId", "startsAt", "version", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{PROJ}', '{SM_1}', '{SM_STATE}', '{ADA}', '2026-03-10T02:00:00Z', 1, now(), now());
+           INSERT INTO "ScheduledMaintenanceInternalNote" ("_id", "projectId", "scheduledMaintenanceId", "createdByUserId", "note", "postedAt", "version", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{PROJ}', '{SM_1}', '{ADA}', 'Replica promoted', '2026-03-10T02:30:00Z', 1, now(), now());
+           INSERT INTO "ScheduledMaintenancePublicNote" ("_id", "projectId", "scheduledMaintenanceId", "createdByUserId", "note", "postedAt", "isPublished", "version", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{PROJ}', '{SM_1}', '{ADA}', 'Maintenance has started', '2026-03-10T02:01:00Z', true, 1, '2026-03-10T02:01:00Z', now()),
+                  (gen_random_uuid(), '{PROJ}', '{SM_1}', '{ADA}', 'Waiting for approval: extended window', '2026-03-10T02:02:00Z', false, 1, '2026-03-10T02:02:00Z', now());"#
+    )))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The routes on `pool`, drafting with `llm`; Ada owns the project, and Grace may read
+/// incidents, episodes and public notes, write public notes and edit episodes, but not read
+/// internal notes.
+struct World {
+    _db: TestPgDatabase,
+    pool: PgPool,
+    router: Router,
+    llm: Arc<RecordingLlm>,
+    products: ServerProducts,
+    ada: String,
+    grace: String,
+}
+
+impl World {
+    async fn new() -> Result<Option<Self>, Box<dyn std::error::Error>> {
+        let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(None);
+        };
+        seed(&pool).await?;
+
+        let auth = Arc::new(InMemoryAuthResolver::new("ai-drafts-jwt-secret"));
+        auth.add_project(ProjectAuthState {
+            project_id: PROJ.to_string(),
+            is_blocked: false,
+            current_plan: Some(PlanType::Enterprise),
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        let global = UserGlobalAccessPermission {
+            project_ids: vec![PROJ.to_string()],
+            global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+        };
+        auth.set_user_global_permissions(ADA, global.clone());
+        auth.set_user_global_permissions(GRACE, global);
+        auth.set_user_tenant_permissions(
+            ADA,
+            PROJ,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            vec![TEAM_1.to_string()],
+        );
+        auth.set_user_tenant_permissions(
+            GRACE,
+            PROJ,
+            UserTenantAccessPermission {
+                permissions: [
+                    "ReadProjectIncident",
+                    "CreateIncidentPublicNote",
+                    "ReadIncidentPublicNote",
+                    "ReadIncidentEpisode",
+                    "EditIncidentEpisode",
+                ]
+                .into_iter()
+                .map(UserPermission::allow)
+                .collect(),
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+        let token = |user_id: &str| {
+            auth.sign_user_jwt(&UserSessionClaims {
+                user_id: user_id.to_string(),
+                session_id: None,
+                is_master_admin: false,
+                exp: Some((Utc::now() + Duration::hours(1)).timestamp()),
+            })
+        };
+        let (ada, grace) = (token(ADA)?, token(GRACE)?);
+
+        let llm = Arc::new(RecordingLlm::default());
+        let oncall_store = Arc::new(PgOnCallStore::new(pool.clone(), "test-secret", None));
+        let state = IncidentsDomainState::new(
+            auth,
+            Arc::new(PgIncidentsStore::new(pool.clone())),
+            oncall_store.clone(),
+            Arc::new(
+                LiveAiDraftProvider::new(llm.clone(), pool.clone())
+                    .with_encryption_secret("test-secret"),
+            ),
+            Arc::new(ReferenceTranscriptProvider::default()),
+            Arc::new(RecordingNotificationDispatcher::paging_through(
+                oncall_store,
+            )),
+            "test-secret",
+            Arc::new(ManualClock::new(Utc::now())),
+            IncidentsSharedParts::in_process(),
+        );
+        let products = ServerProducts::new(
+            Arc::new(PgService::new(
+                Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+                PgServiceConfig::default(),
+            )),
+            "",
+            false,
+        );
+        state.set_server_products(products.clone());
+        Ok(Some(Self {
+            _db: db,
+            pool,
+            router: build_router(state),
+            llm,
+            products,
+            ada,
+            grace,
+        }))
+    }
+
+    async fn post(
+        &self,
+        uri: &str,
+        token: &str,
+        body: Value,
+    ) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .header(HEADER_PROJECT_ID, PROJ)
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::from(body.to_string()))?;
+        let response = self.router.clone().oneshot(request).await?;
+        let status = response.status();
+        let bytes = response.into_body().collect().await?.to_bytes();
+        Ok((
+            status,
+            serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({})),
+        ))
+    }
+
+    /// The one request the model was asked, since the last.
+    fn asked(&self) -> Result<AiLogRequest, Box<dyn std::error::Error>> {
+        let mut taken = self.llm.taken();
+        if taken.len() != 1 {
+            return Err(format!("the model was asked {} times", taken.len()).into());
+        }
+        Ok(taken.remove(0))
+    }
+}
+
+/// The system prompt and the data the model was given.
+fn prompt_of(request: &AiLogRequest) -> (&str, &str) {
+    (
+        request.messages.first().map_or("", |m| m.content.as_str()),
+        request.messages.get(1).map_or("", |m| m.content.as_str()),
+    )
+}
+
+fn uuid(text: &str) -> Result<Uuid, uuid::Error> {
+    Uuid::parse_str(text)
+}
+
+const AI_CONTEXT_SECTION: &str = "<project_ai_context source=\"project\">\nPayments run on pg-main; the SRE team owns checkout.\n</project_ai_context>\n\n---\n\n";
+
+#[tokio::test]
+async fn an_incident_postmortem_is_written_from_its_timeline_notes_calls_and_ai_context(
+) -> TestResult {
+    let Some(w) = World::new().await? else {
+        return Ok(());
+    };
+
+    // The Dashboard's postmortem workspace, with no template picked.
+    let (status, body) = w
+        .post(
+            &format!("/incident/generate-postmortem-from-ai/{INC_1}"),
+            &w.ada,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "postmortemNote": REPLY }));
+
+    let asked = w.asked()?;
+    assert_eq!(asked.feature, "Incident Postmortem");
+    assert_eq!(asked.incident_id, Some(uuid(INC_1)?));
+    assert_eq!(asked.alert_id, None);
+    assert_eq!(asked.user_id, Some(uuid(ADA)?));
+    assert_eq!(asked.project_id, uuid(PROJ)?);
+    assert_eq!(asked.max_tokens, Some(8192));
+    assert_eq!(asked.temperature, Some(0.2));
+    assert_eq!(
+        asked.request_timeout_in_ms,
+        Some(INTERACTIVE_AI_GENERATION_TIMEOUT_MS)
+    );
+    assert_eq!(asked.request_retries, Some(0));
+    assert!(!asked.store_content_previews);
+
+    let (system, data) = prompt_of(&asked);
+    // The project's AI context first, then Node's postmortem prompt with its grounding rules.
+    assert!(
+        system.starts_with("# About this project, from its team\n\n"),
+        "{system}"
+    );
+    assert!(system.contains(AI_CONTEXT_SECTION), "{system}");
+    assert!(system.ends_with(
+        "- If a section needs information the data does not contain, write \"Not available in the incident record\" instead of guessing.\n- A root cause marked as suggested by AI and not confirmed by a responder is a hypothesis: say so, and never present it as the confirmed cause.\n- Never fabricate numbers or state confidence levels."
+    ), "{system}");
+
+    assert!(data.starts_with(
+        "Based on the following incident data, please generate a comprehensive incident postmortem:\n\n# Incident Information\n\n**Title:** API Outage\n\n**Description:** Elevated 500s on checkout\n\n**Severity:** Critical Incident\n\n**Current State:** Resolved\n\n**Created At:** Mar 5, 2026, 05:10 UTC\n\n**Affected Monitors:** Checkout API\n\n**Affected SLOs:** Checkout availability\n\n**Labels:** payments\n\n**Root Cause:** Connection pool exhausted\n\n**Remediation Notes:** Raised the pool size\n\n"
+    ), "{data}");
+    // Its state changes, who made each and the cause noted with it.
+    assert!(data.contains(
+        "# State Timeline\n\n- **Mar 5, 2026, 05:14 UTC**: State changed to **Investigating** by Ada Lovelace\n- **Mar 5, 2026, 05:40 UTC**: State changed to **Resolved** by System\n  - Root cause noted: Pool limit reached\n\n"
+    ), "{data}");
+    // Its internal notes in the order they belong in, a saved chat message as its author's.
+    assert!(data.contains(
+        "# Internal Notes (Private)\n\n**[Mar 5, 2026, 05:18 UTC] Priya Shah (via Slack, saved by Ada Lovelace):**\nDB pool at 100% on pg-main\n\n**[Mar 5, 2026, 05:20 UTC] Ada Lovelace:**\nRolled back deploy 42\n\n"
+    ), "{data}");
+    // What subscribers were told; a note waiting for approval was told to nobody.
+    assert!(data.contains(
+        "# Public Notes\n\n**[Mar 5, 2026, 05:25 UTC] Ada Lovelace:**\nWe are investigating elevated errors\n\n"
+    ), "{data}");
+    assert!(!data.contains("blame the vendor"), "{data}");
+    // What the calls said: the summary when there is one, else the transcript; a call with no
+    // transcript is not one.
+    assert!(data.ends_with(
+        "# Incident Calls\n\n## Zoom meeting (1 minute, 2 speakers, 2 remarks)\n\nWhat OneUptime AI read in the call's transcript:\n\n- Root cause from the call (used as the root cause by a responder; stated on the call): The pool ran out of connections.\n  - [00:00:05] Priya: Pool is at 100%\n- Findings:\n  - (confirmed on the call) Pool at 100%\n- Decisions:\n  - Raise the pool limit\n- Follow-up actions:\n  - Add pool alerts (owner: Sam)\n\n## Google Meet call (1 speaker, 1 remark)\n\nThe call's transcript (OneUptime AI has not read it):\n\n[00:00:01] Sam: Checking replicas\n\n"
+    ), "{data}");
+
+    // A template is filled in from the same data, and nothing else.
+    let (status, body) = w
+        .post(
+            &format!("/incident/generate-postmortem-from-ai/{INC_1}"),
+            &w.ada,
+            json!({ "template": "## Root Cause\n\n## Timeline\n" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let asked = w.asked()?;
+    let (system, data) = prompt_of(&asked);
+    assert!(system.contains(AI_CONTEXT_SECTION), "{system}");
+    assert!(
+        system.ends_with(
+            "TEMPLATE TO FILL (use this exact structure):\n\n## Root Cause\n\n## Timeline\n"
+        ),
+        "{system}"
+    );
+    assert!(data.starts_with(
+        "Fill in the template above using ONLY the following incident data. Output only the filled template, nothing else:\n\n# Incident Information\n\n**Title:** API Outage\n\n"
+    ), "{data}");
+    assert!(data.contains("Rolled back deploy 42"), "{data}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_incident_with_only_a_title_is_drafted_under_rules_that_say_so() -> TestResult {
+    let Some(w) = World::new().await? else {
+        return Ok(());
+    };
+    let (status, body) = w
+        .post(
+            &format!("/incident/generate-postmortem-from-ai/{INC_3}"),
+            &w.ada,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let asked = w.asked()?;
+    let (system, data) = prompt_of(&asked);
+    // All there is: no timeline, notes or calls are made up for it...
+    assert_eq!(
+        data,
+        "Based on the following incident data, please generate a comprehensive incident postmortem:\n\n# Incident Information\n\n**Title:** Mystery blip\n\n**Description:** N/A\n\n**Severity:** Critical Incident\n\n**Current State:** Investigating\n\n**Created At:** Mar 1, 2026, 09:00 UTC\n\n"
+    );
+    // ...and the model is told to say what the record does not hold, not to guess it.
+    assert!(system.contains(
+        "- Use ONLY facts that appear in the provided incident data. Do NOT invent root causes, timelines, metrics, customer impact, or actions the data does not support.\n- If a section needs information the data does not contain, write \"Not available in the incident record\" instead of guessing."
+    ), "{system}");
+
+    // A public note of it says what is not known is still being investigated.
+    let (status, body) = w
+        .post(
+            &format!("/incident/generate-note-from-ai/{INC_3}"),
+            &w.ada,
+            json!({ "noteType": "public" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let asked = w.asked()?;
+    let (system, _) = prompt_of(&asked);
+    assert!(system.contains(
+        "- If something is not known from the data, say it is still being investigated rather than guessing."
+    ), "{system}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn incident_notes_are_written_from_what_their_writer_may_read() -> TestResult {
+    let Some(w) = World::new().await? else {
+        return Ok(());
+    };
+
+    // The owner's internal note, from the Dashboard's note form.
+    let (status, body) = w
+        .post(
+            &format!("/incident/generate-note-from-ai/{INC_1}"),
+            &w.ada,
+            json!({ "noteType": "internal", "template": "" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "note": REPLY }));
+    let asked = w.asked()?;
+    assert_eq!(asked.feature, "Incident Internal Note");
+    assert_eq!(asked.incident_id, Some(uuid(INC_1)?));
+    assert_eq!(asked.user_id, Some(uuid(ADA)?));
+    assert_eq!(asked.max_tokens, Some(4096));
+    let (system, data) = prompt_of(&asked);
+    // A note's prompt has no AI context, and its data no remediation notes or calls.
+    assert!(system.starts_with(
+        "You are an expert Site Reliability Engineer (SRE). Your task is to generate an internal incident note for the response team."
+    ), "{system}");
+    assert!(data.starts_with(
+        "Based on the following incident data, please generate an internal technical incident note:\n\n# Incident Information\n\n**Title:** API Outage\n\n"
+    ), "{data}");
+    assert!(
+        data.contains("**Root Cause:** Connection pool exhausted\n\n# State Timeline\n\n"),
+        "{data}"
+    );
+    assert!(
+        data.contains("Root cause noted: Pool limit reached"),
+        "{data}"
+    );
+    assert!(data.contains("DB pool at 100% on pg-main"), "{data}");
+    assert!(
+        data.contains("We are investigating elevated errors"),
+        "{data}"
+    );
+    assert!(!data.contains("Remediation"), "{data}");
+    assert!(!data.contains("# Incident Calls"), "{data}");
+
+    // Grace may write public notes but not read internal ones: her draft is written without
+    // them, and the AI log names her.
+    let (status, body) = w
+        .post(
+            &format!("/incident/generate-note-from-ai/{INC_1}"),
+            &w.grace,
+            json!({ "noteType": "public" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let asked = w.asked()?;
+    assert_eq!(asked.feature, "Incident Public Note");
+    assert_eq!(asked.incident_id, Some(uuid(INC_1)?));
+    assert_eq!(asked.user_id, Some(uuid(GRACE)?));
+    let (system, data) = prompt_of(&asked);
+    assert!(system.starts_with(
+        "You are an expert incident communicator. Your task is to generate a public incident note"
+    ), "{system}");
+    assert!(data.starts_with(
+        "Based on the following incident data, please generate a customer-facing public incident note:\n\n"
+    ), "{data}");
+    assert!(!data.contains("# Internal Notes (Private)"), "{data}");
+    assert!(!data.contains("Rolled back deploy 42"), "{data}");
+    assert!(!data.contains("DB pool at 100%"), "{data}");
+    assert!(data.contains(
+        "# Public Notes\n\n**[Mar 5, 2026, 05:25 UTC] Ada Lovelace:**\nWe are investigating elevated errors\n\n"
+    ), "{data}");
+    assert!(
+        data.contains("State changed to **Resolved** by System"),
+        "{data}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_alert_note_is_written_from_the_alert_and_logged_as_one() -> TestResult {
+    let Some(w) = World::new().await? else {
+        return Ok(());
+    };
+    let (status, body) = w
+        .post(
+            &format!("/alert/generate-note-from-ai/{ALERT_1}"),
+            &w.ada,
+            json!({ "template": "" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "note": REPLY }));
+    let asked = w.asked()?;
+    assert_eq!(asked.feature, "Alert Internal Note");
+    assert_eq!(asked.alert_id, Some(uuid(ALERT_1)?));
+    assert_eq!(asked.incident_id, None);
+    assert_eq!(asked.user_id, Some(uuid(ADA)?));
+    assert_eq!(asked.max_tokens, Some(4096));
+    let (system, data) = prompt_of(&asked);
+    assert!(system.ends_with(
+        "- If something a section needs is not in the data, write \"Not available in the alert record\" instead of guessing.\n- Never fabricate numbers or state confidence levels."
+    ), "{system}");
+    assert_eq!(
+        data,
+        "Based on the following alert data, please generate an internal technical alert note:\n\n# Alert Information\n\n**Title:** High Latency\n\n**Description:** p99 > 2s\n\n**Severity:** Critical Alert\n\n**Current State:** Triggered\n\n**Created At:** Mar 6, 2026, 08:00 UTC\n\n**Monitor:** Checkout API\n\n**Labels:** payments\n\n# State Timeline\n\n- **Mar 6, 2026, 08:00 UTC**: State changed to **Triggered** by System\n  - Root cause noted: Cache misses after deploy\n\n# Internal Notes (Private)\n\n**[Mar 6, 2026, 08:05 UTC] Ada Lovelace:**\nWarming the cache by hand\n\n"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_episode_postmortem_reads_the_incidents_its_writer_may_read() -> TestResult {
+    let Some(w) = World::new().await? else {
+        return Ok(());
+    };
+    let (status, body) = w
+        .post(
+            &format!("/incident-episode/generate-postmortem-from-ai/{EP_1}"),
+            &w.grace,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "postmortemNote": REPLY }));
+    let asked = w.asked()?;
+    // The AI log has no column for an episode: it names the person, by Node's label.
+    assert_eq!(asked.feature, "Incident Episode Postmortem");
+    assert_eq!(asked.incident_id, None);
+    assert_eq!(asked.alert_id, None);
+    assert_eq!(asked.scheduled_maintenance_id, None);
+    assert_eq!(asked.user_id, Some(uuid(GRACE)?));
+    assert_eq!(asked.max_tokens, Some(8192));
+    let (system, data) = prompt_of(&asked);
+    assert!(system.contains(AI_CONTEXT_SECTION), "{system}");
+    assert!(
+        system.contains("An incident episode is a grouping of related incidents"),
+        "{system}"
+    );
+    // Its incidents: the private one nobody let Grace read is left out; its timeline, by
+    // whoever changed it; and no internal notes, which she may not read.
+    assert_eq!(
+        data,
+        "Based on the following incident episode data, please generate a comprehensive postmortem:\n\n# Incident Episode Information\n\n**Episode Number:** EP-7\n\n**Title:** Checkout degradation\n\n**Description:** Several checkout incidents\n\n**Severity:** Critical Incident\n\n**Current State:** Investigating\n\n**Created At:** Mar 5, 2026, 05:11 UTC\n\n**Labels:** payments\n\n**Root Cause:** Shared database saturation\n\n# Member Incidents\n\nThis episode contains 1 incident(s):\n\n## Incident INC-1: API Outage\n\n- **Severity:** Critical Incident\n- **State:** Resolved\n- **Created:** Mar 5, 2026, 05:10 UTC\n- **Description:** Elevated 500s on checkout\n- **Affected Monitors:** Checkout API\n- **Root Cause:** Connection pool exhausted\n- **Remediation:** Raised the pool size\n\n# Episode State Timeline\n\n- **Mar 5, 2026, 05:11 UTC**: State changed to **Investigating** by grace@example.com\n\n"
+    );
+
+    // The owner reads both incidents and the episode's internal notes.
+    let (status, body) = w
+        .post(
+            &format!("/incident-episode/generate-postmortem-from-ai/{EP_1}"),
+            &w.ada,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let asked = w.asked()?;
+    let (_, data) = prompt_of(&asked);
+    assert!(
+        data.contains("This episode contains 2 incident(s):"),
+        "{data}"
+    );
+    assert!(data.contains("## Incident INC-2: Replica lag"), "{data}");
+    assert!(data.contains(
+        "# Internal Notes (Private)\n\n**[Mar 5, 2026, 05:21 UTC] Ada Lovelace:**\nPaged the database on-call\n\n"
+    ), "{data}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_maintenance_note_is_served_from_the_event_and_its_notes() -> TestResult {
+    let Some(w) = World::new().await? else {
+        return Ok(());
+    };
+    let uri = format!("/scheduled-maintenance/generate-note-from-ai/{SM_1}");
+
+    // The Dashboard's public note form.
+    let (status, body) = w
+        .post(&uri, &w.ada, json!({ "noteType": "public" }))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "note": REPLY }));
+    let asked = w.asked()?;
+    assert_eq!(asked.feature, "Scheduled Maintenance Public Note");
+    assert_eq!(asked.scheduled_maintenance_id, Some(uuid(SM_1)?));
+    assert_eq!(asked.incident_id, None);
+    assert_eq!(asked.user_id, Some(uuid(ADA)?));
+    assert_eq!(asked.max_tokens, Some(4096));
+    assert_eq!(asked.temperature, Some(0.2));
+    assert_eq!(asked.request_retries, Some(0));
+    assert!(!asked.store_content_previews);
+    let (system, data) = prompt_of(&asked);
+    assert!(system.ends_with(
+        "- If something is not known from the data, say it will be confirmed rather than guessing.\n- Never fabricate numbers or specific timings the data does not support."
+    ), "{system}");
+    assert_eq!(
+        data,
+        "Based on the following scheduled maintenance data, please generate a customer-facing public maintenance note:\n\n# Scheduled Maintenance Information\n\n**Title:** Database upgrade\n\n**Description:** Upgrading pg-main to 17\n\n**Current State:** Ongoing\n\n**Scheduled Start:** Mar 10, 2026, 02:00 UTC\n\n**Scheduled End:** Mar 10, 2026, 04:00 UTC\n\n**Created At:** Mar 8, 2026, 12:00 UTC\n\n**Affected Monitors:** Checkout API\n\n**Labels:** payments\n\n# State Timeline\n\n- **Mar 10, 2026, 02:00 UTC**: State changed to **Ongoing** by Ada Lovelace\n\n# Internal Notes (Private)\n\n**[Mar 10, 2026, 02:30 UTC] Ada Lovelace:**\nReplica promoted\n\n# Public Notes\n\n**[Mar 10, 2026, 02:01 UTC] Ada Lovelace:**\nMaintenance has started\n\n"
+    );
+
+    // An internal note, from a template.
+    let (status, body) = w
+        .post(
+            &uri,
+            &w.ada,
+            json!({ "noteType": "internal", "template": "## Progress\n" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let asked = w.asked()?;
+    assert_eq!(asked.feature, "Scheduled Maintenance Internal Note");
+    let (system, data) = prompt_of(&asked);
+    assert!(system.starts_with(
+        "You are an expert Site Reliability Engineer (SRE). Your task is to fill in an internal scheduled maintenance note template"
+    ), "{system}");
+    assert!(
+        system.ends_with("TEMPLATE TO FILL (use this exact structure):\n\n## Progress\n"),
+        "{system}"
+    );
+    assert!(data.starts_with(
+        "Fill in the template above using ONLY the following scheduled maintenance data. Output only the filled template, nothing else:\n\n# Scheduled Maintenance Information\n\n"
+    ), "{data}");
+
+    // Node's refusals, before the model is asked.
+    let (status, body) = w
+        .post(&uri, &w.ada, json!({ "noteType": "Public" }))
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["message"], "Note type must be 'public' or 'internal'");
+    let (status, body) = w.post(&uri, &w.grace, json!({})).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["message"],
+        "You do not have permission to generate notes for this scheduled maintenance."
+    );
+    let (status, body) = w
+        .post(
+            &format!(
+                "/scheduled-maintenance/generate-note-from-ai/{}",
+                Uuid::new_v4()
+            ),
+            &w.ada,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["message"], "Scheduled Maintenance not found");
+    let (status, body) = w
+        .post(
+            "/scheduled-maintenance/generate-note-from-ai/not-an-id",
+            &w.ada,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["message"], "Invalid Scheduled Maintenance ID");
+
+    // A project that switched AI off is refused, and no tokens are spent.
+    sqlx::query(r#"UPDATE "Project" SET "enableAi" = false WHERE "_id" = $1"#)
+        .bind(uuid(PROJ)?)
+        .execute(&w.pool)
+        .await?;
+    let (status, body) = w.post(&uri, &w.ada, json!({})).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["message"],
+        "AI features are disabled for this project. Enable them in Project Settings → AI → AI Features."
+    );
+    sqlx::query(r#"UPDATE "Project" SET "enableAi" = true WHERE "_id" = $1"#)
+        .bind(uuid(PROJ)?)
+        .execute(&w.pool)
+        .await?;
+
+    // Scheduled Maintenance switched off on the server: refused before anything is read.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "GlobalConfig" ("_id", "serverProducts", "version", "createdAt", "updatedAt")
+           VALUES ('{GLOBAL_CONFIG_ID}', $1, 1, now(), now())
+           ON CONFLICT ("_id") DO UPDATE SET "serverProducts" = EXCLUDED."serverProducts""#
+    )))
+    .bind(json!({ "off": ["scheduled-maintenance"] }))
+    .execute(&w.pool)
+    .await?;
+    w.products.forget();
+    let (status, body) = w
+        .post(&uri, &w.ada, json!({ "noteType": "public" }))
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Scheduled Maintenance is switched off on this server"),
+        "{body}"
+    );
+    assert!(w.llm.taken().is_empty());
+    Ok(())
+}

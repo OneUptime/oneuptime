@@ -21,7 +21,7 @@ use ou_notifications::email_templates::EmailEnvelope;
 use ou_workers::user_notifications::UserNotificationService;
 use serde_json::{json, Map};
 use sqlx::{PgPool, Row};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
 

@@ -225,7 +225,7 @@ pub fn steps_from_rule(rule: &LadderRule) -> Vec<LadderStep> {
                 .iter()
                 .find(|(named, _)| named == column)
                 .map(|(_, method_id)| LadderStep {
-                    column: *column,
+                    column,
                     method_id: *method_id,
                     wait: read_wait(rule.wait),
                     push: (*column == PUSH_COLUMN).then(|| {
