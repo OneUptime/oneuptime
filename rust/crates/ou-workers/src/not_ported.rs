@@ -131,7 +131,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AutoRemediation:VerifyRemediations",
         14507,
-        "Undoes a runbook's fix that did not help, and no fix of commands or of changes through MCP servers; looks for no change a GitOps controller put back, opens no lasting GitOps pull request and starts no follow-up round.",
+        "Undoes no fix of changes through MCP servers and starts no follow-up round after a fix that did not help; opens no lasting pull request for a kubectl change a GitOps controller put back.",
     ),
     partial(
         "Backup:RunBackups",
