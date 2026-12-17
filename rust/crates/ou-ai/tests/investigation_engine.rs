@@ -452,8 +452,13 @@ impl Fixture {
     }
 }
 
-/// A repository OneUptime AI can open a pull request in: on GitHub, through an installation.
+/// A repository OneUptime AI can open a pull request in: on GitHub, through the project's
+/// installation.
 async fn connect_repository(pool: &PgPool, project: Uuid, name: &str) -> Result<Uuid, Failure> {
+    sqlx::query(r#"UPDATE "Project" SET "gitHubAppInstallationId" = '4242' WHERE "_id" = $1"#)
+        .bind(project)
+        .execute(pool)
+        .await?;
     Ok(sqlx::query_scalar(
         r#"INSERT INTO "CodeRepository" (version, "projectId", name, slug, "organizationName", "repositoryName", "repositoryHostedAt", "gitHubAppInstallationId", "mainBranchName")
            VALUES (1, $1, $2, $3, 'acme', $2, 'GitHub', '4242', 'main') RETURNING "_id""#,
@@ -519,7 +524,9 @@ async fn a_fix_is_not_opened_on_its_own_while_fixing_is_off_or_the_rules_keep_it
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let f = fixture(pool).await?;
     connect_repository(&f.pool, f.project, "checkout").await?;
-    let llm = ScriptedProjectLlm::judging(&f.pool, vec![Reply::Report], "CODE_FIX");
+    // A report that read something, so its classification is asked.
+    let read_then_report = || vec![Reply::Tool("query_incidents", json!({})), Reply::Report];
+    let llm = ScriptedProjectLlm::judging(&f.pool, read_then_report(), "CODE_FIX");
     f.investigate_writing_through(&llm, model_service(&f.pool)?)
         .await?;
     // Recommended all the same: a person may open it from the card.
@@ -551,7 +558,7 @@ async fn a_fix_is_not_opened_on_its_own_while_fixing_is_off_or_the_rules_keep_it
     .bind(f.run)
     .execute(&f.pool)
     .await?;
-    let again = ScriptedProjectLlm::judging(&f.pool, vec![Reply::Report], "CODE_FIX");
+    let again = ScriptedProjectLlm::judging(&f.pool, read_then_report(), "CODE_FIX");
     f.investigate_writing_through(&again, model_service(&f.pool)?)
         .await?;
     assert!(f.fixes().await?.is_empty());
