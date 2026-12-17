@@ -24,9 +24,11 @@ use super::reads::{Connection, Reads};
 use super::rule::is_channel_of_rule;
 use super::RecordChannels;
 use crate::workspace_bot_posts::{BotPost, PostBlock, PostedThread};
+use crate::workspace_message_time;
+use crate::workspace_people::without_mentions;
 
 /// What Notification Logs keep of a message: its words, with the people it mentions by their
-/// names.
+/// names and its moments in UTC (`WorkspaceMentions.toLogText`, `WorkspaceMessageTime`).
 fn log_text(blocks: &[PostBlock], mentions: &[WorkspaceMention]) -> String {
     let said: Vec<&str> = blocks
         .iter()
@@ -35,11 +37,8 @@ fn log_text(blocks: &[PostBlock], mentions: &[WorkspaceMention]) -> String {
             _ => None,
         })
         .collect();
-    let mut said = said.join(" \n").trim().to_string();
-    for mention in mentions.iter().filter(|mention| !mention.text.is_empty()) {
-        said = said.replace(&mention.text, &format!("@{}", mention.name));
-    }
-    said
+    let said = said.join(" \n");
+    workspace_message_time::to_plain_text(&without_mentions(said.trim(), mentions))
 }
 
 /// A place as the transport takes it: channels by name, channels by id, chats.
@@ -669,6 +668,11 @@ mod tests {
             log_text(&blocks, &[mention]),
             "@Ana is on call. \nUntil 5 PM."
         );
+        // A moment each reader would see in their own zone is kept in UTC.
+        let moment = [PostBlock::Markdown(
+            "Until {{TIME(2026-12-18T16:50:07Z)}}.".to_string(),
+        )];
+        assert_eq!(log_text(&moment, &[]), "Until 16:50 UTC.");
     }
 
     #[test]
