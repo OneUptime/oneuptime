@@ -505,6 +505,15 @@ fn parse_sanitized_body(bytes: &Bytes) -> Result<Map<String, Value>, DbError> {
     }
 }
 
+/// The columns a read's request names (`select`): none when it names none, as Node's BaseAPI
+/// reads a missing select (`JSONFunctions.deserialize` of nothing is `{}`).
+fn selected_columns(body: &Map<String, Value>) -> Map<String, Value> {
+    body.get("select")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default()
+}
+
 /// Extracts top-level keys of `"sort"` in their exact JSON wire order so multi-key
 /// sorts (e.g. `{"order":"ASC","createdAt":"ASC"}`) do not get re-ordered alphabetically
 /// by `serde_json::Map`'s `BTreeMap`.
@@ -896,7 +905,9 @@ async fn handle_get_list(
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    let mut select = body.get("select").and_then(Value::as_object).cloned();
+    // A request that names no columns selects none (Node's BaseAPI reads its select as `{}`):
+    // the read answers each record's `_id`, and a table's hooks add what they read to it.
+    let mut select = Some(selected_columns(&body));
     let sort = body.get("sort").and_then(Value::as_object).cloned();
     let sort_keys = extract_sort_keys(&raw_body);
 
@@ -1090,7 +1101,8 @@ async fn handle_get_item(
         Ok(p) => p,
         Err(e) => return refusal_response(&e, req_id.as_deref()),
     };
-    let mut select = body.get("select").and_then(Value::as_object).cloned();
+    // As a list's (see there).
+    let mut select = Some(selected_columns(&body));
     if parse_bool_param(&qp, &body, "readableColumnsOnly") {
         if let Some(ref sel) = select {
             select = Some(

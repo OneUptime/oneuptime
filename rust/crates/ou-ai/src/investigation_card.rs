@@ -33,18 +33,28 @@ use uuid::Uuid;
 use crate::agentic::ObservabilityToolExecutor;
 use crate::ai_rules::{picked_llm_provider_id, RuleEntity};
 use crate::ask_ai::store::ThreadSubject;
+use crate::ask_ai::tools::offered_tool_names;
+use crate::insights_api::summary_section;
+use crate::investigation_references::resolve_references;
 use crate::investigation_report::{
     build_investigation_evidence, collect_investigation_tool_calls, did_not_finish,
     invalid_id_message, investigation_wait_minutes, is_analysis_pending,
-    is_rerunnable_evidence_tool, is_uuid, iso_date, json_date, not_started_reason,
+    is_rerunnable_evidence_tool, is_uuid, iso_date, json_date,
     pin_evidence_arguments_to_investigation_time, recorded_decision_for_card,
-    unknown_not_started_reason, InvestigationEvent, ReasonSource, AI_ROOT_CAUSE_HEADING,
+    unknown_not_started_reason, InvestigationEvent, AI_ROOT_CAUSE_HEADING,
     MAX_INVESTIGATION_EVENTS, TERMINAL_RUN_STATUSES,
+};
+use crate::investigation_start::{
+    enqueue_investigation, first_monitor_id, has_investigation_run, set_wait, Admission,
+    InvestigationStarter, InvestigationToQueue,
 };
 use crate::pipelines::{authenticate_user, AiState};
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
-use crate::store::provider_for_chat;
+use crate::run_queue::{
+    DAILY_BUDGET_EXHAUSTED, INSUFFICIENT_AI_BALANCE, PROJECT_DAILY_LIMIT_REACHED, PROVIDER_MISSING,
+};
 use crate::toolbox::ProjectScopedToolExecutor;
+use crate::usage::AutonomousBudgetStatus;
 use crate::AiError;
 
 /// Plain-text rows the evidence route answers are clipped to this (`MAX_EVIDENCE_TEXT_LENGTH`).
@@ -124,7 +134,35 @@ const INVESTIGATION_NOT_STARTED: AiRunRefusal = AiRunRefusal {
     code: "investigation_not_started",
     message: "The investigation could not be started. Try again in a moment.",
 };
-const AI_OFF: AiRunRefusal = AiRunRefusal {
+const INVESTIGATION_NOT_QUEUED: AiRunRefusal = AiRunRefusal {
+    code: "investigation_not_queued",
+    message: "The investigation could not start: the project may have reached its daily AI limit, which resets at midnight UTC. Try again later.",
+};
+const AI_CREDITS_USED_UP: AiRunRefusal = AiRunRefusal {
+    code: "ai_credits_used_up",
+    message: "This project's AI credits are used up. A Project Owner or someone with Manage Billing can add AI credits in Project Settings → AI → AI Credits.",
+};
+const DAILY_LIMIT_REACHED: AiRunRefusal = AiRunRefusal {
+    code: "project_daily_limit_reached",
+    message: "The project reached its daily AI limit. OneUptime AI starts again at midnight UTC. A Project Owner or someone with Manage Billing can raise or remove the limit in Project Settings → AI → AI Features → More settings.",
+};
+const INCIDENT_TOKEN_LIMIT_PAUSED: AiRunRefusal = AiRunRefusal {
+    code: "incident_token_limit_paused",
+    message: "The Daily Incident AI Token Limit is set to 0, which pauses automatic AI work for incidents. Raise it above 0 under Incidents → AI → Settings → More settings, or clear it, then try again.",
+};
+const INCIDENT_TOKEN_LIMIT_USED_UP: AiRunRefusal = AiRunRefusal {
+    code: "incident_token_limit_used_up",
+    message: "Automatic AI work for incidents used up today's Daily Incident AI Token Limit. Raise or clear it under Incidents → AI → Settings → More settings, or wait until midnight UTC, when it resets. Then try again.",
+};
+const ALERT_TOKEN_LIMIT_PAUSED: AiRunRefusal = AiRunRefusal {
+    code: "alert_token_limit_paused",
+    message: "The Daily Alert AI Token Limit is set to 0, which pauses automatic AI work for alerts. Raise it above 0 under Alerts → AI → Settings → More settings, or clear it, then try again.",
+};
+const ALERT_TOKEN_LIMIT_USED_UP: AiRunRefusal = AiRunRefusal {
+    code: "alert_token_limit_used_up",
+    message: "Automatic AI work for alerts used up today's Daily Alert AI Token Limit. Raise or clear it under Alerts → AI → Settings → More settings, or wait until midnight UTC, when it resets. Then try again.",
+};
+pub(crate) const AI_OFF: AiRunRefusal = AiRunRefusal {
     code: "ai_off",
     message: "OneUptime AI is switched off for this project. A Project Owner or someone with Manage Billing can turn it on in Project Settings > AI > AI Features.",
 };
@@ -971,6 +1009,13 @@ async fn investigation_card(
         .map(|markdown| build_investigation_evidence(&events, markdown))
         .unwrap_or_default();
 
+    let references = match analysis_markdown.as_deref() {
+        Some(markdown) => {
+            resolve_references(&service, viewer.tenant, kind, markdown, &viewer.props).await
+        }
+        None => Vec::new(),
+    };
+
     let mut answer = Map::new();
     answer.insert("run".to_string(), run.to_json(analysis_tldr.as_deref()));
     answer.insert("notInvestigatedReason".to_string(), Value::Null);
@@ -1009,8 +1054,7 @@ async fn investigation_card(
             analysis_markdown.map_or(Value::Null, Value::String),
         );
         answer.insert("evidence".to_string(), Value::Array(evidence));
-        // The report's incident and alert numbers are not linked by this server (#14462).
-        answer.insert("references".to_string(), Value::Array(Vec::new()));
+        answer.insert("references".to_string(), Value::Array(references));
     }
     // The Kubernetes clusters' AI access is not read by this server (#14462).
     answer.insert("clusterAccess".to_string(), Value::Array(Vec::new()));
@@ -1085,9 +1129,12 @@ async fn investigation_summary(
     if holds_report {
         answer.insert("isReportUnchanged".to_string(), Value::Bool(true));
     } else {
-        // A report without a TL;DR shows its own Summary in Node; this server does not parse
-        // reports into their sections yet (#14462).
-        answer.insert("reportSummary".to_string(), Value::Null);
+        // A report without a TL;DR shows its own Summary.
+        let summary = match answer.get("analysisTldr") {
+            Some(Value::Null) => summary_section(&analysis_markdown),
+            _ => None,
+        };
+        answer.insert("reportSummary".to_string(), json!(summary));
     }
     Ok(Json(Value::Object(answer)))
 }
@@ -1181,11 +1228,11 @@ async fn not_investigated_reason(
     {
         return reason;
     }
-    match disabled_reason(state, pool, kind, project_id, subject_id).await {
-        Ok(Some(code)) => {
-            not_started_reason(code, kind.name(), ReasonSource::CurrentConfiguration, now)
-        }
-        Ok(None) => unknown_not_started_reason(kind.name(), now),
+    match starter(state, pool)
+        .current_reason(project_id, kind.rule_entity(), subject_id)
+        .await
+    {
+        Ok(reason) => reason,
         Err(err) => {
             tracing::error!("AI: could not explain missing investigation: {err}");
             unknown_not_started_reason(kind.name(), now)
@@ -1193,56 +1240,13 @@ async fn not_investigated_reason(
     }
 }
 
-/// What stops OneUptime AI for the subject's project (`getDisabledReasonForSubject`), the
-/// first of: AI off, its automatic investigation off, no LLM provider - the rules' pick, else
-/// the project's. The AI credits and the project's daily limits are not read here: the queue
-/// holds a run past a daily limit, and the model call refuses one past the credits (#14466).
-async fn disabled_reason(
-    state: &AiState,
-    pool: &PgPool,
-    kind: SubjectKind,
-    project_id: Uuid,
-    subject_id: Uuid,
-) -> Result<Option<&'static str>, String> {
-    let row = sqlx::query(
-        r#"SELECT COALESCE("enableAi", TRUE) AS "enableAi",
-                  COALESCE("enableAutomaticIncidentInvestigation", FALSE) AS "autoIncident",
-                  COALESCE("enableAutomaticAlertInvestigation", FALSE) AS "autoAlert"
-             FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|err| format!("could not read the project's AI settings: {err}"))?
-    .ok_or_else(|| "the project was not found".to_string())?;
-    let ai_on = match &state.project_llm {
-        Some(project_llm) => project_llm.is_project_ai_enabled(project_id).await,
-        None => row.try_get::<bool, _>("enableAi").unwrap_or(true),
-    };
-    if !ai_on {
-        return Ok(Some("ai_disabled"));
+/// The checks an automatic investigation starts with, asked now.
+fn starter<'s>(state: &'s AiState, pool: &'s PgPool) -> InvestigationStarter<'s> {
+    InvestigationStarter {
+        pool,
+        project_llm: state.project_llm.as_deref(),
+        server_products: None,
     }
-    let automatic = match kind {
-        SubjectKind::Incident => row.try_get::<bool, _>("autoIncident").unwrap_or(false),
-        SubjectKind::Alert => row.try_get::<bool, _>("autoAlert").unwrap_or(false),
-    };
-    if !automatic {
-        return Ok(Some("automatic_investigation_disabled"));
-    }
-    if let Some(store) = &state.llm_provider_store {
-        let picked = picked_llm_provider_id(pool, project_id, kind.rule_entity(), subject_id).await;
-        let provider = provider_for_chat(
-            store.as_ref(),
-            project_id,
-            picked.map(|id| id.to_string()).as_deref(),
-        )
-        .await
-        .map_err(|err| format!("could not read the project's LLM provider: {err}"))?;
-        if provider.is_none() {
-            return Ok(Some("provider_missing"));
-        }
-    }
-    Ok(None)
 }
 
 /// `POST /ai-investigation/verdict`: a responder's Confirmed or Rejected on the completed
@@ -1324,17 +1328,19 @@ pub async fn investigation_verdict(
     ))
 }
 
-/// The viewer reads everything the project holds: OneUptime itself, a server administrator,
-/// or the project's owners and admins with no label or team restricting them
-/// (`should_bypass_record_privacy`).
-fn reads_whole_project(props: &InteractionProps) -> bool {
+/// Whether the viewer may read all of what the tool can return. The project's tools read as the
+/// project, not as a person, on this server: rows a person's own permissions would hold back
+/// are sent only to whoever reads every one.
+fn may_read_all_of(state: &AiState, props: &InteractionProps, tool_name: &str) -> bool {
     ou_db_pg::record_privacy::should_bypass_record_privacy(props)
+        || offered_tool_names(props, state.reads_telemetry())
+            .iter()
+            .any(|offered| offered == tool_name)
 }
 
-/// What a viewer who does not read the whole project is told when they ask for a citation's
-/// rows: the project's read-only tools run as the project, not as the person, on this server,
-/// so the rows a person's own permissions would hold back are not sent (#14462).
-pub const EVIDENCE_ROWS_FOR_WHOLE_PROJECT_READERS_MESSAGE: &str = "Loading an investigation's evidence again for anyone but the project's owners and admins is not served by this OneUptime server yet.";
+/// What a viewer who may read only some of a citation's rows is told, where Node sent those
+/// (#14462).
+pub const PARTLY_READABLE_EVIDENCE_MESSAGE: &str = "Loading evidence again for someone who may read only part of it is not served by this OneUptime server yet.";
 
 /// `POST /ai-investigation/evidence`: the query behind one of the report's citations, run
 /// again with the project's read-only tools, pinned to when it was investigated
@@ -1415,10 +1421,8 @@ pub async fn investigation_evidence(
     if !is_rerunnable_evidence_tool(&tool_call.tool_name) {
         return Err(bad_data("This evidence can't be re-run."));
     }
-    // The tools run as the project here, not as the person: only a viewer who reads the whole
-    // project is sent rows a person's own permissions would hold back (#14462).
-    if !reads_whole_project(&viewer.props) {
-        return Err(bad_data(EVIDENCE_ROWS_FOR_WHOLE_PROJECT_READERS_MESSAGE));
+    if !may_read_all_of(&state, &viewer.props, &tool_call.tool_name) {
+        return Err(bad_data(PARTLY_READABLE_EVIDENCE_MESSAGE));
     }
 
     // Pinned to when it was investigated (`pinEvidenceArgumentsToInvestigationTime`).
@@ -1513,8 +1517,59 @@ async fn subject_viewer_may_investigate(
 fn disabled_refusal(code: &str) -> Option<AiRunRefusal> {
     match code {
         "ai_disabled" => Some(AI_OFF),
-        "provider_missing" => Some(NO_PROVIDER_TO_INVESTIGATE),
+        PROVIDER_MISSING => Some(NO_PROVIDER_TO_INVESTIGATE),
+        INSUFFICIENT_AI_BALANCE => Some(AI_CREDITS_USED_UP),
+        PROJECT_DAILY_LIMIT_REACHED => Some(DAILY_LIMIT_REACHED),
         _ => None,
+    }
+}
+
+/// The refusal of a record's own daily token limit (`getRecordAiTokenLimitRefusal`): a limit
+/// of 0 pauses the work until it is raised, and waiting for midnight does not lift it.
+fn token_limit_refusal(kind: SubjectKind, budget: Option<&AutonomousBudgetStatus>) -> AiRunRefusal {
+    let is_paused = budget
+        .and_then(|budget| budget.limit_in_tokens)
+        .is_some_and(|limit| limit <= 0);
+    match (kind, is_paused) {
+        (SubjectKind::Incident, true) => INCIDENT_TOKEN_LIMIT_PAUSED,
+        (SubjectKind::Incident, false) => INCIDENT_TOKEN_LIMIT_USED_UP,
+        (SubjectKind::Alert, true) => ALERT_TOKEN_LIMIT_PAUSED,
+        (SubjectKind::Alert, false) => ALERT_TOKEN_LIMIT_USED_UP,
+    }
+}
+
+/// Refuses what would not run now: what stops OneUptime AI for the project, then the record's
+/// own daily token limit. `otherwise` is said for a limit that could not be read.
+async fn refuse_what_would_not_run(
+    state: &AiState,
+    pool: &PgPool,
+    project_id: Uuid,
+    kind: SubjectKind,
+    subject_id: Uuid,
+    otherwise: AiRunRefusal,
+) -> Result<(), CardError> {
+    let starter = starter(state, pool);
+    match starter
+        .disabled_code(project_id, kind.rule_entity(), subject_id)
+        .await
+    {
+        Ok(Some(code)) => {
+            if let Some(refusal) = disabled_refusal(code) {
+                return Err(refusal.into());
+            }
+        }
+        Ok(None) => {}
+        Err(err) => tracing::error!("AI: could not read what stops OneUptime AI: {err}"),
+    }
+    match starter
+        .cost_gate(project_id, kind.rule_entity(), subject_id)
+        .await
+    {
+        None => Ok(()),
+        Some(skip) if skip.code == DAILY_BUDGET_EXHAUSTED => {
+            Err(token_limit_refusal(kind, skip.budget.as_ref()).into())
+        }
+        Some(skip) => Err(disabled_refusal(skip.code).unwrap_or(otherwise).into()),
     }
 }
 
@@ -1539,20 +1594,20 @@ pub async fn investigation_try_again(
     }
     let llm_provider_id =
         picked_llm_provider_id(&pool, viewer.tenant, kind.rule_entity(), subject_id).await;
-    match disabled_reason(&state, &pool, kind, viewer.tenant, subject_id).await {
-        Ok(Some(code)) => {
-            if let Some(refusal) = disabled_refusal(code) {
-                return Err(refusal.into());
-            }
-        }
-        Ok(None) => {}
-        Err(err) => tracing::error!("AI: could not read what stops OneUptime AI: {err}"),
-    }
+    refuse_what_would_not_run(
+        &state,
+        &pool,
+        viewer.tenant,
+        kind,
+        subject_id,
+        INVESTIGATION_NOT_QUEUED,
+    )
+    .await?;
     let queued = enqueue_investigation(
         &pool,
         InvestigationToQueue {
             project_id: viewer.tenant,
-            kind,
+            entity: kind.rule_entity(),
             subject_id,
             llm_provider_id,
             monitor_id: None,
@@ -1572,11 +1627,7 @@ pub async fn investigation_try_again(
         Ok(None) => Err(kind.investigation_running().into()),
         Err(err) => {
             tracing::error!("AI: failed to enqueue investigation run: {err}");
-            Err(AiRunRefusal {
-                code: "investigation_not_queued",
-                message: "The investigation could not start: the project may have reached its daily AI limit, which resets at midnight UTC. Try again later.",
-            }
-            .into())
+            Err(INVESTIGATION_NOT_QUEUED.into())
         }
     }
 }
@@ -1598,7 +1649,10 @@ pub async fn investigation_investigate_now(
         .flatten();
     let Some((created_at, wait_until)) = waiting else {
         return Err(
-            if has_investigation_run(&pool, viewer.tenant, kind, subject_id).await? {
+            if has_investigation_run(&pool, viewer.tenant, kind.rule_entity(), subject_id)
+                .await
+                .map_err(read_failed("AIRun"))?
+            {
                 ALREADY_INVESTIGATED
             } else {
                 NOT_WAITING
@@ -1608,15 +1662,15 @@ pub async fn investigation_investigate_now(
     };
     let llm_provider_id =
         picked_llm_provider_id(&pool, viewer.tenant, kind.rule_entity(), subject_id).await;
-    match disabled_reason(&state, &pool, kind, viewer.tenant, subject_id).await {
-        Ok(Some(code)) => {
-            if let Some(refusal) = disabled_refusal(code) {
-                return Err(refusal.into());
-            }
-        }
-        Ok(None) => {}
-        Err(err) => tracing::error!("AI: could not read what stops OneUptime AI: {err}"),
-    }
+    refuse_what_would_not_run(
+        &state,
+        &pool,
+        viewer.tenant,
+        kind,
+        subject_id,
+        INVESTIGATION_NOT_STARTED,
+    )
+    .await?;
     // A wait of less than half a minute is still one (`getInvestigationWaitMinutes(…) || 1`).
     let wait_minutes = match investigation_wait_minutes(created_at, wait_until) {
         0 => 1,
@@ -1626,10 +1680,11 @@ pub async fn investigation_investigate_now(
         &pool,
         InvestigationToQueue {
             project_id: viewer.tenant,
-            kind,
+            entity: kind.rule_entity(),
             subject_id,
             llm_provider_id,
-            monitor_id: first_monitor_id(&pool, kind, subject_id).await,
+            monitor_id: first_monitor_id(&pool, viewer.tenant, kind.rule_entity(), subject_id)
+                .await,
             rule_wait_minutes: Some(wait_minutes),
             admission: Admission::NoRunAtAll,
         },
@@ -1647,195 +1702,16 @@ pub async fn investigation_investigate_now(
         }
     };
     // No longer waiting, while it still waits until the time read.
-    let sql = format!(
-        r#"UPDATE "{}" SET "aiInvestigationWaitUntil" = NULL
-            WHERE "_id" = $1 AND "projectId" = $2 AND "aiInvestigationWaitUntil" = $3"#,
-        kind.table()
-    );
-    if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(subject_id)
-        .bind(viewer.tenant)
-        .bind(wait_until)
-        .execute(&pool)
-        .await
-    {
-        tracing::error!(
-            "AI: could not take the {} {subject_id} off the waiting list: {err}",
-            kind.name()
-        );
-    }
-    Ok(Json(json!({ "runId": run_id.to_string() })))
-}
-
-/// Whether the subject has an investigation run of its own (`hasInvestigationRun`).
-async fn has_investigation_run(
-    pool: &PgPool,
-    project_id: Uuid,
-    kind: SubjectKind,
-    subject_id: Uuid,
-) -> Result<bool, CardError> {
-    let sql = format!(
-        r#"SELECT EXISTS (
-               SELECT 1 FROM "AIRun"
-                WHERE "projectId" = $1 AND "runType" = 'Investigation' AND {} = $2
-                  AND "deletedAt" IS NULL)"#,
-        kind.run_column()
-    );
-    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(project_id)
-        .bind(subject_id)
-        .fetch_one(pool)
-        .await
-        .map_err(read_failed("AIRun"))
-}
-
-/// When a run may be added for the subject, decided under its lock (`admitInsideSubjectLock`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Admission {
-    /// While none of its investigations is queued or running (Try again).
-    NoLiveRun,
-    /// While it has no investigation at all (Investigate now).
-    NoRunAtAll,
-}
-
-/// The run Try again or Investigate now queues (`AIInvestigationQueue.enqueue`'s data).
-#[derive(Debug, Clone, Copy)]
-struct InvestigationToQueue {
-    project_id: Uuid,
-    kind: SubjectKind,
-    subject_id: Uuid,
-    /// The LLM provider the subject's investigation rules pick.
-    llm_provider_id: Option<Uuid>,
-    /// The subject's first monitor, which Investigate now names (`subjectMonitorId`) and Try
-    /// again does not.
-    monitor_id: Option<Uuid>,
-    /// How long the rule made it wait (Investigate now's `ruleWaitMinutes`).
-    rule_wait_minutes: Option<i64>,
-    admission: Admission,
-}
-
-/// The subject's first monitor (`InvestigationRuleWait.getFirstMonitorId`): an alert's own,
-/// an incident's first.
-async fn first_monitor_id(pool: &PgPool, kind: SubjectKind, subject_id: Uuid) -> Option<Uuid> {
-    match kind {
-        SubjectKind::Incident => sqlx::query_scalar::<_, Uuid>(
-            r#"SELECT "monitorId" FROM "IncidentMonitor" WHERE "incidentId" = $1 LIMIT 1"#,
-        )
-        .bind(subject_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten(),
-        SubjectKind::Alert => sqlx::query_scalar::<_, Option<Uuid>>(
-            r#"SELECT "monitorId" FROM "Alert" WHERE "_id" = $1"#,
-        )
-        .bind(subject_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .flatten(),
-    }
-}
-
-/// Queues an investigation of the subject on the investigation queue
-/// (`AIInvestigationQueue.enqueue`): a `Queued` run, under the subject's lock, and the job
-/// the queue's workers claim it from under their gates (the subject's lane, the project's
-/// daily limits and budgets). `None` when the lock's check did not admit it.
-async fn enqueue_investigation(
-    pool: &PgPool,
-    run: InvestigationToQueue,
-) -> Result<Option<Uuid>, String> {
-    let InvestigationToQueue {
-        project_id,
-        kind,
+    set_wait(
+        &pool,
+        viewer.tenant,
+        kind.rule_entity(),
         subject_id,
-        llm_provider_id,
-        monitor_id,
-        rule_wait_minutes,
-        admission,
-    } = run;
-
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|err| format!("could not start the run's transaction: {err}"))?;
-    // The lock `try_begin_investigation` takes, so no two runs of a subject start at once.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
-        .bind(format!("ai-investigation:{}:{subject_id}", kind.name()))
-        .execute(&mut *tx)
-        .await
-        .map_err(|err| format!("could not lock the subject: {err}"))?;
-    let status_filter = match admission {
-        Admission::NoLiveRun => {
-            r#"AND "status" NOT IN ('Completed', 'NoFixFound', 'Error', 'Cancelled', 'Stale')"#
-        }
-        Admission::NoRunAtAll => "",
-    };
-    let sql = format!(
-        r#"SELECT EXISTS (
-               SELECT 1 FROM "AIRun"
-                WHERE "projectId" = $1 AND "runType" = 'Investigation' AND {} = $2
-                  AND "deletedAt" IS NULL {status_filter})"#,
-        kind.run_column()
-    );
-    let refused: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(project_id)
-        .bind(subject_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|err| format!("could not read the subject's runs: {err}"))?;
-    if refused {
-        return Ok(None);
-    }
-    let run_id = Uuid::new_v4();
-    let now = Utc::now();
-    sqlx::query(
-        r#"INSERT INTO "AIRun" (
-               "_id", "createdAt", "updatedAt", "version", "projectId", "runType", "status",
-               "attemptCount", "handedBackCount", "codeFixRecommendation",
-               "triggeredByIncidentId", "triggeredByAlertId", "monitorId", "llmProviderId",
-               "ruleWaitMinutes"
-           )
-           VALUES ($1, $2, $2, 1, $3, 'Investigation', 'Queued', 0, 0, 'NotRecommended',
-                   $4, $5, $6, $7, $8)"#,
+        Some(wait_until),
+        None,
     )
-    .bind(run_id)
-    .bind(now)
-    .bind(project_id)
-    .bind((kind == SubjectKind::Incident).then_some(subject_id))
-    .bind((kind == SubjectKind::Alert).then_some(subject_id))
-    .bind(monitor_id)
-    .bind(llm_provider_id)
-    .bind(rule_wait_minutes.and_then(|minutes| i32::try_from(minutes).ok()))
-    .execute(&mut *tx)
-    .await
-    .map_err(|err| format!("could not add the queued run: {err}"))?;
-    tx.commit()
-        .await
-        .map_err(|err| format!("could not add the queued run: {err}"))?;
-
-    // To the queue's workers: a free one claims it within seconds. One that cannot be sent is
-    // sent again by the queue's poller, which sends every run left Queued (`sendToWorkers`).
-    if let Err(err) = crate::remediation::enqueue_ou_job(
-        pool,
-        "AIInvestigation",
-        &format!("ai-investigation:{run_id}"),
-        json!({
-            "jobName": "RunAIInvestigation",
-            "runId": run_id.to_string(),
-            "aiRunId": run_id.to_string(),
-            "projectId": project_id.to_string(),
-            "runType": "Investigation",
-        }),
-    )
-    .await
-    {
-        tracing::error!(
-            "AI: could not send run {run_id} to the workers; the poller sends it again: {err}"
-        );
-    }
-    Ok(Some(run_id))
+    .await;
+    Ok(Json(json!({ "runId": run_id.to_string() })))
 }
 
 /// `POST /ai-investigation/conversation`: the questions asked under the subject's

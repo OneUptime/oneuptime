@@ -4,6 +4,7 @@
 //! All hooks in this module are registered via [`PgHookRegistry::register_additional`]
 //! so they layer cleanly alongside table-specific hooks owned by other crates.
 
+use crate::project_default_row::ProjectDefaultRow;
 use crate::ModelHookDeps;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -13,6 +14,7 @@ use ou_db_pg::{
     HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry,
     PgRow, UpdateBy,
 };
+use ou_security::disposable_email::{self, DISPOSABLE_EMAIL_SIGN_UP_MESSAGE};
 use rand::Rng;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
@@ -596,6 +598,9 @@ impl ModelHooks for IncomingRequestSecretHooks {
     }
 }
 
+/// A project has one default AI agent: the one it runs on unless told otherwise.
+const AI_AGENT_DEFAULT: ProjectDefaultRow = ProjectDefaultRow::new("isDefault");
+
 #[derive(Debug, Default)]
 struct AIAgentHooks;
 
@@ -628,6 +633,16 @@ impl ModelHooks for AIAgentHooks {
         Ok(OnCreate::new(create_by))
     }
 
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        AI_AGENT_DEFAULT.after_create(&ctx, &created).await?;
+        Ok(created)
+    }
+
     async fn on_before_update(
         &self,
         _ctx: HookContext<'_>,
@@ -635,6 +650,17 @@ impl ModelHooks for AIAgentHooks {
     ) -> Result<OnUpdate, DbError> {
         assert_updated_component_key(&update_by.data, "an AI agent")?;
         Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        AI_AGENT_DEFAULT
+            .after_update(&ctx, &on_update.update_by, updated_ids)
+            .await
     }
 }
 
@@ -2335,6 +2361,18 @@ impl ModelHooks for UserEmailChangeHooks {
                 }
             }
         }
+        // OneUptime Cloud keeps no account at a disposable email service
+        // (`ou_security::disposable_email`): an account's address is not
+        // changed to one, as no account signs up with one. OneUptime's own
+        // writes (root) are not asked; a master admin's are.
+        if !update_by.props.is_root && ctx.service.rbac().is_billing_enabled {
+            let requested = update_by.data.get("email").and_then(read_email_field);
+            if requested.is_some_and(|email| disposable_email::is_disposable(&email)) {
+                return Err(DbError::BadData(
+                    DISPOSABLE_EMAIL_SIGN_UP_MESSAGE.to_string(),
+                ));
+            }
+        }
         if update_by.props.is_root || update_by.props.is_master_admin {
             return Ok(OnUpdate::new(update_by));
         }
@@ -2486,6 +2524,126 @@ mod tests {
             "value": { "monitorStepsInstanceArray": vec![json!({}); 101] }
         });
         assert!(assert_monitor_step_limit(Some(&too_many)).is_err());
+    }
+
+    /// What `UserEmailChangeHooks` says to `props` setting their address to
+    /// `email` (`{_type: "Email", value}` as the Dashboard sends it), on an
+    /// install that bills its projects (OneUptime Cloud) or not. The service
+    /// reaches no database (a pool that never connects): an answer that is
+    /// not a database error was given before any row was read.
+    async fn email_change(
+        email: Option<&str>,
+        props: InteractionProps,
+        is_billing_enabled: bool,
+    ) -> Result<Result<(), DbError>, Box<dyn std::error::Error>> {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(250))
+            .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
+        let config = ou_db_pg::PgServiceConfig {
+            rbac: ou_db_pg::RbacEngine::new().with_billing_enabled(is_billing_enabled),
+            ..ou_db_pg::PgServiceConfig::default()
+        };
+        let service =
+            ou_db_pg::PgService::new(Arc::new(ou_db_pg::SqlxPgExecutor::new(pool, None)), config);
+        let table = find_table("User").ok_or("no User table")?;
+        let mut data = Map::new();
+        data.insert("name".to_string(), json!("Ada"));
+        if let Some(email) = email {
+            data.insert(
+                "email".to_string(),
+                json!({ "_type": "Email", "value": email }),
+            );
+        }
+        let mut query = Map::new();
+        query.insert("_id".to_string(), json!(PERSON));
+        let update_by = UpdateBy::new(query, data, props);
+        let ctx = HookContext {
+            service: &service,
+            table,
+        };
+        Ok(UserEmailChangeHooks
+            .on_before_update(ctx, update_by)
+            .await
+            .map(|_| ()))
+    }
+
+    const PERSON: &str = "33333333-3333-4333-8333-333333333333";
+
+    fn refused_as_disposable(answer: &Result<(), DbError>) -> bool {
+        matches!(answer, Err(DbError::BadData(m)) if m == DISPOSABLE_EMAIL_SIGN_UP_MESSAGE)
+    }
+
+    #[tokio::test]
+    async fn on_cloud_a_person_cannot_change_their_address_to_a_disposable_one(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let person = InteractionProps::for_user(PERSON, None::<String>);
+        for email in [
+            "someone@euploading.com",
+            "Someone@Mail.GuerrillaMail.com",
+            "  someone@sharklasers.com. ",
+        ] {
+            let answer = email_change(Some(email), person.clone(), true).await?;
+            assert!(refused_as_disposable(&answer), "{email}: {answer:?}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn on_cloud_a_master_admin_cannot_give_an_account_a_disposable_address(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let admin = InteractionProps::master_admin(Some(PERSON));
+        let answer = email_change(Some("someone@euploading.com"), admin.clone(), true).await?;
+        assert!(refused_as_disposable(&answer), "{answer:?}");
+        // An everyday address is set at once, as before.
+        assert_eq!(
+            email_change(Some("someone@gmail.com"), admin, true).await?,
+            Ok(())
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn oneuptimes_own_writes_are_not_asked() -> Result<(), Box<dyn std::error::Error>> {
+        let answer = email_change(
+            Some("someone@euploading.com"),
+            InteractionProps::root(),
+            true,
+        )
+        .await?;
+        assert_eq!(answer, Ok(()));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_update_that_leaves_the_address_alone_is_not_asked(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let person = InteractionProps::for_user(PERSON, None::<String>);
+        assert_eq!(email_change(None, person, true).await?, Ok(()));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_everyday_address_goes_on_to_be_held_until_it_is_confirmed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // The hook goes on to read the account, which this service's pool
+        // cannot: the change was not refused for its domain.
+        let person = InteractionProps::for_user(PERSON, None::<String>);
+        let answer = email_change(Some("someone@gmail.com"), person, true).await?;
+        assert!(!refused_as_disposable(&answer), "{answer:?}");
+        assert!(answer.is_err(), "the hook read no account: {answer:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_self_hosted_server_lets_an_account_have_any_address(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let admin = InteractionProps::master_admin(Some(PERSON));
+        let answer = email_change(Some("someone@euploading.com"), admin, false).await?;
+        assert_eq!(answer, Ok(()));
+        let person = InteractionProps::for_user(PERSON, None::<String>);
+        let answer = email_change(Some("someone@euploading.com"), person, false).await?;
+        assert!(!refused_as_disposable(&answer), "{answer:?}");
+        Ok(())
     }
 
     #[test]
