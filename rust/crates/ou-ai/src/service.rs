@@ -14,6 +14,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::DbError;
 use ou_telemetry::exception::sha256_hex;
+use parking_lot::RwLock;
 use uuid::Uuid;
 
 use crate::agentic::LlmCompletionBackend;
@@ -30,6 +31,10 @@ use crate::notifications::{
     NoopAiNotificationSender,
 };
 use crate::prompt_text::omit_embedded_data_from_messages;
+use crate::run_queue::{
+    QueueingSkip, BUDGET_CHECK_FAILED, BUDGET_CHECK_FAILED_REASON, DAILY_BUDGET_EXHAUSTED,
+    PROJECT_DAILY_LIMIT_REACHED,
+};
 use crate::store::{
     is_unowned_global_provider, provider_for_chat, AiLogStore, LlmLogRecord, LlmLogStatus,
     LlmProviderRecord, LlmProviderStore, ProjectAiRow, ProjectAiStore,
@@ -230,6 +235,47 @@ pub trait ProjectLlm: Send + Sync + fmt::Debug {
         _alert_id: Option<Uuid>,
     ) -> Result<Option<String>, DbError> {
         Ok(None)
+    }
+
+    /// Why automatic AI work about `incident_id` or `alert_id` is not to be queued at all, if
+    /// it is not: the cost gates of Node's `InvestigationQueue.enqueue`.
+    /// - The lane's daily autonomous token budget is used up (`daily_budget_exhausted`).
+    /// - That budget cannot be read (`budget_check_failed`).
+    /// - The project has reached one of its own daily AI limits
+    ///   (`project_daily_limit_reached`). A limit that cannot be read stops nothing, because
+    ///   the model call still refuses past it.
+    ///
+    /// Without a budget to count, nothing is skipped.
+    async fn queueing_must_skip(
+        &self,
+        _project_id: Uuid,
+        _incident_id: Option<Uuid>,
+        _alert_id: Option<Uuid>,
+    ) -> Option<QueueingSkip> {
+        None
+    }
+}
+
+/// The project's AI service, handed to a part of the server that was built before it. The
+/// model hooks are registered before the AI service exists, so they hold this relay. It is
+/// empty until [`Self::set`].
+#[derive(Debug, Clone, Default)]
+pub struct ProjectLlmRelay(Arc<RwLock<Option<Arc<dyn ProjectLlm>>>>);
+
+impl ProjectLlmRelay {
+    /// An empty relay.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Hands over the AI service.
+    pub fn set(&self, llm: Arc<dyn ProjectLlm>) {
+        *self.0.write() = Some(llm);
+    }
+
+    /// The AI service, once it was handed over.
+    pub fn get(&self) -> Option<Arc<dyn ProjectLlm>> {
+        self.0.read().clone()
     }
 }
 
@@ -1095,6 +1141,50 @@ impl ProjectLlm for AiService {
             .reached_project_daily_limit(project_id, now)
             .await
             .map(|status| project_daily_limit_message(&status)))
+    }
+
+    async fn queueing_must_skip(
+        &self,
+        project_id: Uuid,
+        incident_id: Option<Uuid>,
+        alert_id: Option<Uuid>,
+    ) -> Option<QueueingSkip> {
+        let now = Utc::now();
+        match self
+            .usage
+            .autonomous_daily_budget_status(project_id, incident_id, alert_id, now)
+            .await
+        {
+            Ok(budget) if budget.exhausted => {
+                let kind = if incident_id.is_some() {
+                    RecordAiTokenLimitKind::Incident
+                } else {
+                    RecordAiTokenLimitKind::Alert
+                };
+                return Some(QueueingSkip {
+                    code: DAILY_BUDGET_EXHAUSTED,
+                    reason: record_ai_token_limit_run_error(kind, &budget),
+                });
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::error!(
+                    %project_id,
+                    %error,
+                    "AI: budget check failed, not enqueueing investigation"
+                );
+                return Some(QueueingSkip {
+                    code: BUDGET_CHECK_FAILED,
+                    reason: BUDGET_CHECK_FAILED_REASON.to_string(),
+                });
+            }
+        }
+        self.reached_project_daily_limit(project_id, now)
+            .await
+            .map(|status| QueueingSkip {
+                code: PROJECT_DAILY_LIMIT_REACHED,
+                reason: project_daily_limit_message(&status),
+            })
     }
 
     async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
