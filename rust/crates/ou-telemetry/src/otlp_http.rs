@@ -25,6 +25,7 @@ use crate::decompress::{
     DecompressError, MAX_DECOMPRESSED_OTLP_BODY_BYTES, MAX_OTLP_REQUEST_BYTES,
     MAX_ZSTD_WINDOW_BYTES, SUPPORTED_CONTENT_ENCODINGS,
 };
+use crate::discovery::Batch;
 use crate::entity_registry::{extract_registry_entities, reconcile_entities_in_pg};
 use crate::exception::{
     extract_exception_from_log_with_stored, extract_exceptions_with_fingerprints_from_span,
@@ -33,7 +34,7 @@ use crate::exception::{
 use crate::exception_store::{
     resolve_exception_items_in_pg, save_or_update_telemetry_exceptions_batch,
 };
-use crate::host_readings::run_batch_host_enrichment;
+use crate::host_readings::{run_batch_host_enrichment, scan_host_infra_stats_from_metrics};
 use crate::inventory::{self, LogInventoryBatch, MetricInventoryBatch};
 use crate::metric_catalog::MetricTypeEntry;
 use crate::otlp_codec::{
@@ -306,7 +307,7 @@ impl OtlpIngestService {
         project_id: &str,
         resource: Option<&OtlpResource>,
         filing: &RequestFiling<'_>,
-        pillar: TelemetryPillar,
+        batch: Batch,
         cfg: &ProjectPipelineConfig,
         now: DateTime<Utc>,
     ) -> Result<(RowMaterializeContext, ResolvedPrimaryEntity), IngestProcessError> {
@@ -315,7 +316,7 @@ impl OtlpIngestService {
         let attributes = resource.map_or(&[][..], |r| r.attributes.as_slice());
         let resolved = self
             .service_resolver
-            .resolve_primary_entity(project_id, attributes, filing, Some(pillar))
+            .resolve_primary_entity(project_id, attributes, filing, batch)
             .await?;
         let resource_stamps = self
             .service_resolver
@@ -358,7 +359,7 @@ impl OtlpIngestService {
             }
         }
         let retention_days = resolve_telemetry_retention_days(
-            pillar,
+            batch.signal,
             None,
             resolved.telemetry_retention_config.as_ref(),
             resolved.retain_telemetry_data_for_days,
@@ -423,7 +424,7 @@ impl OtlpIngestService {
                     project_id,
                     rl.resource.as_ref(),
                     &filing,
-                    TelemetryPillar::Logs,
+                    Batch::of(TelemetryPillar::Logs),
                     &cfg,
                     now,
                 )
@@ -579,7 +580,7 @@ impl OtlpIngestService {
                     project_id,
                     rs.resource.as_ref(),
                     &filing,
-                    TelemetryPillar::Traces,
+                    Batch::of(TelemetryPillar::Traces),
                     &cfg,
                     now,
                 )
@@ -719,7 +720,11 @@ impl OtlpIngestService {
                     project_id,
                     rm.resource.as_ref(),
                     &filing,
-                    TelemetryPillar::Metrics,
+                    Batch {
+                        signal: TelemetryPillar::Metrics,
+                        has_host_metrics: scan_host_infra_stats_from_metrics(&rm.scope_metrics)
+                            .has_infra_signal,
+                    },
                     &cfg,
                     now,
                 )
@@ -1056,7 +1061,7 @@ impl OtlpIngestService {
                     project_id,
                     rp.resource.as_ref(),
                     &filing,
-                    TelemetryPillar::Profiles,
+                    Batch::of(TelemetryPillar::Profiles),
                     &cfg,
                     now,
                 )

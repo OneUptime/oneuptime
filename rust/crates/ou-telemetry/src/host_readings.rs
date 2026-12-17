@@ -6,12 +6,13 @@
 //! OTLP metrics batch and persists them onto the project's `"Host"` PostgreSQL row
 //! using COALESCE-per-column semantics (never zeroing fields omitted by a batch).
 
+use crate::discovery::DiscoveredResource;
 use crate::otlp_codec::{
     AnyValue, KeyValue, NumberDataPoint, OtlpMetric, OtlpMetricData, ResourceMetrics, ScopeMetrics,
 };
 use crate::service_resolution::{
     extract_oneuptime_label_names, not_a_host_reason, rum_client_kind_of_resource,
-    NonServiceResourceKind, NonServiceResourceSpec, TelemetryServiceResolver,
+    NonServiceResourceKind, TelemetryServiceResolver,
 };
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
@@ -706,19 +707,19 @@ pub async fn run_batch_host_enrichment(
             continue;
         }
 
-        let spec = NonServiceResourceSpec {
-            kind: NonServiceResourceKind::Host,
-            identifier: &host_name,
-            rum_client_kind: None,
-            os_type: entry.os_type.as_deref(),
-            os_version: entry.os_version.as_deref(),
-            host_id: entry.host_id.as_deref(),
-            host_type: entry.host_type.as_deref(),
-            sdk_language: None,
-            agent_version: entry.agent_version.as_deref(),
-        };
+        let mut host = DiscoveredResource::new(NonServiceResourceKind::Host, host_name.as_str());
+        host.facts = [
+            ("osType", &entry.os_type),
+            ("osVersion", &entry.os_version),
+            ("hostId", &entry.host_id),
+            ("hostType", &entry.host_type),
+            ("agentVersion", &entry.agent_version),
+        ]
+        .into_iter()
+        .filter_map(|(column, value)| Some((column, value.clone()?)))
+        .collect();
         let Some(res) = resolver
-            .resolve_or_discover_resource(project_id, &spec)
+            .resolve_or_discover_resource(project_id, &host)
             .await
         else {
             continue;

@@ -29,8 +29,7 @@ pub struct ManagedPlatform {
     pub revision_attributes: &'static [&'static str],
 }
 
-const DEPLOYMENT_ENVIRONMENT: &[&str] =
-    &["deployment.environment.name", "deployment.environment"];
+const DEPLOYMENT_ENVIRONMENT: &[&str] = &["deployment.environment.name", "deployment.environment"];
 
 /// `MANAGED_CLOUD_PLATFORMS`.
 pub const MANAGED_PLATFORMS: [ManagedPlatform; 8] = [
@@ -454,7 +453,10 @@ mod tests {
             ("service.version", "2.3.1"),
             ("container.image.name", "registry.example.com/checkout"),
             ("container.image.tag", "2.3.1"),
-            ("cloud.resource_id", "arn:aws:ecs:us-east-1:123456789012:task/1"),
+            (
+                "cloud.resource_id",
+                "arn:aws:ecs:us-east-1:123456789012:task/1",
+            ),
         ]);
         let app = app_identity(ecs, &resource).ok_or("the app")?;
         assert_eq!(app.name, "checkout");
