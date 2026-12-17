@@ -29,7 +29,7 @@ fn severity_of(finding: &JsObject) -> OcsfSeverity {
         match read_number(finding, "Severity.Normalized") {
             None => OcsfSeverity::Unknown,
             Some(score) if score < 0.0 => OcsfSeverity::Unknown,
-            Some(score) if score == 0.0 => OcsfSeverity::Informational,
+            Some(0.0) => OcsfSeverity::Informational,
             Some(score) if score < 40.0 => OcsfSeverity::Low,
             Some(score) if score < 70.0 => OcsfSeverity::Medium,
             Some(score) if score < 90.0 => OcsfSeverity::High,
