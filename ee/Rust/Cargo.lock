@@ -3329,6 +3329,7 @@ dependencies = [
  "ou-db-ch",
  "ou-db-pg",
  "ou-notifications",
+ "ou-telemetry",
  "ou-workers",
  "serde_json",
  "sha2 0.10.9",
