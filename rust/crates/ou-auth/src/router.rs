@@ -6832,6 +6832,13 @@ fn is_mobile_sso_callback(
         || intent_val.is_some()
 }
 
+/// What a browser is shown when the server's provider vouches for an account whose address was
+/// never proved (Node's `GlobalSSO`/`GlobalOIDC`).
+const GLOBAL_SSO_EMAIL_NOT_VERIFIED_MESSAGE: &str = "Email is not verified. We have sent you an email with the verification link. Please do not forget to check spam.";
+
+/// The same for the phone app's sign-in.
+const GLOBAL_SSO_EMAIL_NOT_VERIFIED_MOBILE_MESSAGE: &str = "Your email is not verified. We have sent you a verification link - please check your inbox, and your spam folder.";
+
 fn sso_message_response(
     title: &str,
     message: &str,
@@ -7178,6 +7185,22 @@ async fn complete_global_sso_login(
                     is_mobile,
                 ));
             }
+            // An account whose address was never proved signs in once it is (Node's
+            // `GlobalSSO`/`GlobalOIDC`): it is sent its link again, and nothing is signed in.
+            if !u.is_email_verified {
+                send_verification_email(state, &u).await?;
+                let message = if is_mobile {
+                    GLOBAL_SSO_EMAIL_NOT_VERIFIED_MOBILE_MESSAGE
+                } else {
+                    GLOBAL_SSO_EMAIL_NOT_VERIFIED_MESSAGE
+                };
+                return Ok(sso_message_response(
+                    "Email not verified.",
+                    message,
+                    "email_not_verified",
+                    is_mobile,
+                ));
+            }
             u
         }
         None => {
@@ -7254,8 +7277,10 @@ async fn complete_global_sso_login(
         sign_in_again,
     };
     let device = extract_device_info(headers, None);
+    // A sign-in through the server's provider is an SSO sign-in (Node's `isGlobalLogin: false`):
+    // the SSO session lengths apply to it, and ending the sessions without SSO leaves it.
     let (session, access_token, mut cookies) =
-        issue_user_session(state, &user, true, headers, meta, device, Some(sign_in)).await?;
+        issue_user_session(state, &user, false, headers, meta, device, Some(sign_in)).await?;
     // As long as the server's lengths let an SSO sign-in last.
     let sso_lifetime = sso_sign_in_lifetime_in_seconds(state.session_lengths().await?.as_ref());
     let global_sso_token = JsonWebToken::sign_sso_token(
