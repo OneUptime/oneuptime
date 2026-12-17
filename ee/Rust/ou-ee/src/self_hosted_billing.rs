@@ -774,10 +774,10 @@ pub async fn run_self_hosted_usage_job(
             (config.marketplace(), Ok(reporter_for(config)))
         }
     };
-    let lease = lock
+    let asked = lock
         .acquire(SELF_HOSTED_USAGE_LOCK_KEY, SELF_HOSTED_USAGE_LOCK_TTL)
-        .await
-        .map_err(|e| MarketplaceError::Transient(format!("lock error: {e}")))?;
+        .await;
+    let lease = asked.map_err(|e| MarketplaceError::Transient(format!("lock error: {e}")))?;
     let Some(lease) = lease else {
         return Ok(SelfHostedUsageRunResult::Skipped(
             "Another run is reporting usage right now.".to_string(),
@@ -1533,6 +1533,145 @@ mod tests {
         assert_eq!(saved.unbilled_user_hours, 10);
         assert!(saved.pending_reports.is_empty());
         Ok(())
+    }
+
+    /// Every installation reports through `transport`.
+    fn through(
+        transport: &Arc<dyn SelfHostedUsageTransport>,
+    ) -> impl Fn(&SelfHostedMarketplaceConfig) -> Arc<dyn SelfHostedUsageTransport> + '_ {
+        move |_| Arc::clone(transport)
+    }
+
+    #[tokio::test]
+    async fn a_run_goes_on_after_an_accepted_report_and_stops_at_an_outage() {
+        ou_testkit::trace_everything();
+        let now = Utc::now();
+        let hour = hour_start_of(now);
+        let owed = |hours_ago: i64, users: u64| PendingUsageReport {
+            hour_start: hour - ChronoDuration::hours(hours_ago),
+            idempotency_key: format!("{hours_ago} hours ago"),
+            ..pending("2026-12-10T00:00:00Z", users, 0)
+        };
+        for (stopped_by, outcome) in [
+            (
+                SelfHostedUsageOutcome::Retry {
+                    detail: "HTTP 503".to_string(),
+                },
+                "retry",
+            ),
+            (
+                SelfHostedUsageOutcome::Setup {
+                    detail: "Not yet published".to_string(),
+                },
+                "setup",
+            ),
+        ] {
+            let mut state = SelfHostedUsageState::empty(CloudMarketplaceKind::Azure);
+            state.pending_reports = vec![owed(3, 2), owed(2, 3), owed(1, 4)];
+            let store = MemoryStore {
+                stored: Mutex::new(Some(StoredSelfHostedBilling {
+                    state: Some(state),
+                    instance_id: Some("inst".to_string()),
+                })),
+                ..MemoryStore::default()
+            };
+            let transport: Arc<dyn SelfHostedUsageTransport> =
+                Arc::new(Scripted(Mutex::new(vec![
+                    SelfHostedUsageOutcome::Accepted {
+                        report_id: "r-1".to_string(),
+                    },
+                    stopped_by,
+                ])));
+            let result = run_self_hosted_usage_job(
+                &SelfHostedMarketplaceSetup::Configured(azure_config()),
+                false,
+                &through(&transport),
+                &Lock {
+                    free: true,
+                    release_fails: false,
+                },
+                &store,
+                now,
+            )
+            .await;
+            assert_eq!(
+                result,
+                Ok(SelfHostedUsageRunResult::Ran {
+                    marketplace: CloudMarketplaceKind::Azure,
+                    users: 2,
+                    reports: vec![
+                        SentSelfHostedReport {
+                            hour_start: hour - ChronoDuration::hours(3),
+                            quantity: 2,
+                            outcome: "accepted"
+                        },
+                        SentSelfHostedReport {
+                            hour_start: hour - ChronoDuration::hours(2),
+                            quantity: 3,
+                            outcome
+                        },
+                    ],
+                    problems: Vec::new(),
+                    license_changed: true,
+                })
+            );
+            // What was not accepted is still owed.
+            let saved = store.saves.lock().last().cloned().unwrap_or_default();
+            assert_eq!(saved.pending_user_hours(), 7);
+        }
+    }
+
+    #[tokio::test]
+    async fn usage_is_kept_for_a_marketplace_that_cannot_be_asked_yet() {
+        ou_testkit::trace_everything();
+        // It was billed through AWS before.
+        let mut before = SelfHostedUsageState::empty(CloudMarketplaceKind::Aws);
+        before.pending_reports = vec![pending("2026-12-10T00:00:00Z", 5, 0)];
+        let store = MemoryStore {
+            stored: Mutex::new(Some(StoredSelfHostedBilling {
+                state: Some(before),
+                instance_id: None,
+            })),
+            ..MemoryStore::default()
+        };
+        let transport: Arc<dyn SelfHostedUsageTransport> =
+            Arc::new(Scripted(Mutex::new(Vec::new())));
+        let now = Utc::now();
+        let result = run_self_hosted_usage_job(
+            &SelfHostedMarketplaceSetup::Incomplete {
+                marketplace: Some(CloudMarketplaceKind::Azure),
+                problems: vec!["The plan is missing.".to_string()],
+            },
+            false,
+            &through(&transport),
+            &Lock {
+                free: true,
+                release_fails: false,
+            },
+            &store,
+            now,
+        )
+        .await;
+        assert_eq!(
+            result,
+            Ok(SelfHostedUsageRunResult::Ran {
+                marketplace: CloudMarketplaceKind::Azure,
+                users: 2,
+                reports: Vec::new(),
+                problems: vec!["The plan is missing.".to_string()],
+                license_changed: false,
+            })
+        );
+        let saved = store.saves.lock().last().cloned().unwrap_or_default();
+        assert_eq!(saved.marketplace, Some(CloudMarketplaceKind::Azure));
+        assert_eq!(saved.last_problem.as_deref(), Some("The plan is missing."));
+        assert_eq!(
+            saved.observed_hour,
+            Some(ObservedHour {
+                start: hour_start_of(now),
+                max_users: 2
+            })
+        );
     }
 
     #[tokio::test]

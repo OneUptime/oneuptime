@@ -20,6 +20,7 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
+use url::Position;
 
 /// How long any marketplace request may take (`DEFAULT_MARKETPLACE_HTTP_TIMEOUT_IN_MS`):
 /// a marketplace that takes a connection and never answers would otherwise hold
@@ -113,10 +114,13 @@ pub struct MarketplaceHttpResponse {
 pub async fn send_marketplace_request(
     request: reqwest::RequestBuilder,
 ) -> Result<MarketplaceHttpResponse, String> {
-    let response = request.send().await.map_err(|err| describe_error(&err))?;
-    let status = response.status().as_u16();
-    let body = response.text().await.map_err(|err| describe_error(&err))?;
-    Ok(MarketplaceHttpResponse { status, body })
+    let answer = async {
+        let response = request.send().await?;
+        let status = response.status().as_u16();
+        let body = response.text().await?;
+        Ok::<_, reqwest::Error>(MarketplaceHttpResponse { status, body })
+    };
+    answer.await.map_err(|err| describe_error(&err))
 }
 
 /// A transport error's words, with the cause reqwest keeps under its own.
@@ -225,15 +229,12 @@ pub async fn send_aws_json_request(
     now: DateTime<Utc>,
 ) -> Result<MarketplaceHttpResponse, String> {
     let parsed = url::Url::parse(url).map_err(|err| err.to_string())?;
-    let host = match (parsed.host_str(), parsed.port()) {
-        (Some(host), Some(port)) => format!("{host}:{port}"),
-        (Some(host), None) => host.to_string(),
-        (None, _) => return Err(format!("{url} names no host")),
-    };
+    // With its port, when that is not the protocol's own.
+    let host = &parsed[Position::BeforeHost..Position::AfterPort];
     let body = payload.to_string();
     let headers = sign_aws_request(&AwsSignInput {
         method: "POST",
-        host: &host,
+        host,
         path: parsed.path(),
         query: &[],
         headers: &[("Content-Type", content_type), ("X-Amz-Target", target)],
@@ -373,7 +374,9 @@ impl GoogleServiceAccountKey {
             signing_input.as_bytes(),
             &mut signature,
         );
-        signed.map_err(|_| "the service account's private key could not sign".to_string())?;
+        signed
+            .ok()
+            .ok_or("the service account's private key could not sign")?;
         Ok(format!(
             "{signing_input}.{}",
             URL_SAFE_NO_PAD.encode(signature)
@@ -603,16 +606,8 @@ impl GoogleCloudMarketplaceApi {
                 return Ok(token);
             }
         }
-        let assertion = self
-            .key
-            .assertion(&self.key.token_uri, now)
-            .map_err(|reason| {
-                MarketplaceApiError::new(
-                    format!("Could not get a Google access token: {reason}"),
-                    None,
-                    false,
-                )
-            })?;
+        let signed = self.key.assertion(&self.key.token_uri, now);
+        let assertion = signed.map_err(|reason| no_access_token(&reason, false))?;
         let form = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer")
             .append_pair("assertion", &assertion)
@@ -622,13 +617,8 @@ impl GoogleCloudMarketplaceApi {
             .post(&self.endpoints.token_url)
             .header("Content-Type", "application/x-www-form-urlencoded")
             .body(form);
-        let response = send_marketplace_request(request).await.map_err(|reason| {
-            MarketplaceApiError::new(
-                format!("Could not get a Google access token: {reason}"),
-                None,
-                true,
-            )
-        })?;
+        let sent = send_marketplace_request(request).await;
+        let response = sent.map_err(|reason| no_access_token(&reason, true))?;
         let answer = parse_json_object(&response.body);
         let access_token = answer
             .as_ref()
@@ -658,6 +648,15 @@ impl GoogleCloudMarketplaceApi {
         *self.token.lock() = Some((access_token.to_string(), expires_at_ms));
         Ok(access_token.to_string())
     }
+}
+
+/// Why Google was not asked: there is no access token to ask with.
+fn no_access_token(reason: &str, is_retryable: bool) -> MarketplaceApiError {
+    MarketplaceApiError::new(
+        format!("Could not get a Google access token: {reason}"),
+        None,
+        is_retryable,
+    )
 }
 
 /// A number as JavaScript's `Number(value)` reads a JSON number or numeric string.
@@ -773,6 +772,7 @@ mod tests {
         assert_eq!(read_aws_error_type(r#"{"__type":7}"#), "");
         assert_eq!(read_aws_error_type("not json"), "");
         assert_eq!(number_of(&json!("12")), Some(12.0));
+        assert_eq!(number_of(&json!(12.5)), Some(12.5));
         assert_eq!(number_of(&json!(true)), None);
     }
 
