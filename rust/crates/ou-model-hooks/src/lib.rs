@@ -24,6 +24,7 @@ pub mod cloud_cost_report;
 pub mod custom_role_sync;
 pub mod dashboard;
 pub mod data_alert;
+pub mod data_pipeline_owner_rules;
 pub mod deps;
 pub mod email_rollup;
 pub mod feed;
@@ -36,6 +37,7 @@ pub mod label_and_owner_rules;
 pub mod label_deletes;
 pub mod line_items;
 pub mod metric_type;
+pub mod monitor_owner_feeds;
 pub mod monitor_probe;
 pub mod monitor_steps_identity;
 pub mod notification_logs;
@@ -348,6 +350,7 @@ pub fn register_model_hooks(
     wave4_defaults_and_checks::register_wave4_hooks(registry, deps)?;
     resource_defaults::register_subscriber_notification_hooks(registry)?;
     owner_feeds::register_owner_feed_hooks(registry, deps)?;
+    data_pipeline_owner_rules::register_data_pipeline_hooks(registry)?;
     Ok(())
 }
 
@@ -443,6 +446,7 @@ mod tests {
         tables.extend(wave4_defaults_and_checks::WAVE4_HOOK_TABLES);
         tables.extend(resource_defaults::SUBSCRIBER_NOTIFICATION_HOOK_TABLES);
         tables.extend(owner_feeds::owner_hook_tables());
+        tables.extend(data_pipeline_owner_rules::DATA_PIPELINE_HOOK_TABLES);
         tables.sort_unstable();
         tables.dedup();
         assert_eq!(registry.table_names(), tables);

@@ -644,13 +644,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Recorded in the audit log the labels the project's label rules attached to a newly found table.",
     },
     NotPortedHook {
-        table: "DataPipeline",
-        when: &[When::Create],
-        gap: Gap::NotRun,
-        issue: 14522,
-        missing: "Assigned a new pipeline's owners from the project's data pipeline owner rules.",
-    },
-    NotPortedHook {
         table: "DataSecurityIssuePullRequest",
         when: &[When::Create, When::Delete],
         gap: Gap::NotRun,
@@ -705,13 +698,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14853,
         missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the episode's notification rules ask for, posted its Created card, state changes, incidents added and removed, notes and owners there, invited its owners, roles and the people paged, and archived them once it was resolved.",
-    },
-    NotPortedHook {
-        table: "IncidentEpisodeRoleMember",
-        when: &[When::Create, When::Update, When::Delete, When::Read],
-        gap: Gap::Partial,
-        issue: 14522,
-        missing: "Copied role assignments onto the episode's incidents, refused duplicates on reassign, and invited members to the episode's chat channels.",
     },
     NotPortedHook {
         table: "IncomingCallLogItem",
@@ -775,20 +761,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14853,
         missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the monitor's notification rules ask for, and posted there when it was created, changed or moved to another status.",
-    },
-    NotPortedHook {
-        table: "MonitorOwnerTeam",
-        when: &[When::Create, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14522,
-        missing: "Wrote monitor feed entries when a team was added to or removed from its owners, and invited the team to the monitor's chat channels.",
-    },
-    NotPortedHook {
-        table: "MonitorOwnerUser",
-        when: &[When::Create, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14522,
-        missing: "Wrote monitor feed entries, posted to Slack and Teams, when owners were added or removed, and invited a new owner into the monitor's workspace channels.",
     },
     NotPortedHook {
         table: "NetworkAddressName",
