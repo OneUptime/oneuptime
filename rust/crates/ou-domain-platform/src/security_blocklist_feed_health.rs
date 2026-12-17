@@ -1,9 +1,9 @@
 //! Whether each firewall still reads its blocklist feed (`SecurityBlocklist:CheckFeedsAreRead`),
 //! as Node's `SecurityBlocklist/SecurityBlocklistFeedHealth.ts` checks it (#10345).
 //!
-//! Every few minutes, for each feed a firewall has fetched: how often it usually fetches it -
-//! the median gap between its latest fetches, kept on the feed for its page and the Blocklist's
-//! - and whether it has stopped: no fetch for three times that, and never sooner than a block's
+//! Every few minutes, for each feed a firewall has fetched: how often it usually fetches it (the
+//! median gap between its latest fetches, kept on the feed for its page and the Blocklist's),
+//! and whether it has stopped: no fetch for three times that, and never sooner than a block's
 //! confirmation lasts (ten minutes). Until it reads the feed again its blocks are not enforced
 //! there.
 //!

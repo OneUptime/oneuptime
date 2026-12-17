@@ -27,6 +27,7 @@ use ou_db_pg::PgService;
 use ou_markdown::FeedMarkdown;
 use ou_model_hooks::feed::{RED_500, YELLOW_500};
 use sqlx::{PgPool, Row};
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -648,12 +649,9 @@ async fn check_case(
     now: DateTime<Utc>,
     values_by_project: &mut HashMap<Uuid, CaseValues>,
 ) -> Result<u64, String> {
-    if !values_by_project.contains_key(&case.project_id) {
-        let values = CaseValues::read(pool, case.project_id).await?;
-        values_by_project.insert(case.project_id, values);
-    }
-    let Some(values) = values_by_project.get(&case.project_id) else {
-        return Ok(0);
+    let values = match values_by_project.entry(case.project_id) {
+        Entry::Occupied(read) => read.into_mut(),
+        Entry::Vacant(unread) => unread.insert(CaseValues::read(pool, case.project_id).await?),
     };
     let priority = PriorityTargets::of(values.priority(case.priority_id));
     let is_closed = case.moments.closed_at.is_some() || values.is_closed(case.status_id);
