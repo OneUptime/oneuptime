@@ -10,9 +10,10 @@
 
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::LocalCacheBackend;
+use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{
     format_clickhouse_datetime, format_clickhouse_datetime64, ChParamType, ClickHouseClient,
-    ClickHouseConfig, QuerySettings, Statement,
+    QuerySettings, Statement,
 };
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
@@ -29,57 +30,10 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const SECRET: &str = "log-scan-test-encryption-secret-0123456789abcdef";
 
-/// The log and security events tables alone, as the baseline makes them, on a database of the
-/// test's own: the scan reads and writes no other.
+/// The log and security events tables alone, as the baseline makes them: the scan reads and
+/// writes no other.
 async fn fresh_clickhouse() -> TestResult<Option<(TestClickHouseDatabase, ClickHouseClient)>> {
-    let Some(db) = TestClickHouseDatabase::reserve()? else {
-        return Ok(None);
-    };
-    let server = db.server();
-    let mut config = ClickHouseConfig::new(&server.base_url);
-    config.database = db.database().to_string();
-    config.username = server.username.clone();
-    config.password = server.password.clone();
-    let client = ClickHouseClient::new(config)?;
-    client
-        .execute_on_server(&format!(
-            "CREATE DATABASE IF NOT EXISTS `{}`",
-            db.database()
-        ))
-        .await?;
-    client
-        .execute(
-            "CREATE TABLE IF NOT EXISTS LogItemV3 (
-                `projectId` String, `primaryEntityId` String, `primaryEntityType` Nullable(String),
-                `time` DateTime64(9), `timeUnixNano` UInt64, `severityText` String,
-                `severityNumber` Int32, `attributes` Map(String, String),
-                `traceId` Nullable(String), `spanId` Nullable(String), `sessionId` String,
-                `body` Nullable(String), `retentionDate` DateTime, `_id` String, `createdAt` DateTime
-            ) ENGINE = MergeTree() ORDER BY (projectId, time, primaryEntityId)",
-        )
-        .await?;
-    client
-        .execute(
-            "CREATE TABLE IF NOT EXISTS SecurityEventItemV1 (
-                `projectId` String, `primaryEntityId` String, `primaryEntityType` Nullable(String),
-                `time` DateTime64(9), `eventUid` String, `categoryUid` Int32, `categoryName` String,
-                `classUid` Int32, `className` String, `activityName` String, `severityId` Int32,
-                `severityName` String, `statusName` String, `message` String, `vendorName` String,
-                `productName` String, `ruleId` String, `ruleName` String,
-                `mitreTactics` Array(String), `mitreTechniques` Array(String),
-                `principalUser` String, `principalHost` String, `principalIp` String,
-                `principalProcess` String, `processName` String, `processPath` String,
-                `processCommandLine` String, `parentProcessName` String, `parentProcessPath` String,
-                `parentProcessCommandLine` String, `targetUser` String, `targetHost` String,
-                `targetIp` String, `targetPort` Int32, `targetResource` String,
-                `observables` Array(String), `traceId` String, `spanId` String,
-                `sessionId` String, `requestOutcome` String, `attributes` Map(String, String),
-                `attributeKeys` Array(String) DEFAULT mapKeys(attributes),
-                `retentionDate` DateTime, `_id` String, `createdAt` DateTime
-            ) ENGINE = MergeTree() ORDER BY (projectId, time, primaryEntityId)",
-        )
-        .await?;
-    Ok(Some((db, client)))
+    Ok(fresh_clickhouse_tables(&["LogItemV3", "SecurityEventItemV1"]).await?)
 }
 
 async fn seed_project(pool: &PgPool) -> TestResult<Uuid> {

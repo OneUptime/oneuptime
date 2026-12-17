@@ -30,6 +30,7 @@ pub mod json;
 pub mod kubernetes_audit;
 pub mod leef;
 pub mod log_line;
+pub mod log_line_check;
 pub mod ocsf;
 pub mod palo_alto;
 pub mod request_outcome;

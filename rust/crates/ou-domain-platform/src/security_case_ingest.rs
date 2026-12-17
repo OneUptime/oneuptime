@@ -30,7 +30,6 @@ use crate::security_signals::entities::{
 use crate::security_signals::matched_events::{
     keep_matched_events, read_matched_events, MatchedEvents,
 };
-use crate::security_signals::mitre::{normalize_mitre_ids, MitreIdKind};
 use crate::security_signals::{
     cut_short_detection_text, has_taken_firing, security_case_grouping_key, take_firing,
     worse_severity,
@@ -39,6 +38,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_db_pg::{CreateBy, InteractionProps, PgRow, PgService};
 use ou_markdown::FeedMarkdown;
+use ou_security::mitre::{normalize_mitre_ids, MitreIdKind};
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};

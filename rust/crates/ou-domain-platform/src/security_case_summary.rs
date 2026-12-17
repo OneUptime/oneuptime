@@ -2,8 +2,8 @@
 //! posts and a playbook's messages say of it, whatever people wrote kept as text.
 
 use crate::security_signals::entities::SecurityEntity;
-use crate::security_signals::mitre::describe_mitre_id;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_security::mitre::describe_mitre_id;
 
 /// At most this many entities are listed.
 const SUMMARY_ENTITY_LIMIT: usize = 10;

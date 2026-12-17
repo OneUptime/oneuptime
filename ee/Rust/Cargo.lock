@@ -2510,6 +2510,7 @@ dependencies = [
  "ou-sandbox",
  "ou-schema-ir",
  "ou-security",
+ "ou-security-rules",
  "ou-telemetry",
  "ou-tz",
  "ou-wire",
@@ -2727,6 +2728,7 @@ dependencies = [
  "ou-monitor",
  "ou-runtime",
  "ou-security",
+ "ou-security-rules",
  "ou-telemetry",
  "parking_lot",
  "percent-encoding",
@@ -3170,6 +3172,22 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "yaml-rust2",
+]
+
+[[package]]
+name = "ou-security-rules"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "ou-jobs",
+ "ou-security",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

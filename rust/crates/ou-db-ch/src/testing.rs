@@ -40,6 +40,45 @@ pub async fn fresh_clickhouse(
     with_baseline(TestClickHouseDatabase::reserve()?).await
 }
 
+/// A database of the test's own holding only `tables` of the embedded baseline, each with the
+/// storage table behind it, and a client of it; `None` to skip. For a test that reads and writes
+/// a few tables: made in a moment, where the whole baseline takes a loaded server minutes.
+pub async fn fresh_clickhouse_tables(
+    tables: &[&str],
+) -> Result<Option<(TestClickHouseDatabase, ClickHouseClient)>, TestingError> {
+    let Some(db) = TestClickHouseDatabase::reserve()? else {
+        return Ok(None);
+    };
+    let client = client_for(&db)?;
+    let target = ClusterTarget::new(db.database(), TEST_CLUSTER, None)?;
+    client
+        .execute_on_server(&format!(
+            "CREATE DATABASE IF NOT EXISTS {} ON CLUSTER '{TEST_CLUSTER}'",
+            db.database()
+        ))
+        .await?;
+    let baseline = ClickHouseBaseline::embedded()?;
+    for table in tables {
+        // The storage table first: the Distributed one reads its columns.
+        let storage = format!("{table}Local");
+        let mut objects: Vec<_> = baseline
+            .objects()
+            .iter()
+            .filter(|object| object.name() == storage || object.name() == *table)
+            .collect();
+        objects.sort_by_key(|object| object.name() != storage);
+        if objects.is_empty() {
+            return Err(
+                ClickHouseError::Schema(format!("the baseline has no table {table}")).into(),
+            );
+        }
+        for object in objects {
+            client.execute_on_server(&target.render(object)).await?;
+        }
+    }
+    Ok(Some((db, client)))
+}
+
 /// `db`, if there is one, holding the embedded baseline, and a client of it.
 pub async fn with_baseline(
     db: Option<TestClickHouseDatabase>,
@@ -74,6 +113,24 @@ mod tests {
     #[tokio::test]
     async fn without_a_server_there_is_no_database() -> Result<(), TestingError> {
         assert!(with_baseline(None).await?.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_test_gets_the_tables_it_names_and_no_other() -> Result<(), TestingError> {
+        let (db, client) = ou_testkit::or_skip!(fresh_clickhouse_tables(&["LogItemV3"]).await?);
+        let tables = client
+            .execute(&format!(
+                "SELECT name FROM system.tables WHERE database = '{}' ORDER BY name",
+                db.database()
+            ))
+            .await?;
+        assert_eq!(
+            tables.split_whitespace().collect::<Vec<_>>(),
+            ["LogItemV3", "LogItemV3Local"]
+        );
+        let missing = fresh_clickhouse_tables(&["NoSuchTable"]).await;
+        assert!(missing.is_err_and(|e| e.to_string().contains("NoSuchTable")));
         Ok(())
     }
 
