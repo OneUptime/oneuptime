@@ -529,8 +529,8 @@ impl DomainJobExecutor for NoRustExecutor {
 /// tag or per owner team, its cloud savings make changes in customers' clouds
 /// (stops, resizes, clean-ups), its cloud tag watch catches the resources missing a required
 /// tag and tells their people, it publishes the telemetry ingestion budgets as metrics, its
-/// custom domains' certificate jobs check CNAME records, order, re-order and renew
-/// certificates from the ACME server and tell the domains' owners
+/// certificate jobs check custom domains' CNAME records, order, re-order and renew their
+/// certificates and `HOST`'s from the ACME server and tell the domains' owners
 /// (`ou_domain_core::custom_domain_certificates`, with the server's ACME client),
 /// its network jobs roll sites up, import and age out what discovery found and provision
 /// alert policies' monitors through the services' hooks,
@@ -560,6 +560,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "Cloud:WatchCloudTags",
     "CloudSavings:RunOffHoursSchedules",
     "CloudSavings:StepActions",
+    "CoreSSL:EnsurePrimaryHostCertificate",
     "DashboardCerts:CheckOrderStatus",
     "DashboardCerts:CheckSslProvisioningStatus",
     "DashboardCerts:OrderSSL",
