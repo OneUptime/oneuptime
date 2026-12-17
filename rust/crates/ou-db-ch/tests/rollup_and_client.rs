@@ -2061,6 +2061,37 @@ async fn flush_wal_preserves_records_appended_concurrently_during_network_io(
     Ok(())
 }
 
+/// An insert names a table, with its database or without: text that says more is refused before a
+/// request is sent.
+#[tokio::test]
+async fn an_insert_names_one_table() -> Result<(), Box<dyn std::error::Error>> {
+    // Nothing listens there: a request sent is a connection refused.
+    let client = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+    for table in [
+        "",
+        "LogItemV3 (body) VALUES",
+        "LogItemV3 SELECT * FROM LogItemV3 --",
+        "LogItemV3;DROP",
+        "db.LogItemV3.more",
+        "db.",
+        "`LogItemV3`",
+    ] {
+        let refused = client.insert_json_each_row_bytes(table, b"{}\n").await;
+        assert!(
+            matches!(refused, Err(ClickHouseError::BadQuery(_))),
+            "{table}: {refused:?}"
+        );
+    }
+    for table in ["LogItemV3", "oneuptime.LogItemV3"] {
+        let sent = client.insert_json_each_row_bytes(table, b"{}\n").await;
+        assert!(
+            matches!(sent, Err(ref err) if !matches!(err, ClickHouseError::BadQuery(_))),
+            "{table}: {sent:?}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn flush_wal_dead_letters_4xx_poison_batches_compacts_per_segment_and_sends_insert_settings(
 ) -> Result<(), Box<dyn std::error::Error>> {
