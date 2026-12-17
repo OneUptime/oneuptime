@@ -39211,8 +39211,6 @@
   "Read documentation for using JavaScript expressions here.": "مستندات استفاده از عبارت‌های JavaScript را اینجا بخوانید.",
   "Read each store's settings and who can reach it, and run the checks.": "تنظیمات هر مخزن و اینکه چه کسی به آن دسترسی دارد خوانده و بررسی‌ها اجرا شود.",
   "Read every": "بازه خواندن",
-  "Read every 15 minutes, Cursor every hour. Usage and cost arrive in Usage, under Provider accounts, and a budget can count them.": "هر ۱۵ دقیقه خوانده می‌شود، Cursor هر ساعت. مصرف و هزینه در مصرف، زیر حساب‌های ارائه‌دهنده می‌رسند و یک بودجه می‌تواند آن‌ها را بشمارد.",
-  "Read every 15 minutes. Each answer arrives as an AI call of the person who asked, in Conversations.": "هر ۱۵ دقیقه خوانده می‌شود. هر پاسخ به‌صورت یک فراخوانی هوش مصنوعیِ فرد پرسشگر در گفتگوها می‌رسد.",
   "Read every {{count}} days": "هر {{count}} روز خوانده می‌شود",
   "Read every {{count}} days_one": "هر روز خوانده می‌شود",
   "Read every {{count}} hours": "هر {{count}} ساعت خوانده می‌شود",
@@ -58942,7 +58940,6 @@
   "What does this runbook do, step by step?": "این رانبوک گام‌به‌گام چه کاری انجام می‌دهد؟",
   "What does this step do?": "این گام چه کاری انجام می‌دهد؟",
   "What each OneUptime AI feature in Data Security sends a model, and what it never sends.": "آنچه هر قابلیت OneUptime AI در امنیت داده برای یک مدل ارسال می‌کند، و آنچه هرگز ارسال نمی‌کند.",
-  "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "مصرف و هزینه هر حساب بر اساس روز، مدل، پروژه، کلید و شخص. یک کلید و یک کلیک، بدون کد. مصرف در مصرف، زیر حساب‌های ارائه‌دهنده می‌رسد.",
   "What each automatic response policy did about an address: challenged or blocked it (or, in its trial run, would have), or a guardrail spared it - and how long the block took.": "هر سیاست پاسخ خودکار با یک نشانی چه کرد: آن را با چالش روبه‌رو یا مسدود کرد (یا در دوره آزمایشی چنین می‌کرد)، یا حفاظی از آن گذشت - و مسدودسازی چقدر طول کشید.",
   "What each connected cloud account cost: one figure per day, service, Region and, where the cloud reports it, resource, from AWS Cost Explorer, Azure Cost Management or a Google Cloud billing export. Each is kept billed (cost, before credits and refunds), amortized (amortizedCost, commitment fees spread over what they cover) and net (netCost, less credits, refunds and discounts), in the currency it is billed in, and in US dollars as the cloud converted it (costInUsd, amortizedCostInUsd, netCostInUsd; 0 where the cloud gave none). Query sums through /aggregate.": "هزینهٔ هر حساب ابری متصل: یک رقم برای هر روز، سرویس، منطقه و، جایی که ابر گزارش می‌دهد، منبع، از AWS Cost Explorer، Azure Cost Management یا یک خروجی صورت‌حساب Google Cloud. هر رقم صورت‌حساب‌شده (cost، پیش از اعتبارها و بازپرداخت‌ها)، مستهلک‌شده (amortizedCost، کارمزد تعهد پخش‌شده روی آنچه پوشش می‌دهد) و خالص (netCost، منهای اعتبارها، بازپرداخت‌ها و تخفیف‌ها) نگه داشته می‌شود، به ارز صورت‌حساب و به دلار آمریکا همان‌طور که ابر تبدیلش کرده است (costInUsd، amortizedCostInUsd، netCostInUsd؛ 0 جایی که ابر چیزی نداده است). مجموع‌ها را از طریق /aggregate بپرسید.",
   "What each group was charged, with its share of shared costs, against the period before.": "آنچه به حساب هر گروه گذاشته شد، با سهمش از هزینه‌های مشترک، در مقایسه با دورهٔ قبل.",
@@ -59540,7 +59537,6 @@
   "What your people ask Claude Enterprise or Microsoft 365 Copilot, by person.": "آنچه افراد شما از Claude Enterprise یا Microsoft 365 Copilot می‌پرسند، بر اساس شخص.",
   "What your people ask Claude on claude.ai.": "آنچه افراد شما در claude.ai از Claude می‌پرسند.",
   "What your people ask Copilot in Teams, Outlook, Word and Copilot Chat.": "آنچه افراد شما در Teams، Outlook، Word و Copilot Chat از Copilot می‌پرسند.",
-  "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "آنچه افراد شما از ابزارهای هوش مصنوعی که شرکتتان هزینه‌اش را می‌پردازد می‌پرسند، به‌صورت گفتگو بر اساس شخص. فقط مالکان پروژه و مدیران پروژه می‌توانند آن‌ها را بخوانند، مگر اینکه گزینه دیگری انتخاب کنید.",
   "What your project blocks: why, until when, and where each block is enforced.": "آنچه پروژه شما مسدود می‌کند: چرا، تا کی، و هر مسدودسازی کجا اعمال می‌شود.",
   "What your services are logging in {{range}} — and what is going wrong.": "آنچه سرویس‌های شما در {{range}} لاگ می‌کنند — و آنچه درست کار نمی‌کند.",
   "What your services are reporting in the selected time range.": "آنچه سرویس‌های شما در بازه زمانی انتخاب‌شده گزارش می‌کنند.",
@@ -70254,5 +70250,11 @@
   "Reminder": "یادآوری",
   "Sent Once Key": "کلید ارسال یک‌باره",
   "Sent To": "ارسال‌شده به",
-  "The emails an enterprise license's customer was sent, and what they did on their license page.": "ایمیل‌هایی که برای مشتری یک پروانهٔ سازمانی فرستاده شده و کارهایی که در صفحهٔ پروانهٔ خود انجام داده است."
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "ایمیل‌هایی که برای مشتری یک پروانهٔ سازمانی فرستاده شده و کارهایی که در صفحهٔ پروانهٔ خود انجام داده است.",
+  "Not counted on this server yet": "هنوز در این سرور شمرده نمی‌شود",
+  "This server does not read company AI tools yet, so no conversation arrives from these tools.": "این سرور هنوز ابزارهای هوش مصنوعی شرکت را نمی‌خواند، پس هیچ گفتگویی از این ابزارها نمی‌رسد.",
+  "This server does not read provider accounts yet, so no usage or cost arrives from these accounts.": "این سرور هنوز حساب‌های ارائه‌دهنده را نمی‌خواند، پس هیچ مصرف یا هزینه‌ای از این حساب‌ها نمی‌رسد.",
+  "What each account used and what it cost, by day, model, project, key and person. This server does not read provider accounts yet, so nothing arrives from an account connected here.": "مصرف و هزینه هر حساب بر اساس روز، مدل، پروژه، کلید و شخص. این سرور هنوز حساب‌های ارائه‌دهنده را نمی‌خواند، پس از حسابی که اینجا متصل شود چیزی نمی‌رسد.",
+  "What your connected accounts were billed. Not counted on this server yet.": "آنچه برای حساب‌های متصل شما صورت‌حساب شده است. هنوز در این سرور شمرده نمی‌شود.",
+  "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise. No AI tool is read on this server yet.": "آنچه افراد شما از ابزارهای هوش مصنوعی که شرکتتان هزینه‌اش را می‌پردازد می‌پرسند، به‌صورت گفتگو بر اساس شخص. فقط مالکان پروژه و مدیران پروژه می‌توانند آن‌ها را بخوانند، مگر اینکه گزینه دیگری انتخاب کنید. این سرور هنوز هیچ ابزار هوش مصنوعی را نمی‌خواند."
 }

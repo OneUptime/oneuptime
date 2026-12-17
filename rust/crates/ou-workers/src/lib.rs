@@ -44,6 +44,7 @@ pub mod executors {
     pub mod incidents;
     pub mod instance_capacity;
     pub mod instance_health_notification;
+    pub mod llm_budgets;
     pub mod monitors;
     pub mod on_call;
     pub mod owner_added;
