@@ -103,7 +103,7 @@ mod tests {
             UserTenantAccessPermission {
                 permissions: permissions
                     .iter()
-                    .map(|permission| UserPermission::allow(permission))
+                    .map(|permission| UserPermission::allow(*permission))
                     .collect(),
                 ..UserTenantAccessPermission::default()
             },
