@@ -3,8 +3,9 @@
 //!   `ai_activity_logs`, `user_readiness`).
 //! - `LiveNotificationDispatcher` (`dispatch_page`, `dispatch_setup_reminder`,
 //!   `refresh_holiday_calendar` over a live local HTTP ICS endpoint + SSRF policy).
-//! - `LiveAiDraftProvider` (`generate_postmortem`, `generate_note`,
-//!   `summarize_call_transcript`, `start_code_task` against live PostgreSQL).
+//! - `LiveAiDraftProvider` (`generate_draft`, `summarize_call_transcript`, `start_code_task`
+//!   against live PostgreSQL; the "Generate with AI" routes, over a record's timeline and
+//!   notes, are `ai_drafts_pg.rs`').
 //! - `ServerProducts` enforcement via `GlobalConfig.serverProducts` toggling `"incidents"`,
 //!   `"alerts"`, and `"on-call"` across real Axum HTTP routes.
 
@@ -23,8 +24,8 @@ use ou_ai::{
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
-    DbError, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserGlobalAccessPermission,
-    UserPermission, UserTenantAccessPermission,
+    DbError, InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_incidents::escalation::{
     ExecutionLogRecord, ExecutionLogTimelineRecord, OnCallDutyPolicyStatus, TriggeredRecordKind,
@@ -39,12 +40,12 @@ use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::schedule_math::HolidayDates;
 use ou_domain_incidents::state::{
     AffectedResourceEntry, AiActivityLogEntry, AiDraftProvider, AlertRecord, CallSummaryStatus,
-    DomainError, HolidayCalendarRecord, IncidentRecord, IncidentVideoCallRecord,
-    IncidentsDomainState, IncidentsSharedParts, IncidentsStore, ManualClock,
-    NotificationDispatcher, OnCallPolicyRecord, OnCallStore, PostmortemActionItemRecord,
-    PrivacyScope, ProjectRecord, ProviderTranscriptResult, ReadinessMethodRecord,
-    ReferenceTranscriptProvider, StateDefinition, StateTimelineRecordKind, StoredUserOverride,
-    TranscriptProvider, UserReadinessProfile, WhoWasToldEntry,
+    DomainError, DraftKind, DraftRequest, HolidayCalendarRecord, IncidentRecord,
+    IncidentVideoCallRecord, IncidentsDomainState, IncidentsSharedParts, IncidentsStore,
+    ManualClock, NoteAudience, NotificationDispatcher, OnCallPolicyRecord, OnCallStore,
+    PostmortemActionItemRecord, PrivacyScope, ProjectRecord, ProviderTranscriptResult,
+    ReadinessMethodRecord, ReferenceTranscriptProvider, StateDefinition, StateTimelineRecordKind,
+    StoredUserOverride, TranscriptProvider, UserReadinessProfile, WhoWasToldEntry,
 };
 use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_domain_incidents::{build_router, LiveAiDraftProvider, PgTranscriptProvider};
@@ -1322,18 +1323,35 @@ async fn live_ai_draft_provider_calls_llm_and_queues_code_task_in_pg() -> TestRe
     ));
     let provider = LiveAiDraftProvider::new(llm.clone(), pool.clone());
 
-    // 1. generate_postmortem
+    // 1. A postmortem draft of the seeded incident.
+    let draft_of = |kind: DraftKind, template: Option<&str>| DraftRequest {
+        project_id: PROJ.to_string(),
+        kind,
+        record_id: INC_1.to_string(),
+        record_title: "API Outage".to_string(),
+        template: template.map(str::to_string),
+        reader: InteractionProps::root(),
+    };
     let pm = provider
-        .generate_postmortem(PROJ, "API Outage", Some("## Root Cause"))
+        .generate_draft(&draft_of(
+            DraftKind::IncidentPostmortem,
+            Some("## Root Cause"),
+        ))
         .await?;
     assert_eq!(pm, "Generated draft");
 
-    // 2. generate_note (public and internal)
+    // 2. Its notes (public and internal).
     let _ = provider
-        .generate_note(PROJ, "API Outage", "public", None)
+        .generate_draft(&draft_of(
+            DraftKind::IncidentNote(NoteAudience::Public),
+            None,
+        ))
         .await?;
     let _ = provider
-        .generate_note(PROJ, "API Outage", "internal", Some("## Next Steps"))
+        .generate_draft(&draft_of(
+            DraftKind::IncidentNote(NoteAudience::Internal),
+            Some("## Next Steps"),
+        ))
         .await?;
 
     // 3. summarize_call_transcript (with video call in PG so incident_id is attached):
@@ -1427,6 +1445,13 @@ async fn live_ai_draft_provider_calls_llm_and_queues_code_task_in_pg() -> TestRe
         );
         assert_eq!(reqs[0].request_retries, Some(0));
         assert!(!reqs[0].store_content_previews);
+        assert_eq!(reqs[0].incident_id, Some(Uuid::parse_str(INC_1)?));
+        assert!(reqs[0].messages[0]
+            .content
+            .ends_with("TEMPLATE TO FILL (use this exact structure):\n\n## Root Cause"));
+        assert!(reqs[0].messages[1]
+            .content
+            .contains("**Title:** API Outage\n\n**Description:** Elevated 500s\n\n**Severity:** Critical Incident\n\n**Current State:** Investigating"));
 
         assert_eq!(reqs[1].feature, AI_INCIDENT_PUBLIC_NOTE_FEATURE);
         assert_eq!(reqs[1].max_tokens, Some(4096));
@@ -2241,12 +2266,15 @@ async fn live_postgres_pager_delayed_rules_claims_fallback_and_stuck_timelines()
     .execute(&pool)
     .await?;
 
-    let settled = ou_domain_incidents::policy_runs::user_on_call_pending::settle_stuck_user_on_call_timelines(
-        &pool,
-        Utc::now(),
-    )
-    .await?;
-    assert_eq!(settled, 1);
+    let settled =
+        ou_domain_incidents::policy_runs::user_on_call_pending::run_stuck_notification_check(
+            &svc,
+            &pool,
+            Utc::now(),
+        )
+        .await?;
+    assert_eq!(settled.within_the_look_back.settled, 1);
+    assert_eq!(settled.before_the_look_back.settled, 0);
     let (st, msg, ver): (String, String, i32) = sqlx::query_as(
         r#"SELECT "status", "statusMessage", "version" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#,
     )

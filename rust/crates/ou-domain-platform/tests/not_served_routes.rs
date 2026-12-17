@@ -26,8 +26,8 @@ use ou_domain_platform::security_data::{
 };
 use ou_domain_platform::service_map_details::SERVICE_NAMES_READ;
 use ou_domain_platform::workspace_routes::{
-    ASK_TO_CONNECT_NOT_SERVED, ASK_TO_CONNECT_PERMISSION_MESSAGE, UNKNOWN_WORKSPACE,
-    USER_GROUPS_NOT_SERVED, USER_GROUP_PERMISSION_MESSAGE,
+    ASK_TO_CONNECT_PERMISSION_MESSAGE, UNKNOWN_WORKSPACE, USER_GROUPS_NOT_SERVED,
+    USER_GROUP_PERMISSION_MESSAGE,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -85,6 +85,15 @@ fn sent(status: StatusCode, message: &str) -> Answer {
 /// here answers a caller Node would let through.
 fn not_served(message: &str) -> Answer {
     thrown(StatusCode::BAD_REQUEST, message)
+}
+
+/// What asking a project's members to connect is refused with while the
+/// project is not connected to the workspace (`WorkspaceAskToConnect.start`).
+fn not_connected(workspace: &str) -> Answer {
+    thrown(
+        StatusCode::BAD_REQUEST,
+        &format!("{workspace} is not connected to this project. Connect it first."),
+    )
 }
 
 /// `UserMiddleware.requireUserAuthentication`'s refusal of no one.
@@ -1251,62 +1260,20 @@ async fn the_maintenance_routes_refuse_as_node_then_as_not_served() -> TestResul
     let router = common::router(state);
     let who = callers();
 
-    let routes = vec![
-        Route::post(format!(
-            "/api/scheduled-maintenance/generate-note-from-ai/{}",
-            Uuid::new_v4()
-        ))
-        .answers(
-            not_served(
-                "Drafting a note with OneUptime AI is not served by this OneUptime server yet.",
-            ),
-            sign_in_required(),
-            thrown(
-                StatusCode::BAD_REQUEST,
-                "You do not have permission to generate notes for this scheduled maintenance.",
-            ),
-            not_served(
-                "Drafting a note with OneUptime AI is not served by this OneUptime server yet.",
-            ),
-        ),
-        Route::post(format!(
-            "/api/scheduled-maintenance-external-calendar/{}/read-now",
-            Uuid::new_v4()
-        ))
-        .answers(
-            not_served(
-                "Reading an external calendar now is not served by this OneUptime server yet.",
-            ),
-            credentials_required(),
-            not_served(
-                "Reading an external calendar now is not served by this OneUptime server yet.",
-            ),
-            not_served(
-                "Reading an external calendar now is not served by this OneUptime server yet.",
-            ),
-        ),
-    ];
+    let routes = vec![Route::post(format!(
+        "/api/scheduled-maintenance-external-calendar/{}/read-now",
+        Uuid::new_v4()
+    ))
+    .answers(
+        not_served("Reading an external calendar now is not served by this OneUptime server yet."),
+        credentials_required(),
+        not_served("Reading an external calendar now is not served by this OneUptime server yet."),
+        not_served("Reading an external calendar now is not served by this OneUptime server yet."),
+    )];
     assert_routes(&router, &who, &routes).await?;
 
-    let project = leak(who.project.clone());
-    // Whoever may write a note may have one drafted; a master admin too.
-    let note_writer = member_headers(
-        leak(Uuid::new_v4().to_string()),
-        project,
-        "CreateScheduledMaintenancePublicNote",
-    );
-    let generate = format!(
-        "/api/scheduled-maintenance/generate-note-from-ai/{}",
-        Uuid::new_v4()
-    );
-    for headers in [note_writer, master_admin_session(project)?] {
-        assert_eq!(
-            ask(&router, Method::POST, &generate, &headers, None).await?,
-            not_served(
-                "Drafting a note with OneUptime AI is not served by this OneUptime server yet."
-            )
-        );
-    }
+    // (`/api/scheduled-maintenance/generate-note-from-ai/:id` is served by
+    // `ou-domain-incidents`, with the other "Generate with AI" routes.)
     Ok(())
 }
 
@@ -1348,14 +1315,15 @@ async fn the_workspace_routes_refuse_as_node_then_as_not_served() -> TestResult 
             test_refused(),
             not_a_member(),
         ),
+        // Served: a project with no connection to the workspace is told so.
         Route::post("/api/workspace-ask-to-connect/Slack").answers(
-            not_served(ASK_TO_CONNECT_NOT_SERVED),
+            not_connected("Slack"),
             sign_in_required(),
             not_authorized(ASK_TO_CONNECT_PERMISSION_MESSAGE),
             not_a_member(),
         ),
         Route::post("/api/workspace-ask-to-connect/MicrosoftTeams").answers(
-            not_served(ASK_TO_CONNECT_NOT_SERVED),
+            not_connected("Microsoft Teams"),
             sign_in_required(),
             not_authorized(ASK_TO_CONNECT_PERMISSION_MESSAGE),
             not_a_member(),
@@ -1472,7 +1440,7 @@ async fn the_workspace_routes_refuse_as_node_then_as_not_served() -> TestResult 
             None
         )
         .await?,
-        not_served(ASK_TO_CONNECT_NOT_SERVED)
+        not_connected("Slack")
     );
     Ok(())
 }

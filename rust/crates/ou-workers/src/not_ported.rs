@@ -113,11 +113,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14464,
         "Ran the due AI reviews of pull requests against production and posted them; nothing here runs them.",
     ),
-    not_run(
-        "AIAgent:RevokeMintedRepositoryTokens",
-        14464,
-        "Revoked GitLab project access tokens no longer needed, marking them revoked only when GitLab confirmed; here they would be marked revoked without asking GitLab.",
-    ),
     partial(
         "AIAgent:SyncPullRequestStates",
         14464,
@@ -644,29 +639,9 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Told probe owners, or else project owners, about custom probes a major release behind; the job here only counted probes.",
     ),
     partial(
-        "Rum:FinalizeEndedSessions",
-        14517,
-        "Seals ended sessions without their trace and exception links and without checking erasures, under a seal reason Node did not use.",
-    ),
-    partial(
-        "Rum:FinalizeSessions",
-        14517,
-        "Seals idle sessions without their trace and exception links and without checking erasures.",
-    ),
-    partial(
-        "Rum:ProcessSessionErasureRequests",
-        14517,
-        "Rejects every erasure request the dashboard makes, by session, user, date range or app, as unsupported.",
-    ),
-    partial(
         "Rum:PublishSessionReplayBudgetMetrics",
         14517,
         "Posts app monthly use under its own metric names; Node posted project daily and app monthly use and percent from the ingest counters.",
-    ),
-    partial(
-        "Rum:SweepNeverFinalizedSessions",
-        14517,
-        "Seals abandoned sessions, but labels those with recordings with a seal reason Node did not use.",
     ),
     partial(
         "ScheduledMaintenance:RefreshExternalCalendars",
@@ -698,11 +673,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14511,
         "Stamps when a case was blocked only; Node also marked the action rows, wrote a case line and failed blocks not applied within 30 minutes.",
     ),
-    not_run(
-        "SecurityBlocklist:CheckFeedsAreRead",
-        14511,
-        "Emailed project owners when a firewall stopped reading its blocklist feed; the job here marked them told without sending anything.",
-    ),
     partial(
         "SecurityBlocklist:ReconcileProject",
         14511,
@@ -722,11 +692,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "SecurityCases:CheckResponseStepsNow",
         14511,
         "Checked one case's response steps right away; nothing here checks a step.",
-    ),
-    partial(
-        "SecurityCases:CheckResponseTargets",
-        14511,
-        "Stamps warned and missed response targets, but alerts nobody, and its case lines are not Node's event types.",
     ),
     not_run(
         "SecurityCases:CloseSourceAlerts",
@@ -748,10 +713,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14511,
         "Emailed each project a weekly digest of the AI's case work; nothing here sends it.",
     ),
-    not_run(
+    partial(
         "SecurityCases:SendNotification",
         14511,
-        "Sent a queued case notification, such as an AI hold ending, to the security team; nothing here sends it.",
+        "Tells people of a case at their priority, an assignment, a response target about to be missed or missed, a task and an AI hand-off, but not of a playbook step awaiting approval, a Response Plan step that stopped holding or the end of OneUptime AI's hold, and its browser pushes neither stay on screen for a critical case nor replace the case's earlier one.",
     ),
     not_run(
         "SecurityCases:WorkCasesWithAi",
@@ -838,15 +803,15 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14399,
         "Checks the Twilio, Telegram and WhatsApp credentials only, every run; Node also checked each email provider, when due, and kept the results apart from sends.",
     ),
-    not_run(
+    partial(
         "SignInSettingsCleared:SendEmail",
-        14508,
-        "Emailed each person when their sign-in settings were cleared; nothing here queues it, and its email is not Node's.",
+        14752,
+        "Sends Node's email to each person whose sign-in settings were cleared, but writes when they were cleared the English way for every reader, where Node wrote it in the reader's language.",
     ),
     partial(
         "Slo:EvaluateSlos",
         14514,
-        "Evaluates SLOs, raises alerts and writes the history and oneuptime.slo.* metrics its charts read, but posts no feed item, workspace message or owner notification.",
+        "Raises its rules' and tiers' alerts and incidents by a plain insert - without their owners, labels, remediation notes, privacy, root cause or the SLO as their resource, in its own words rather than the rules' templates. A request SLO's filter takes attributes only, never a span's name, and one it cannot read is not refused; it counts at most 200,000 requests of each stretch of time it reads, and does not start its count again when its services, latency threshold, filter or metric change.",
     ),
     not_run(
         "StatusPageCerts:CheckOrderStatus",
@@ -911,12 +876,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ToolImport:RunToolImport",
         14473,
-        "Reads and imports PagerDuty and Opsgenie people, teams, schedules, policies and services only; Node also read the other eight tools and Uptime Kuma files and made monitors, status pages, subscribers and incidents.",
+        "Reads PagerDuty and Opsgenie only; Node also read incident.io, Splunk On-Call, Grafana OnCall, UptimeRobot, Atlassian Statuspage, Better Stack, Pingdom, StatusCake and Uptime Kuma files.",
     ),
     partial(
         "UserOnCallLogTimeline:SettleStuckNotifications",
         14513,
-        "Marks stuck notifications as errors only; Node also wrote the feed entry, refreshed the run's message and escalated early when a whole level went undelivered.",
+        "Settles stuck notifications and tells the record's feed and the run's message; Node also moved the run on at once when a whole level went undelivered.",
     ),
     partial(
         "VideoCall:DeleteTranscriptsOfRemovedSignIns",

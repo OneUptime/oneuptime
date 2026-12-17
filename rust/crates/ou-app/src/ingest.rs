@@ -119,6 +119,12 @@ impl ReplayValkey for CacheReplayValkey {
             .map(|prev| u64::from(prev.is_some()))
             .map_err(|err| ValkeyError(err.to_string()))
     }
+
+    /// The only set asked about is a project's erased sessions, and an erasure waits for a Valkey
+    /// to mark them in: without one, none is erased.
+    async fn is_member(&self, _key: &str, _member: &str) -> Result<bool, ValkeyError> {
+        Ok(false)
+    }
 }
 
 fn billing_service(
