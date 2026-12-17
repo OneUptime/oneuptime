@@ -117,7 +117,7 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         routes: &[
             "POST /api/workspace-channel-members/:recordType/:recordId/add",
         ],
-        issue: 14510,
+        issue: 14411,
     },
     NotPortedRoute {
         answer: "Approving OneUptime AI case actions is not served by this OneUptime server yet.",
@@ -464,7 +464,7 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         routes: &[
             "GET /api/workspace-channel-members/:recordType/:recordId",
         ],
-        issue: 14510,
+        issue: 14411,
     },
     NotPortedRoute {
         answer: "Responding to a security case with OneUptime AI is not served by this OneUptime server yet.",
@@ -522,7 +522,7 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         routes: &[
             "POST /api/workspace-notification-rule/test/:workspaceNotifcationRuleId",
         ],
-        issue: 14510,
+        issue: 14411,
     },
     NotPortedRoute {
         answer: "Triaging a security case with OneUptime AI is not served by this OneUptime server yet.",
@@ -561,6 +561,27 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14521,
         missing: "Wrote a fix's run created through the API only while no fix of the same problem was queued or running (CodeFixOnItsWay's create limit).",
+    },
+    NotPortedHook {
+        table: "Alert",
+        when: &[When::Create, When::Update, When::Delete],
+        gap: Gap::Partial,
+        issue: 14853,
+        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the alert's notification rules ask for, posted its Created card, state changes, notes, owners and edits there, invited its owners and the people paged, and archived them once it was resolved.",
+    },
+    NotPortedHook {
+        table: "AlertEpisode",
+        when: &[When::Create, When::Update, When::Delete],
+        gap: Gap::Partial,
+        issue: 14853,
+        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the episode's notification rules ask for, posted its Created card, state changes, alerts added and removed, notes and owners there, invited its owners and the people paged, and archived them once it was resolved.",
+    },
+    NotPortedHook {
+        table: "AlertVideoCall",
+        when: &[When::Create],
+        gap: Gap::Partial,
+        issue: 14887,
+        missing: "Said in the alert's feed and channels that a video call started, with its Join button and who or which rule started it.",
     },
     NotPortedHook {
         table: "CloudAccount",
@@ -661,11 +682,32 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked Android log requests (device, duration, level, note), refused a second active one, set an expiry and settled stale requests.",
     },
     NotPortedHook {
+        table: "Incident",
+        when: &[When::Create, When::Update, When::Delete],
+        gap: Gap::Partial,
+        issue: 14853,
+        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the incident's notification rules ask for, posted its Created card, state changes, notes, owners, roles, postmortem and edits there, invited its owners, roles and the people paged, and archived them once it was resolved.",
+    },
+    NotPortedHook {
+        table: "IncidentEpisode",
+        when: &[When::Create, When::Update, When::Delete],
+        gap: Gap::Partial,
+        issue: 14853,
+        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the episode's notification rules ask for, posted its Created card, state changes, incidents added and removed, notes and owners there, invited its owners, roles and the people paged, and archived them once it was resolved.",
+    },
+    NotPortedHook {
         table: "IncidentEpisodeRoleMember",
         when: &[When::Create, When::Update, When::Delete, When::Read],
         gap: Gap::Partial,
         issue: 14522,
         missing: "Copied role assignments onto the episode's incidents, refused duplicates on reassign, and invited members to the episode's chat channels.",
+    },
+    NotPortedHook {
+        table: "IncidentVideoCall",
+        when: &[When::Create, When::Delete],
+        gap: Gap::Partial,
+        issue: 14887,
+        missing: "Said in the incident's feed and channels that a video call started, with its Join button and who or which rule started it, and took back what was posted of a deleted call.",
     },
     NotPortedHook {
         table: "IncomingCallLogItem",
@@ -724,6 +766,13 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Made the project's first saved metrics view its default, and unset the old default when another view was made default.",
     },
     NotPortedHook {
+        table: "Monitor",
+        when: &[When::Create, When::Update],
+        gap: Gap::Partial,
+        issue: 14853,
+        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the monitor's notification rules ask for, and posted there when it was created, changed or moved to another status.",
+    },
+    NotPortedHook {
         table: "MonitorOwnerTeam",
         when: &[When::Create, When::Delete],
         gap: Gap::NotRun,
@@ -773,11 +822,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Marked devices as edited by a person when people changed their vendor, address or site, or created them with an API key or workflow, so age-out would not remove them.",
     },
     NotPortedHook {
-        table: "OnCallDutyPolicyExecutionLogTimeline",
-        when: &[When::Create, When::Update, When::Read],
+        table: "OnCallDutyPolicy",
+        when: &[When::Create],
         gap: Gap::Partial,
-        issue: 14525,
-        missing: "Wrote a feed entry on the incident, alert or episode for each paging step: paged, acknowledged, passed on or failed.",
+        issue: 14853,
+        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the policy's notification rules ask for, and posted there when it was created and when its escalation rules, owners or overrides changed.",
     },
     NotPortedHook {
         table: "OnCallDutyPolicyUserOverride",
@@ -841,6 +890,13 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14525,
         missing: "Checked variable names, the secret and plain value rules and runner access, kept secret-ness fixed and refused secrets for Kubernetes-agent runners.",
+    },
+    NotPortedHook {
+        table: "ScheduledMaintenance",
+        when: &[When::Create, When::Update, When::Delete],
+        gap: Gap::Partial,
+        issue: 14853,
+        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the event's notification rules ask for, posted its Created card, state changes, notes and owners there, invited its owners, and archived them once it was completed.",
     },
     NotPortedHook {
         table: "ScheduledMaintenanceExternalCalendar",
@@ -1064,7 +1120,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
         issue: 14525,
-        missing: "Wrote feed lines for failed, unanswered or repeated notifications, kept the step's channel list, refreshed the chat message and re-checked undelivered levels.",
+        missing: "Looked again at a level once one of its notifications was reported undelivered, and moved its run on at once when none of the level's pages could reach anybody; an answer an alternative provider's keypad or a custom channel's button writes straight to the table redraws neither the run's chat message nor the step's channel list.",
     },
     NotPortedHook {
         table: "UserSession",
