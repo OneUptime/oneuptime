@@ -9,6 +9,7 @@ mod discovery;
 mod harness;
 mod iot;
 mod proxmox;
+mod received;
 mod storage_arrays;
 mod vmware;
 mod xcp_ng;
