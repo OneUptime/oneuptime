@@ -12,6 +12,8 @@
 //! - `DataCheck` (`DataCheckService`'s create and update): [`data_check`].
 //! - `DetectionRuleException` (`DetectionRuleExceptionService`): [`detection_rule_exception`].
 //! - `SecurityLogSource` (`SecurityLogSourceService`): [`security_log_source`].
+//! - `SecurityTelemetrySource` (`SecurityTelemetrySourceService`): [`security_telemetry_source`].
+//! - `SecurityCaseNote` (`SecurityCaseNoteService`): [`security_case_note`].
 //! - `DataSource`, `DataObservabilitySetting`, `DataSecuritySetting`, `DataBiConnection`,
 //!   `DataSecurityCheckSetting`, `DataSecurityResidencyRule`: [`data_source`],
 //!   [`data_observability_setting`], [`data_security_setting`], [`data_bi_connection`],
@@ -61,9 +63,11 @@ pub mod security_block_timeline;
 pub mod security_blocklist_jobs;
 pub mod security_case;
 pub mod security_case_feed;
+pub mod security_case_note;
 pub mod security_case_step_checks;
 pub mod security_log_source;
 pub mod security_record_hooks;
+pub mod security_telemetry_source;
 pub mod slo_hooks;
 
 pub use common::SecurityDataHookDeps;
@@ -87,11 +91,13 @@ use security_automatic_response_policy::SecurityAutomaticResponsePolicyHooks;
 use security_block::SecurityBlockHooks;
 use security_block_targets::PgBlockTargets;
 use security_case::SecurityCaseHooks;
+use security_case_note::SecurityCaseNoteHooks;
 use security_log_source::SecurityLogSourceHooks;
 use security_record_hooks::{
     DataStoreHooks, SecurityBlockCloudWafHooks, SecurityBlocklistFeedHooks, SecurityHuntHooks,
     SecurityPlaybookRunHooks, SecurityUserErasureRequestHooks,
 };
+use security_telemetry_source::SecurityTelemetrySourceHooks;
 use slo_hooks::{
     SloBurnRateRuleHooks, SloErrorBudgetPolicyTierHooks, SloValidationAndCleanupHooks,
 };
@@ -111,6 +117,11 @@ pub fn register_model_hooks(
         Arc::new(DetectionRuleExceptionHooks),
     )?;
     registry.register("SecurityLogSource", Arc::new(SecurityLogSourceHooks))?;
+    registry.register(
+        "SecurityTelemetrySource",
+        Arc::new(SecurityTelemetrySourceHooks),
+    )?;
+    registry.register("SecurityCaseNote", Arc::new(SecurityCaseNoteHooks))?;
     registry.register(
         "SecurityAutomaticResponsePolicy",
         Arc::new(SecurityAutomaticResponsePolicyHooks),
