@@ -68,6 +68,9 @@ pub struct HeartbeatTarget {
     pub cache_namespace: &'static str,
     /// How long a write holds its gates (`LAST_SEEN_THROTTLE_SECONDS`).
     pub throttle_seconds: u64,
+    /// Whether each set of columns a write says has gates of its own: an array's endpoints
+    /// are scraped one by one, and each says other columns.
+    pub gated_by_columns: bool,
     /// What the row is, for what is logged.
     pub describe: &'static str,
 }
@@ -77,6 +80,7 @@ pub const DOCKER_SWARM_CLUSTER: HeartbeatTarget = HeartbeatTarget {
     table: "DockerSwarmCluster",
     cache_namespace: "docker-swarm-cluster-last-seen",
     throttle_seconds: 60,
+    gated_by_columns: false,
     describe: "docker swarm cluster",
 };
 
@@ -85,6 +89,7 @@ pub const PROXMOX_CLUSTER: HeartbeatTarget = HeartbeatTarget {
     table: "ProxmoxCluster",
     cache_namespace: "proxmox-cluster-last-seen",
     throttle_seconds: 60,
+    gated_by_columns: false,
     describe: "proxmox cluster",
 };
 
@@ -93,6 +98,7 @@ pub const CEPH_CLUSTER: HeartbeatTarget = HeartbeatTarget {
     table: "CephCluster",
     cache_namespace: "ceph-cluster-last-seen",
     throttle_seconds: 60,
+    gated_by_columns: false,
     describe: "ceph cluster",
 };
 
@@ -101,6 +107,7 @@ pub const VMWARE_VCENTER: HeartbeatTarget = HeartbeatTarget {
     table: "VMwareVCenter",
     cache_namespace: "vmware-vcenter-last-seen",
     throttle_seconds: 60,
+    gated_by_columns: false,
     describe: "vmware vcenter",
 };
 
@@ -109,6 +116,7 @@ pub const IOT_FLEET: HeartbeatTarget = HeartbeatTarget {
     table: "IoTFleet",
     cache_namespace: "iot-fleet-last-seen",
     throttle_seconds: 60,
+    gated_by_columns: false,
     describe: "iot fleet",
 };
 
@@ -117,8 +125,30 @@ pub const XCP_NG_POOL: HeartbeatTarget = HeartbeatTarget {
     table: "XcpNgPool",
     cache_namespace: "xcp-ng-pool-last-seen",
     throttle_seconds: 60,
+    gated_by_columns: false,
     describe: "xcp-ng pool",
 };
+
+/// `StorageArrayService.updateLastSeen`'s row.
+pub const STORAGE_ARRAY: HeartbeatTarget = HeartbeatTarget {
+    table: "StorageArray",
+    cache_namespace: "storage-array-last-seen",
+    throttle_seconds: 60,
+    gated_by_columns: true,
+    describe: "storage array",
+};
+
+impl HeartbeatTarget {
+    /// The namespace of the gates a write of `metadata` is held by.
+    fn namespace(&self, metadata: &[(&'static str, MetadataValue)]) -> String {
+        if !self.gated_by_columns || metadata.is_empty() {
+            return self.cache_namespace.to_string();
+        }
+        let columns: Vec<&str> = metadata.iter().map(|(column, _)| *column).collect();
+        let digest = hex::encode(Sha1::digest(columns.join(",").as_bytes()));
+        format!("{}-{}", self.cache_namespace, &digest[..12])
+    }
+}
 
 /// A metadata column's value.
 #[derive(Debug, Clone, PartialEq)]
@@ -197,7 +227,8 @@ pub async fn write_heartbeat(
     metadata: &[(&'static str, MetadataValue)],
     fingerprint: &str,
 ) {
-    let memo_key = format!("{}:{id}:{fingerprint}", target.cache_namespace);
+    let namespace = target.namespace(metadata);
+    let memo_key = format!("{namespace}:{id}:{fingerprint}");
     if MEMO.lock().get(&memo_key, Instant::now()).is_some() {
         return;
     }
@@ -210,6 +241,7 @@ pub async fn write_heartbeat(
         pool,
         valkey.as_deref(),
         target,
+        &namespace,
         id,
         metadata,
         fingerprint,
@@ -229,12 +261,12 @@ async fn write_once(
     pool: &PgPool,
     valkey: Option<&ValkeyCacheBackend>,
     target: &HeartbeatTarget,
+    namespace: &str,
     id: &str,
     metadata: &[(&'static str, MetadataValue)],
     fingerprint: &str,
     memo_key: &str,
 ) {
-    let namespace = target.cache_namespace;
     let liveness_key = format!("{namespace}-{id}");
     let fingerprint_key = format!("{namespace}-fingerprint-{id}");
     let window_key = format!("{namespace}-write-window-{id}");

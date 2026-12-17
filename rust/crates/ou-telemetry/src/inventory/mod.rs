@@ -22,6 +22,7 @@ pub mod proxmox;
 pub mod proxmox_native;
 pub mod snapshot;
 pub mod snapshot_throttle;
+pub mod storage_array;
 pub mod vmware;
 pub mod xcp_ng;
 
@@ -183,6 +184,7 @@ pub struct MetricInventoryBatch {
     pub proxmox: proxmox::ProxmoxInventory,
     vmware: vmware::VMwareInventory,
     ceph: ceph::CephInventory,
+    storage_arrays: storage_array::StorageArrayInventory,
     xcp_ng: xcp_ng::XcpNgInventory,
     iot: iot::IoTInventory,
     cloud_instances: cloud_instances::CloudInstanceInventory,
@@ -247,6 +249,10 @@ impl MetricInventoryBatch {
         if let Some(environment_id) = infra_ids.get(&NonServiceResourceKind::CloudResource) {
             self.cloud_instances
                 .observe(environment_id, resource_metrics, received_at);
+        }
+        if let Some(array_id) = infra_ids.get(&NonServiceResourceKind::StorageArray) {
+            self.storage_arrays
+                .observe(array_id, resource_metrics, received_at);
         }
         self.observe_platform_snapshots(infra_ids, resource_metrics, received_at);
     }
@@ -324,6 +330,7 @@ impl MetricInventoryBatch {
             && self.proxmox.is_empty()
             && self.vmware.is_empty()
             && self.ceph.is_empty()
+            && self.storage_arrays.is_empty()
             && self.xcp_ng.is_empty()
             && self.iot.is_empty()
             && self.cloud_instances.is_empty()
@@ -340,6 +347,7 @@ impl MetricInventoryBatch {
         self.proxmox.flush(pool, project_id).await;
         let swap_rates = self.vmware.flush(pool, project_id).await;
         self.ceph.flush(pool, project_id).await;
+        self.storage_arrays.flush(pool, project_id).await;
         self.xcp_ng.flush(pool, project_id).await;
         self.iot.flush(pool, project_id).await;
         swap_rates
