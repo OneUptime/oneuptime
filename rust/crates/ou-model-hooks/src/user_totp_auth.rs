@@ -51,6 +51,7 @@ const REAUTHENTICATION_UNAVAILABLE_MESSAGE: &str =
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReauthenticationPurpose {
     OwnSignIn,
+    DeleteAccount,
     AdminChange,
 }
 
@@ -58,6 +59,7 @@ impl ReauthenticationPurpose {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::OwnSignIn => "OwnSignIn",
+            Self::DeleteAccount => "DeleteAccount",
             Self::AdminChange => "AdminChange",
         }
     }
@@ -67,6 +69,9 @@ impl ReauthenticationPurpose {
             Self::OwnSignIn => {
                 "Confirm it's you before you change how you sign in, then try again."
             }
+            Self::DeleteAccount => {
+                "Confirm it's you before you delete your account, then try again."
+            }
             Self::AdminChange => "Confirm it's you before you make this change, then try again.",
         }
     }
@@ -75,6 +80,9 @@ impl ReauthenticationPurpose {
         match self {
             Self::OwnSignIn => {
                 "How you sign in can only be changed from a session you signed in to, after you confirm it's you."
+            }
+            Self::DeleteAccount => {
+                "An account can only be deleted from a session its person signed in to, after they confirm it's them."
             }
             Self::AdminChange => {
                 "This change can only be made from a session you signed in to, after you confirm it's you. An API key cannot make it."
