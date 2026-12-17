@@ -533,27 +533,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       shipped: ["1000"],
     },
     {
-      name: "GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY",
-      why: "OneUptime does not approve Google Cloud Marketplace accounts or entitlements, or report usage to Google Cloud, yet (#14512).",
-      lastShippedIn: "18.7.0",
-      helm: [
-        "cloudMarketplace.googleCloud.serviceAccountKey",
-        "cloudMarketplace.googleCloud.existingSecret.name",
-      ],
-    },
-    {
-      name: "GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME",
-      why: "OneUptime does not report usage to Google Cloud Marketplace yet (#14512).",
-      lastShippedIn: "18.7.0",
-      helm: ["cloudMarketplace.googleCloud.serviceName"],
-    },
-    {
-      name: "GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC",
-      why: "OneUptime does not report usage to Google Cloud Marketplace yet (#14512).",
-      lastShippedIn: "18.7.0",
-      helm: ["cloudMarketplace.googleCloud.usageMetric"],
-    },
-    {
       name: "REDIS_IP_FAMILY",
       why: "OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.",
       lastShippedIn: "18.7.0",

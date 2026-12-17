@@ -919,7 +919,8 @@ async fn code_host_webhooks_gitlab_forgejo_gitea_end_to_end_on_live_pg_valkey() 
 
 /// A GitHub of the test's own, on a local port, for `LiveGitHubClient`: the OAuth code
 /// `good-code` administers installation 777, which reaches 150 repositories (two pages);
-/// `bad-code` administers 888, whose second page of repositories answers HTTP 502.
+/// `bad-code` administers 888, whose second page of repositories answers HTTP 502;
+/// `reader-code` may read one repository of 777.
 mod mock_github {
     use axum::extract::{Path, Query, State};
     use axum::http::{HeaderMap, StatusCode};
@@ -965,6 +966,7 @@ mod mock_github {
                 let token = match code {
                     "good-code" => "user-good",
                     "bad-code" => "user-bad",
+                    "reader-code" => "user-reader",
                     _ => return Json(json!({ "error": "bad_verification_code" })).into_response(),
                 };
                 Json(json!({ "access_token": token })).into_response()
@@ -980,7 +982,7 @@ mod mock_github {
                     query.get("page").map(String::as_str).unwrap_or("-")
                 ));
                 let id = match auth.as_str() {
-                    "Bearer user-good" => 777,
+                    "Bearer user-good" | "Bearer user-reader" => 777,
                     "Bearer user-bad" => 888,
                     _ => return StatusCode::UNAUTHORIZED.into_response(),
                 };
@@ -991,6 +993,34 @@ mod mock_github {
                     ]
                 }))
                 .into_response()
+            }
+            async fn user() -> Response {
+                Json(json!({ "id": 42, "login": "person" })).into_response()
+            }
+            async fn seen_repositories(
+                State(mock): State<MockGitHub>,
+                Path(installation_id): Path<String>,
+                Query(query): Query<HashMap<String, String>>,
+                headers: HeaderMap,
+            ) -> Response {
+                let auth = bearer(&headers);
+                let page: usize = query.get("page").and_then(|p| p.parse().ok()).unwrap_or(1);
+                mock.record(format!(
+                    "GET /user/installations/{installation_id}/repositories page={page} {auth}"
+                ));
+                let (total, admin) = match auth.as_str() {
+                    "Bearer user-reader" => (1, false),
+                    _ => (150, true),
+                };
+                let repositories: Vec<Value> = ((page - 1) * 100..(page * 100).min(total))
+                    .map(|n| {
+                        json!({
+                            "full_name": format!("acme/service-{}", n + 1),
+                            "permissions": { "admin": admin, "pull": true },
+                        })
+                    })
+                    .collect();
+                Json(json!({ "total_count": total, "repositories": repositories })).into_response()
             }
             async fn token(
                 State(mock): State<MockGitHub>,
@@ -1035,7 +1065,12 @@ mod mock_github {
 
             let router = Router::new()
                 .route("/login/oauth/access_token", post(oauth_token))
+                .route("/user", get(user))
                 .route("/user/installations", get(installations))
+                .route(
+                    "/user/installations/{installation_id}/repositories",
+                    get(seen_repositories),
+                )
                 .route(
                     "/app/installations/{installation_id}/access_tokens",
                     post(token),
@@ -1278,5 +1313,17 @@ async fn connecting_github_imports_every_page_of_repositories_and_a_github_error
         .seen()
         .iter()
         .any(|line| line == "GET /installation/repositories per_page=100 page=2 Bearer inst-888"));
+
+    // 3. Somebody who may read one of its repositories does not administer the installation:
+    //    it is not theirs to connect, and the project learns nothing of its repositories.
+    let location = connect(bad_project, "reader-code").await?;
+    assert_eq!(
+        location,
+        format!(
+            "http://oneuptime.test/dashboard/{bad_project}/code?error=github-no-installation-to-connect"
+        )
+    );
+    assert_eq!(bound_installation(bad_project).await?, None);
+    assert_eq!(repository_count(bad_project).await?, 0);
     Ok(())
 }
