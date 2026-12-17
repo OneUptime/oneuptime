@@ -1599,9 +1599,9 @@ impl RbacEngine {
         predicates
     }
 
-    /// 1. Labelled Blocks ALWAYS override grants on records carrying blocked labels: a model's own
-    /// labels, or - for a model without labels - those of the records it belongs to or names
-    /// (Node's `ReadPermission.addLabelBlockToQuery`).
+    /// What blocks with labels leave, whatever the grants reach: the records carrying none of the
+    /// blocked labels - a model's own labels, or, for a model without labels, those of the records
+    /// its rows belong to or name (Node's `ReadPermission.addLabelBlockToQuery`).
     fn blocked_label_predicates(
         table: &PgTableDescriptor,
         op: DatabaseRequestType,
@@ -1636,7 +1636,7 @@ impl RbacEngine {
         Self::grant_predicates(table, props, DatabaseRequestType::Read, &held).is_empty()
     }
 
-    /// 2. What the grants of `op` reach, when none reaches the whole project: the records carrying
+    /// What the grants of `op` reach, when none reaches the whole project: the records carrying
     /// one of the labels some are limited to, and the records the caller or the teams of those
     /// scoped to Owned own.
     fn grant_predicates(
