@@ -4,16 +4,26 @@
 //! could claim a line, and it goes from the most certain mark to the least: a CEF header naming
 //! the vendor, key=value layouts with a vendor's own field names, marks no other vendor writes
 //! (`%FACILITY-SEVERITY-MNEMONIC`, ...), and last the programs every Linux-based device runs.
-//!
-//! Node's catalog also holds UniFi, Sophos Firewall, FortiGate, ExtremeXOS, VOSS, AOS-CX,
-//! AOS-Switch, RouterOS and Cambium Enterprise Wi-Fi; their parsers are not ported yet
-//! (#14919), so their lines are stored as they came, with no event.
 
 use crate::syslog::vendor::{FieldCondition, SyslogParserId, SyslogVendorParser};
-use crate::syslog::vendors::{cisco, linux};
+use crate::syslog::vendors::{
+    aruba, cambium, cisco, extreme, fortinet, linux, mikrotik, sophos, unifi,
+};
 
 /// The parsers, in the order they are tried.
-pub const SYSLOG_VENDOR_PARSERS: &[SyslogVendorParser] = &[cisco::PARSER, linux::PARSER];
+pub const SYSLOG_VENDOR_PARSERS: &[SyslogVendorParser] = &[
+    unifi::PARSER,
+    sophos::PARSER,
+    fortinet::PARSER,
+    cisco::PARSER,
+    extreme::EXOS,
+    extreme::VOSS,
+    aruba::AOS_CX,
+    aruba::AOS_SWITCH,
+    mikrotik::PARSER,
+    cambium::PARSER,
+    linux::PARSER,
+];
 
 /// The parser of an id.
 pub fn parser(id: SyslogParserId) -> Option<&'static SyslogVendorParser> {

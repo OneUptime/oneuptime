@@ -3430,6 +3430,7 @@ dependencies = [
  "ou-config",
  "ou-http-kit",
  "ou-log-redaction",
+ "ou-network-events",
  "ou-runtime",
  "ou-sandbox",
  "parking_lot",
