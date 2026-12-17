@@ -25,6 +25,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_admin::scheduled_jobs::ScheduledJobsSource;
+use ou_ai::code_fix::code_host_run_reply::CodeHostRunOutcomeSweep;
+use ou_ai::code_fix::github_deliveries::GitHubDeliveries;
 use ou_ai::code_fix::github_run_outcome_sweep::{self, GitHubRunOutcomeSweep};
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::code_fix::pull_request_sync::{PullRequestSync, SYNC_PULL_REQUEST_STATES_JOB_NAME};
@@ -106,6 +109,7 @@ use ou_workers::owner_dispatch::{
     all_owner_notification_jobs, OwnerNotificationDispatcher, OwnerProductGate, PgOwnerProbeRunner,
 };
 use ou_workers::queues::QueueName;
+use ou_workers::scheduled_job_records::RegisteredJobRecords;
 use ou_workers::{
     register_executors, register_queue_consumers, BrandingSource, CacheServerAlertsCheckStore,
     DriverSettings, ExecutorDeps, InvestigationAdmission, OneUptimeBranding, PgProcessRegistry,
@@ -119,6 +123,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+use crate::datastores::Datastores;
 use crate::enterprise::EnterpriseBranding;
 use crate::features::Composition;
 use crate::{auth, core_domain, health};
@@ -365,9 +370,14 @@ pub async fn start_with_auth(
     ));
 
     // The jobs that queue an automatic investigation ask the project's AI service first.
-    let deps = executor_deps(composition, announces).with_investigation_admission(Arc::new(
-        AiInvestigationAdmission(Arc::clone(&ai_service) as Arc<dyn ou_ai::ProjectLlm>),
-    ));
+    let deps = executor_deps_watching(
+        composition,
+        announces,
+        scheduled_job_records(&runtime, &composition.datastores),
+    )
+    .with_investigation_admission(Arc::new(AiInvestigationAdmission(
+        Arc::clone(&ai_service) as Arc<dyn ou_ai::ProjectLlm>
+    )));
     let mut executors = DomainExecutorRegistry::ported_only();
     register_executors(&mut executors, &deps);
     ou_domain_incidents::register_executors(&mut executors, &deps);
@@ -398,7 +408,18 @@ pub async fn start_with_auth(
             sync: pull_request_sync(composition),
         }),
     );
-    // A run started from GitHub is answered in its thread, as the OneUptime GitHub App.
+    // GitLab, Forgejo and Gitea are reached through each repository's connection and the
+    // egress guard, private addresses kept out where the server keeps them out.
+    let mut egress_warnings = Vec::new();
+    let block_private =
+        crate::features::code_hosts_block_private_addresses(env, &mut egress_warnings);
+    for warning in &egress_warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    let code_hosts = CodeHosts::guarded(composition.database.service(), block_private);
+    // A run started from GitHub is answered in its thread, as the OneUptime GitHub App; one
+    // started on another host, in its conversation, as the connection's account.
+    let dashboard_url = format!("{}/dashboard", composition.config.base_url());
     executors.register_job(
         github_run_outcome_sweep::JOB_NAME,
         Arc::new(GitHubRunOutcomesExecutor {
@@ -410,32 +431,20 @@ pub async fn start_with_auth(
                     env.get_non_empty("GITHUB_APP_PRIVATE_KEY").as_deref(),
                 )
                 .map(Arc::new),
-                format!("{}/dashboard", composition.config.base_url()),
+                dashboard_url.clone(),
+            ),
+            code_hosts: CodeHostRunOutcomeSweep::new(
+                pool.clone(),
+                code_hosts.clone(),
+                dashboard_url,
             ),
         }),
     );
     // The short-lived GitLab tokens code fixes push with are revoked on GitLab once their
-    // run no longer needs them, through the repository's connection and the egress guard,
-    // as the server reaches GitLab (private addresses kept out where it keeps them out).
-    let mut egress_warnings = Vec::new();
-    let block_private = crate::billing_enabled(env)
-        || env.parse_switch(
-            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
-            false,
-            false,
-            &mut egress_warnings,
-        );
-    for warning in &egress_warnings {
-        tracing::warn!(key = %warning.key, "{}", warning.message);
-    }
+    // run no longer needs them.
     executors.register_job(
         ou_ai::code_fix::runner_token::REVOKE_MINTED_TOKENS_JOB_NAME,
-        Arc::new(RevokeMintedTokensExecutor {
-            code_hosts: ou_ai::code_fix::pull_request_opener::CodeHosts::guarded(
-                composition.database.service(),
-                block_private,
-            ),
-        }),
+        Arc::new(RevokeMintedTokensExecutor { code_hosts }),
     );
     ou_monitor::incoming_jobs::register_executors(&mut executors, check_heartbeat);
     register_server_monitor_executor(&mut executors, server_monitor_executor);
@@ -572,6 +581,20 @@ pub async fn start_with_auth(
     Ok(BackgroundJobs { runtime, driver })
 }
 
+/// The scheduled jobs `runtime` registers, with the records their runs leave
+/// in Valkey, for OneUptime Health; none where the server has no Valkey,
+/// which keeps no record.
+pub fn scheduled_job_records(
+    runtime: &WorkerRuntime,
+    datastores: &Datastores,
+) -> Option<Arc<dyn ScheduledJobsSource>> {
+    let valkey = datastores.cache.as_ref()?;
+    Some(Arc::new(RegisteredJobRecords::new(
+        Arc::clone(runtime.dictionary()),
+        Arc::clone(valkey),
+    )))
+}
+
 /// What the ported jobs' executors read and write through: `composition`'s
 /// PostgreSQL, records' service, ClickHouse, active cache backend (plus the
 /// concrete Valkey handle when running in HA mode), the name the product goes
@@ -579,6 +602,16 @@ pub async fn start_with_auth(
 /// workspace engine that posts to records' channels. Cache generations are
 /// announced through the active pub/sub backend where `announces`.
 pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps {
+    executor_deps_watching(composition, announces, None)
+}
+
+/// [`executor_deps`] of a process whose worker's scheduled jobs OneUptime
+/// Health looks at (`scheduled_jobs`), in what its record of findings checks.
+fn executor_deps_watching(
+    composition: &Composition,
+    announces: bool,
+    scheduled_jobs: Option<Arc<dyn ScheduledJobsSource>>,
+) -> ExecutorDeps {
     let cache: Arc<dyn CacheBackend> = composition.datastores.cache_backend();
     let branding: Arc<dyn BrandingSource> = match composition.edition.module() {
         Some(module) => Arc::new(EnterpriseBranding(Arc::clone(module))),
@@ -592,13 +625,16 @@ pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps
     ));
     // OneUptime Health's checks, as the Admin Dashboard makes them, for the
     // Workers' record of what they find (`InstanceHealth:RecordFindings`).
-    let installation_health = Arc::new(ou_admin::server_health_evaluator(
-        composition.datastores.postgres.clone(),
-        &composition.env,
-        composition.edition.is_enterprise(),
-        Some(Arc::new(composition.datastores.clickhouse.clone())),
-        Some(Arc::clone(&cache)),
-    ));
+    let installation_health = Arc::new(
+        ou_admin::server_health_evaluator(
+            composition.datastores.postgres.clone(),
+            &composition.env,
+            composition.edition.is_enterprise(),
+            Some(Arc::new(composition.datastores.clickhouse.clone())),
+            Some(Arc::clone(&cache)),
+        )
+        .with_scheduled_jobs(scheduled_jobs),
+    );
     let mut deps = ExecutorDeps::new(
         composition.datastores.postgres.clone(),
         composition.database.service(),
@@ -971,11 +1007,14 @@ pub async fn run_adaptive_autonomy_evaluation(
 }
 
 /// `AIAgent:ReportGitHubRunOutcomes`: each finished run started from GitHub answered in its
-/// thread (`ou_ai::code_fix::github_run_outcome_sweep`). A run it could not answer is
-/// counted as a failure of the tick and left to the next one.
+/// thread (`ou_ai::code_fix::github_run_outcome_sweep`), then each started from a comment on
+/// GitLab, Forgejo or Gitea (`ou_ai::code_fix::code_host_run_reply`). A run it could not
+/// answer is counted as a failure of the tick and left to the next one.
 #[derive(Debug)]
 struct GitHubRunOutcomesExecutor {
     sweep: GitHubRunOutcomeSweep,
+    /// The runs started on GitLab, Forgejo and Gitea, answered the same way.
+    code_hosts: CodeHostRunOutcomeSweep,
 }
 
 #[async_trait]
@@ -1004,9 +1043,31 @@ impl DomainJobExecutor for GitHubRunOutcomesExecutor {
                 report.first_error.clone(),
             );
         }
+        let on_code_hosts = self
+            .code_hosts
+            .sweep_once(Utc::now(), &keep_going)
+            .await
+            .map_err(|error| {
+                HandlerError::Failed(format!(
+                    "The GitLab, Forgejo and Gitea runs owed an answer could not be read: {error}"
+                ))
+            })?;
+        if on_code_hosts.failed > 0 {
+            ctx.report.partial(
+                "GitLab, Forgejo and Gitea runs",
+                on_code_hosts.failed,
+                on_code_hosts.handled() - on_code_hosts.failed,
+                on_code_hosts.first_error.clone(),
+            );
+        }
         Ok(JobExecutionResult {
-            records_processed: report.handled(),
-            summary: format!("{}: {}", spec.name, report.summary()),
+            records_processed: report.handled() + on_code_hosts.handled(),
+            summary: format!(
+                "{}: {}; {}",
+                spec.name,
+                report.summary(),
+                on_code_hosts.summary()
+            ),
         })
     }
 }
@@ -1018,7 +1079,7 @@ impl DomainJobExecutor for GitHubRunOutcomesExecutor {
 /// few minutes later.
 #[derive(Debug)]
 struct RevokeMintedTokensExecutor {
-    code_hosts: ou_ai::code_fix::pull_request_opener::CodeHosts,
+    code_hosts: CodeHosts,
 }
 
 #[async_trait]
@@ -1097,6 +1158,10 @@ fn pull_request_sync(composition: &Composition) -> PullRequestSync {
     .with_code_hosts(CodeHosts::guarded(
         composition.database.service(),
         block_private,
+    ))
+    // Where the GitHub App's webhooks arrive, its pull requests are read once a day.
+    .with_deliveries(GitHubDeliveries::new(
+        composition.datastores.cache_backend(),
     ));
     if let Some(github_app) = ou_ai::GitHubApp::from_settings(
         env.get_non_empty("GITHUB_APP_ID").as_deref(),
