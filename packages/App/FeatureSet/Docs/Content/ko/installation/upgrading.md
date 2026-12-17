@@ -163,7 +163,7 @@ npm run upgrade
 | `DATABASE_BACKUP_DIRECTORY`, `DATABASE_RESTORE_DIRECTORY` | `/Backups`, 18.0.0까지 | `./Backups` | `./Backups`는 `config.env` 옆의 `Backups` 폴더이며, 서버 루트에 `/Backups` 폴더가 있지 않는 한 `/Backups`도 같은 곳을 뜻합니다. | 그렇다고 알리고 그대로 둡니다 |
 | `DATABASE_RESTORE_FILENAME` | `db-31.backup`, 18.4.0까지 | 비어 있음 | 비어 있으면 `npm run restore`가 가장 새로운 백업을 복원하며, 묻기 전에 그 백업이 언제 만들어졌는지 보여 줍니다. | 새 기본값을 설정합니다 |
 | `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4`와 `1610612736`, 18.4.0까지 | 비어 있음 | 둘 다 비어 있는 동안 `probe-1`은 합성 검사를 메모리 한도에 맞추며, 메모리가 16 GB보다 적은 서버에서는 `npm start`가 그 한도를 줍니다. | 그렇다고 알리고 그대로 둡니다 |
-| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4`와 `1610612736`, 18.4.0까지 | 비어 있음 | `probe-2`는 합성 검사를 직접 준 메모리 한도에 맞추며, 한도가 없으면 이전처럼 실행됩니다. | 새 기본값을 설정합니다 |
+| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY` | `4`, 18.4.0까지 | 비어 있음 | `probe-2`는 합성 검사를 직접 준 메모리 한도에 맞추며, 한도가 없으면 이전처럼 실행됩니다. | 새 기본값을 설정합니다 |
 | `DATABASE_SSL_REJECT_UNAUTHORIZED` | `false`, 18.4.0까지 | `true` | TLS에서 OneUptime은 `DATABASE_SSL_CA`의 CA나 공개 CA가 `DATABASE_HOST`에 대해 서명한 인증서만 받아들입니다. | 새 기본값을 설정합니다. 단, `config.env`가 PostgreSQL로의 TLS를 켜 두었다면 그렇다고 알리고 그대로 둡니다 |
 | `VALKEY_HOST` | `valkey`, up to 18.8.0 | empty | Empty runs single-node in-process cache and pub/sub without a Valkey container; set `COMPOSE_PROFILES=ha` and `VALKEY_HOST=valkey` for multi-replica HA. | Sets the new default, unless `config.env` runs a Compose HA or scale profile that starts Valkey: then says so, and leaves it |
 

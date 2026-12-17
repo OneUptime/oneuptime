@@ -573,6 +573,10 @@ const PerformanceSettings: SettingGroupDefinition = {
       min: 1,
     },
     {
+      name: "INGEST_SNAPSHOT_THROTTLE_MS",
+      type: SettingType.String,
+    },
+    {
       name: "MONITOR_INGEST_CONCURRENCY",
       type: SettingType.Integer,
       defaultValue: "100",
