@@ -788,7 +788,7 @@ impl WorkspaceBotPosts {
     }
 
     /// A Microsoft Graph token for the project's tenant (`getValidAccessToken`).
-    async fn graph_token(&self, project_id: Uuid, auth: &ProjectAuth) -> Result<String, String> {
+    pub(crate) async fn graph_token(&self, project_id: Uuid, auth: &ProjectAuth) -> Result<String, String> {
         MicrosoftTeamsTags::new(
             self.http.clone(),
             self.teams.clone(),
@@ -801,7 +801,7 @@ impl WorkspaceBotPosts {
     }
 
     /// One Microsoft Graph read: its answer, or its refusal.
-    async fn graph_get(&self, url: &str, token: &str) -> Result<Value, TeamsError> {
+    pub(crate) async fn graph_get(&self, url: &str, token: &str) -> Result<Value, TeamsError> {
         let response = self
             .http
             .get(url)
@@ -826,7 +826,7 @@ impl WorkspaceBotPosts {
         })
     }
 
-    fn graph_url(&self, path: &str) -> String {
+    pub(crate) fn graph_url(&self, path: &str) -> String {
         format!("{}/v1.0{path}", self.teams.graph_origin())
     }
 
@@ -1041,7 +1041,7 @@ impl WorkspaceBotPosts {
     }
 
     /// The Bot Framework token of this deployment's bot.
-    async fn bot_token(&self) -> Result<String, TeamsError> {
+    pub(crate) async fn bot_token(&self) -> Result<String, TeamsError> {
         let app = &self.teams_app;
         let text = |value: &Option<String>| value.as_deref().unwrap_or_default().trim().to_string();
         let tenant = text(&app.tenant_id);
