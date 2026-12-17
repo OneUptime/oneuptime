@@ -954,9 +954,9 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
     NotPortedHook {
         table: "SecurityPlaybook",
         when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
+        gap: Gap::Partial,
         issue: 14521,
-        missing: "Made containment steps need approval unless a Security Admin turned it off, and required step connections, priorities and statuses to match the product and project.",
+        missing: "Read a playbook's steps into their clean shape (each action's settings, the steps a step waits on, blocks that expire, a webhook's CA certificate) and refused a name, trigger or detection source Node refused.",
     },
     NotPortedHook {
         table: "SecurityProtectedEntity",
@@ -994,20 +994,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Refused SLO name and description patterns that are neither a valid regular expression nor a wildcard.",
     },
     NotPortedHook {
-        table: "ServiceLevelObjectiveOwnerTeam",
-        when: &[When::Create, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Refused an SLO or team from another project, and wrote team-added and team-removed entries on the SLO's timeline.",
-    },
-    NotPortedHook {
-        table: "ServiceLevelObjectiveOwnerUser",
-        when: &[When::Create, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Checked the SLO is the project's and the user a project member, and wrote SLO feed entries when owners were added or removed.",
-    },
-    NotPortedHook {
         table: "StatusPageHeaderLink",
         when: &[When::Create, When::Delete],
         gap: Gap::Partial,
@@ -1041,20 +1027,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::NotRun,
         issue: 14521,
         missing: "Recorded each revoked status page reader session's end, with reason and address, in the project's audit log.",
-    },
-    NotPortedHook {
-        table: "StatusPageSubscriberNotificationTemplate",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Refused templates that place incident labels or custom fields unless the writer may read them for every incident.",
-    },
-    NotPortedHook {
-        table: "StatusPageSubscriberNotificationTemplateStatusPage",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Applied the same incident-record check when a template was linked to a status page or a link was moved.",
     },
     NotPortedHook {
         table: "StorageArrayConnection",
