@@ -871,10 +871,10 @@ fn target_alert_message(
         }
     };
     let zones: Vec<&str> = recipient.timezone.as_deref().into_iter().collect();
-    let due_time = ou_notifications::node_dates::dates_in_timezones(
+    let due_time = ou_workers::node_dates::dates_in_timezones(
         target.due_at,
         &zones,
-        ou_notifications::node_dates::prefers_twelve_hour(recipient.clock_format.as_deref()),
+        ou_workers::node_dates::prefers_twelve_hour(recipient.clock_format.as_deref()),
     )
     .join("<br/>");
     let mut vars = case_email_vars(facts);
