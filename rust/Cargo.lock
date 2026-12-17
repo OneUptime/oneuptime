@@ -2896,6 +2896,7 @@ dependencies = [
 name = "ou-i18n"
 version = "18.8.0"
 dependencies = [
+ "chrono",
  "serde",
  "serde_json",
 ]

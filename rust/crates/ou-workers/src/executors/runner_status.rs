@@ -39,8 +39,8 @@ use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
 use crate::executors::monitors::{can_mark_disconnected_in_cache, read_silence_cutoff};
 use crate::executors::owner_notifications::resolve_project_owner_user_ids;
-use crate::executors::status_page_subscribers::format_datetime_in_timezones;
 use crate::executors::support::{failed, ExecutorDeps};
+use crate::node_dates::{dates_in_timezones, prefers_twelve_hour};
 use crate::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService,
@@ -429,14 +429,15 @@ async fn tell_runner_owners(
     if owners.is_empty() {
         return Ok(0);
     }
-    let timezones: HashMap<Uuid, String> = sqlx::query(
-        r#"SELECT "_id", "timezone" FROM "User" WHERE "_id" = ANY($1) AND "timezone" IS NOT NULL"#,
+    // Each owner's time zone and clock.
+    let clocks: HashMap<Uuid, (Option<String>, Option<String>)> = sqlx::query_as(
+        r#"SELECT "_id", "timezone", "clockFormat" FROM "User" WHERE "_id" = ANY($1)"#,
     )
     .bind(&owners)
     .fetch_all(&deps.pool)
     .await?
     .into_iter()
-    .filter_map(|row| Some((row.try_get("_id").ok()?, row.try_get("timezone").ok()?)))
+    .map(|(id, timezone, clock): (Uuid, Option<String>, Option<String>)| (id, (timezone, clock)))
     .collect();
 
     let runner_name = runner
@@ -478,7 +479,13 @@ async fn tell_runner_owners(
             );
             continue;
         }
-        let zones: Vec<String> = timezones.get(&user_id).cloned().into_iter().collect();
+        let (timezone, clock_format) = clocks.get(&user_id).cloned().unwrap_or_default();
+        let last_heartbeat = dates_in_timezones(
+            last_alive,
+            &timezone.as_deref().into_iter().collect::<Vec<_>>(),
+            prefers_twelve_hour(clock_format.as_deref()),
+        )
+        .join("<br/>");
         let mut vars = Map::new();
         let mut set = |key: &str, value: String| {
             vars.insert(key.to_string(), Value::String(value));
@@ -494,10 +501,7 @@ async fn tell_runner_owners(
             "runnerStatus",
             if is_offline { "Offline" } else { "Online" }.to_string(),
         );
-        set(
-            "lastHeartbeat",
-            format_datetime_in_timezones(last_alive, &zones, true),
-        );
+        set("lastHeartbeat", last_heartbeat);
         set("projectName", project_name.clone());
         set("viewRunnerLink", view_runner_link.clone());
         if is_offline {

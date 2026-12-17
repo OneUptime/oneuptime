@@ -13,7 +13,7 @@
 //! - the Send Test texts through the server's SMS gateway and emails the
 //!   Admin Notification Email and the admin who pressed it.
 
-use crate::fixtures::{deps, TestResult};
+use crate::fixtures::{deps, mail_to, Mailbox, TestResult};
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -26,14 +26,6 @@ use ou_admin::health_history::{record_check, HealthCheck};
 use ou_admin::status_health::InstallationHealthLevel;
 use ou_config::setup::InstallKind;
 use ou_config::EnvSource;
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
-use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
-use ou_notifications::email_settings::{
-    EmailServer, SendGridConfig, ServerEmailEnvironmentReading,
-};
-use ou_notifications::email_store::PgEmailStore;
-use ou_notifications::email_templates::EmailRenderSettings;
 use ou_workers::cron::HandlerError;
 use ou_workers::executors::finding_alerts::{
     self, ServerAlertChannel, ServerAlertSenders, ServerSenders, NO_MASTER_ADMIN_DEVICE,
@@ -151,29 +143,13 @@ async fn stand_in() -> Result<(StandIn, String), std::io::Error> {
 /// machine, and its email through `mailbox`.
 fn server(pool: &PgPool, mailbox: &Arc<Mailbox>) -> ExecutorDeps {
     let (base, _cache) = deps(pool, Vec::new());
-    let service = Arc::new(PgService::new(
-        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
-    ));
-    let mail = Arc::new(MailService::new(
-        Arc::new(PgEmailStore::new(service)),
-        Arc::new(Transports(Arc::clone(mailbox))),
-        ServerEmailEnvironmentReading::default(),
-        EmailRenderSettings {
-            branding: None,
-            is_billing_enabled: false,
-            server_support_email: None,
-            year: None,
-        },
-        "https://status.example.com/admin".to_owned(),
-    ));
     base.with_env(EnvSource::from_pairs([
         ("HOST", "status.example.com"),
         ("HTTP_PROTOCOL", "https"),
         ("ENCRYPTION_SECRET", "an encryption secret"),
         ("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST", "127.0.0.1"),
     ]))
-    .with_mail_service(mail)
+    .with_mail_service(mail_to(pool, mailbox))
 }
 
 /// Sends to the destinations as the server does, but at once on a retry, and
@@ -254,42 +230,6 @@ async fn server_alert_state(pool: &PgPool) -> Result<Value, sqlx::Error> {
 // ============================================================================
 // Email and push, kept
 // ============================================================================
-
-/// A mail server that keeps what it is handed.
-#[derive(Debug, Default)]
-struct Mailbox {
-    sent: Mutex<Vec<EmailMessage>>,
-}
-
-#[derive(Debug)]
-struct Transports(Arc<Mailbox>);
-
-#[async_trait]
-impl MailTransport for Transports {
-    fn provider_name(&self) -> &'static str {
-        "ServerAlertsTestMailbox"
-    }
-
-    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
-        self.0.sent.lock().push(message.clone());
-        Ok(None)
-    }
-}
-
-#[async_trait]
-impl MailTransports for Transports {
-    async fn transport(
-        &self,
-        _server: &EmailServer,
-        _timeout: Option<StdDuration>,
-    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
-        Ok(Box::new(Transports(Arc::clone(&self.0))))
-    }
-
-    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
-        Box::new(Transports(Arc::clone(&self.0)))
-    }
-}
 
 /// Senders that keep the pushes and emails of the job's own channels.
 #[derive(Debug, Default)]

@@ -844,11 +844,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Recorded the images shown by every record updated during the upgrade, page by page; the job here read 500 rows per table and then marked the work done.",
     ),
     partial(
-        "SignInSettingsCleared:SendEmail",
-        14752,
-        "Sends Node's email to each person whose sign-in settings were cleared, but writes when they were cleared the English way for every reader, where Node wrote it in the reader's language.",
-    ),
-    partial(
         "Slo:EvaluateSlos",
         14514,
         "Evaluates SLOs, raises alerts and writes the history and oneuptime.slo.* metrics its charts read, but posts no feed item, workspace message or owner notification.",

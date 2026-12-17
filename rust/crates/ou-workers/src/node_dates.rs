@@ -1,9 +1,11 @@
-//! Dates as Node's `OneUptimeDate` writes them in what the server sends, in English: a moment
+//! Dates as Node's `OneUptimeDate` writes them in what the server sends: in English, a moment
 //! in a person's time zone, or in six when they chose none
 //! (`getDateAsFormattedArrayInMultipleTimezones`), and a moment on the server's own clock
-//! (`getDateAsLocalFormattedString`).
+//! (`getDateAsLocalFormattedString`); and in a person's own language, a moment in their time
+//! zone and on their clock (`getDateAsFormattedStringInTimezone`).
 
 use chrono::{DateTime, Utc};
+use ou_i18n::dates::{write_date, write_digits, DateShape};
 use ou_tz::Tz;
 
 /// The zones Node writes a moment in for somebody who chose none.
@@ -88,6 +90,25 @@ pub fn dates_in_timezones(at: DateTime<Utc>, timezones: &[&str], twelve_hour: bo
         .collect()
 }
 
+/// `at` on the wall clock of `timezone` ("Europe/Berlin"), in the reader's `language`, with the
+/// zone's name when it says the time: "4. Dez. 2026, 11:15 CET", as Node's
+/// `getDateAsFormattedStringInTimezone` writes it. A zone the time zone database does not know
+/// is written as UTC.
+pub fn date_in_timezone(
+    at: DateTime<Utc>,
+    timezone: &str,
+    shape: DateShape,
+    language: &str,
+) -> String {
+    let zone: Tz = timezone.trim().parse().unwrap_or(ou_tz::UTC);
+    let date = write_date(at.with_timezone(&zone).naive_local(), shape, language);
+    if shape.time.is_none() {
+        return date;
+    }
+    let zone = write_digits(&zone_abbreviation(zone, at), language);
+    format!("{date} {zone}")
+}
+
 /// `at` on the server's clock, as Node's `getDateAsLocalFormattedString` writes it in a job:
 /// in UTC, on a 24-hour clock, with the zone's name ("Nov 5, 2025, 05:14 UTC").
 pub fn server_date(at: DateTime<Utc>) -> String {
@@ -98,6 +119,7 @@ pub fn server_date(at: DateTime<Utc>) -> String {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use ou_i18n::dates::Clock;
 
     #[test]
     fn a_clock_is_read_as_node_reads_it() {
@@ -117,6 +139,31 @@ mod tests {
         assert!(prefers_twelve_hour(None));
         assert!(prefers_twelve_hour(Some("Automatic")));
         assert!(!prefers_twelve_hour(Some("24-hour")));
+    }
+
+    #[test]
+    fn a_moment_is_written_in_its_reader_s_language_zone_and_clock() {
+        let at = Utc
+            .with_ymd_and_hms(2026, 12, 4, 10, 15, 0)
+            .single()
+            .unwrap_or_default();
+        let twelve = DateShape::day_and_time(Clock::twelve_hour(true));
+        let day = DateShape::day_and_time(Clock::twelve_hour(false));
+        for (timezone, shape, language, text) in [
+            ("UTC", twelve, "en", "Dec 4, 2026, 10:15 AM UTC"),
+            ("America/New_York", twelve, "en", "Dec 4, 2026, 5:15 AM EST"),
+            ("Asia/Kolkata", day, "en", "Dec 4, 2026, 15:45 IST"),
+            ("Nowhere/Else", day, "en", "Dec 4, 2026, 10:15 UTC"),
+            ("Europe/Berlin", day, "de", "4. Dez. 2026, 11:15 CET"),
+            ("Europe/Paris", day, "fr", "4 déc. 2026, 11:15 CET"),
+            ("Asia/Tokyo", twelve, "ja", "2026年12月4日 午後7:15 JST"),
+            // A zone with no letters of its own is named by its offset, in the language's digits.
+            ("Asia/Singapore", day, "nl", "4 dec 2026, 18:15 GMT+08"),
+            ("Asia/Tehran", day, "fa", "۴ دسامبر ۲۰۲۶، ۱۳:۴۵ GMT+۰۳۳۰"),
+            ("Europe/Berlin", DateShape::DAY, "de", "4. Dez. 2026"),
+        ] {
+            assert_eq!(date_in_timezone(at, timezone, shape, language), text);
+        }
     }
 
     #[test]
