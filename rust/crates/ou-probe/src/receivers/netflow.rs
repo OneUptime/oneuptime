@@ -4,7 +4,10 @@
 //! to `POST /probe/network-flow`.
 
 use crate::client::ProbeApiClient;
-use crate::receivers::{normalize_source_ip, PerSourceRateLimiter};
+use crate::receivers::flow_address_namer::FlowAddressNamer;
+use crate::receivers::{
+    forward_with_retries, normalize_source_ip, recv_from_any, ListenAddresses, MinuteLimiter,
+};
 use crate::wire::{NetworkFlowFormat, NetworkFlowRecord};
 use chrono::{DateTime, Utc};
 use ou_runtime::ShutdownSignal;
@@ -12,7 +15,7 @@ use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
 
 /// Maximum aggregated flow records per POST to `/probe/network-flow`.
@@ -44,12 +47,21 @@ struct FlowTemplate {
 pub struct FlowDatagramDecoder {
     v9_templates: HashMap<(String, u32, u16), FlowTemplate>,
     ipfix_templates: HashMap<(String, u32, u16), FlowTemplate>,
+    /// NetFlow v9 and IPFIX data sets decoded since the last [`Self::take_waiting_for_template`]
+    /// whose template had not arrived yet.
+    waiting_for_template: usize,
 }
 
 impl FlowDatagramDecoder {
     /// Creates an empty `FlowDatagramDecoder`.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// How many NetFlow v9 and IPFIX data sets could not be read for want of their template
+    /// since this was last asked, which it resets.
+    pub fn take_waiting_for_template(&mut self) -> usize {
+        std::mem::take(&mut self.waiting_for_template)
     }
 
     /// Detects the wire format from header bytes and decodes all flow records in `datagram`.
@@ -152,6 +164,8 @@ impl FlowDatagramDecoder {
                         }
                         pos += tmpl.record_len;
                     }
+                } else {
+                    self.waiting_for_template += 1;
                 }
             }
         }
@@ -248,6 +262,8 @@ impl FlowDatagramDecoder {
                         }
                         pos += tmpl.record_len;
                     }
+                } else {
+                    self.waiting_for_template += 1;
                 }
             }
         }
@@ -668,6 +684,8 @@ struct FlowAggKey {
 pub struct FlowAggregator {
     max_records: usize,
     entries: HashMap<FlowAggKey, NetworkFlowRecord>,
+    /// Conversations evicted to make room since [`Self::take_shed_count`] was last asked.
+    shed: usize,
 }
 
 impl FlowAggregator {
@@ -676,6 +694,7 @@ impl FlowAggregator {
         Self {
             max_records: max_records.max(1),
             entries: HashMap::new(),
+            shed: 0,
         }
     }
 
@@ -732,8 +751,15 @@ impl FlowAggregator {
             .flatten();
         if let Some(evicted) = evicted {
             self.entries.remove(&evicted);
+            self.shed += 1;
         }
         self.entries.insert(key, rec);
+    }
+
+    /// How many conversations were evicted to make room since this was last asked, which it
+    /// resets.
+    pub fn take_shed_count(&mut self) -> usize {
+        std::mem::take(&mut self.shed)
     }
 
     /// Drains up to `limit` aggregated conversations for batched upload.
@@ -743,24 +769,194 @@ impl FlowAggregator {
     }
 }
 
+/// How many exporters the collector keeps statistics of: the most recently heard stay
+/// (`MAX_TRACKED_EXPORTERS`).
+const MAX_TRACKED_EXPORTERS: usize = 2000;
+
+/// How often the collector says what it could not read, and from whom
+/// (`PROBLEM_REPORT_INTERVAL_MS`).
+const PROBLEM_REPORT_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Old flow versions some gear still offers, named so the collector can say what a device sends
+/// (`UNSUPPORTED_NETFLOW_VERSIONS`, `UNSUPPORTED_SFLOW_VERSIONS`).
+const UNSUPPORTED_NETFLOW_VERSIONS: [u16; 4] = [1, 6, 7, 8];
+const UNSUPPORTED_SFLOW_VERSIONS: std::ops::RangeInclusive<u32> = 2..=4;
+
+/// The format a datagram's first bytes say it is, of those the collector reads.
+fn format_of(datagram: &[u8]) -> Option<&'static str> {
+    let first = datagram.get(..4)?;
+    if u32::from_be_bytes([first[0], first[1], first[2], first[3]]) == 5 {
+        return Some("sFlow");
+    }
+    match u16::from_be_bytes([first[0], first[1]]) {
+        5 => Some("NetFlow v5"),
+        9 => Some("NetFlow v9"),
+        10 => Some("IPFIX"),
+        _ => None,
+    }
+}
+
+/// What a datagram in a flow format the collector does not read is, in words ("NetFlow v8").
+fn unsupported_format(datagram: &[u8]) -> Option<String> {
+    let first = datagram.get(..4)?;
+    let first_word = u16::from_be_bytes([first[0], first[1]]);
+    if first_word == 0 {
+        let version = u32::from_be_bytes([first[0], first[1], first[2], first[3]]);
+        return UNSUPPORTED_SFLOW_VERSIONS
+            .contains(&version)
+            .then(|| format!("sFlow v{version}"));
+    }
+    UNSUPPORTED_NETFLOW_VERSIONS
+        .contains(&first_word)
+        .then(|| format!("NetFlow v{first_word}"))
+}
+
+/// What the collector has heard from one exporter since its last report (`FlowExporterStatistics`).
+#[derive(Debug, Clone)]
+struct ExporterStatistics {
+    format: Option<&'static str>,
+    /// Flows taken from it since the probe started: one that sent some was read.
+    flows: u64,
+    malformed: u64,
+    unsupported: u64,
+    unsupported_format: Option<String>,
+    waiting_for_template: u64,
+    last_seen: Instant,
+}
+
+/// The statistics of the exporters heard lately, at most [`MAX_TRACKED_EXPORTERS`].
+#[derive(Debug, Default)]
+struct Exporters {
+    by_address: HashMap<String, ExporterStatistics>,
+    last_report: Option<Instant>,
+}
+
+impl Exporters {
+    /// The statistics of `address`, made when it is new; the exporter heard least lately makes
+    /// room for it.
+    fn of(&mut self, address: &str, now: Instant) -> &mut ExporterStatistics {
+        if !self.by_address.contains_key(address) && self.by_address.len() >= MAX_TRACKED_EXPORTERS
+        {
+            let oldest = self
+                .by_address
+                .iter()
+                .min_by_key(|(_, statistics)| statistics.last_seen)
+                .map(|(address, _)| address.clone());
+            if let Some(oldest) = oldest {
+                self.by_address.remove(&oldest);
+            }
+        }
+        let statistics = self
+            .by_address
+            .entry(address.to_string())
+            .or_insert_with(|| ExporterStatistics {
+                format: None,
+                flows: 0,
+                malformed: 0,
+                unsupported: 0,
+                unsupported_format: None,
+                waiting_for_template: 0,
+                last_seen: now,
+            });
+        statistics.last_seen = now;
+        statistics
+    }
+
+    /// What went wrong with whom since the last report, once a minute at most, as the Node
+    /// collector's `reportProblems` said it; the counts start again.
+    fn report(&mut self, now: Instant) -> Vec<(tracing::Level, String)> {
+        if self
+            .last_report
+            .is_some_and(|at| now.saturating_duration_since(at) < PROBLEM_REPORT_INTERVAL)
+        {
+            return Vec::new();
+        }
+        self.last_report = Some(now);
+        let mut lines = Vec::new();
+        let mut addresses: Vec<&String> = self.by_address.keys().collect();
+        addresses.sort();
+        for address in addresses {
+            let Some(statistics) = self.by_address.get(address) else {
+                continue;
+            };
+            if statistics.unsupported > 0 {
+                lines.push((
+                    tracing::Level::WARN,
+                    format!(
+                        "Flow collector: {address} sends {} ({} datagram(s)), which is not supported. Configure it to export NetFlow v9, IPFIX or sFlow v5.",
+                        statistics.unsupported_format.as_deref().unwrap_or("a flow format"),
+                        statistics.unsupported
+                    ),
+                ));
+            }
+            if statistics.malformed > 0 {
+                lines.push((
+                    tracing::Level::WARN,
+                    format!(
+                        "Flow collector: {} datagram(s) from {address} could not be read (cut short or not flow export).",
+                        statistics.malformed
+                    ),
+                ));
+            }
+            if statistics.waiting_for_template > 0 && statistics.flows == 0 {
+                lines.push((
+                    tracing::Level::INFO,
+                    format!(
+                        "Flow collector: {address} sends {} data, but not yet the templates to read it. They arrive with the device's next template refresh; set its template timeout to 60 seconds so that is soon.",
+                        statistics.format.unwrap_or("flow")
+                    ),
+                ));
+            }
+        }
+        for statistics in self.by_address.values_mut() {
+            statistics.malformed = 0;
+            statistics.unsupported = 0;
+            statistics.waiting_for_template = 0;
+        }
+        lines
+    }
+}
+
+/// Writes a line of the collector's report at its level.
+fn log_line(level: tracing::Level, line: &str) {
+    match level {
+        tracing::Level::ERROR => tracing::error!("{line}"),
+        tracing::Level::WARN => tracing::warn!("{line}"),
+        _ => tracing::info!("{line}"),
+    }
+}
+
 /// Stateful UDP flow collector (`NetFlow v5/v9`, `IPFIX`, `sFlow v5`) with batch forwarder.
+///
+/// One collector serves every port it listens on, as the Node probe's did: its limit a minute,
+/// its templates and its buffer are the probe's, not a port's.
 #[derive(Debug, Clone)]
 pub struct NetFlowReceiver {
     client: ProbeApiClient,
-    limiter: Arc<PerSourceRateLimiter>,
+    limiter: Arc<MinuteLimiter>,
     decoder: Arc<Mutex<FlowDatagramDecoder>>,
     aggregator: Arc<Mutex<FlowAggregator>>,
+    exporters: Arc<Mutex<Exporters>>,
+    namer: Arc<FlowAddressNamer>,
+    /// Held while a flush runs: a flush asked for meanwhile has nothing to add (`isFlushing`).
+    flushing: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl NetFlowReceiver {
-    /// Creates a new `NetFlowReceiver`.
-    pub fn new(client: ProbeApiClient, rate_limit_per_minute: u32) -> Self {
-        let per_source = (rate_limit_per_minute / 2).max(1);
+    /// Creates a new `NetFlowReceiver`, whose flows' addresses `namer` names.
+    pub fn new(
+        client: ProbeApiClient,
+        rate_limit_per_minute: u32,
+        namer: Arc<FlowAddressNamer>,
+    ) -> Self {
         Self {
             client,
-            limiter: Arc::new(PerSourceRateLimiter::new(rate_limit_per_minute, per_source)),
+            limiter: Arc::new(MinuteLimiter::new(rate_limit_per_minute)),
             decoder: Arc::new(Mutex::new(FlowDatagramDecoder::new())),
             aggregator: Arc::new(Mutex::new(FlowAggregator::new(MAX_BUFFERED_FLOW_RECORDS))),
+            exporters: Arc::new(Mutex::new(Exporters::default())),
+            namer,
+            flushing: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -769,51 +965,138 @@ impl NetFlowReceiver {
         self.aggregator.lock().len()
     }
 
-    /// Decodes a flow datagram from `peer` and merges records into `FlowAggregator`.
+    /// Decodes a flow datagram from `peer` and merges its records into the buffer. A datagram
+    /// spends a slot of the probe's limit a minute only once it is read and holds flows, so a
+    /// device's templates are learned past the limit; returns the flows taken.
     pub fn ingest_datagram(&self, datagram: &[u8], peer: SocketAddr) -> usize {
         let src = normalize_source_ip(peer.ip());
-        if !self.limiter.allow(&src) {
+        let (decoded, waiting_for_template) = {
+            let mut decoder = self.decoder.lock();
+            let decoded = decoder.decode(datagram, &src, Utc::now());
+            (decoded, decoder.take_waiting_for_template())
+        };
+        let format = format_of(datagram);
+        let records = {
+            let mut exporters = self.exporters.lock();
+            let statistics = exporters.of(&src, Instant::now());
+            statistics.waiting_for_template += waiting_for_template as u64;
+            if format.is_some() {
+                statistics.format = format;
+            }
+            match decoded {
+                Ok(records) => records,
+                Err(reason) => {
+                    if let Some(unsupported) = unsupported_format(datagram) {
+                        statistics.unsupported += 1;
+                        statistics.unsupported_format = Some(unsupported);
+                    } else if format.is_some() {
+                        statistics.malformed += 1;
+                    }
+                    tracing::debug!(exporter = %src, %reason, "could not read a flow datagram");
+                    return 0;
+                }
+            }
+        };
+        if records.is_empty() {
             return 0;
         }
-        let decoded = self.decoder.lock().decode(datagram, &src, Utc::now());
-        match decoded {
-            Ok(records) => {
-                let count = records.len();
-                let mut agg = self.aggregator.lock();
-                for rec in records {
-                    agg.add(rec);
-                }
-                count
+
+        let admission = self.limiter.take();
+        if admission.dropped_last_minute > 0 {
+            tracing::warn!(
+                "Flow collector dropped {} datagram(s) in the last minute (limit {} a minute): the Traffic pages are missing that traffic. Raise PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE if this probe has the room.",
+                admission.dropped_last_minute,
+                self.limiter.limit_per_minute()
+            );
+        }
+        if !admission.allowed {
+            return 0;
+        }
+
+        let count = records.len();
+        if let Some(statistics) = self.exporters.lock().by_address.get_mut(&src) {
+            statistics.flows = statistics.flows.saturating_add(count as u64);
+        }
+        let shed = {
+            let mut aggregator = self.aggregator.lock();
+            for rec in records {
+                aggregator.add(rec);
             }
-            Err(reason) => {
-                tracing::debug!(exporter = %src, %reason, "rejected malformed flow datagram");
-                0
-            }
+            aggregator.take_shed_count()
+        };
+        if shed > 0 {
+            tracing::warn!(
+                "Flow collector holds more than {MAX_BUFFERED_FLOW_RECORDS} conversations waiting to be forwarded; dropped the {shed} oldest (OneUptime may be unreachable)."
+            );
+        }
+        count
+    }
+
+    /// Says, once a minute at most, what the collector could not read and from whom.
+    pub fn report_problems(&self) {
+        let lines = self.exporters.lock().report(Instant::now());
+        for (level, line) in lines {
+            log_line(level, &line);
         }
     }
 
-    /// Flushes all aggregated flow conversations to `POST /probe/network-flow`.
+    /// Flushes all aggregated flow conversations to `POST /probe/network-flow`, with the names
+    /// known for their addresses. The busiest addresses without one are looked up meanwhile,
+    /// and named from a later batch on. A batch that is not stored is logged, and the next one
+    /// gets its own tries; the error says the last one lost.
     pub async fn flush(&self) -> Result<usize, String> {
+        let Ok(_flushing) = self.flushing.try_lock() else {
+            return Ok(0);
+        };
+        let forwarded = self.forward().await;
+        self.namer.pump();
+        forwarded
+    }
+
+    async fn forward(&self) -> Result<usize, String> {
         let mut total = 0usize;
+        let mut lost = None;
         loop {
             let batch = self.aggregator.lock().drain(FLOW_FLUSH_BATCH_SIZE);
             if batch.is_empty() {
                 break;
             }
+            self.namer.note(&batch);
+            let names = self.namer.names_for(&batch);
             let n = batch.len();
-            self.client
-                .send_network_flow_batch(&batch)
-                .await
-                .map_err(|e| e.to_string())?;
-            total += n;
+            match forward_with_retries(|| self.client.send_network_flow_batch(&batch, &names)).await
+            {
+                Ok(()) => total += n,
+                Err(failure) => {
+                    let line =
+                        format!("Flow collector failed to forward a batch of {n} flow record(s): {failure}.");
+                    tracing::error!("{line}");
+                    lost = Some(line);
+                }
+            }
         }
-        Ok(total)
+        match lost {
+            Some(line) => Err(line),
+            None => Ok(total),
+        }
     }
 
     /// Runs the UDP collector and periodic flush loop until `shutdown` fires.
     pub async fn run_on_socket(
         self,
         socket: UdpSocket,
+        flush_interval: Duration,
+        shutdown: ShutdownSignal,
+    ) {
+        self.run_on_sockets(vec![socket], flush_interval, shutdown)
+            .await;
+    }
+
+    /// Runs the collector on `sockets` (a port's IPv4 and IPv6 sockets) until `shutdown` fires:
+    /// a flush every `flush_interval`, and a report of what it could not read once a minute.
+    pub async fn run_on_sockets(
+        self,
+        sockets: Vec<UdpSocket>,
         flush_interval: Duration,
         shutdown: ShutdownSignal,
     ) {
@@ -831,8 +1114,9 @@ impl NetFlowReceiver {
                     if self.buffered_count() > 0 {
                         let _ = self.flush().await;
                     }
+                    self.report_problems();
                 }
-                res = socket.recv_from(&mut buf) => self.on_recv(res, &buf).await,
+                (_, res) = recv_from_any(&sockets, &mut buf) => self.on_recv(res, &buf).await,
             }
         }
     }
@@ -849,14 +1133,110 @@ impl NetFlowReceiver {
     }
 }
 
+/// Opens the collector's sockets on `port`: `BIND_HOST`'s, and IPv6 beside it when that is every
+/// IPv4 address. Says in the log where it listens, and why IPv6 did not open.
+pub async fn bind_flow_port(bind_host: &str, port: u16) -> std::io::Result<Vec<UdpSocket>> {
+    let addresses = ListenAddresses::of(bind_host, port)?;
+    let (sockets, ipv6_error) = crate::receivers::bind_udp(addresses).await?;
+    tracing::info!(
+        "Flow collector listening for NetFlow, IPFIX and sFlow on {}",
+        addresses.primary
+    );
+    match (addresses.ipv6, ipv6_error) {
+        (Some(ipv6), None) => {
+            tracing::info!("Flow collector listening for NetFlow, IPFIX and sFlow on {ipv6}")
+        }
+        (Some(_), Some(error)) => tracing::warn!(
+            "Flow collector could not bind udp6 port {port} ({error}); this host may not have IPv6. IPv4 reception on port {port} is unaffected."
+        ),
+        (None, _) => {}
+    }
+    Ok(sockets)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{joined, probe_client, spawn_ingest_collector};
+    use crate::receivers::flow_address_namer::FlowNameSettings;
+    use crate::test_support::{
+        decode_json_body, dns_name, dns_question, dns_reply, joined, probe_client, serve,
+        spawn_ingest_collector, FakeDns,
+    };
     use axum::http::StatusCode;
     use ou_runtime::ShutdownController;
+    use serde_json::{json, Value};
+    use std::collections::VecDeque;
 
     const FLOW_ROUTE: &str = "/probe-ingest/probe/network-flow";
+
+    /// A namer that looks nothing up.
+    fn nameless() -> Arc<FlowAddressNamer> {
+        FlowAddressNamer::new(FlowNameSettings {
+            is_enabled: false,
+            looks_up_private_addresses: false,
+            lookups_per_minute: 0,
+            servers: Vec::new(),
+        })
+    }
+
+    /// #14538: a batch carries the names known for its addresses, and the others are looked up
+    /// meanwhile, for the next one.
+    #[tokio::test]
+    async fn a_batch_carries_the_dns_names_known_for_its_addresses(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Every address is fs01.corp.example, whose own address is 10.0.0.5.
+        let dns = FakeDns::start(|query| {
+            let (record_type, data) = if dns_question(query).ends_with(".in-addr.arpa") {
+                (12, dns_name("fs01.corp.example"))
+            } else {
+                (1, vec![10, 0, 0, 5])
+            };
+            Some(dns_reply(query, 0, &[(None, record_type, 60, data)]))
+        })
+        .await?;
+        let forwarded: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let kept = Arc::clone(&forwarded);
+        let app = axum::Router::new().route(
+            FLOW_ROUTE,
+            axum::routing::post(
+                move |headers: axum::http::HeaderMap, body: axum::body::Bytes| async move {
+                    kept.lock().push(decode_json_body(&headers, &body));
+                    StatusCode::OK
+                },
+            ),
+        );
+        let base_url = format!("http://{}", serve(app).await?);
+        let namer = FlowAddressNamer::new(FlowNameSettings {
+            is_enabled: true,
+            looks_up_private_addresses: true,
+            lookups_per_minute: 300,
+            servers: vec![dns.address],
+        });
+        let receiver = NetFlowReceiver::new(probe_client(&base_url)?, 100, namer);
+        let exporter: SocketAddr = "10.0.0.1:2055".parse()?;
+        receiver.ingest_datagram(&build_netflow_v5_sample(50001, 10), exporter);
+        receiver.flush().await?;
+        // Both addresses are asked about, and only the one the name points back to has it.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while dns.queries().len() < 4 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        })
+        .await?;
+        receiver.ingest_datagram(&build_netflow_v5_sample(50001, 10), exporter);
+        receiver.flush().await?;
+        let names: Vec<Value> = forwarded
+            .lock()
+            .iter()
+            .map(|body| body["addressNames"].clone())
+            .collect();
+        assert_eq!(
+            names,
+            [Value::Null, json!({"10.0.0.5": "fs01.corp.example"})]
+        );
+        Ok(())
+    }
 
     fn build_netflow_v5_sample(src_port: u16, octets: u32) -> Vec<u8> {
         let mut pkt = vec![0u8; 24 + 48];
@@ -1045,7 +1425,7 @@ mod tests {
         // Live UDP collector + batch forwarder test
         let (base_url, received) =
             spawn_ingest_collector(FLOW_ROUTE, "flowRecords", StatusCode::OK).await?;
-        let receiver = NetFlowReceiver::new(probe_client(&base_url)?, 1000);
+        let receiver = NetFlowReceiver::new(probe_client(&base_url)?, 1000, nameless());
         let udp = UdpSocket::bind("127.0.0.1:0").await?;
         let udp_addr = udp.local_addr()?;
 
@@ -1602,33 +1982,223 @@ mod tests {
         assert!(agg.drain(0).is_empty());
     }
 
+    /// `build_netflow_v9_template_and_data`, cut in two: its template alone, and its data alone.
+    fn v9_template_then_data() -> (Vec<u8>, Vec<u8>) {
+        let whole = build_netflow_v9_template_and_data();
+        let template_only = whole[..56].to_vec();
+        let mut data_only = whole[..20].to_vec();
+        data_only.extend_from_slice(&whole[56..]);
+        (template_only, data_only)
+    }
+
     #[test]
-    fn receiver_counts_nothing_for_malformed_or_rate_limited_datagrams(
+    fn a_datagram_spends_the_probe_s_limit_only_once_it_is_read_and_holds_flows(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // Budget of one datagram per source per minute.
-        let receiver = NetFlowReceiver::new(probe_client("http://127.0.0.1:9")?, 2);
-        let peer: SocketAddr = "10.0.0.1:2055".parse()?;
-        assert_eq!(receiver.ingest_datagram(&[0, 99, 0, 1], peer), 0);
+        // One a minute, for the probe: every port's collector is a clone of one.
+        let receiver = NetFlowReceiver::new(probe_client("http://127.0.0.1:9")?, 1, nameless());
+        let other_port = receiver.clone();
+        let router: SocketAddr = "10.0.0.1:2055".parse()?;
+        let switch: SocketAddr = "10.0.0.2:4739".parse()?;
+
+        // Not flow export, and a template alone: read, but no slot spent.
+        assert_eq!(receiver.ingest_datagram(&[0, 99, 0, 1], router), 0);
+        let (template_only, data_only) = v9_template_then_data();
+        assert_eq!(receiver.ingest_datagram(&template_only[..20], switch), 0);
         assert_eq!(receiver.limiter.dropped_total(), 0);
-        let valid = build_netflow_v5_sample(50001, 10);
-        assert_eq!(receiver.ingest_datagram(&valid, peer), 0);
+
+        // One sender may take the whole limit, where it had half of it.
+        assert_eq!(
+            receiver.ingest_datagram(&build_netflow_v5_sample(50001, 10), router),
+            1
+        );
+        assert_eq!(receiver.buffered_count(), 1);
+
+        // Past the limit, on another port, a template is still learned...
+        assert_eq!(other_port.ingest_datagram(&template_only, switch), 0);
+        assert_eq!(receiver.limiter.dropped_total(), 0);
+        // ...so the data after it is read, and only then dropped.
+        assert_eq!(other_port.ingest_datagram(&data_only, switch), 0);
         assert_eq!(receiver.limiter.dropped_total(), 1);
+        assert_eq!(receiver.buffered_count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn what_the_collector_could_not_read_is_said_once_a_minute(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (logs, _guard) = crate::test_support::capture_logs();
+        let receiver = NetFlowReceiver::new(probe_client("http://127.0.0.1:9")?, 100, nameless());
+        let old_router: SocketAddr = "10.0.0.8:2055".parse()?;
+        let broken: SocketAddr = "10.0.0.9:2055".parse()?;
+        let waiting: SocketAddr = "10.0.0.10:2055".parse()?;
+        let mut netflow_v8 = vec![0u8; 24];
+        netflow_v8[1] = 8;
+        receiver.ingest_datagram(&netflow_v8, old_router);
+        receiver.ingest_datagram(&netflow_v8, old_router);
+        let mut sflow_v4 = vec![0u8; 28];
+        sflow_v4[3] = 4;
+        receiver.ingest_datagram(&sflow_v4, old_router);
+        // A NetFlow v9 header cut short.
+        receiver.ingest_datagram(&[0, 9, 0, 1, 0, 0], broken);
+        let (_, data_only) = v9_template_then_data();
+        receiver.ingest_datagram(&data_only, waiting);
+
+        receiver.report_problems();
+        assert_eq!(
+            logs.count(
+                "Flow collector: 10.0.0.8 sends sFlow v4 (3 datagram(s)), which is not supported. Configure it to export NetFlow v9, IPFIX or sFlow v5."
+            ),
+            1
+        );
+        assert_eq!(
+            logs.count(
+                "Flow collector: 1 datagram(s) from 10.0.0.9 could not be read (cut short or not flow export)."
+            ),
+            1
+        );
+        assert_eq!(
+            logs.count(
+                "Flow collector: 10.0.0.10 sends NetFlow v9 data, but not yet the templates to read it."
+            ),
+            1
+        );
+
+        // Within the minute: nothing more, though there is more to say.
+        receiver.ingest_datagram(&netflow_v8, old_router);
+        receiver.report_problems();
+        assert_eq!(logs.count("Flow collector: 10.0.0.8 sends"), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn an_exporter_heard_from_lately_is_kept_over_one_heard_from_long_ago() {
+        let mut exporters = Exporters::default();
+        let start = Instant::now();
+        for index in 0..MAX_TRACKED_EXPORTERS {
+            exporters.of(&format!("10.1.{}.{}", index / 250, index % 250), start);
+        }
+        // The first one again, then a new one: the one heard from least lately goes.
+        exporters.of("10.1.0.0", start + Duration::from_secs(1));
+        exporters.of("10.9.9.9", start + Duration::from_secs(2));
+        assert_eq!(exporters.by_address.len(), MAX_TRACKED_EXPORTERS);
+        assert!(exporters.by_address.contains_key("10.1.0.0"));
+        assert!(exporters.by_address.contains_key("10.9.9.9"));
+    }
+
+    #[tokio::test]
+    async fn a_batch_answered_503_is_sent_again_and_stored(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let answers = Arc::new(Mutex::new(VecDeque::from([
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ])));
+        let tries = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let app = axum::Router::new().route(
+            FLOW_ROUTE,
+            axum::routing::post({
+                let answers = Arc::clone(&answers);
+                let tries = Arc::clone(&tries);
+                move |headers: axum::http::HeaderMap, body: axum::body::Bytes| {
+                    let answers = Arc::clone(&answers);
+                    let tries = Arc::clone(&tries);
+                    async move {
+                        tries.lock().push(decode_json_body(&headers, &body));
+                        answers.lock().pop_front().unwrap_or(StatusCode::OK)
+                    }
+                }
+            }),
+        );
+        let addr = serve(app).await?;
+        let receiver =
+            NetFlowReceiver::new(probe_client(&format!("http://{addr}"))?, 100, nameless());
+        receiver
+            .aggregator
+            .lock()
+            .add(flow_record("10.0.0.5", 1_000, 2_000, None));
+
+        let started = std::time::Instant::now();
+        assert_eq!(receiver.flush().await?, 1);
+        // Two waits: of 1 to 2 seconds, then of 2 to 4.
+        assert!(started.elapsed() >= Duration::from_secs(3));
+        let tries = tries.lock().clone();
+        assert_eq!(tries.len(), 3);
+        // Every try carries the same batch.
+        assert!(tries
+            .iter()
+            .all(|body| body["flowRecords"] == tries[0]["flowRecords"]));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_lost_batch_is_logged_and_the_next_one_still_goes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (logs, _guard) = crate::test_support::capture_logs();
+        // Not 400 or 415, which the client reads as gzip refused, and sends again plain.
+        let answers = Arc::new(Mutex::new(VecDeque::from([
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ])));
+        let taken = Arc::new(Mutex::new(0usize));
+        let app = axum::Router::new().route(
+            FLOW_ROUTE,
+            axum::routing::post({
+                let answers = Arc::clone(&answers);
+                let taken = Arc::clone(&taken);
+                move || {
+                    let answers = Arc::clone(&answers);
+                    let taken = Arc::clone(&taken);
+                    async move {
+                        let answer = answers.lock().pop_front().unwrap_or(StatusCode::OK);
+                        if answer == StatusCode::OK {
+                            *taken.lock() += 1;
+                        }
+                        answer
+                    }
+                }
+            }),
+        );
+        let addr = serve(app).await?;
+        let receiver = NetFlowReceiver::new(
+            probe_client(&format!("http://{addr}"))?,
+            100_000,
+            nameless(),
+        );
+        // Two batches' worth.
+        {
+            let mut aggregator = receiver.aggregator.lock();
+            for index in 0..(FLOW_FLUSH_BATCH_SIZE + 1) {
+                aggregator.add(flow_record(
+                    &format!("10.2.{}.{}", index / 250, index % 250),
+                    1_000,
+                    2_000,
+                    None,
+                ));
+            }
+        }
+        let err = receiver.flush().await.err().ok_or("a batch was lost")?;
+        assert!(err.contains("HTTP 422"), "{err}");
+        // A 422 is not sent again; the other batch went on its own.
+        assert_eq!(*taken.lock(), 1);
         assert_eq!(receiver.buffered_count(), 0);
+        assert_eq!(
+            logs.count(&format!(
+                "Flow collector failed to forward a batch of {FLOW_FLUSH_BATCH_SIZE} flow record(s): OneUptime answered HTTP 422."
+            )),
+            1
+        );
         Ok(())
     }
 
     #[tokio::test]
     async fn flush_reports_a_rejected_upload() -> Result<(), Box<dyn std::error::Error>> {
         let (base_url, _) =
-            spawn_ingest_collector(FLOW_ROUTE, "flowRecords", StatusCode::INTERNAL_SERVER_ERROR)
-                .await?;
-        let receiver = NetFlowReceiver::new(probe_client(&base_url)?, 100);
+            spawn_ingest_collector(FLOW_ROUTE, "flowRecords", StatusCode::BAD_REQUEST).await?;
+        let receiver = NetFlowReceiver::new(probe_client(&base_url)?, 100, nameless());
         receiver
             .aggregator
             .lock()
             .add(flow_record("10.0.0.5", 1_000, 2_000, None));
         let err = receiver.flush().await.err().ok_or("flush should fail")?;
-        assert!(err.contains("500"), "{err}");
+        assert!(err.contains("400"), "{err}");
         Ok(())
     }
 
@@ -1637,7 +2207,7 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (base_url, received) =
             spawn_ingest_collector(FLOW_ROUTE, "flowRecords", StatusCode::OK).await?;
-        let receiver = NetFlowReceiver::new(probe_client(&base_url)?, 100);
+        let receiver = NetFlowReceiver::new(probe_client(&base_url)?, 100, nameless());
         for i in 0..FLOW_FLUSH_BATCH_SIZE - 1 {
             let ip = format!("10.1.{}.{}", i / 256, i % 256);
             receiver
@@ -1659,6 +2229,54 @@ mod tests {
             .await;
         assert_eq!(receiver.buffered_count(), 0);
         assert_eq!(received.lock().len(), FLOW_FLUSH_BATCH_SIZE);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn flows_from_an_ipv6_exporter_are_heard_beside_ipv4_ones(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some(port) = crate::test_support::port_free_on_both_loopbacks() else {
+            eprintln!("skipped: this host has no IPv6 loopback");
+            return Ok(());
+        };
+        let (base_url, received) =
+            spawn_ingest_collector(FLOW_ROUTE, "flowRecords", StatusCode::OK).await?;
+        let receiver = NetFlowReceiver::new(probe_client(&base_url)?, 100, nameless());
+        let sockets = bind_flow_port("0.0.0.0", port).await?;
+        assert_eq!(sockets.len(), 2);
+        let shutdown = ShutdownController::new();
+        let sig = shutdown.subscribe();
+        let task = tokio::spawn(async move {
+            receiver
+                .run_on_sockets(sockets, Duration::from_millis(40), sig)
+                .await;
+        });
+
+        let datagram = build_netflow_v5_sample(50001, 10);
+        UdpSocket::bind("127.0.0.1:0")
+            .await?
+            .send_to(&datagram, ("127.0.0.1", port))
+            .await?;
+        UdpSocket::bind("[::1]:0")
+            .await?
+            .send_to(&datagram, ("::1", port))
+            .await?;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        shutdown.trigger(&ou_runtime::StartupGate::new("OneUptime", "done"));
+        joined(task).await?;
+
+        let mut exporters: Vec<String> = received
+            .lock()
+            .iter()
+            .map(|record| {
+                record["exporterIpAddress"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string()
+            })
+            .collect();
+        exporters.sort();
+        assert_eq!(exporters, vec!["127.0.0.1".to_string(), "::1".to_string()]);
         Ok(())
     }
 }

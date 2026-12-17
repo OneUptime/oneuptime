@@ -364,7 +364,8 @@ async fn logs(pool: &PgPool, project: Uuid) -> Result<Vec<Value>, sqlx::Error> {
     let rows = sqlx::query(
         r#"SELECT "channelName", "channelId", "threadId", "actionType", "status", "statusMessage",
                   "message", "userId"
-           FROM "WorkspaceNotificationLog" WHERE "projectId" = $1 ORDER BY "channelName" NULLS FIRST"#,
+           FROM "WorkspaceNotificationLog" WHERE "projectId" = $1
+           ORDER BY "channelName" COLLATE "C" NULLS FIRST"#,
     )
     .bind(project)
     .fetch_all(pool)

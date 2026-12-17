@@ -1100,6 +1100,83 @@ fn layers_after_save(
     layers
 }
 
+/// Who is on call after a save of `schedule_id`'s layers, worked out and stored at once with
+/// the schedule's shift version moved on, and the time logs closed and opened when the person
+/// on call changes (#14417, #14397 Finding 4), for a state that has no way to tell people.
+async fn refresh_roster_telling_nobody(
+    state: &IncidentsDomainState,
+    project_id: &str,
+    schedule_id: &str,
+    now: DateTime<Utc>,
+) {
+    let Ok(Some(updated)) = state.oncall_store.get_schedule(schedule_id).await else {
+        return;
+    };
+    let prev_user = updated
+        .current_user_id_on_roster
+        .as_deref()
+        .map(str::to_lowercase);
+    let Ok(layers) = state.escalation_engine.build_layer_inputs(&updated).await else {
+        return;
+    };
+    let overrides: Vec<UserOverrideRecord> = state
+        .oncall_store
+        .list_overrides(project_id)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|o| o.record)
+        .collect();
+    let snapshot = ScheduleResolution::roster_snapshot(
+        &layers,
+        &overrides,
+        None,
+        updated.covers_only_active_hours,
+        now,
+    );
+    let _ = state
+        .oncall_store
+        .refresh_schedule_roster_snapshot(schedule_id, &snapshot, true)
+        .await;
+
+    let next_user = snapshot.current_user_id.as_deref().map(str::to_lowercase);
+    if prev_user == next_user {
+        return;
+    }
+    // Somebody else is on call now: the Slack user groups and Microsoft Teams tags that follow
+    // this schedule take them, at the user group job's next minute (`requestSyncForSchedules`).
+    if let (Some(pool), Ok(id)) = (
+        state.incidents_store.pg_pool(),
+        Uuid::parse_str(schedule_id),
+    ) {
+        ou_notifications::workspace_user_groups::request_sync_for_schedules(pool, &[id]).await;
+    }
+    if let (Ok(existing_logs), Some(outgoing)) = (
+        state.oncall_store.list_time_logs(project_id).await,
+        prev_user.as_deref(),
+    ) {
+        for mut tl in existing_logs {
+            if tl.user_id.eq_ignore_ascii_case(outgoing) && tl.ends_at.is_none() {
+                tl.ends_at = Some(now);
+                let _ = state.oncall_store.upsert_time_log(tl).await;
+            }
+        }
+    }
+    if let Some(incoming) = next_user {
+        let _ = state
+            .oncall_store
+            .upsert_time_log(OnCallTimeLogRecord {
+                id: Uuid::new_v4().to_string(),
+                project_id: project_id.to_string(),
+                user_id: incoming,
+                on_call_duty_policy_id: None,
+                starts_at: now,
+                ends_at: None,
+            })
+            .await;
+    }
+}
+
 /// Runs Node's post-save steps after `save_schedule_layers` commits (#13928):
 /// 1. Refreshes `currentUserIdOnRoster` / `nextUserIdOnRoster` / handoff times and bumps
 ///    `shiftConfigVersion` on the schedule.
@@ -1114,76 +1191,53 @@ async fn run_after_save_schedule_layers(
     plan: &ScheduleLayersSavePlan,
     created_layer_user_ids: &[String],
 ) {
-    // 1. Refresh full roster snapshot + bump shiftConfigVersion + reconcile time logs (#14417, #14397).
+    // 1. Who is on call, worked out once for the whole save and told to the people it
+    // reaches, then the schedule's shift version and its reminders
+    // (`ScheduleLayersSave.refreshRoster`, `propagateShiftConfigChange`). The server always
+    // has a teller; a state without one (a test's, which has no way to tell people) still
+    // works out who is on call at once and keeps the time logs, telling nobody.
     let now = state.clock.now();
-    if let Ok(Some(updated)) = state.oncall_store.get_schedule(schedule_id).await {
-        let prev_user = updated
-            .current_user_id_on_roster
-            .as_deref()
-            .map(str::to_lowercase);
-        if let Ok(layers) = state.escalation_engine.build_layer_inputs(&updated).await {
-            let overrides: Vec<UserOverrideRecord> = state
-                .oncall_store
-                .list_overrides(project_id)
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .map(|o| o.record)
-                .collect();
-            let snapshot = ScheduleResolution::roster_snapshot(
-                &layers,
-                &overrides,
-                None,
-                updated.covers_only_active_hours,
-                now,
-            );
-            let _ = state
-                .oncall_store
-                .refresh_schedule_roster_snapshot(schedule_id, &snapshot, true)
+    let named: Vec<Uuid> = plan
+        .layer_user_deletes
+        .iter()
+        .chain(&plan.layer_users_of_deleted_layers)
+        .map(|row| row.user_id.as_str())
+        .chain(
+            plan.layer_user_order_updates
+                .iter()
+                .map(|write| write.layer_user.user_id.as_str()),
+        )
+        .chain(
+            plan.layer_user_creates
+                .iter()
+                .map(|create| create.user_id.as_str()),
+        )
+        .filter_map(|user_id| Uuid::parse_str(user_id).ok())
+        .collect::<BTreeSet<Uuid>>()
+        .into_iter()
+        .collect();
+    match (
+        state.schedule_change_teller(),
+        Uuid::parse_str(project_id),
+        Uuid::parse_str(schedule_id),
+    ) {
+        (Some(teller), Ok(project_uuid), Ok(schedule_uuid)) => {
+            let public_base_url = state.public_base_url().unwrap_or_default();
+            teller
+                .tell(
+                    state.oncall_store.as_ref(),
+                    &public_base_url,
+                    project_uuid,
+                    schedule_uuid,
+                    &named,
+                    now,
+                )
                 .await;
-
-            // Reconcile OnCallDutyPolicyTimeLog when the active on-call responder changes (#14397 F4).
-            let next_user = snapshot.current_user_id.as_deref().map(str::to_lowercase);
-            if prev_user != next_user {
-                // The on-call user groups that follow the schedule take them.
-                if let (Some(pool), Ok(id)) = (
-                    state.incidents_store.pg_pool(),
-                    Uuid::parse_str(schedule_id),
-                ) {
-                    ou_notifications::workspace_user_groups::request_sync_for_schedules(
-                        pool,
-                        &[id],
-                    )
-                    .await;
-                }
-                if let Ok(existing_logs) = state.oncall_store.list_time_logs(project_id).await {
-                    if let Some(ref outgoing) = prev_user {
-                        for mut tl in existing_logs {
-                            if tl.user_id.eq_ignore_ascii_case(outgoing) && tl.ends_at.is_none() {
-                                tl.ends_at = Some(now);
-                                let _ = state.oncall_store.upsert_time_log(tl).await;
-                            }
-                        }
-                    }
-                }
-                if let Some(incoming) = next_user {
-                    let _ = state
-                        .oncall_store
-                        .upsert_time_log(OnCallTimeLogRecord {
-                            id: Uuid::new_v4().to_string(),
-                            project_id: project_id.to_string(),
-                            user_id: incoming,
-                            on_call_duty_policy_id: None,
-                            starts_at: now,
-                            ends_at: None,
-                        })
-                        .await;
-                }
-            }
         }
+        _ => refresh_roster_telling_nobody(state, project_id, schedule_id, now).await,
     }
 
-    // 2. propagateShiftConfigChange: purge calendar feed cache keys and clear readiness cache.
+    // 2. The readiness cache, and the calendar feed cache keys of earlier servers.
     state.clear_readiness_cache(Some(project_id));
     if let Some(cache) = state.cache_backend() {
         let sched_key = format!(

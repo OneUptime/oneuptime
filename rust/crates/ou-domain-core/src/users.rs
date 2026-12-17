@@ -7,6 +7,7 @@ use crate::projects::remove_user_memberships_in_project;
 use crate::reauthentication::{
     self, session_of, two_factor_account, two_factor_is_required_of, Proof, ReauthenticationPurpose,
 };
+use crate::sign_in_clearing;
 use crate::state::{
     CoreDomainState, CustomNotificationChannelRecord, NotificationChannelRecord, PushDeviceRecord,
     UserRecord, UserWebAuthnCredential, VerificationChannelKind,
@@ -32,12 +33,13 @@ use ou_auth::account_mail::{AccountMail, AccountMailError, AccountMailKind, PROD
 use ou_auth::crypto_tokens::{
     generate_backup_codes, verify_totp_code, TwoFactorRequirementAccount,
 };
+pub use ou_auth::second_step::SSO_MANAGED_SIGN_IN_MESSAGE;
 use ou_auth::HttpProtocol;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_crypto::{
-    decrypt_with_rotation, encrypt as encrypt_secret_value, generate_password_salt, hash_password,
-    timing_safe_equal, verify_hs256_jwt, ENCRYPTED_VALUE_PREFIX,
+    encrypt as encrypt_secret_value, generate_password_salt, hash_password, timing_safe_equal,
+    verify_hs256_jwt,
 };
 use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, Slug, SqlxPgExecutor, UserType};
 use ou_http_kit::ssrf::SsrfPolicy;
@@ -68,6 +70,7 @@ use ou_notifications::telephony_config::{
 };
 use ou_notifications::whatsapp_templates::build_whatsapp_verification_code;
 use ou_tz::Tz;
+use ou_workers::executors::sign_in_settings_cleared::SignInSettingsClearedBy;
 use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout};
 use rand::Rng;
 use serde_json::{json, Map, Value};
@@ -101,10 +104,6 @@ pub const CHANNEL_NO_ITEM_MESSAGE: &str =
     "The request did not say which notification method to verify. Reload the page and try again.";
 /// Message when `code` is omitted on verify.
 pub const CHANNEL_NO_CODE_MESSAGE: &str = "Enter the code from the message we sent.";
-
-/// What a person whose sign-in single sign-on manages is told when they
-/// change it (Node's `SSO_MANAGED_SIGN_IN_MESSAGE`).
-pub const SSO_MANAGED_SIGN_IN_MESSAGE: &str = "Your organization signs you in with single sign-on (SSO), so your password, passkeys and two-factor authentication are managed by your identity provider, not by OneUptime.";
 
 /// No authenticator app has the ID a validation names (Node's
 /// `UserTotpAuthAPI`).
@@ -781,23 +780,6 @@ fn build_live_channel_dispatcher(state: &CoreDomainState, pool: &PgPool) -> Chan
         dispatcher = dispatcher.with_cache(cache);
     }
     dispatcher
-}
-
-fn decrypt_config_secret(state: &CoreDomainState, raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) && !state.config.encryption_secret.is_empty() {
-        decrypt_with_rotation(
-            trimmed,
-            &state.config.encryption_secret,
-            state.config.previous_encryption_secret.as_deref(),
-        )
-        .ok()
-    } else {
-        Some(trimmed.to_string())
-    }
 }
 
 /// Dispatches the freshly issued 6-digit verification code for `channel` through
@@ -2440,45 +2422,23 @@ async fn admin_clear_local_sign_in(
             CLEAR_MASTER_ADMIN_CONFIRMATION_REQUIRED_MESSAGE.to_string(),
         ));
     }
-    let had_password =
-        user.password_hash.as_deref().is_some_and(|h| !h.is_empty()) && !user.is_password_generated;
-    let had_password_reset_link = user
-        .reset_password_token_hash
-        .as_deref()
-        .is_some_and(|h| !h.is_empty())
-        && user
-            .reset_password_expires_at_ms
-            .is_some_and(|exp| exp > state.now_ms());
-    let had_two_factor = user.enable_two_factor_auth;
-    let authenticator_app_count = user.totp_authenticators.len();
-    let passkey_and_security_key_count = user.webauthn_credentials.len();
-    let backup_code_count = user.backup_code_hashes.len();
+    let cleared = sign_in_clearing::saved_settings_of(&user, state.now_ms());
     let sessions_ended = user.sessions_without_sso;
-
-    user.password_hash = None;
-    user.password_salt = None;
-    user.is_password_generated = false;
-    user.has_local_sign_in = false;
-    user.reset_password_token_hash = None;
-    user.reset_password_expires_at_ms = None;
-    user.enable_two_factor_auth = false;
-    user.totp_authenticators.clear();
-    user.backup_code_hashes.clear();
-    user.backup_codes_total_count = 0;
-    user.backup_codes_generated_at_ms = None;
-    user.webauthn_credentials.clear();
-    user.sessions_without_sso = 0;
+    sign_in_clearing::clear_saved_settings(&mut user);
     state.store.upsert_user(user).await?;
     clear_two_factor_wrong_codes(&state, &target_uid).await;
+    // Told only when something was removed (#9818), by a job a worker sends (#9991).
+    if cleared.has_any() {
+        let email = sign_in_clearing::cleared_email(
+            &state,
+            &target_uid,
+            cleared,
+            SignInSettingsClearedBy::ServerAdmin,
+        );
+        sign_in_clearing::email_the_cleared(&state, email.as_slice()).await;
+    }
     Ok(Json(json!({
-        "cleared": {
-            "hasPassword": had_password,
-            "hasPasswordResetLink": had_password_reset_link,
-            "isTwoFactorAuthEnabled": had_two_factor,
-            "authenticatorAppCount": authenticator_app_count,
-            "passkeyAndSecurityKeyCount": passkey_and_security_key_count,
-            "backupCodeCount": backup_code_count,
-        },
+        "cleared": cleared.to_json(),
         "sessionsEnded": sessions_ended,
     })))
 }
@@ -3547,15 +3507,18 @@ fn custom_channel_config_from_row(
         .ok()
         .flatten()
         .unwrap_or_else(|| "http".to_string());
-    let webhook_url: Option<String> = row.try_get("webhookUrl").ok().flatten();
-    let secret_raw: Option<String> = row.try_get("secret").ok().flatten();
-    let secret = secret_raw
-        .as_deref()
-        .and_then(|s| decrypt_config_secret(state, s));
+    // The address, the secrets and the certificates are kept encrypted at rest.
+    let read = |column: &str| {
+        row.try_get::<Option<String>, _>(column)
+            .ok()
+            .flatten()
+            .and_then(|stored| state.config.read_stored_value(&stored))
+    };
+    let webhook_url = read("webhookUrl");
+    let secret = read("secret");
     let delivery_health: Option<Value> = row.try_get("deliveryHealth").ok().flatten();
     let mqtt = if transport.trim().eq_ignore_ascii_case("mqtt") {
-        let broker_url: Option<String> = row.try_get("mqttBrokerUrl").ok().flatten();
-        broker_url
+        read("mqttBrokerUrl")
             .filter(|u| !u.trim().is_empty())
             .map(|broker_url| {
                 let topic_template = row
@@ -3581,29 +3544,17 @@ fn custom_channel_config_from_row(
                     .flatten()
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| DEFAULT_MQTT_CLIENT_ID_PREFIX.to_string());
-                let username: Option<String> = row.try_get("mqttUsername").ok().flatten();
-                let password_raw: Option<String> = row.try_get("mqttPassword").ok().flatten();
-                let password = password_raw
-                    .as_deref()
-                    .and_then(|s| decrypt_config_secret(state, s));
-                let ca_cert_pem: Option<String> = row.try_get("mqttCaCertPem").ok().flatten();
-                let client_cert_pem: Option<String> =
-                    row.try_get("mqttClientCertPem").ok().flatten();
-                let client_key_raw: Option<String> = row.try_get("mqttClientKeyPem").ok().flatten();
-                let client_key_pem = client_key_raw
-                    .as_deref()
-                    .and_then(|s| decrypt_config_secret(state, s));
                 MqttChannelConfig {
                     broker_url,
                     topic_template,
                     qos,
                     retain,
                     client_id_prefix,
-                    username,
-                    password,
-                    ca_cert_pem,
-                    client_cert_pem,
-                    client_key_pem,
+                    username: row.try_get("mqttUsername").ok().flatten(),
+                    password: read("mqttPassword"),
+                    ca_cert_pem: read("mqttCaCertPem"),
+                    client_cert_pem: read("mqttClientCertPem"),
+                    client_key_pem: read("mqttClientKeyPem"),
                 }
             })
     } else {
@@ -4218,7 +4169,7 @@ async fn telegram_verification_info(
     let bot_username = if let Some(pool) = state.store.pg_pool() {
         let server_cfg =
             load_server_telephony_config_with_pool(pool, &|k| std::env::var(k).ok(), |raw| {
-                raw.and_then(|s| decrypt_config_secret(&state, &s))
+                raw.and_then(|s| state.config.read_stored_value(&s))
             })
             .await;
         server_cfg.telegram.bot_username
@@ -4380,7 +4331,7 @@ async fn handle_testable_channel(
                     .ok()
                     .flatten()
                     .flatten()
-                    .and_then(|s| decrypt_config_secret(&state, &s))
+                    .and_then(|s| state.config.read_stored_value(&s))
                 } else {
                     None
                 };
@@ -4827,7 +4778,9 @@ async fn push_test_notification(
                 }
             },
             |raw| {
-                decrypt_config_secret(&state, raw)
+                state
+                    .config
+                    .read_stored_value(raw)
                     .ok_or_else(|| "Unable to decrypt VAPID private key".to_string())
             },
         )

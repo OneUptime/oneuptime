@@ -1,8 +1,9 @@
 //! `OnCallDutySchedule:RefreshHandoffTime` as the server runs it, on a schedule, policies and
 //! people seeded the way the product writes them: each hand-off tells whoever is no longer
 //! on call, on call now and next, once for each policy that pages the schedule, through each
-//! person's own notification settings (the email they get, the text sent to Twilio), and
-//! keeps each rule's time logs - and an unchanged roster tells nobody.
+//! person's own notification settings (the email they get, the text sent to Twilio), keeps
+//! each rule's time logs, and tells each policy's feed and channels - and an unchanged roster
+//! tells nobody.
 
 use async_trait::async_trait;
 use axum::body::Body;
@@ -13,13 +14,20 @@ use http_body_util::BodyExt;
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
+use ou_db_pg::testing::RecordedChannels;
+use ou_db_pg::workspace_messaging::{
+    WorkspaceAccount, WorkspaceEventType, WorkspaceMessage, WorkspaceMessaging, WorkspaceType,
+    WorkspaceUpdateKind,
+};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_incidents::node_dates::{dates_in_timezones, prefers_twelve_hour};
 use ou_domain_incidents::pg::PgOnCallStore;
+use ou_domain_incidents::policy_runs::chat_people::PolicyChannels;
 use ou_domain_incidents::policy_runs::schedule_handoff::{
     HandoffDeps, EVENT_NEXT_ON_CALL_ROSTER, EVENT_NO_LONGER_ON_CALL_ROSTER, EVENT_ON_CALL_ROSTER,
 };
 use ou_domain_incidents::policy_runs::schedule_roster::run_refresh_handoff_time;
+use ou_model_hooks::feed::{GREEN_500, RED_500};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
 use ou_notifications::email_settings::{
@@ -195,6 +203,7 @@ async fn run_at(deps: &ExecutorDeps, twilio: &str, now: DateTime<Utc>) -> TestRe
         notifications: &notifications,
         public_base_url: &public_base_url,
         locks: &Semaphore::in_process(),
+        channels: &PolicyChannels::from_executor_deps(deps),
     };
     Ok(run_refresh_handoff_time(&handoff, now, &|| false).await?)
 }
@@ -784,5 +793,324 @@ async fn a_layer_change_made_through_the_api_is_told_once_it_is_quiet_then_let_g
     assert_eq!(waiting().await?, (false, Some(seeded.ana)));
     assert_eq!(run().await?.records_processed, 0);
     assert!(mailbox.take().is_empty());
+    Ok(())
+}
+
+/// The entries of `policy`'s feed, oldest first, as (event, color, who it is about, text).
+async fn feed(
+    pool: &PgPool,
+    policy: Uuid,
+) -> TestResult<Vec<(String, String, Option<Uuid>, String)>> {
+    Ok(sqlx::query_as(
+        r#"SELECT "onCallDutyPolicyFeedEventType", "displayColor", "userId", "feedInfoInMarkdown"
+           FROM "OnCallDutyPolicyFeed" WHERE "onCallDutyPolicyId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "createdAt" ASC"#,
+    )
+    .bind(policy)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// What one channel's words are for, and what they are in Slack and in Mattermost.
+type Said = (
+    Vec<WorkspaceUpdateKind>,
+    Option<Vec<WorkspaceUpdateKind>>,
+    Option<Vec<WorkspaceUpdateKind>>,
+    Option<bool>,
+    String,
+    String,
+);
+
+/// What `messages` said of `policy`, in order.
+fn said_of(messages: &[WorkspaceMessage], policy: Uuid) -> Vec<Said> {
+    messages
+        .iter()
+        .filter(|message| message.record.id == policy.to_string())
+        .map(|message| {
+            assert_eq!(
+                message.record.event_type,
+                WorkspaceEventType::OnCallDutyPolicy
+            );
+            let words = |workspace: WorkspaceType| {
+                message
+                    .markdown_by_workspace_type
+                    .iter()
+                    .find(|(of, _)| *of == workspace)
+                    .map(|(_, words)| words.clone())
+                    .unwrap_or_default()
+            };
+            (
+                message.update_kinds.clone().unwrap_or_default(),
+                message.also_wanted_update_kinds.clone(),
+                message.not_wanted_update_kinds.clone(),
+                message.mentioning,
+                words(WorkspaceType::Slack),
+                words(WorkspaceType::Mattermost),
+            )
+        })
+        .collect()
+}
+
+/// Each hand-off is one entry in the feed of each policy that pages the schedule, and one line
+/// in each of its channels, in the words the channel's rules chose - whoever comes on call
+/// mentioned where a rule asks for it. A turn of somebody nothing pages is the gap it is, and
+/// says why.
+#[tokio::test]
+async fn each_policys_feed_and_channels_are_told_a_hand_off_once() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pool = &pool;
+    let seeded = seed(pool).await?;
+    let (ana, bob, ivy, payments) = (seeded.ana, seeded.bob, seeded.ivy, seeded.payments);
+    exec(
+        pool,
+        r#"UPDATE "TeamMember" SET "inviteeName" = 'Ivy Doe' WHERE "userId" = $1"#,
+        &[ivy],
+    )
+    .await?;
+    // The schedule's hand-offs are set in Berlin; Payments pages another schedule too, so its
+    // lines say which one changed hands.
+    exec(
+        pool,
+        r#"UPDATE "OnCallDutyPolicySchedule" SET "timezone" = 'Europe/Berlin' WHERE "_id" = $1"#,
+        &[seeded.schedule],
+    )
+    .await?;
+    let other = Uuid::new_v4();
+    exec(pool, r#"INSERT INTO "OnCallDutyPolicySchedule" ("_id", "projectId", "name", "slug", "timezone", "version", "createdByActorType", "rosterHandoffAt", "createdAt", "updatedAt") VALUES ($1, $2, 'Secondary', 'secondary-' || $1::text, 'UTC', 1, 'User', NOW() + INTERVAL '300 days', NOW(), NOW())"#, &[other, seeded.project]).await?;
+    pages_schedule(
+        pool,
+        seeded.project,
+        payments,
+        seeded.escalate,
+        other,
+        false,
+    )
+    .await?;
+
+    let in_slack = |user: Uuid, id: &str, name: &str| {
+        let account = WorkspaceAccount {
+            id: id.to_string(),
+            name: Some(name.to_string()),
+            connected_as: None,
+        };
+        (user.to_string(), WorkspaceType::Slack, account)
+    };
+    let channels = Arc::new(RecordedChannels::connected_to(
+        vec![WorkspaceType::Slack, WorkspaceType::Mattermost],
+        vec![
+            in_slack(ana, "U0ANA", "ana.lee"),
+            in_slack(bob, "U0BOB", "bobby"),
+        ],
+    ));
+    let deps = deps(pool, &Arc::new(Mailbox::default()))
+        .with_workspace_messaging(Arc::clone(&channels) as Arc<dyn WorkspaceMessaging>);
+    let (twilio, _texts) = start_twilio().await?;
+    let base = format!("https://app.example.com/dashboard/{}", seeded.project);
+    let policy = format!("[Payments]({base}/on-call-duty/policies/{payments}) (Primary)");
+    let search = format!("[Search]({base}/on-call-duty/policies/{})", seeded.search);
+    let person = |name: &str, user: Uuid| format!("[{name}]({base}/users/{user})");
+    let (ana_named, bob_named) = (person("Ana", ana), person("Bob", bob));
+    // A moment as Slack is handed it, as Mattermost reads it, and as the feed writes it.
+    let token = |at: DateTime<Utc>| {
+        let at = at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        format!("{{{{DATE({at}, SHORT)}}}} at {{{{TIME({at})}}}}")
+    };
+    let words = |at: DateTime<Utc>| {
+        ou_notifications::workspace_message_time::date_and_time_in_zone(
+            at,
+            Some("Europe/Berlin"),
+            Utc::now(),
+        )
+        .into_string()
+    };
+    let in_feed = |at: DateTime<Utc>| dates_in_timezones(at, &["Europe/Berlin"], true).join("");
+    let day = |days: i64| seeded.started + ChronoDuration::days(days);
+    let (now_kind, next_kind) = (
+        WorkspaceUpdateKind::OnCallNow,
+        WorkspaceUpdateKind::OnCallNext,
+    );
+
+    // 1. Ana is on call, Bob next: each policy's feed says so once, about Ana.
+    run_at(&deps, &twilio, seeded.started + ChronoDuration::hours(2)).await?;
+    let line = |policy: &str| {
+        format!(
+            "📞 **{ana_named}** is now on call for {policy} until {}, then **{bob_named}**.",
+            in_feed(day(1))
+        )
+    };
+    let on_call = |policy: &str| {
+        (
+            "RosterHandoff".to_string(),
+            GREEN_500.to_string(),
+            Some(ana),
+            line(policy),
+        )
+    };
+    assert_eq!(feed(pool, payments).await?, vec![on_call(&policy)]);
+    assert_eq!(feed(pool, seeded.search).await?, vec![on_call(&search)]);
+    // And its channels: who is on call and then next, who is on call alone, who is next alone,
+    // each where the rules want it said so; the first two with Ana mentioned, for the rules
+    // that mention who comes on call. Slack calls her by her account and shows each reader the
+    // time in their zone; Mattermost, where she has none, by her name, in the schedule's.
+    let posted = channels.take();
+    let both = |ana_is: &str| {
+        format!(
+            "📞 {ana_is} is now on call for {policy} until {}, then @bobby.",
+            token(day(1))
+        )
+    };
+    let both_there = format!(
+        "📞 {ana_named} is now on call for {policy} until {}, then {bob_named}.",
+        words(day(1))
+    );
+    let alone = |ana_is: &str| {
+        format!(
+            "📞 {ana_is} is now on call for {policy} until {}.",
+            token(day(1))
+        )
+    };
+    let alone_there = format!(
+        "📞 {ana_named} is now on call for {policy} until {}.",
+        words(day(1))
+    );
+    let (mentioned, named) = ("<@U0ANA>", "@ana.lee");
+    let expected: Vec<Said> = vec![
+        (
+            vec![now_kind],
+            Some(vec![next_kind]),
+            None,
+            Some(true),
+            both(mentioned),
+            both_there.clone(),
+        ),
+        (
+            vec![now_kind],
+            Some(vec![next_kind]),
+            None,
+            Some(false),
+            both(named),
+            both_there,
+        ),
+        (
+            vec![now_kind],
+            None,
+            Some(vec![next_kind]),
+            Some(true),
+            alone(mentioned),
+            alone_there.clone(),
+        ),
+        (
+            vec![now_kind],
+            None,
+            Some(vec![next_kind]),
+            Some(false),
+            alone(named),
+            alone_there,
+        ),
+        (
+            vec![next_kind],
+            None,
+            Some(vec![now_kind]),
+            None,
+            format!(
+                "➡️ @bobby is next on call for {policy}, from {}.",
+                token(day(1))
+            ),
+            format!(
+                "➡️ {bob_named} is next on call for {policy}, from {}.",
+                words(day(1))
+            ),
+        ),
+    ];
+    assert_eq!(said_of(&posted, payments), expected);
+    assert_eq!(said_of(&posted, seeded.search).len(), 5);
+    let mentions = |message: &WorkspaceMessage| {
+        message
+            .mentions_by_workspace_type
+            .iter()
+            .flat_map(|(workspace, mentions)| {
+                mentions
+                    .iter()
+                    .map(|mention| {
+                        (
+                            *workspace,
+                            mention.workspace_user_id.clone(),
+                            mention.name.clone(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    for message in &posted {
+        let expected = if message.mentioning == Some(true) {
+            vec![(WorkspaceType::Slack, "U0ANA".to_string(), "Ana".to_string())]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(mentions(message), expected);
+    }
+
+    // 2. The same roster a minute later is nobody's news.
+    run_at(&deps, &twilio, seeded.started + ChronoDuration::hours(3)).await?;
+    assert_eq!(feed(pool, payments).await?.len(), 1);
+    assert!(channels.take().is_empty());
+
+    // 3. Bob takes over, and Ivy, who has not joined, is next: nobody is paged after him.
+    run_at(&deps, &twilio, day(1) + ChronoDuration::minutes(1)).await?;
+    let entry = feed(pool, payments).await?.pop().ok_or("an entry")?;
+    assert_eq!(
+        entry,
+        (
+            "RosterHandoff".to_string(),
+            GREEN_500.to_string(),
+            Some(bob),
+            format!(
+                "📞 **{bob_named}** is now on call for {policy} until {}, then nobody: **Ivy Doe** is next but hasn't joined the project yet.",
+                in_feed(day(2))
+            ),
+        )
+    );
+    let posted = channels.take();
+    let next_only = said_of(&posted, payments).pop().ok_or("who is next")?;
+    assert_eq!(
+        (next_only.0, next_only.4),
+        (
+            vec![next_kind],
+            format!(
+                "⚠️ Nobody will be paged for [Payments]({base}/on-call-duty/policies/{payments}) through schedule Primary from {}: **Ivy Doe** is next but hasn't joined the project yet.",
+                token(day(2))
+            ),
+        )
+    );
+
+    // 4. Ivy's turn is a gap: the feed says so in red, and the channels that hear of nobody on
+    //    call why nobody is paged, and until when. Nobody is mentioned.
+    run_at(&deps, &twilio, day(2) + ChronoDuration::minutes(1)).await?;
+    let gap = |ana_is: &str, until: &str| {
+        format!("⚠️ Nobody is paged for [Payments]({base}/on-call-duty/policies/{payments}) through schedule Primary until {until}, when {ana_is} takes over: **Ivy Doe** is on call but hasn't joined the project yet.")
+    };
+    let entry = feed(pool, payments).await?.pop().ok_or("an entry")?;
+    assert_eq!(
+        entry,
+        (
+            "CoverageGapStarted".to_string(),
+            RED_500.to_string(),
+            None,
+            gap(&format!("**{ana_named}**"), &in_feed(day(3))),
+        )
+    );
+    let posted = channels.take();
+    assert_eq!(
+        said_of(&posted, payments),
+        vec![(
+            vec![WorkspaceUpdateKind::NobodyOnCall],
+            None,
+            None,
+            None,
+            gap("@ana.lee", &token(day(3))),
+            gap(&ana_named, &words(day(3))),
+        )]
+    );
     Ok(())
 }

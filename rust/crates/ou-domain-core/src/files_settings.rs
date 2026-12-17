@@ -7,6 +7,7 @@ use crate::custom_domains::{
 };
 use crate::github;
 use crate::reauthentication;
+use crate::sign_in_clearing;
 use crate::state::{
     CoreDomainState, CustomDomainKind, CustomDomainRecord, GitHubConnectStateRecord,
     ServerAlertDestination, StoredFileRecord, UserRecord,
@@ -30,7 +31,6 @@ use ou_auth::HttpProtocol;
 use ou_base_api::session_token::is_uuid_text;
 use ou_base_api::HEADER_PROJECT_ID;
 use ou_config::EnvSource;
-use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
 use ou_db_pg::server_products::{
     parse_server_products_settings, parse_server_products_starting_value, preset_of,
     server_products_off, switchable_products, ProductKey, ServerProductsPreset,
@@ -48,15 +48,15 @@ use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
     CallAndSmsGatewayClient, CallAndSmsGatewayEvent, GatewayPayloadInput, TelephonyProviderKind,
 };
+use ou_notifications::webhook_address::mask_webhook_address;
 use ou_wire::{deserialize_value, ObjectType, WireValue, HEADER_TENANT_ID};
 use ou_workers::executors::server_alert_card::{
     destination_from_input, destination_problem, destination_server_problem, destination_to_stored,
     is_full, is_valid_uuid, problems,
 };
-use ou_workers::executors::server_alert_destinations::{
-    mask_address, read_destinations, DestinationKind,
-};
+use ou_workers::executors::server_alert_destinations::{read_destinations, DestinationKind};
 use ou_workers::executors::server_alert_test::test_answer;
+use ou_workers::executors::sign_in_settings_cleared::SignInSettingsClearedBy;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -1234,22 +1234,26 @@ async fn global_config_clear_saved_sign_in_settings(
     }
     let users = state.store.list_users().await?;
     let mut cleared = 0usize;
+    let mut emails = Vec::new();
     for mut u in users {
         if !u.is_master_admin && user_has_saved_local_sign_in(&u) {
-            u.has_local_sign_in = false;
-            u.password_hash = None;
-            u.password_salt = None;
-            u.reset_password_token_hash = None;
-            u.reset_password_expires_at_ms = None;
-            u.enable_two_factor_auth = false;
-            u.totp_authenticators.clear();
-            u.backup_code_hashes.clear();
-            u.webauthn_credentials.clear();
-            u.sessions_without_sso = 0;
+            let settings = sign_in_clearing::saved_settings_of(&u, state.now_ms());
+            let user_id = u.id.clone();
+            sign_in_clearing::clear_saved_settings(&mut u);
             state.store.upsert_user(u).await?;
             cleared += 1;
+            // Each of them is told what was removed (#9818), and only them.
+            if settings.has_any() {
+                emails.extend(sign_in_clearing::cleared_email(
+                    &state,
+                    &user_id,
+                    settings,
+                    SignInSettingsClearedBy::ServerAdmin,
+                ));
+            }
         }
     }
+    sign_in_clearing::email_the_cleared(&state, &emails).await;
     Ok(Json(json!({ "peopleCleared": cleared })))
 }
 
@@ -1713,23 +1717,6 @@ async fn global_config_update_status(
     Ok(Json(status.to_json()))
 }
 
-fn decrypt_server_telephony_secret(state: &CoreDomainState, raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) && !state.config.encryption_secret.is_empty() {
-        decrypt_with_rotation(
-            trimmed,
-            &state.config.encryption_secret,
-            state.config.previous_encryption_secret.as_deref(),
-        )
-        .ok()
-    } else {
-        Some(trimmed.to_string())
-    }
-}
-
 async fn global_config_test_call_sms_gateway(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -1778,7 +1765,7 @@ async fn global_config_test_call_sms_gateway(
     let server_cfg = if let Some(pool) = state.store.pg_pool() {
         Some(
             load_server_telephony_config_with_pool(pool, &|k| std::env::var(k).ok(), |raw| {
-                raw.and_then(|s| decrypt_server_telephony_secret(&state, &s))
+                raw.and_then(|s| state.config.read_stored_value(&s))
             })
             .await,
         )
@@ -1943,7 +1930,7 @@ fn destination_row(destination: &ServerAlertDestination) -> Value {
             } else {
                 "https://events.pagerduty.com/v2/enqueue"
             };
-            mask_address(url)
+            mask_webhook_address(url)
         }
         "opsgenie" => {
             let url = if destination.region.as_deref() == Some("eu") {
@@ -1951,10 +1938,10 @@ fn destination_row(destination: &ServerAlertDestination) -> Value {
             } else {
                 "https://api.opsgenie.com/v2/alerts"
             };
-            mask_address(url)
+            mask_webhook_address(url)
         }
         "projectOnThisServer" => destination.target.clone(),
-        _ => mask_address(&destination.target),
+        _ => mask_webhook_address(&destination.target),
     };
     json!({
         "id": destination.id,

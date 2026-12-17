@@ -25,6 +25,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_admin::scheduled_jobs::ScheduledJobsSource;
+use ou_ai::code_fix::code_host_run_reply::CodeHostRunOutcomeSweep;
+use ou_ai::code_fix::github_deliveries::GitHubDeliveries;
 use ou_ai::code_fix::github_run_outcome_sweep::{self, GitHubRunOutcomeSweep};
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::code_fix::pull_request_sync::{PullRequestSync, SYNC_PULL_REQUEST_STATES_JOB_NAME};
@@ -37,11 +40,6 @@ use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_db_pg::server_products::ServerProducts;
-use ou_domain_core::network_parity::{
-    process_auto_import_rules, process_queued_discovery_imports,
-    recompute_due_network_site_rollups, reconcile_network_alert_policies,
-    requeue_recurring_discovery_scans,
-};
 use ou_domain_incidents::escalation::TriggeredRecordKind;
 use ou_domain_incidents::live_transcripts::PgTranscriptProvider;
 use ou_domain_incidents::record_on_call::schedule_on_call_policies_for_record;
@@ -50,7 +48,7 @@ use ou_domain_incidents::state::{
 };
 use ou_domain_platform::data_observability::bi_refresh_check::check_all_bi_refreshes;
 use ou_domain_platform::data_observability::metric_rows::{
-    MetricDefinition, MetricRowsWriter, MetricWriteError,
+    ClickHouseMetricRowsWriter, MetricCatalog,
 };
 use ou_domain_platform::data_observability::pipeline_schedule_check::check_all_pipelines;
 use ou_domain_platform::data_observability::product_check::check_all_products;
@@ -99,6 +97,7 @@ use ou_workers::owner_dispatch::{
     all_owner_notification_jobs, OwnerNotificationDispatcher, OwnerProductGate, PgOwnerProbeRunner,
 };
 use ou_workers::queues::QueueName;
+use ou_workers::scheduled_job_records::RegisteredJobRecords;
 use ou_workers::{
     register_executors, register_queue_consumers, BrandingSource, CacheServerAlertsCheckStore,
     DriverSettings, ExecutorDeps, InvestigationAdmission, OneUptimeBranding, PgProcessRegistry,
@@ -112,6 +111,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+use crate::datastores::Datastores;
 use crate::enterprise::EnterpriseBranding;
 use crate::features::Composition;
 use crate::{auth, core_domain, health};
@@ -358,13 +358,23 @@ pub async fn start_with_auth(
     ));
 
     // The jobs that queue an automatic investigation ask the project's AI service first.
-    let deps = executor_deps(composition, announces).with_investigation_admission(Arc::new(
-        AiInvestigationAdmission(Arc::clone(&ai_service) as Arc<dyn ou_ai::ProjectLlm>),
-    ));
+    let deps = executor_deps_watching(
+        composition,
+        announces,
+        scheduled_job_records(&runtime, &composition.datastores),
+    )
+    .with_investigation_admission(Arc::new(AiInvestigationAdmission(
+        Arc::clone(&ai_service) as Arc<dyn ou_ai::ProjectLlm>
+    )));
     let mut executors = DomainExecutorRegistry::ported_only();
     register_executors(&mut executors, &deps);
     ou_domain_incidents::register_executors(&mut executors, &deps);
     ou_domain_core::register_executors(&mut executors, &deps);
+    crate::custom_domain_certificates::register_executors(
+        &mut executors,
+        &deps,
+        composition.datastores.atomic_cache(),
+    );
     ou_telemetry_jobs::register_executors(&mut executors, &deps);
     ou_domain_platform::register_executors(&mut executors, &deps);
     register_wave4_executors(
@@ -380,12 +390,34 @@ pub async fn start_with_auth(
         }),
     );
     executors.register_job(
+        AI_INSIGHT_SCAN_JOB_NAME,
+        Arc::new(AiInsightScanExecutor {
+            scanner: ou_ai::insight_scan::InsightScanner::new(
+                pool.clone(),
+                Some(composition.datastores.clickhouse.clone()),
+                server_products.clone(),
+                Some(Arc::clone(&cache)),
+            ),
+        }),
+    );
+    executors.register_job(
         SYNC_PULL_REQUEST_STATES_JOB_NAME,
         Arc::new(SyncPullRequestStatesExecutor {
             sync: pull_request_sync(composition),
         }),
     );
-    // A run started from GitHub is answered in its thread, as the OneUptime GitHub App.
+    // GitLab, Forgejo and Gitea are reached through each repository's connection and the
+    // egress guard, private addresses kept out where the server keeps them out.
+    let mut egress_warnings = Vec::new();
+    let block_private =
+        crate::features::code_hosts_block_private_addresses(env, &mut egress_warnings);
+    for warning in &egress_warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    let code_hosts = CodeHosts::guarded(composition.database.service(), block_private);
+    // A run started from GitHub is answered in its thread, as the OneUptime GitHub App; one
+    // started on another host, in its conversation, as the connection's account.
+    let dashboard_url = format!("{}/dashboard", composition.config.base_url());
     executors.register_job(
         github_run_outcome_sweep::JOB_NAME,
         Arc::new(GitHubRunOutcomesExecutor {
@@ -397,9 +429,20 @@ pub async fn start_with_auth(
                     env.get_non_empty("GITHUB_APP_PRIVATE_KEY").as_deref(),
                 )
                 .map(Arc::new),
-                format!("{}/dashboard", composition.config.base_url()),
+                dashboard_url.clone(),
+            ),
+            code_hosts: CodeHostRunOutcomeSweep::new(
+                pool.clone(),
+                code_hosts.clone(),
+                dashboard_url,
             ),
         }),
+    );
+    // The short-lived GitLab tokens code fixes push with are revoked on GitLab once their
+    // run no longer needs them.
+    executors.register_job(
+        ou_ai::code_fix::runner_token::REVOKE_MINTED_TOKENS_JOB_NAME,
+        Arc::new(RevokeMintedTokensExecutor { code_hosts }),
     );
     ou_monitor::incoming_jobs::register_executors(&mut executors, check_heartbeat);
     register_server_monitor_executor(&mut executors, server_monitor_executor);
@@ -428,7 +471,7 @@ pub async fn start_with_auth(
     );
     register_data_observability_executors(
         &mut executors,
-        pool.clone(),
+        &deps,
         composition.datastores.clickhouse.clone(),
         server_products.clone(),
     );
@@ -536,6 +579,20 @@ pub async fn start_with_auth(
     Ok(BackgroundJobs { runtime, driver })
 }
 
+/// The scheduled jobs `runtime` registers, with the records their runs leave
+/// in Valkey, for OneUptime Health; none where the server has no Valkey,
+/// which keeps no record.
+pub fn scheduled_job_records(
+    runtime: &WorkerRuntime,
+    datastores: &Datastores,
+) -> Option<Arc<dyn ScheduledJobsSource>> {
+    let valkey = datastores.cache.as_ref()?;
+    Some(Arc::new(RegisteredJobRecords::new(
+        Arc::clone(runtime.dictionary()),
+        Arc::clone(valkey),
+    )))
+}
+
 /// What the ported jobs' executors read and write through: `composition`'s
 /// PostgreSQL, records' service, ClickHouse, active cache backend (plus the
 /// concrete Valkey handle when running in HA mode), the name the product goes
@@ -543,6 +600,16 @@ pub async fn start_with_auth(
 /// workspace engine that posts to records' channels. Cache generations are
 /// announced through the active pub/sub backend where `announces`.
 pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps {
+    executor_deps_watching(composition, announces, None)
+}
+
+/// [`executor_deps`] of a process whose worker's scheduled jobs OneUptime
+/// Health looks at (`scheduled_jobs`), in what its record of findings checks.
+fn executor_deps_watching(
+    composition: &Composition,
+    announces: bool,
+    scheduled_jobs: Option<Arc<dyn ScheduledJobsSource>>,
+) -> ExecutorDeps {
     let cache: Arc<dyn CacheBackend> = composition.datastores.cache_backend();
     let branding: Arc<dyn BrandingSource> = match composition.edition.module() {
         Some(module) => Arc::new(EnterpriseBranding(Arc::clone(module))),
@@ -556,13 +623,16 @@ pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps
     ));
     // OneUptime Health's checks, as the Admin Dashboard makes them, for the
     // Workers' record of what they find (`InstanceHealth:RecordFindings`).
-    let installation_health = Arc::new(ou_admin::server_health_evaluator(
-        composition.datastores.postgres.clone(),
-        &composition.env,
-        composition.edition.is_enterprise(),
-        Some(Arc::new(composition.datastores.clickhouse.clone())),
-        Some(Arc::clone(&cache)),
-    ));
+    let installation_health = Arc::new(
+        ou_admin::server_health_evaluator(
+            composition.datastores.postgres.clone(),
+            &composition.env,
+            composition.edition.is_enterprise(),
+            Some(Arc::new(composition.datastores.clickhouse.clone())),
+            Some(Arc::clone(&cache)),
+        )
+        .with_scheduled_jobs(scheduled_jobs),
+    );
     let mut deps = ExecutorDeps::new(
         composition.datastores.postgres.clone(),
         composition.database.service(),
@@ -730,32 +800,6 @@ pub async fn shutting_down(gate: StartupGate) {
 }
 
 #[derive(Debug, Clone)]
-struct ClickHouseMetricRowsWriter {
-    clickhouse: ClickHouseClient,
-}
-
-#[async_trait]
-impl MetricRowsWriter for ClickHouseMetricRowsWriter {
-    async fn insert_rows(&self, rows: &[serde_json::Value]) -> Result<(), MetricWriteError> {
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let mut buf = Vec::with_capacity(rows.len() * 192);
-        for row in rows {
-            let line = serde_json::to_vec(row).map_err(|e| MetricWriteError(e.to_string()))?;
-            buf.extend_from_slice(&line);
-            buf.push(b'\n');
-        }
-        self.clickhouse
-            .insert_json_each_row_bytes("MetricItemV3", &buf)
-            .await
-            .map_err(|e| MetricWriteError(e.to_string()))
-    }
-
-    async fn index_metrics(&self, _project_id: uuid::Uuid, _metrics: &[MetricDefinition]) {}
-}
-
-#[derive(Debug, Clone)]
 struct DataObservabilityCheckExecutor {
     pool: PgPool,
     writer: ClickHouseMetricRowsWriter,
@@ -814,13 +858,21 @@ impl DomainJobExecutor for DataObservabilityCheckExecutor {
 
 fn register_data_observability_executors(
     executors: &mut DomainExecutorRegistry,
-    pool: PgPool,
+    deps: &ExecutorDeps,
     clickhouse: ClickHouseClient,
     server_products: ServerProducts,
 ) {
+    // The checks' metric names are listed in each project's metric catalog, as Node's are.
     let executor: Arc<dyn DomainJobExecutor> = Arc::new(DataObservabilityCheckExecutor {
-        pool,
-        writer: ClickHouseMetricRowsWriter { clickhouse },
+        pool: deps.pool.clone(),
+        writer: ClickHouseMetricRowsWriter::new(
+            clickhouse,
+            Some(MetricCatalog {
+                pool: deps.pool.clone(),
+                service: Arc::clone(&deps.service),
+                valkey: deps.valkey.clone(),
+            }),
+        ),
         server_products,
     });
     for job in [
@@ -946,11 +998,14 @@ pub async fn run_adaptive_autonomy_evaluation(
 }
 
 /// `AIAgent:ReportGitHubRunOutcomes`: each finished run started from GitHub answered in its
-/// thread (`ou_ai::code_fix::github_run_outcome_sweep`). A run it could not answer is
-/// counted as a failure of the tick and left to the next one.
+/// thread (`ou_ai::code_fix::github_run_outcome_sweep`), then each started from a comment on
+/// GitLab, Forgejo or Gitea (`ou_ai::code_fix::code_host_run_reply`). A run it could not
+/// answer is counted as a failure of the tick and left to the next one.
 #[derive(Debug)]
 struct GitHubRunOutcomesExecutor {
     sweep: GitHubRunOutcomeSweep,
+    /// The runs started on GitLab, Forgejo and Gitea, answered the same way.
+    code_hosts: CodeHostRunOutcomeSweep,
 }
 
 #[async_trait]
@@ -979,9 +1034,65 @@ impl DomainJobExecutor for GitHubRunOutcomesExecutor {
                 report.first_error.clone(),
             );
         }
+        let on_code_hosts = self
+            .code_hosts
+            .sweep_once(Utc::now(), &keep_going)
+            .await
+            .map_err(|error| {
+                HandlerError::Failed(format!(
+                    "The GitLab, Forgejo and Gitea runs owed an answer could not be read: {error}"
+                ))
+            })?;
+        if on_code_hosts.failed > 0 {
+            ctx.report.partial(
+                "GitLab, Forgejo and Gitea runs",
+                on_code_hosts.failed,
+                on_code_hosts.handled() - on_code_hosts.failed,
+                on_code_hosts.first_error.clone(),
+            );
+        }
         Ok(JobExecutionResult {
-            records_processed: report.handled(),
-            summary: format!("{}: {}", spec.name, report.summary()),
+            records_processed: report.handled() + on_code_hosts.handled(),
+            summary: format!(
+                "{}: {}; {}",
+                spec.name,
+                report.summary(),
+                on_code_hosts.summary()
+            ),
+        })
+    }
+}
+
+/// `AIAgent:RevokeMintedRepositoryTokens`: every token GitLab made for a code fix's run
+/// that the run no longer needs - it ended, went back to the queue, passed to another
+/// worker, or is gone - revoked on GitLab, and marked revoked only when GitLab confirmed
+/// (`ou_code_host::minted_tokens`). A token GitLab did not revoke is asked about again a
+/// few minutes later.
+#[derive(Debug)]
+struct RevokeMintedTokensExecutor {
+    code_hosts: CodeHosts,
+}
+
+#[async_trait]
+impl DomainJobExecutor for RevokeMintedTokensExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        _ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let revoked = self
+            .code_hosts
+            .minted_tokens()
+            .try_revoke_ended(Utc::now())
+            .await
+            .map_err(|error| {
+                HandlerError::Failed(format!(
+                    "The tokens code fixes were handed could not be read: {error}"
+                ))
+            })?;
+        Ok(JobExecutionResult {
+            records_processed: u64::try_from(revoked).unwrap_or(u64::MAX),
+            summary: format!("{}: {revoked} token(s) revoked or found ended", spec.name),
         })
     }
 }
@@ -1020,6 +1131,61 @@ impl DomainJobExecutor for AdaptiveAutonomyExecutor {
     }
 }
 
+/// Catalog job name of AI Insights' scan (#14466 finding 6).
+pub const AI_INSIGHT_SCAN_JOB_NAME: &str = "AIInsight:ScanForInsights";
+
+/// How near its deadline the scan starts no further project (Node's
+/// `INSIGHT_SCAN_START_RESERVE_IN_MS`).
+const AI_INSIGHT_SCAN_START_RESERVE_MS: u64 = 2 * 60 * 1000;
+
+/// `AIInsight:ScanForInsights`: AI Insights' scan (`ou_ai::insight_scan`), in place of
+/// `ou-workers`', which cannot reach `ou-ai`.
+#[derive(Debug, Clone)]
+pub struct AiInsightScanExecutor {
+    /// The scan.
+    pub scanner: ou_ai::insight_scan::InsightScanner,
+}
+
+#[async_trait]
+impl DomainJobExecutor for AiInsightScanExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let deadline = ctx.deadline.clone();
+        let out_of_time = move || {
+            deadline.has_passed()
+                || deadline
+                    .remaining_ms(Utc::now())
+                    .is_some_and(|remaining| remaining < AI_INSIGHT_SCAN_START_RESERVE_MS)
+        };
+        let summary = self.scanner.scan_all_projects(&out_of_time).await;
+        let text = match &summary.skipped {
+            Some(reason) => format!("{}: nothing scanned: {reason}", spec.name),
+            None => format!(
+                "{}: scanned {} projects{}; created {}, refreshed {}, routed {}, suppressed {}, dropped by the cap {}",
+                spec.name,
+                summary.projects_scanned,
+                if summary.stopped_early {
+                    " (out of time, the next run carries on)"
+                } else {
+                    ""
+                },
+                summary.created,
+                summary.refreshed,
+                summary.routed,
+                summary.suppressed,
+                summary.dropped_by_cap
+            ),
+        };
+        Ok(JobExecutionResult {
+            records_processed: summary.created + summary.refreshed,
+            summary: text,
+        })
+    }
+}
+
 /// What `AIAgent:SyncPullRequestStates` reads OneUptime AI's pull requests with (#14464):
 /// GitHub's as the server's GitHub App, when one is configured (`GITHUB_APP_ID`,
 /// `GITHUB_APP_PRIVATE_KEY`); GitLab's, Forgejo's and Gitea's through each repository's
@@ -1038,6 +1204,10 @@ fn pull_request_sync(composition: &Composition) -> PullRequestSync {
     .with_code_hosts(CodeHosts::guarded(
         composition.database.service(),
         block_private,
+    ))
+    // Where the GitHub App's webhooks arrive, its pull requests are read once a day.
+    .with_deliveries(GitHubDeliveries::new(
+        composition.datastores.cache_backend(),
     ));
     if let Some(github_app) = ou_ai::GitHubApp::from_settings(
         env.get_non_empty("GITHUB_APP_ID").as_deref(),
@@ -2200,25 +2370,15 @@ pub async fn requeue_waiting_workflows_on_boot(
 }
 
 /// Registers Wave 4 live domain job executors overriding base placeholders on
-/// `executors` (network parity sweeps, workspace messaging summaries/groups/reactions,
+/// `executors` (workspace messaging summaries/groups/reactions,
 /// video-call OAuth keepalive + transcript polling, and ACME SSL issuance/renewal).
 fn register_wave4_executors(
     executors: &mut DomainExecutorRegistry,
     pool: PgPool,
     env: EnvSource,
 ) {
-    // 1. Network parity jobs (#14429)
-    let network_executor: Arc<dyn DomainJobExecutor> =
-        Arc::new(NetworkParityJobExecutor { pool: pool.clone() });
-    for job_name in [
-        "NetworkAlertPolicy:ReconcilePolicies",
-        "NetworkSite:RecomputeDueRollups",
-        "NetworkDeviceDiscovery:RequeueRecurringScans",
-        "NetworkDeviceDiscovery:RunDiscoveryImports",
-        "NetworkDeviceDiscovery:ProcessAutoImportRules",
-    ] {
-        executors.register_job(job_name, Arc::clone(&network_executor));
-    }
+    // 1. The network jobs - alert policies, site rollups, discovery - are
+    // `ou_domain_core::infra_jobs`'s.
 
     // 3. Video call OAuth keepalive & incident transcript polling (#14449)
     let video_call_executor: Arc<dyn DomainJobExecutor> = Arc::new(VideoCallJobExecutor {
@@ -2232,72 +2392,10 @@ fn register_wave4_executors(
         executors.register_job(job_name, Arc::clone(&video_call_executor));
     }
 
-    // 4. ACME SSL primary host & custom domain ordering/renewal (#14444)
+    // 4. ACME SSL primary host (#14444); the custom domains' certificate jobs are
+    // `crate::custom_domain_certificates`' (#14509).
     let acme_executor: Arc<dyn DomainJobExecutor> = Arc::new(AcmeSslJobExecutor { pool, env });
-    for job_name in [
-        "CoreSSL:EnsurePrimaryHostCertificate",
-        "StatusPageCerts:OrderSSL",
-        "StatusPageCerts:RenewCerts",
-        "DashboardCerts:OrderSSL",
-        "DashboardCerts:RenewCerts",
-        "FormCerts:OrderSSL",
-        "FormCerts:RenewCerts",
-    ] {
-        executors.register_job(job_name, Arc::clone(&acme_executor));
-    }
-}
-
-#[derive(Debug, Clone)]
-struct NetworkParityJobExecutor {
-    pool: PgPool,
-}
-
-#[async_trait]
-impl DomainJobExecutor for NetworkParityJobExecutor {
-    async fn execute(
-        &self,
-        spec: &'static JobSpec,
-        ctx: &WorkerJobContext,
-    ) -> Result<JobExecutionResult, HandlerError> {
-        if ctx.deadline.has_passed() {
-            return Ok(JobExecutionResult {
-                records_processed: 0,
-                summary: format!("{} skipped: deadline exceeded", spec.name),
-            });
-        }
-        let records_processed = match spec.name {
-            "NetworkAlertPolicy:ReconcilePolicies" => reconcile_network_alert_policies(&self.pool)
-                .await
-                .map_err(|err| HandlerError::Failed(err.to_string()))?,
-            "NetworkSite:RecomputeDueRollups" => recompute_due_network_site_rollups(&self.pool)
-                .await
-                .map_err(|err| HandlerError::Failed(err.to_string()))?,
-            "NetworkDeviceDiscovery:RequeueRecurringScans" => {
-                requeue_recurring_discovery_scans(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?
-            }
-            "NetworkDeviceDiscovery:RunDiscoveryImports" => {
-                process_queued_discovery_imports(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?
-            }
-            "NetworkDeviceDiscovery:ProcessAutoImportRules" => {
-                process_auto_import_rules(&self.pool)
-                    .await
-                    .map_err(|err| HandlerError::Failed(err.to_string()))?
-            }
-            other => {
-                return Err(HandlerError::Failed(format!(
-                    "Unexpected network parity job '{other}'"
-                )));
-            }
-        };
-        Ok(JobExecutionResult {
-            records_processed,
-            summary: format!("{} processed {records_processed} items", spec.name),
-        })
-    }
+    executors.register_job("CoreSSL:EnsurePrimaryHostCertificate", acme_executor);
 }
 
 #[derive(Debug, Clone)]
@@ -2587,127 +2685,6 @@ impl AcmeSslJobExecutor {
             EnsureCertificateOutcome::Issued(_) | EnsureCertificateOutcome::Renewed(_) => 1,
         })
     }
-
-    async fn process_custom_domain_certs(
-        &self,
-        table_name: &'static str,
-        renew_only: bool,
-        ctx: &WorkerJobContext,
-    ) -> Result<u64, HandlerError> {
-        let select_sql = if renew_only {
-            format!(
-                r#"SELECT "_id", "fullDomain", FALSE AS force_reissue
-                   FROM "{table_name}"
-                   WHERE "deletedAt" IS NULL
-                     AND "isCnameVerified" = TRUE
-                     AND COALESCE("isCustomCertificate", FALSE) = FALSE
-                     AND "isSslProvisioned" = TRUE
-                   ORDER BY "updatedAt" ASC
-                   LIMIT 50"#
-            )
-        } else {
-            format!(
-                r#"SELECT "_id", "fullDomain", ("certificateReissueRequestedAt" IS NOT NULL) AS force_reissue
-                   FROM "{table_name}"
-                   WHERE "deletedAt" IS NULL
-                     AND "isCnameVerified" = TRUE
-                     AND COALESCE("isCustomCertificate", FALSE) = FALSE
-                     AND (COALESCE("isSslProvisioned", FALSE) = FALSE OR "certificateReissueRequestedAt" IS NOT NULL)
-                   ORDER BY "updatedAt" ASC
-                   LIMIT 25"#
-            )
-        };
-        let rows = sqlx::query(sqlx::AssertSqlSafe(select_sql))
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|err| HandlerError::Failed(err.to_string()))?;
-        if rows.is_empty() {
-            return Ok(0);
-        }
-
-        let executor =
-            core_domain::build_acme_executor(&self.env, false).map_err(HandlerError::Failed)?;
-        let storage = core_domain::acme_storage(self.pool.clone(), &self.env);
-        let update_ok_sql = format!(
-            r#"UPDATE "{table_name}"
-               SET "isSslOrdered" = TRUE,
-                   "isSslProvisioned" = TRUE,
-                   "certificateReissueRequestedAt" = NULL,
-                   "certificateNotice" = NULL,
-                   "updatedAt" = NOW(),
-                   "version" = "version" + 1
-               WHERE "_id" = $1"#
-        );
-        let update_notice_sql = format!(
-            r#"UPDATE "{table_name}"
-               SET "certificateNotice" = $2,
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1"#
-        );
-
-        let mut processed = 0u64;
-        for row in rows {
-            if ctx.deadline.has_passed() {
-                break;
-            }
-            let domain_id: Uuid = row
-                .try_get("_id")
-                .map_err(|err| HandlerError::Failed(err.to_string()))?;
-            let full_domain: String = row
-                .try_get::<Option<String>, _>("fullDomain")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            if full_domain.trim().is_empty() {
-                continue;
-            }
-            let force_reissue: bool = row.try_get("force_reissue").unwrap_or(false);
-            match executor
-                .ensure_certificate_for_domain(
-                    &full_domain,
-                    &storage,
-                    ChronoDuration::days(DEFAULT_RENEWAL_LEAD_DAYS),
-                    force_reissue,
-                    Utc::now(),
-                    &AcmeOrderOptions::default(),
-                )
-                .await
-            {
-                Ok(outcome) => {
-                    if !renew_only
-                        || matches!(
-                            outcome,
-                            EnsureCertificateOutcome::Issued(_)
-                                | EnsureCertificateOutcome::Renewed(_)
-                        )
-                    {
-                        sqlx::query(sqlx::AssertSqlSafe(update_ok_sql.as_str()))
-                            .bind(domain_id)
-                            .execute(&self.pool)
-                            .await
-                            .map_err(|err| HandlerError::Failed(err.to_string()))?;
-                        processed += 1;
-                    }
-                }
-                Err(err) => {
-                    let notice = err.real_reason();
-                    tracing::warn!(
-                        table = table_name,
-                        %domain_id,
-                        domain = %full_domain,
-                        error = %notice,
-                        "ACME custom domain certificate job failed"
-                    );
-                    let _ = sqlx::query(sqlx::AssertSqlSafe(update_notice_sql.as_str()))
-                        .bind(domain_id)
-                        .bind(notice)
-                        .execute(&self.pool)
-                        .await;
-                }
-            }
-        }
-        Ok(processed)
-    }
 }
 
 #[async_trait]
@@ -2726,30 +2703,6 @@ impl DomainJobExecutor for AcmeSslJobExecutor {
         let records_processed = match spec.name {
             "CoreSSL:EnsurePrimaryHostCertificate" => {
                 self.ensure_primary_host_certificate().await?
-            }
-            "StatusPageCerts:OrderSSL" => {
-                self.process_custom_domain_certs("StatusPageDomain", false, ctx)
-                    .await?
-            }
-            "StatusPageCerts:RenewCerts" => {
-                self.process_custom_domain_certs("StatusPageDomain", true, ctx)
-                    .await?
-            }
-            "DashboardCerts:OrderSSL" => {
-                self.process_custom_domain_certs("DashboardDomain", false, ctx)
-                    .await?
-            }
-            "DashboardCerts:RenewCerts" => {
-                self.process_custom_domain_certs("DashboardDomain", true, ctx)
-                    .await?
-            }
-            "FormCerts:OrderSSL" => {
-                self.process_custom_domain_certs("FormDomain", false, ctx)
-                    .await?
-            }
-            "FormCerts:RenewCerts" => {
-                self.process_custom_domain_certs("FormDomain", true, ctx)
-                    .await?
             }
             other => {
                 return Err(HandlerError::Failed(format!(
