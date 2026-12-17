@@ -1553,6 +1553,8 @@ async fn pg_a_deleted_runbook_is_started_by_no_server_that_read_it_before() -> T
     .bind(format!("deleted-runbooks-{}", project_id.simple()))
     .execute(&pool)
     .await?;
+    // A started run is queued, as the server queues it.
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
     let store = Arc::new(
         PgRunbookStore::new(pool.clone())
             .with_encryption_secrets("deleted-runbooks-encryption-secret", None),
