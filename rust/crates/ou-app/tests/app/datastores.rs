@@ -521,6 +521,37 @@ async fn app_cache_forwards_increment_with_expiry() -> TestResult {
 }
 
 #[tokio::test]
+async fn app_cache_forwards_paced_attempts() -> TestResult {
+    let local = AppCache::Local(Arc::new(LocalCacheBackend::new(64)));
+    let pace = AttemptPace {
+        before_waiting: 1,
+        first_wait: Duration::from_secs(60),
+        longest_wait: Duration::from_secs(60),
+        forgotten_after: Duration::from_secs(60),
+    };
+    let (in_a_row, wait) = (1, pace.first_wait);
+    assert_eq!(
+        local
+            .start_paced_attempt("app-cache-pace-test", 0, &pace)
+            .await?,
+        PacedAttempt::Allowed {
+            in_a_row,
+            next_wait: wait
+        }
+    );
+    assert_eq!(
+        local
+            .start_paced_attempt("app-cache-pace-test", 0, &pace)
+            .await?,
+        PacedAttempt::Waiting {
+            in_a_row,
+            left: wait
+        }
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn clickhouse_client_with_env_applies_insert_settings() -> TestResult {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();

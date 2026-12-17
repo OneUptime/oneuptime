@@ -23,6 +23,7 @@
 
 use crate::account_links::hash_link_token;
 use crate::attribution::{SignUpAttribution, UtmAttribution};
+use crate::first_admin::FIRST_ACCOUNT_LOCK_SQL;
 use crate::passkeys::StoredWebAuthnCredential;
 use crate::request_origin::{
     build_session_additional_info, read_sign_in_again_reauthenticated_at, truncate_short_text,
@@ -51,7 +52,7 @@ use ou_wire::pagination::LIMIT_PER_PROJECT;
 use parking_lot::RwLock;
 use serde_json::{json, Value};
 use sqlx::postgres::PgRow;
-use sqlx::{PgPool, Row};
+use sqlx::{PgExecutor, PgPool, Postgres, QueryBuilder, Row};
 use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -188,6 +189,82 @@ impl PgIdentityStore {
 /// The ID `text` names, if it is one: a row's `_id` is a UUID, so no row has another.
 fn id_of(text: &str) -> Option<Uuid> {
     Uuid::parse_str(text.trim()).ok()
+}
+
+/// Whether the server has no account to sign in to yet, and no project
+/// either: one whose accounts were emptied out from under its projects is not
+/// a new one.
+const IS_AWAITING_FIRST_ACCOUNT_SQL: &str = r#"
+    SELECT NOT EXISTS (SELECT 1 FROM "User" WHERE "deletedAt" IS NULL)
+       AND NOT EXISTS (SELECT 1 FROM "Project" WHERE "deletedAt" IS NULL)"#;
+
+/// Saves `user` as a new account, with the visitor attribution its sign-up
+/// carried.
+async fn insert_account(
+    executor: impl PgExecutor<'_>,
+    mut user: UserRecord,
+    attribution: Option<&SignUpAttribution>,
+) -> Result<UserRecord, AuthError> {
+    let none = SignUpAttribution::default();
+    let attr = attribution.unwrap_or(&none);
+    user.email = user.email.trim().to_ascii_lowercase();
+    let id = id_of(&user.id)
+        .ok_or_else(|| AuthError::BadData("An account's ID must be a UUID.".to_string()))?;
+    let slug = Slug::get_slug(nonempty(&user.name).unwrap_or("user"), Some(100));
+    let profile_picture = user.profile_pic_id.as_deref().and_then(id_of);
+    let click_ids = attr.click_ids.clone().map(Value::Object);
+    let first_touch = attr.first_touch.clone().map(Value::Object);
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "email", "name", "slug", "timezone", "profilePictureId",
+           "password", "passwordSalt", "isPasswordGenerated", "isEmailVerified", "isBlocked",
+           "isMasterAdmin", "enableTwoFactorAuth", "resetPasswordToken",
+           "resetPasswordExpires", "magicLinkToken", "magicLinkExpires", "version",
+           "createdByActorType", "clockFormat",
+           "utmSource", "utmMedium", "utmCampaign", "utmTerm", "utmContent", "utmUrl",
+           "utmId", "utmSourcePlatform", "utmCreativeFormat", "utmMarketingTactic",
+           "gadSource", "gadCampaignId", "clickIds", "firstTouchAttribution",
+           "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+           $17, 1, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31,
+           $32, $33, now(), now())"#,
+    )
+    .bind(id)
+    .bind(&user.email)
+    .bind(nonempty(&user.name))
+    .bind(&slug)
+    .bind(&user.timezone)
+    .bind(profile_picture)
+    .bind(nonempty(&user.password_hash))
+    .bind(&user.password_salt)
+    .bind(user.is_password_generated)
+    .bind(user.is_email_verified)
+    .bind(user.is_blocked)
+    .bind(user.is_master_admin)
+    .bind(user.enable_two_factor_auth)
+    .bind(&user.reset_password_token)
+    .bind(user.reset_password_expires_at)
+    .bind(&user.magic_link_token)
+    .bind(user.magic_link_expires_at)
+    .bind(SYSTEM_ACTOR)
+    .bind(&user.clock_format)
+    .bind(&attr.utm.utm_source)
+    .bind(&attr.utm.utm_medium)
+    .bind(&attr.utm.utm_campaign)
+    .bind(&attr.utm.utm_term)
+    .bind(&attr.utm.utm_content)
+    .bind(&attr.utm.utm_url)
+    .bind(&attr.utm.utm_id)
+    .bind(&attr.utm.utm_source_platform)
+    .bind(&attr.utm.utm_creative_format)
+    .bind(&attr.utm.utm_marketing_tactic)
+    .bind(&attr.utm.gad_source)
+    .bind(&attr.utm.gad_campaign_id)
+    .bind(click_ids)
+    .bind(first_touch)
+    .execute(executor)
+    .await
+    .map_err(failed)?;
+    Ok(user)
 }
 
 fn failed(err: sqlx::Error) -> AuthError {
@@ -1118,15 +1195,10 @@ impl IdentityStore for PgIdentityStore {
     }
 
     async fn is_awaiting_first_account(&self) -> Result<bool, AuthError> {
-        // No account, and no project either: a server whose accounts were
-        // emptied out from under its projects is not a new one.
-        sqlx::query_scalar(
-            r#"SELECT NOT EXISTS (SELECT 1 FROM "User" WHERE "deletedAt" IS NULL)
-               AND NOT EXISTS (SELECT 1 FROM "Project" WHERE "deletedAt" IS NULL)"#,
-        )
-        .fetch_one(&self.pool)
-        .await
-        .map_err(failed)
+        sqlx::query_scalar(IS_AWAITING_FIRST_ACCOUNT_SQL)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(failed)
     }
 
     async fn find_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, AuthError> {
@@ -1235,72 +1307,78 @@ impl IdentityStore for PgIdentityStore {
         Ok(user)
     }
 
+    async fn update_user(&self, read: &UserRecord, changed: &UserRecord) -> Result<(), AuthError> {
+        let Some(id) = id_of(&read.id) else {
+            return Ok(());
+        };
+        let mut update = QueryBuilder::<Postgres>::new(
+            r#"UPDATE "User" SET "version" = "version" + 1, "updatedAt" = now()"#,
+        );
+        macro_rules! write_changed {
+            ($($column:literal: $field:ident $(as $read_as:expr)?),+ $(,)?) => {$(
+                if read.$field != changed.$field {
+                    let value = changed.$field.clone();
+                    $(let value = $read_as(value);)?
+                    update.push(concat!(", \"", $column, "\" = ")).push_bind(value);
+                }
+            )+};
+        }
+        let nonempty = |text: String| Some(text).filter(|text| !text.is_empty());
+        let file = |id: Option<String>| id.as_deref().and_then(id_of);
+        write_changed!(
+            "email": email,
+            "name": name as nonempty,
+            "timezone": timezone,
+            "clockFormat": clock_format,
+            "profilePictureId": profile_pic_id as file,
+            "password": password_hash as nonempty,
+            "passwordSalt": password_salt,
+            "isPasswordGenerated": is_password_generated,
+            "isEmailVerified": is_email_verified,
+            "isBlocked": is_blocked,
+            "isMasterAdmin": is_master_admin,
+            "enableTwoFactorAuth": enable_two_factor_auth,
+            "resetPasswordToken": reset_password_token,
+            "resetPasswordExpires": reset_password_expires_at,
+            "magicLinkToken": magic_link_token,
+            "magicLinkExpires": magic_link_expires_at,
+        );
+        update
+            .push(r#" WHERE "_id" = "#)
+            .push_bind(id)
+            .push(r#" AND "deletedAt" IS NULL"#);
+        update.build().execute(&self.pool).await.map_err(failed)?;
+        Ok(())
+    }
+
+    async fn create_first_user(
+        &self,
+        user: UserRecord,
+        attribution: Option<&SignUpAttribution>,
+    ) -> Result<Option<UserRecord>, AuthError> {
+        let mut election = self.pool.begin().await.map_err(failed)?;
+        sqlx::query(FIRST_ACCOUNT_LOCK_SQL)
+            .execute(&mut *election)
+            .await
+            .map_err(failed)?;
+        let is_awaiting: bool = sqlx::query_scalar(IS_AWAITING_FIRST_ACCOUNT_SQL)
+            .fetch_one(&mut *election)
+            .await
+            .map_err(failed)?;
+        if !is_awaiting {
+            return Ok(None);
+        }
+        let user = insert_account(&mut *election, user, attribution).await?;
+        election.commit().await.map_err(failed)?;
+        Ok(Some(user))
+    }
+
     async fn create_user_with_attribution(
         &self,
-        mut user: UserRecord,
+        user: UserRecord,
         attribution: Option<&SignUpAttribution>,
     ) -> Result<UserRecord, AuthError> {
-        let Some(attr) = attribution.filter(|a| a.has_stored_values()) else {
-            return self.upsert_user(user).await;
-        };
-        user.email = user.email.trim().to_ascii_lowercase();
-        let id = id_of(&user.id)
-            .ok_or_else(|| AuthError::BadData("An account's ID must be a UUID.".to_string()))?;
-        let slug = Slug::get_slug(nonempty(&user.name).unwrap_or("user"), Some(100));
-        let profile_picture = user.profile_pic_id.as_deref().and_then(id_of);
-        let click_ids = attr.click_ids.clone().map(Value::Object);
-        let first_touch = attr.first_touch.clone().map(Value::Object);
-        sqlx::query(
-            r#"INSERT INTO "User" ("_id", "email", "name", "slug", "timezone", "profilePictureId",
-               "password", "passwordSalt", "isPasswordGenerated", "isEmailVerified", "isBlocked",
-               "isMasterAdmin", "enableTwoFactorAuth", "resetPasswordToken",
-               "resetPasswordExpires", "magicLinkToken", "magicLinkExpires", "version",
-               "createdByActorType", "clockFormat",
-               "utmSource", "utmMedium", "utmCampaign", "utmTerm", "utmContent", "utmUrl",
-               "utmId", "utmSourcePlatform", "utmCreativeFormat", "utmMarketingTactic",
-               "gadSource", "gadCampaignId", "clickIds", "firstTouchAttribution",
-               "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-               $17, 1, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31,
-               $32, $33, now(), now())"#,
-        )
-        .bind(id)
-        .bind(&user.email)
-        .bind(nonempty(&user.name))
-        .bind(&slug)
-        .bind(&user.timezone)
-        .bind(profile_picture)
-        .bind(nonempty(&user.password_hash))
-        .bind(&user.password_salt)
-        .bind(user.is_password_generated)
-        .bind(user.is_email_verified)
-        .bind(user.is_blocked)
-        .bind(user.is_master_admin)
-        .bind(user.enable_two_factor_auth)
-        .bind(&user.reset_password_token)
-        .bind(user.reset_password_expires_at)
-        .bind(&user.magic_link_token)
-        .bind(user.magic_link_expires_at)
-        .bind(SYSTEM_ACTOR)
-        .bind(&user.clock_format)
-        .bind(&attr.utm.utm_source)
-        .bind(&attr.utm.utm_medium)
-        .bind(&attr.utm.utm_campaign)
-        .bind(&attr.utm.utm_term)
-        .bind(&attr.utm.utm_content)
-        .bind(&attr.utm.utm_url)
-        .bind(&attr.utm.utm_id)
-        .bind(&attr.utm.utm_source_platform)
-        .bind(&attr.utm.utm_creative_format)
-        .bind(&attr.utm.utm_marketing_tactic)
-        .bind(&attr.utm.gad_source)
-        .bind(&attr.utm.gad_campaign_id)
-        .bind(click_ids)
-        .bind(first_touch)
-        .execute(&self.pool)
-        .await
-        .map_err(failed)?;
-        Ok(user)
+        insert_account(&self.pool, user, attribution).await
     }
 
     async fn get_user_attribution(

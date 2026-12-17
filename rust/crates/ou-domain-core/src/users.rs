@@ -34,6 +34,7 @@ use ou_auth::crypto_tokens::{
     generate_backup_codes, verify_totp_code, TwoFactorRequirementAccount,
 };
 pub use ou_auth::second_step::SSO_MANAGED_SIGN_IN_MESSAGE;
+use ou_auth::two_factor_wrong_codes;
 use ou_auth::HttpProtocol;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
@@ -1127,9 +1128,7 @@ async fn clear_two_factor_wrong_codes(state: &CoreDomainState, user_id: &str) {
     let Some(cache) = state.cache.as_ref() else {
         return;
     };
-    let normalized = user_id.trim().to_ascii_lowercase();
-    for kind in ["authenticator-code", "backup-code"] {
-        let key = format!("identity:two-factor-wrong-codes:{{{normalized}}}:{kind}");
+    for key in two_factor_wrong_codes::count_keys(user_id.trim()) {
         if let Err(err) = cache.delete(&key).await {
             tracing::warn!(error = %err, key = %key, "Failed to clear two-factor wrong-code counter");
         }

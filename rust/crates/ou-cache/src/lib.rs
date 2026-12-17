@@ -7,6 +7,10 @@
 //! [`redis_semaphore`] holds Node's `Semaphore` locks and permit pools (redis-semaphore's
 //! `Mutex` and `Semaphore`), on Valkey as Node keeps them, or in the process.
 
+mod paced_attempts;
+
+pub use paced_attempts::{AttemptPace, PacedAttempt};
+
 use async_trait::async_trait;
 use fred::prelude::*;
 use fred::types::config::{Server, TlsConnector};
@@ -14,6 +18,7 @@ use moka::future::Cache;
 use moka::ops::compute::{CompResult, Op};
 use ou_config::{ConfigError, ConfigWarning, EnvSource};
 use ou_http_kit::TrustRoots;
+use paced_attempts::{millis, read_answer, AttemptsInARow, START_PACED_ATTEMPT_LUA};
 use parking_lot::Mutex;
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use rustls::pki_types::pem::PemObject;
@@ -456,6 +461,21 @@ pub trait AtomicCacheBackend: Send + Sync {
             "atomic increment_if_below is not supported by this backend".to_string(),
         ))
     }
+
+    /// Counts one more attempt under `key` at `now_ms` (milliseconds since the epoch), unless
+    /// the wait the attempts before it began is still running: whether it may go on
+    /// ([`PacedAttempt`]). [`CacheBackend::delete`] forgets them all.
+    async fn start_paced_attempt(
+        &self,
+        key: &str,
+        now_ms: i64,
+        pace: &AttemptPace,
+    ) -> Result<PacedAttempt, CacheError> {
+        let _ = (key, now_ms, pace);
+        Err(CacheError::Backend(
+            "paced attempts are not supported by this backend".to_string(),
+        ))
+    }
 }
 
 /// Asynchronous publish/subscribe messaging interface.
@@ -717,6 +737,42 @@ impl AtomicCacheBackend for LocalCacheBackend {
             }
             _ => Ok(None),
         }
+    }
+
+    async fn start_paced_attempt(
+        &self,
+        key: &str,
+        now_ms: i64,
+        pace: &AttemptPace,
+    ) -> Result<PacedAttempt, CacheError> {
+        let now = Instant::now();
+        let mut decided = None;
+        self.cache
+            .entry_by_ref(key)
+            .and_try_compute_with(|held| {
+                let held = held.filter(|held| now < held.value().expires_at);
+                let counted = match &held {
+                    None => Ok(AttemptsInARow::default()),
+                    Some(held) => {
+                        AttemptsInARow::from_value(&held.value().value).ok_or_else(|| {
+                            CacheError::Backend("the attempts in a row cannot be read".to_string())
+                        })
+                    }
+                };
+                std::future::ready(counted.map(|counted| {
+                    let (after, attempt) = counted.attempt(now_ms, pace);
+                    decided = Some(attempt);
+                    match attempt {
+                        PacedAttempt::Waiting { .. } => Op::Nop,
+                        PacedAttempt::Allowed { .. } => Op::Put(TimedEntry {
+                            value: after.to_value(),
+                            expires_at: now + pace.forgotten_after,
+                        }),
+                    }
+                }))
+            })
+            .await?;
+        decided.ok_or_else(|| CacheError::Backend("the attempt was not counted".to_string()))
     }
 }
 
@@ -1270,6 +1326,28 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
             .eval(INCREMENT_IF_BELOW_LUA, vec![key], vec![limit, seconds])
             .await?;
         Ok(u64::try_from(count).ok())
+    }
+
+    async fn start_paced_attempt(
+        &self,
+        key: &str,
+        now_ms: i64,
+        pace: &AttemptPace,
+    ) -> Result<PacedAttempt, CacheError> {
+        let seconds = pace.forgotten_after.as_secs().max(1);
+        let args = vec![
+            now_ms,
+            i64::from(pace.before_waiting),
+            millis(pace.first_wait),
+            millis(pace.longest_wait),
+            i64::try_from(seconds).unwrap_or(i64::MAX),
+        ];
+        let answer: Vec<i64> = self
+            .client
+            .eval(START_PACED_ATTEMPT_LUA, vec![key], args)
+            .await?;
+        read_answer(&answer)
+            .ok_or_else(|| CacheError::Backend("the attempts in a row cannot be read".to_string()))
     }
 }
 

@@ -21,8 +21,9 @@ use crate::account_links::{
     VERIFICATION_LINK_INVALID_MESSAGE, VERIFY_EMAIL_LINK_EXPIRY_DAYS,
 };
 use crate::account_mail::{
-    AccountMail, AccountMailKind, AccountMailer, ExtendedAccountMail, ExtendedAccountMailKind,
-    SsoSignInProjectLink, StatusPageEmailDelivery, UndeliveredAccountMailer, PRODUCT_NAME,
+    AccountMail, AccountMailKind, AccountMailer, AccountSecurityEvent, AccountSecurityMail,
+    ExtendedAccountMail, ExtendedAccountMailKind, SsoSignInProjectLink, StatusPageEmailDelivery,
+    UndeliveredAccountMailer, PRODUCT_NAME,
 };
 use crate::after_answer::AfterAnswer;
 use crate::attempt_limits::{count_attempt, AttemptLimits};
@@ -35,16 +36,16 @@ use crate::crypto_tokens::{
     build_dashboard_private_user_removal, build_form_private_user_cookies,
     build_form_private_user_removal, build_global_sso_cookie, build_project_sso_cookie,
     build_status_page_session_cookies, build_status_page_session_removal,
-    build_user_logout_cookies, build_user_session_cookies, cookie_names, generate_backup_codes,
-    generate_opaque_token, generate_totp_secret, hash_backup_code, parse_cookie_header,
-    totp_otp_url, verify_totp_code, BuiltCookie, CredentialGuard,
+    build_status_page_sign_out_removal, build_user_session_cookies, cookie_names,
+    generate_backup_codes, generate_opaque_token, generate_totp_secret, hash_backup_code,
+    parse_cookie_header, totp_otp_url, verify_totp_code, BuiltCookie, CredentialGuard,
     DashboardPrivateUserSessionClaims, DecodeOptions, FormPrivateUserSessionClaims, JsonWebToken,
     JsonWebTokenPurpose, MasterAdminTwoFactorRequirement, PasswordHash, ResellerClaims,
     SessionSignOutClaims, SsoSignInClaims, StatusPageSessionClaims, StatusPageSignOutClaims,
     TwoFactorRequirementAccount, UserSessionClaims, UserSessionCookieInput,
     DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS, SIGN_IN_AUTHENTICATOR_APP_NAME,
 };
-use crate::first_admin;
+use crate::first_admin::{self, FIRST_ACCOUNT_MADE_MESSAGE};
 use crate::invitation_email_window::InvitationEmailWindow;
 use crate::invitation_sso_sign_in;
 use crate::message_limits::{MessageKind, MessageLimits, MessagePermit};
@@ -101,7 +102,8 @@ use crate::saml::{
 };
 use crate::second_step;
 use crate::server_sending::{
-    NoSeatLimit, SeatLimitChecker, REGISTRATION_LINK_CANNOT_BE_EMAILED_MESSAGE,
+    NoSeatLimit, SeatLimitChecker, PASSWORD_RESET_CANNOT_BE_EMAILED_MESSAGE,
+    REGISTRATION_LINK_CANNOT_BE_EMAILED_MESSAGE, SIGN_IN_LINK_CANNOT_BE_EMAILED_MESSAGE,
     SSO_SIGN_IN_LINKS_CANNOT_BE_EMAILED_MESSAGE,
 };
 use crate::session_length::{
@@ -110,6 +112,7 @@ use crate::session_length::{
     SessionLengths, REPORTS_ACTIVITY_WHILE_IN_USE_FIELD,
 };
 use crate::sign_up_attempt::{self, SignUpAttemptKind};
+use crate::two_factor_wrong_codes::{CodeCheck, TwoFactorCodeKind, TwoFactorWrongCodes};
 use crate::verification_resend::{
     evaluate, fence_retry_after_seconds, generate_sign_up_resend_token, resend_reply,
     verify_resend_token, verify_sign_up_resend_token, ResendDecision, SignUpResendTokenClaims,
@@ -131,7 +134,7 @@ use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_config::{js, EnvSource};
 use ou_db_pg::{PermissionRefreshRelay, PermissionRefresher};
-use ou_security::{IdentityRateLimitBucket, SameOriginRequest};
+use ou_security::{build_rate_limit_response, IdentityRateLimitBucket, SameOriginRequest};
 use ou_wire::pagination::{DEFAULT_LIMIT, LIMIT_PER_PROJECT};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -190,6 +193,9 @@ pub struct IdentityAppState {
     /// Enterprise seat-limit check run before creating a new user (`#13938`):
     /// a no-op until set with [`IdentityAppState::with_seat_limit_checker`].
     pub seat_limit_checker: Arc<dyn SeatLimitChecker>,
+    /// The wrong second-step codes of each account: counted in this process
+    /// until set with [`IdentityAppState::with_wrong_codes`].
+    pub wrong_codes: Arc<TwoFactorWrongCodes>,
 }
 
 impl IdentityAppState {
@@ -216,7 +222,15 @@ impl IdentityAppState {
             permissions: PermissionRefreshRelay::new(),
             trusted_geo_headers: TrustedGeoHeaderNames::from_env(&env),
             seat_limit_checker: Arc::new(NoSeatLimit),
+            wrong_codes: Arc::new(TwoFactorWrongCodes::default()),
         })
+    }
+
+    /// The same state, counting each account's wrong second-step codes in
+    /// `wrong_codes`, which every server shares.
+    pub fn with_wrong_codes(mut self, wrong_codes: TwoFactorWrongCodes) -> Self {
+        self.wrong_codes = Arc::new(wrong_codes);
+        self
     }
 
     /// The same state, enforcing Enterprise license seat limits with `checker`.
@@ -1127,16 +1141,14 @@ async fn spend_link_in(
     user.magic_link_token = None;
     user.magic_link_expires_at = None;
     if !user.is_email_verified {
+        let read = user.clone();
         user.is_email_verified = true;
-        match store.upsert_user(user.clone()).await {
-            Ok(updated) => *user = updated,
-            Err(error) => {
-                tracing::error!(
-                    %error,
-                    user_id = %user.id,
-                    "Failed to mark email verified after spending sign-in link."
-                );
-            }
+        if let Err(error) = store.update_user(&read, user).await {
+            tracing::error!(
+                %error,
+                user_id = %user.id,
+                "Failed to mark email verified after spending sign-in link."
+            );
         }
     }
     Ok(())
@@ -1331,17 +1343,124 @@ async fn pending_totp_enrolment(
 /// New backup codes for an account that has no unspent ones, as they are
 /// shown once (`UserTwoFactorBackupCodeService.generateForUserIfNone`); none
 /// for an account that has some.
+///
+/// They sign the account in, so its owner is told of them at its address:
+/// whoever set the second step up may be somebody else.
 async fn backup_codes_if_none(
     state: &IdentityAppState,
-    user_id: &str,
+    user: &UserRecord,
+    origin: &RequestOrigin,
 ) -> Result<Vec<String>, AuthError> {
-    if state.store.count_unused_backup_codes(user_id).await? > 0 {
+    if state.store.count_unused_backup_codes(&user.id).await? > 0 {
         return Ok(Vec::new());
     }
-    let generated = generate_backup_codes(user_id, &state.config.encryption_secret);
+    let generated = generate_backup_codes(&user.id, &state.config.encryption_secret);
     let hashes: Vec<String> = generated.iter().map(|(_, hash)| hash.clone()).collect();
-    state.store.add_backup_codes(user_id, &hashes).await?;
+    state.store.add_backup_codes(&user.id, &hashes).await?;
+    let count = hashes.len();
+    tell_owner(
+        state,
+        user,
+        AccountSecurityEvent::BackupCodesCreated { count },
+        origin,
+    );
     Ok(generated.into_iter().map(|(display, _)| display).collect())
+}
+
+/// Emails `user` what was just done with their account from `origin`, after
+/// the answer: nothing about the email changes what the caller is told.
+fn tell_owner(
+    state: &IdentityAppState,
+    user: &UserRecord,
+    event: AccountSecurityEvent,
+    origin: &RequestOrigin,
+) {
+    let mail = AccountSecurityMail {
+        to: user.email.clone(),
+        event,
+        origin: origin.to_email_vars(Utc::now()),
+    };
+    let mailer = Arc::clone(&state.mailer);
+    state
+        .after_answer
+        .run(async move { mailer.send_security(mail).await });
+}
+
+/// The wrong codes in a row a code of `kind` makes of `user`'s, counted
+/// before it is checked; or the answer to one that may not be checked now.
+/// Asked only once the first step has passed ([`TwoFactorWrongCodes`]).
+async fn count_code(
+    state: &IdentityAppState,
+    user: &UserRecord,
+    kind: TwoFactorCodeKind,
+) -> Result<u64, Box<Response>> {
+    let now = Utc::now().timestamp_millis();
+    match state.wrong_codes.start_check(kind, &user.id, now).await {
+        CodeCheck::Allowed {
+            wrong_codes_in_a_row,
+        } => Ok(wrong_codes_in_a_row),
+        CodeCheck::Waiting { wait_seconds } => Err(Box::new(build_rate_limit_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            &kind.waiting_message(wait_seconds),
+            Some(wait_seconds),
+        ))),
+        CodeCheck::Unavailable => {
+            let (_, unavailable) = IdentityRateLimitBucket::TwoFactor.refusal_messages();
+            Err(Box::new(build_rate_limit_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                unavailable,
+                None,
+            )))
+        }
+    }
+}
+
+/// After a counted code that did not sign `user` in: once each next one
+/// waits, its owner is told, at most once a day.
+async fn tell_owner_of_wrong_codes(
+    state: &IdentityAppState,
+    user: &UserRecord,
+    in_a_row: u64,
+    data: &Value,
+    origin: &RequestOrigin,
+) {
+    if !state
+        .wrong_codes
+        .should_tell_owner(&user.id, in_a_row)
+        .await
+    {
+        return;
+    }
+    tracing::warn!(user_id = %user.id, in_a_row, "Wrong two-factor codes in a row: each next code now waits.");
+    let event = AccountSecurityEvent::WrongTwoFactorCodes {
+        in_a_row,
+        is_link_sign_in: read_magic_link_token(data).is_some(),
+    };
+    tell_owner(state, user, event, origin);
+}
+
+/// A sign-in's second step has passed and the sign-in is decided: the
+/// account's wrong codes are forgotten, and two-factor authentication the
+/// server alone asked of it is its own from now on
+/// (`MasterAdminTwoFactorRequirement.turnOnForAccountSignedInWithIt`), so it
+/// stays when the server stops asking. Never fails the sign-in.
+async fn finish_second_step(state: &IdentityAppState, user: &mut UserRecord) {
+    state.wrong_codes.forget(&user.id).await;
+    if user.enable_two_factor_auth {
+        return;
+    }
+    let read = user.clone();
+    let turned_on = async {
+        if requires_two_factor(state, &read).await? {
+            user.enable_two_factor_auth = true;
+            state.store.update_user(&read, user).await?;
+        }
+        Ok::<(), AuthError>(())
+    };
+    if let Err(error) = turned_on.await {
+        user.enable_two_factor_auth = false;
+        tracing::error!(%error, user_id = %read.id, "Two-factor authentication could not be turned on for an account that signed in with it.");
+    }
 }
 
 /// Node's `TWO_FACTOR_MESSAGES` (Common/Types/Accounts/SignInMessages).
@@ -1679,7 +1798,8 @@ async fn handle_signup(
             &account.email,
         )
         .await?;
-        if let Some(mut unclaimed) = existing.filter(|u| consumed && u.password_hash.is_empty()) {
+        if let Some(read) = existing.filter(|u| consumed && u.password_hash.is_empty()) {
+            let mut unclaimed = read.clone();
             if unclaimed.is_blocked {
                 return Err(AuthError::BadData(
                     "This user is blocked. Please contact support.".to_string(),
@@ -1697,7 +1817,8 @@ async fn handle_signup(
             unclaimed.reset_password_expires_at = None;
             unclaimed.magic_link_token = None;
             unclaimed.magic_link_expires_at = None;
-            let saved = state.store.upsert_user(unclaimed).await?;
+            state.store.update_user(&read, &unclaimed).await?;
+            let saved = unclaimed;
             if account.profile.has_values() {
                 let _ = state
                     .store
@@ -1998,31 +2119,35 @@ async fn create_account(
 ) -> Result<UserRecord, AuthError> {
     let salt = PasswordHash::generate_salt();
     let hash = PasswordHash::hash(&account.password, &salt, &state.config.encryption_secret)?;
-    let saved = state
-        .store
-        .create_user_with_attribution(
-            UserRecord {
-                id: Uuid::new_v4().to_string(),
-                email: account.email.clone(),
-                name: account.name.clone(),
-                timezone: None,
-                clock_format: None,
-                profile_pic_id: None,
-                password_hash: hash,
-                password_salt: Some(salt),
-                is_password_generated: false,
-                is_email_verified,
-                is_blocked: false,
-                is_master_admin: account.is_first,
-                enable_two_factor_auth: false,
-                reset_password_token: None,
-                reset_password_expires_at: None,
-                magic_link_token: None,
-                magic_link_expires_at: None,
-            },
-            account.attribution.as_ref(),
-        )
-        .await?;
+    let user = UserRecord {
+        id: Uuid::new_v4().to_string(),
+        email: account.email.clone(),
+        name: account.name.clone(),
+        timezone: None,
+        clock_format: None,
+        profile_pic_id: None,
+        password_hash: hash,
+        password_salt: Some(salt),
+        is_password_generated: false,
+        is_email_verified,
+        is_blocked: false,
+        is_master_admin: account.is_first,
+        enable_two_factor_auth: false,
+        reset_password_token: None,
+        reset_password_expires_at: None,
+        magic_link_token: None,
+        magic_link_expires_at: None,
+    };
+    let attribution = account.attribution.as_ref();
+    let store = &state.store;
+    let saved = if account.is_first {
+        let made = store.create_first_user(user, attribution).await?;
+        made.ok_or_else(|| AuthError::BadData(FIRST_ACCOUNT_MADE_MESSAGE.to_string()))?
+    } else {
+        store
+            .create_user_with_attribution(user, attribution)
+            .await?
+    };
     if account.profile.has_values() {
         state
             .store
@@ -2324,13 +2449,24 @@ async fn handle_invitation_sso_sign_in(
 /// whose sign-in single sign-on manages - everyone but a master admin, while
 /// the server requires it - is sent nothing, and every address gets the
 /// same answer.
+///
+/// Only whether there is such an account is asked before the answer: what an
+/// account costs on top - a token written, an email sent - comes after it,
+/// so the time the answer takes tells one address from another no more than
+/// its words do. A server that cannot send email says so, to every address.
 async fn handle_forgot_password(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let email = request_fields::email(data, "email")?;
+    if let Some(refusal) =
+        refusal_without_email(&state, PASSWORD_RESET_CANNOT_BE_EMAILED_MESSAGE).await
+    {
+        return Ok(refusal);
+    }
     // Each request may email the address a link, so it is counted first -
     // before the token is replaced, so the link in the latest email still
     // works, and before the address is looked up, so a refusal says
@@ -2338,12 +2474,38 @@ async fn handle_forgot_password(
     let limits = &state.message_limits;
     let kind = MessageKind::PasswordReset;
     limits.assert_may_send(&client, kind, email).await?;
-    let Some(mut user) = state.store.find_user_by_email(email).await? else {
-        return Ok(empty_success());
-    };
-    if state.store.is_user_managed_by_sso(&user).await? {
-        return Ok(empty_success());
+    if let Some(user) = state.store.find_user_by_email(email).await? {
+        let after_answer = state.after_answer.clone();
+        after_answer.run(async move {
+            let sent = email_password_link(&state, user, &meta.origin).await;
+            sent.unwrap_or_else(|error| tracing::error!(%error, "A password link was not sent."));
+        });
     }
+    Ok(empty_success())
+}
+
+/// The refusal, in `message`, of a link this server cannot email: a fact
+/// about the server, so every address is told it. Node throws it, so it is in
+/// `error`. A server whose email settings cannot be read goes on, and the
+/// email is what fails.
+async fn refusal_without_email(state: &IdentityAppState, message: &str) -> Option<Response> {
+    let is_not_set_up = state.store.is_email_known_not_set_up().await;
+    is_not_set_up
+        .unwrap_or(false)
+        .then(|| AuthError::BadData(message.to_string()).into_thrown_response())
+}
+
+/// Emails `user` the link to choose a password, asked for from `origin`:
+/// nothing while single sign-on manages their sign-in.
+async fn email_password_link(
+    state: &IdentityAppState,
+    mut user: UserRecord,
+    origin: &RequestOrigin,
+) -> Result<(), AuthError> {
+    if state.store.is_user_managed_by_sso(&user).await? {
+        return Ok(());
+    }
+    let read = user.clone();
     let (lifetime, page, kind, subject) = if user.password_hash.is_empty() {
         let subject = format!("Set Your Password for {PRODUCT_NAME}");
         let lifetime = ChronoDuration::days(SET_PASSWORD_LINK_EXPIRY_DAYS);
@@ -2366,17 +2528,17 @@ async fn handle_forgot_password(
     let token = Uuid::new_v4().to_string();
     user.reset_password_token = Some(hash_link_token(&token, &state.config.encryption_secret));
     user.reset_password_expires_at = Some(Utc::now() + lifetime);
-    let to = user.email.clone();
-    state.store.upsert_user(user).await?;
+    state.store.update_user(&read, &user).await?;
     let link = format!("{}/accounts/{page}/{token}", state.config.server_address());
     let mail = AccountMail {
         kind,
-        to,
+        to: user.email,
         subject,
         link: Some(link),
     };
-    state.mailer.send(mail).await;
-    Ok(empty_success())
+    let origin = origin.to_email_vars(Utc::now());
+    state.mailer.send_asked_from(mail, origin).await;
+    Ok(())
 }
 
 /// Node's `/reset-password`: the link's token, while it works, sets the
@@ -2404,6 +2566,7 @@ async fn handle_reset_password(
     if let Some(refusal) = password_validation_error(password) {
         return Err(AuthError::BadData(refusal.to_string()));
     }
+    let read = user.clone();
     let salt = PasswordHash::generate_salt();
     user.password_hash = PasswordHash::hash(password, &salt, &state.config.encryption_secret)?;
     user.password_salt = Some(salt);
@@ -2413,9 +2576,10 @@ async fn handle_reset_password(
     user.magic_link_token = None;
     user.magic_link_expires_at = None;
     user.is_email_verified = true;
-    let uid = user.id.clone();
-    let _ = state.store.upsert_user(user).await?;
-    let _ = state.store.revoke_all_sessions(&uid).await?;
+    state.store.update_user(&read, &user).await?;
+    // Whoever held the old password entered the wrong codes after it.
+    state.wrong_codes.forget(&user.id).await;
+    state.store.revoke_all_sessions(&user.id).await?;
     Ok(empty_success())
 }
 
@@ -2424,8 +2588,11 @@ async fn handle_reset_password(
 /// emailed one, which works once, for fifteen minutes, and replaces the
 /// last. Its token is kept only as its hash, and every address gets the same
 /// answer.
+///
+/// As at "Forgot password", a link is made and sent only after the answer.
 async fn handle_send_magic_link(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
@@ -2438,36 +2605,56 @@ async fn handle_send_magic_link(
         let refusal = AuthError::BadData(MAGIC_LINK_TURNED_OFF_MESSAGE.to_string());
         return Ok(refusal.into_thrown_response());
     }
+    if let Some(refusal) =
+        refusal_without_email(&state, SIGN_IN_LINK_CANNOT_BE_EMAILED_MESSAGE).await
+    {
+        return Ok(refusal);
+    }
     let limits = &state.message_limits;
     limits
         .assert_may_send(&client, MessageKind::MagicLink, email)
         .await?;
-    let token = Uuid::new_v4().to_string();
-    let hashed = hash_link_token(&token, &state.config.encryption_secret);
-    let Some(mut user) = state.store.find_user_by_email(email).await? else {
-        return Ok(empty_success());
+    let found = state.store.find_user_by_email(email).await?;
+    let may_sign_in = |user: &UserRecord| {
+        let is_refused_without_sso = settings.is_sso_required && !user.is_master_admin;
+        !(user.password_hash.is_empty() || user.is_blocked || is_refused_without_sso)
     };
-    let is_refused_without_sso = settings.is_sso_required && !user.is_master_admin;
-    if user.password_hash.is_empty() || user.is_blocked || is_refused_without_sso {
-        return Ok(empty_success());
+    if let Some(user) = found.filter(may_sign_in) {
+        let after_answer = state.after_answer.clone();
+        after_answer.run(async move {
+            let sent = email_sign_in_link(&state, user, &meta.origin).await;
+            sent.unwrap_or_else(|error| tracing::error!(%error, "A sign-in link was not sent."));
+        });
     }
-    user.magic_link_token = Some(hashed);
+    Ok(empty_success())
+}
+
+/// Emails `user` a link that signs them in, asked for from `origin`: it
+/// replaces the last one.
+async fn email_sign_in_link(
+    state: &IdentityAppState,
+    mut user: UserRecord,
+    origin: &RequestOrigin,
+) -> Result<(), AuthError> {
+    let token = Uuid::new_v4().to_string();
+    let read = user.clone();
+    user.magic_link_token = Some(hash_link_token(&token, &state.config.encryption_secret));
     user.magic_link_expires_at =
         Some(Utc::now() + ChronoDuration::minutes(MAGIC_LINK_EXPIRY_MINUTES));
-    let to = user.email.clone();
-    state.store.upsert_user(user).await?;
+    state.store.update_user(&read, &user).await?;
     let link = format!(
         "{}/accounts/magic-link-login/{token}",
         state.config.server_address()
     );
     let mail = AccountMail {
         kind: AccountMailKind::MagicLink,
-        to,
+        to: user.email,
         subject: format!("Sign in to {PRODUCT_NAME}"),
         link: Some(link),
     };
-    state.mailer.send(mail).await;
-    Ok(empty_success())
+    let origin = origin.to_email_vars(Utc::now());
+    state.mailer.send_asked_from(mail, origin).await;
+    Ok(())
 }
 
 /// Node's `/verify-email`: the link a new account's welcome carries
@@ -2550,8 +2737,9 @@ async fn handle_verify_email(
             EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE.to_string(),
         ));
     }
+    let read = user.clone();
     user.is_email_verified = true;
-    let user = state.store.upsert_user(user).await?;
+    state.store.update_user(&read, &user).await?;
     let _ = state.store.on_email_verified(&user.id).await;
     state
         .mailer
@@ -2980,57 +3168,93 @@ async fn ended_session_refusal(
 /// (`"Session expired. Please sign in again."`).
 const SESSION_EXPIRED_MESSAGE: &str = "Session expired. Please sign in again.";
 
+/// Node's `/logout`: ends the session the request holds, and leaves the
+/// browser none of the cookies it sent, whoever's they are. A session that
+/// could not be ended is answered as a failure, its cookies gone all the
+/// same: the next person on the browser is not signed in.
 async fn handle_logout(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
     meta: RequestMeta,
-) -> Result<Response, AuthError> {
-    let cookies = request_cookies(&headers);
+    body: bytes::Bytes,
+) -> Response {
+    let cookie_header = headers.get(http::header::COOKIE);
+    let cookie_header = cookie_header.and_then(|v| v.to_str().ok());
+    let removed = build_all_cookies_removal(cookie_header, meta.cookie_protocol);
+    // The phone app sends its refresh token in the body; a browser sends its
+    // in a cookie, and any body or none.
+    let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let answer = match end_session_signed_out_of(&state, &headers, &body).await {
+        Ok(()) => (StatusCode::OK, Json(json!({ "loggedOut": true }))).into_response(),
+        Err(error) => error.into_response(),
+    };
+    attach_cookies(answer, &removed)
+}
 
-    // 1. Prefer user-sign-out cookie (purpose: user-session-sign-out)
-    if let Some(so_tok) = cookies.get(cookie_names::USER_SIGN_OUT) {
-        if let Ok(claims) = JsonWebToken::decode_typed::<SessionSignOutClaims>(
-            &state.config.token_signing_key,
-            so_tok,
-            JsonWebTokenPurpose::UserSessionSignOut,
-            DecodeOptions::default(),
-        ) {
-            let _ = state
-                .store
-                .revoke_session(&claims.session_id, Some(&claims.user_id))
-                .await;
+/// Ends the live session a sign-out holds, by the first of its credentials
+/// that names one:
+///
+/// - its refresh token;
+/// - its access token, expired or not, when a renewal whose answer never came
+///   back gave the session another refresh token (#8592);
+/// - the browser's sign-out cookie, once the access token's cookie is gone
+///   too (#8638).
+async fn end_session_signed_out_of(
+    state: &IdentityAppState,
+    headers: &HeaderMap,
+    body: &Value,
+) -> Result<(), AuthError> {
+    let store = &state.store;
+    let key = &state.config.token_signing_key;
+    let cookies = request_cookies(headers);
+    let cookie = |name: &str| cookies.get(name).map(String::as_str);
+    let is_sent = |token: &&str| !token.is_empty();
+
+    let refresh_token = cookie(cookie_names::USER_REFRESH_TOKEN).filter(is_sent);
+    let refresh_token = refresh_token.or(body["refreshToken"].as_str().filter(is_sent));
+    if let Some(refresh_token) = refresh_token {
+        let session = store
+            .find_live_session_by_refresh_token(refresh_token)
+            .await?;
+        if let Some(session) = session {
+            let user = Some(session.user_id.as_str());
+            if store.revoke_session(&session.id, user).await? {
+                return Ok(());
+            }
         }
     }
 
-    // 2. Also accept an expired access token at logout to end its own session (#8592)
-    if let Some(acc_tok) = headers
+    let bearer = headers
         .get(http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .or_else(|| cookies.get(cookie_names::USER_TOKEN).map(String::as_str))
-    {
-        if let Ok(claims) = JsonWebToken::decode_typed::<UserSessionClaims>(
-            &state.config.token_signing_key,
-            acc_tok,
-            JsonWebTokenPurpose::UserSession,
-            DecodeOptions {
-                accept_expired: true,
-                now: None,
-            },
-        ) {
-            let _ = state
-                .store
-                .revoke_session(&claims.session_id, Some(&claims.user_id))
-                .await;
+        .and_then(|v| v.strip_prefix("Bearer "));
+    if let Some(access_token) = bearer.or(cookie(cookie_names::USER_TOKEN)) {
+        // Its signature says whose session it is; nothing else it says counts.
+        let expired_too = DecodeOptions {
+            accept_expired: true,
+            now: None,
+        };
+        let purpose = JsonWebTokenPurpose::UserSession;
+        let claims: Result<UserSessionClaims, _> =
+            JsonWebToken::decode_typed(key, access_token, purpose, expired_too);
+        if let Ok(claims) = claims {
+            let user = Some(claims.user_id.as_str());
+            if store.revoke_session(&claims.session_id, user).await? {
+                return Ok(());
+            }
         }
     }
 
-    let clear = build_user_logout_cookies(meta.cookie_protocol);
-    Ok(json_with_cookies(
-        StatusCode::OK,
-        json!({ "loggedOut": true }),
-        &clear,
-    ))
+    if let Some(sign_out_token) = cookie(cookie_names::USER_SIGN_OUT) {
+        let purpose = JsonWebTokenPurpose::UserSessionSignOut;
+        let claims: Result<SessionSignOutClaims, _> =
+            JsonWebToken::decode_typed(key, sign_out_token, purpose, DecodeOptions::default());
+        if let Ok(claims) = claims {
+            let user = Some(claims.user_id.as_str());
+            store.revoke_session(&claims.session_id, user).await?;
+        }
+    }
+    Ok(())
 }
 
 fn primary_method_of(data: &Value) -> SignInMethod {
@@ -3050,8 +3274,31 @@ async fn handle_verify_totp_auth(
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let mut user = verify_primary_credentials(&state, data, &client).await?;
+    let kind = TwoFactorCodeKind::AuthenticatorCode;
+    let in_a_row = match count_code(&state, &user, kind).await {
+        Ok(in_a_row) => in_a_row,
+        Err(refusal) => return Ok(*refusal),
+    };
+    if let Err(refusal) = check_authenticator_code(&state, &user, data).await {
+        tell_owner_of_wrong_codes(&state, &user, in_a_row, data, &meta.origin).await;
+        return Err(refusal);
+    }
+    spend_link_carried(&state, &mut user, data).await?;
+    finish_second_step(&state, &mut user).await;
+    let device = extract_device_info(&headers, Some(&body));
+    let sign_in =
+        SessionSignIn::with_second_factor(primary_method_of(data), SecondFactor::AuthenticatorApp);
+    sign_in_answer(&state, &user, &headers, &meta, device, sign_in, None).await
+}
+
+/// Whether `data`'s code is one the app it names (`twoFactorAuthId`) of
+/// `user`'s shows now.
+async fn check_authenticator_code(
+    state: &IdentityAppState,
+    user: &UserRecord,
+    data: &Value,
+) -> Result<(), AuthError> {
     let code = field_str(data, "code").unwrap_or_default();
-    // The verified authenticator the page named (`twoFactorAuthId`).
     let named = field_str(data, "twoFactorAuthId");
     let authenticator = state
         .store
@@ -3066,11 +3313,7 @@ async fn handle_verify_totp_auth(
             TWO_FACTOR_WRONG_CODE_MESSAGE.to_string(),
         ));
     }
-    spend_link_carried(&state, &mut user, data).await?;
-    let device = extract_device_info(&headers, Some(&body));
-    let sign_in =
-        SessionSignIn::with_second_factor(primary_method_of(data), SecondFactor::AuthenticatorApp);
-    sign_in_answer(&state, &user, &headers, &meta, device, sign_in, None).await
+    Ok(())
 }
 
 async fn handle_verify_totp_enrolment(
@@ -3109,9 +3352,11 @@ async fn handle_verify_totp_enrolment(
         .store
         .delete_unverified_totp_authenticators(&user.id)
         .await?;
-    let display_codes = backup_codes_if_none(&state, &user.id).await?;
+    let display_codes = backup_codes_if_none(&state, &user, &meta.origin).await?;
+    let read = user.clone();
     user.enable_two_factor_auth = true;
-    user = state.store.upsert_user(user).await?;
+    state.store.update_user(&read, &user).await?;
+    finish_second_step(&state, &mut user).await;
 
     let device = extract_device_info(&headers, Some(&body));
     let sign_in =
@@ -3150,22 +3395,54 @@ async fn handle_verify_backup_code(
         ));
     }
     let code = CredentialGuard::assert_present(field_str(data, "backupCode"), "Backup code", None)?;
+    let in_a_row = match count_code(&state, &user, TwoFactorCodeKind::BackupCode).await {
+        Ok(in_a_row) => in_a_row,
+        Err(refusal) => return Ok(*refusal),
+    };
     // Spend any carried sign-in link BEFORE burning a one-time backup code (#14490).
     spend_link_carried(&state, &mut user, data).await?;
     let presented_hash = hash_backup_code(code, &user.id, &state.config.encryption_secret);
-    if !state
+    let spent = state
         .store
         .consume_backup_code(&user.id, &presented_hash)
-        .await?
-    {
+        .await;
+    if !matches!(spent, Ok(true)) {
+        tell_owner_of_wrong_codes(&state, &user, in_a_row, data, &meta.origin).await;
+        spent?;
         return Err(AuthError::BadData(
             TWO_FACTOR_WRONG_BACKUP_CODE_MESSAGE.to_string(),
         ));
     }
+    // The code is gone for good: nothing from here on may fail the sign-in
+    // it bought but the session itself.
+    tell_owner_of_backup_code_used(&state, &user, &meta.origin);
+    finish_second_step(&state, &mut user).await;
     let device = extract_device_info(&headers, Some(&body));
     let sign_in =
         SessionSignIn::with_second_factor(primary_method_of(data), SecondFactor::BackupCode);
     sign_in_answer(&state, &user, &headers, &meta, device, sign_in, None).await
+}
+
+/// Emails `user` that one of their backup codes signed somebody in from
+/// `origin`, and how many are left, after the answer.
+fn tell_owner_of_backup_code_used(
+    state: &Arc<IdentityAppState>,
+    user: &UserRecord,
+    origin: &RequestOrigin,
+) {
+    let (state, user, origin) = (Arc::clone(state), user.clone(), origin.clone());
+    let after_answer = state.after_answer.clone();
+    after_answer.run(async move {
+        match state.store.count_unused_backup_codes(&user.id).await {
+            Ok(remaining) => {
+                let event = AccountSecurityEvent::BackupCodeUsed { remaining };
+                tell_owner(&state, &user, event, &origin);
+            }
+            Err(error) => {
+                tracing::error!(%error, "Backup codes could not be counted, so their owner was not told that one was used.");
+            }
+        }
+    });
 }
 
 async fn handle_security_key_sign_in_options(
@@ -3224,6 +3501,7 @@ async fn handle_verify_webauthn_auth(
     spend_link_carried(&state, &mut user, data).await?;
     cred.counter = new_cnt;
     state.store.save_webauthn_credential(cred).await?;
+    finish_second_step(&state, &mut user).await;
 
     let device = extract_device_info(&headers, Some(&body));
     let sign_in =
@@ -3349,9 +3627,11 @@ async fn handle_verify_security_key_enrolment(
         .delete_unverified_totp_authenticators(&user.id)
         .await?;
 
-    let display = backup_codes_if_none(&state, &user.id).await?;
+    let display = backup_codes_if_none(&state, &user, &meta.origin).await?;
+    let read = user.clone();
     user.enable_two_factor_auth = true;
-    user = state.store.upsert_user(user).await?;
+    state.store.update_user(&read, &user).await?;
+    finish_second_step(&state, &mut user).await;
 
     let device = extract_device_info(&headers, Some(&body));
     let sign_in =
@@ -6931,8 +7211,9 @@ async fn complete_project_sso_login(
     let mut newly_verified = false;
     let mut user = if let Some(mut u) = existing {
         if !u.is_email_verified {
+            let read = u.clone();
             u.is_email_verified = true;
-            u = state.store.upsert_user(u).await?;
+            state.store.update_user(&read, &u).await?;
             newly_verified = true;
         }
         u
@@ -7678,6 +7959,21 @@ fn build_private_tokens_and_cookies(
 /// names where Node's does, for Node's reason, takes the page's session
 /// cookies away, and answers 401 in Node's words for that page; a status
 /// page's visitor who has entered its master password is answered `{}`.
+/// The name of the cookie a visitor's refresh token is kept in.
+fn private_refresh_token_cookie(kind: PrivateResourceKind, resource_id: &str) -> String {
+    match kind {
+        PrivateResourceKind::StatusPage => {
+            cookie_names::status_page_refresh_token_cookie(resource_id)
+        }
+        PrivateResourceKind::Dashboard => {
+            cookie_names::dashboard_private_user_refresh_token_cookie(resource_id)
+        }
+        PrivateResourceKind::Form => {
+            cookie_names::form_private_user_refresh_token_cookie(resource_id)
+        }
+    }
+}
+
 async fn private_refresh_common(
     state: &IdentityAppState,
     kind: PrivateResourceKind,
@@ -7692,17 +7988,7 @@ async fn private_refresh_common(
             private_refresh_refusal(state, kind, resource_id, &cookies, message, cookie_protocol);
         Ok(refusal)
     };
-    let cookie_name = match kind {
-        PrivateResourceKind::StatusPage => {
-            cookie_names::status_page_refresh_token_cookie(resource_id)
-        }
-        PrivateResourceKind::Dashboard => {
-            cookie_names::dashboard_private_user_refresh_token_cookie(resource_id)
-        }
-        PrivateResourceKind::Form => {
-            cookie_names::form_private_user_refresh_token_cookie(resource_id)
-        }
-    };
+    let cookie_name = private_refresh_token_cookie(kind, resource_id);
     let Some(token) = cookies.get(&cookie_name).filter(|t| !t.is_empty()) else {
         return refuse(words.signed_out);
     };
@@ -7855,6 +8141,10 @@ fn has_master_password_access(
 /// (`MASTER_PASSWORD_COOKIE_IDENTIFIER`).
 const MASTER_PASSWORD_COOKIE_TYPE: &str = "status-page-master-password";
 
+/// Ends the session of a status page's, dashboard's or form's visitor, and
+/// leaves the browser none of its cookies - a status page's master password
+/// among them. A session that could not be ended is answered as a failure,
+/// its cookies gone all the same.
 async fn private_logout_common(
     state: &IdentityAppState,
     kind: PrivateResourceKind,
@@ -7862,67 +8152,95 @@ async fn private_logout_common(
     headers: &HeaderMap,
     cookie_protocol: HttpProtocol,
 ) -> Result<Response, AuthError> {
-    let cookies = request_cookies(headers);
-    let key = &state.config.token_signing_key;
-    let session_id = match kind {
-        PrivateResourceKind::StatusPage => cookies
-            .get(&cookie_names::status_page_sign_out_cookie(resource_id))
-            .and_then(|t| {
-                JsonWebToken::decode_typed::<StatusPageSignOutClaims>(
-                    key,
-                    t,
-                    JsonWebTokenPurpose::StatusPageSessionSignOut,
-                    DecodeOptions::default(),
-                )
-                .ok()
-                .map(|c| c.session_id)
-            }),
-        PrivateResourceKind::Dashboard => cookies
-            .get(&cookie_names::dashboard_private_user_sign_out_cookie(
-                resource_id,
-            ))
-            .and_then(|t| {
-                JsonWebToken::decode_typed::<DashboardPrivateUserSessionClaims>(
-                    key,
-                    t,
-                    JsonWebTokenPurpose::DashboardPrivateUserSessionSignOut,
-                    DecodeOptions::default(),
-                )
-                .ok()
-                .map(|c| c.session_id)
-            }),
-        PrivateResourceKind::Form => cookies
-            .get(&cookie_names::form_private_user_sign_out_cookie(
-                resource_id,
-            ))
-            .and_then(|t| {
-                JsonWebToken::decode_typed::<FormPrivateUserSessionClaims>(
-                    key,
-                    t,
-                    JsonWebTokenPurpose::FormPrivateUserSessionSignOut,
-                    DecodeOptions::default(),
-                )
-                .ok()
-                .map(|c| c.session_id)
-            }),
-    };
-    if let Some(sid) = session_id {
-        let _ = state.store.revoke_private_session(&sid).await;
+    let mut removed = private_session_removal_cookies(kind, resource_id, cookie_protocol);
+    if kind == PrivateResourceKind::StatusPage {
+        removed.extend(build_status_page_sign_out_removal(
+            resource_id,
+            cookie_protocol,
+        ));
     }
-    let removed = private_session_removal_cookies(kind, resource_id, cookie_protocol);
-    Ok(json_with_cookies(
-        StatusCode::OK,
-        json!({ "loggedOut": true }),
-        &removed,
-    ))
+    let ended = end_private_session_signed_out_of(state, kind, resource_id, headers).await;
+    let answer = match ended {
+        Ok(()) => (StatusCode::OK, Json(json!({ "loggedOut": true }))).into_response(),
+        Err(error) => error.into_response(),
+    };
+    Ok(attach_cookies(answer, &removed))
+}
+
+/// Ends the live session a visitor's sign-out holds: the one its refresh
+/// token names, or, when a renewal whose answer never came back gave the
+/// session another, the one the sign-out cookie names (#8671).
+async fn end_private_session_signed_out_of(
+    state: &IdentityAppState,
+    kind: PrivateResourceKind,
+    resource_id: &str,
+    headers: &HeaderMap,
+) -> Result<(), AuthError> {
+    let store = &state.store;
+    let cookies = request_cookies(headers);
+    let refresh_token = cookies
+        .get(&private_refresh_token_cookie(kind, resource_id))
+        .filter(|token| !token.is_empty());
+    if let Some(refresh_token) = refresh_token {
+        let session = store.find_live_private_session(kind, refresh_token).await?;
+        let session = session.filter(|s| s.resource_id.eq_ignore_ascii_case(resource_id));
+        if let Some(session) = session {
+            if store.revoke_private_session(&session.id).await? {
+                return Ok(());
+            }
+        }
+    }
+    if let Some(session_id) = private_session_to_sign_out(state, kind, resource_id, &cookies) {
+        store.revoke_private_session(&session_id).await?;
+    }
+    Ok(())
+}
+
+/// The session the sign-out cookie of `kind`'s `resource_id` names, when it
+/// is one this server signed for that page.
+fn private_session_to_sign_out(
+    state: &IdentityAppState,
+    kind: PrivateResourceKind,
+    resource_id: &str,
+    cookies: &BTreeMap<String, String>,
+) -> Option<String> {
+    let key = &state.config.token_signing_key;
+    let options = DecodeOptions::default();
+    let (session_id, signed_for) = match kind {
+        PrivateResourceKind::StatusPage => {
+            let token = cookies.get(&cookie_names::status_page_sign_out_cookie(resource_id))?;
+            let purpose = JsonWebTokenPurpose::StatusPageSessionSignOut;
+            let claims: StatusPageSignOutClaims =
+                JsonWebToken::decode_typed(key, token, purpose, options).ok()?;
+            (claims.session_id, claims.status_page_id)
+        }
+        PrivateResourceKind::Dashboard => {
+            let name = cookie_names::dashboard_private_user_sign_out_cookie(resource_id);
+            let purpose = JsonWebTokenPurpose::DashboardPrivateUserSessionSignOut;
+            let claims: DashboardPrivateUserSessionClaims =
+                JsonWebToken::decode_typed(key, cookies.get(&name)?, purpose, options).ok()?;
+            (claims.session_id, claims.dashboard_id)
+        }
+        PrivateResourceKind::Form => {
+            let name = cookie_names::form_private_user_sign_out_cookie(resource_id);
+            let purpose = JsonWebTokenPurpose::FormPrivateUserSessionSignOut;
+            let claims: FormPrivateUserSessionClaims =
+                JsonWebToken::decode_typed(key, cookies.get(&name)?, purpose, options).ok()?;
+            (claims.session_id, claims.form_id)
+        }
+    };
+    signed_for
+        .eq_ignore_ascii_case(resource_id)
+        .then_some(session_id)
 }
 
 /// A reset link for the private user of `kind`'s `resource_id` at the
 /// address `data` names, if there is one (the forgot-password routes): its
 /// token goes into the email alone, and is kept only as Node keeps it - its
-/// hash, working for a day. Every address is answered alike.
+/// hash, working for a day. Every address is answered alike, and as fast:
+/// the link is made and sent after the answer.
 async fn private_forgot_password_common(
-    state: &IdentityAppState,
+    state: &Arc<IdentityAppState>,
     kind: PrivateResourceKind,
     resource_id: &str,
     data: &Value,
@@ -7953,68 +8271,89 @@ async fn private_forgot_password_common(
         .store
         .find_private_user_by_email(kind, resource_id, email)
         .await?;
-    if let Some(mut user) = user {
-        let token = Uuid::new_v4().to_string();
-        let lifetime = ChronoDuration::days(RESET_PASSWORD_LINK_EXPIRY_DAYS);
-        user.reset_password_token = Some(hash_link_token(&token, &state.config.encryption_secret));
-        user.reset_password_expires_at = Some(Utc::now() + lifetime);
-        let user = state.store.upsert_private_user(user).await?;
-        let base = resource.public_url.trim_end_matches('/');
-        let (mail_kind, ext_kind, link) = match kind {
-            PrivateResourceKind::StatusPage => (
-                AccountMailKind::StatusPageForgotPassword,
-                ExtendedAccountMailKind::StatusPageForgotPassword,
-                format!("{base}/reset-password/{token}"),
-            ),
-            PrivateResourceKind::Dashboard => (
-                AccountMailKind::PrivateUserForgotPassword,
-                ExtendedAccountMailKind::PrivateUserForgotPassword,
-                format!("{base}/reset-password/{token}"),
-            ),
-            PrivateResourceKind::Form => {
-                let separator = if resource.public_url.contains('?') {
-                    '&'
-                } else {
-                    '?'
-                };
-                let url = &resource.public_url;
-                let token = encode_uri_component(&token);
-                let link = format!("{url}{separator}resetPasswordToken={token}");
-                (
-                    AccountMailKind::PrivateUserForgotPassword,
-                    ExtendedAccountMailKind::PrivateUserForgotPassword,
-                    link,
-                )
-            }
-        };
-        let subject = format!("Password Reset Request for {}", resource.name);
-        state
-            .mailer
-            .send(AccountMail {
-                kind: mail_kind,
-                to: user.email.clone(),
-                subject: subject.clone(),
-                link: Some(link.clone()),
-            })
-            .await;
-        state
-            .mailer
-            .send_extended(ExtendedAccountMail {
-                kind: ext_kind,
-                to: user.email,
-                subject,
-                link: Some(link),
-                home_url: Some(resource.public_url.clone()),
-                resource_name: Some(resource.name.clone()),
-                project_id: Some(resource.project_id.clone()),
-                origin: Some(meta.origin.to_email_vars(Utc::now())),
-                status_page_delivery: status_page_delivery(&details),
-                sso_projects: Vec::new(),
-                has_more_sso_projects: false,
-            })
-            .await;
+    if let Some(user) = user {
+        let (state, origin) = (Arc::clone(state), meta.origin.clone());
+        let after_answer = state.after_answer.clone();
+        after_answer.run(async move {
+            let sent = email_private_password_link(&state, kind, &details, user, &origin).await;
+            sent.unwrap_or_else(|error| {
+                tracing::error!(%error, "A private user's password link was not sent.");
+            });
+        });
     }
     Ok(empty_success())
+}
+
+/// Emails the private user of `details`' page the link to choose a password,
+/// asked for from `origin`.
+async fn email_private_password_link(
+    state: &IdentityAppState,
+    kind: PrivateResourceKind,
+    details: &PrivateResourceDetails,
+    mut user: PrivateUserRecord,
+    origin: &RequestOrigin,
+) -> Result<(), AuthError> {
+    let resource = &details.config;
+    let token = Uuid::new_v4().to_string();
+    let lifetime = ChronoDuration::days(RESET_PASSWORD_LINK_EXPIRY_DAYS);
+    user.reset_password_token = Some(hash_link_token(&token, &state.config.encryption_secret));
+    user.reset_password_expires_at = Some(Utc::now() + lifetime);
+    let user = state.store.upsert_private_user(user).await?;
+    let base = resource.public_url.trim_end_matches('/');
+    let (mail_kind, ext_kind, link) = match kind {
+        PrivateResourceKind::StatusPage => (
+            AccountMailKind::StatusPageForgotPassword,
+            ExtendedAccountMailKind::StatusPageForgotPassword,
+            format!("{base}/reset-password/{token}"),
+        ),
+        PrivateResourceKind::Dashboard => (
+            AccountMailKind::PrivateUserForgotPassword,
+            ExtendedAccountMailKind::PrivateUserForgotPassword,
+            format!("{base}/reset-password/{token}"),
+        ),
+        PrivateResourceKind::Form => {
+            let separator = if resource.public_url.contains('?') {
+                '&'
+            } else {
+                '?'
+            };
+            let url = &resource.public_url;
+            let token = encode_uri_component(&token);
+            let link = format!("{url}{separator}resetPasswordToken={token}");
+            (
+                AccountMailKind::PrivateUserForgotPassword,
+                ExtendedAccountMailKind::PrivateUserForgotPassword,
+                link,
+            )
+        }
+    };
+    let subject = format!("Password Reset Request for {}", resource.name);
+    state
+        .mailer
+        .send(AccountMail {
+            kind: mail_kind,
+            to: user.email.clone(),
+            subject: subject.clone(),
+            link: Some(link.clone()),
+        })
+        .await;
+    state
+        .mailer
+        .send_extended(ExtendedAccountMail {
+            kind: ext_kind,
+            to: user.email,
+            subject,
+            link: Some(link),
+            home_url: Some(resource.public_url.clone()),
+            resource_name: Some(resource.name.clone()),
+            project_id: Some(resource.project_id.clone()),
+            origin: Some(origin.to_email_vars(Utc::now())),
+            status_page_delivery: status_page_delivery(details),
+            sso_projects: Vec::new(),
+            has_more_sso_projects: false,
+        })
+        .await;
+    Ok(())
 }
 
 /// A new password from a reset link of `kind`'s `resource_id`, while the
@@ -8274,7 +8613,6 @@ async fn handle_sp_send_magic_link(
     let sp_id = status_page_id(data)?;
     let email = request_fields::email(data, "email")?;
     let details = magic_link_status_page(&state, sp_id).await?;
-    let page = &details.config;
     let limits = &state.message_limits;
     let kind = MessageKind::StatusPageMagicLink;
     limits.assert_may_send(&client, kind, email).await?;
@@ -8282,42 +8620,61 @@ async fn handle_sp_send_magic_link(
         .store
         .find_private_user_by_email(PrivateResourceKind::StatusPage, sp_id, email)
         .await?;
-    if let Some(mut user) = user {
-        let token = Uuid::new_v4().to_string();
-        let lifetime = ChronoDuration::minutes(MAGIC_LINK_EXPIRY_MINUTES);
-        user.magic_link_token = Some(hash_link_token(&token, &state.config.encryption_secret));
-        user.magic_link_expires_at = Some(Utc::now() + lifetime);
-        let user = state.store.upsert_private_user(user).await?;
-        let base = page.public_url.trim_end_matches('/');
-        let link = format!("{base}/magic-link-login/{token}");
-        let subject = format!("Sign in to {}", page.name);
-        state
-            .mailer
-            .send(AccountMail {
-                kind: AccountMailKind::StatusPageMagicLink,
-                to: user.email.clone(),
-                subject: subject.clone(),
-                link: Some(link.clone()),
-            })
-            .await;
-        state
-            .mailer
-            .send_extended(ExtendedAccountMail {
-                kind: ExtendedAccountMailKind::StatusPageMagicLink,
-                to: user.email,
-                subject,
-                link: Some(link),
-                home_url: Some(page.public_url.clone()),
-                resource_name: Some(page.name.clone()),
-                project_id: Some(page.project_id.clone()),
-                origin: Some(meta.origin.to_email_vars(Utc::now())),
-                status_page_delivery: status_page_delivery(&details),
-                sso_projects: Vec::new(),
-                has_more_sso_projects: false,
-            })
-            .await;
+    if let Some(user) = user {
+        let after_answer = state.after_answer.clone();
+        after_answer.run(async move {
+            let sent = email_status_page_sign_in_link(&state, &details, user, &meta.origin).await;
+            sent.unwrap_or_else(|error| {
+                tracing::error!(%error, "A private user's sign-in link was not sent.");
+            });
+        });
     }
     Ok(empty_success())
+}
+
+/// Emails the private user of `details`' status page a link that signs them
+/// in, asked for from `origin`.
+async fn email_status_page_sign_in_link(
+    state: &IdentityAppState,
+    details: &PrivateResourceDetails,
+    mut user: PrivateUserRecord,
+    origin: &RequestOrigin,
+) -> Result<(), AuthError> {
+    let page = &details.config;
+    let token = Uuid::new_v4().to_string();
+    let lifetime = ChronoDuration::minutes(MAGIC_LINK_EXPIRY_MINUTES);
+    user.magic_link_token = Some(hash_link_token(&token, &state.config.encryption_secret));
+    user.magic_link_expires_at = Some(Utc::now() + lifetime);
+    let user = state.store.upsert_private_user(user).await?;
+    let base = page.public_url.trim_end_matches('/');
+    let link = format!("{base}/magic-link-login/{token}");
+    let subject = format!("Sign in to {}", page.name);
+    state
+        .mailer
+        .send(AccountMail {
+            kind: AccountMailKind::StatusPageMagicLink,
+            to: user.email.clone(),
+            subject: subject.clone(),
+            link: Some(link.clone()),
+        })
+        .await;
+    state
+        .mailer
+        .send_extended(ExtendedAccountMail {
+            kind: ExtendedAccountMailKind::StatusPageMagicLink,
+            to: user.email,
+            subject,
+            link: Some(link),
+            home_url: Some(page.public_url.clone()),
+            resource_name: Some(page.name.clone()),
+            project_id: Some(page.project_id.clone()),
+            origin: Some(origin.to_email_vars(Utc::now())),
+            status_page_delivery: status_page_delivery(details),
+            sso_projects: Vec::new(),
+            has_more_sso_projects: false,
+        })
+        .await;
+    Ok(())
 }
 
 /// Signs in the status page's private user whose live sign-in link `token`
@@ -8653,6 +9010,7 @@ async fn handle_webauthn_gen_reg_options(
 async fn handle_webauthn_verify_reg(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
+    meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let (user, session) = authenticate_session(&state, &headers).await?;
@@ -8680,7 +9038,7 @@ async fn handle_webauthn_verify_reg(
         })
         .await?;
 
-    let backup_codes = backup_codes_if_none(&state, &user.id).await?;
+    let backup_codes = backup_codes_if_none(&state, &user, &meta.origin).await?;
 
     Ok((StatusCode::OK, Json(json!({ "backupCodes": backup_codes }))).into_response())
 }

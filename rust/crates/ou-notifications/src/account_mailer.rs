@@ -10,8 +10,8 @@
 
 use async_trait::async_trait;
 use ou_auth::account_mail::{
-    AccountMail, AccountMailError, AccountMailKind, AccountMailer, ExtendedAccountMail,
-    ExtendedAccountMailKind,
+    AccountMail, AccountMailError, AccountMailKind, AccountMailer, AccountSecurityEvent,
+    AccountSecurityMail, ExtendedAccountMail, ExtendedAccountMailKind, PRODUCT_NAME,
 };
 use ou_auth::request_origin::RequestOriginEmailVars;
 use serde_json::{json, Map, Value};
@@ -301,6 +301,84 @@ impl NotificationAccountMailer {
     }
 }
 
+/// Fewer unused backup codes than this is running low (`BACKUP_CODES_RUNNING_LOW_AT`).
+const BACKUP_CODES_RUNNING_LOW_AT: usize = 3;
+
+/// An email sent: its subject, its template and the template's variables.
+type Rendering = (String, &'static str, Map<String, Value>);
+
+impl NotificationAccountMailer {
+    /// What tells an account's owner what was done with their account, as Node's
+    /// `AuthenticationEmail` and `TwoFactorBackupCodeNotification` word it. A backup code is
+    /// never in it.
+    pub fn security_rendering(&self, mail: &AccountSecurityMail) -> Rendering {
+        let home = &self.home_url;
+        let two_factor_page = format!("{home}/dashboard/user-profile/two-factor-auth");
+        let mut vars = Map::new();
+        let mut set = |name: &str, value: String| {
+            vars.insert(name.to_string(), Value::String(value));
+        };
+        // Handlebars reads a variable that is text as Node's mails write it: `"true"`, or empty.
+        let flag = |is_set: bool| if is_set { "true" } else { "" }.to_string();
+        let at = mail.origin.requested_at.clone();
+        set("homeUrl", home.clone());
+        let (subject, template) = match mail.event {
+            AccountSecurityEvent::WrongTwoFactorCodes {
+                in_a_row,
+                is_link_sign_in,
+            } => {
+                set("enteredAt", at);
+                set("wrongCodeCount", in_a_row.to_string());
+                set("isMagicLinkSignIn", is_link_sign_in.to_string());
+                set(
+                    "forgotPasswordUrl",
+                    format!("{home}/accounts/forgot-password"),
+                );
+                (
+                    format!("Wrong two factor codes were entered for your {PRODUCT_NAME} account"),
+                    "TwoFactorWrongCodes.hbs",
+                )
+            }
+            AccountSecurityEvent::BackupCodeUsed { remaining } => {
+                set("usedAt", at);
+                set("remainingCodeCount", remaining.to_string());
+                set("isLastCode", flag(remaining == 0));
+                let is_low = (1..=BACKUP_CODES_RUNNING_LOW_AT).contains(&remaining);
+                set("isRunningLow", flag(is_low));
+                set("twoFactorAuthUrl", two_factor_page);
+                (
+                    format!("A backup code was used to sign in to your {PRODUCT_NAME} account"),
+                    "TwoFactorBackupCodeUsed.hbs",
+                )
+            }
+            AccountSecurityEvent::BackupCodesCreated { count } => {
+                set("generatedAt", at);
+                set("newCodeCount", count.to_string());
+                set("twoFactorAuthUrl", two_factor_page);
+                (
+                    format!("Backup codes were created for your {PRODUCT_NAME} account"),
+                    "TwoFactorBackupCodesCreated.hbs",
+                )
+            }
+        };
+        insert_origin_vars(&mut vars, &mail.origin);
+        (subject, template, vars)
+    }
+
+    /// Sends `rendering` of the email `kind` to `to`. A failure is logged, without the link an
+    /// email may carry: a link is a credential.
+    async fn deliver(&self, kind: &dyn std::fmt::Debug, to: &str, rendering: Rendering) {
+        let (subject, template, vars) = rendering;
+        let sent = self
+            .mail_service
+            .send_template(to, &subject, template, vars)
+            .await;
+        if let Err(error) = sent {
+            tracing::warn!(?kind, template, %error, "Failed to deliver account email");
+        }
+    }
+}
+
 fn insert_origin_vars(vars: &mut Map<String, Value>, origin: &RequestOriginEmailVars) {
     if !origin.requested_at.is_empty() {
         vars.insert(
@@ -343,19 +421,20 @@ fn map_mail_send_error(error: EmailSendError) -> AccountMailError {
 impl AccountMailer for NotificationAccountMailer {
     async fn send(&self, mail: AccountMail) {
         let (template, vars) = self.template_and_vars(&mail);
-        if let Err(error) = self
-            .mail_service
-            .send_template(&mail.to, &mail.subject, template, vars)
-            .await
-        {
-            // Never log `mail.link` (it carries a credential token).
-            tracing::warn!(
-                kind = ?mail.kind,
-                template,
-                %error,
-                "Failed to deliver account email"
-            );
-        }
+        self.deliver(&mail.kind, &mail.to, (mail.subject, template, vars))
+            .await;
+    }
+
+    async fn send_asked_from(&self, mail: AccountMail, origin: RequestOriginEmailVars) {
+        let (template, mut vars) = self.template_and_vars(&mail);
+        insert_origin_vars(&mut vars, &origin);
+        self.deliver(&mail.kind, &mail.to, (mail.subject, template, vars))
+            .await;
+    }
+
+    async fn send_security(&self, mail: AccountSecurityMail) {
+        self.deliver(&mail.event, &mail.to, self.security_rendering(&mail))
+            .await;
     }
 
     async fn try_send(&self, mail: AccountMail) -> Result<(), AccountMailError> {
