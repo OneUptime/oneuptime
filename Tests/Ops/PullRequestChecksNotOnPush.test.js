@@ -169,6 +169,153 @@ describe("workflows that check only the pull requests touching certain paths", (
   });
 });
 
+/*
+ * A run on main that a later push cancels ends with no result. The
+ * Infrastructure Agent Service Test runs on every push that changes
+ * rust/Cargo.lock: on 2026-12-16 the pushes of 23:42, 23:46, 23:49 and 23:51
+ * UTC each cancelled the run of the push before (#14398). So a workflow that
+ * runs on a push to main cancels only a pull request's run in flight, as
+ * test-release.yaml has done since 2026-10-02: a run on main finishes, and a
+ * push that lands meanwhile waits as the one pending run, which a later push
+ * replaces.
+ */
+const PULL_REQUESTS_ONLY = "${{ github.event_name == 'pull_request' }}";
+
+// Workflows whose newer run of main still cancels an older one, each with the
+// reason.
+const SUPERSEDED_ON_MAIN = {
+  "crossplane-provider.yml":
+    "the nightly run, which main is judged by, has a group of its own that no push joins",
+  "docs-screens.yml":
+    "a newer run of main replaces an older one (DocsScreensStaleIssue.test.js): its issue lists what is stale on main's newest commit",
+  "dependency-audit.yml":
+    "an audit takes two minutes, and the newest main is the one to audit: the weekly run shares main's group with the push runs",
+};
+
+function runsOnPushToMain(workflow) {
+  const on = triggers(workflow);
+  if (!has(on, "push")) {
+    return false;
+  }
+  const branches = on.push && on.push.branches;
+  return !branches || branches.includes("main");
+}
+
+/**
+ * Whether a run on main cancels the run of main in flight. A group given as a
+ * bare string never cancels: cancel-in-progress defaults to false.
+ * @param {object} workflow - The parsed workflow
+ * @returns {boolean} true when a newer run of main cancels an older one
+ */
+function cancelsRunsOnMain(workflow) {
+  const concurrency = workflow.concurrency;
+  if (!concurrency || typeof concurrency === "string") {
+    return false;
+  }
+  const cancel = concurrency["cancel-in-progress"];
+  return (
+    cancel !== undefined && cancel !== false && cancel !== PULL_REQUESTS_ONLY
+  );
+}
+
+describe("workflows that run on a push to main", () => {
+  const onPushToMain = workflows.filter(({ workflow }) => {
+    return runsOnPushToMain(workflow);
+  });
+
+  test("are read (the checks below are not vacuous)", () => {
+    expect(
+      onPushToMain.map(({ file }) => {
+        return file;
+      }),
+    ).toEqual(
+      expect.arrayContaining([
+        "test-release.yaml",
+        "test.infrastructure-agent-service.yaml",
+        ...Object.keys(SUPERSEDED_ON_MAIN),
+      ]),
+    );
+  });
+
+  test("let a run on main finish: a later push waits for it instead of cancelling it", () => {
+    const cancelling = onPushToMain
+      .filter(({ file }) => {
+        return !has(SUPERSEDED_ON_MAIN, file);
+      })
+      .filter(({ workflow }) => {
+        return cancelsRunsOnMain(workflow);
+      })
+      .map(({ file }) => {
+        return `${file}: set cancel-in-progress to ${PULL_REQUESTS_ONLY}, or give a reason in SUPERSEDED_ON_MAIN`;
+      });
+
+    expect(cancelling).toEqual([]);
+  });
+
+  test("still cancel a pull request's run in flight", () => {
+    const keptOnPullRequests = onPushToMain
+      .filter(({ workflow }) => {
+        return has(triggers(workflow), "pull_request");
+      })
+      .filter(({ workflow }) => {
+        const cancel = (workflow.concurrency || {})["cancel-in-progress"];
+        return cancel !== true && cancel !== PULL_REQUESTS_ONLY;
+      })
+      .map(({ file }) => {
+        return `${file}: a pull request's newer commit should supersede its run (cancel-in-progress: ${PULL_REQUESTS_ONLY})`;
+      });
+
+    expect(keptOnPullRequests).toEqual([]);
+  });
+
+  test("list in SUPERSEDED_ON_MAIN only workflows that run on a push to main and cancel there", () => {
+    for (const file of Object.keys(SUPERSEDED_ON_MAIN)) {
+      const entry = onPushToMain.find((candidate) => {
+        return candidate.file === file;
+      });
+      expect({
+        file,
+        runsOnPushToMain: Boolean(entry),
+        cancelsRunsOnMain: Boolean(entry) && cancelsRunsOnMain(entry.workflow),
+      }).toEqual({ file, runsOnPushToMain: true, cancelsRunsOnMain: true });
+    }
+  });
+});
+
+describe("whether a run on main cancels the one in flight", () => {
+  test("reads cancel-in-progress as written", () => {
+    expect(cancelsRunsOnMain({})).toBe(false);
+    expect(cancelsRunsOnMain({ concurrency: "a-group" })).toBe(false);
+    expect(cancelsRunsOnMain({ concurrency: { group: "g" } })).toBe(false);
+    expect(
+      cancelsRunsOnMain({
+        concurrency: { group: "g", "cancel-in-progress": false },
+      }),
+    ).toBe(false);
+    expect(
+      cancelsRunsOnMain({
+        concurrency: { group: "g", "cancel-in-progress": PULL_REQUESTS_ONLY },
+      }),
+    ).toBe(false);
+    expect(
+      cancelsRunsOnMain({
+        concurrency: { group: "g", "cancel-in-progress": true },
+      }),
+    ).toBe(true);
+  });
+
+  test("reads which pushes a workflow runs on", () => {
+    expect(runsOnPushToMain({ on: { push: { branches: ["main"] } } })).toBe(
+      true,
+    );
+    expect(runsOnPushToMain({ on: { push: { branches: ["release"] } } })).toBe(
+      false,
+    );
+    expect(runsOnPushToMain({ on: { push: null } })).toBe(true);
+    expect(runsOnPushToMain({ on: { pull_request: null } })).toBe(false);
+  });
+});
+
 describe("the reader of a workflow's triggers", () => {
   test("reads an event name, a list of them, and a map of filters", () => {
     expect(triggers({ on: "push" })).toEqual({ push: null });

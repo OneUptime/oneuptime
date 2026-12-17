@@ -580,6 +580,9 @@ jobs:
         with:
           working-directory: Tests/Ops
           args: --no-audit --no-fund
+      # The collector it runs is OpenTelemetry's, on Docker Hub: through
+      # mirror.gcr.io, not anonymously (.github/actions/docker-hub-mirror).
+      - uses: ./.github/actions/docker-hub-mirror
       - run: bash Tests/Ops/validate-collector-configs.sh
 
   # A real deployment by Kolla-Ansible, as its quick start says, and its guide followed on
@@ -612,6 +615,11 @@ jobs:
         if: ${{ steps.deploy.outcome == 'success' }}
         continue-on-error: true
         run: bash Tests/Ops/openstack-e2e/kolla-aio.sh estate
+
+      # What the guide runs from Docker Hub is a third party's (the OpenTelemetry
+      # collector; OneUptime itself is fake-oneuptime.py), so through
+      # mirror.gcr.io, once the cloud is deployed (.github/actions/docker-hub-mirror).
+      - uses: ./.github/actions/docker-hub-mirror
 
       - name: Start a OneUptime for the guide to name
         id: prepare
@@ -719,6 +727,11 @@ jobs:
         continue-on-error: true
         run: bash Tests/Ops/openstack-e2e/osa-aio.sh estate
 
+      # What the guide runs from Docker Hub is a third party's (the OpenTelemetry
+      # collector; OneUptime itself is fake-oneuptime.py), so through
+      # mirror.gcr.io, once the cloud is deployed (.github/actions/docker-hub-mirror).
+      - uses: ./.github/actions/docker-hub-mirror
+
       - name: Start a OneUptime for the guide to name
         id: prepare
         if: ${{ steps.deploy.outcome == 'success' }}
@@ -777,6 +790,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # RabbitMQ, MariaDB, Memcached, HAProxy, Ubuntu and the OpenTelemetry
+      # collector, all third parties' on Docker Hub: through mirror.gcr.io, not
+      # anonymously (.github/actions/docker-hub-mirror).
+      - uses: ./.github/actions/docker-hub-mirror
+
       - name: Break each one, and record what it says
         run: bash Tests/Ops/openstack-e2e/control-plane-clusters.sh
         env:
@@ -823,6 +841,12 @@ jobs:
           docker compose version >/dev/null 2>&1 || sudo apt-get install -y docker-compose-v2
           docker info --format 'Docker {{.ServerVersion}}'
           docker compose version
+
+      # Everything this job runs from Docker Hub is a third party's: the
+      # OpenTelemetry collector and the rigs' images, no OneUptime image. So it
+      # comes through mirror.gcr.io, not anonymously, set up once DevStack, which
+      # can stop or remove Docker, is done (.github/actions/docker-hub-mirror).
+      - uses: ./.github/actions/docker-hub-mirror
 
       - name: Build the estate
         run: bash Tests/Ops/openstack-e2e/estate.sh
@@ -980,6 +1004,12 @@ jobs:
           fi
           docker info --format 'Docker {{.ServerVersion}}'
 
+      # Everything this job runs from Docker Hub is a third party's: the
+      # OpenTelemetry collector and the rigs' images, no OneUptime image. So it
+      # comes through mirror.gcr.io, not anonymously, set up once DevStack, which
+      # can stop or remove Docker, is done (.github/actions/docker-hub-mirror).
+      - uses: ./.github/actions/docker-hub-mirror
+
       - name: Build the estate
         run: bash Tests/Ops/openstack-e2e/estate.sh
 
@@ -1080,6 +1110,12 @@ jobs:
             sudo systemctl start docker
           fi
           docker info --format 'Docker {{.ServerVersion}}'
+
+      # Everything this job runs from Docker Hub is a third party's: the
+      # OpenTelemetry collector and the rigs' images, no OneUptime image. So it
+      # comes through mirror.gcr.io, not anonymously, set up once DevStack, which
+      # can stop or remove Docker, is done (.github/actions/docker-hub-mirror).
+      - uses: ./.github/actions/docker-hub-mirror
 
       - name: Build the estate
         run: bash Tests/Ops/openstack-e2e/estate.sh
@@ -1306,6 +1342,13 @@ jobs:
           fi
           docker info --format 'Docker {{.ServerVersion}}'
 
+      # Everything this job runs from Docker Hub is a third party's: the
+      # OpenTelemetry collector and the rigs' images, no OneUptime image. So it
+      # comes through mirror.gcr.io, not anonymously, set up once DevStack, which
+      # can stop or remove Docker, is done (.github/actions/docker-hub-mirror).
+      - uses: ./.github/actions/docker-hub-mirror
+        if: ${{ env.WANTED == 'true' }}
+
       # With the collector's real config, so the recording holds what OneUptime would receive
       # of these services, and what it receives of the ones this cloud does not run.
       - name: Start the agent's exporter and collector
@@ -1460,6 +1503,12 @@ jobs:
             sudo systemctl start docker
           fi
           docker info --format 'Docker {{.ServerVersion}}'
+
+      # Everything this job runs from Docker Hub is a third party's: the
+      # OpenTelemetry collector and the rigs' images, no OneUptime image. So it
+      # comes through mirror.gcr.io, not anonymously, set up once DevStack, which
+      # can stop or remove Docker, is done (.github/actions/docker-hub-mirror).
+      - uses: ./.github/actions/docker-hub-mirror
 
       - name: Build the estate
         if: ${{ (!inputs.traces_only || (matrix.traces && (inputs.traces_release == '' || inputs.traces_release == matrix.name))) && (!inputs.quotas_only || matrix.quotas) && (!inputs.instance_metrics_only || matrix.instance_metrics_drill) && (!inputs.scenes_only || matrix.deep) }}

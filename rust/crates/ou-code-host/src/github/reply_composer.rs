@@ -1,5 +1,6 @@
-//! The words the OneUptime GitHub App writes in a GitHub thread about a run (Node's
-//! `GitHubReplyComposer`): the acknowledgement of a command, and the run's outcome.
+//! The words OneUptime writes in a thread on GitHub, GitLab, Forgejo or Gitea (Node's
+//! `GitHubReplyComposer`): the acknowledgement of a command, the run's outcome, and the
+//! answers to a command that starts no run.
 //!
 //! Pure string building, so a test can pin the words without GitHub, a database or a
 //! network: these are the only words most people ever read from the integration.
@@ -12,6 +13,7 @@
 //! blockquote, and a blockquote has no closing token an input can break (a code fence has:
 //! a reason holding ``` would close it early and spill live markdown into the comment).
 
+use super::command::GitHubCommandType;
 use crate::js;
 
 /// Ends every comment, so a reader can always tell what wrote it and why.
@@ -46,14 +48,18 @@ pub fn quote_instruction(instruction: &str) -> String {
         .join("\n")
 }
 
-/// What the App is doing for a command (`describeCommand`), by its `GitHubCommandType`.
-pub fn describe_command(command_type: &str) -> &'static str {
+/// GitHub's word for a pull request, and Forgejo's and Gitea's.
+pub const PULL_REQUEST: &str = "pull request";
+
+/// What OneUptime is doing for a command (`describeCommand`), by its `GitHubCommandType`;
+/// `term` is the host's word for a pull request.
+pub fn describe_command(command_type: &str, term: &str) -> String {
     match command_type {
-        "Review" => "reviewing this pull request",
-        "ProductionReview" => "reviewing this pull request against production",
-        "Revise" => "revising this pull request",
-        "Implement" => "working on this issue",
-        _ => "on it",
+        "Review" => format!("reviewing this {term}"),
+        "ProductionReview" => format!("reviewing this {term} against production"),
+        "Revise" => format!("revising this {term}"),
+        "Implement" => "working on this issue".to_string(),
+        _ => "on it".to_string(),
     }
 }
 
@@ -62,6 +68,7 @@ pub fn describe_command(command_type: &str) -> &'static str {
 /// to - a repository can be connected to more than one, and the App acts for one of them.
 pub fn acknowledgement(
     command_type: &str,
+    term: &str,
     run_url: &str,
     instruction: &str,
     project_name: Option<&str>,
@@ -69,7 +76,7 @@ pub fn acknowledgement(
     let quoted = quote_instruction(instruction);
     let mut parts: Vec<String> = vec![format!(
         "🤖 **On it** — {}.",
-        describe_command(command_type)
+        describe_command(command_type, term)
     )];
     if !quoted.is_empty() {
         parts.push(format!("\nYou asked:\n{quoted}"));
@@ -91,9 +98,9 @@ pub fn acknowledgement(
 /// The run finished and made something (`completed`). `result_lines` are written in as
 /// they are, so they must be this crate's own sentences, pull request numbers and
 /// addresses - never a person's or a model's words, which belong in [`quote_instruction`].
-pub fn completed(command_type: &str, run_url: &str, result_lines: &[String]) -> String {
+pub fn completed(command_type: &str, term: &str, run_url: &str, result_lines: &[String]) -> String {
     let mut lines: Vec<String> = vec![
-        format!("✅ **Done** — {}.", describe_command(command_type)),
+        format!("✅ **Done** — {}.", describe_command(command_type, term)),
         String::new(),
     ];
     lines.extend(result_lines.iter().cloned());
@@ -161,6 +168,166 @@ pub fn cancelled_run(run_url: &str) -> String {
     .join("\n")
 }
 
+/// The answer to "cancel" (`cancelled`): how many runs of this thread it stopped.
+pub fn cancelled(cancelled_count: usize) -> String {
+    if cancelled_count == 0 {
+        return [
+            "\u{1f6d1} Nothing of mine is running on this thread right now.",
+            "",
+            SIGNATURE,
+        ]
+        .join("\n");
+    }
+    [
+        format!(
+            "\u{1f6d1} **Cancelled** {cancelled_count} run{} on this thread.",
+            if cancelled_count == 1 { "" } else { "s" }
+        ),
+        String::new(),
+        "Work already pushed stays pushed \u{2014} cancelling stops what comes next, it does not undo what happened.".to_string(),
+        String::new(),
+        SIGNATURE.to_string(),
+    ]
+    .join("\n")
+}
+
+/// What can be asked (`help`, and `composeHelpReply` for the hosts that call a pull request a
+/// merge request): `handle` is what people type after the "@", `term` the host's word for a
+/// pull request, and `takes_issues` whether an issue can be handed over by assigning or
+/// labelling it, as on GitHub. The commands are shown in fenced blocks on purpose: the parser
+/// reads no mention in one, so it is safe to print a mention of OneUptime in its own comment.
+///
+/// Not among them: `production review`, which this server does not carry out yet.
+pub fn help(handle: &str, term: &str, takes_issues: bool) -> String {
+    let mut lines = vec![
+        "\u{1f44b} **Here is what you can ask me to do.**".to_string(),
+        String::new(),
+        format!("On a **{term}**:"),
+        String::new(),
+        "```text".to_string(),
+        format!("@{handle} review"),
+        format!("@{handle} revise this \u{2014} the retry loop should back off exponentially"),
+        "```".to_string(),
+        String::new(),
+        "On an **issue**:".to_string(),
+        String::new(),
+        "```text".to_string(),
+        format!("@{handle} implement this"),
+        format!("@{handle} fix this, but keep the public API unchanged"),
+        "```".to_string(),
+        String::new(),
+        "Anywhere:".to_string(),
+        String::new(),
+        "```text".to_string(),
+        format!("@{handle} status"),
+        format!("@{handle} cancel"),
+        "```".to_string(),
+        String::new(),
+    ];
+    if takes_issues {
+        lines.extend([
+            "You can also assign an issue to me, or add the repository's OneUptime trigger label to it, and I will pick it up.".to_string(),
+            String::new(),
+        ]);
+    }
+    lines.extend([
+        format!("A few things worth knowing: I only take commands from people with write access to this repository, I never merge anything, and I open {term}s for a human to review."),
+        String::new(),
+        SIGNATURE.to_string(),
+    ]);
+    lines.join("\n")
+}
+
+/// What is being worked on in this thread (`status`). The descriptions are written in as
+/// they are, so they must be this server's own sentences, as [`completed`]'s lines are.
+pub fn status(run_descriptions: &[String], runs_url: &str) -> String {
+    if run_descriptions.is_empty() {
+        return [
+            "\u{1f4a4} I am not working on anything in this thread right now.",
+            "",
+            SIGNATURE,
+        ]
+        .join("\n");
+    }
+    let mut lines: Vec<String> = vec![
+        "\u{23f3} **Currently working on this thread:**".to_string(),
+        String::new(),
+    ];
+    lines.extend(
+        run_descriptions
+            .iter()
+            .map(|description| format!("- {description}")),
+    );
+    lines.extend([
+        String::new(),
+        format!("[All runs for this project]({runs_url})."),
+        String::new(),
+        SIGNATURE.to_string(),
+    ]);
+    lines.join("\n")
+}
+
+/// Every refusal (`refusal`): why a command did nothing, where it was typed. The reason is
+/// quoted: most are this server's own sentences, but one that ever grew to include a
+/// person's words would otherwise carry a live mention into the App's own comment.
+pub fn refusal(reason: &str) -> String {
+    [
+        "\u{1f6ab} I cannot do that:".to_string(),
+        String::new(),
+        quote_instruction(reason),
+        String::new(),
+        SIGNATURE.to_string(),
+    ]
+    .join("\n")
+}
+
+/// The answer to a command in a repository whose GitHub commands are switched off
+/// (`commandsSwitchedOff`): that they are, and where a project admin turns them back on - the
+/// switch, linked, or the way there in words when no link can be built. The link is built by
+/// the server from the repository's own ids, never from anything a comment said.
+pub fn commands_switched_off(product_name: &str, settings_url: Option<&str>) -> String {
+    let turn_on = match settings_url {
+        Some(url) => format!(
+            "A Project Admin can turn them back on in {product_name}, with this repository's [Respond to GitHub Commands]({url}) switch."
+        ),
+        None => format!(
+            "A Project Admin can turn them back on in {product_name} under Code \u{2192} this repository \u{2192} Settings \u{2192} More settings."
+        ),
+    };
+    [
+        "\u{1f6ab} I cannot do that:".to_string(),
+        String::new(),
+        quote_instruction("GitHub commands are switched off for this repository."),
+        String::new(),
+        turn_on,
+        String::new(),
+        SIGNATURE.to_string(),
+    ]
+    .join("\n")
+}
+
+/// The answer to a command written where it cannot be carried out (`unsupportedOnSurface`,
+/// and `composeUnsupportedOnSurfaceReply` for the hosts that call a pull request a merge
+/// request): `term` is the host's word for a pull request.
+pub fn unsupported_on_surface(command_type: GitHubCommandType, term: &str) -> String {
+    match command_type {
+        GitHubCommandType::ProductionReview => refusal(&format!(
+            "I can only review {term}s against production, and this is an issue. Run that command on a {term}."
+        )),
+        GitHubCommandType::Review | GitHubCommandType::Revise => refusal(&format!(
+            "I can only {} {term}s, and this is an issue. Ask me to implement it instead, or run that command on a {term}.",
+            if command_type == GitHubCommandType::Review {
+                "review"
+            } else {
+                "revise"
+            }
+        )),
+        _ => refusal(&format!(
+            "I can only implement issues, and this is a {term}. Ask me to revise or review it instead."
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,6 +363,7 @@ mod tests {
         assert_eq!(
             completed(
                 "Implement",
+                PULL_REQUEST,
                 RUN,
                 &["Opened #41 — https://github.com/acme/web/pull/41".to_string()]
             ),
@@ -232,13 +400,19 @@ mod tests {
     #[test]
     fn an_acknowledgement_quotes_the_ask_and_names_the_project() {
         assert_eq!(
-            acknowledgement("Review", RUN, "@oneuptime review this", Some("Shop")),
+            acknowledgement(
+                "Review",
+                PULL_REQUEST,
+                RUN,
+                "@oneuptime review this",
+                Some("Shop")
+            ),
             format!(
                 "🤖 **On it** — reviewing this pull request.\n\nYou asked:\n> @oneuptime review this\n\nI will update this comment when I am done. [Follow along in OneUptime]({RUN}) (project **Shop**).\n\n{SIGNATURE}"
             )
         );
         assert_eq!(
-            acknowledgement("Help", RUN, " ", None),
+            acknowledgement("Help", PULL_REQUEST, RUN, " ", None),
             format!(
                 "🤖 **On it** — on it.\n\nI will update this comment when I am done. [Follow along in OneUptime]({RUN}).\n\n{SIGNATURE}"
             )
@@ -246,21 +420,110 @@ mod tests {
     }
 
     #[test]
+    fn a_command_that_starts_no_run_is_answered_in_nodes_words() {
+        assert_eq!(
+            refusal("This pull request is already closed."),
+            format!(
+                "\u{1f6ab} I cannot do that:\n\n> This pull request is already closed.\n\n{SIGNATURE}"
+            )
+        );
+        assert_eq!(
+            cancelled(0),
+            format!(
+                "\u{1f6d1} Nothing of mine is running on this thread right now.\n\n{SIGNATURE}"
+            )
+        );
+        assert!(cancelled(1).starts_with("\u{1f6d1} **Cancelled** 1 run on this thread.\n"));
+        assert!(cancelled(2).starts_with("\u{1f6d1} **Cancelled** 2 runs on this thread.\n"));
+        assert_eq!(
+            status(&[], RUN),
+            format!(
+                "\u{1f4a4} I am not working on anything in this thread right now.\n\n{SIGNATURE}"
+            )
+        );
+        assert_eq!(
+            status(&["Reviewing this pull request (queued)".to_string()], RUN),
+            format!(
+                "\u{23f3} **Currently working on this thread:**\n\n- Reviewing this pull request (queued)\n\n[All runs for this project]({RUN}).\n\n{SIGNATURE}"
+            )
+        );
+        assert_eq!(
+            commands_switched_off("OneUptime", Some(RUN)),
+            format!(
+                "\u{1f6ab} I cannot do that:\n\n> GitHub commands are switched off for this repository.\n\nA Project Admin can turn them back on in OneUptime, with this repository's [Respond to GitHub Commands]({RUN}) switch.\n\n{SIGNATURE}"
+            )
+        );
+        assert!(commands_switched_off("Acme", None).contains(
+            "A Project Admin can turn them back on in Acme under Code \u{2192} this repository \u{2192} Settings \u{2192} More settings."
+        ));
+    }
+
+    #[test]
+    fn a_command_written_in_the_wrong_place_says_where_it_belongs() {
+        assert_eq!(
+            unsupported_on_surface(GitHubCommandType::Review, "pull request"),
+            refusal("I can only review pull requests, and this is an issue. Ask me to implement it instead, or run that command on a pull request.")
+        );
+        assert_eq!(
+            unsupported_on_surface(GitHubCommandType::Revise, "merge request"),
+            refusal("I can only revise merge requests, and this is an issue. Ask me to implement it instead, or run that command on a merge request.")
+        );
+        assert_eq!(
+            unsupported_on_surface(GitHubCommandType::ProductionReview, "pull request"),
+            refusal("I can only review pull requests against production, and this is an issue. Run that command on a pull request.")
+        );
+        assert_eq!(
+            unsupported_on_surface(GitHubCommandType::Implement, "pull request"),
+            refusal("I can only implement issues, and this is a pull request. Ask me to revise or review it instead.")
+        );
+    }
+
+    #[test]
+    fn the_help_shows_its_commands_only_in_fenced_blocks() {
+        let text = help("oneuptime-ai", PULL_REQUEST, true);
+        assert!(text.contains(
+            "On a **pull request**:\n\n```text\n@oneuptime-ai review\n@oneuptime-ai revise this"
+        ));
+        assert!(text.contains("\n```text\n@oneuptime-ai status\n@oneuptime-ai cancel\n```\n"));
+        assert!(text.contains("You can also assign an issue to me"));
+        assert!(!text.contains("production review"));
+        assert_eq!(
+            super::super::command::parse_github_command(
+                &text,
+                "oneuptime-ai",
+                super::super::command::GitHubCommandSurface::Issue
+            ),
+            None
+        );
+        let on_gitlab = help("oneuptime", "merge request", false);
+        assert!(on_gitlab.contains("On a **merge request**:"));
+        assert!(on_gitlab.contains("I open merge requests for a human to review."));
+        assert!(!on_gitlab.contains("assign an issue"));
+    }
+
+    #[test]
     fn nothing_written_holds_a_live_mention_of_the_app() {
         let mention = "@oneuptime implement this\n@oneuptime review";
         for text in [
-            acknowledgement("Implement", RUN, mention, None),
+            acknowledgement("Implement", PULL_REQUEST, RUN, mention, None),
             no_change_proposed(Some(mention), RUN),
             failed(Some(mention), RUN),
-            completed("Revise", RUN, &[]),
+            completed("Revise", "merge request", RUN, &[]),
             cancelled_run(RUN),
+            refusal(mention),
+            cancelled(3),
+            status(&[], RUN),
+            commands_switched_off("OneUptime", None),
         ] {
             assert!(mentions_only_in_quotes(&text), "{text}");
         }
         assert_eq!(
-            describe_command("ProductionReview"),
+            describe_command("ProductionReview", PULL_REQUEST),
             "reviewing this pull request against production"
         );
-        assert_eq!(describe_command("Revise"), "revising this pull request");
+        assert_eq!(
+            describe_command("Revise", "merge request"),
+            "revising this merge request"
+        );
     }
 }
