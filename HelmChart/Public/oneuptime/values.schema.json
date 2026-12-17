@@ -10696,22 +10696,19 @@
                             "type": [
                                 "string",
                                 "null"
-                            ],
-                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                            ]
                         },
                         "serviceName": {
                             "type": [
                                 "string",
                                 "null"
-                            ],
-                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                            ]
                         },
                         "usageMetric": {
                             "type": [
                                 "string",
                                 "null"
-                            ],
-                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                            ]
                         },
                         "pubSubServiceAccountEmail": {
                             "type": [
@@ -10735,20 +10732,17 @@
                             "type": "object",
                             "properties": {
                                 "name": {
-                                    "type": "string",
-                                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                                    "type": "string"
                                 },
                                 "serviceAccountKeyKey": {
-                                    "type": "string",
-                                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                                    "type": "string"
                                 }
                             },
                             "required": [
                                 "name",
                                 "serviceAccountKeyKey"
                             ],
-                            "additionalProperties": false,
-                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
+                            "additionalProperties": false
                         }
                     },
                     "additionalProperties": false

@@ -1,0 +1,379 @@
+{
+  "ar": {
+    "percent": "{figure}‎%‎",
+    "decimalMark": ".",
+    "units": {
+      "day": {
+        "zero": "{amount} يوم",
+        "one": "يوم",
+        "two": "يومان",
+        "few": "{amount} أيام",
+        "many": "{amount} يومًا",
+        "other": "{amount} يوم"
+      },
+      "hour": {
+        "zero": "{amount} ساعة",
+        "one": "ساعة",
+        "two": "ساعتان",
+        "few": "{amount} ساعات",
+        "many": "{amount} ساعة",
+        "other": "{amount} ساعة"
+      },
+      "minute": {
+        "zero": "{amount} دقيقة",
+        "one": "دقيقة",
+        "two": "دقيقتان",
+        "few": "{amount} دقائق",
+        "many": "{amount} دقيقة",
+        "other": "{amount} دقيقة"
+      }
+    },
+    "lists": [
+      "{0} و{1}",
+      "{0}، و{1}، و{2}"
+    ]
+  },
+  "da": {
+    "percent": "{figure} %",
+    "decimalMark": ",",
+    "units": {
+      "day": {
+        "other": "{amount} dage",
+        "one": "{amount} dag"
+      },
+      "hour": {
+        "other": "{amount} timer",
+        "one": "{amount} time"
+      },
+      "minute": {
+        "other": "{amount} minutter",
+        "one": "{amount} minut"
+      }
+    },
+    "lists": [
+      "{0} og {1}",
+      "{0}, {1} og {2}"
+    ]
+  },
+  "de": {
+    "percent": "{figure} %",
+    "decimalMark": ",",
+    "units": {
+      "day": {
+        "other": "{amount} Tage",
+        "one": "{amount} Tag"
+      },
+      "hour": {
+        "other": "{amount} Stunden",
+        "one": "{amount} Stunde"
+      },
+      "minute": {
+        "other": "{amount} Minuten",
+        "one": "{amount} Minute"
+      }
+    },
+    "lists": [
+      "{0}, {1}",
+      "{0}, {1} und {2}"
+    ]
+  },
+  "es": {
+    "percent": "{figure} %",
+    "decimalMark": ",",
+    "units": {
+      "day": {
+        "other": "{amount} días",
+        "one": "{amount} día"
+      },
+      "hour": {
+        "other": "{amount} horas",
+        "one": "{amount} hora"
+      },
+      "minute": {
+        "other": "{amount} minutos",
+        "one": "{amount} minuto"
+      }
+    },
+    "lists": [
+      "{0} y {1}",
+      "{0}, {1} y {2}"
+    ]
+  },
+  "fa": {
+    "percent": "{figure}٪",
+    "decimalMark": "٫",
+    "units": {
+      "day": {
+        "one": "{amount} روز",
+        "other": "{amount} روز"
+      },
+      "hour": {
+        "one": "{amount} ساعت",
+        "other": "{amount} ساعت"
+      },
+      "minute": {
+        "one": "{amount} دقیقه",
+        "other": "{amount} دقیقه"
+      }
+    },
+    "lists": [
+      "{0} و {1}",
+      "{0}،‏ {1}، و {2}"
+    ]
+  },
+  "fr": {
+    "percent": "{figure} %",
+    "decimalMark": ",",
+    "units": {
+      "day": {
+        "one": "{amount} jour",
+        "other": "{amount} jours"
+      },
+      "hour": {
+        "one": "{amount} heure",
+        "other": "{amount} heures"
+      },
+      "minute": {
+        "one": "{amount} minute",
+        "other": "{amount} minutes"
+      }
+    },
+    "lists": [
+      "{0} et {1}",
+      "{0}, {1} et {2}"
+    ]
+  },
+  "hi": {
+    "percent": "{figure}%",
+    "decimalMark": ".",
+    "units": {
+      "day": {
+        "one": "{amount} दिन",
+        "other": "{amount} दिन"
+      },
+      "hour": {
+        "one": "{amount} घंटा",
+        "other": "{amount} घंटे"
+      },
+      "minute": {
+        "one": "{amount} मिनट",
+        "other": "{amount} मिनट"
+      }
+    },
+    "lists": [
+      "{0} और {1}",
+      "{0}, {1}, और {2}"
+    ]
+  },
+  "it": {
+    "percent": "{figure}%",
+    "decimalMark": ",",
+    "units": {
+      "day": {
+        "other": "{amount} giorni",
+        "one": "{amount} giorno"
+      },
+      "hour": {
+        "other": "{amount} ore",
+        "one": "{amount} ora"
+      },
+      "minute": {
+        "other": "{amount} minuti",
+        "one": "{amount} minuto"
+      }
+    },
+    "lists": [
+      "{0} e {1}",
+      "{0}, {1} e {2}"
+    ]
+  },
+  "ja": {
+    "percent": "{figure}%",
+    "decimalMark": ".",
+    "units": {
+      "day": {
+        "other": "{amount} 日"
+      },
+      "hour": {
+        "other": "{amount} 時間"
+      },
+      "minute": {
+        "other": "{amount} 分"
+      }
+    },
+    "lists": [
+      "{0} {1}",
+      "{0} {1} {2}"
+    ]
+  },
+  "ko": {
+    "percent": "{figure}%",
+    "decimalMark": ".",
+    "units": {
+      "day": {
+        "other": "{amount}일"
+      },
+      "hour": {
+        "other": "{amount}시간"
+      },
+      "minute": {
+        "other": "{amount}분"
+      }
+    },
+    "lists": [
+      "{0} {1}",
+      "{0} {1} {2}"
+    ]
+  },
+  "nl": {
+    "percent": "{figure}%",
+    "decimalMark": ",",
+    "units": {
+      "day": {
+        "other": "{amount} dagen",
+        "one": "{amount} dag"
+      },
+      "hour": {
+        "other": "{amount} uur",
+        "one": "{amount} uur"
+      },
+      "minute": {
+        "other": "{amount} minuten",
+        "one": "{amount} minuut"
+      }
+    },
+    "lists": [
+      "{0} en {1}",
+      "{0}, {1} en {2}"
+    ]
+  },
+  "no": {
+    "percent": "{figure} %",
+    "decimalMark": ",",
+    "units": {
+      "day": {
+        "other": "{amount} døgn",
+        "one": "{amount} døgn"
+      },
+      "hour": {
+        "other": "{amount} timer",
+        "one": "{amount} time"
+      },
+      "minute": {
+        "other": "{amount} minutter",
+        "one": "{amount} minutt"
+      }
+    },
+    "lists": [
+      "{0} og {1}",
+      "{0}, {1} og {2}"
+    ]
+  },
+  "pt": {
+    "percent": "{figure}%",
+    "decimalMark": ",",
+    "units": {
+      "day": {
+        "one": "{amount} dia",
+        "other": "{amount} dias"
+      },
+      "hour": {
+        "one": "{amount} hora",
+        "other": "{amount} horas"
+      },
+      "minute": {
+        "one": "{amount} minuto",
+        "other": "{amount} minutos"
+      }
+    },
+    "lists": [
+      "{0} e {1}",
+      "{0}, {1} e {2}"
+    ]
+  },
+  "ru": {
+    "percent": "{figure} %",
+    "decimalMark": ",",
+    "units": {
+      "day": {
+        "many": "{amount} дней",
+        "one": "{amount} день",
+        "few": "{amount} дня"
+      },
+      "hour": {
+        "many": "{amount} часов",
+        "one": "{amount} час",
+        "few": "{amount} часа"
+      },
+      "minute": {
+        "many": "{amount} минут",
+        "one": "{amount} минута",
+        "few": "{amount} минуты"
+      }
+    },
+    "lists": [
+      "{0} {1}",
+      "{0} {1} {2}"
+    ]
+  },
+  "sv": {
+    "percent": "{figure} %",
+    "decimalMark": ",",
+    "units": {
+      "day": {
+        "other": "{amount} dygn",
+        "one": "{amount} dygn"
+      },
+      "hour": {
+        "other": "{amount} timmar",
+        "one": "{amount} timme"
+      },
+      "minute": {
+        "other": "{amount} minuter",
+        "one": "{amount} minut"
+      }
+    },
+    "lists": [
+      "{0}, {1}",
+      "{0}, {1}, {2}"
+    ]
+  },
+  "zh-CN": {
+    "percent": "{figure}%",
+    "decimalMark": ".",
+    "units": {
+      "day": {
+        "other": "{amount}天"
+      },
+      "hour": {
+        "other": "{amount}小时"
+      },
+      "minute": {
+        "other": "{amount}分钟"
+      }
+    },
+    "lists": [
+      "{0}{1}",
+      "{0}{1}{2}"
+    ]
+  },
+  "zh-TW": {
+    "percent": "{figure}%",
+    "decimalMark": ".",
+    "units": {
+      "day": {
+        "other": "{amount} 天"
+      },
+      "hour": {
+        "other": "{amount} 小時"
+      },
+      "minute": {
+        "other": "{amount} 分鐘"
+      }
+    },
+    "lists": [
+      "{0} {1}",
+      "{0} {1} {2}"
+    ]
+  }
+}
