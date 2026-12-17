@@ -42,6 +42,7 @@ members = [
     "crates/ou-model-hooks",
     "crates/ou-markdown",
     "crates/ou-log-redaction",
+    "crates/ou-data-classifier",
     "crates/ou-notifications",
     "crates/ou-ops",
     "crates/ou-domain-core",
