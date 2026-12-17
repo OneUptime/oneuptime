@@ -564,7 +564,7 @@ impl ArraySnapshot {
             (None, Some(declared)) if Platform::of(declared).is_none() => Some(declared),
             _ => None,
         };
-        let text = |value: Option<&str>| value.map(|text| MetadataValue::Text(text.to_string()));
+        let text = |value: Option<&str>| value.map(|text| MetadataValue::Text(short_text(text)));
         let bytes = |value: Option<f64>| int8(value.map(to_mib)).map(MetadataValue::Bigint);
         let ratio = |value: Option<f64>| value.map(round2).map(MetadataValue::Number);
         let alerts = |keys: &BTreeSet<String>| self.saw_alerts.then(|| count_value(keys.len()));
