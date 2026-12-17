@@ -28,7 +28,7 @@ use serde_json::{Map, Value};
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
-use crate::health_catalogue::{catalogue, finding_kind, HealthFinding};
+use crate::health_catalogue::{catalogue, finding_kind, HealthFinding, UNCHECKED_PREFIX};
 use crate::health_findings::{check_of_finding, InstallationHealthReport};
 use crate::status_health::InstallationHealthLevel;
 
@@ -304,6 +304,17 @@ impl CheckCoverage {
         !self.datastore_unreachable
             && check_of_finding(kind).is_some_and(|check| self.checked.contains(check))
     }
+
+    /// Whether this check would have found the finding `key` that is still
+    /// there: a check that could not run (`unchecked-<check>`) is no longer
+    /// said so once it runs, and any other finding as its kind is
+    /// ([`Self::would_find`]).
+    pub fn would_find_key(&self, key: &str) -> bool {
+        match key.strip_prefix(UNCHECKED_PREFIX) {
+            Some(check) => self.is_complete || self.checked.contains(check),
+            None => self.would_find(&finding_kind(key)),
+        }
+    }
 }
 
 /// What one check changes in the record, from the periods open before it
@@ -384,7 +395,7 @@ pub fn plan_period_changes(
         if found_at.contains_key(&period.finding_key) {
             continue;
         }
-        let clear_check_count = if coverage.would_find(&finding_kind(&period.finding_key)) {
+        let clear_check_count = if coverage.would_find_key(&period.finding_key) {
             period.clear_check_count + 1
         } else {
             period.clear_check_count

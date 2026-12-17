@@ -347,7 +347,7 @@ fn unread_report() -> InstallationHealthReport {
             .map(|entry| {
                 unchecked(
                     &entry.check,
-                    &UncheckedReason::Failed("this server has no PostgreSQL to read".to_string()),
+                    &UncheckedReason::NotMade("this server has no PostgreSQL to read".to_string()),
                 )
             })
             .collect(),
@@ -579,7 +579,7 @@ mod tests {
             unchecked("migrations", &UncheckedReason::DatastoreDown("postgres")),
             unchecked(
                 "tls-certificates",
-                &UncheckedReason::Failed(NOT_MADE_BY_THIS_RELEASE.to_string()),
+                &UncheckedReason::NotMade(NOT_MADE_BY_THIS_RELEASE.to_string()),
             ),
         ];
         let summary = AdminHealthSummary {

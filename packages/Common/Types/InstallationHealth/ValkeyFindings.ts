@@ -39,7 +39,7 @@ export const INSTALLATION_HEALTH_VALKEY_NO_MEMORY_LIMIT: Readonly<{
   fixOn: InstallKindWords;
 }> = {
   words: translationKey(
-    "{{instance}} has no memory limit (maxmemory): it uses {{used}}, and can grow until the server it runs on runs out of memory. Then it is killed, and every job queued in it is lost unless it keeps them on disk.",
+    "{{instance}} has no memory limit (maxmemory): it uses {{used}}, and can grow until the server it runs on runs out of memory. Then it is killed, and what it holds is lost unless it keeps it on disk.",
   ),
   fix: translationKey(
     "Give {{instance}} a memory limit, so a full Valkey refuses writes instead of being killed: set VALKEY_MAX_MEMORY in config.env on Docker Compose, valkey.master.resources.limits.memory or valkey.maxmemory on Kubernetes (valkey.queue.master.resources.limits.memory for a separate queue Valkey), or the maxmemory of an external Valkey.",
@@ -62,7 +62,7 @@ export const INSTALLATION_HEALTH_VALKEY_COUNTED_LATELY_WORDS: Readonly<{
   refused: string;
 }> = {
   evicted: translationKey(
-    "{{instance}} evicted {{count}} keys in the last {{window}}, dropping BullMQ jobs, rate-limit counters or distributed locks ({{total}} since it started).",
+    "{{instance}} evicted {{count}} keys in the last {{window}}, dropping rate-limit counters, distributed locks or cached data ({{total}} since it started).",
   ),
   refused: translationKey(
     "{{instance}} rejected {{count}} client connections in the last {{window}} because it reached its client limit ({{total}} since it started).",
@@ -131,3 +131,13 @@ export const INSTALLATION_HEALTH_VALKEY_RESTARTED: Readonly<{
     "Nothing queued was lost, and OneUptime makes its locks, counts and caches again as it goes. If no one restarted it, find why it did in its log and in its container's or pod's events, such as running out of memory.",
   ),
 };
+
+/*
+ * A Valkey that restarted empty, said by a server whose background jobs are
+ * kept in PostgreSQL, as the Rust server's are (valkey_health.rs, #14399):
+ * no job is lost with it, only what it does hold. Its fix is cacheFix's.
+ */
+export const INSTALLATION_HEALTH_VALKEY_RESTARTED_WITHOUT_QUEUES: string =
+  translationKey(
+    "{{instance}} restarted at {{restartedAt}} and came back empty. Background jobs are kept in PostgreSQL, so none was lost, but what OneUptime kept in Valkey was: the locks that stop two servers doing the same work at once, counts such as wrong two-factor codes, and caches.",
+  );
