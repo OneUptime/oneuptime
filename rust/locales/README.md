@@ -95,6 +95,12 @@ test report.
   `Notification/Utils/EmailLanguage.ts` - `t`, `tHtml`, `tt`, `ttHtml`, `tp`,
   `emailStart`, `emailEnd` - in the language the sender puts on the email
   (`EmailEnvelope.language`). An email in Persian is laid out right to left.
+- **Dates** in the Rust server come from `ou_i18n::dates::write_date`, in the
+  words, the order and the digits the browser's Intl writes them on a page in
+  the language (`ou_workers::node_dates::date_in_timezone` adds the reader's
+  time zone). Rust has no such data of its own, so each language's is kept in
+  `rust/crates/ou-i18n/data/date_formats.json`: after you add a language, run
+  `npm run i18n:server-dates`.
 - **Text messages** keep a space before every link in every language: a link
   goes out exactly as written (`Common/Utils/Sms/SubscriberSms.ts`), and only a
   word that starts with it is a link.

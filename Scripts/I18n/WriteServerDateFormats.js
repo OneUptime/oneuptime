@@ -154,10 +154,20 @@ function formatsOf(language) {
               pattern += TOKENS[part.type];
 
               if (part.type === "month") {
-                once(months, month, part.value, `${language} month ${month + 1}`);
+                once(
+                  months,
+                  month,
+                  part.value,
+                  `${language} month ${month + 1}`,
+                );
               } else if (part.type === "weekday") {
                 const weekday = date.getUTCDay();
-                once(weekdays, weekday, part.value, `${language} day ${weekday}`);
+                once(
+                  weekdays,
+                  weekday,
+                  part.value,
+                  `${language} day ${weekday}`,
+                );
               } else if (part.type === "dayPeriod") {
                 const half = hour < 12 ? 0 : 1;
                 once(dayPeriods, half, part.value, `${language} half ${half}`);
