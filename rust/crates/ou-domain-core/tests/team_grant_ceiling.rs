@@ -14,8 +14,8 @@ use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{BaseApiConfig, BaseApiRouter, PgAuthResolver, PgAuthSettings};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{PgHookRegistry, PgServiceConfig, SqlxPgExecutor};
-use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps};
 use ou_domain_core::hooks::register_model_hooks as register_domain_hooks;
+use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -37,12 +37,11 @@ struct Shared {
     app: Router,
 }
 
-/// A scene: two projects, a key of each, two labels of the first, over the shared database.
+/// A scene: a project and two labels of it, over the shared database.
 struct World {
     pool: PgPool,
     app: Router,
     project: String,
-    other_project: String,
     l1: String,
     l2: String,
 }
@@ -154,16 +153,13 @@ async fn shared() -> TestResult<Option<Shared>> {
 async fn scene(shared: &Shared) -> TestResult<World> {
     let pool = shared.pool.clone();
     let project = Uuid::new_v4().to_string();
-    let other_project = Uuid::new_v4().to_string();
     insert_project(&pool, &project).await?;
-    insert_project(&pool, &other_project).await?;
     let l1 = insert_label(&pool, &project).await?;
     let l2 = insert_label(&pool, &project).await?;
     Ok(World {
         pool,
         app: shared.app.clone(),
         project,
-        other_project,
         l1,
         l2,
     })
@@ -331,7 +327,6 @@ fn assert_refused(answer: &Answer, status: StatusCode, message: &str) {
     );
 }
 
-
 /// A team of the scene's project giving `rows`, its permissions editable or not: its id.
 async fn team(world: &World, name: &str, editable: bool, rows: &[Row]) -> TestResult<String> {
     let id = Uuid::new_v4().to_string();
@@ -442,25 +437,40 @@ async fn a_team_is_given_only_what_its_giver_holds(world: &World) -> TestResult 
     };
 
     // A Project Admin hands on the Project Admin it holds, never Project Owner.
-    let refused = give(&admin, json!({"teamId": target, "permission": "ProjectOwner"})).await?;
+    let refused = give(
+        &admin,
+        json!({"teamId": target, "permission": "ProjectOwner"}),
+    )
+    .await?;
     assert_refused(
         &refused,
         StatusCode::UNPROCESSABLE_ENTITY,
         &grant_refused("Project Owner"),
     );
-    let refused = give(&admin, json!({"teamId": target, "permission": "DeleteProject"})).await?;
+    let refused = give(
+        &admin,
+        json!({"teamId": target, "permission": "DeleteProject"}),
+    )
+    .await?;
     assert_refused(
         &refused,
         StatusCode::UNPROCESSABLE_ENTITY,
         &grant_refused("Delete Project"),
     );
-    let given = give(&admin, json!({"teamId": target, "permission": "ProjectAdmin"})).await?;
+    let given = give(
+        &admin,
+        json!({"teamId": target, "permission": "ProjectAdmin"}),
+    )
+    .await?;
     assert_eq!(given.status, StatusCode::OK, "{}", given.body);
 
     // A grant limited to labels is handed on for those labels only.
     let editor = person(
         world,
-        &[allow("EditProjectTeamPermissions"), on_labels("MonitorViewer", &[l1])],
+        &[
+            allow("EditProjectTeamPermissions"),
+            on_labels("MonitorViewer", &[l1]),
+        ],
     )
     .await?;
     for wider in [
@@ -484,7 +494,11 @@ async fn a_team_is_given_only_what_its_giver_holds(world: &World) -> TestResult 
     // What no picker offers, or a team whose permissions can't change, a Project Owner may not
     // give either; and a permission is given once.
     let owner = person(world, &[allow("ProjectOwner")]).await?;
-    let support = give(&owner, json!({"teamId": target, "permission": "CustomerSupport"})).await?;
+    let support = give(
+        &owner,
+        json!({"teamId": target, "permission": "CustomerSupport"}),
+    )
+    .await?;
     assert_refused(
         &support,
         StatusCode::BAD_REQUEST,
@@ -496,13 +510,21 @@ async fn a_team_is_given_only_what_its_giver_holds(world: &World) -> TestResult 
         StatusCode::BAD_REQUEST,
         "You cannot create new permissions for this team because this team is not editable",
     );
-    let again = give(&owner, json!({"teamId": target, "permission": "ProjectAdmin"})).await?;
+    let again = give(
+        &owner,
+        json!({"teamId": target, "permission": "ProjectAdmin"}),
+    )
+    .await?;
     assert_refused(
         &again,
         StatusCode::BAD_REQUEST,
         "This permission is already assigned to this team.",
     );
-    let deletes = give(&owner, json!({"teamId": target, "permission": "DeleteProject"})).await?;
+    let deletes = give(
+        &owner,
+        json!({"teamId": target, "permission": "DeleteProject"}),
+    )
+    .await?;
     assert_eq!(deletes.status, StatusCode::OK, "{}", deletes.body);
     Ok(())
 }
@@ -627,7 +649,11 @@ async fn a_custom_role_goes_to_a_team_only_from_who_could_give_it_each_permissio
         json!({"teamId": target, "customRoleId": deleters}),
     )
     .await?;
-    assert_refused(&again, StatusCode::BAD_REQUEST, "This team already has this role.");
+    assert_refused(
+        &again,
+        StatusCode::BAD_REQUEST,
+        "This team already has this role.",
+    );
     assert_eq!(again.body["refusalCode"], "value_taken", "{}", again.body);
     Ok(())
 }
