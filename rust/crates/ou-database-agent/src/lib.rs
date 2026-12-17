@@ -9,11 +9,13 @@
 //! - [`rows`]: what the rows of those statements say;
 //! - [`session`]: a read-only session, every statement in a read-only transaction of its own,
 //!   with time limits;
-//! - [`catalog`]: a catalog read with them.
+//! - [`catalog`]: a catalog read with them;
+//! - [`reader`]: one database read for a work item, on the agent.
 
 pub mod catalog;
 pub mod check_types;
 pub mod js;
+pub mod reader;
 pub mod rows;
 pub mod session;
 pub mod statements;

@@ -218,7 +218,8 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             }
             // Platform (includes 4 run_on_startup jobs — zero outbound HTTP on empty baseline!)
             "CredentialsAtRest:EncryptInPlace" => {
-                platform_jobs::encrypt_credentials_at_rest(&self.deps, &ctx.deadline).await?
+                super::credentials_at_rest::encrypt_credentials_at_rest(&self.deps, &ctx.deadline)
+                    .await?
             }
             "PresentedKeys:ProtectAtRest" => {
                 protect_presented_keys_at_rest(&self.deps, &ctx.deadline).await?
