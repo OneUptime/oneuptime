@@ -352,7 +352,7 @@ impl Project {
         let answer = runs::get_run(
             &self.pool,
             &RbacEngine::new(),
-            false,
+            &self.settings,
             &self.props,
             &self.project_id,
             &self.owner_id,
@@ -464,6 +464,185 @@ impl Project {
         Ok(self.plan(run_id).await?["report"].clone())
     }
 }
+
+impl Project {
+    /// A run whose read is done and holds `snapshot`, as a read leaves it;
+    /// answers its preview.
+    async fn ready(&self, snapshot: &Value) -> TestResult<(String, Value)> {
+        let run_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "ToolImportRun"
+                   ("_id", "createdAt", "updatedAt", "version", "projectId", "source", "status",
+                    "snapshot", "accountName", "createdByUserId", "createdByActorType", "createdByActorId")
+               VALUES ($1, now(), now(), 1, $2::uuid, $3, 'ReadyToReview', $4, 'acme', $5::uuid, 'User', $5::uuid)"#,
+        )
+        .bind(run_id)
+        .bind(&self.project_id)
+        .bind(snapshot["source"].as_str().unwrap_or_default())
+        .bind(snapshot.clone())
+        .bind(&self.owner_id)
+        .execute(&self.pool)
+        .await?;
+        let run_id = run_id.to_string();
+        let preview = self.plan(&run_id).await?;
+        Ok((run_id, preview))
+    }
+
+    /// Imports `keys`, with the person's word on subscribers or not, and
+    /// answers the report.
+    async fn import_keys(&self, run_id: &str, keys: &[&str], consent: bool) -> TestResult<Value> {
+        runs::start_import(
+            &self.pool,
+            &self.project_id,
+            &self.owner_id,
+            run_id,
+            &json!({ "selectedKeys": keys, "subscribersConsent": consent }),
+            Utc::now(),
+        )
+        .await?;
+        let outcome =
+            runs::execute_run(&self.executor(LocalTransport::new(HashMap::new())), run_id).await?;
+        let run = self.run(run_id).await?;
+        let error: Option<String> = run.try_get("error")?;
+        assert_eq!(outcome, ExecuteOutcome::Imported, "{error:?}");
+        assert_eq!(run.try_get::<String, _>("status")?, "Completed");
+        Ok(self.plan(run_id).await?["report"].clone())
+    }
+
+    /// One row of `table` the import made, by name, as JSON.
+    async fn row(&self, table: &str, column: &str, value: &str) -> TestResult<Value> {
+        let sql = format!(
+            r#"SELECT to_jsonb(t) FROM "{table}" t
+                WHERE "projectId" = $1::uuid AND "{column}" = $2 AND "deletedAt" IS NULL"#
+        );
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(&self.project_id)
+            .bind(value)
+            .fetch_one(&self.pool)
+            .await?)
+    }
+
+    /// Every row of `table` whose `column` is `id`, oldest first, as JSON.
+    async fn rows_of(&self, table: &str, column: &str, id: &str) -> TestResult<Vec<Value>> {
+        let sql = format!(
+            r#"SELECT to_jsonb(t) FROM "{table}" t
+                WHERE "{column}" = $1::uuid AND "deletedAt" IS NULL ORDER BY "order", "createdAt""#
+        );
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(id)
+            .fetch_all(&self.pool)
+            .await?)
+    }
+}
+
+/// What a status page tool's account reads as: four monitors (one paused),
+/// a status page that shows three of them in a group - one of which was never
+/// read - and two people following it.
+fn status_page_snapshot() -> Value {
+    json!({
+        "source": "AtlassianStatuspage",
+        "readAt": "2026-01-01T00:00:00.000Z",
+        "accountName": "acme",
+        // Every list a read writes, the empty ones too.
+        "people": [], "teams": [], "schedules": [], "policies": [], "services": [], "notes": [],
+        "monitors": [
+            {
+                "sourceId": "m1", "name": "Home page", "sourceType": "http",
+                "monitorType": "Website", "destination": "https://example.com",
+                "intervalSeconds": 300, "isPaused": false, "notes": []
+            },
+            {
+                "sourceId": "m2", "name": "Database", "sourceType": "port",
+                "monitorType": "Port", "destination": "db.example.com", "port": 5432,
+                "intervalSeconds": 60, "isPaused": true, "notes": []
+            },
+            {
+                "sourceId": "m3", "name": "Nightly job", "sourceType": "heartbeat",
+                "monitorType": "Incoming Request", "heartbeatTimeoutSeconds": 3600,
+                "isPaused": false, "notes": []
+            },
+            {
+                "sourceId": "m4", "name": "Board", "sourceType": "manual",
+                "monitorType": "Manual", "isPaused": false, "notes": []
+            }
+        ],
+        "statusPages": [{
+            "sourceId": "p1", "name": "Acme status", "isPublic": true,
+            "description": "What Acme runs", "pageTitle": "T".repeat(120),
+            "historyDays": 120, "allowsEmailSubscribers": true,
+            "allowsSubscribersToChooseResources": true, "isHiddenFromSearchEngines": true,
+            "groups": [{ "key": "g1", "name": "Web" }],
+            "resources": [
+                {
+                    "key": "r1", "monitorSourceId": "m1", "groupKey": "g1", "displayName": "Website",
+                    "showUptimePercent": true, "showStatusHistoryChart": true
+                },
+                {
+                    "key": "r2", "monitorSourceId": "m2", "displayName": "Database",
+                    "displayDescription": "The primary", "showUptimePercent": false,
+                    "showStatusHistoryChart": true
+                },
+                {
+                    "key": "r3", "monitorSourceId": "gone", "displayName": "Gone",
+                    "showUptimePercent": true, "showStatusHistoryChart": true
+                }
+            ],
+            "notes": []
+        }],
+        "statusPageSubscribers": [
+            {
+                "sourceId": "s1", "email": "ann@example.com", "statusPageSourceId": "p1",
+                "resourceKeys": ["r1"], "notes": []
+            },
+            {
+                "sourceId": "s2", "email": " BOB@Example.com ", "statusPageSourceId": "p1",
+                "resourceKeys": ["r3"], "notes": []
+            }
+        ]
+    })
+}
+
+/// What an incident tool's account reads as: its severities, states, roles
+/// and custom fields.
+fn incident_settings_snapshot() -> Value {
+    json!({
+        "source": "IncidentIo",
+        "readAt": "2026-01-01T00:00:00.000Z",
+        "accountName": "acme",
+        "people": [], "teams": [], "schedules": [], "policies": [], "services": [], "notes": [],
+        "incidentSeverities": [
+            { "sourceId": "sev", "name": "Catastrophic", "order": 2, "notes": [] }
+        ],
+        "incidentStates": [{
+            "sourceId": "fix", "name": "Fixing", "description": "Being fixed", "kind": "InProgress",
+            "sourceCategory": "live", "order": 2, "notes": []
+        }],
+        "incidentRoles": [{ "sourceId": "scribe", "name": "Scribe", "kind": "Custom", "notes": [] }],
+        "incidentCustomFields": [{
+            "sourceId": "tier", "name": "Customer tier", "fieldType": "Dropdown",
+            "options": [" gold ", "silver", ""], "notes": []
+        }]
+    })
+}
+
+const PAGE_KEYS: [&str; 8] = [
+    "Monitor:m1",
+    "Monitor:m2",
+    "Monitor:m3",
+    "Monitor:m4",
+    "StatusPage:p1",
+    "StatusPageSubscriber:s1",
+    "StatusPageSubscriber:s2",
+    // Named by the page, never read: not in the plan, so nothing is made of it.
+    "Monitor:gone",
+];
+
+const INCIDENT_SETTING_KEYS: [&str; 4] = [
+    "IncidentSeverity:sev",
+    "IncidentState:fix",
+    "IncidentRole:scribe",
+    "IncidentCustomField:tier",
+];
 
 fn item<'a>(items: &'a Value, key: &str) -> TestResult<&'a Value> {
     items
@@ -1049,5 +1228,246 @@ async fn runs_are_stopped_swept_and_never_block_a_later_import() -> TestResult {
         "{}",
         result.summary
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn monitors_status_pages_subscribers_and_incident_settings_are_made_as_the_person(
+) -> TestResult {
+    let Some(project) = project().await? else {
+        return Ok(());
+    };
+    // The project's own probe, which every new monitor is checked from.
+    let probe_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "version", "projectId", "key", "name", "slug", "probeVersion",
+                                "isGlobalProbe", "shouldAutoEnableProbeOnNewMonitors")
+           VALUES ($1, 1, $2::uuid, 'probe-key', 'Import probe', $3, '1.0.0', FALSE, TRUE)"#,
+    )
+    .bind(probe_id)
+    .bind(&project.project_id)
+    .bind(format!("probe-{}", probe_id.simple()))
+    .execute(&project.pool)
+    .await?;
+    let pages = status_page_snapshot();
+    let (run_id, preview) = project.ready(&pages).await?;
+    let items = &preview["plan"]["items"];
+    for key in &PAGE_KEYS[..7] {
+        assert_eq!(item(items, key)?["action"], "Create", "{key}");
+    }
+    // Paused in the tool, and subscribers: offered, not ticked.
+    assert_eq!(item(items, "Monitor:m2")?["isSelectedByDefault"], false);
+    assert_eq!(
+        item(items, "StatusPageSubscriber:s1")?["isSelectedByDefault"],
+        false
+    );
+    assert_eq!(
+        item(items, "Monitor:m1")?["summary"]["intervalSeconds"],
+        300
+    );
+    assert_eq!(item(items, "StatusPage:p1")?["summary"]["groupCount"], 1);
+
+    // Subscribers come over only with the person's word.
+    let refused = runs::start_import(
+        &project.pool,
+        &project.project_id,
+        &project.owner_id,
+        &run_id,
+        &json!({ "selectedKeys": PAGE_KEYS }),
+        Utc::now(),
+    )
+    .await
+    .err()
+    .ok_or("subscribers without consent are refused")?;
+    assert_eq!(
+        refused.to_string(),
+        "Confirm that you may move the subscribers you ticked, or untick them."
+    );
+
+    let report = project.import_keys(&run_id, &PAGE_KEYS, true).await?;
+    for key in &PAGE_KEYS[..7] {
+        assert_eq!(outcome_of(&report, key)?, "Created", "{key}: {report}");
+    }
+    assert_eq!(
+        item(&report["items"], "StatusPage:p1")?["notes"],
+        json!([{ "code": "StatusPageMonitorLeftOut", "values": { "name": "Gone" } }])
+    );
+    assert_eq!(
+        item(&report["items"], "StatusPageSubscriber:s2")?["notes"],
+        json!([{ "code": "SubscriberFollowsWholePage" }])
+    );
+
+    // The monitors, checked as the tool checked them, and paused where it was.
+    let home = project.row("Monitor", "name", "Home page").await?;
+    assert_eq!(home["monitorType"], "Website");
+    assert_eq!(home["monitoringInterval"], "*/5 * * * *");
+    let step = &home["monitorSteps"]["value"]["monitorStepsInstanceArray"][0]["value"];
+    // As Node's `URL` writes it.
+    assert_eq!(step["monitorDestination"]["value"], "https://example.com/");
+    assert_eq!(step["requestType"], "GET");
+    assert_eq!(home["disableActiveMonitoring"], false);
+    // One import, one report: no "created" message for each monitor.
+    assert_eq!(home["isOwnerNotifiedOfResourceCreation"], true);
+    let database = project.row("Monitor", "name", "Database").await?;
+    assert_eq!(database["monitorType"], "Port");
+    assert_eq!(database["disableActiveMonitoring"], true);
+    assert_eq!(
+        project.row("Monitor", "name", "Nightly job").await?["monitorType"],
+        "Incoming Request"
+    );
+    assert_eq!(
+        project.row("Monitor", "name", "Board").await?["monitorType"],
+        "Manual"
+    );
+    // Checked from the project's probe, as a monitor made in the form is; a
+    // heartbeat and a manual monitor are checked by no probe.
+    let probes_of = |monitor: &Value| -> TestResult<String> {
+        Ok(monitor["_id"]
+            .as_str()
+            .ok_or("the monitor's id")?
+            .to_string())
+    };
+    for (monitor, probes) in [
+        (&home, 1),
+        (&database, 1),
+        (&project.row("Monitor", "name", "Nightly job").await?, 0),
+        (&project.row("Monitor", "name", "Board").await?, 0),
+    ] {
+        let count = project
+            .count(
+                r#"SELECT COUNT(*) FROM "MonitorProbe"
+                    WHERE "monitorId" = $1::uuid AND "probeId" = $2::uuid AND "deletedAt" IS NULL"#,
+                &[probes_of(monitor)?.as_str(), probe_id.to_string().as_str()],
+            )
+            .await?;
+        assert_eq!(count, probes, "{}", monitor["name"]);
+    }
+    let untold: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "MonitorOwnerUser" o JOIN "Monitor" m ON m."_id" = o."monitorId"
+            WHERE m."projectId" = $1::uuid AND o."isOwnerNotified" IS DISTINCT FROM true"#,
+    )
+    .bind(&project.project_id)
+    .fetch_one(&project.pool)
+    .await?;
+    assert_eq!(untold, 0, "every owner is written told");
+
+    // The page, as the tool showed it - within what a page can show.
+    let page = project.row("StatusPage", "name", "Acme status").await?;
+    let page_id = page["_id"].as_str().ok_or("the page's id")?.to_string();
+    assert_eq!(page["isPublicStatusPage"], true);
+    assert_eq!(page["description"], "What Acme runs");
+    assert_eq!(page["pageTitle"], json!("T".repeat(100)));
+    assert_eq!(page["showUptimeHistoryInDays"], 90);
+    assert_eq!(page["enableEmailSubscribers"], true);
+    assert_eq!(page["allowSubscribersToChooseResources"], true);
+    assert_eq!(page["enableSearchEngineIndexing"], false);
+    assert_eq!(page["isOwnerNotifiedOfResourceCreation"], true);
+    let groups = project
+        .rows_of("StatusPageGroup", "statusPageId", &page_id)
+        .await?;
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["name"], "Web");
+    assert_eq!(groups[0]["order"], 1);
+    let resources = project
+        .rows_of("StatusPageResource", "statusPageId", &page_id)
+        .await?;
+    assert_eq!(resources.len(), 2, "the monitor never read is left out");
+    assert_eq!(resources[0]["displayName"], "Website");
+    assert_eq!(resources[0]["monitorId"], home["_id"]);
+    assert_eq!(resources[0]["statusPageGroupId"], groups[0]["_id"]);
+    assert_eq!(resources[0]["showCurrentStatus"], true);
+    assert_eq!(resources[1]["displayName"], "Database");
+    assert_eq!(resources[1]["displayDescription"], "The primary");
+    assert_eq!(resources[1]["monitorId"], database["_id"]);
+    assert_eq!(resources[1]["showUptimePercent"], false);
+    assert_eq!(resources[1]["order"], 2);
+    assert_eq!(resources[1]["statusPageGroupId"], Value::Null);
+
+    // Subscribers, confirmed in the tool, sent nothing now.
+    let ann = project
+        .row("StatusPageSubscriber", "subscriberEmail", "ann@example.com")
+        .await?;
+    assert_eq!(ann["statusPageId"], json!(page_id));
+    assert_eq!(ann["isSubscriptionConfirmed"], true);
+    assert_eq!(ann["sendYouHaveSubscribedMessage"], false);
+    assert_eq!(ann["isSubscribedToAllResources"], false);
+    let followed: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "statusPageResourceId"::text FROM "StatusPageSubscriberStatusPageResource"
+            WHERE "statusPageSubscriberId" = $1::uuid"#,
+    )
+    .bind(ann["_id"].as_str().ok_or("ann's id")?)
+    .fetch_all(&project.pool)
+    .await?;
+    assert_eq!(
+        followed,
+        vec![resources[0]["_id"].as_str().unwrap_or_default().to_string()]
+    );
+    // A part never read: the whole page.
+    let bob = project
+        .row("StatusPageSubscriber", "subscriberEmail", "bob@example.com")
+        .await?;
+    assert_eq!(bob["isSubscribedToAllResources"], true);
+
+    // An incident tool's settings, read from its own account.
+    let settings = incident_settings_snapshot();
+    let (settings_run_id, settings_preview) = project.ready(&settings).await?;
+    for key in &INCIDENT_SETTING_KEYS {
+        assert_eq!(
+            item(&settings_preview["plan"]["items"], key)?["action"],
+            "Create",
+            "{key}"
+        );
+    }
+    let settings_report = project
+        .import_keys(&settings_run_id, &INCIDENT_SETTING_KEYS, false)
+        .await?;
+    for key in &INCIDENT_SETTING_KEYS {
+        assert_eq!(
+            outcome_of(&settings_report, key)?,
+            "Created",
+            "{key}: {settings_report}"
+        );
+    }
+    let severity = project
+        .row("IncidentSeverity", "name", "Catastrophic")
+        .await?;
+    assert_eq!(severity["color"], "#f97316");
+    let state = project.row("IncidentState", "name", "Fixing").await?;
+    assert_eq!(state["color"], "#ec4899");
+    assert_eq!(state["description"], "Being fixed");
+    assert_eq!(state["isResolvedState"], false);
+    let role = project.row("IncidentRole", "name", "Scribe").await?;
+    assert_eq!(role["color"], "#ef4444");
+    assert_eq!(role["isPrimaryRole"], false);
+    assert_eq!(role["isDeleteable"], true);
+    assert_eq!(role["canAssignMultipleUsers"], false);
+    let field = project
+        .row("IncidentCustomField", "name", "Customer tier")
+        .await?;
+    assert_eq!(field["customFieldType"], "Dropdown");
+    assert_eq!(field["dropdownOptions"], "gold\nsilver");
+
+    // Each is remembered, whole, so a later read of the same account
+    // shows it brought over already, never to be made twice.
+    let complete = project
+        .count(
+            r#"SELECT COUNT(*) FROM "ToolImportRecord" WHERE "projectId" = $1::uuid AND "isComplete""#,
+            &[project.project_id.as_str()],
+        )
+        .await?;
+    assert_eq!(complete, 11);
+    for (snapshot, keys) in [
+        (&pages, &PAGE_KEYS[..7]),
+        (&settings, &INCIDENT_SETTING_KEYS[..]),
+    ] {
+        let (_, again) = project.ready(snapshot).await?;
+        for key in keys {
+            assert_eq!(
+                item(&again["plan"]["items"], key)?["action"],
+                "AlreadyImported",
+                "{key}"
+            );
+        }
+    }
     Ok(())
 }
