@@ -298,14 +298,14 @@ mod tests {
     fn a_template_names_the_case_and_keeps_what_it_does_not_know() {
         let values = CaseValues {
             number: "CASE-7".to_string(),
-            title: "Odd *sign-ins*".to_string(),
+            title: "Odd [sign-ins] on *db-1* <b>".to_string(),
             ..CaseValues::default()
         };
         assert_eq!(
             values
                 .render("{{case.number}}: {{ case.title }} {{case.owner}} {{{case.number}} {{x}}")
                 .as_str(),
-            "CASE-7: Odd \\*sign-ins\\* {{case.owner}} {CASE-7 {{x}}"
+            "CASE-7: Odd \\[sign-ins\\] on *db-1* \\<b> {{case.owner}} {CASE-7 {{x}}"
         );
     }
 }

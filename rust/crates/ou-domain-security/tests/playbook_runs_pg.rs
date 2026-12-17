@@ -372,7 +372,7 @@ async fn world(pool: &PgPool) -> TestResult<World> {
     let mut record: PgRow = Map::new();
     for (key, value) in [
         ("projectId", json!(project)),
-        ("title", json!("Odd *sign-ins* on db-1")),
+        ("title", json!("Odd [sign-ins] on *db-1*")),
         ("source", json!("Manual")),
         ("securityCasePriorityId", json!(medium)),
         ("securityCaseStatusId", json!(new_status)),
@@ -424,14 +424,13 @@ impl World {
     async fn playbook(&self, name: &str, steps: Value) -> TestResult<Uuid> {
         let id = Uuid::new_v4();
         sqlx::query(
-            r#"INSERT INTO "SecurityPlaybook" ("_id", "version", "projectId", "name", "slug", "steps",
+            r#"INSERT INTO "SecurityPlaybook" ("_id", "version", "projectId", "name", "steps",
                    "trigger", "isEnabled", "createdAt", "updatedAt")
-               VALUES ($1, 1, $2, $3, $4, $5, 'Manual', TRUE, NOW(), NOW())"#,
+               VALUES ($1, 1, $2, $3, $4, 'Manual', TRUE, NOW(), NOW())"#,
         )
         .bind(id)
         .bind(self.project)
         .bind(name)
-        .bind(format!("playbook-{}", id.simple()))
         .bind(steps)
         .execute(&self.pool)
         .await?;
@@ -679,10 +678,11 @@ async fn a_run_takes_its_steps_in_order_and_records_what_each_did() -> TestResul
     .fetch_one(&pool)
     .await?;
     assert_eq!(case, (Some(w.high), Some(w.soc)));
-    // The note names the case as it was when the step ran, its title kept as text.
+    // The note names the case as it was when the step ran: what in its title would make a link
+    // or a tag is kept as text, as Node's `templateText` keeps it.
     assert_eq!(
         w.notes().await?,
-        ["Look at Odd \\*sign-ins\\* on db-1 (High)."]
+        ["Look at Odd \\[sign-ins\\] on *db-1* (High)."]
     );
     assert_eq!(
         w.tasks().await?,
