@@ -188,3 +188,37 @@ impl VercelMarketplaceApi {
         .with_code(code))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn vercel_not_reached_is_said_and_asked_again_later(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // A port nothing listens on.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        drop(listener);
+        let api = VercelMarketplaceApi::new(Client::new()).with_base_url(origin);
+        let credentials = VercelCredentials {
+            installation_id: "icfg_1".to_string(),
+            access_token: "the-token".to_string(),
+        };
+        let printed = format!("{credentials:?}");
+        assert!(printed.contains("icfg_1") && !printed.contains("the-token"));
+        let err = api
+            .finalize_billing(&credentials)
+            .await
+            .err()
+            .ok_or("Vercel was reached")?;
+        assert!(
+            err.message.starts_with("Vercel could not be reached: "),
+            "{}",
+            err.message
+        );
+        assert_eq!(err.status, None);
+        assert!(err.is_retryable);
+        Ok(())
+    }
+}

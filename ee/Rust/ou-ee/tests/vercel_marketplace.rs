@@ -178,6 +178,7 @@ struct Cloud {
     vercel: FakeMarketplace,
     signer: Signer,
     router: Router,
+    provider: Arc<VercelProvider>,
     semaphore: Arc<Semaphore>,
     executor: EnterpriseJobExecutor,
 }
@@ -188,6 +189,17 @@ impl Cloud {
     }
 
     async fn with(pool: &PgPool, settings: &[(&'static str, &'static str)]) -> Fallible<Self> {
+        Self::made(pool, settings, Arc::new(Semaphore::in_process()), None).await
+    }
+
+    /// A server with `settings`, whose locks are `semaphore`'s, calling Vercel's API at
+    /// `vercel_api` (the stand-in's when `None`).
+    async fn made(
+        pool: &PgPool,
+        settings: &[(&'static str, &'static str)],
+        semaphore: Arc<Semaphore>,
+        vercel_api: Option<String>,
+    ) -> Fallible<Self> {
         ou_testkit::trace_everything();
         let env = EnvSource::from_pairs(settings.iter().copied());
         let signer = Signer::new()?;
@@ -195,8 +207,7 @@ impl Cloud {
         keys.answer_json(200, signer.key_set.clone());
         let keys = keys.serve().await?;
         let vercel = FakeMarketplace::default();
-        let vercel_at = vercel.serve().await?;
-        let semaphore = Arc::new(Semaphore::in_process());
+        let vercel_at = vercel_api.unwrap_or(vercel.serve().await?);
         let provider = VercelProvider::from_env(
             pool.clone(),
             &env,
@@ -205,6 +216,7 @@ impl Cloud {
         )
         .with_vercel_at(&keys, &vercel_at);
         assert!(!format!("{provider:?}").contains(CLIENT_SECRET));
+        let provider = Arc::new(provider);
         let http = marketplace_http_client(MARKETPLACE_HTTP_TIMEOUT);
         let clickhouse = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
         let license = Arc::new(LicenseProvider::new(
@@ -230,7 +242,8 @@ impl Cloud {
             pool: pool.clone(),
             vercel,
             signer,
-            router: build_vercel_marketplace_router(Arc::new(provider)),
+            router: build_vercel_marketplace_router(Arc::clone(&provider)),
+            provider,
             semaphore,
             executor: EnterpriseJobExecutor::new(Arc::new(context)),
         })
@@ -1470,6 +1483,53 @@ async fn a_final_invoice_vercel_does_not_take_is_tried_for_a_day() -> TestResult
 }
 
 #[tokio::test]
+async fn a_resource_the_team_deletes_is_billed_to_the_end_and_its_project_goes() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    let shop = cloud.add("Shop", "").await?;
+    // Out of its trial, half an hour since its last report.
+    cloud
+        .change(
+            r#"UPDATE "MarketplaceSubscription" SET "usageReportedUntil" = NOW() - INTERVAL '30 minutes'"#,
+        )
+        .await?;
+    cloud
+        .change(r#"UPDATE "Project" SET "trialEndsAt" = NULL"#)
+        .await?;
+    let id = shop["id"].as_str().ok_or("an ID")?;
+    let path = format!("installations/{INSTALLATION}/resources/{id}");
+    let (status, answer) = cloud
+        .call(&adas(), Method::DELETE, &path, json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+    let purchase = cloud.purchase(&shop).await?;
+    assert_eq!(purchase["status"], json!("Cancelled"));
+    assert_eq!(purchase["externalState"], json!("deleted"));
+    assert_eq!(purchase["projectId"], Value::Null);
+    // Its last half hour is billed, before its project went.
+    let last = cloud.row("MarketplaceUsageReport", "true").await?;
+    assert_eq!(last["status"], json!("Reported"), "{last}");
+    assert_eq!(last["breakdown"]["isFinal"], json!(true), "{last}");
+    assert_eq!(
+        cloud.row("Project", r#""deletedAt" IS NULL"#).await?,
+        Value::Null
+    );
+    // Deleted again: there is nothing left to do.
+    let (status, _) = cloud
+        .call(&adas(), Method::DELETE, &path, json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let reports: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "MarketplaceUsageReport""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(reports, 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn projects_left_behind_by_ended_resources_go_with_the_next_run() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
@@ -1501,6 +1561,11 @@ async fn projects_left_behind_by_ended_resources_go_with_the_next_run() -> TestR
     cloud
         .change(r#"UPDATE "MarketplaceSubscription" SET status = 'Cancelled'"#)
         .await?;
+    // Nor does a run out of time delete it.
+    let over = JobDeadline::none();
+    over.end(DeadlineReason::Timeout("time is up".to_string()));
+    cloud.run_until("Marketplace:VercelBilling", over).await?;
+    assert!(cloud.purchase(&news).await?["projectId"].is_string());
     cloud
         .change(
             r#"CREATE FUNCTION keep() RETURNS trigger AS $$
@@ -1662,5 +1727,187 @@ async fn someone_who_leaves_the_team_leaves_its_projects_unless_nobody_else_owns
         assert_eq!(teams("ada@acme.test").await?, adas_teams);
         assert_eq!(teams("grace@acme.test").await?, graces_teams);
     }
+    Ok(())
+}
+
+/// A trigger that refuses every change of `action` to `table`.
+async fn refuse(cloud: &Cloud, action: &str, table: &str) -> TestResult {
+    cloud
+        .change(
+            r#"CREATE OR REPLACE FUNCTION refused() RETURNS trigger AS $$
+               BEGIN RAISE EXCEPTION 'refused'; END $$ LANGUAGE plpgsql"#,
+        )
+        .await?;
+    let sql = format!(
+        r#"CREATE TRIGGER refused BEFORE {action} ON "{table}" FOR EACH ROW EXECUTE FUNCTION refused()"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(&cloud.pool)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_lock_valkey_cannot_give_bills_nobody_and_fails_the_run() -> TestResult {
+    use fred::interfaces::ClientLike;
+    let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") else {
+        return Ok(());
+    };
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    // Valkey not reached.
+    let client = fred::types::Builder::from_config(fred::types::config::Config::from_url(&url)?)
+        .with_performance_config(|performance| {
+            performance.default_command_timeout = Duration::from_millis(300);
+        })
+        .build()?;
+    client.init().await?;
+    client.quit().await?;
+    let cloud = Cloud::made(&pool, &settings(), Arc::new(Semaphore::new(client)), None).await?;
+    cloud.install().await?;
+    cloud.add("Shop", "").await?;
+    let failed = cloud.run("Marketplace:VercelBilling").await;
+    let said = failed.err().ok_or("billed")?.to_string();
+    assert!(said.contains("could not be asked for"), "{said}");
+    assert!(cloud.asked().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_installation_no_longer_as_a_run_found_it_is_left_alone() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    cloud.add("Shop", "").await?;
+    let billing = cloud.provider.billing();
+    let found = billing
+        .find_installation(INSTALLATION)
+        .await?
+        .ok_or("installed")?;
+    // An uninstall to finish, of a team still installed: nothing is done.
+    billing.finish_deletion(&found).await?;
+    assert_eq!(cloud.installation().await?["status"], json!("Active"));
+    // Nor is a team that is gone billed.
+    cloud
+        .change(r#"UPDATE "VercelMarketplaceInstallation" SET "deletedAt" = NOW()"#)
+        .await?;
+    billing.bill_installation(&found).await?;
+    assert!(cloud.asked().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn what_billing_cannot_write_down_fails_the_run_and_is_said() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    cloud.add("Shop", "").await?;
+    refuse(&cloud, "UPDATE", "VercelMarketplaceInstallation").await?;
+    // The running totals are sent; when they were, and why the run failed, cannot be kept.
+    assert!(cloud.run("Marketplace:VercelBilling").await.is_err());
+    assert_eq!(cloud.asked().len(), 1);
+    assert_eq!(cloud.installation().await?["lastBillingError"], Value::Null);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_resource_deleted_ends_whatever_cannot_be_turned_off() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    let shop = cloud.add("Shop", "").await?;
+    let blog = cloud.add("Blog", "").await?;
+    // The shop's key cannot be turned off; the blog's row never said which key it has, and is
+    // suspended, its invoice unpaid: it is not billed again.
+    refuse(&cloud, "UPDATE", "TelemetryIngestionKey").await?;
+    sqlx::query(
+        r#"UPDATE "MarketplaceSubscription" SET details = NULL, status = 'Suspended'
+           WHERE "externalSubscriptionId" = $1"#,
+    )
+    .bind(blog["id"].as_str())
+    .execute(&pool)
+    .await?;
+    for resource in [&shop, &blog] {
+        let id = resource["id"].as_str().ok_or("an ID")?;
+        let path = format!("installations/{INSTALLATION}/resources/{id}");
+        let (status, answer) = cloud
+            .call(&adas(), Method::DELETE, &path, json!({}))
+            .await?;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+        let purchase = cloud.purchase(resource).await?;
+        assert_eq!(purchase["status"], json!("Cancelled"));
+        assert_eq!(purchase["projectId"], Value::Null);
+    }
+    // Only the shop's last hour is billed.
+    let reports: Vec<String> = sqlx::query_scalar(
+        r#"SELECT s."externalSubscriptionId" FROM "MarketplaceUsageReport" r
+           JOIN "MarketplaceSubscription" s ON s._id = r."marketplaceSubscriptionId""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert!(
+        reports.iter().all(|resource| shop["id"] == json!(resource)),
+        "{reports:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_uninstall_invoiced_past_now_sends_no_final_invoice() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    cloud.add("Shop", "").await?;
+    cloud
+        .change(
+            r#"UPDATE "VercelMarketplaceInstallation" SET "invoicedUntil" = NOW() + INTERVAL '1 hour'"#,
+        )
+        .await?;
+    let path = format!("installations/{INSTALLATION}");
+    cloud
+        .call(&vercels_own(), Method::DELETE, &path, json!({}))
+        .await?;
+    until(&cloud, "Deleted").await?;
+    let asked: Vec<String> = cloud.asked().into_iter().map(|seen| seen.uri).collect();
+    assert_eq!(
+        asked,
+        [format!("/v1/installations/{INSTALLATION}/billing/finalize")]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn vercel_not_reached_fails_the_run_and_says_so_on_the_team() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let closed = fake_marketplace::closed_origin().await?;
+    let cloud = Cloud::made(
+        &pool,
+        &settings(),
+        Arc::new(Semaphore::in_process()),
+        Some(closed),
+    )
+    .await?;
+    cloud.install().await?;
+    cloud.add("Shop", "").await?;
+    assert!(cloud.run("Marketplace:VercelBilling").await.is_err());
+    let error = cloud.installation().await?["lastBillingError"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        error.starts_with("Vercel could not be reached: "),
+        "{error}"
+    );
     Ok(())
 }

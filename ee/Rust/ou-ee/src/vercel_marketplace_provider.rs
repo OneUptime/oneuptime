@@ -498,7 +498,7 @@ impl VercelProvider {
     }
 
     /// What bills this server's Vercel installations.
-    fn billing(&self) -> VercelBilling<'_> {
+    pub fn billing(&self) -> VercelBilling<'_> {
         VercelBilling {
             marketplace: CloudMarketplaceBilling {
                 pool: &self.pool,

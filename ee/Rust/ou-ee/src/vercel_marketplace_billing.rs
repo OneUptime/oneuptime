@@ -574,9 +574,8 @@ impl VercelBilling<'_> {
             },
         )
         .await;
-        if !deadline.has_passed() {
-            self.delete_projects_of_ended_resources(deadline).await?;
-        }
+        // Each project is deleted only while the run has time left.
+        self.delete_projects_of_ended_resources(deadline).await?;
         Ok(result)
     }
 
@@ -681,23 +680,19 @@ impl VercelBilling<'_> {
     /// (`billInstallation`), under the installation's lock, so the hourly job and an
     /// uninstall never bill the same month at once.
     pub async fn bill_installation(&self, installation: &VercelInstallation) -> Result<(), String> {
-        let Some((lock, mut current)) = self.lock_installation(installation).await? else {
+        let locked = self.lock_installation(installation, INSTALLATION_ACTIVE);
+        let Some((lock, mut current)) = locked.await? else {
             return Ok(());
         };
-        let result = if current.status == INSTALLATION_ACTIVE {
-            let now = Utc::now();
-            let sent = async {
-                self.send_due_invoices(&mut current, now).await?;
-                self.send_running_totals(&current, now).await
-            }
-            .await;
-            self.record_error(&current, sent.as_ref().err()).await;
-            sent
-        } else {
-            Ok(())
-        };
+        let now = Utc::now();
+        let sent = async {
+            self.send_due_invoices(&mut current, now).await?;
+            self.send_running_totals(&current, now).await
+        }
+        .await;
+        self.record_error(&current, sent.as_ref().err()).await;
         self.marketplace.release(lock).await;
-        result
+        sent
     }
 
     /// An uninstalled team (`finishDeletion`): each resource's project deleted after what it
@@ -705,14 +700,11 @@ impl VercelBilling<'_> {
     /// one for the month so far - and Vercel told billing is finalized. Then the installation
     /// is `Deleted` and its token forgotten.
     pub async fn finish_deletion(&self, installation: &VercelInstallation) -> Result<(), String> {
-        let Some((lock, current)) = self.lock_installation(installation).await? else {
+        let locked = self.lock_installation(installation, INSTALLATION_DELETE_PENDING);
+        let Some((lock, current)) = locked.await? else {
             return Ok(());
         };
-        let result = if current.status == INSTALLATION_DELETE_PENDING {
-            self.finish_deletion_locked(current).await
-        } else {
-            Ok(())
-        };
+        let result = self.finish_deletion_locked(current).await;
         self.marketplace.release(lock).await;
         result
     }
@@ -1087,11 +1079,13 @@ impl VercelBilling<'_> {
     }
 
     /// The installation as it stands now, read again under its lock (`underLock`): `None`
-    /// when another worker bills it. `Err` when Valkey could not be asked for the lock
-    /// (#13242): nobody bills the team now.
+    /// when another worker bills it, or when it is no longer `status` - gone, or moved on
+    /// meanwhile. `Err` when Valkey could not be asked for the lock (#13242): nobody bills
+    /// the team now.
     async fn lock_installation(
         &self,
         installation: &VercelInstallation,
+        status: &str,
     ) -> Result<Option<(ou_cache::redis_semaphore::HeldLock, VercelInstallation)>, String> {
         let lock = match self
             .marketplace
@@ -1119,10 +1113,11 @@ impl VercelBilling<'_> {
             }
         };
         match self.find_installation(&installation.installation_id).await {
-            Ok(Some(current)) => Ok(Some((lock, current))),
-            gone => {
+            Ok(Some(current)) if current.status == status => Ok(Some((lock, current))),
+            // Gone, or moved on meanwhile: not this run's to bill.
+            found => {
                 self.marketplace.release(lock).await;
-                gone.map(|_| None)
+                found.map(|_| None)
             }
         }
     }
@@ -1217,14 +1212,14 @@ impl VercelBilling<'_> {
         .fetch_all(self.marketplace.pool)
         .await
         .map_err(said)?;
-        for purchase in rows.iter().filter_map(purchase_of) {
+        let ended = rows.iter().filter_map(purchase_of);
+        for (purchase, project_id) in
+            ended.filter_map(|ended| ended.project_id.map(|id| (ended, id)))
+        {
             // Past the hourly run's deadline: the next run deletes the rest.
             if deadline.has_passed() {
                 return Ok(());
             }
-            let Some(project_id) = purchase.project_id else {
-                continue;
-            };
             if let Err(err) = self.delete_project(project_id).await {
                 tracing::error!(
                     "Could not delete project {project_id} of ended Vercel resource {}. {err}",
@@ -1266,6 +1261,7 @@ impl VercelBilling<'_> {
 mod tests {
     use super::*;
     use crate::cloud_marketplace_adapters::CloudMarketplaceAdapters;
+    use crate::marketplace::CloudMarketplaceKind;
     use ou_cache::redis_semaphore::Semaphore;
     use ou_cache::LocalCacheBackend;
 
@@ -1469,6 +1465,57 @@ mod tests {
     }
 
     #[test]
+    fn a_resource_on_two_plans_shows_its_latest_counts_and_all_its_telemetry() {
+        let entry = |plan: &str, reports: Vec<ReportedUsage>| ResourceUsage {
+            resource_id: "res_1".to_string(),
+            resource_name: "Shop".to_string(),
+            vercel_plan_id: plan.to_string(),
+            plan: None,
+            reports,
+        };
+        let usage = [
+            entry(
+                "growth",
+                vec![report(
+                    "2026-11-03T10:00:00Z",
+                    "2026-11-03T11:00:00Z",
+                    10,
+                    json!({ "seats": 2, "activeMonitors": 4, "telemetryInUSD": 0.25 }),
+                )],
+            ),
+            entry(
+                "scale",
+                vec![report(
+                    "2026-11-03T11:00:00Z",
+                    "2026-11-03T12:00:00Z",
+                    10,
+                    json!({ "seats": 3, "activeMonitors": 5, "telemetryInUSD": 0.5 }),
+                )],
+            ),
+        ];
+        let items = build_usage_items(&usage, at("2026-11-03T11:30:00Z"));
+        let values: Vec<(&str, &Value, &Value)> = items
+            .iter()
+            .map(|item| {
+                assert_eq!(item["resourceId"], json!("res_1"));
+                (
+                    item["name"].as_str().unwrap_or_default(),
+                    &item["dayValue"],
+                    &item["periodValue"],
+                )
+            })
+            .collect();
+        assert_eq!(
+            values,
+            [
+                ("Users", &json!(3), &json!(3)),
+                ("Active monitors", &json!(5), &json!(5)),
+                ("Telemetry", &json!(0.75), &json!(0.75)),
+            ]
+        );
+    }
+
+    #[test]
     fn counts_and_days_are_read_as_vercel_shows_them() {
         assert_eq!(read_count(&json!({ "seats": 2.6 }), "seats"), 3);
         assert_eq!(read_count(&json!({ "seats": "2" }), "seats"), 0);
@@ -1479,8 +1526,8 @@ mod tests {
         assert_eq!(start_of_next_month(moment), at("2027-01-01T00:00:00Z"));
     }
 
-    #[test]
-    fn no_token_is_ever_printed() -> Result<(), Box<dyn std::error::Error>> {
+    #[tokio::test]
+    async fn no_token_is_ever_printed() -> Result<(), Box<dyn std::error::Error>> {
         let installation = VercelInstallation {
             id: Uuid::nil(),
             installation_id: "icfg_1".to_string(),
@@ -1515,6 +1562,144 @@ mod tests {
             previous_encryption_secret: None,
         };
         assert!(!format!("{billing:?}").contains("the-secret"));
+        Ok(())
+    }
+
+    /// What a [`VercelBilling`] is made of, owned by the test.
+    struct Parts {
+        pool: sqlx::PgPool,
+        adapters: CloudMarketplaceAdapters,
+        plans: SubscriptionPlans,
+        semaphore: Semaphore,
+        cache: LocalCacheBackend,
+        api: VercelMarketplaceApi,
+    }
+
+    impl Parts {
+        fn new(pool: sqlx::PgPool, plans: SubscriptionPlans, semaphore: Semaphore) -> Self {
+            Self {
+                pool,
+                adapters: CloudMarketplaceAdapters::default(),
+                plans,
+                semaphore,
+                cache: LocalCacheBackend::new(8),
+                api: VercelMarketplaceApi::new(reqwest::Client::new()),
+            }
+        }
+
+        /// A database nothing answers at, at once.
+        fn unreached(plans: SubscriptionPlans) -> Result<Self, sqlx::Error> {
+            let pool = sqlx::postgres::PgPoolOptions::new()
+                .acquire_timeout(Duration::from_millis(300))
+                .connect_lazy("postgres://nobody@127.0.0.1:1/none")?;
+            Ok(Self::new(pool, plans, Semaphore::in_process()))
+        }
+
+        fn billing(&self) -> VercelBilling<'_> {
+            VercelBilling {
+                marketplace: CloudMarketplaceBilling {
+                    pool: &self.pool,
+                    adapters: &self.adapters,
+                    plans: &self.plans,
+                    semaphore: &self.semaphore,
+                    cache: &self.cache,
+                },
+                api: &self.api,
+                encryption_secret: "secret",
+                previous_encryption_secret: None,
+            }
+        }
+    }
+
+    fn sold() -> SubscriptionPlans {
+        SubscriptionPlans::from_env([
+            (
+                "SUBSCRIPTION_PLAN_FREE",
+                "Free,price_free,price_free_y,0,0,1,0",
+            ),
+            (
+                "SUBSCRIPTION_PLAN_GROWTH",
+                "Growth,price_growth,price_growth_y,22,220,2,14",
+            ),
+            (
+                "SUBSCRIPTION_PLAN_SCALE",
+                "Scale,price_scale,price_scale_y,49,490,3,14",
+            ),
+        ])
+    }
+
+    fn purchase(plan: Option<&str>, details: Option<Value>) -> MarketplacePurchase {
+        MarketplacePurchase {
+            id: Uuid::nil(),
+            marketplace: CloudMarketplaceKind::Vercel,
+            external_subscription_id: "res_1".to_string(),
+            external_customer_id: Some("icfg_1".to_string()),
+            external_entitlement_id: None,
+            external_offer_id: None,
+            external_plan_id: plan.map(str::to_string),
+            quantity: None,
+            usage_reporting_id: None,
+            status: Some(PurchaseStatus::Active),
+            external_state: None,
+            project_id: None,
+            linked_at: None,
+            is_usage_metered: true,
+            usage_reported_until: None,
+            unreported_usage_in_usd: 0.0,
+            details,
+        }
+    }
+
+    #[tokio::test]
+    async fn reports_are_grouped_by_the_plan_each_was_priced_on(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let hour = |plan_id: &str, quantity: i64| {
+            report(
+                "2026-11-03T10:00:00Z",
+                "2026-11-03T11:00:00Z",
+                quantity,
+                json!({ "planId": plan_id }),
+            )
+        };
+        let parts = Parts::unreached(sold())?;
+        let billing = parts.billing();
+        let named = purchase(Some("scale"), Some(json!({ "name": "Shop" })));
+        let grouped = billing.group_by_plan(
+            &named,
+            vec![
+                hour("price_growth", 5),
+                hour("price_growth_y", 3),
+                hour("price_retired", 2),
+                hour("price_growth", 0),
+            ]
+            .into_iter(),
+        );
+        let plans: Vec<(&str, usize, Option<&str>)> = grouped
+            .iter()
+            .map(|entry| {
+                assert_eq!(entry.resource_name, "Shop");
+                (
+                    entry.vercel_plan_id.as_str(),
+                    entry.reports.len(),
+                    entry.plan.as_ref().map(SubscriptionPlan::name),
+                )
+            })
+            .collect();
+        assert_eq!(
+            plans,
+            [("growth", 2, Some("Growth")), ("scale", 1, Some("Scale"))]
+        );
+        // No plan the report or the purchase names: the cheapest sold, or `free`.
+        let unnamed = purchase(None, None);
+        let grouped = billing.group_by_plan(&unnamed, vec![hour("price_retired", 1)].into_iter());
+        assert_eq!(grouped[0].vercel_plan_id, "free");
+        assert_eq!(grouped[0].resource_name, "OneUptime");
+        let none_sold = Parts::unreached(SubscriptionPlans::default())?;
+        let grouped = none_sold
+            .billing()
+            .group_by_plan(&unnamed, vec![hour("price_retired", 1)].into_iter());
+        assert_eq!(grouped[0].vercel_plan_id, "free");
+        assert_eq!(grouped[0].plan, None);
         Ok(())
     }
 }
