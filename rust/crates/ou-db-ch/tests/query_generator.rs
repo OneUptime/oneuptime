@@ -824,7 +824,10 @@ fn aggregation_intervals_timezones_percentiles_group_by_attrs_and_top_k(
         .statement
         .sql
         .contains("quantile(0.95)(value)"));
-    assert!(bucketed_topk.statement.sql.contains("any(attributes)"));
+    assert!(bucketed_topk
+        .statement
+        .sql
+        .contains("mapUpdate(argMax(__sample_attrs, __sample_time), map("));
     assert!(bucketed_topk.statement.sql.contains("__total_groups"));
     assert!(bucketed_topk.statement.sql.contains("dense_rank() OVER"));
     assert!(bucketed_topk.columns.contains(&"attributes".to_string()));
@@ -1872,7 +1875,7 @@ fn tags_watchlists_json_scopes_and_top_series_at_their_edges(
         ))?
         .statement
         .sql;
-    let order = top.rsplit(") ORDER BY ").next().unwrap_or_default();
+    let order = top.rsplit(" ORDER BY ").next().unwrap_or_default();
     assert!(top.contains("dense_rank()"), "{top}");
     assert!(order.contains(" DESC, {p"), "{top}");
     let by_key = metrics
@@ -1885,7 +1888,7 @@ fn tags_watchlists_json_scopes_and_top_series_at_their_edges(
         ))?
         .statement
         .sql;
-    assert!(by_key.contains(" GROUP BY attributes["), "{by_key}");
+    assert!(by_key.contains(" GROUP BY __attr_grp_0 "), "{by_key}");
     Ok(())
 }
 
