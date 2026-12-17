@@ -107,7 +107,12 @@ pub async fn move_run(
     .execute(pool)
     .await
     .map(|moved| moved.rows_affected() > 0)
-    .map_err(|error| format!("Run {run_id} could not be moved to {}: {error}", to.as_str()))
+    .map_err(|error| {
+        format!(
+            "Run {run_id} could not be moved to {}: {error}",
+            to.as_str()
+        )
+    })
 }
 
 /// A run, as the engine reads it.

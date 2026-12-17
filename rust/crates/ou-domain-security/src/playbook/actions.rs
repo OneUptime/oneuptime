@@ -132,7 +132,10 @@ impl Outcome {
 
 /// A line of `literals` around `values`, each kept as text (`mdText`).
 fn said(literals: &[&str], values: &[&str]) -> MarkdownText {
-    let values: Vec<MarkdownArg<'_>> = values.iter().map(|value| MarkdownArg::Text(value)).collect();
+    let values: Vec<MarkdownArg<'_>> = values
+        .iter()
+        .map(|value| MarkdownArg::Text(value))
+        .collect();
     FeedMarkdown::template(literals, &values)
 }
 
@@ -241,10 +244,9 @@ impl StepContext<'_> {
                 .misc_data_props
                 .insert(AI_ACTOR_KEY.to_string(), json!(true));
         } else {
-            update.misc_data_props.insert(
-                PLAYBOOK_NAME_KEY.to_string(),
-                json!(self.run.playbook_name),
-            );
+            update
+                .misc_data_props
+                .insert(PLAYBOOK_NAME_KEY.to_string(), json!(self.run.playbook_name));
         }
         let cases = table("SecurityCase").map_err(|error| error.to_string())?;
         self.deps
@@ -306,7 +308,10 @@ impl StepContext<'_> {
 
     async fn assign_case(&self) -> Result<Outcome, String> {
         let mut data = Map::new();
-        for (setting, column) in [("userId", "assignedToUserId"), ("teamId", "assignedToTeamId")] {
+        for (setting, column) in [
+            ("userId", "assignedToUserId"),
+            ("teamId", "assignedToTeamId"),
+        ] {
             let id = self.step.text(setting);
             if !id.is_empty() {
                 data.insert(column.to_string(), json!(id));

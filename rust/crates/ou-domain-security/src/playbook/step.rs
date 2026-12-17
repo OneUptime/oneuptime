@@ -114,7 +114,10 @@ mod tests {
             Ok(false)
         );
         let note = json!({ "action": "Add Case Note", "config": { "note": "x" } });
-        assert_eq!(one(note.clone()).map(|step| step.needs_approval()), Ok(false));
+        assert_eq!(
+            one(note.clone()).map(|step| step.needs_approval()),
+            Ok(false)
+        );
         let mut asked = note;
         asked["requiresApproval"] = json!(true);
         assert_eq!(one(asked).map(|step| step.needs_approval()), Ok(true));
@@ -131,7 +134,9 @@ mod tests {
         let stored: Vec<Value> = steps.iter().map(Step::to_json).collect();
         assert_eq!(parse_steps(Some(&json!(stored)))?, steps);
         assert_eq!(
-            parse_steps(Some(&json!([{ "action": "Dance" }]))).err().as_deref(),
+            parse_steps(Some(&json!([{ "action": "Dance" }])))
+                .err()
+                .as_deref(),
             Some("Step 1: \"Dance\" is not an action a playbook can run.")
         );
         Ok(())

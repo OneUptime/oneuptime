@@ -387,13 +387,16 @@ pub fn read_results(value: Option<&Value>, steps: &[Step]) -> Vec<StepResult> {
                 message: read_text(record, "message"),
                 error: read_text(record, "error"),
                 approval: Approval::read(record.get("approval")),
-                targets: record.get("targets").and_then(Value::as_array).map(|targets| {
-                    targets
-                        .iter()
-                        .filter_map(Target::read)
-                        .take(SECURITY_ENTITY_LIMIT)
-                        .collect()
-                }),
+                targets: record
+                    .get("targets")
+                    .and_then(Value::as_array)
+                    .map(|targets| {
+                        targets
+                            .iter()
+                            .filter_map(Target::read)
+                            .take(SECURITY_ENTITY_LIMIT)
+                            .collect()
+                    }),
                 found: record.get("found").and_then(Value::as_bool),
                 ..pending
             }

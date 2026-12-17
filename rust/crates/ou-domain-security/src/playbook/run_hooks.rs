@@ -117,8 +117,11 @@ impl ModelHooks for SecurityPlaybookRunHooks {
         let user_id = create_by.props.user_id.clone();
         let tenant = create_by.props.normalized_tenant_id();
         let data = &mut create_by.data;
-        let case_id =
-            relation_id::read_into_id_column(data, &["securityCaseId", "securityCase"], "Security Case")?;
+        let case_id = relation_id::read_into_id_column(
+            data,
+            &["securityCaseId", "securityCase"],
+            "Security Case",
+        )?;
         let playbook_id = relation_id::read_into_id_column(
             data,
             &["securityPlaybookId", "securityPlaybook"],
@@ -147,7 +150,10 @@ impl ModelHooks for SecurityPlaybookRunHooks {
             ));
         }
         let case = object([("_id", json!(case_id)), ("projectId", json!(project_id))]);
-        if find(ctx, "SecurityCase", case, &["_id"], 1).await?.is_empty() {
+        if find(ctx, "SecurityCase", case, &["_id"], 1)
+            .await?
+            .is_empty()
+        {
             return Err(bad_data("That case does not exist."));
         }
         // One unfinished run of a playbook on a case at a time: a second click on Run, or a

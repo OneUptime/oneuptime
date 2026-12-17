@@ -79,7 +79,10 @@ actions! {
 impl PlaybookAction {
     /// The action a step stores as `name` (`isSecurityPlaybookActionType`).
     pub fn parse(name: &str) -> Option<Self> {
-        Self::ALL.iter().copied().find(|action| action.as_str() == name)
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|action| action.as_str() == name)
     }
 }
 

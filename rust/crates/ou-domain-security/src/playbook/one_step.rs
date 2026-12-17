@@ -12,6 +12,5 @@ pub const TRIGGER_ONEUPTIME_AI: &str = "OneUptime AI";
 
 /// Whether a run is one step of its own (`readOneStepRun`): no playbook's, and a step that can be.
 pub fn is_one_step_run(playbook_id: Option<Uuid>, steps: &[Step]) -> bool {
-    playbook_id.is_none()
-        && matches!(steps, [only] if only.action == PlaybookAction::BlockAddress)
+    playbook_id.is_none() && matches!(steps, [only] if only.action == PlaybookAction::BlockAddress)
 }

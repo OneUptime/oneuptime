@@ -24,7 +24,9 @@ use ou_db_pg::{
 use ou_domain_platform::security_case_notifications::SECURITY_CASE_NOTIFICATION_JOB;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_security::executors::NO_RUN_MESSAGE;
-use ou_domain_security::playbook::engine::{INTERRUPTED_MESSAGE, RECOVER_RUNS_JOB, RUN_PLAYBOOK_JOB};
+use ou_domain_security::playbook::engine::{
+    INTERRUPTED_MESSAGE, RECOVER_RUNS_JOB, RUN_PLAYBOOK_JOB,
+};
 use ou_jobs::PgJobQueue;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -237,7 +239,13 @@ async fn person(pool: &PgPool, project: Uuid, team: Uuid, name: &str) -> TestRes
     Ok(id)
 }
 
-async fn priority(pool: &PgPool, project: Uuid, name: &str, flag: &str, order: i16) -> TestResult<Uuid> {
+async fn priority(
+    pool: &PgPool,
+    project: Uuid,
+    name: &str,
+    flag: &str,
+    order: i16,
+) -> TestResult<Uuid> {
     let id = Uuid::new_v4();
     let sql = format!(
         r#"INSERT INTO "SecurityCasePriority" ("_id", "version", "projectId", "name", "slug", "color", "{flag}", "order", "createdAt", "updatedAt")
@@ -254,7 +262,13 @@ async fn priority(pool: &PgPool, project: Uuid, name: &str, flag: &str, order: i
     Ok(id)
 }
 
-async fn status(pool: &PgPool, project: Uuid, name: &str, flag: &str, order: i16) -> TestResult<Uuid> {
+async fn status(
+    pool: &PgPool,
+    project: Uuid,
+    name: &str,
+    flag: &str,
+    order: i16,
+) -> TestResult<Uuid> {
     let id = Uuid::new_v4();
     let sql = format!(
         r#"INSERT INTO "SecurityCaseStatus" ("_id", "version", "projectId", "name", "slug", "color", "{flag}", "order", "createdAt", "updatedAt")
@@ -436,7 +450,10 @@ impl World {
         record.insert("securityPlaybookId".into(), json!(playbook));
         let table = find_table("SecurityPlaybookRun")
             .ok_or_else(|| DbError::Database("SecurityPlaybookRun".to_string()))?;
-        let created = self.service.create(table, record, &props, Vec::new()).await?;
+        let created = self
+            .service
+            .create(table, record, &props, Vec::new())
+            .await?;
         created
             .record
             .get("_id")
@@ -647,7 +664,10 @@ async fn a_run_takes_its_steps_in_order_and_records_what_each_did() -> TestResul
     for result in results.as_array().into_iter().flatten() {
         assert!(result["startedAt"].is_string() && result["completedAt"].is_string());
     }
-    assert_eq!(results[0]["message"], json!("Set the priority to **High**."));
+    assert_eq!(
+        results[0]["message"],
+        json!("Set the priority to **High**.")
+    );
     assert_eq!(
         results[2]["message"],
         json!("Added 2 tasks for **Ben Ito**.")
@@ -708,7 +728,10 @@ async fn a_run_takes_its_steps_in_order_and_records_what_each_did() -> TestResul
     assert_eq!(w.lines("PlaybookRun").await?.len(), 2);
     // A job that names no run is refused, as Node refused it.
     let refused = w
-        .run(RUN_PLAYBOOK_JOB, json!({ "jobName": RUN_PLAYBOOK_JOB, "data": {} }))
+        .run(
+            RUN_PLAYBOOK_JOB,
+            json!({ "jobName": RUN_PLAYBOOK_JOB, "data": {} }),
+        )
         .await;
     assert!(matches!(refused, Err(HandlerError::Failed(ref why)) if why == NO_RUN_MESSAGE));
     Ok(())
@@ -796,7 +819,9 @@ async fn a_run_is_started_once_at_a_time_and_can_only_be_cancelled() -> TestResu
         .service
         .update_one_by_id(table, run, cancel, None, &props)
         .await;
-    assert!(matches!(twice, Err(DbError::BadData(ref why)) if why == "This run has already finished."));
+    assert!(
+        matches!(twice, Err(DbError::BadData(ref why)) if why == "This run has already finished.")
+    );
     // Finished, the playbook can run on the case again.
     w.start(playbook).await?;
     Ok(())
@@ -813,7 +838,11 @@ async fn a_run_is_started_once_at_a_time_and_can_only_be_cancelled() -> TestResu
 async fn a_step_that_needs_approval_holds_the_run_until_it_is_approved() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let w = world(&pool).await?;
-    let mut contain = step("contain", "Add Case Tasks", json!({ "tasks": ["Isolate db-1"] }));
+    let mut contain = step(
+        "contain",
+        "Add Case Tasks",
+        json!({ "tasks": ["Isolate db-1"] }),
+    );
     contain["requiresApproval"] = json!(true);
     let playbook = w
         .playbook(
@@ -932,7 +961,11 @@ async fn a_failed_step_carries_on_when_it_says_so_and_later_steps_wait_on_its_re
     if_succeeded["runIf"] = json!({ "stepId": "raise", "outcome": "Succeeded" });
     let mut intel_only = step("intel", "Add Case Note", json!({ "note": "Known bad" }));
     intel_only["onlyIfThreatIntelMatched"] = json!(true);
-    let mut stop = step("stop", "Stop Run", json!({ "reason": "Nothing more to do." }));
+    let mut stop = step(
+        "stop",
+        "Stop Run",
+        json!({ "reason": "Nothing more to do." }),
+    );
     stop["runIf"] = json!({ "stepId": "failed", "outcome": "Succeeded" });
     let playbook = w
         .playbook(
@@ -954,7 +987,14 @@ async fn a_failed_step_carries_on_when_it_says_so_and_later_steps_wait_on_its_re
     assert_eq!((status.as_str(), index, error), ("Succeeded", 6, None));
     assert_eq!(
         w.step_statuses(run).await?,
-        ["Failed", "Succeeded", "Skipped", "Skipped", "Succeeded", "Skipped"]
+        [
+            "Failed",
+            "Succeeded",
+            "Skipped",
+            "Skipped",
+            "Succeeded",
+            "Skipped"
+        ]
     );
     assert_eq!(
         results[0]["error"],
@@ -996,7 +1036,11 @@ async fn a_step_that_fails_ends_the_run_and_one_this_server_does_not_take_says_s
             "Block",
             json!([
                 step("note", "Add Case Note", json!({ "note": "Blocking" })),
-                step("block", "Block Address", json!({ "blockAction": "Block", "duration": "OneDay" })),
+                step(
+                    "block",
+                    "Block Address",
+                    json!({ "blockAction": "Block", "duration": "OneDay" })
+                ),
                 step("after", "Add Case Note", json!({ "note": "Blocked" })),
             ]),
         )
@@ -1033,7 +1077,9 @@ async fn a_step_that_fails_ends_the_run_and_one_this_server_does_not_take_says_s
         failed.0,
         "❌ Playbook **Block** stopped: step 2 (Block the address) failed."
     );
-    assert!(failed.1.is_some_and(|details| details.contains("does not take the step")));
+    assert!(failed
+        .1
+        .is_some_and(|details| details.contains("does not take the step")));
     assert_eq!(failed.2, "#ef4444");
     Ok(())
 }
@@ -1078,15 +1124,21 @@ async fn the_recovery_pass_queues_lost_runs_again_and_fails_the_ones_a_worker_le
         .await?;
     }
 
-    w.run(RECOVER_RUNS_JOB, json!({ "jobName": RECOVER_RUNS_JOB, "isScheduledRun": true }))
-        .await?;
+    w.run(
+        RECOVER_RUNS_JOB,
+        json!({ "jobName": RECOVER_RUNS_JOB, "isScheduledRun": true }),
+    )
+    .await?;
 
     // The lost run is queued again, and not once more by the next pass.
     let jobs = w.queued(RUN_PLAYBOOK_JOB).await?;
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0]["data"]["runId"], json!(runs[0].to_string()));
-    w.run(RECOVER_RUNS_JOB, json!({ "jobName": RECOVER_RUNS_JOB, "isScheduledRun": true }))
-        .await?;
+    w.run(
+        RECOVER_RUNS_JOB,
+        json!({ "jobName": RECOVER_RUNS_JOB, "isScheduledRun": true }),
+    )
+    .await?;
     assert!(w.queued(RUN_PLAYBOOK_JOB).await?.is_empty());
 
     let mut statuses = Vec::new();
@@ -1095,7 +1147,13 @@ async fn the_recovery_pass_queues_lost_runs_again_and_fails_the_ones_a_worker_le
     }
     assert_eq!(
         statuses,
-        ["Queued", "Queued", "Failed", "Running", "Waiting for Approval"]
+        [
+            "Queued",
+            "Queued",
+            "Failed",
+            "Running",
+            "Waiting for Approval"
+        ]
     );
     let (_, _, _, error) = w.run_row(runs[2]).await?;
     assert_eq!(error.as_deref(), Some(INTERRUPTED_MESSAGE));

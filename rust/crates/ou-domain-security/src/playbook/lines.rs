@@ -149,10 +149,19 @@ pub fn approval_requested(step: StepName<'_>, targets: &[String]) -> MarkdownTex
     let on = if targets.is_empty() {
         MarkdownText::default()
     } else {
-        line(&[" on ", ""], &[MarkdownArg::Markdown(&value_list(targets))])
+        line(
+            &[" on ", ""],
+            &[MarkdownArg::Markdown(&value_list(targets))],
+        )
     };
     line(
-        &["⏸️ Playbook **", "** is waiting for approval to run step ", " (", ")", "."],
+        &[
+            "⏸️ Playbook **",
+            "** is waiting for approval to run step ",
+            " (",
+            ")",
+            ".",
+        ],
         &[
             text(step.playbook),
             text(&step.number.to_string()),

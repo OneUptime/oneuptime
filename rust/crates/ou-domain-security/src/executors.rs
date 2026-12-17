@@ -16,9 +16,8 @@ pub const NO_RUN_MESSAGE: &str = "A valid security playbook run ID is required."
 
 /// Registers the jobs, over those of the same name registered before.
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
-    let executor: Arc<dyn DomainJobExecutor> = Arc::new(SecurityResponseExecutor {
-        deps: deps.clone(),
-    });
+    let executor: Arc<dyn DomainJobExecutor> =
+        Arc::new(SecurityResponseExecutor { deps: deps.clone() });
     for job in [RUN_PLAYBOOK_JOB, RECOVER_RUNS_JOB] {
         registry.register_job(job, Arc::clone(&executor));
     }
