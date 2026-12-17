@@ -18,18 +18,28 @@
 //! - **Mattermost**: by handle, then by display name, in the team named, else the default team
 //!   and the bot's other ones.
 //! - **Matrix**: by room id, alias or name among the rooms the bot is in.
+//!
+//! What the bot does with a channel beside posting in it - opening one, inviting people, its
+//! topic, editing a message, archiving it - is in [`channels`].
+
+mod channels;
+
+pub use channels::{ChannelRefused, ChannelTopic, MessageNotUpdated, MessagePlace, NewChannel};
 
 use chrono::Utc;
-use ou_db_pg::workspace_messaging::WorkspaceType;
+use ou_db_pg::workspace_messaging::{WorkspaceMention, WorkspaceType};
 use ou_db_pg::PgService;
 use ou_http_kit::{trusting_process_roots, SsrfPolicy};
 use ou_markdown::{
-    FeedMarkdown, MarkdownArg, MicrosoftTeamsMessageSize, SLACK_MAX_BLOCKS_PER_MESSAGE,
+    fit_text_to_length, is_teams_inline_image_supported, neutralize_chat_control_sequences,
+    ChatInlineImages, ChatMarkdownPiece, FeedMarkdown, MarkdownArg, MicrosoftTeamsMessageSize,
+    SLACK_MAX_BLOCKS_PER_MESSAGE, TEAMS_MAX_IMAGES_PER_CARD, TEAMS_MAX_IMAGE_BYTES_PER_CARD,
 };
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use reqwest::{redirect, Client, Method};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,8 +47,11 @@ use uuid::Uuid;
 
 use crate::blocked_projects::not_sent_reason;
 use crate::custom_channel::webhook_ssrf_policy_from_process_env;
+use crate::matrix_markdown::{matrix_content, MatrixPiece};
+use crate::mattermost_text::message_text;
 use crate::slack::{
-    slack_blocks_of_long_message, BuiltSlackBlocks, SlackBlockInput, SlackClient, SlackError,
+    markdown_to_slack_mrkdwn, slack_blocks_of_long_message, BuiltSlackBlocks, SlackBlockInput,
+    SlackButton, SlackClient, SlackError, SlackReply,
 };
 use crate::teams::{
     validate_graph_next_link, MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsError,
@@ -76,6 +89,9 @@ const MATTERMOST_MAX_CHANNEL_PAGES: usize = 50;
 /// (`MICROSOFT_TEAMS_INSTALL_READ_PERMISSION`).
 const MICROSOFT_TEAMS_INSTALL_READ_PERMISSION: &str = "TeamsAppInstallation.ReadForTeam.All";
 
+/// The most of a Mattermost attachment's text a notification shows (`NOTIFICATION_TEXT_MAX_LENGTH`).
+const MATTERMOST_NOTIFICATION_TEXT_MAX_LENGTH: usize = 300;
+
 /// `encodeURIComponent`'s set.
 const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
@@ -99,8 +115,28 @@ pub enum PostBlock {
     Header(String),
     /// Markdown (`WorkspacePayloadMarkdown`).
     Markdown(String),
+    /// Markdown in small, muted text (`WorkspacePayloadContext`).
+    Context(String),
+    /// Buttons, side by side (`WorkspacePayloadButtons`).
+    Buttons(Vec<PostButton>),
     /// A line between two pieces (`WorkspacePayloadDivider`).
     Divider,
+}
+
+/// A button under a message (`WorkspaceMessagePayloadButton`): it opens `url`, or asks this
+/// server for `action_id` on `value`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostButton {
+    /// What it says.
+    pub title: String,
+    /// What a press of it asks for.
+    pub action_id: String,
+    /// What it asks for that about.
+    pub value: String,
+    /// The page it opens instead.
+    pub url: Option<String>,
+    /// Whether it is the next thing to press.
+    pub is_primary: bool,
 }
 
 /// A message, and where it goes (`WorkspaceMessagePayload`).
@@ -121,17 +157,61 @@ pub struct BotPost<'a> {
     pub blocks: &'a [PostBlock],
     /// What a notification shows of it.
     pub text: Option<&'a str>,
+    /// The people its Markdown mentions, as the workspace spells each: anybody else a text names
+    /// is told nothing, whatever a person typed in it.
+    pub mentions: &'a [WorkspaceMention],
+    /// The message it answers in a channel, by the channel's id: it is posted in that thread.
+    pub threads: Option<&'a HashMap<String, String>>,
+    /// Whether a post in a thread is shown in the channel too, where the workspace can.
+    pub is_broadcast: bool,
+    /// Channels it is not posted in, whatever names them.
+    pub except_channel_ids: &'a [String],
+}
+
+impl<'a> BotPost<'a> {
+    /// `blocks` in a workspace, nowhere yet.
+    pub fn new(workspace_type: WorkspaceType, blocks: &'a [PostBlock]) -> Self {
+        Self {
+            workspace_type,
+            channel_names: &[],
+            channel_ids: &[],
+            chat_ids: &[],
+            team_id: None,
+            blocks,
+            text: None,
+            mentions: &[],
+            threads: None,
+            is_broadcast: false,
+            except_channel_ids: &[],
+        }
+    }
+
+    /// The message it answers in a channel.
+    fn thread_in(&self, channel_id: &str) -> Option<&'a str> {
+        self.threads?.get(channel_id).map(String::as_str)
+    }
+
+    fn goes_to(&self, channel: &Channel) -> bool {
+        !self.except_channel_ids.contains(&channel.id)
+    }
 }
 
 /// A message posted in a channel (`WorkspaceThread`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PostedThread {
     /// The channel's id.
     pub channel_id: String,
     /// Its name.
     pub channel_name: String,
-    /// The message: Slack's `ts`, Teams' activity, Mattermost's post, Matrix's event.
+    /// The message: Slack's `ts`, Teams' activity, Mattermost's post, Matrix's event. The last
+    /// part of one posted in several.
     pub thread_id: String,
+    /// The first part of one posted in several.
+    pub first_thread_id: Option<String>,
+    /// The team the channel is in, when the workspace said.
+    pub team_id: Option<String>,
+    /// Whether the thread it answers was gone, and it was posted in the channel itself.
+    pub is_thread_gone: bool,
 }
 
 /// A channel a message was not posted in, and why.
@@ -164,6 +244,20 @@ impl BotPostResponse {
         }
     }
 
+    /// What stopped a post as a whole, as its first destination's error.
+    fn failed(post: &BotPost<'_>, error: String) -> Self {
+        let id = post.channel_ids.first().or(post.chat_ids.first());
+        let name = post
+            .channel_ids
+            .first()
+            .or(post.channel_names.first())
+            .or(post.chat_ids.first());
+        let text = |text: Option<&String>| text.cloned().unwrap_or_default();
+        let mut response = Self::default();
+        response.error(&text(id), &text(name), error);
+        response
+    }
+
     fn error(&mut self, channel_id: &str, channel_name: &str, error: String) {
         self.errors.push(ChannelPostError {
             channel_id: channel_id.to_string(),
@@ -172,12 +266,52 @@ impl BotPostResponse {
         });
     }
 
-    fn posted(&mut self, channel_id: &str, channel_name: &str, thread_id: String) {
+    fn posted(&mut self, channel: &Channel, parts: &PostedParts, is_thread_gone: bool) {
         self.threads.push(PostedThread {
-            channel_id: channel_id.to_string(),
-            channel_name: channel_name.to_string(),
-            thread_id,
+            channel_id: channel.id.clone(),
+            channel_name: channel.name.clone(),
+            thread_id: parts.last.clone(),
+            first_thread_id: parts.first.clone().filter(|first| *first != parts.last),
+            team_id: channel.team_id.clone(),
+            is_thread_gone,
         });
+    }
+}
+
+/// A card, with the images its text holds and with their alt text in their place.
+struct TeamsCard {
+    shown: Value,
+    without_images: Value,
+}
+
+/// The conversation of a thread of a Microsoft Teams channel.
+fn teams_thread_of(channel_id: &str, root: &str) -> String {
+    format!("{channel_id};messageid={root}")
+}
+
+/// Whether Microsoft Teams has no such message any more (`isMessageGoneError`).
+fn is_teams_message_gone(error: &TeamsError) -> bool {
+    matches!(
+        error,
+        TeamsError::Api { status_code, code, .. }
+            if *status_code == 404
+                || matches!(code.as_deref(), Some("NotFound" | "ActivityNotFoundInConversation"))
+    )
+}
+
+/// The messages one post went out as: one, or the parts of a long one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct PostedParts {
+    first: Option<String>,
+    last: String,
+}
+
+impl PostedParts {
+    fn add(&mut self, message_id: String) {
+        if self.first.is_none() {
+            self.first = Some(message_id.clone());
+        }
+        self.last = message_id;
     }
 }
 
@@ -188,7 +322,7 @@ struct Channel {
     name: String,
     /// The Slack workspace, the Microsoft Teams or the Mattermost team it is in, when known.
     team_id: Option<String>,
-    /// Microsoft Teams' `standard`, `private` or `shared`.
+    /// Microsoft Teams' `standard`, `private` or `shared`, Mattermost's `O` or `P`.
     membership_type: Option<String>,
 }
 
@@ -225,39 +359,125 @@ pub fn cannot_post_as_bot_reason(workspace_type: WorkspaceType, is_connected: bo
     }
 }
 
-/// A message as a Microsoft Teams card (`buildAdaptiveCardFromMessageBlocks`): its title and
-/// its Markdown; a divider is not drawn. A card over what Teams takes has its longest texts
-/// cut to fit.
+/// A message as a Microsoft Teams card (`buildAdaptiveCardFromMessageBlocks`): its title, its
+/// Markdown and its buttons; a divider is not drawn. A card over what Teams takes has its longest
+/// texts cut to fit.
 pub fn teams_card_of(blocks: &[PostBlock]) -> Value {
-    let body: Vec<Value> = blocks
-        .iter()
-        .filter_map(|block| match block {
-            PostBlock::Header(text) => Some(json!({
+    teams_card(blocks, &[], false)
+}
+
+/// [`teams_card_of`], with who its text mentions, and the images its Markdown holds shown in it
+/// or as their alt text.
+fn teams_card(blocks: &[PostBlock], mentions: &[WorkspaceMention], shows_images: bool) -> Value {
+    let text_block =
+        |text: &str| json!({ "type": "TextBlock", "text": text, "wrap": true, "markdown": true });
+    let mut body: Vec<Value> = Vec::new();
+    let mut actions: Vec<Value> = Vec::new();
+    let mut images = (0usize, 0usize);
+    for block in blocks {
+        match block {
+            PostBlock::Header(text) => body.push(json!({
                 "type": "TextBlock",
                 "text": text,
                 "size": "Large",
                 "weight": "Bolder"
             })),
-            PostBlock::Markdown(text) => Some(json!({
-                "type": "TextBlock",
-                "text": text,
-                "wrap": true,
-                "markdown": true
-            })),
-            PostBlock::Divider => None,
-        })
-        .collect();
-    let card = json!({
+            PostBlock::Markdown(text) if shows_images => {
+                for piece in ChatInlineImages::split(text).pieces {
+                    match piece {
+                        ChatMarkdownPiece::Markdown(text) => body.push(text_block(&text)),
+                        ChatMarkdownPiece::Image(shown)
+                            if is_teams_inline_image_supported(&shown.image)
+                                && images.0 < TEAMS_MAX_IMAGES_PER_CARD
+                                && images.1.saturating_add(shown.image.byte_length)
+                                    <= TEAMS_MAX_IMAGE_BYTES_PER_CARD =>
+                        {
+                            images.0 += 1;
+                            images.1 += shown.image.byte_length;
+                            body.push(json!({
+                                "type": "Image",
+                                "url": shown.image.data_uri,
+                                "altText": if shown.alt_text.is_empty() { "Image" } else { &shown.alt_text },
+                                "msTeams": { "allowExpand": true }
+                            }));
+                        }
+                        ChatMarkdownPiece::Image(shown) => {
+                            if !shown.fallback_markdown.is_empty() {
+                                body.push(text_block(&shown.fallback_markdown));
+                            }
+                        }
+                    }
+                }
+            }
+            PostBlock::Markdown(text) => body.push(text_block(&ChatInlineImages::to_text(text))),
+            PostBlock::Context(text) => {
+                let mut small = text_block(text);
+                small["isSubtle"] = json!(true);
+                small["size"] = json!("Small");
+                small["spacing"] = json!("Medium");
+                body.push(small);
+            }
+            PostBlock::Buttons(buttons) => actions.extend(buttons.iter().map(teams_action)),
+            PostBlock::Divider => {}
+        }
+    }
+    let mut card = json!({
         "type": "AdaptiveCard",
         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
         "version": "1.5",
         "body": body,
-        "actions": []
+        "actions": actions
     });
+    let entities = teams_mentions(&card, mentions);
+    if !entities.is_empty() {
+        card["msteams"] = json!({ "entities": entities });
+    }
     MicrosoftTeamsMessageSize::fit_adaptive_card(&card, TEAMS_CARD_BUDGET_IN_BYTES)
 }
 
-/// A message as one Markdown text, for Mattermost and Matrix (`MattermostUtil.toPost`).
+/// A button of a card (`getButtonBlock`).
+fn teams_action(button: &PostButton) -> Value {
+    let mut action = match &button.url {
+        Some(url) => json!({ "type": "Action.OpenUrl", "title": button.title, "url": url }),
+        None => json!({
+            "type": "Action.Submit",
+            "title": button.title,
+            "data": { "action": button.action_id, "actionValue": button.value }
+        }),
+    };
+    if button.is_primary {
+        action["style"] = json!("positive");
+    }
+    action
+}
+
+/// The people a card's texts mention, for Teams to tell them (`getMicrosoftTeamsEntities`).
+fn teams_mentions(card: &Value, mentions: &[WorkspaceMention]) -> Vec<Value> {
+    let mut entities: Vec<Value> = Vec::new();
+    for mention in mentions {
+        let is_said = card["body"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|element| {
+                element["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(&mention.text))
+            });
+        let is_listed = entities.iter().any(|entity| entity["text"] == mention.text);
+        if is_said && !is_listed {
+            entities.push(json!({
+                "type": "mention",
+                "text": mention.text,
+                "mentioned": { "id": mention.workspace_user_id, "name": mention.name }
+            }));
+        }
+    }
+    entities
+}
+
+/// A message as one Markdown text, for Mattermost (`MattermostUtil.toPost`). Its buttons are not
+/// in it.
 pub fn markdown_of(blocks: &[PostBlock]) -> String {
     blocks
         .iter()
@@ -265,12 +485,127 @@ pub fn markdown_of(blocks: &[PostBlock]) -> String {
             PostBlock::Header(text) => {
                 FeedMarkdown::template(&["#### ", ""], &[MarkdownArg::Text(text)]).into_string()
             }
-            PostBlock::Markdown(text) => text.clone(),
+            PostBlock::Markdown(text) | PostBlock::Context(text) => ChatInlineImages::to_text(text),
+            PostBlock::Buttons(_) => String::new(),
             PostBlock::Divider => "---".to_string(),
         })
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+/// The pages a message's buttons open, with what each is titled.
+fn links_of(blocks: &[PostBlock]) -> Vec<(&str, &str)> {
+    blocks
+        .iter()
+        .filter_map(|block| match block {
+            PostBlock::Buttons(buttons) => Some(buttons),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|button| Some((button.title.as_str(), button.url.as_deref()?)))
+        .collect()
+}
+
+/// A message as a Mattermost post says it (`MattermostUtil.toPost`): its text, and its links in an
+/// attachment under it.
+fn mattermost_post(
+    blocks: &[PostBlock],
+    mentions: &[WorkspaceMention],
+    text: Option<&str>,
+) -> Value {
+    let mut message = message_text(&markdown_of(blocks), mentions);
+    if message.trim().is_empty() {
+        message = message_text(text.unwrap_or_default(), &[]);
+    }
+    let mut post = json!({ "message": message });
+    let links: Vec<String> = links_of(blocks)
+        .into_iter()
+        .map(|(title, url)| {
+            FeedMarkdown::template(
+                &["[", "](", ")"],
+                &[MarkdownArg::Text(title), MarkdownArg::Text(url)],
+            )
+            .into_string()
+        })
+        .collect();
+    if !links.is_empty() {
+        post["props"] = json!({
+            "attachments": [{
+                "fallback": fit_text_to_length(
+                    text.unwrap_or("OneUptime").trim(),
+                    MATTERMOST_NOTIFICATION_TEXT_MAX_LENGTH,
+                    "…",
+                ),
+                "text": message_text(&links.join(" · "), &[]),
+            }]
+        });
+    }
+    post
+}
+
+/// A message as a Matrix event says it (`MatrixUtil.toMatrixEventBody`).
+fn matrix_message(
+    blocks: &[PostBlock],
+    mentions: &[WorkspaceMention],
+    text: Option<&str>,
+) -> Value {
+    let pieces: Vec<MatrixPiece<'_>> = blocks
+        .iter()
+        .map(|block| match block {
+            PostBlock::Header(text) => MatrixPiece::Header(text),
+            PostBlock::Markdown(text) => MatrixPiece::Markdown(text),
+            PostBlock::Context(text) => MatrixPiece::Markdown(text),
+            PostBlock::Buttons(_) => MatrixPiece::Links(links_of(std::slice::from_ref(block))),
+            PostBlock::Divider => MatrixPiece::Divider,
+        })
+        .collect();
+    matrix_content(&pieces, mentions, text)
+}
+
+/// Markdown with the words that tell a whole Slack channel something broken, whoever typed them:
+/// only the people the message mentions on purpose are told (`neutralizeChatControlSequences`).
+fn with_mentions_only(markdown: &str, mentions: &[WorkspaceMention]) -> String {
+    let Some((mention, others)) = mentions.split_first() else {
+        return neutralize_chat_control_sequences(markdown);
+    };
+    if mention.text.is_empty() {
+        return with_mentions_only(markdown, others);
+    }
+    markdown
+        .split(mention.text.as_str())
+        .map(|between| with_mentions_only(between, others))
+        .collect::<Vec<_>>()
+        .join(&mention.text)
+}
+
+/// A message's blocks, as the Slack builder takes them.
+fn slack_inputs(blocks: &[PostBlock], mentions: &[WorkspaceMention]) -> Vec<SlackBlockInput> {
+    blocks
+        .iter()
+        .map(|block| match block {
+            PostBlock::Header(text) => SlackBlockInput::Header(text.clone()),
+            PostBlock::Markdown(text) => {
+                SlackBlockInput::Markdown(with_mentions_only(text, mentions))
+            }
+            PostBlock::Context(text) => SlackBlockInput::Context(vec![markdown_to_slack_mrkdwn(
+                &with_mentions_only(text, mentions),
+            )]),
+            PostBlock::Buttons(buttons) => SlackBlockInput::Buttons(
+                buttons
+                    .iter()
+                    .map(|button| SlackButton {
+                        title: button.title.clone(),
+                        action_id: button.action_id.clone(),
+                        value: Some(button.value.clone()),
+                        url: button.url.clone(),
+                        style: button.is_primary.then(|| "primary".to_string()),
+                    })
+                    .collect(),
+            ),
+            PostBlock::Divider => SlackBlockInput::Divider,
+        })
+        .collect()
 }
 
 /// A Mattermost id: 26 lowercase letters and digits (`isMattermostId`).
@@ -290,12 +625,32 @@ fn is_mattermost_channel_name(value: &str) -> bool {
         })
 }
 
-/// Why a call to a Mattermost or Matrix server failed: its status, when it answered, and the
-/// words a person reads.
+/// Why a call to a Mattermost or Matrix server failed: its status and the error it named, when it
+/// answered, and the words a person reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ServerError {
     status: Option<u16>,
+    /// Mattermost's error id, Matrix's `errcode`.
+    code: String,
     message: String,
+}
+
+impl ServerError {
+    /// Whether the server has no such post or event (`isMessageGoneError`).
+    fn is_gone(&self) -> bool {
+        self.status == Some(404) || self.code == "M_NOT_FOUND"
+    }
+
+    /// Whether the post a Mattermost post answers is gone (`isThreadRootNotFoundError`).
+    fn is_thread_gone(&self) -> bool {
+        self.is_gone()
+            || matches!(
+                self.code.as_str(),
+                "api.post.create_post.root_id.app_error"
+                    | "store.sql_post.get.app_error"
+                    | "model.post.is_valid.root_id.app_error"
+            )
+    }
 }
 
 /// A project's Mattermost server, as its connection names it.
@@ -380,6 +735,16 @@ impl WorkspaceBotPosts {
         self
     }
 
+    /// The Slack client posted through.
+    pub fn slack_client(&self) -> &SlackClient {
+        &self.slack
+    }
+
+    /// The Microsoft Teams client posted through.
+    pub fn teams_client(&self) -> &MicrosoftTeamsClient {
+        &self.teams
+    }
+
     /// Whether a master admin blocked the project (`BlockedProjectNotifications.isBlocked`);
     /// not blocked when that cannot be told.
     pub async fn is_project_blocked(&self, project_id: Uuid) -> bool {
@@ -417,24 +782,6 @@ impl WorkspaceBotPosts {
         if self.is_project_blocked(project_id).await {
             return BotPostResponse::not_sent(not_sent_reason("Workspace message"));
         }
-        let failed = |error: String| {
-            let destination = post
-                .channel_ids
-                .first()
-                .or_else(|| post.channel_names.first())
-                .or_else(|| post.chat_ids.first())
-                .cloned()
-                .unwrap_or_default();
-            let id = post
-                .channel_ids
-                .first()
-                .or_else(|| post.chat_ids.first())
-                .cloned()
-                .unwrap_or_default();
-            let mut response = BotPostResponse::default();
-            response.error(&id, &destination, error);
-            response
-        };
         let auth = match self.project_auth(project_id, post.workspace_type).await {
             Ok(Some(auth)) => auth,
             Ok(None) => {
@@ -443,8 +790,18 @@ impl WorkspaceBotPosts {
                     false,
                 ))
             }
-            Err(err) => return failed(err),
+            Err(err) => return BotPostResponse::failed(post, err),
         };
+        self.post_as(project_id, &auth, post).await
+    }
+
+    /// [`Self::post`], through a connection already read, of a project that is not blocked.
+    pub(crate) async fn post_as(
+        &self,
+        project_id: Uuid,
+        auth: &ProjectAuth,
+        post: &BotPost<'_>,
+    ) -> BotPostResponse {
         let has_bot = post.workspace_type != WorkspaceType::Slack
             || auth
                 .misc_data
@@ -455,12 +812,12 @@ impl WorkspaceBotPosts {
             return BotPostResponse::not_sent(cannot_post_as_bot_reason(post.workspace_type, true));
         }
         let posted = match post.workspace_type {
-            WorkspaceType::Slack => self.post_in_slack(&auth, post).await,
-            WorkspaceType::MicrosoftTeams => self.post_in_teams(project_id, &auth, post).await,
-            WorkspaceType::Mattermost => self.post_in_mattermost(&auth, post).await,
-            WorkspaceType::Matrix => self.post_in_matrix(&auth, post).await,
+            WorkspaceType::Slack => self.post_in_slack(auth, post).await,
+            WorkspaceType::MicrosoftTeams => self.post_in_teams(project_id, auth, post).await,
+            WorkspaceType::Mattermost => self.post_in_mattermost(auth, post).await,
+            WorkspaceType::Matrix => self.post_in_matrix(auth, post).await,
         };
-        posted.unwrap_or_else(failed)
+        posted.unwrap_or_else(|error| BotPostResponse::failed(post, error))
     }
 
     /// Whether a channel of that name is there for the project's bot (`doesChannelExist`), or
@@ -537,16 +894,19 @@ impl WorkspaceBotPosts {
                 },
             );
         }
-        let inputs: Vec<SlackBlockInput> = post
-            .blocks
-            .iter()
-            .map(|block| match block {
-                PostBlock::Header(text) => SlackBlockInput::Header(text.clone()),
-                PostBlock::Markdown(text) => SlackBlockInput::Markdown(text.clone()),
-                PostBlock::Divider => SlackBlockInput::Divider,
-            })
-            .collect();
-        let blocks = slack_blocks_of_long_message(&inputs);
+        channels.retain(|channel| post.goes_to(channel));
+        let inputs = slack_inputs(post.blocks, post.mentions);
+        let without_images = slack_blocks_of_long_message(&inputs, &HashMap::new());
+        let images = if channels.is_empty() {
+            HashMap::new()
+        } else {
+            self.upload_slack_images(token, post.blocks).await
+        };
+        let blocks = if images.is_empty() {
+            without_images.clone()
+        } else {
+            slack_blocks_of_long_message(&inputs, &images)
+        };
         let bot_user_id = auth
             .misc_data
             .get("botUserId")
@@ -554,10 +914,16 @@ impl WorkspaceBotPosts {
             .unwrap_or_default();
         for channel in channels {
             match self
-                .post_slack_blocks(token, bot_user_id, &channel, &blocks, post.text)
+                .post_slack_blocks(token, bot_user_id, &channel, &blocks, &without_images, post)
                 .await
             {
-                Ok((channel_id, ts)) => response.posted(&channel_id, &channel.name, ts),
+                Ok((channel_id, parts, is_thread_gone)) => {
+                    let posted_in = Channel {
+                        id: channel_id,
+                        ..channel
+                    };
+                    response.posted(&posted_in, &parts, is_thread_gone);
+                }
                 Err(err) => {
                     let team_id = channel.team_id.as_deref().or(post.team_id);
                     let is_not_added = matches!(
@@ -575,39 +941,90 @@ impl WorkspaceBotPosts {
         Ok(response)
     }
 
+    /// Gives Slack the images a message's Markdown holds, for its blocks to show: the file of each,
+    /// by its data. One Slack does not take is its alt text.
+    async fn upload_slack_images(
+        &self,
+        token: &str,
+        blocks: &[PostBlock],
+    ) -> HashMap<String, String> {
+        let images: Vec<ChatMarkdownPiece> = blocks
+            .iter()
+            .filter_map(|block| match block {
+                PostBlock::Markdown(text) => Some(ChatInlineImages::split(text).pieces),
+                _ => None,
+            })
+            .flatten()
+            .filter(|piece| matches!(piece, ChatMarkdownPiece::Image(_)))
+            .collect();
+        if images.is_empty() {
+            return HashMap::new();
+        }
+        let images: Vec<_> = images
+            .iter()
+            .filter_map(|piece| match piece {
+                ChatMarkdownPiece::Image(shown) => Some((&shown.image, shown.alt_text.as_str())),
+                ChatMarkdownPiece::Markdown(_) => None,
+            })
+            .collect();
+        self.slack.upload_inline_images(token, &images).await
+    }
+
     /// Posts blocks in a channel, joining it first when the bot is not in it: in one message,
-    /// or in several of 50 blocks. The channel Slack posted in, and the last message.
+    /// or in several of 50 blocks; in the thread the post answers there, or in the channel itself
+    /// when that is gone. The channel Slack posted in, its messages, and whether the thread was
+    /// gone.
     async fn post_slack_blocks(
         &self,
         token: &str,
         bot_user_id: &str,
         channel: &Channel,
         blocks: &[Value],
-        text: Option<&str>,
-    ) -> Result<(String, String), SlackError> {
+        without_images: &[Value],
+        post: &BotPost<'_>,
+    ) -> Result<(String, PostedParts, bool), SlackError> {
         if !self
             .is_in_slack_channel(token, &channel.id, bot_user_id)
             .await?
         {
             self.slack.conversations_join(token, &channel.id).await?;
         }
-        let mut last = (channel.id.clone(), String::new());
+        let mut posted_in = channel.id.clone();
+        let mut parts = PostedParts::default();
+        let mut thread = post.thread_in(&channel.id);
+        let mut is_thread_gone = false;
         let mut chunks: Vec<&[Value]> = blocks.chunks(SLACK_MAX_BLOCKS_PER_MESSAGE).collect();
         if chunks.is_empty() {
             chunks.push(&[]);
         }
-        for chunk in chunks {
+        let is_one = chunks.len() == 1 && without_images.len() <= SLACK_MAX_BLOCKS_PER_MESSAGE;
+        for (at, chunk) in chunks.into_iter().enumerate() {
             let built = BuiltSlackBlocks {
                 blocks: chunk.to_vec(),
-                blocks_without_images: chunk.to_vec(),
+                blocks_without_images: if is_one { without_images } else { chunk }.to_vec(),
             };
+            let reply = thread.map(|ts| SlackReply {
+                ts,
+                is_broadcast: post.is_broadcast && at == 0,
+            });
             let posted = self
                 .slack
-                .chat_post_message(token, &channel.id, text.unwrap_or_default(), &built, None)
+                .chat_post(
+                    token,
+                    &channel.id,
+                    post.text.unwrap_or_default(),
+                    &built,
+                    reply,
+                )
                 .await?;
-            last = (posted.channel, posted.ts);
+            if posted.retried_without_thread {
+                is_thread_gone = true;
+                thread = None;
+            }
+            posted_in = posted.channel;
+            parts.add(posted.ts);
         }
-        Ok(last)
+        Ok((posted_in, parts, is_thread_gone))
     }
 
     /// Whether somebody is in a Slack channel (`isUserInChannel`).
@@ -746,14 +1163,19 @@ impl WorkspaceBotPosts {
                     .await,
             );
         }
-        let cards: Vec<Value> = if post.blocks.is_empty() {
-            vec![teams_card_of(&[])]
+        channels.retain(|channel| post.goes_to(channel));
+        let chunks: Vec<&[PostBlock]> = if post.blocks.is_empty() {
+            vec![&[]]
         } else {
-            post.blocks
-                .chunks(TEAMS_MAX_BLOCKS_PER_CARD)
-                .map(teams_card_of)
-                .collect()
+            post.blocks.chunks(TEAMS_MAX_BLOCKS_PER_CARD).collect()
         };
+        let cards: Vec<TeamsCard> = chunks
+            .into_iter()
+            .map(|blocks| TeamsCard {
+                shown: teams_card(blocks, post.mentions, true),
+                without_images: teams_card(blocks, post.mentions, false),
+            })
+            .collect();
         for channel in channels {
             let posted = self
                 .post_cards_in_teams_channel(
@@ -762,15 +1184,18 @@ impl WorkspaceBotPosts {
                     team_id.unwrap_or_default(),
                     &channel,
                     &cards,
-                    post.text,
+                    post,
                 )
                 .await;
             match posted {
-                Ok(thread_id) => response.posted(&channel.id, &channel.name, thread_id),
+                Ok((parts, is_thread_gone)) => response.posted(&channel, &parts, is_thread_gone),
                 Err(reason) => response.error(&channel.id, &channel.name, reason),
             }
         }
         for chat_id in post.chat_ids {
+            if post.except_channel_ids.contains(chat_id) {
+                continue;
+            }
             let name = chat_of(&auth.misc_data, chat_id)
                 .and_then(|chat| chat.get("name"))
                 .and_then(Value::as_str)
@@ -781,7 +1206,7 @@ impl WorkspaceBotPosts {
                 .post_cards_in_teams_chat(auth, chat_id, &cards, post.text)
                 .await
             {
-                Ok(thread_id) => response.posted(chat_id, &name, thread_id),
+                Ok(parts) => response.posted(&Channel::new(chat_id, &name), &parts, false),
                 Err(reason) => response.error(chat_id, &name, reason),
             }
         }
@@ -794,15 +1219,19 @@ impl WorkspaceBotPosts {
         project_id: Uuid,
         auth: &ProjectAuth,
     ) -> Result<String, String> {
+        self.teams_tags()
+            .access_token(&auth.teams_connection(&project_id.to_string()))
+            .await
+            .map_err(|_| "Could not obtain valid access token for Microsoft Teams".to_string())
+    }
+
+    fn teams_tags(&self) -> MicrosoftTeamsTags {
         MicrosoftTeamsTags::new(
             self.http.clone(),
             self.teams.clone(),
             self.teams_app.clone(),
             Arc::clone(&self.service),
         )
-        .access_token(&auth.teams_connection(&project_id.to_string()))
-        .await
-        .map_err(|_| "Could not obtain valid access token for Microsoft Teams".to_string())
     }
 
     /// One Microsoft Graph read: its answer, or its refusal.
@@ -1082,17 +1511,18 @@ impl WorkspaceBotPosts {
         Ok(())
     }
 
-    /// Posts the cards in a channel as the bot (`sendAdaptiveCardToChannel`): the last one's
-    /// activity, or why Microsoft Teams did not take them.
+    /// Posts the cards in a channel as the bot (`sendAdaptiveCardToChannel`), in the thread the
+    /// post answers there, or in the channel itself when that is gone: their activities, and
+    /// whether the thread was gone, or why Microsoft Teams did not take them.
     async fn post_cards_in_teams_channel(
         &self,
         project_id: Uuid,
         auth: &ProjectAuth,
         team_id: &str,
         channel: &Channel,
-        cards: &[Value],
-        text: Option<&str>,
-    ) -> Result<String, String> {
+        cards: &[TeamsCard],
+        post: &BotPost<'_>,
+    ) -> Result<(PostedParts, bool), String> {
         self.assert_can_post_in_teams(auth)?;
         let membership = channel.membership_type.as_deref();
         if membership == Some("shared") {
@@ -1114,9 +1544,21 @@ impl WorkspaceBotPosts {
             .as_ref()
             .map(|team| team.service_url.as_str())
             .filter(|url| !url.is_empty());
-        let sent = self.send_cards(stored_url, &channel.id, cards, text).await;
+        let thread = post.thread_in(&channel.id);
+        let place = thread.map_or_else(
+            || channel.id.clone(),
+            |root| teams_thread_of(&channel.id, root),
+        );
+        let mut is_thread_gone = false;
+        let mut sent = self.send_cards(stored_url, &place, cards, post.text).await;
+        if thread.is_some() && sent.as_ref().is_err_and(is_teams_message_gone) {
+            is_thread_gone = true;
+            sent = self
+                .send_cards(stored_url, &channel.id, cards, post.text)
+                .await;
+        }
         match sent {
-            Ok(activity) => Ok(activity),
+            Ok(parts) => Ok((parts, is_thread_gone)),
             Err(err) => {
                 let is_roster = matches!(
                     &err,
@@ -1151,9 +1593,9 @@ impl WorkspaceBotPosts {
         &self,
         auth: &ProjectAuth,
         chat_id: &str,
-        cards: &[Value],
+        cards: &[TeamsCard],
         text: Option<&str>,
-    ) -> Result<String, String> {
+    ) -> Result<PostedParts, String> {
         self.assert_can_post_in_teams(auth)?;
         let Some(chat) = chat_of(&auth.misc_data, chat_id) else {
             return Err("This chat is not connected to OneUptime. Please add the OneUptime app to the chat in Microsoft Teams and try again.".to_string());
@@ -1172,23 +1614,34 @@ impl WorkspaceBotPosts {
             .map_err(|err| describe_teams_error(&err))
     }
 
+    /// Sends cards to a conversation, each with the images it shows, or with their alt text when
+    /// Microsoft Teams does not take them (`sendCardShowingImagesIfTeamsTakesThem`).
     async fn send_cards(
         &self,
         stored_url: Option<&str>,
         conversation_id: &str,
-        cards: &[Value],
+        cards: &[TeamsCard],
         text: Option<&str>,
-    ) -> Result<String, TeamsError> {
+    ) -> Result<PostedParts, TeamsError> {
         let service_url = self.teams.service_url_of(stored_url)?;
         let token = self.bot_token().await?;
-        let mut last = String::new();
+        let mut parts = PostedParts::default();
         for card in cards {
-            last = self
-                .teams
-                .send_card(&service_url, conversation_id, &token, card, text)
-                .await?;
+            let send = |card| {
+                self.teams
+                    .send_card(&service_url, conversation_id, &token, card, text)
+            };
+            let activity = match send(&card.shown).await {
+                Err(err)
+                    if card.shown != card.without_images && err.may_be_refused_for_images() =>
+                {
+                    send(&card.without_images).await?
+                }
+                sent => sent?,
+            };
+            parts.add(activity);
         }
-        Ok(last)
+        Ok(parts)
     }
 
     // ----------------------------------------------------------- Mattermost
@@ -1206,6 +1659,7 @@ impl WorkspaceBotPosts {
         let base = server_url.trim_end_matches('/');
         let refused = |message: String| ServerError {
             status: None,
+            code: String::new(),
             message,
         };
         self.ssrf_policy
@@ -1238,14 +1692,20 @@ impl WorkspaceBotPosts {
                 // The token is never said back, whatever the server echoes.
                 .replace(token, "[REDACTED]")
         };
-        let code = status.as_u16();
+        let status = status.as_u16();
+        let (code, message) = if workspace_type == WorkspaceType::Matrix {
+            let code = text("errcode");
+            let message = describe_matrix_refusal(Some(status), &code, &text("error"));
+            (code, message)
+        } else {
+            let code = text("id");
+            let message = describe_mattermost_refusal(Some(status), &code, &text("message"));
+            (code, message)
+        };
         Err(ServerError {
-            status: Some(code),
-            message: if workspace_type == WorkspaceType::Matrix {
-                describe_matrix_refusal(Some(code), &text("errcode"), &text("error"))
-            } else {
-                describe_mattermost_refusal(Some(code), &text("id"), &text("message"))
-            },
+            status: Some(status),
+            code,
+            message,
         })
     }
 
@@ -1292,31 +1752,107 @@ impl WorkspaceBotPosts {
                 Err(err) => response.error(id, id, err.message),
             }
         }
-        let message = markdown_of(post.blocks);
+        let message = mattermost_post(post.blocks, post.mentions, post.text);
+        let mut posted_in: Vec<String> = Vec::new();
         for channel in channels {
-            let posted = self
-                .call_server(
-                    WorkspaceType::Mattermost,
-                    Method::POST,
-                    &server.url,
-                    "/api/v4/posts",
-                    &server.token,
-                    Some(&json!({ "channel_id": channel.id, "message": message })),
-                )
+            if !post.goes_to(&channel) || posted_in.contains(&channel.id) {
+                continue;
+            }
+            posted_in.push(channel.id.clone());
+            let thread = post.thread_in(&channel.id);
+            let mut is_thread_gone = false;
+            let mut posted = self
+                .post_in_mattermost_channel(&server, &channel, &message, thread)
                 .await;
+            if thread.is_some() && posted.as_ref().is_err_and(ServerError::is_thread_gone) {
+                is_thread_gone = true;
+                posted = self
+                    .post_in_mattermost_channel(&server, &channel, &message, None)
+                    .await;
+            }
             match posted {
-                Ok(post) => response.posted(
-                    &channel.id,
-                    &channel.name,
-                    post.get("id")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                ),
+                Ok(id) => {
+                    let mut parts = PostedParts::default();
+                    parts.add(id);
+                    response.posted(&channel, &parts, is_thread_gone);
+                }
                 Err(err) => response.error(&channel.id, &channel.name, err.message),
             }
         }
         Ok(response)
+    }
+
+    /// Posts in a Mattermost channel, joining it first when it is a public one the bot is not in
+    /// (`postInChannel`): the post.
+    async fn post_in_mattermost_channel(
+        &self,
+        server: &MattermostServer,
+        channel: &Channel,
+        message: &Value,
+        thread: Option<&str>,
+    ) -> Result<String, ServerError> {
+        let mut post = message.clone();
+        post["channel_id"] = json!(channel.id);
+        if let Some(thread) = thread.filter(|thread| is_mattermost_id(thread)) {
+            post["root_id"] = json!(thread);
+        }
+        let send = || {
+            self.call_server(
+                WorkspaceType::Mattermost,
+                Method::POST,
+                &server.url,
+                "/api/v4/posts",
+                &server.token,
+                Some(&post),
+            )
+        };
+        let sent = match send().await {
+            Err(mut err) if err.status == Some(403) => {
+                if channel.membership_type.as_deref() != Some("O") {
+                    err.message = format!("OneUptime's bot is not a member of the private Mattermost channel {}. Add the bot to the channel in Mattermost, then try again.", channel.name);
+                    return Err(err);
+                }
+                self.join_mattermost_channel(server, &channel.id).await?;
+                send().await?
+            }
+            sent => sent?,
+        };
+        sent.get("id")
+            .and_then(Value::as_str)
+            .filter(|id| is_mattermost_id(id))
+            .map(str::to_string)
+            .ok_or_else(|| ServerError {
+                status: None,
+                code: String::new(),
+                message: "Mattermost answered with a post OneUptime could not read.".to_string(),
+            })
+    }
+
+    /// Adds the bot itself to a public Mattermost channel (`joinChannel`).
+    async fn join_mattermost_channel(
+        &self,
+        server: &MattermostServer,
+        channel_id: &str,
+    ) -> Result<(), ServerError> {
+        let call = |method: Method, path: String, body: Option<Value>| async move {
+            self.call_server(
+                WorkspaceType::Mattermost,
+                method,
+                &server.url,
+                &path,
+                &server.token,
+                body.as_ref(),
+            )
+            .await
+        };
+        let bot = call(Method::GET, "/api/v4/users/me".to_string(), None).await?;
+        call(
+            Method::POST,
+            format!("/api/v4/channels/{}/members", encode(channel_id)),
+            Some(json!({ "user_id": bot.get("id").and_then(Value::as_str).unwrap_or_default() })),
+        )
+        .await
+        .map(|_| ())
     }
 
     /// The teams the bot is a member of, by id (`getTeamsOfBot`).
@@ -1596,10 +2132,10 @@ impl WorkspaceBotPosts {
         auth: &ProjectAuth,
         post: &BotPost<'_>,
     ) -> Result<BotPostResponse, String> {
-        let (homeserver, token) = matrix_server(auth)?;
         let mut response = BotPostResponse::default();
-        let message = markdown_of(post.blocks);
-        for name in post.channel_names.iter().chain(post.channel_ids) {
+        let message = matrix_message(post.blocks, post.mentions, post.text);
+        let mut posted_in: Vec<String> = Vec::new();
+        for name in post.channel_ids.iter().chain(post.channel_names) {
             let room = match self.find_matrix_room(auth, name).await {
                 Ok(Some(room)) => room,
                 Ok(None) => {
@@ -1615,35 +2151,95 @@ impl WorkspaceBotPosts {
                     continue;
                 }
             };
-            let posted = self
-                .call_server(
-                    WorkspaceType::Matrix,
-                    Method::PUT,
-                    &homeserver,
-                    &format!(
-                        "/_matrix/client/v3/rooms/{}/send/m.room.message/oneuptime-{}-{}",
-                        encode(&room.id),
-                        Utc::now().timestamp_millis(),
-                        Uuid::new_v4().simple()
-                    ),
-                    &token,
-                    Some(&json!({ "msgtype": "m.text", "body": message })),
-                )
-                .await;
+            if !post.goes_to(&room) || posted_in.contains(&room.id) {
+                continue;
+            }
+            posted_in.push(room.id.clone());
+            let thread = post
+                .thread_in(&room.id)
+                .filter(|event| event.starts_with('$'));
+            let mut is_thread_gone = false;
+            let mut posted = match thread {
+                Some(root) => {
+                    let mut reply = message.clone();
+                    reply["m.relates_to"] = json!({
+                        "rel_type": "m.thread",
+                        "event_id": root,
+                        "is_falling_back": true,
+                        "m.in_reply_to": { "event_id": root }
+                    });
+                    self.send_matrix_event(auth, &room.id, &reply).await
+                }
+                None => self.send_matrix_event(auth, &room.id, &message).await,
+            };
+            if thread.is_some() && posted.as_ref().is_err_and(ServerError::is_gone) {
+                is_thread_gone = true;
+                posted = self.send_matrix_event(auth, &room.id, &message).await;
+            }
             match posted {
-                Ok(event) => response.posted(
-                    &room.id,
-                    &room.name,
-                    event
-                        .get("event_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                ),
+                Ok(event) => {
+                    let mut parts = PostedParts::default();
+                    parts.add(event);
+                    response.posted(&room, &parts, is_thread_gone);
+                }
                 Err(err) => response.error(&room.id, &room.name, err.message),
             }
         }
         Ok(response)
+    }
+
+    /// Sends a message event in a Matrix room: the event.
+    async fn send_matrix_event(
+        &self,
+        auth: &ProjectAuth,
+        room_id: &str,
+        content: &Value,
+    ) -> Result<String, ServerError> {
+        let transaction = format!(
+            "oneuptime-{}-{}",
+            Utc::now().timestamp_millis(),
+            Uuid::new_v4().simple()
+        );
+        let sent = self
+            .call_matrix(
+                auth,
+                Method::PUT,
+                &format!(
+                    "/_matrix/client/v3/rooms/{}/send/m.room.message/{transaction}",
+                    encode(room_id)
+                ),
+                Some(content),
+            )
+            .await?;
+        Ok(sent
+            .get("event_id")
+            .and_then(Value::as_str)
+            .filter(|event| !event.is_empty())
+            .map_or(transaction, str::to_string))
+    }
+
+    /// One call to a project's Matrix homeserver.
+    async fn call_matrix(
+        &self,
+        auth: &ProjectAuth,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, ServerError> {
+        let (homeserver, token) = matrix_server(auth).map_err(|message| ServerError {
+            status: None,
+            code: String::new(),
+            message,
+        })?;
+        self.call_server(
+            WorkspaceType::Matrix,
+            method,
+            &homeserver,
+            path,
+            &token,
+            body,
+        )
+        .await
     }
 }
 
@@ -1785,6 +2381,7 @@ fn mattermost_channel(channel: &Value) -> Option<Channel> {
     let id = text("id").filter(|id| is_mattermost_id(id))?;
     let mut read = Channel::new(id, text("name").unwrap_or(id));
     read.team_id = text("team_id").map(str::to_string);
+    read.membership_type = text("type").map(str::to_string);
     Some(read)
 }
 

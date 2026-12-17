@@ -660,13 +660,9 @@ impl SummarySender {
                         .post(
                             project_id,
                             &BotPost {
-                                workspace_type,
                                 channel_names: std::slice::from_ref(channel_name),
-                                channel_ids: &[],
-                                chat_ids: &[],
                                 team_id: team_id.as_deref(),
-                                blocks: &blocks,
-                                text: None,
+                                ..BotPost::new(workspace_type, &blocks)
                             },
                         )
                         .await;

@@ -2152,6 +2152,59 @@ impl MicrosoftTeamsClient {
         })
     }
 
+    /// Draws a card again as `card`, built elsewhere, with `summary` as what its notification says
+    /// (`MicrosoftTeamsUtil.updateMessage`). `service_url` is one [`Self::service_url_of`]
+    /// resolved.
+    pub async fn update_card(
+        &self,
+        service_url: &str,
+        conversation_id: &str,
+        activity_id: &str,
+        bot_token: &str,
+        card: &Value,
+        summary: Option<&str>,
+    ) -> Result<(), TeamsError> {
+        let mut activity = json!({
+            "type": "message",
+            "id": activity_id,
+            "attachments": [{
+                "contentType": "application/vnd.microsoft.card.adaptive",
+                "content": card
+            }]
+        });
+        if let Some(summary) = summary.filter(|summary| !summary.trim().is_empty()) {
+            activity["summary"] = json!(summary);
+        }
+        let response = self
+            .client
+            .put(format!(
+                "{}/v3/conversations/{}/activities/{}",
+                service_url.trim_end_matches('/'),
+                conversation_id.trim(),
+                activity_id.trim()
+            ))
+            .bearer_auth(bot_token)
+            .json(&activity)
+            .send()
+            .await
+            .map_err(|err| TeamsError::Transport(err.to_string()))?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        let message = response.text().await.unwrap_or_default();
+        let answer: Value = serde_json::from_str(&message).unwrap_or(Value::Null);
+        Err(TeamsError::Api {
+            status_code: status.as_u16(),
+            code: answer
+                .pointer("/error/code")
+                .or_else(|| answer.get("code"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            message,
+        })
+    }
+
     /// Updates an existing Bot Framework Adaptive Card activity in place
     /// (`PUT {serviceUrl}/v3/conversations/{conversationId}/activities/{activityId}`).
     #[allow(clippy::too_many_arguments)]
@@ -2166,12 +2219,6 @@ impl MicrosoftTeamsClient {
         buttons: &[TeamsCardButton],
     ) -> Result<String, TeamsError> {
         let resolved = self.resolve_service_url(service_url)?;
-        let url = format!(
-            "{}/v3/conversations/{}/activities/{}",
-            resolved.trim_end_matches('/'),
-            conversation_id.trim(),
-            activity_id.trim()
-        );
         let card = build_adaptive_card_v15(
             title,
             markdown,
@@ -2179,42 +2226,16 @@ impl MicrosoftTeamsClient {
             MICROSOFT_TEAMS_CARD_SIZE_BUDGETS_IN_BYTES[0],
             true,
         );
-        let activity = json!({
-            "type": "message",
-            "id": activity_id,
-            "attachments": [{
-                "contentType": "application/vnd.microsoft.card.adaptive",
-                "content": card
-            }]
-        });
-        let resp = self
-            .client
-            .put(&url)
-            .bearer_auth(bot_token)
-            .json(&activity)
-            .send()
-            .await
-            .map_err(|e| TeamsError::Transport(e.to_string()))?;
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        if status.is_success() {
-            return Ok(parsed
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or(activity_id)
-                .to_owned());
-        }
-        let err_code = parsed
-            .pointer("/error/code")
-            .or_else(|| parsed.get("code"))
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        Err(TeamsError::Api {
-            status_code: status.as_u16(),
-            code: err_code,
-            message: text,
-        })
+        self.update_card(
+            &resolved,
+            conversation_id,
+            activity_id,
+            bot_token,
+            &card,
+            None,
+        )
+        .await?;
+        Ok(activity_id.to_owned())
     }
 
     /// Creates a standard channel in a Microsoft Teams team via Microsoft Graph.
