@@ -22,7 +22,8 @@
 //!   records an honest `'Failed'` status and explicit error message.
 
 use crate::data_observability::collection::{
-    claim_and_queue_due_stores, collect_store, CollectionContext, EgressDatabaseHostGuard,
+    claim_and_queue_due_stores, collect_store, database_connection_refusal, CollectionContext,
+    DatabaseHostGuard, EgressDatabaseHostGuard,
 };
 use crate::data_observability::metric_rows::{ClickHouseMetricRowsWriter, MetricCatalog};
 use crate::data_observability::table_health_ingest::NoWatchedTableLimit;
@@ -348,8 +349,48 @@ pub struct StoreScanOutcome {
     pub message: Option<String>,
 }
 
+/// The egress guard this server holds its own database connections to: private addresses are
+/// kept off where `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` says so, and with billing.
+pub fn server_database_host_guard(deps: &ExecutorDeps) -> EgressDatabaseHostGuard {
+    let mut warnings = Vec::new();
+    EgressDatabaseHostGuard {
+        block_private_addresses: deps.billing_enabled
+            || deps.env.parse_switch(
+                "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+                false,
+                false,
+                &mut warnings,
+            ),
+    }
+}
+
+/// Why this server may not connect where a store's connection string points
+/// (`assertDatabaseConnectionAllowed`): every host it can reach is held to the guard.
+async fn scan_refusal(
+    guard: &dyn DatabaseHostGuard,
+    kind: &str,
+    connection_string: &str,
+) -> Option<String> {
+    if is_postgres_target(kind, connection_string) {
+        return database_connection_refusal(guard, "postgresql", connection_string).await;
+    }
+    if is_mysql_target(kind, connection_string) {
+        return database_connection_refusal(guard, "mysql", connection_string).await;
+    }
+    if is_clickhouse_target(kind, connection_string) {
+        return match url::Url::parse(connection_string.trim()) {
+            Ok(url) => guard.refusal(url.host_str().unwrap_or_default()).await,
+            Err(error) => Some(format!("Invalid ClickHouse connection URL: {error}")),
+        };
+    }
+    None
+}
+
 /// Scans all due, server-owned (`scanProbeId IS NULL`) data stores.
-pub async fn scan_due_data_stores(deps: &ExecutorDeps) -> Result<u64, String> {
+pub async fn scan_due_data_stores(
+    deps: &ExecutorDeps,
+    guard: &dyn DatabaseHostGuard,
+) -> Result<u64, String> {
     let rows = sqlx::query(
         r#"SELECT ds."_id", ds."projectId"
            FROM "DataStore" ds
@@ -369,16 +410,18 @@ pub async fn scan_due_data_stores(deps: &ExecutorDeps) -> Result<u64, String> {
     for r in rows {
         let store_id: Uuid = r.try_get("_id").map_err(|e| e.to_string())?;
         let project_id: Uuid = r.try_get("projectId").map_err(|e| e.to_string())?;
-        let _ = scan_single_data_store(deps, project_id, store_id).await?;
+        let _ = scan_single_data_store(deps, guard, project_id, store_id).await?;
         scanned += 1;
     }
     Ok(scanned)
 }
 
 /// Scans one `DataStore`, refusing to hijack probe-owned stores and respecting
-/// project `"DataSecuritySetting"."isContentScanEnabled"`.
+/// project `"DataSecuritySetting"."isContentScanEnabled"`. It connects only where `guard` lets
+/// it.
 pub async fn scan_single_data_store(
     deps: &ExecutorDeps,
+    guard: &dyn DatabaseHostGuard,
     project_id: Uuid,
     store_id: Uuid,
 ) -> Result<StoreScanOutcome, String> {
@@ -548,6 +591,18 @@ pub async fn scan_single_data_store(
         );
         return fail_content_scan(&deps.pool, store_id, scan_id, started, next_scan_at, &msg).await;
     };
+
+    if let Some(refusal) = scan_refusal(guard, &kind, &conn_url).await {
+        return fail_content_scan(
+            &deps.pool,
+            store_id,
+            scan_id,
+            started,
+            next_scan_at,
+            &refusal,
+        )
+        .await;
+    }
 
     let sample_res = if is_postgres_target(&kind, &conn_url) {
         scan_postgres_content(&conn_url, &exclusions, max_tables, max_rows).await
@@ -1404,16 +1459,7 @@ pub async fn collect_store_with_deps(
             valkey: deps.valkey.clone(),
         }),
     );
-    let mut warnings = Vec::new();
-    let guard = EgressDatabaseHostGuard {
-        block_private_addresses: deps.billing_enabled
-            || deps.env.parse_switch(
-                "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
-                false,
-                false,
-                &mut warnings,
-            ),
-    };
+    let guard = server_database_host_guard(deps);
     let previous_secret = deps.env.previous_encryption_secret();
     let ctx = CollectionContext {
         pool: &deps.pool,
@@ -1453,7 +1499,8 @@ impl DomainJobExecutor for DataStoreScannerExecutor {
     ) -> Result<JobExecutionResult, HandlerError> {
         match spec.name {
             "DataSecurity:ScanDueStores" => {
-                let count = scan_due_data_stores(&self.deps)
+                let guard = server_database_host_guard(&self.deps);
+                let count = scan_due_data_stores(&self.deps, &guard)
                     .await
                     .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
@@ -1478,7 +1525,8 @@ impl DomainJobExecutor for DataStoreScannerExecutor {
                     .map_err(|e| HandlerError::Failed(e.to_string()))?
                     .ok_or_else(|| HandlerError::Failed(format!("DataStore {store_id} not found.")))?,
                 };
-                let out = scan_single_data_store(&self.deps, project_id, store_id)
+                let guard = server_database_host_guard(&self.deps);
+                let out = scan_single_data_store(&self.deps, &guard, project_id, store_id)
                     .await
                     .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {

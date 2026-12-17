@@ -13,6 +13,7 @@
 //!   erasure (`RumSessionErasureRequest`) is `ou-telemetry-jobs`' (`rum::erasure`),
 //!   tested there.
 
+use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_crypto::encrypt;
@@ -21,9 +22,10 @@ use ou_db_ch::{
     ClickHouseBaseline, ClickHouseClient, ClickHouseConfig, ClusterTarget,
 };
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_platform::data_observability::collection::DatabaseHostGuard;
 use ou_domain_platform::data_observability::store_scanner::{
-    classify_sensitive_value, scan_due_data_stores, scan_single_data_store, SCAN_STATUS_FAILED,
-    SCAN_STATUS_SKIPPED, SCAN_STATUS_SUCCEEDED,
+    classify_sensitive_value, scan_due_data_stores, scan_single_data_store,
+    server_database_host_guard, SCAN_STATUS_FAILED, SCAN_STATUS_SKIPPED, SCAN_STATUS_SUCCEEDED,
 };
 use ou_domain_platform::privacy_erasure::{
     process_security_user_erasure_requests, requeue_falsely_completed_user_erasure_requests,
@@ -41,6 +43,18 @@ use uuid::Uuid;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const TEST_SECRET: &str = "wave3e-secret-key-0123456789abcdef";
+
+/// The test's customer database is on the loopback the egress guard keeps every worker off: a
+/// test lets it through, as a probe's network would.
+#[derive(Debug)]
+struct ThisMachine;
+
+#[async_trait]
+impl DatabaseHostGuard for ThisMachine {
+    async fn refusal(&self, _host: &str) -> Option<String> {
+        None
+    }
+}
 
 fn ch_client_for(db: &TestClickHouseDatabase) -> TestResult<ClickHouseClient> {
     let srv = db.server();
@@ -263,8 +277,21 @@ async fn wave3e_data_security_and_observability_live_pg_scan_and_guards() -> Tes
     .execute(&pool)
     .await?;
 
+    // The server never connects to its own machine: the scan says why, and reads nothing.
+    let server_guard = server_database_host_guard(&deps);
+    let refused = scan_single_data_store(&deps, &server_guard, project_id, live_store_id).await?;
+    assert_eq!(refused.status, SCAN_STATUS_FAILED);
+    assert!(
+        refused
+            .message
+            .as_deref()
+            .is_some_and(|why| why.contains("is not allowed")),
+        "{refused:?}"
+    );
+    assert_eq!((refused.objects_read, refused.findings_found), (0, 0));
+
     // 1. Live PG content scan finds real email + SSN + credit card and sets `Succeeded` (never `Completed`)!
-    let scan_out = scan_single_data_store(&deps, project_id, live_store_id).await?;
+    let scan_out = scan_single_data_store(&deps, &ThisMachine, project_id, live_store_id).await?;
     assert_eq!(scan_out.status, SCAN_STATUS_SUCCEEDED);
     assert!(scan_out.findings_found >= 3);
 
@@ -284,11 +311,13 @@ async fn wave3e_data_security_and_observability_live_pg_scan_and_guards() -> Tes
     assert!(store_after.try_get::<i32, _>("openIssueCount")? >= 1);
 
     // 2. Probe-owned store MUST be skipped (never hijacked!)
-    let probe_scan = scan_single_data_store(&deps, project_id, probe_store_id).await?;
+    let probe_scan =
+        scan_single_data_store(&deps, &ThisMachine, project_id, probe_store_id).await?;
     assert_eq!(probe_scan.status, SCAN_STATUS_SKIPPED);
 
     // 3. Unsupported store (S3 without connector) MUST mark `Failed` (never fake `Completed` / `Healthy`)!
-    let s3_scan = scan_single_data_store(&deps, project_id, unsupported_store_id).await?;
+    let s3_scan =
+        scan_single_data_store(&deps, &ThisMachine, project_id, unsupported_store_id).await?;
     assert_eq!(s3_scan.status, SCAN_STATUS_FAILED);
 
     // 5. Project DataSecuritySetting.isContentScanEnabled = false skips cleanly
@@ -302,11 +331,12 @@ async fn wave3e_data_security_and_observability_live_pg_scan_and_guards() -> Tes
     .bind(project_id)
     .execute(&pool)
     .await?;
-    let disabled_scan = scan_single_data_store(&deps, project_id, live_store_id).await?;
+    let disabled_scan =
+        scan_single_data_store(&deps, &ThisMachine, project_id, live_store_id).await?;
     assert_eq!(disabled_scan.status, SCAN_STATUS_SKIPPED);
 
     // Verify due sweeps execute without error
-    let _ = scan_due_data_stores(&deps).await?;
+    let _ = scan_due_data_stores(&deps, &server_guard).await?;
     Ok(())
 }
 
