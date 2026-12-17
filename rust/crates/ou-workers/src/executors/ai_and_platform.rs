@@ -64,6 +64,10 @@ const STORED_HASH_PREFIX: &str = "sha256$";
 const STORED_HASH_SQL_PATTERN: &str = "^sha256\\$[0-9a-f]{64}$";
 const RUNBOOK_STEP_INTERRUPTED_MESSAGE: &str = "This step stopped being tracked because the server running it restarted or stopped responding. It may have partially run — check the target system before running this runbook again.";
 
+/// What `AIInsight:ScanForInsights` says in a worker composition that did not register
+/// `ou-ai`'s scan for it (the app does).
+pub const AI_INSIGHT_SCAN_NOT_REGISTERED: &str = "AIInsight:ScanForInsights runs from ou-ai's insight scan, which this worker composition does not register; no project was scanned.";
+
 /// Registers executors for all 13 AI, platform, health, workflow, runbook,
 /// certificate, and integration domains.
 pub fn register(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
@@ -166,9 +170,13 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             "AI:EvaluateAdaptiveAutonomy" => {
                 platform_jobs::evaluate_adaptive_autonomy(&self.deps, &ctx.deadline).await?
             }
-            // AI Insight
+            // AI Insight: the scan reads what only `ou-ai` has (its redaction, its
+            // detectors), so the app registers `ou_ai::insight_scan` for this job
+            // (`RUN_BY_A_DOMAIN_CRATE`).
             "AIInsight:ScanForInsights" => {
-                platform_jobs::scan_for_ai_insights(&self.deps, &ctx.deadline).await?
+                return Err(HandlerError::Failed(
+                    AI_INSIGHT_SCAN_NOT_REGISTERED.to_string(),
+                ));
             }
             // Auto-Remediation
             "AutoRemediation:SettleStrandedSuggestions" => {
