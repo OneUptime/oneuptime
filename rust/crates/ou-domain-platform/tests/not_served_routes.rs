@@ -26,10 +26,7 @@ use ou_domain_platform::security_data::{
     DATA_OBSERVABILITY_NOT_SERVED, DATA_PRODUCT_BADGE_NOT_SERVED, DATA_SECURITY_NOT_SERVED,
 };
 use ou_domain_platform::service_map_details::SERVICE_NAMES_READ;
-use ou_domain_platform::workspace_routes::{
-    ASK_TO_CONNECT_PERMISSION_MESSAGE, UNKNOWN_WORKSPACE, USER_GROUPS_NOT_SERVED,
-    USER_GROUP_PERMISSION_MESSAGE,
-};
+use ou_domain_platform::workspace_routes::{ASK_TO_CONNECT_PERMISSION_MESSAGE, UNKNOWN_WORKSPACE};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use uuid::Uuid;
@@ -1245,32 +1242,9 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
     Ok(())
 }
 
-/// `ScheduledMaintenanceAPI`'s and `ScheduledMaintenanceExternalCalendarAPI`'s routes.
-#[tokio::test]
-async fn the_maintenance_routes_refuse_as_node_then_as_not_served() -> TestResult {
-    let (state, _) = common::platform();
-    let router = common::router(state);
-    let who = callers();
-
-    let routes = vec![Route::post(format!(
-        "/api/scheduled-maintenance-external-calendar/{}/read-now",
-        Uuid::new_v4()
-    ))
-    .answers(
-        not_served("Reading an external calendar now is not served by this OneUptime server yet."),
-        credentials_required(),
-        not_served("Reading an external calendar now is not served by this OneUptime server yet."),
-        not_served("Reading an external calendar now is not served by this OneUptime server yet."),
-    )];
-    assert_routes(&router, &who, &routes).await?;
-
-    // (`/api/scheduled-maintenance/generate-note-from-ai/:id` is served by
-    // `ou-domain-incidents`, with the other "Generate with AI" routes.)
-    Ok(())
-}
-
 /// `WorkspaceNotificationRuleAPI`'s and `WorkspaceNotificationSummaryAPI`'s
-/// test sends, `WorkspaceAskToConnectAPI`'s ask and `WorkspaceUserGroupAPI`.
+/// test sends and `WorkspaceAskToConnectAPI`'s ask. `WorkspaceUserGroupAPI`
+/// is served (`tests/workspace_user_group_routes.rs`).
 #[tokio::test]
 async fn the_workspace_routes_refuse_as_node_then_as_not_served() -> TestResult {
     let (state, _) = common::platform();
@@ -1280,11 +1254,9 @@ async fn the_workspace_routes_refuse_as_node_then_as_not_served() -> TestResult 
     let not_a_member = || not_authorized(NOT_AUTHORIZED_FOR_PROJECT);
     let test_refused =
         || not_authorized("You do not have permission to send test notifications in this project.");
-    let user_groups = || not_served(USER_GROUPS_NOT_SERVED);
     let unknown_workspace = || thrown(StatusCode::BAD_REQUEST, UNKNOWN_WORKSPACE);
 
-    let mut routes =
-        vec![
+    let routes = vec![
         Route::post(format!(
             "/api/workspace-notification-rule/test/{}",
             Uuid::new_v4()
@@ -1327,60 +1299,8 @@ async fn the_workspace_routes_refuse_as_node_then_as_not_served() -> TestResult 
             unknown_workspace(),
             unknown_workspace(),
         ),
-        // The groups of a schedule are read by a member or an API key.
-        Route::get(format!(
-            "/api/workspace-user-group/schedule/{}",
-            Uuid::new_v4()
-        ))
-        .answers(user_groups(), sign_in_required(), user_groups(), user_groups()),
-        Route::get("/api/workspace-user-group/available?workspaceType=Slack").answers(
-            user_groups(),
-            sign_in_required(),
-            not_authorized(USER_GROUP_PERMISSION_MESSAGE),
-            user_groups(),
-        ),
     ];
-    for change in [
-        "/api/workspace-user-group/connect".to_string(),
-        "/api/workspace-user-group/disconnect".to_string(),
-        format!("/api/workspace-user-group/sync/{}", Uuid::new_v4()),
-    ] {
-        routes.push(Route::post(change).answers(
-            user_groups(),
-            sign_in_required(),
-            not_authorized(USER_GROUP_PERMISSION_MESSAGE),
-            user_groups(),
-        ));
-    }
     assert_routes(&router, &who, &routes).await?;
-
-    // A read-only API key may read a schedule's groups, but not change them
-    // or send a test.
-    let read_only = project_api_key_headers(leak(who.project.clone()), true);
-    let read_only_refused = || not_authorized(READ_ONLY_CREDENTIAL);
-    for (method, uri, expected) in [
-        (
-            Method::GET,
-            format!("/api/workspace-user-group/schedule/{}", Uuid::new_v4()),
-            user_groups(),
-        ),
-        (
-            Method::GET,
-            "/api/workspace-user-group/available".to_string(),
-            read_only_refused(),
-        ),
-        (
-            Method::POST,
-            "/api/workspace-user-group/connect".to_string(),
-            read_only_refused(),
-        ),
-    ] {
-        assert_eq!(
-            ask(&router, method.clone(), &uri, &read_only, None).await?,
-            expected,
-            "{method} {uri} asked by a read-only API key"
-        );
-    }
 
     // A member who may create a rule, but not a summary, may test only the
     // rule; neither on a credential that may not make changes.
