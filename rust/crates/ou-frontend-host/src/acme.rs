@@ -1516,21 +1516,27 @@ impl AcmeOrderExecutor {
             .ok_or_else(|| TlsError::Acme(ACCOUNT_KEY_UNREADABLE_MESSAGE.to_string()))
     }
 
-    /// How long to wait before a request is sent again: one that got no answer, or one from a
-    /// server too busy for it (429 or 5xx; RFC 8555 6.6). `None` when it is not sent again.
+    /// How long to wait before a request is sent again: one that could not be sent, or one the
+    /// server was too busy for (429 or 5xx; RFC 8555 6.6). `None` when it is not sent again, as
+    /// one that used all of its time up is not: the order has no more to give it.
     fn wait_before_retry(
         &self,
-        answer: Option<&reqwest::Response>,
+        answer: &Result<reqwest::Response, reqwest::Error>,
         retries: &mut usize,
     ) -> Option<Duration> {
-        let is_busy = answer.is_none_or(|answer| {
-            answer.status() == http::StatusCode::TOO_MANY_REQUESTS
-                || answer.status().is_server_error()
-        });
+        let is_busy = match answer {
+            Ok(answer) => {
+                answer.status() == http::StatusCode::TOO_MANY_REQUESTS
+                    || answer.status().is_server_error()
+            }
+            Err(error) => !error.is_timeout(),
+        };
         if !is_busy || *retries == 0 {
             return None;
         }
         let delay = answer
+            .as_ref()
+            .ok()
             .and_then(parse_retry_after)
             .and_then(|at| (at - Utc::now()).to_std().ok())
             .unwrap_or(self.busy_delay);
@@ -1550,7 +1556,7 @@ impl AcmeOrderExecutor {
         let mut retries = BUSY_RETRIES;
         loop {
             let answer = request().send().await;
-            match self.wait_before_retry(answer.as_ref().ok(), &mut retries) {
+            match self.wait_before_retry(&answer, &mut retries) {
                 Some(delay) => tokio::time::sleep(delay).await,
                 None => return answer.map_err(|error| unanswered(url, &error)),
             }
@@ -1590,7 +1596,7 @@ impl AcmeOrderExecutor {
                 .send()
                 .await;
             let next_nonce = answer.as_ref().ok().and_then(extract_replay_nonce);
-            if let Some(delay) = self.wait_before_retry(answer.as_ref().ok(), &mut retries) {
+            if let Some(delay) = self.wait_before_retry(&answer, &mut retries) {
                 tokio::time::sleep(delay).await;
                 // The nonce it was signed with is spent, whatever came of the request.
                 *nonce = match next_nonce {
