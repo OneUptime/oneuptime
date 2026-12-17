@@ -25,11 +25,12 @@
 //! the reference checks hold to the project. OneUptime and master admins are not asked.
 
 use crate::hooks::{CreateBy, FindBy, UpdateBy};
+use crate::labelled_references::labelled_references;
 use crate::metadata::{find_column, find_table, parent_access_rule, parent_list_rule};
 use crate::owned_scope::owned_through;
 use crate::project_references::{checks_references, refusal_message, resolve_reference_ids};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps, UserType};
-use crate::rbac::{labelled_fk_references, RbacEngine};
+use crate::rbac::RbacEngine;
 use crate::record_privacy::{
     kind_of, private_parent_write_reason, private_record_columns, read_through,
     should_bypass_record_privacy,
@@ -228,7 +229,7 @@ pub fn is_read_per_record(table: &PgTableDescriptor) -> bool {
         || parent_list_rule(table).is_some()
         || owned_through(table.table_name).is_some()
         || kind_of(table.table_name).is_some()
-        || !labelled_fk_references(table).is_empty()
+        || !labelled_references(table).is_empty()
 }
 
 /// What keeps the private records of `listed` from a reader who owns none of them (Node's
