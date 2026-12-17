@@ -377,9 +377,9 @@ This server does not offer the following tools of OneUptime's MCP server yet. Th
 - **Setting things up**: `set_up_website_monitoring`, `set_up_monitor`, `set_up_service_monitor`, `set_up_slo`, `apply_setup_health_fix`, `set_up_paging`, `add_to_on_call_policy`, `invite_people`, `publish_status_page`, `set_how_to_reach_me`, `add_monitors_to_status_page`, `who_is_told`
 - **Data Security**: `query_data_security_proposals`, `draft_data_security_rule`, `scrub_data_security_finding`, `judge_data_security_finding`, `change_data_security_issue`, `set_data_store_owners`, `save_data_security_rule`, `respond_on_data_store`, `fix_data_security_issue_with_ai`, `decide_data_security_proposal`
 - **AI and automation**: `list_ai_insights`, `query_ai_insights`, `get_ai_investigation`, `confirm_or_dismiss_insight`, `get_ai_outcomes`, `list_code_tasks`, `start_code_task`, `watch_pull_request_in_production`, `get_pull_request_production_verdict`, `list_auto_remediation_suggestions`, `trigger_runbook`, `trigger_workflow`
-- **Investigating**: `lookup_context`, `get_trace`, `query_traces`, `query_feature_flag_impact`, `baseline_anomaly`, `query_metrics`, `top_exceptions`, `find_code_for_exception`, `search_code`, `read_code_file`, `log_histogram`, `search_logs`, `get_profile_hotspots`, `compare_profiles`, `get_profile_function`, `recent_changes`, `get_change_details`, `query_slos`, `query_monitors`, `get_on_call_status`, `query_on_call_pages`, `query_on_call_policies`, `query_incidents`, `search_incidents`, `get_incident_timeline`, `query_alerts`, `search_alerts`, `get_alert_timeline`, `query_telemetry_resources`, `query_resource_telemetry`, `query_containers`, `query_rum_applications`, `query_rum_web_vitals`, `query_runbooks`, `search_security_events`, `security_event_summary`
+- **Investigating**: `query_feature_flag_impact`, `find_code_for_exception`, `search_code`, `read_code_file`, `get_change_details`, `query_telemetry_resources`, `query_resource_telemetry`, `query_containers`
 
-The tools for each kind of record (`create_`, `get_`, `list_`, `update_`, `delete_` and `count_`), the helpers, `oneuptime_call_read_tool`, `oneuptime_move_in_list`, `search_docs` and `read_docs`, `get_setup_health`, the public status page tools, `record_deployment` and the tools for incident response below work.
+Every other tool this page names works.
 
 ## Tools für die Vorfallreaktion
 
@@ -403,6 +403,30 @@ Das Tool **`get_data_table_freshness`** sagt einem Agenten, ob eine Tabelle, die
 Das Tool **`get_data_table_lineage`** sagt einem Agenten, woraus eine überwachte Tabelle erstellt wird und was aus ihr erstellt wird, bevor er die Tabelle ändert oder ihren Daten vertraut: die vor- und nachgelagerten Tabellen, die verspätet oder gelöscht sind, offene Alerts haben oder deren Pipeline beim letzten Lauf fehlgeschlagen ist, die nächsten zuerst, jede mit der Zahl der Schritte bis zu ihr, dann die übrigen, die Pipelines, die ihre Quellen von außerhalb laden, und die BI-Dashboards, die auf ihr aufbauen. Es geht drei Schritte in jede Richtung, mit `depth` bis zu fünf. Übergeben Sie `table` wie für `get_data_table_freshness`. Es ändert nichts.
 
 Das Tool **`oneuptime_move_in_list`** verschiebt eine Zeile einer geordneten Liste, etwa einen Schweregrad, einen Vorfallstatus oder einen Monitorstatus, an die Stelle einer anderen Zeile, wie es das Ziehen im Dashboard tut: Die Zeilen dazwischen rücken um eine Stelle, und es antwortet mit jeder Zeile, deren Nummer sich geändert hat. Übergeben Sie `resource` (etwa `Incident Severity`), die `id` der Zeile und `placeOfId`, die ID der Zeile, deren Stelle sie einnimmt. Wer die Nummer einer Zeile mit ihrem `update_`-Tool schreibt, platziert nur diese Zeile, neben jeder Zeile, die diese Nummer schon hat.
+
+## Tools for investigating
+
+These tools find out what happened in your project, from its telemetry, its incidents and alerts, its monitors and SLOs, and the people who were paged. They change nothing, so a read-only connection can use them too:
+
+- **`lookup_context`**: the project's services, its metric names and the attributes its telemetry carries, so the other tools are called with exact names
+- **`search_logs`** / **`log_histogram`**: the log lines that match, and how many there are of each severity over time
+- **`get_trace`** / **`query_traces`**: one trace's spans as a tree, and how long operations take and how often they fail
+- **`query_metrics`**: a metric over time, as one number or as one series for each value of an attribute
+- **`baseline_anomaly`**: whether a metric is normal for this hour of the week, judged by its earlier weeks
+- **`top_exceptions`**: the open exceptions seen most, when each was first and last seen, and where in the code it happened
+- **`get_profile_hotspots`** / **`compare_profiles`** / **`get_profile_function`**: where a profiled service spends its CPU time or memory, what took more of it after a change, and one function's part of it
+- **`recent_changes`**: deploys, changes in connected cloud accounts, new exceptions, monitors that went down or up, and maintenance, in one list, the newest first
+- **`query_incidents`** / **`query_alerts`**: the open ones, or the latest, with their state, severity and owners; or one of them in full, by its ID
+- **`search_incidents`** / **`search_alerts`**: past ones that say what happened, in any words, the closest first
+- **`get_incident_timeline`** / **`get_alert_timeline`**: what was done about one of them, when and by whom: its state changes, notes and feed
+- **`query_monitors`**: the monitors with their status, what is broken first, or one of them with its owners and when its status last changed
+- **`query_slos`**: the SLOs with how they did at their last evaluation, or one of them with its rules and its error budget policy
+- **`query_on_call_policies`** / **`get_on_call_status`** / **`query_on_call_pages`**: whom each on-call policy pages, who is on call now, and the pages that were sent and who acknowledged them. Who was notified is each person's own to read, so signed in you see whether you were, and an API key is refused `query_on_call_pages`
+- **`query_runbooks`**: the runbooks, or one of them with what each step does and how its latest runs went
+- **`query_rum_applications`** / **`query_rum_web_vitals`**: the applications people use and whether data comes from each, and how quickly the pages of one show, against the time before
+- **`search_security_events`** / **`security_event_summary`**: what was done, by whom and to what, and how many events there were of each class and severity. These two name addresses and people, which every other tool's answer leaves out
+
+A tool reads what the API key or the person signed in may read in the dashboard, and nothing more. Its answer leaves out secrets, and personal data but for the security events', and links to the dashboard page that shows the same. To list them all, connect with `?toolsets=sre`.
 
 ## Tools zum Einrichten
 

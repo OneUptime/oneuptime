@@ -14,7 +14,7 @@ use serde_json::Value;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use super::history::StoredMessage;
+use super::history::{author_name, StoredMessage};
 
 /// The SQL a root update adds to what it sets (`DatabaseService.updateBy` as root). The
 /// statements built with it are made of this module's constants only, every value bound, so
@@ -52,6 +52,25 @@ pub struct ConversationRow {
     pub llm_provider_id: Option<Uuid>,
     /// The permission mode it was last set to.
     pub permission_mode: Option<String>,
+}
+
+/// The incident or alert a shared thread is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreadSubject {
+    /// An incident's thread.
+    Incident(Uuid),
+    /// An alert's thread.
+    Alert(Uuid),
+}
+
+impl ThreadSubject {
+    /// The conversation's column that names the record, and the record.
+    const fn column(self) -> (&'static str, Uuid) {
+        match self {
+            Self::Incident(id) => ("incidentId", id),
+            Self::Alert(id) => ("alertId", id),
+        }
+    }
 }
 
 /// A message, as the routes read it.
@@ -218,6 +237,90 @@ impl AskAiStore {
         }))
     }
 
+    /// The shared thread of an incident's or alert's investigation
+    /// (`InvestigationThread.findThread`): the oldest, should two ever have been made.
+    pub async fn find_thread(
+        &self,
+        project_id: Uuid,
+        subject: ThreadSubject,
+    ) -> Result<Option<ConversationRow>, DbError> {
+        Self::thread_in(&self.pool, project_id, subject).await
+    }
+
+    async fn thread_in(
+        executor: impl sqlx::PgExecutor<'_>,
+        project_id: Uuid,
+        subject: ThreadSubject,
+    ) -> Result<Option<ConversationRow>, DbError> {
+        // The column is one of this module's own names; every value is bound.
+        let (column, id) = subject.column();
+        let sql = format!(
+            r#"SELECT "_id", "llmProviderId", "permissionMode" FROM "AIConversation"
+               WHERE "projectId" = $1 AND "{column}" = $2 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC, "_id" ASC
+               LIMIT 1"#
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(project_id)
+            .bind(id)
+            .fetch_optional(executor)
+            .await
+            .map_err(failed("AIConversation"))?;
+        row.map(|row| {
+            Ok(ConversationRow {
+                id: row.try_get("_id")?,
+                llm_provider_id: row.try_get("llmProviderId")?,
+                permission_mode: row.try_get("permissionMode")?,
+            })
+        })
+        .transpose()
+        .map_err(failed("AIConversation"))
+    }
+
+    /// The shared thread of an incident's or alert's investigation, made on its first question
+    /// (`InvestigationThread.findOrCreateThread`): a conversation of no one person, named
+    /// `title`. Two responders asking at once share one, under the record's lock.
+    pub async fn find_or_create_thread(
+        &self,
+        project_id: Uuid,
+        subject: ThreadSubject,
+        title: &str,
+    ) -> Result<ConversationRow, DbError> {
+        let on_conversation = || failed("AIConversation");
+        let (column, subject_id) = subject.column();
+        let mut transaction = self.pool.begin().await.map_err(on_conversation())?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+            .bind(format!("ai-investigation-thread:{column}:{subject_id}"))
+            .execute(&mut *transaction)
+            .await
+            .map_err(on_conversation())?;
+        if let Some(thread) = Self::thread_in(&mut *transaction, project_id, subject).await? {
+            return Ok(thread);
+        }
+        let id = Uuid::new_v4();
+        let sql = format!(
+            r#"INSERT INTO "AIConversation" (
+                   "_id", "version", "projectId", "title", "{column}",
+                   "createdByActorType", "lastModifiedByActorType"
+               )
+               VALUES ($1, 1, $2, $3, $4, 'System', 'System')"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .bind(project_id)
+            .bind(title)
+            .bind(subject_id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(on_conversation())?;
+        transaction.commit().await.map_err(on_conversation())?;
+        Ok(ConversationRow {
+            id,
+            llm_provider_id: None,
+            permission_mode: None,
+        })
+    }
+
     /// The page context a conversation keeps, read as OneUptime.
     pub async fn conversation_page_context(&self, id: Uuid) -> Result<Option<Value>, DbError> {
         let row = sqlx::query(
@@ -367,6 +470,22 @@ impl AskAiStore {
         )
         .bind(conversation_id)
         .fetch_one(&self.pool)
+        .await
+        .map_err(failed("AIRun"))
+    }
+
+    /// Where the run of a conversation in flight stands: `Running`, `WaitingForApproval`, or
+    /// `None` when none is.
+    pub async fn busy_run_status(&self, conversation_id: Uuid) -> Result<Option<String>, DbError> {
+        sqlx::query_scalar(
+            r#"SELECT "status" FROM "AIRun"
+               WHERE "conversationId" = $1 AND "status" IN ('Running', 'WaitingForApproval')
+                 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC, "_id" ASC
+               LIMIT 1"#,
+        )
+        .bind(conversation_id)
+        .fetch_optional(&self.pool)
         .await
         .map_err(failed("AIRun"))
     }
@@ -758,50 +877,61 @@ impl AskAiStore {
         Ok(())
     }
 
-    /// The newest `limit` messages of a conversation that `user_id` may read, newest first,
-    /// and how many they may read in all.
+    /// The newest `limit` messages of a conversation, newest first, and how many there are in
+    /// all: `reader`'s own, or everyone's with who each is of for `None` (a thread several
+    /// people ask in).
     pub async fn history(
         &self,
         project_id: Uuid,
         conversation_id: Uuid,
-        user_id: Uuid,
+        reader: Option<Uuid>,
         limit: i64,
     ) -> Result<(Vec<StoredMessage>, i64), DbError> {
         let rows = sqlx::query(
-            r#"SELECT "role", "contentInMarkdown", "status", "citations", "widgets", "toolActions"
-               FROM "AIConversationMessage"
-               WHERE "conversationId" = $1 AND "projectId" = $2 AND "userId" = $3
-                 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" DESC, "_id" DESC
-               LIMIT $4"#,
+            r#"SELECT m."role", m."contentInMarkdown", m."status", m."citations", m."widgets",
+                      m."toolActions", u."name" AS "userName", u."email" AS "userEmail"
+                 FROM "AIConversationMessage" m
+                 LEFT JOIN "User" u ON $3::uuid IS NULL AND u."_id" = m."userId"
+                WHERE m."conversationId" = $1 AND m."projectId" = $2
+                  AND ($3::uuid IS NULL OR m."userId" = $3)
+                  AND m."deletedAt" IS NULL
+                ORDER BY m."createdAt" DESC, m."_id" DESC
+                LIMIT $4"#,
         )
         .bind(conversation_id)
         .bind(project_id)
-        .bind(user_id)
+        .bind(reader)
         .bind(limit)
         .fetch_all(&self.pool)
         .await
         .map_err(failed("AIConversationMessage"))?;
         let total: i64 = sqlx::query_scalar(
             r#"SELECT COUNT(*) FROM "AIConversationMessage"
-               WHERE "conversationId" = $1 AND "projectId" = $2 AND "userId" = $3
+               WHERE "conversationId" = $1 AND "projectId" = $2
+                 AND ($3::uuid IS NULL OR "userId" = $3)
                  AND "deletedAt" IS NULL"#,
         )
         .bind(conversation_id)
         .bind(project_id)
-        .bind(user_id)
+        .bind(reader)
         .fetch_one(&self.pool)
         .await
         .map_err(failed("AIConversationMessage"))?;
         let messages = rows
             .iter()
-            .map(|row| StoredMessage {
-                role: row.try_get("role").unwrap_or_default(),
-                content: row.try_get("contentInMarkdown").ok().flatten(),
-                status: row.try_get("status").unwrap_or_default(),
-                citations: list_of(row.try_get("citations").ok().flatten()),
-                widgets: list_of(row.try_get("widgets").ok().flatten()),
-                tool_actions: list_of(row.try_get("toolActions").ok().flatten()),
+            .map(|row| {
+                let text = |column: &str| -> Option<String> { row.try_get(column).ok().flatten() };
+                StoredMessage {
+                    role: row.try_get("role").unwrap_or_default(),
+                    content: text("contentInMarkdown"),
+                    status: row.try_get("status").unwrap_or_default(),
+                    citations: list_of(row.try_get("citations").ok().flatten()),
+                    widgets: list_of(row.try_get("widgets").ok().flatten()),
+                    tool_actions: list_of(row.try_get("toolActions").ok().flatten()),
+                    author: reader.is_none().then(|| {
+                        author_name(text("userName").as_deref(), text("userEmail").as_deref())
+                    }),
+                }
             })
             .collect();
         Ok((messages, total))
