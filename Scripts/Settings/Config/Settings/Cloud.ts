@@ -319,6 +319,30 @@ const CloudSettings: SettingGroupDefinition = {
       },
     },
     {
+      name: "GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY",
+      type: SettingType.Secret,
+      helm: "cloudMarketplace.googleCloud.serviceAccountKey",
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME",
+      type: SettingType.String,
+      helm: "cloudMarketplace.googleCloud.serviceName",
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC",
+      type: SettingType.String,
+      helm: "cloudMarketplace.googleCloud.usageMetric",
+      template: {
+        value: "",
+      },
+    },
+    {
       name: "GOOGLE_CLOUD_MARKETPLACE_PUBSUB_SERVICE_ACCOUNT_EMAIL",
       type: SettingType.String,
       helm: "cloudMarketplace.googleCloud.pubSubServiceAccountEmail",
@@ -399,12 +423,16 @@ const CloudSettings: SettingGroupDefinition = {
     {
       name: "ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN",
       type: SettingType.Integer,
+      description:
+        "The status pages a project on the Free plan may have, where the server bills its projects.",
       defaultValue: "1",
       min: 0,
     },
     {
       name: "ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN",
       type: SettingType.Integer,
+      description:
+        "The status page subscribers a project on the Free plan may have, where the server bills its projects.",
       defaultValue: "100",
       min: 0,
     },

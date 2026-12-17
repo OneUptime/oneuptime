@@ -426,7 +426,7 @@ pub async fn start_with_auth(
     executors.register_job(
         SYNC_PULL_REQUEST_STATES_JOB_NAME,
         Arc::new(SyncPullRequestStatesExecutor {
-            sync: pull_request_sync(composition),
+            sync: pull_request_sync(composition, Arc::clone(&ai_service)),
         }),
     );
     // GitLab, Forgejo and Gitea are reached through each repository's connection and the
@@ -1292,8 +1292,13 @@ impl DomainJobExecutor for AiInsightScanExecutor {
 /// What `AIAgent:SyncPullRequestStates` reads OneUptime AI's pull requests with (#14464):
 /// GitHub's as the server's GitHub App, when one is configured (`GITHUB_APP_ID`,
 /// `GITHUB_APP_PRIVATE_KEY`); GitLab's, Forgejo's and Gitea's through each repository's
-/// connection, behind the egress guard the code fixes' pull requests are opened through.
-fn pull_request_sync(composition: &Composition) -> PullRequestSync {
+/// connection, behind the egress guard the code fixes' pull requests are opened through. The
+/// failing CI of one still open is repaired, within the day's AI limits as `ai_service` counts
+/// them.
+fn pull_request_sync(
+    composition: &Composition,
+    ai_service: Arc<ou_ai::AiService>,
+) -> PullRequestSync {
     let env = &composition.env;
     let mut warnings = Vec::new();
     let block_private = crate::features::code_hosts_block_private_addresses(env, &mut warnings);
@@ -1311,11 +1316,16 @@ fn pull_request_sync(composition: &Composition) -> PullRequestSync {
     // Where the GitHub App's webhooks arrive, its pull requests are read once a day.
     .with_deliveries(GitHubDeliveries::new(
         composition.datastores.cache_backend(),
+    ))
+    .with_ci_repairs(crate::code_webhooks::ci_repairs(
+        env,
+        &composition.datastores,
+        &composition.database,
+        composition.datastores.atomic_cache(),
+        Some(ai_service),
+        crate::ai_events::publisher_for_jobs(&composition.config, &composition.datastores),
     ));
-    if let Some(github_app) = ou_ai::GitHubApp::from_settings(
-        env.get_non_empty("GITHUB_APP_ID").as_deref(),
-        env.get_non_empty("GITHUB_APP_PRIVATE_KEY").as_deref(),
-    ) {
+    if let Some(github_app) = crate::features::github_app(env) {
         sync = sync.with_github_app(Arc::new(github_app));
     }
     sync

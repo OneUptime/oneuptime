@@ -60,7 +60,7 @@ use ou_ingest::replay_policy::{PgSessionReplayPolicySource, SessionReplayGate};
 use ou_ingest::replay_valkey::{ReplayValkey, ValkeyError, ValkeyReplay};
 use ou_ingest::secondary;
 pub use ou_ingest::secondary::{MqttBroker, MqttTcpConfig, MqttTcpServerHandle};
-use ou_ingest::secondary_stores::DataPipelineFirstSeen;
+use ou_ingest::secondary_stores::{self, DataPipelineFirstSeen};
 use ou_ingest::session_replay::{
     self, SessionReplayChunkStorage, SessionReplaySettings, SessionReplayState,
 };
@@ -909,23 +909,45 @@ pub fn compatible_router(context: &Context<'_>) -> Router {
 /// `PgAnalyticsAppStore`, `PgSecondaryFeedStore`, `PgJobEnqueuer`), Valkey
 /// (`ValkeyDedupStore`) or single-node dedup ledgers, and ClickHouse. Keeps
 /// `/metrics/queue-size` strictly under `/telemetry` so it never collides with
-/// the App's root queue-size route.
+/// the App's root queue-size route. A dSYM upload carries at most
+/// `SOURCE_MAP_MAX_FILES_PER_REQUEST` files, and a Product Analytics batch id
+/// is remembered `PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS` (#14400).
 pub fn secondary_router(context: &Context<'_>) -> Router {
-    let state = production_telemetry_state(context);
+    let mut warnings = Vec::new();
+    let batch_claim_ttl =
+        secondary_stores::product_analytics_batch_claim_ttl(context.env, &mut warnings);
+    log_setting_warnings(&warnings);
+    // The source map routes say what is wrong with these settings.
+    let upload_limits = ou_config::SourceMapLimits::from_env(context.env, &mut Vec::new());
+    let state = production_telemetry_state(context)
+        .with_product_analytics_batch_claim_ttl(batch_claim_ttl)
+        .with_upload_max_files_per_request(upload_limits.max_files_per_request);
     secondary::router(state)
 }
 
 /// The source map upload routes (`/source-maps/v1/upload` and
-/// `/telemetry/source-maps/v1/upload`) backed by `PgSourceMapsStore` and `ou-blob`.
+/// `/telemetry/source-maps/v1/upload`) backed by `PgSourceMapsStore` and
+/// `ou-blob`, held to the `SOURCE_MAP_*` limits (#14400).
 pub fn source_maps_router(context: &Context<'_>) -> Router {
+    let mut warnings = Vec::new();
+    let limits = ou_config::SourceMapLimits::from_env(context.env, &mut warnings);
+    log_setting_warnings(&warnings);
     let key_store = telemetry_key_store(context);
     let state = SourceMapState::postgres(
         key_store,
         context.datastores.blob.clone(),
         context.datastores.postgres.clone(),
     )
-    .with_ingestion_disabled(telemetry_ingestion_disabled(context.env));
+    .with_ingestion_disabled(telemetry_ingestion_disabled(context.env))
+    .with_limits(limits);
     source_maps::router(state)
+}
+
+/// Says, at start, each setting that was not usable and what is used instead.
+fn log_setting_warnings(warnings: &[ou_config::ConfigWarning]) {
+    for warning in warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
 }
 
 /// The session replay routes on `context`'s stores: PostgreSQL `RumApplication`
