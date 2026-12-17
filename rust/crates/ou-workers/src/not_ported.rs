@@ -129,29 +129,9 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Checked merged fixes against production telemetry and marked them verified, regressed or unverifiable; nothing here checks them.",
     ),
     partial(
-        "AIChat:InvestigateAfterDailyLimitReset",
-        14466,
-        "Queues the open records the daily limit skipped, asking today's budget and limit first; Node ran each through the new-record checks again (rules, severity floor, monitor cooldown) and left a lane's records waiting while its own token limit stopped it.",
-    ),
-    partial(
-        "AIChat:InvestigateAfterRuleWait",
-        14466,
-        "Ends due rule waits and queues the run on the project switches and today's budget and limit; Node also re-checked the rule and severity and kept the rule's wait and LLM provider.",
-    ),
-    partial(
-        "AIChat:ProcessQueuedInvestigations",
-        14466,
-        "Expires and re-sends queued investigations, but writes its own decision instead of handing expired ones to the auto-remediation rules as Node did.",
-    ),
-    partial(
-        "AIChat:TimeoutStuckRuns",
-        14466,
-        "Handles stuck chat and investigation runs, but allows three attempts, never requeues remediation and security runs, and hands nothing to remediation.",
-    ),
-    partial(
         "AIInsight:ScanForInsights",
         14466,
-        "Files new and rising exceptions and error log spikes only; Node also ran about 20 other detectors over traces, metrics, logs, profiles, RUM, deploys, feature flags and LLM data, and triaged, ranked and correlated what it filed.",
+        "Files new and rising exceptions and error log spikes only; Node also ran about 20 other detectors over traces, metrics, logs, profiles, RUM, deploys, feature flags and LLM data, opened a fix's pull request for a fault in the code, and ranked and correlated what it filed.",
     ),
     partial(
         "AlertOwner:SendUnresolvedReminderNotification",
@@ -409,16 +389,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Reads no LLM provider: each due connection records a failed read saying the provider cannot be read here, where Node pulled its usage.",
     ),
     not_run(
-        "Marketplace:ReportUsage",
-        14512,
-        "Reported each marketplace-billed project's usage to AWS, Azure or Google Cloud; no marketplace is connected here.",
-    ),
-    not_run(
-        "Marketplace:SyncPurchases",
-        14512,
-        "Read each live marketplace purchase back and ended or resumed it; no marketplace is connected here.",
-    ),
-    not_run(
         "Marketplace:VercelBilling",
         14512,
         "Billed Vercel installations through Vercel's billing API; nothing here calls Vercel.",
@@ -611,12 +581,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEvents:PollSecurityEventConnections",
         14511,
-        "Polls Okta and CrowdStrike Falcon only; a poll of Microsoft Entra ID, Defender XDR or Sentinel, Splunk, Elastic Security, AWS Security Hub, Google Workspace, Google SecOps or Cloudflare fails saying it is not read here yet and keeps its place, and the alerts CrowdSec and NeuVector send (never polled, as in Node) are stored without their connection, again when sent again, opening no case and telling no ban of the project's own addresses.",
+        "Polls Okta, CrowdStrike Falcon, Microsoft Defender XDR and Microsoft Sentinel only; a poll of Microsoft Entra ID, Splunk, Elastic Security, AWS Security Hub, Google Workspace, Google SecOps or Cloudflare fails saying it is not read here yet and keeps its place, and the alerts CrowdSec and NeuVector send (never polled, as in Node) are stored without their connection, again when sent again, opening no case and telling no ban of the project's own addresses.",
     ),
     partial(
         "SecurityEvents:RunSecurityEventConnection",
         14511,
-        "Runs a test, preview, import or poll of an Okta or CrowdStrike Falcon connection only; one of any other product, a CrowdSec or NeuVector test included, fails saying so, and what it stores is neither stamped with threat intel nor screened by the real-time rules.",
+        "Runs a test, preview, import or poll of an Okta, CrowdStrike Falcon, Microsoft Defender XDR or Microsoft Sentinel connection only; one of any other product, a CrowdSec or NeuVector test included, fails saying so, and what it stores is neither stamped with threat intel nor screened by the real-time rules.",
     ),
     partial(
         "SecurityEvents:ScanLogsForSecurityEvents",
@@ -669,14 +639,9 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Checks the Twilio, Telegram and WhatsApp credentials only, every run; Node also checked each email provider, when due, and kept the results apart from sends.",
     ),
     partial(
-        "SignInSettingsCleared:SendEmail",
-        14752,
-        "Sends Node's email to each person whose sign-in settings were cleared, but writes when they were cleared the English way for every reader, where Node wrote it in the reader's language.",
-    ),
-    partial(
         "Slo:EvaluateSlos",
         14514,
-        "Raises its rules' and tiers' alerts and incidents by a plain insert - without their owners, labels, remediation notes, privacy, root cause or the SLO as their resource, in its own words rather than the rules' templates. A request SLO's filter takes attributes only, never a span's name, and one it cannot read is not refused; it counts at most 200,000 requests of each stretch of time it reads, and does not start its count again when its services, latency threshold, filter or metric change.",
+        "A request SLO's filter takes attributes only, never a span's name, and one it cannot read is not refused; it counts at most 200,000 requests of each stretch of time it reads, and does not start its count again when its services, latency threshold, filter or metric change.",
     ),
     partial(
         "TelemetryEntity:ComputeServiceDependencies",
@@ -706,7 +671,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ToolImport:RunToolImport",
         14473,
-        "Reads PagerDuty and Opsgenie only; Node also read incident.io, Splunk On-Call, Grafana OnCall, UptimeRobot, Atlassian Statuspage, Better Stack, Pingdom, StatusCake and Uptime Kuma files.",
+        "Reads PagerDuty, Opsgenie, incident.io, Splunk On-Call and Grafana OnCall only; Node also read UptimeRobot, Atlassian Statuspage, Better Stack, Pingdom, StatusCake and Uptime Kuma files.",
     ),
     partial(
         "UserOnCallLogTimeline:SettleStuckNotifications",

@@ -4,15 +4,15 @@
 
 use crate::caller::{sent, thrown, with_callers, Caller, EeAuth};
 use crate::marketplace::{
-    can_file_usage_for_hour, claim_key, constant_time_secret_eq, is_azure_webhook_call,
-    is_foreign_page_request, marketplace_usage_hour, posted_token, redirect_with_claim_cookie,
-    refused_arrival, vercel_error, verify_vercel_webhook_signature, CloudMarketplaceKind,
-    MarketplaceAdapter, MarketplacePurchaseResolver, MarketplaceTokenRefusal,
-    PendingMarketplaceClaim, SelfHostedUsageState, SelfHostedUsageStore, StoredSelfHostedBilling,
-    VercelInstallationRecord, VercelResourceRecord, AWS_EVENTS_SECRET_HEADER, CHOOSE_A_PROJECT,
-    MARKETPLACE_CLAIM_COOKIE, MARKETPLACE_PURCHASE_TTL_HOURS, NOT_FROM_ONEUPTIME,
-    NO_PURCHASE_WAITING, PLEASE_SIGN_IN, PROJECT_USAGE_READ_PERMISSIONS, USAGE_NOT_YOURS,
-    VERCEL_SIGN_IN_EXPIRED, VERCEL_SIGN_IN_UNCHECKED,
+    claim_key, constant_time_secret_eq, is_azure_webhook_call, is_foreign_page_request,
+    posted_token, redirect_with_claim_cookie, refused_arrival, vercel_error,
+    verify_vercel_webhook_signature, CloudMarketplaceKind, MarketplacePurchaseResolver,
+    MarketplaceTokenRefusal, PendingMarketplaceClaim, ResolvedMarketplacePurchase,
+    SelfHostedUsageState, SelfHostedUsageStore, StoredSelfHostedBilling, VercelInstallationRecord,
+    VercelResourceRecord, AWS_EVENTS_SECRET_HEADER, CHOOSE_A_PROJECT, MARKETPLACE_CLAIM_COOKIE,
+    MARKETPLACE_PURCHASE_TTL_HOURS, NOT_FROM_ONEUPTIME, NO_PURCHASE_WAITING, PLEASE_SIGN_IN,
+    PROJECT_USAGE_READ_PERMISSIONS, USAGE_NOT_YOURS, VERCEL_SIGN_IN_EXPIRED,
+    VERCEL_SIGN_IN_UNCHECKED,
 };
 use crate::marketplace_clients::{
     confirm_azure_webhook_operation, parse_aws_marketplace_event, parse_gcp_pubsub_event,
@@ -191,12 +191,14 @@ impl PgMarketplaceStore {
     }
 
     /// Records or refreshes a buyer's claim token on `MarketplaceSubscription`,
-    /// returning the 64-character hex claim token to place in the HttpOnly cookie.
+    /// with what the marketplace said of the buyer (`recordPurchase`), returning
+    /// the 64-character hex claim token to place in the HttpOnly cookie.
     pub async fn record_claim(
         &self,
         marketplace: CloudMarketplaceKind,
-        external_subscription_id: &str,
+        purchase: &ResolvedMarketplacePurchase,
     ) -> Result<String, String> {
+        let external_subscription_id = purchase.external_subscription_id.as_str();
         let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
         let token_hash = hex::encode(digest::digest(&digest::SHA256, token.as_bytes()));
         let expires_at = Utc::now() + ChronoDuration::hours(MARKETPLACE_PURCHASE_TTL_HOURS);
@@ -208,6 +210,8 @@ impl PgMarketplaceStore {
                SET "marketplace" = $1,
                    "claimTokenHash" = $4,
                    "claimTokenExpiresAt" = $5,
+                   "externalCustomerId" = COALESCE($6, "externalCustomerId"),
+                   "externalEntitlementId" = COALESCE($7, "externalEntitlementId"),
                    "updatedAt" = NOW()
                WHERE "marketplace" IN ($1, $2)
                  AND "externalSubscriptionId" = $3
@@ -218,6 +222,8 @@ impl PgMarketplaceStore {
         .bind(external_subscription_id)
         .bind(&token_hash)
         .bind(expires_at)
+        .bind(purchase.external_customer_id.as_deref())
+        .bind(purchase.external_entitlement_id.as_deref())
         .execute(&self.pool)
         .await
         .map_err(mp_err_str)?;
@@ -226,14 +232,17 @@ impl PgMarketplaceStore {
             sqlx::query(
                 r#"INSERT INTO "MarketplaceSubscription" (
                        "version", "marketplace", "externalSubscriptionId",
-                       "status", "claimTokenHash", "claimTokenExpiresAt"
+                       "status", "claimTokenHash", "claimTokenExpiresAt",
+                       "externalCustomerId", "externalEntitlementId"
                    )
-                   VALUES (1, $1, $2, 'Pending', $3, $4)"#,
+                   VALUES (1, $1, $2, 'Pending', $3, $4, $5, $6)"#,
             )
             .bind(mp)
             .bind(external_subscription_id)
             .bind(&token_hash)
             .bind(expires_at)
+            .bind(purchase.external_customer_id.as_deref())
+            .bind(purchase.external_entitlement_id.as_deref())
             .execute(&self.pool)
             .await
             .map_err(mp_err_str)?;
@@ -695,202 +704,6 @@ impl PgMarketplaceStore {
         .await
         .map_err(mp_err_str)?;
         Ok(row.get("_id"))
-    }
-
-    /// Worker job: `Marketplace:SyncPurchases` — queries the upstream marketplace adapter for
-    /// every live purchase (`Active`/`Pending`) and updates status + `lastSyncedAt` ONLY after
-    /// the upstream marketplace answered. Never stamps `lastSyncedAt` without an upstream check.
-    pub async fn sync_purchases(&self) -> Result<u64, String> {
-        self.sync_purchases_with_adapter(None).await
-    }
-
-    /// Same as [`Self::sync_purchases`] with an optional upstream [`MarketplaceAdapter`].
-    pub async fn sync_purchases_with_adapter(
-        &self,
-        adapter: Option<&dyn MarketplaceAdapter>,
-    ) -> Result<u64, String> {
-        let rows: Vec<(Uuid, String, String, Option<Uuid>)> = sqlx::query_as(
-            r#"SELECT "_id", "marketplace", "externalSubscriptionId", "projectId"
-               FROM "MarketplaceSubscription"
-               WHERE "deletedAt" IS NULL
-                 AND LOWER("status") IN ('active', 'pending')"#,
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(mp_err_str)?;
-
-        if rows.is_empty() {
-            return Ok(0);
-        }
-
-        let Some(adapter) = adapter.filter(|a| a.is_configured()) else {
-            return Err(
-                "Cloud marketplace purchase sync adapter is not configured; leaving subscriptions unsynced."
-                    .to_string(),
-            );
-        };
-
-        let mut synced = 0u64;
-        for (sub_id, raw_mp, external_id, project_id) in rows {
-            let Some(kind) = parse_marketplace_kind(&raw_mp) else {
-                continue;
-            };
-            if adapter.marketplace() != kind {
-                continue;
-            }
-            let upstream = adapter
-                .sync_status(&external_id)
-                .await
-                .map_err(mp_err_str)?;
-            let status = normalize_marketplace_status(&upstream.status);
-            let mp = marketplace_kind_str(kind);
-            sqlx::query(
-                r#"UPDATE "MarketplaceSubscription"
-                   SET "marketplace" = $2,
-                       "status" = $3,
-                       "externalPlanId" = COALESCE($4, "externalPlanId"),
-                       "lastSyncedAt" = NOW(),
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(sub_id)
-            .bind(mp)
-            .bind(status)
-            .bind(upstream.plan_id.as_deref())
-            .execute(&self.pool)
-            .await
-            .map_err(mp_err_str)?;
-            if let Some(pid) = project_id {
-                let proj_status = project_subscription_status_for_marketplace(status);
-                sqlx::query(
-                    r#"UPDATE "Project"
-                       SET "paymentProviderSubscriptionStatus" = $2, "updatedAt" = NOW()
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(pid)
-                .bind(proj_status)
-                .execute(&self.pool)
-                .await
-                .map_err(mp_err_str)?;
-            }
-            synced += 1;
-        }
-        Ok(synced)
-    }
-
-    /// Worker job: `Marketplace:ReportUsage` — creates `Pending` usage reports and ONLY marks
-    /// them `Reported` (and advances `usageReportedUntil` / clears `unreportedUsageInUSD`) after
-    /// the upstream marketplace adapter accepts the usage report.
-    pub async fn report_cloud_usage(&self, now: DateTime<Utc>) -> Result<u64, String> {
-        self.report_cloud_usage_with_adapter(now, None).await
-    }
-
-    /// Same as [`Self::report_cloud_usage`] with an optional upstream [`MarketplaceAdapter`].
-    pub async fn report_cloud_usage_with_adapter(
-        &self,
-        now: DateTime<Utc>,
-        adapter: Option<&dyn MarketplaceAdapter>,
-    ) -> Result<u64, String> {
-        let rows = sqlx::query(
-            r#"SELECT "_id", "projectId", "marketplace", "externalSubscriptionId",
-                      "usageReportedUntil", COALESCE("unreportedUsageInUSD"::float8, 0.0) AS "unreported"
-               FROM "MarketplaceSubscription"
-               WHERE "deletedAt" IS NULL
-                 AND LOWER("status") = 'active'
-                 AND "isUsageMetered" = true
-                 AND "projectId" IS NOT NULL
-                 AND COALESCE("unreportedUsageInUSD"::float8, 0.0) > 0.0"#,
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(mp_err_str)?;
-
-        let target_hour = marketplace_usage_hour(now);
-        let period_start = target_hour - ChronoDuration::hours(1);
-        let mut filed = 0u64;
-        let mut unconfigured_count = 0u64;
-
-        for row in rows {
-            let sub_id: Uuid = row.get("_id");
-            let project_id: Uuid = row.get("projectId");
-            let raw_mp: String = row.get("marketplace");
-            let external_id: String = row.get("externalSubscriptionId");
-            let Some(kind) = parse_marketplace_kind(&raw_mp) else {
-                continue;
-            };
-            let last_hour: Option<DateTime<Utc>> = row.get("usageReportedUntil");
-            if !can_file_usage_for_hour(kind, last_hour, target_hour) {
-                continue;
-            }
-            let unreported: f64 = row.get("unreported");
-            let quantity = (unreported.ceil() as u64).max(1);
-            let mp = marketplace_kind_str(kind);
-
-            // Always persist Pending FIRST so usage stays billable if delivery fails.
-            let report_row = sqlx::query(
-                r#"INSERT INTO "MarketplaceUsageReport" (
-                       "version", "marketplaceSubscriptionId", "projectId", "marketplace",
-                       "periodStart", "periodEnd", "quantity", "status", "attempts"
-                   )
-                   VALUES (1, $1, $2, $3, $4, $5, $6, 'Pending', 1)
-                   RETURNING "_id""#,
-            )
-            .bind(sub_id)
-            .bind(project_id)
-            .bind(mp)
-            .bind(period_start)
-            .bind(target_hour)
-            .bind(i32::try_from(quantity).unwrap_or(i32::MAX))
-            .fetch_one(&self.pool)
-            .await
-            .map_err(mp_err_str)?;
-            let report_id: Uuid = report_row.get("_id");
-
-            let Some(ad) = adapter.filter(|a| a.marketplace() == kind && a.is_configured()) else {
-                unconfigured_count += 1;
-                continue;
-            };
-
-            let ext_report_id = ad
-                .report_usage(&external_id, "usage", quantity, target_hour)
-                .await
-                .map_err(mp_err_str)?;
-
-            sqlx::query(
-                r#"UPDATE "MarketplaceUsageReport"
-                   SET "status" = 'Reported',
-                       "reportedAt" = NOW(),
-                       "externalReportId" = $2,
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(report_id)
-            .bind(&ext_report_id)
-            .execute(&self.pool)
-            .await
-            .map_err(mp_err_str)?;
-
-            sqlx::query(
-                r#"UPDATE "MarketplaceSubscription"
-                   SET "usageReportedUntil" = $2,
-                       "unreportedUsageInUSD" = 0,
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(sub_id)
-            .bind(target_hour)
-            .execute(&self.pool)
-            .await
-            .map_err(mp_err_str)?;
-
-            filed += 1;
-        }
-        if unconfigured_count > 0 {
-            return Err(format!(
-                "Cloud marketplace usage adapter is not configured for {unconfigured_count} subscription(s); reports kept Pending and usage remains billable."
-            ));
-        }
-        Ok(filed)
     }
 
     /// Worker job: `Marketplace:VercelBilling` — never marks installations billed/invoiced
@@ -1733,10 +1546,7 @@ async fn pg_aws_register_post(
     };
     let claim_token = state
         .store
-        .record_claim(
-            CloudMarketplaceKind::Aws,
-            &purchase.external_subscription_id,
-        )
+        .record_claim(CloudMarketplaceKind::Aws, &purchase)
         .await
         .map_err(db_error)?;
     Ok(redirect_with_claim_cookie(
@@ -1830,10 +1640,7 @@ async fn pg_azure_landing_handler(
     };
     let claim_token = state
         .store
-        .record_claim(
-            CloudMarketplaceKind::Azure,
-            &purchase.external_subscription_id,
-        )
+        .record_claim(CloudMarketplaceKind::Azure, &purchase)
         .await
         .map_err(db_error)?;
     let target = if !is_signed_in && state.microsoft_sign_in_configured {
@@ -2021,10 +1828,7 @@ async fn pg_gcp_signup_post(
     };
     let claim_token = state
         .store
-        .record_claim(
-            CloudMarketplaceKind::GoogleCloud,
-            &purchase.external_subscription_id,
-        )
+        .record_claim(CloudMarketplaceKind::GoogleCloud, &purchase)
         .await
         .map_err(db_error)?;
     Ok(redirect_with_claim_cookie(

@@ -30,12 +30,12 @@ use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::router::{instance_wide_sso_provider_names, project_sso_provider_names};
 use ou_auth::store::IdentityStore;
 use ou_auth::{AuthConfig, HttpProtocol};
+use ou_i18n::dates::{Clock, DateShape};
 use ou_i18n::{to_reader_language, ServerTranslator};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
-use ou_tz::Tz;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
@@ -43,6 +43,7 @@ use uuid::Uuid;
 
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::executors::support::ExecutorDeps;
+use crate::node_dates::{date_in_timezone, prefers_twelve_hour};
 use crate::queues::QueueName;
 
 /// The Worker queue's job that sends one email (`SIGN_IN_SETTINGS_CLEARED_EMAIL_JOB`).
@@ -482,7 +483,9 @@ pub async fn send_to_person(
         &[("product", product_name.as_str())],
     );
     let accounts = format!("{}/accounts", deps.public_base_url());
-    // When it was cleared, not when the email went, on the account's own clock.
+    // When it was cleared, not when the email went, on the account's own clock and in its
+    // language.
+    let clock = Clock::twelve_hour(prefers_twelve_hour(reader.clock_format.as_deref()));
     let cleared_at = date_in_timezone(
         job.cleared_at,
         reader
@@ -490,7 +493,8 @@ pub async fn send_to_person(
             .as_deref()
             .filter(|zone| !zone.trim().is_empty())
             .unwrap_or(DEFAULT_EMAIL_TIMEZONE),
-        prefers_twelve_hour(reader.clock_format.as_deref()),
+        DateShape::day_and_time(clock),
+        language,
     );
     let vars = email_variables(&EmailWords {
         project_name: project_name.as_deref(),
@@ -875,54 +879,6 @@ pub fn email_variables(words: &EmailWords<'_>) -> Map<String, Value> {
     vars
 }
 
-/// Whether what the server sends somebody reads on a 12-hour clock
-/// (`getPrefers12HourFormatFor`): the clock they chose - "12-hour" and the ways people
-/// write it, or the 24-hour one - else the 12-hour one, as Node's server writes it.
-pub fn prefers_twelve_hour(clock_format: Option<&str>) -> bool {
-    clock_format.and_then(clock_is_twelve_hour).unwrap_or(true)
-}
-
-/// Whether the clock `value` names is the 12-hour one (`toClockFormat`): `None` for
-/// anything that names neither.
-fn clock_is_twelve_hour(value: &str) -> Option<bool> {
-    let text = value.trim();
-    let (twelve, rest) = match text.strip_prefix("12") {
-        Some(rest) => (true, rest),
-        None => (false, text.strip_prefix("24")?),
-    };
-    if rest.is_empty() {
-        return Some(twelve);
-    }
-    let rest = rest.trim_start();
-    let rest = rest.strip_prefix('-').unwrap_or(rest).trim_start();
-    matches!(
-        rest.to_ascii_lowercase().as_str(),
-        "h" | "hr" | "hrs" | "hour" | "hours"
-    )
-    .then_some(twelve)
-}
-
-/// `at` on the wall clock of `timezone`, with its zone's name, as Node writes a date in
-/// English (`getDateAsFormattedStringInTimezone`): "Dec 4, 2026, 10:15 AM UTC", or
-/// "Dec 4, 2026, 10:15 UTC" on a 24-hour clock. A zone the time zone database does not
-/// know is written as UTC.
-pub fn date_in_timezone(at: DateTime<Utc>, timezone: &str, twelve_hour: bool) -> String {
-    let zone: Tz = timezone.trim().parse().unwrap_or(ou_tz::UTC);
-    let local = at.with_timezone(&zone);
-    let date = if twelve_hour {
-        local.format("%b %-d, %Y, %-I:%M %p")
-    } else {
-        local.format("%b %-d, %Y, %H:%M")
-    };
-    let abbreviation = local.format("%Z").to_string();
-    let abbreviation = if abbreviation.starts_with('+') || abbreviation.starts_with('-') {
-        format!("GMT{abbreviation}")
-    } else {
-        abbreviation
-    };
-    format!("{date} {abbreviation}")
-}
-
 /// Whether `text` is a UUID as `ObjectID.isValidUUID` reads one: 8, 4, 4, 4 and 12
 /// hexadecimal digits, joined by hyphens, either case.
 fn is_uuid(text: &str) -> bool {
@@ -1113,34 +1069,6 @@ mod tests {
         assert_eq!(vars["clearedByProjectOwner"], "true");
         assert!(vars.get("projectName").is_none());
         assert_eq!(vars["setsNewPassword"], "true");
-    }
-
-    #[test]
-    fn the_time_of_the_clear_is_written_on_the_reader_s_clock() {
-        let at = Utc
-            .with_ymd_and_hms(2026, 12, 4, 10, 15, 0)
-            .single()
-            .unwrap_or_default();
-        assert_eq!(
-            date_in_timezone(at, "UTC", true),
-            "Dec 4, 2026, 10:15 AM UTC"
-        );
-        assert_eq!(
-            date_in_timezone(at, "America/New_York", true),
-            "Dec 4, 2026, 5:15 AM EST"
-        );
-        assert_eq!(
-            date_in_timezone(at, "Asia/Kolkata", false),
-            "Dec 4, 2026, 15:45 IST"
-        );
-        assert_eq!(
-            date_in_timezone(at, "Nowhere/Else", false),
-            "Dec 4, 2026, 10:15 UTC"
-        );
-        assert!(prefers_twelve_hour(None));
-        assert!(prefers_twelve_hour(Some("Automatic")));
-        assert!(prefers_twelve_hour(Some("12-hour")));
-        assert!(!prefers_twelve_hour(Some("24 Hour")));
     }
 
     #[test]

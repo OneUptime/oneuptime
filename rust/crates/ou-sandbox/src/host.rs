@@ -119,6 +119,8 @@ pub struct MemoryTracker {
     limit_bytes: usize,
     current_bytes: AtomicUsize,
     peak_bytes: AtomicUsize,
+    // What a step needed past the limit, once one did (0 before).
+    overrun_bytes: AtomicUsize,
 }
 
 impl MemoryTracker {
@@ -128,12 +130,36 @@ impl MemoryTracker {
             limit_bytes,
             current_bytes: AtomicUsize::new(0),
             peak_bytes: AtomicUsize::new(0),
+            overrun_bytes: AtomicUsize::new(0),
+        }
+    }
+
+    /// Notes that a step needed `bytes` more than the script holds, past the
+    /// limit, where it could not fail itself: the run is out of memory from
+    /// then on, whatever it lets go of, as a run whose isolate ran out is.
+    pub fn exceed(&self, bytes: usize) {
+        let attempted = self
+            .current_bytes()
+            .saturating_add(bytes)
+            .max(self.limit_bytes.saturating_add(1));
+        self.overrun_bytes.fetch_max(attempted, Ordering::SeqCst);
+    }
+
+    /// The error of a run a step took past its limit ([`Self::exceed`]).
+    fn overrun(&self) -> Result<(), SandboxError> {
+        match self.overrun_bytes.load(Ordering::SeqCst) {
+            0 => Ok(()),
+            attempted_bytes => Err(SandboxError::MemoryLimitExceeded {
+                limit_bytes: self.limit_bytes,
+                attempted_bytes,
+            }),
         }
     }
 
     /// Accounts for an allocation of `bytes`, returning `MemoryLimitExceeded` if it would
     /// exceed `limit_bytes`.
     pub fn allocate(&self, bytes: usize) -> Result<(), SandboxError> {
+        self.overrun()?;
         let next = self
             .current_bytes
             .fetch_add(bytes, Ordering::SeqCst)
@@ -181,6 +207,7 @@ impl MemoryTracker {
     /// Fails with `MemoryLimitExceeded` unless `bytes` more fit in the limit:
     /// checked before a host operation builds a result of that size.
     pub fn ensure_room(&self, bytes: usize) -> Result<(), SandboxError> {
+        self.overrun()?;
         let next = self.current_bytes().saturating_add(bytes);
         if next > self.limit_bytes {
             return Err(SandboxError::MemoryLimitExceeded {
@@ -193,6 +220,9 @@ impl MemoryTracker {
 
     /// Bytes the script may still take before it reaches the limit.
     pub fn room(&self) -> usize {
+        if self.overrun_bytes.load(Ordering::SeqCst) > 0 {
+            return 0;
+        }
         self.limit_bytes.saturating_sub(self.current_bytes())
     }
 
