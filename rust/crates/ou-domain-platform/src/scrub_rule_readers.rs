@@ -704,6 +704,9 @@ const fn store_kinds_of(signal: Signal) -> &'static [&'static str] {
     }
 }
 
+/// Where a finding was seen: its store's kind, and its place in the store.
+type FindingPlace = (Option<String>, Option<String>);
+
 /// The attributes Data Security found a data type under, in the records a rule of this signal
 /// reaches - of one service's stores, for a rule of one service - in lower case
 /// (`readKeysHoldingDataType`). None when they could not be read: what is known otherwise still
@@ -716,7 +719,7 @@ pub async fn read_keys_holding_data_type(
     service_id: Option<&str>,
 ) -> HashSet<String> {
     let service = service_id.and_then(|id| Uuid::try_parse(id).ok());
-    let read: Result<Vec<(Option<String>, Option<String>)>, sqlx::Error> = sqlx::query_as(
+    let read: Result<Vec<FindingPlace>, sqlx::Error> = sqlx::query_as(
         r#"SELECT s."kind", f."location"
            FROM "DataStoreFinding" f
            JOIN "DataStore" s ON s."_id" = f."dataStoreId"

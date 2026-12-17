@@ -828,6 +828,15 @@ pub enum ReaderQuestion<'a> {
     Query(&'a (dyn Fn(&ReadQuery) -> bool + Sync)),
 }
 
+impl std::fmt::Debug for ReaderQuestion<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Field(_) => "ReaderQuestion::Field",
+            Self::Query(_) => "ReaderQuestion::Query",
+        })
+    }
+}
+
 /// What of a record reads what is asked about (`readingOfPart`): the fields it reads that the
 /// change takes, or every field of the queries whose records it takes. `None` when nothing of it
 /// does; none when a query the change reaches reads no field (a monitor counting every log of a
