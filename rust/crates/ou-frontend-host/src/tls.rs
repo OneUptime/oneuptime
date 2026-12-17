@@ -2160,7 +2160,7 @@ impl ResolvesServerCert for SniCertResolver {
 // ============================================================================
 
 /// ACME v2 client configuration.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AcmeConfig {
     /// HTTPS-only ACME directory URL.
     pub directory_url: String,
@@ -2170,6 +2170,18 @@ pub struct AcmeConfig {
     pub eab_kid: Option<String>,
     /// Optional External Account Binding base64url HMAC key (`ACME_EAB_HMAC_KEY`).
     pub eab_hmac_key: Option<String>,
+}
+
+/// The binding's HMAC key is a secret: it is said to be set, never printed.
+impl fmt::Debug for AcmeConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AcmeConfig")
+            .field("directory_url", &self.directory_url)
+            .field("contact_email", &self.contact_email)
+            .field("eab_kid", &self.eab_kid)
+            .field("has_eab_hmac_key", &self.eab_hmac_key.is_some())
+            .finish()
+    }
 }
 
 impl Default for AcmeConfig {
@@ -3313,5 +3325,18 @@ mod debug_redaction_tests {
         let printed = format!("{rec:?}");
         assert!(printed.contains("[REDACTED]"));
         assert!(!printed.contains("TOPSECRETKEYDATA"));
+    }
+
+    #[test]
+    fn acme_config_debug_never_prints_the_eab_hmac_key() {
+        let config = AcmeConfig {
+            directory_url: "https://acme.example/directory".to_string(),
+            contact_email: None,
+            eab_kid: Some("kid-1".to_string()),
+            eab_hmac_key: Some("TOPSECRETHMACKEY".to_string()),
+        };
+        let printed = format!("{config:?}");
+        assert!(printed.contains("has_eab_hmac_key: true"), "{printed}");
+        assert!(!printed.contains("TOPSECRETHMACKEY"), "{printed}");
     }
 }
