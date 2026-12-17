@@ -176,6 +176,62 @@ impl Fixture {
         }
         build_app_pipelines_router(Arc::new(state))
     }
+
+    /// The app with the project's AI service over `providers`, as the server wires both: what
+    /// stops an investigation is read from them.
+    fn app_on_providers(&self, providers: Arc<InMemoryAiStore>) -> axum::Router {
+        let cache = Arc::new(ou_cache::LocalCacheBackend::new(100));
+        let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
+        let store: Arc<dyn AiPipelineStore> = Arc::new(PgAiPipelinesStore::with_service(
+            self.pool.clone(),
+            Arc::clone(&self.service),
+        ));
+        let state = AiState::with_pipeline_store(
+            provider(),
+            billing,
+            Arc::new(ToolCallingLlm::calling("query_monitors")),
+            store,
+        )
+        .with_auth_resolver(Arc::clone(&self.resolver) as Arc<dyn AuthResolver>)
+        .with_server_products(ServerProducts::new(Arc::clone(&self.service), "", false))
+        .with_project_llm(Arc::new(ProvidersOf(Arc::clone(&providers))) as Arc<dyn ProjectLlm>)
+        .with_llm_provider_store(providers as Arc<dyn ou_ai::store::LlmProviderStore>);
+        build_app_pipelines_router(Arc::new(state))
+    }
+}
+
+/// The project's AI service as the card's checks read it, over the providers the test gives:
+/// what stops OneUptime AI is a missing provider, as `AiService` says it. No model is called.
+#[derive(Debug)]
+struct ProvidersOf(Arc<InMemoryAiStore>);
+
+#[async_trait]
+impl ProjectLlm for ProvidersOf {
+    async fn assert_project_ai_enabled(&self, _project_id: Uuid) -> Result<(), ou_db_pg::DbError> {
+        Ok(())
+    }
+
+    async fn execute_with_logging(
+        &self,
+        _request: AiLogRequest,
+    ) -> Result<AiLogResponse, ou_db_pg::DbError> {
+        Err(ou_db_pg::DbError::BadData(
+            "no model is asked in this test".to_string(),
+        ))
+    }
+
+    async fn automatic_work_blocker(
+        &self,
+        project_id: Uuid,
+        llm_provider_id: Option<Uuid>,
+    ) -> Result<Option<&'static str>, ou_db_pg::DbError> {
+        let picked = llm_provider_id.map(|id| id.to_string());
+        let provider =
+            ou_ai::store::provider_for_chat(self.0.as_ref(), project_id, picked.as_deref()).await?;
+        Ok(provider
+            .is_none()
+            .then_some(ou_ai::run_queue::PROVIDER_MISSING))
+    }
 }
 
 /// The LLM providers of a server with one global provider.
@@ -617,6 +673,22 @@ async fn the_card_shows_the_run_the_runner_wrote_and_its_verdict_and_evidence_wo
             .await?;
     assert_eq!(verdict.as_deref(), Some("Confirmed"));
 
+    // Reads every incident, and only the monitors with one label.
+    let partly = caller(&pool, &f.resolver, f.project, "Pat", "ReadProjectIncident").await?;
+    f.resolver.set_user_tenant_permissions(
+        partly.user_id.to_string(),
+        f.project.to_string(),
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![
+                UserPermission::allow("ReadProjectIncident"),
+                UserPermission::allow("ReadProjectMonitor")
+                    .with_labels(vec![Uuid::new_v4().to_string()]),
+            ],
+        },
+        vec![],
+    );
+
     // A citation's rows, as InvestigationEvidenceList asks for them.
     let evidence_body = |citation: &str| {
         json!({
@@ -626,6 +698,17 @@ async fn the_card_shows_the_run_the_runner_wrote_and_its_verdict_and_evidence_wo
             "citationId": citation,
         })
     };
+    // Anyone who may read every monitor may load what the monitors' query returned.
+    for reader in [&f.member, &f.owner] {
+        let (status, rows) = post(
+            &app,
+            "/api/ai-investigation/evidence",
+            Some(reader),
+            evidence_body("C1"),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{rows}");
+    }
     let (status, rows) = post(
         &app,
         "/api/ai-investigation/evidence",
@@ -651,9 +734,9 @@ async fn the_card_shows_the_run_the_runner_wrote_and_its_verdict_and_evidence_wo
             r#"citationId must be a citation marker such as "C1"."#,
         ),
         (
-            &f.member,
+            &partly,
             "C1",
-            "Loading an investigation's evidence again for anyone but the project's owners and admins is not served by this OneUptime server yet.",
+            "Loading evidence again for someone who may read only part of it is not served by this OneUptime server yet.",
         ),
     ] {
         let (status, answer) = post(
@@ -1105,7 +1188,7 @@ async fn try_again_and_investigate_now_queue_their_runs_on_the_investigation_que
 
     // What stops OneUptime AI is said before anything is queued.
     let (status, answer) = post(
-        &f.app(Some(Arc::new(InMemoryAiStore::new())), ""),
+        &f.app_on_providers(Arc::new(InMemoryAiStore::new())),
         "/api/ai-investigation/try-again",
         Some(&f.member),
         subject(incident),

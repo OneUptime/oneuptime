@@ -45,11 +45,6 @@ pub const TEAM: &str = "4d2e3f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a";
 pub const PROVIDER: &str = "5e3f4a6b-7c8d-4e9f-a0b1-2c3d4e5f6a7b";
 pub const ISSUER: &str = "https://idp.example.com";
 
-/// A server that asks for no captcha.
-fn no_captcha() -> CaptchaVerifier {
-    CaptchaVerifier::new(false, None)
-}
-
 /// A fetcher for routes that never reach out.
 #[derive(Debug, Default)]
 pub struct NoFetcher;
@@ -172,15 +167,19 @@ impl App {
         limits: MessageLimits,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let challenges = Arc::new(InMemoryChallengeStore::new());
-        Self::with_limits(config, challenges, Arc::new(NoFetcher), limits, no_captcha())
+        let captcha = CaptchaVerifier::new(false, None);
+        Self::with_limits(config, challenges, Arc::new(NoFetcher), limits, captcha)
     }
 
-    /// A server whose sign-in pages' captcha `captcha` checks.
-    pub fn with_captcha(captcha: CaptchaVerifier) -> Result<Self, Box<dyn std::error::Error>> {
+    /// A server that checks the captcha of the routes Node asks one of
+    /// with `captcha`.
+    pub fn with_captcha(
+        config: AuthConfig,
+        captcha: CaptchaVerifier,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let challenges = Arc::new(InMemoryChallengeStore::new());
-        let (fetcher, limits) = (Arc::new(NoFetcher), MessageLimits::default());
-        let config = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
-        Self::with_limits(config, challenges, fetcher, limits, captcha)
+        let limits = MessageLimits::default();
+        Self::with_limits(config, challenges, Arc::new(NoFetcher), limits, captcha)
     }
 
     fn with_parts(
@@ -188,7 +187,14 @@ impl App {
         challenges: Arc<dyn ChallengeStore>,
         fetcher: Arc<dyn OidcHttpFetcher>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        Self::with_limits(config, challenges, fetcher, MessageLimits::default(), no_captcha())
+        let captcha = CaptchaVerifier::new(false, None);
+        Self::with_limits(
+            config,
+            challenges,
+            fetcher,
+            MessageLimits::default(),
+            captcha,
+        )
     }
 
     fn with_limits(

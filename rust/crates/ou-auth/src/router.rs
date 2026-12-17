@@ -131,6 +131,9 @@ use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_config::{js, EnvSource};
 use ou_db_pg::{PermissionRefreshRelay, PermissionRefresher};
+use ou_security::disposable_email::{
+    self, DISPOSABLE_EMAIL_SIGN_IN_TITLE, DISPOSABLE_EMAIL_SIGN_UP_MESSAGE,
+};
 use ou_security::{
     ip_allowlist_allows, CaptchaVerifier, IdentityRateLimitBucket, SameOriginRequest,
 };
@@ -192,8 +195,10 @@ pub struct IdentityAppState {
     /// Enterprise seat-limit check run before creating a new user (`#13938`):
     /// a no-op until set with [`IdentityAppState::with_seat_limit_checker`].
     pub seat_limit_checker: Arc<dyn SeatLimitChecker>,
-    /// The captcha a sign-up, a password sign-in and the emailed sign-in links ask for
-    /// (`CAPTCHA_ENABLED`): none until one is set with [`IdentityAppState::with_captcha`].
+    /// The hCaptcha check of the routes Node asks one of (`CaptchaUtil`):
+    /// signing up, the first step of signing in with a password, and asking
+    /// for a sign-in link or for SSO sign-in links. Off until set with
+    /// [`IdentityAppState::with_captcha`] (`CAPTCHA_ENABLED`).
     pub captcha: CaptchaVerifier,
 }
 
@@ -225,7 +230,8 @@ impl IdentityAppState {
         })
     }
 
-    /// The same state, its sign-in pages' captcha checked by `captcha`.
+    /// The same state, checking the captcha of the routes Node asks one of
+    /// with `captcha`.
     pub fn with_captcha(mut self, captcha: CaptchaVerifier) -> Self {
         self.captcha = captcha;
         self
@@ -851,6 +857,30 @@ fn payload_data(body: &Value) -> &Value {
 
 fn field_str<'a>(val: &'a Value, key: &str) -> Option<&'a str> {
     val.get(key).and_then(Value::as_str)
+}
+
+/// Node's `CaptchaUtil.verifyCaptcha` on a route that asks for one: the
+/// token in `miscDataProps.captchaToken`, or else in `captchaToken`, checked
+/// against hCaptcha with the caller's address while the server turns captcha
+/// on (`CAPTCHA_ENABLED`). Node throws its refusal, so it is in `error`.
+///
+/// Without it a script signs up, and asks for sign-in links, as fast as it
+/// likes: in December 2026 one person signed up to OneUptime Cloud again and
+/// again with disposable inboxes, from a script, and used the trial project
+/// each account made for abuse.
+async fn verify_captcha(
+    state: &IdentityAppState,
+    body: &Value,
+    client_ip: Option<&str>,
+) -> Result<(), Response> {
+    let token = field_str(&body["miscDataProps"], "captchaToken")
+        .filter(|token| !token.is_empty())
+        .or_else(|| field_str(body, "captchaToken"));
+    state
+        .captcha
+        .verify(token, client_ip)
+        .await
+        .map_err(|refusal| AuthError::BadData(refusal.to_string()).into_thrown_response())
 }
 
 fn request_cookies(headers: &HeaderMap) -> BTreeMap<String, String> {
@@ -1544,20 +1574,6 @@ async fn sign_up_answer(
 // 1. Core Auth, Account Lifecycle, 2FA & Passkey Handlers
 // ============================================================================
 
-/// Refuses a request whose page's captcha was not solved, while the server asks for one
-/// (`CaptchaUtil.verifyCaptcha`). Node throws the refusal, so it is in `error`.
-async fn verify_captcha(
-    state: &IdentityAppState,
-    meta: &RequestMeta,
-    body: &Value,
-) -> Result<(), AuthError> {
-    let token = field_str(&body["miscDataProps"], "captchaToken")
-        .filter(|token| !token.is_empty())
-        .or_else(|| field_str(body, "captchaToken"));
-    let verified = state.captcha.verify(token, meta.client_ip.as_deref()).await;
-    verified.map_err(|error| AuthError::thrown(AuthError::BadData(error.to_string()), None))
-}
-
 /// The password step of a sign-in. Only this step asks for the captcha: its token works once,
 /// so the second step cannot carry it again.
 async fn handle_login(
@@ -1567,7 +1583,11 @@ async fn handle_login(
     MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
-    verify_captcha(&state, &meta, &body).await?;
+    // The first step of a sign-in with a password asks for the captcha; the
+    // second steps, which carry the password again, do not (Node's `login`).
+    if let Err(refusal) = verify_captcha(&state, &body, meta.client_ip.as_deref()).await {
+        return Ok(refusal);
+    }
     let user = verify_password_credentials(&state, payload_data(&body), &client).await?;
     let device = extract_device_info(&headers, Some(&body));
     finish_login_response(
@@ -1640,7 +1660,9 @@ async fn handle_signup(
         let refusal = AuthError::BadData(SSO_REQUIRED_SIGN_UP_MESSAGE.to_string());
         return Ok(refusal.into_thrown_response());
     }
-    verify_captcha(&state, &meta, &body).await?;
+    if let Err(refusal) = verify_captcha(&state, &body, meta.client_ip.as_deref()).await {
+        return Ok(refusal);
+    }
     let setup_token = first_admin::read_setup_token(&body["miscDataProps"]);
     let registration_token = field_str(&body["miscDataProps"], "registrationToken")
         .map(str::trim)
@@ -1686,6 +1708,15 @@ async fn handle_signup(
         CredentialGuard::assert_present(typed_text(data, "name", TextType::Name), "Name", None)?;
     if !is_valid_email(email) {
         return Err(AuthError::BadData("Invalid email address.".to_string()));
+    }
+    // OneUptime Cloud makes no account at a disposable email service
+    // (`DisposableEmailDomain`), an invitation's included: refused alike for
+    // every address at the domain, before the account the address has is
+    // looked up or an invitation's token is spent. Node throws the refusal,
+    // so it is in `error`.
+    if disposable_email::is_refused_for_account(email, state.config.is_billing_enabled) {
+        let refusal = AuthError::BadData(DISPOSABLE_EMAIL_SIGN_UP_MESSAGE.to_string());
+        return Ok(refusal.into_thrown_response());
     }
     let attribution = SignUpAttribution::from_signup_data(data);
     let profile = extract_sign_up_profile(data);
@@ -2460,7 +2491,9 @@ async fn handle_send_magic_link(
     meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
-    verify_captcha(&state, &meta, &body).await?;
+    if let Err(refusal) = verify_captcha(&state, &body, meta.client_ip.as_deref()).await {
+        return Ok(refusal);
+    }
     let data = payload_data(&body);
     let email = request_fields::email(data, "email")?;
     let settings = state.store.get_global_settings().await?;
@@ -3832,7 +3865,9 @@ async fn handle_send_sso_sign_in_links(
     meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
-    verify_captcha(&state, &meta, &body).await?;
+    if let Err(refusal) = verify_captcha(&state, &body, meta.client_ip.as_deref()).await {
+        return Ok(refusal);
+    }
     let email = request_fields::email(payload_data(&body), "email")?;
     if state
         .store
@@ -4650,6 +4685,18 @@ async fn finish_social_provider_sign_in(
     // Past the gate, an address with an account signs in as it
     // (SignInExisting) and one with none gets one (CreateAndSignIn).
     let is_new_account = existing.is_none();
+    // OneUptime Cloud makes no account at a disposable email service
+    // (`DisposableEmailDomain`): a Google or Microsoft account can be made
+    // for any address, a disposable one too.
+    if is_new_account
+        && disposable_email::is_refused_for_account(email, state.config.is_billing_enabled)
+    {
+        return Ok(provider_message(
+            DISPOSABLE_EMAIL_SIGN_IN_TITLE,
+            DISPOSABLE_EMAIL_SIGN_UP_MESSAGE,
+            is_mobile,
+        ));
+    }
     let user = match existing {
         Some(existing) => existing,
         None => create_sso_or_provider_user(state, email, name, attribution).await?,
