@@ -4145,6 +4145,25 @@ async fn reset_api_key(
         .await?
         .filter(|k| k.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("API key not found.".to_string()))?;
+    // The key's new value hands its taker everything the key may do: it goes only to who could
+    // give the key each permission it allows, at its labels (Node's
+    // `ApiKeyService.onUpdatePermitted`, `ApiKeyPermissionService.assertCallerCanTakeKey`). A key
+    // resetting itself holds all of its own; OneUptime and a master admin are not held to it.
+    if !props.is_root && !props.is_master_admin {
+        let allows = state
+            .store
+            .api_key_allow_rows(&existing.id, &project_id)
+            .await?;
+        if let Some(permission) = ou_db_pg::grant_ceiling::first_api_key_permission_not_givable(
+            &props,
+            &project_id,
+            &allows,
+        ) {
+            return Err(DomainError::NotAuthorized(
+                ou_db_pg::grant_ceiling::api_key_take_refused_message(&existing.name, permission),
+            ));
+        }
+    }
 
     let new_plaintext = generate_random_secret_uuid();
     let new_hash = crate::api_key_hash(&new_plaintext, &state.config.encryption_secret);

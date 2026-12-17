@@ -54,6 +54,21 @@ pub const LAUNCHD_SERVICE_LABEL: &str = INFRA_SERVICE_NAME;
 /// Default maximum log file size before rotation (10 MiB, matching Go agent).
 pub const MAX_LOG_FILE_BYTES: u64 = 10 * 1024 * 1024;
 
+/// Where the docs list the systems the agent runs on, and say what to do on
+/// one it does not: the install script points there too.
+pub const SUPPORTED_SYSTEMS_DOCS_URL: &str =
+    "https://oneuptime.com/docs/monitor/server-monitor#supported-systems";
+
+/// The directory systemd makes when it runs the system, which
+/// `sd_booted(3)` checks: where it is missing, as on Alpine Linux, Termux or
+/// in a container, there is no systemd to install the agent's service with.
+/// `ONEUPTIME_AGENT_SYSTEMD_RUNTIME_DIR` names another one (for tests).
+pub const SYSTEMD_RUNTIME_DIR: &str = "/run/systemd/system";
+
+/// The files os-release(5) names a system in, in the order it reads them.
+/// `ONEUPTIME_AGENT_OS_RELEASE` names another one (for tests).
+pub const OS_RELEASE_FILES: [&str; 2] = ["/etc/os-release", "/usr/lib/os-release"];
+
 #[cfg(all(windows, not(test)))]
 mod windows_service_host;
 
@@ -267,6 +282,12 @@ pub struct LogsArgs {
 /// Abstraction over OS service management (`systemd`, `launchd`, Windows SCM)
 /// so every subcommand is deterministically unit-testable without root privileges.
 pub trait ServiceController: Send + Sync + std::fmt::Debug {
+    /// Whether the agent can run as a service on this system: an error says
+    /// why not, naming the system, and what the agent runs on. `configure`
+    /// and `start` ask before they read or change anything.
+    fn check_supported(&self) -> Result<(), String> {
+        Ok(())
+    }
     fn install(&self, service: &str, exec_path: &Path) -> Result<String, String>;
     fn enable(&self, service: &str) -> Result<String, String>;
     fn start(&self, service: &str) -> Result<String, String>;
@@ -696,6 +717,155 @@ impl ServiceController for LaunchdController {
     }
 }
 
+/// The name os-release(5) content gives its system: `PRETTY_NAME`, such as
+/// "Alpine Linux v3.20", or else `NAME`.
+pub fn os_release_name(content: &str) -> Option<String> {
+    let value = |key: &str| {
+        content
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .find(|(name, _)| name.trim() == key)
+            .map(|(_, value)| {
+                value
+                    .trim()
+                    .trim_matches('"')
+                    .trim_matches('\'')
+                    .trim()
+                    .to_string()
+            })
+            .filter(|value| !value.is_empty())
+    };
+    value("PRETTY_NAME").or_else(|| value("NAME"))
+}
+
+/// This system's name, from the first os-release file there is, or Android,
+/// which has none (Termux) and sets `ANDROID_ROOT` for every program.
+pub fn system_name(env: &EnvSource) -> Option<String> {
+    let files: Vec<PathBuf> = match env.get_non_empty("ONEUPTIME_AGENT_OS_RELEASE") {
+        Some(file) => vec![PathBuf::from(file)],
+        None => OS_RELEASE_FILES.iter().map(PathBuf::from).collect(),
+    };
+    files
+        .iter()
+        .find_map(|file| fs::read_to_string(file).ok())
+        .and_then(|content| os_release_name(&content))
+        .or_else(|| {
+            env.get_non_empty("ANDROID_ROOT")
+                .map(|_| "Android".to_string())
+        })
+}
+
+/// What the agent says on a system it cannot run as a service on: why,
+/// naming the system, what it runs on, and where the docs say more. `os` is
+/// the system's kind (`std::env::consts::OS`), and `name` its own name.
+pub fn unsupported_system_message(os: &str, name: Option<&str>) -> String {
+    let why = if os == "linux" {
+        let system = name.map_or_else(
+            || "This system".to_string(),
+            |name| format!("This system ({name})"),
+        );
+        format!(
+            "{system} does not run systemd, and on Linux the OneUptime infrastructure agent runs only as a systemd service."
+        )
+    } else {
+        format!(
+            "The OneUptime infrastructure agent cannot run as a service on {}.",
+            name.unwrap_or(os)
+        )
+    };
+    format!(
+        "{why} The agent runs on Linux with systemd, macOS and Windows: see {SUPPORTED_SYSTEMS_DOCS_URL}"
+    )
+}
+
+/// The service controller of a system the agent cannot run as a service on:
+/// a Linux that does not run systemd (Alpine Linux, Termux, a container), or
+/// a system of another kind the agent was built for from source. Every
+/// service command says so (#14712): `configure` used to save the
+/// configuration and write a systemd unit, and then fail with `failed to run
+/// systemctl`. `uninstall` still removes what such a `configure` left.
+#[derive(Debug)]
+pub struct UnsupportedSystemController {
+    reason: String,
+    leftovers: SystemdController,
+}
+
+impl UnsupportedSystemController {
+    /// A controller whose every command fails with `reason`, and whose
+    /// `uninstall` removes the systemd unit that `leftovers` names.
+    pub fn new(reason: impl Into<String>, leftovers: SystemdController) -> Self {
+        Self {
+            reason: reason.into(),
+            leftovers,
+        }
+    }
+
+    fn refuse(&self) -> Result<String, String> {
+        Err(self.reason.clone())
+    }
+}
+
+impl ServiceController for UnsupportedSystemController {
+    fn check_supported(&self) -> Result<(), String> {
+        Err(self.reason.clone())
+    }
+
+    fn install(&self, _service: &str, _exec_path: &Path) -> Result<String, String> {
+        self.refuse()
+    }
+
+    fn enable(&self, _service: &str) -> Result<String, String> {
+        self.refuse()
+    }
+
+    fn start(&self, _service: &str) -> Result<String, String> {
+        self.refuse()
+    }
+
+    fn stop(&self, _service: &str) -> Result<String, String> {
+        self.refuse()
+    }
+
+    fn restart(&self, _service: &str) -> Result<String, String> {
+        self.refuse()
+    }
+
+    fn disable(&self, _service: &str) -> Result<String, String> {
+        self.refuse()
+    }
+
+    // There is no service to stop or disable; the unit file an earlier
+    // `configure` wrote is removed, if it is there.
+    fn uninstall(&self, service: &str) -> Result<String, String> {
+        self.leftovers.uninstall(service)
+    }
+
+    fn status(&self, _service: &str) -> Result<String, String> {
+        self.refuse()
+    }
+
+    fn logs(&self, _service: &str, _lines: usize, _follow: bool) -> Result<String, String> {
+        self.refuse()
+    }
+}
+
+/// The service controller of a system that is neither macOS nor Windows, of
+/// kind `os`: systemd's where systemd runs the system, and otherwise one that
+/// says the agent cannot run as a service here (#14712).
+pub fn unix_service_controller(env: &EnvSource, os: &str) -> Box<dyn ServiceController> {
+    let systemd = SystemdController::from_env(env);
+    let runtime_dir = env
+        .get_non_empty("ONEUPTIME_AGENT_SYSTEMD_RUNTIME_DIR")
+        .map_or_else(|| PathBuf::from(SYSTEMD_RUNTIME_DIR), PathBuf::from);
+    if runtime_dir.is_dir() {
+        return Box::new(systemd);
+    }
+    Box::new(UnsupportedSystemController::new(
+        unsupported_system_message(os, system_name(env).as_deref()),
+        systemd,
+    ))
+}
+
 /// Returns the platform-appropriate [`ServiceController`] for the host OS.
 #[cfg(not(test))]
 fn default_service_controller(env: &EnvSource) -> Box<dyn ServiceController> {
@@ -711,7 +881,7 @@ fn default_service_controller(env: &EnvSource) -> Box<dyn ServiceController> {
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        Box::new(SystemdController::from_env(env))
+        unix_service_controller(env, std::env::consts::OS)
     }
 }
 
@@ -845,6 +1015,9 @@ fn handle_configure(
     controller: &dyn ServiceController,
     env: &EnvSource,
 ) -> Result<String, String> {
+    // Before anything is saved: on a system without systemd, `configure`
+    // used to save config.json and write a systemd unit, then fail (#14712).
+    controller.check_supported()?;
     if args.secret_key.trim().is_empty() {
         return Err("secret_key cannot be empty".to_string());
     }
@@ -881,6 +1054,8 @@ fn handle_configure(
 }
 
 fn handle_start(controller: &dyn ServiceController, env: &EnvSource) -> Result<String, String> {
+    // Not "run configure" on a system where `configure` cannot install it.
+    controller.check_supported()?;
     let path = HostConfigFile::resolve_path(env);
     let cfg = HostConfigFile::load_from_path(&path).map_err(|_| {
         "Service configuration not found. Please run 'oneuptime-infrastructure-agent configure' to configure the service.".to_string()
@@ -1327,16 +1502,20 @@ async fn run_command() -> ExitCode {
     tokio::spawn(wait_for_shutdown_signal(shutdown_tx));
 
     let args: Vec<OsString> = std::env::args_os().collect();
+    let controller = default_service_controller(&env);
     // A service command writes what it did, or why it failed, to the agent's
-    // log as well as the console, as the Go agent's did.
-    let logged_as = service_command_name(&args).map(|name| (name, resolve_log_path(&env)));
+    // log as well as the console, as the Go agent's did; but not on a system
+    // the agent cannot run as a service on, where the command changes
+    // nothing, the log's folder included (#14712).
+    let logged_as = service_command_name(&args)
+        .filter(|_| controller.check_supported().is_ok())
+        .map(|name| (name, resolve_log_path(&env)));
     let log = |line: String| {
         if let Some((_, path)) = &logged_as {
             let _ = append_rotated_log_line(path, &line, MAX_LOG_FILE_BYTES);
         }
     };
     let registry = build_default_registry();
-    let controller = default_service_controller(&env);
     match execute_cli(args, env, controller.as_ref(), &registry, shutdown_rx).await {
         Ok(Some(out)) => {
             if let Some((name, _)) = &logged_as {
@@ -2377,6 +2556,238 @@ fi\n",
                 format!("unload -w {plist_arg}"),
             ]
         );
+        Ok(())
+    }
+
+    /// What the service commands say on Alpine Linux, which does not run systemd.
+    const ON_ALPINE: &str = "This system (Alpine Linux v3.20) does not run systemd, and on Linux the OneUptime infrastructure agent runs only as a systemd service. The agent runs on Linux with systemd, macOS and Windows: see https://oneuptime.com/docs/monitor/server-monitor#supported-systems";
+
+    /// The service commands' environment on an Alpine Linux, with systemd
+    /// running it (`systemd`), and `systemctl` with it, or not: every path the
+    /// commands read or write is in `dir`.
+    fn alpine_env(dir: &Path, systemd: bool) -> Result<EnvSource, std::io::Error> {
+        let runtime_dir = dir.join("run-systemd-system");
+        if systemd {
+            fs::create_dir_all(&runtime_dir)?;
+        }
+        let os_release = dir.join("os-release");
+        fs::write(
+            &os_release,
+            "NAME=\"Alpine Linux\"\nID=alpine\nVERSION_ID=3.20.3\nPRETTY_NAME=\"Alpine Linux v3.20\"\n",
+        )?;
+        let systemctl = if systemd {
+            "echo".to_string()
+        } else {
+            dir.join("no-systemctl").display().to_string()
+        };
+        Ok(EnvSource::from_pairs([
+            (
+                "ONEUPTIME_AGENT_CONFIG_PATH",
+                dir.join("config.json").display().to_string(),
+            ),
+            (
+                "ONEUPTIME_AGENT_LOG_PATH",
+                dir.join("agent.log").display().to_string(),
+            ),
+            (
+                "ONEUPTIME_AGENT_SYSTEMD_UNIT_DIR",
+                dir.join("systemd").display().to_string(),
+            ),
+            (
+                "ONEUPTIME_AGENT_SYSTEMD_RUNTIME_DIR",
+                runtime_dir.display().to_string(),
+            ),
+            (
+                "ONEUPTIME_AGENT_OS_RELEASE",
+                os_release.display().to_string(),
+            ),
+            ("ONEUPTIME_AGENT_SYSTEMCTL_BIN", systemctl.clone()),
+            ("ONEUPTIME_AGENT_JOURNALCTL_BIN", systemctl),
+        ]))
+    }
+
+    const CONFIGURE: [&str; 6] = [
+        "oneuptime-agent",
+        "configure",
+        "--secret-key",
+        "super-secret-key",
+        "--oneuptime-url",
+        "https://oneuptime.com",
+    ];
+
+    #[tokio::test]
+    async fn configure_on_a_linux_without_systemd_says_so_and_saves_nothing() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let env = alpine_env(dir.path(), false)?;
+        let ctrl = unix_service_controller(&env, "linux");
+        let reg = test_registry();
+        let (_tx, rx) = watch::channel(true);
+
+        assert_eq!(ctrl.check_supported(), Err(ON_ALPINE.to_string()));
+        let configured = execute_cli(CONFIGURE, env.clone(), ctrl.as_ref(), &reg, rx.clone()).await;
+        assert_eq!(configured, Err(ON_ALPINE.to_string()));
+        // No configuration saved, no unit written, not even the unit's folder made.
+        assert!(!dir.path().join("config.json").exists());
+        assert!(!dir.path().join("systemd").exists());
+        // `configure --json`, and `configure` with a key missing, say the same.
+        let mut json = CONFIGURE.to_vec();
+        json.push("--json");
+        let mut no_key = CONFIGURE.to_vec();
+        no_key[3] = "";
+        for argv in [json, no_key] {
+            let out = execute_cli(argv, env.clone(), ctrl.as_ref(), &reg, rx.clone()).await;
+            assert_eq!(out, Err(ON_ALPINE.to_string()));
+        }
+
+        // `start` says so too, not "run configure", and so does every other
+        // command that would ask systemd.
+        for command in ["start", "stop", "restart", "status", "logs"] {
+            let out = execute_cli(
+                ["oneuptime-agent", command],
+                env.clone(),
+                ctrl.as_ref(),
+                &reg,
+                rx.clone(),
+            )
+            .await;
+            assert_eq!(out, Err(ON_ALPINE.to_string()), "{command}");
+        }
+        assert!(!dir.path().join("config.json").exists());
+        assert!(!dir.path().join("systemd").exists());
+        assert!(!dir.path().join("agent.log").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn uninstall_on_a_linux_without_systemd_removes_what_an_earlier_configure_left(
+    ) -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let env = alpine_env(dir.path(), false)?;
+        let ctrl = unix_service_controller(&env, "linux");
+        let (_tx, rx) = watch::channel(true);
+        // What `configure` left there before it said the system is not
+        // supported: the configuration, and a unit no systemd reads.
+        let config = dir.path().join("config.json");
+        HostConfigFile {
+            secret_key: "super-secret-key".to_string(),
+            oneuptime_url: "https://oneuptime.com".to_string(),
+            ..HostConfigFile::default()
+        }
+        .save_to_path(&config)?;
+        let unit = dir
+            .path()
+            .join("systemd")
+            .join(format!("{INFRA_SERVICE_NAME}.service"));
+        fs::create_dir_all(dir.path().join("systemd"))?;
+        fs::write(
+            &unit,
+            render_systemd_unit(Path::new("/usr/local/bin/oneuptime-infrastructure-agent")),
+        )?;
+
+        let out = execute_cli(
+            ["oneuptime-agent", "uninstall"],
+            env,
+            ctrl.as_ref(),
+            &test_registry(),
+            rx,
+        )
+        .await?
+        .unwrap_or_default();
+        let report: serde_json::Value = serde_json::from_str(&out)?;
+        assert_eq!(report["status"], "uninstalled");
+        assert_eq!(report["configRemoved"], true);
+        assert_eq!(
+            report["serviceUninstall"],
+            format!("removed {}", unit.display())
+        );
+        assert!(!config.exists());
+        assert!(!unit.exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn configure_where_systemd_runs_installs_the_service_as_before() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let env = alpine_env(dir.path(), true)?;
+        let ctrl = unix_service_controller(&env, "linux");
+        let (_tx, rx) = watch::channel(true);
+
+        assert_eq!(ctrl.check_supported(), Ok(()));
+        let out = execute_cli(CONFIGURE, env, ctrl.as_ref(), &test_registry(), rx).await?;
+        assert_eq!(
+            out.as_deref(),
+            Some("Service installed. Run the service using 'oneuptime-infrastructure-agent start'")
+        );
+        assert!(dir.path().join("config.json").exists());
+        let unit = fs::read_to_string(
+            dir.path()
+                .join("systemd")
+                .join(format!("{INFRA_SERVICE_NAME}.service")),
+        )?;
+        assert!(unit.contains("WantedBy=multi-user.target"), "{unit}");
+        Ok(())
+    }
+
+    #[test]
+    fn another_kind_of_system_is_named_by_its_os_release_file_or_its_kind() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let env = alpine_env(dir.path(), false)?;
+        fs::write(
+            dir.path().join("os-release"),
+            "NAME=FreeBSD\nVERSION=\"14.1-RELEASE\"\nPRETTY_NAME=\"FreeBSD 14.1-RELEASE\"\n",
+        )?;
+        assert_eq!(
+            unix_service_controller(&env, "freebsd").check_supported(),
+            Err("The OneUptime infrastructure agent cannot run as a service on FreeBSD 14.1-RELEASE. The agent runs on Linux with systemd, macOS and Windows: see https://oneuptime.com/docs/monitor/server-monitor#supported-systems".to_string())
+        );
+        fs::remove_file(dir.path().join("os-release"))?;
+        assert_eq!(
+            unix_service_controller(&env, "openbsd").check_supported(),
+            Err("The OneUptime infrastructure agent cannot run as a service on openbsd. The agent runs on Linux with systemd, macOS and Windows: see https://oneuptime.com/docs/monitor/server-monitor#supported-systems".to_string())
+        );
+        assert_eq!(
+            unix_service_controller(&env, "linux").check_supported(),
+            Err("This system does not run systemd, and on Linux the OneUptime infrastructure agent runs only as a systemd service. The agent runs on Linux with systemd, macOS and Windows: see https://oneuptime.com/docs/monitor/server-monitor#supported-systems".to_string())
+        );
+        // Termux: Android has no os-release file, and sets ANDROID_ROOT.
+        let mut termux = env.clone();
+        termux.set("ANDROID_ROOT", "/system");
+        assert_eq!(
+            unix_service_controller(&termux, "linux").check_supported(),
+            Err("This system (Android) does not run systemd, and on Linux the OneUptime infrastructure agent runs only as a systemd service. The agent runs on Linux with systemd, macOS and Windows: see https://oneuptime.com/docs/monitor/server-monitor#supported-systems".to_string())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn os_release_name_is_the_pretty_name_or_else_the_name() {
+        assert_eq!(
+            os_release_name("NAME=\"Alpine Linux\"\nPRETTY_NAME=\"Alpine Linux v3.20\"\n")
+                .as_deref(),
+            Some("Alpine Linux v3.20")
+        );
+        assert_eq!(
+            os_release_name("ID=void\nNAME='Void Linux'").as_deref(),
+            Some("Void Linux")
+        );
+        assert_eq!(
+            os_release_name("PRETTY_NAME=\"\"\nNAME=Gentoo\n").as_deref(),
+            Some("Gentoo")
+        );
+        assert_eq!(os_release_name("# a comment\nID=custom\n"), None);
+        assert_eq!(os_release_name(""), None);
+    }
+
+    #[test]
+    fn the_docs_link_lands_on_the_supported_systems_section() -> TestResult {
+        let page = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../packages/App/FeatureSet/Docs/Content/en/monitor/server-monitor.md");
+        let text = fs::read_to_string(page)?;
+        assert_eq!(
+            SUPPORTED_SYSTEMS_DOCS_URL,
+            "https://oneuptime.com/docs/monitor/server-monitor#supported-systems"
+        );
+        assert!(text.lines().any(|line| line == "### Supported systems"));
         Ok(())
     }
 }
