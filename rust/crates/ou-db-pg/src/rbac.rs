@@ -3,8 +3,8 @@
 
 use crate::metadata::{
     current_user_column, find_column, find_link_table_relation, find_relation, find_table,
-    is_excluded_for_read, is_owner_only_column, is_parent_read_optional, is_retired_column,
-    is_server_owned_on_create, is_server_owned_on_update, join_table_columns,
+    is_excluded_for_read, is_owner_only_column, is_parent_read_optional, is_replaced_on_create,
+    is_retired_column, is_server_owned_on_create, is_server_owned_on_update, join_table_columns,
     operational_wildcard_for, parent_access_rule, parent_list_rule, target_table_of,
     BillingPlanGateRegistry, OwnerTableEntry, OwnerTableRegistry, ParentListRule,
 };
@@ -18,7 +18,8 @@ use crate::query::{
 };
 use crate::table_permission::{
     block_refusal_clause, column_query_refusal, column_select_refusal, column_sort_refusal,
-    missing_table_permission_refusal, relation_query_refusal, relation_select_refusal,
+    column_write_refusal, missing_table_permission_refusal, relation_query_refusal,
+    relation_select_refusal,
 };
 use ou_schema_ir::{
     permission_display_title, permission_title, PgColumnDescriptor, PgRelationDescriptor,
@@ -31,6 +32,17 @@ use uuid::Uuid;
 
 /// Minimum SCIM bearer token length permitted during tighten-only rotation without Enterprise license.
 pub const MIN_ROTATED_SCIM_BEARER_TOKEN_LENGTH: usize = 32;
+
+/// Why a row somebody adds for themselves is refused in a project they are not a member of
+/// (`CreatePermission.NOT_A_PROJECT_MEMBER_MESSAGE`): the words for a project the caller may
+/// not open, whether it exists or not.
+pub const NOT_A_PROJECT_MEMBER_MESSAGE: &str =
+    "You are not authorized to access this project's data.";
+
+/// Why such a create whose request names no project is refused
+/// (`CreatePermission.PROJECT_REQUIRED_MESSAGE`).
+pub const PROJECT_REQUIRED_MESSAGE: &str =
+    "Project ID is required. Please pass the project ID in the 'tenantid' header.";
 
 /// Permissions every caller of a project holds without being given them (Node's
 /// `AUTO_GRANTED_TENANT_PERMISSIONS`): holding one says nothing about a role.
@@ -2625,7 +2637,9 @@ impl RbacEngine {
     /// Evaluates `CreatePermission`:
     /// - Enforces `EditionPermissions` even for master admins
     /// - Strips `ColumnsOnlyOneUptimeWrites` & retired columns into `fields_left_out`
-    /// - Pins tenant column and checks column-level `create_permissions()` + `@OwnerOnlyColumn`
+    /// - Pins tenant column and checks column-level `create_permissions()` + `@OwnerOnlyColumn`:
+    ///   a column whose list is empty is the server's to set, and refused to everybody
+    /// - Keeps a row somebody adds for themselves to projects they are a member of
     pub fn check_create_permission(
         &self,
         table: &PgTableDescriptor,
@@ -2674,6 +2688,7 @@ impl RbacEngine {
 
         if !props.is_master_admin {
             self.check_table_permission(table, props, DatabaseRequestType::Create, &held)?;
+            Self::check_create_in_member_project(table, props, &held)?;
         }
 
         // Strip retired columns & server-owned/computed columns into fields_left_out on Create!
@@ -2697,6 +2712,9 @@ impl RbacEngine {
                         self.check_owner_only_write(raw_data, props, table, col.name)?;
                     }
                     // `_id` never gets here: it is server-owned on a create, and left out above.
+                    if is_replaced_on_create(table.table_name, col) {
+                        continue;
+                    }
                     let perms =
                         effective_column_permissions(table, col, DatabaseRequestType::Create);
                     let create_wc = column_wildcard_for(table, DatabaseRequestType::Create, &perms);
@@ -2710,14 +2728,16 @@ impl RbacEngine {
                             ),
                         ));
                     }
-                    if !perms.is_empty() && !held.is_granted_any(&perms, create_wc) {
-                        return Err(self.deny(
-                            props,
-                            format!(
-                                "You do not have permission to set column '{}' on {}.",
-                                col.name, table.singular_name
-                            ),
-                        ));
+                    // The tenant column is the request's project, pinned below: one some other
+                    // project's id is sent in is refused there.
+                    let is_tenant = table.tenant_column == Some(col.name) && perms.is_empty();
+                    if !is_tenant && !held.is_granted_any(&perms, create_wc) {
+                        return Err(DbError::BadData(column_write_refusal(
+                            DatabaseRequestType::Create.verb(),
+                            col.name,
+                            table.singular_name,
+                            &perms,
+                        )));
                     }
                     self.check_column_billing_permission(
                         table,
@@ -2728,8 +2748,10 @@ impl RbacEngine {
                     )?;
                 }
                 data.insert(key.clone(), val.clone());
-            } else if find_relation(table, key).is_some() {
-                // Allow relation fields (e.g. labels array) to pass through for M2M creation
+            } else if let Some(rel) = find_relation(table, key) {
+                if !props.is_master_admin {
+                    Self::check_list_write(table, rel, DatabaseRequestType::Create, &held)?;
+                }
                 data.insert(key.clone(), val.clone());
             } else {
                 return Err(DbError::BadData(format!(
@@ -2779,6 +2801,88 @@ impl RbacEngine {
             data,
             fields_left_out,
         })
+    }
+
+    /// Whether an update may change `lists` entry by entry (`addToList`, `removeFromList`):
+    /// each, as if the update sent it whole.
+    pub fn check_list_changes<'a>(
+        &self,
+        table: &PgTableDescriptor,
+        lists: impl Iterator<Item = &'a str>,
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        if props.is_root || props.is_master_admin {
+            return Ok(());
+        }
+        let held = Self::held_permissions_for(props, props.normalized_tenant_id().as_deref());
+        for rel in lists.filter_map(|list| find_relation(table, list)) {
+            Self::check_list_write(table, rel, DatabaseRequestType::Update, &held)?;
+        }
+        Ok(())
+    }
+
+    /// Whether a write may name the list `rel` of `table` (its labels, its monitors): the
+    /// list's own permissions, as a column's. A relation to one record is checked by the
+    /// column that holds its id, which the write is given before it gets here.
+    fn check_list_write(
+        table: &PgTableDescriptor,
+        rel: &PgRelationDescriptor,
+        op: DatabaseRequestType,
+        held: &HeldPermissions,
+    ) -> Result<(), DbError> {
+        if rel.relation_type != "many-to-many" {
+            return Ok(());
+        }
+        let perms = effective_relation_permissions(table, rel, op);
+        let wildcard = column_wildcard_for(table, op, &perms);
+        if held.find_table_wide_block(&perms).is_none() && held.is_granted_any(&perms, wildcard) {
+            return Ok(());
+        }
+        Err(DbError::BadData(column_write_refusal(
+            op.verb(),
+            rel.property_name,
+            table.singular_name,
+            &perms,
+        )))
+    }
+
+    /// Node's `CreatePermission.checkCreateInMemberProject`: a row somebody adds for themselves
+    /// goes into a project they are a member of.
+    ///
+    /// `CurrentUser` is granted to every signed-in person, whatever project their request
+    /// names. Where it is all that lets a caller create - a person's own notification methods,
+    /// rules, settings and shift reminders - the request must name a project, and the caller
+    /// must have been let into it: an accepted invitation, its sign-in rules met. A caller who
+    /// holds a role in the table's create list holds it as a member already.
+    fn check_create_in_member_project(
+        table: &PgTableDescriptor,
+        props: &InteractionProps,
+        held: &HeldPermissions,
+    ) -> Result<(), DbError> {
+        let is_of_a_project = table.tenant_column.is_some_and(|column| column != "_id");
+        if !is_of_a_project
+            || !Self::is_granted_only_as_current_user(table, DatabaseRequestType::Create, held)
+        {
+            return Ok(());
+        }
+        if props.user_id.is_none() {
+            return Err(DbError::NotAuthorized(format!(
+                "A user session is required to create {}.",
+                table.singular_name
+            )));
+        }
+        let Some(project) = props.normalized_tenant_id() else {
+            return Err(DbError::BadData(PROJECT_REQUIRED_MESSAGE.to_string()));
+        };
+        let is_member = props
+            .tenant_access(&project)
+            .is_some_and(|access| !access.is_sso_sign_in_awaited);
+        if !is_member {
+            return Err(DbError::NotAuthorized(
+                NOT_A_PROJECT_MEMBER_MESSAGE.to_string(),
+            ));
+        }
+        Ok(())
     }
 
     /// Node's `CreatePermission.checkCreateOwnership`: on a model whose rows belong to a user, a
@@ -2953,7 +3057,8 @@ impl RbacEngine {
                     DatabaseRequestType::Update,
                 )?;
                 clean_data.insert(key.clone(), val.clone());
-            } else if find_relation(table, key).is_some() {
+            } else if let Some(rel) = find_relation(table, key) {
+                Self::check_list_write(table, rel, DatabaseRequestType::Update, &held)?;
                 clean_data.insert(key.clone(), val.clone());
             } else {
                 return Err(DbError::BadData(format!(

@@ -39,6 +39,7 @@ pub mod billing;
 pub mod code_connect;
 pub mod code_fix;
 pub mod code_task;
+pub mod code_webhooks;
 mod command_switches;
 pub mod daily_limits;
 pub mod daily_usage;
