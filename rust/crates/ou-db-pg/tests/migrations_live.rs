@@ -504,6 +504,7 @@ async fn migrations_take_turns_with_other_processes() -> TestResult {
             poll_interval: Duration::from_millis(50),
             log_interval: Duration::from_millis(100),
         },
+        ..MigrationOptions::default()
     };
     match run_schema_migrations_with(&pool, &baseline, &[], short).await {
         Err(PgError::LockTimeout(timeout)) => {
