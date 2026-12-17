@@ -20,6 +20,10 @@ use axum::Router;
 use chrono::{Duration, Utc};
 use common::send_json_with_headers;
 use ou_ai::billing::{AiBilling, RechargeGuard};
+use ou_ai::code_fix::exception_fix::{
+    ExceptionFixes, EXCEPTION_ARCHIVED_MESSAGE, EXCEPTION_FIX_NOT_ALLOWED_MESSAGE,
+    EXCEPTION_HAS_OPEN_PULL_REQUEST_MESSAGE, EXCEPTION_RESOLVED_MESSAGE,
+};
 use ou_ai::code_task::readiness::{CodeFixReadiness, REPOSITORY_FILES_NOT_READ_DETAIL};
 use ou_ai::daily_usage::AiDailyUsageCounter;
 use ou_ai::service::NO_LLM_PROVIDER_MESSAGE;
@@ -124,6 +128,7 @@ struct Harness {
     app: Router,
     model: Arc<Model>,
     bearer: String,
+    resolver: Arc<InMemoryAuthResolver>,
 }
 
 async fn seed(pool: &PgPool) -> TestResult {
@@ -525,7 +530,7 @@ async fn harness_reading(
     ));
     let (resolver, bearer) = owner_resolver()?;
     let callers = Arc::new(AuthenticatedCallers::new(
-        resolver,
+        Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>,
         Arc::new(PgResourceScopeStore::new(pool.clone())),
     ));
     let (clickhouse_db, clickhouse) = match telemetry {
@@ -539,7 +544,14 @@ async fn harness_reading(
     let analytics =
         Arc::new(AnalyticsApiState::new(clickhouse, callers).with_pg_pool(pool.clone()));
     let products = ServerProducts::new(Arc::clone(&service), "", telemetry_ingestion_stopped);
-    let state = TelemetryExceptionAiState::new(analytics, service, ai, products, readiness);
+    let fixes = ExceptionFixes::new(
+        Arc::clone(&service),
+        pool.clone(),
+        ai.clone(),
+        Arc::clone(&readiness),
+    );
+    let state = TelemetryExceptionAiState::new(analytics, service, ai, products, readiness)
+        .with_fixes(fixes);
     Ok(Some(Harness {
         _db: db,
         _clickhouse: clickhouse_db,
@@ -547,6 +559,7 @@ async fn harness_reading(
         app: build_telemetry_exception_ai_router(state),
         model,
         bearer,
+        resolver,
     }))
 }
 
@@ -568,6 +581,21 @@ impl Harness {
         }
         let body = (method == Method::POST).then(|| json!({}));
         send_json_with_headers(&self.app, method, path, &headers, body).await
+    }
+
+    /// A request with a body: its status and its answer.
+    async fn post(
+        &self,
+        path: &str,
+        body: Value,
+    ) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+        let headers = [
+            ("authorization", self.bearer.as_str()),
+            ("tenantid", PROJECT),
+        ];
+        let (status, _, answer) =
+            send_json_with_headers(&self.app, Method::POST, path, &headers, Some(body)).await?;
+        Ok((status, serde_json::from_str(&answer)?))
     }
 
     async fn json(
@@ -1353,5 +1381,167 @@ async fn fix_readiness_reads_the_provider_the_repository_and_its_runner() -> Tes
         check(&readiness, "llmProvider")?["detail"],
         ou_ai::code_task::CODE_FIX_NO_LLM_PROVIDER_DETAIL
     );
+    Ok(())
+}
+
+/// The run `id`, as its row has it.
+async fn run_row(pool: &PgPool, id: &Value) -> Result<Value, Box<dyn std::error::Error>> {
+    Ok(
+        sqlx::query_scalar(r#"SELECT to_jsonb(run) FROM "AIRun" run WHERE "_id" = $1::uuid"#)
+            .bind(id.as_str().ok_or("no run id")?)
+            .fetch_one(pool)
+            .await?,
+    )
+}
+
+#[tokio::test]
+async fn ai_is_put_to_work_on_an_exception_in_its_repository_once() -> TestResult {
+    let Some(h) = harness(&[], false).await? else {
+        return Ok(());
+    };
+    let task_of = |id: &str| format!("/telemetry-exception/create-ai-agent-task/{id}");
+    sqlx::query(r#"UPDATE "TelemetryException" SET "aiFixDeclinedAt" = now()"#)
+        .execute(&h.pool)
+        .await?;
+
+    // The kind of work that was picked, queued on the repository the exception's code is in.
+    let regression_test = json!({ "taskType": "WriteRegressionTest" });
+    let (status, test) = h.post(&task_of(TARGET), regression_test.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{test}");
+    assert_eq!(test["aiAgentTaskId"], test["aiRunId"]);
+    assert_eq!(test["taskType"], "WriteRegressionTest");
+    let row = run_row(&h.pool, &test["aiRunId"]).await?;
+    for (column, value) in [
+        ("status", "Queued"),
+        ("runType", "CodeFix"),
+        ("codeFixTaskType", "WriteRegressionTest"),
+        ("codeRepositoryId", REPO_CHECKOUT),
+        ("triggeredByTelemetryExceptionId", TARGET),
+        ("userId", OWNER),
+        ("projectId", PROJECT),
+    ] {
+        assert_eq!(row[column], value, "{column}: {row}");
+    }
+    let (status, refusal) = h.post(&task_of(TARGET), regression_test).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        refusal["error"],
+        "OneUptime AI is already writing a regression test for this exception. Follow it in Code."
+    );
+
+    // A fix beside it is other work; asked by a person, it lets automatic fixes go on again.
+    let (status, fix) = h.post(&task_of(TARGET), json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{fix}");
+    assert_eq!(fix["taskType"], "FixException");
+    let is_declined: bool = sqlx::query_scalar(
+        r#"SELECT "aiFixDeclinedAt" IS NOT NULL FROM "TelemetryException" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(TARGET)
+    .fetch_one(&h.pool)
+    .await?;
+    assert!(!is_declined);
+
+    // The same bug with another value in its message is the same work.
+    let (status, refusal) = h.post(&task_of(TWIN), json!({})).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let similar = format!("A similar exception (same type and normalized message, exception {TARGET}) already has an AI agent task in progress or an open AI pull request. Review that pull request instead of opening another one for the same root cause.");
+    assert_eq!(refusal["error"], similar);
+
+    // Its page shows both, newest first, as they stand.
+    let tasks = format!("/telemetry-exception/get-ai-agent-task/{TARGET}");
+    let (status, shown) = h.json(Method::GET, &tasks).await?;
+    assert_eq!(status, StatusCode::OK, "{shown}");
+    assert_eq!(shown["hasActiveTask"], true);
+    assert_eq!(shown["aiAgentTask"]["_id"], fix["aiRunId"]);
+    assert_eq!(shown["aiAgentTasks"][1]["_id"], test["aiRunId"]);
+    assert_eq!(shown["aiAgentTasks"][1]["taskType"], "WriteRegressionTest");
+    assert_eq!(shown["aiAgentTasks"][1]["statusTitle"], "Queued");
+
+    // Done, with its pull request open: still the same work, until it is merged or closed.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE "AIRun" SET "status" = 'Completed';
+           INSERT INTO "AIAgentTaskPullRequest" ("_id", "version", "projectId", "aiRunId", "title", "pullRequestState")
+           VALUES (gen_random_uuid(), 1, '{PROJECT}', '{}', 'Guard the cart', 'open');"#,
+        fix["aiRunId"].as_str().unwrap_or_default()
+    )))
+    .execute(&h.pool)
+    .await?;
+    let (_, refusal) = h.post(&task_of(TARGET), json!({})).await?;
+    assert_eq!(refusal["error"], EXCEPTION_HAS_OPEN_PULL_REQUEST_MESSAGE);
+    let (_, refusal) = h.post(&task_of(TWIN), json!({})).await?;
+    assert_eq!(refusal["error"], similar);
+    let (_, shown) = h.json(Method::GET, &tasks).await?;
+    assert_eq!(shown["hasActiveTask"], false);
+    assert_eq!(shown["aiAgentTask"]["statusTitle"], "Completed");
+    sqlx::query(r#"UPDATE "AIAgentTaskPullRequest" SET "pullRequestState" = 'closed'"#)
+        .execute(&h.pool)
+        .await?;
+    let (status, twin) = h.post(&task_of(TWIN), json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{twin}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn ai_is_not_put_to_work_where_it_could_not_or_may_not() -> TestResult {
+    let Some(h) = harness(&[], false).await? else {
+        return Ok(());
+    };
+    let task_of = |id: &str| format!("/telemetry-exception/create-ai-agent-task/{id}");
+    for (id, body, said) in [
+        (FOREIGN, json!({}), "Telemetry Exception not found"),
+        (TARGET, json!({ "taskType": "Anything" }), "Invalid taskType."),
+        (
+            TARGET,
+            json!({ "taskType": "FixPerformance" }),
+            "Task type \"FixPerformance\" is not user-triggerable yet. Supported task types: FixException, WriteRegressionTest, ImproveExceptionHandling.",
+        ),
+        // No repository is named as its service, and there are two.
+        (
+            LONER,
+            json!({}),
+            "Cannot start the AI fix — missing prerequisites: Repository resolved.",
+        ),
+    ] {
+        let (status, refusal) = h.post(&task_of(id), body).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refusal}");
+        assert_eq!(refusal["error"], said);
+    }
+    for (column, said) in [
+        ("isResolved", EXCEPTION_RESOLVED_MESSAGE),
+        ("isArchived", EXCEPTION_ARCHIVED_MESSAGE),
+    ] {
+        let set = |value: bool| {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"UPDATE "TelemetryException" SET "{column}" = {value}"#
+            )))
+            .execute(&h.pool)
+        };
+        set(true).await?;
+        let (_, refusal) = h.post(&task_of(TARGET), json!({})).await?;
+        assert_eq!(refusal["error"], said);
+        set(false).await?;
+    }
+    // Someone who reads the exception and may not edit its repository.
+    h.resolver.set_user_tenant_permissions(
+        OWNER,
+        PROJECT,
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("Viewer")],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let (status, refusal) = h.post(&task_of(TARGET), json!({})).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refusal}");
+    assert_eq!(refusal["error"], EXCEPTION_FIX_NOT_ALLOWED_MESSAGE);
+    sqlx::query(r#"UPDATE "Project" SET "enableAi" = false"#)
+        .execute(&h.pool)
+        .await?;
+    let (_, refusal) = h.post(&task_of(TARGET), json!({})).await?;
+    assert_eq!(refusal["error"], AI_DISABLED_MESSAGE);
+    let runs: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AIRun""#)
+        .fetch_one(&h.pool)
+        .await?;
+    assert_eq!(runs, 0);
     Ok(())
 }

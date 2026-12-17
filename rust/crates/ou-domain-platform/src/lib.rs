@@ -26,6 +26,7 @@ pub mod ical_shortlink_import_ops;
 pub mod live_data_source;
 pub mod message_queue_topology;
 pub mod metric_label_attributes;
+pub mod network_address_names;
 pub mod node_rows;
 pub mod not_served;
 pub mod oauth_state;
@@ -65,6 +66,7 @@ pub mod slo_evaluator;
 pub mod slo_feed;
 pub mod slo_metrics;
 pub mod slo_notifications;
+pub mod slo_request_filter;
 pub mod slo_templates;
 pub mod state;
 pub mod status_page_content;
@@ -81,6 +83,7 @@ pub mod topology;
 pub mod unserved;
 pub mod video_call_oauth;
 pub mod workspace_routes;
+pub mod workspace_user_group_routes;
 
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -591,6 +594,7 @@ fn api_routes() -> Router<Arc<PlatformDomainState>> {
         .merge(dashboards_integrations::api_routes())
         .merge(ical_shortlink_import_ops::api_routes())
         .merge(workspace_routes::routes())
+        .merge(workspace_user_group_routes::routes())
 }
 
 fn routes(
