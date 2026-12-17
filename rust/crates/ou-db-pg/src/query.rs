@@ -13,6 +13,7 @@
 //! - `CappedCount` (`LIMIT upTo + 1`), `CountByGroup` (`1..=3` cols, max `1000` groups, `hasMore`)
 //! - `RetiredColumns` query/select/sort handling and soft-delete `"deletedAt" IS NULL` default
 
+use crate::labelled_references::LabelJoin;
 use crate::metadata::{
     find_column, find_link_table_relation, find_relation, is_count_by_group_column,
     is_retired_column, join_table_columns, list_order_spec, target_table_of, OwnerTableRegistry,
@@ -452,6 +453,9 @@ pub struct SelectPlan {
 /// - Always includes `_id`
 /// - Coerces relation `true` -> `{"_id": true}`
 /// - Rejects relation nesting depth `>= 3`
+///
+/// No select at all (`None`) is every column of the row, which only OneUptime's own reads
+/// ask for. A select that names nothing, or nothing a table still has, is the `_id` alone.
 pub fn sanitize_select(
     table: &PgTableDescriptor,
     raw_select: Option<&Map<String, Value>>,
@@ -469,8 +473,7 @@ pub fn sanitize_select(
     scalar_set.insert("_id".to_string());
     select_map.insert("_id".to_string(), Value::Bool(true));
 
-    if without_retired.is_empty() {
-        // Default projection selects all non-relation scalar columns except secret/hashed when empty.
+    if raw_select.is_none() {
         for col in table.columns() {
             scalar_set.insert(col.name.to_string());
             select_map.insert(col.name.to_string(), Value::Bool(true));
@@ -806,6 +809,10 @@ pub enum ScopePredicate {
         parent_predicates: Vec<ScopePredicate>,
         /// Whether the row is on one parent that meets them (or on none that does).
         on_one: bool,
+        /// Whether a deleted parent counts as none: nobody reads one, so a read of the parents
+        /// reaches no row through it - while the label rule weighs a row by the labels of every
+        /// parent its join table lists, as Node's does.
+        is_live: bool,
     },
     /// `@CanAccessIfCanReadOn` parent inheritance subquery.
     ParentReadable {
@@ -825,21 +832,45 @@ pub enum ScopePredicate {
     /// All listed columns on the current table are `NULL` (Node's
     /// `ReadPermission.getGrantedLabelsCondition` unlinked-row branch).
     AllColumnsNull(Vec<String>),
-    /// The rows whose `column` names no record linked in `join_table` to one of `label_ids`, and
-    /// the rows whose `column` is empty (Node's `QueryHelper.parentLinkedToNoneInManyToMany`): a
-    /// block with labels on a model without labels of its own leaves out the rows naming a record
-    /// that carries one of them, its parent among them.
+    /// The rows whose `column` names no record carrying one of `label_ids`, and the rows whose
+    /// `column` is empty (Node's `QueryHelper.linkedToNoneInAnyManyToMany`): a block with labels
+    /// on a model without labels of its own leaves out the rows naming a record that carries one
+    /// of them, its parent among them.
     KeyLinkedToNoLabel {
         /// The row's column naming the record (`"incidentId"`).
         column: String,
-        /// The named records' label join table (`"IncidentLabel"`).
-        join_table: String,
-        /// Its column naming the record.
-        source_fk: String,
-        /// Its column naming the label.
-        target_fk: String,
+        /// Where each kind of record the column may name holds its labels.
+        kinds: Vec<LabelJoin>,
         /// The labels the block takes away.
         label_ids: Vec<Uuid>,
+    },
+    /// The rows whose `column` names a record carrying one of `label_ids` (Node's
+    /// `QueryHelper.oneLinkedToAny`, of one key): what a grant limited to labels reaches, on a
+    /// model without labels of its own, through a record its rows name.
+    KeyLinkedToAnyLabel {
+        /// The row's column naming the record (`"monitorId"`).
+        column: String,
+        /// Where each kind of record the column may name holds its labels.
+        kinds: Vec<LabelJoin>,
+        /// The labels the grant is limited to.
+        label_ids: Vec<Uuid>,
+    },
+    /// The rows `join_table` links to nothing: a metric type no service reports.
+    LinkedToNothing {
+        /// The join table (`"MetricTypeService"`).
+        join_table: String,
+        /// Its column naming the row (`"metricTypeId"`).
+        source_fk: String,
+    },
+    /// Every row, when the project has a record of `table` that meets `predicates`, whichever row
+    /// it is; none, when it has not. Asked once of the project, not of each row.
+    ProjectHasRecord {
+        /// The records' table (`"Host"`).
+        table: String,
+        /// The project.
+        project_id: Uuid,
+        /// What the record meets, against its table's alias.
+        predicates: Vec<ScopePredicate>,
     },
     /// Logical OR of two or more predicates (e.g. Label Grant OR Owned Grant).
     Or(Vec<ScopePredicate>),
@@ -895,23 +926,27 @@ impl ScopePredicate {
             }
             Self::KeyLinkedToNoLabel {
                 column,
-                join_table,
-                source_fk,
-                target_fk,
+                kinds,
                 label_ids,
             } => {
-                if label_ids.is_empty() {
+                if label_ids.is_empty() || kinds.is_empty() {
                     return Ok("TRUE".to_string());
                 }
-                let col = quote_ident(column)?;
-                let jt = quote_ident(join_table)?;
-                let sfk = quote_ident(source_fk)?;
-                let tfk = quote_ident(target_fk)?;
-                let sub = binder.next_alias("kb");
-                let p = binder.push(SqlParam::UuidArray(label_ids.clone()));
-                Ok(format!(
-                    "({alias}.{col} IS NULL OR NOT EXISTS (SELECT 1 FROM {jt} {sub} WHERE {sub}.{sfk} = {alias}.{col} AND {sub}.{tfk} = ANY({p}::uuid[])))"
-                ))
+                let named = format!("{alias}.{}", quote_ident(column)?);
+                let linked = compile_linked_to_any(&named, kinds, label_ids, binder)?;
+                Ok(format!("({named} IS NULL OR NOT ({linked}))"))
+            }
+            Self::KeyLinkedToAnyLabel {
+                column,
+                kinds,
+                label_ids,
+            } => {
+                if label_ids.is_empty() || kinds.is_empty() {
+                    return Ok("FALSE".to_string());
+                }
+                let named = format!("{alias}.{}", quote_ident(column)?);
+                let linked = compile_linked_to_any(&named, kinds, label_ids, binder)?;
+                Ok(format!("({linked})"))
             }
             Self::HasAnyLabel {
                 join_table,
@@ -1023,14 +1058,15 @@ impl ScopePredicate {
                 parent_table,
                 parent_predicates,
                 on_one,
+                is_live,
             } => {
                 let (jt, pt) = (quote_ident(join_table)?, quote_ident(parent_table)?);
                 let (child, parent) = (quote_ident(child_fk)?, quote_ident(parent_fk)?);
                 let (link, sub) = (binder.next_alias("pl"), binder.next_alias("pr"));
-                let mut conds = vec![
-                    format!("{link}.{child} = {alias}.\"_id\""),
-                    format!("{sub}.\"deletedAt\" IS NULL"),
-                ];
+                let mut conds = vec![format!("{link}.{child} = {alias}.\"_id\"")];
+                if *is_live {
+                    conds.push(format!("{sub}.\"deletedAt\" IS NULL"));
+                }
                 for pred in parent_predicates {
                     conds.push(pred.compile(&sub, binder)?);
                 }
@@ -1060,6 +1096,36 @@ impl ScopePredicate {
                     conds.join(" AND ")
                 ))
             }
+            Self::LinkedToNothing {
+                join_table,
+                source_fk,
+            } => {
+                let (jt, sfk) = (quote_ident(join_table)?, quote_ident(source_fk)?);
+                let sub = binder.next_alias("ln");
+                Ok(format!(
+                    "NOT EXISTS (SELECT 1 FROM {jt} {sub} WHERE {sub}.{sfk} = {alias}.\"_id\")"
+                ))
+            }
+            Self::ProjectHasRecord {
+                table,
+                project_id,
+                predicates,
+            } => {
+                let table = quote_ident(table)?;
+                let sub = binder.next_alias("ph");
+                let project = binder.push(SqlParam::Uuid(*project_id));
+                let mut conds = vec![
+                    format!("{sub}.\"projectId\" = {project}"),
+                    format!("{sub}.\"deletedAt\" IS NULL"),
+                ];
+                for pred in predicates {
+                    conds.push(pred.compile(&sub, binder)?);
+                }
+                Ok(format!(
+                    "EXISTS (SELECT 1 FROM {table} {sub} WHERE {})",
+                    conds.join(" AND ")
+                ))
+            }
             Self::PrivateRecord(condition) => condition.compile(alias, binder),
             Self::AiRun(condition) => condition.compile(alias, binder),
             Self::Or(items) => {
@@ -1084,6 +1150,29 @@ impl ScopePredicate {
             }
         }
     }
+}
+
+/// Whether the record the SQL expression `named` names carries one of `label_ids`, in the join
+/// table of any of `kinds` (Node's `QueryHelper.getRecordsLinkedToAnySql`). An id names one record
+/// in the whole database, so it can only match the labels of the record it names.
+fn compile_linked_to_any(
+    named: &str,
+    kinds: &[LabelJoin],
+    label_ids: &[Uuid],
+    binder: &mut ParamBinder,
+) -> Result<String, DbError> {
+    let labels = binder.push(SqlParam::UuidArray(label_ids.to_vec()));
+    let mut linked = Vec::with_capacity(kinds.len());
+    for kind in kinds {
+        let join_table = quote_ident(&kind.join_table)?;
+        let record = quote_ident(&kind.source_fk)?;
+        let label = quote_ident(&kind.target_fk)?;
+        let sub = binder.next_alias("kl");
+        linked.push(format!(
+            "EXISTS (SELECT 1 FROM {join_table} {sub} WHERE {sub}.{record} = {named} AND {sub}.{label} = ANY({labels}::uuid[]))"
+        ));
+    }
+    Ok(linked.join(" OR "))
 }
 
 /// One scoped query branch (single tenant, or one project inside a multi-tenant ORed read).
@@ -4587,7 +4676,7 @@ mod tests {
     fn rows_read_through_a_list_of_parents_keep_to_the_parents_that_meet_the_condition(
     ) -> Result<(), DbError> {
         let label = Uuid::from_u128(7);
-        let on_pages = |join_table: &str, on_one| ScopePredicate::ParentListReadable {
+        let on_pages = |join_table: &str, on_one, is_live| ScopePredicate::ParentListReadable {
             join_table: join_table.into(),
             child_fk: "announcementId".into(),
             parent_fk: "statusPageId".into(),
@@ -4599,22 +4688,29 @@ mod tests {
                 label_ids: vec![label],
             }],
             on_one,
+            is_live,
         };
         let through_pages = "EXISTS (SELECT 1 FROM \"AnnouncementStatusPage\" pl1 JOIN \"StatusPage\" pr2 ON pr2.\"_id\" = pl1.\"statusPageId\" WHERE pl1.\"announcementId\" = t0.\"_id\" AND pr2.\"deletedAt\" IS NULL AND EXISTS (SELECT 1 FROM \"StatusPageLabel\" lg3 WHERE lg3.\"statusPageId\" = pr2.\"_id\" AND lg3.\"labelId\" = ANY($1::uuid[])))";
         let mut binder = ParamBinder::new();
         let pages = "AnnouncementStatusPage";
         assert_eq!(
-            on_pages(pages, true).compile("t0", &mut binder)?,
+            on_pages(pages, true, true).compile("t0", &mut binder)?,
             through_pages
         );
         assert_eq!(binder.into_params(), vec![SqlParam::UuidArray(vec![label])]);
         let mut binder = ParamBinder::new();
         assert_eq!(
-            on_pages(pages, false).compile("t0", &mut binder)?,
+            on_pages(pages, false, true).compile("t0", &mut binder)?,
             format!("NOT {through_pages}")
         );
+        // The labels of every page listed, a deleted one among them.
+        let mut binder = ParamBinder::new();
+        assert_eq!(
+            on_pages(pages, false, false).compile("t0", &mut binder)?,
+            format!("NOT {through_pages}").replace(" AND pr2.\"deletedAt\" IS NULL", "")
+        );
         assert!(matches!(
-            on_pages("Bad\"Table", true).compile("t0", &mut ParamBinder::new()),
+            on_pages("Bad\"Table", true, true).compile("t0", &mut ParamBinder::new()),
             Err(DbError::BadData(_))
         ));
         Ok(())

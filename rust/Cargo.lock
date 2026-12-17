@@ -2150,6 +2150,7 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-jobs",
+ "ou-log-redaction",
  "ou-ops",
  "ou-runtime",
  "ou-security",
@@ -2596,6 +2597,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-database-agent"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "ou-testkit",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "ou-db-ch"
 version = "18.8.0"
 dependencies = [
@@ -2680,6 +2694,7 @@ dependencies = [
  "ou-base-api",
  "ou-billing",
  "ou-cache",
+ "ou-code-host",
  "ou-config",
  "ou-crypto",
  "ou-db-ch",
@@ -2784,6 +2799,7 @@ dependencies = [
  "ou-cache",
  "ou-config",
  "ou-crypto",
+ "ou-database-agent",
  "ou-db-ch",
  "ou-db-pg",
  "ou-domain-incidents",
@@ -2804,6 +2820,7 @@ dependencies = [
  "ou-wire",
  "ou-workers",
  "parking_lot",
+ "percent-encoding",
  "rand 0.8.8",
  "serde",
  "serde_json",
@@ -3170,6 +3187,7 @@ dependencies = [
  "ou-wire",
  "parking_lot",
  "rand 0.8.8",
+ "regex-automata",
  "serde_json",
  "sha2 0.10.9",
  "sqlx",
@@ -3353,6 +3371,7 @@ dependencies = [
  "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
+ "socket2 0.6.7",
  "sqlx",
  "subtle",
  "tempfile",
@@ -3422,6 +3441,7 @@ dependencies = [
  "ou-http-kit",
  "ou-jobs",
  "ou-kubectl-policy",
+ "ou-markdown",
  "ou-runtime",
  "ou-sandbox",
  "ou-security",
@@ -3648,6 +3668,7 @@ dependencies = [
  "ou-db-ch",
  "ou-db-pg",
  "ou-notifications",
+ "ou-telemetry",
  "ou-testkit",
  "ou-workers",
  "serde_json",
