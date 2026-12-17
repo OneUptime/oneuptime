@@ -198,7 +198,9 @@ mod tests {
         // SMS go out from the numbers listed for them alone, once there are some.
         let listed = numbers(TwilioUse::CallsAndSms, &format!("{UK_SMS}, ,{US}"));
         assert_eq!(listed.sender_for("+33612345678", false), Some(UK_SMS));
-        assert_eq!(listed.sender_for("+12125550100", false), Some(US));
+        assert_eq!(listed.sender_for("+14155559876", false), Some(US));
+        // A country is the first two digits, as Node reads it: +1 212 is not +1 415's.
+        assert_eq!(listed.sender_for("+12125550100", false), Some(UK_SMS));
         assert_eq!(listed.sender_for("+447911123456", true), Some(UK));
     }
 
