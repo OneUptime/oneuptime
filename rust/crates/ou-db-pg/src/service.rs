@@ -3743,20 +3743,20 @@ fn writes_any_row(props: &InteractionProps) -> bool {
     props.is_root || props.is_master_admin
 }
 
-/// The values a caller's create sends to columns nobody may set (an empty create list): what
-/// OneUptime writes there, a balance, a verified mark, a global flag. Not the columns a create
-/// leaves out or writes itself (server-owned, a slug, a value every create defaults), nor the
-/// project the request names. Nothing for OneUptime itself or a master admin.
+/// The columns nobody may set (an empty create list) that a caller's create gives a value:
+/// what OneUptime writes there, a balance, a verified mark, a global flag. Not the columns a
+/// create leaves out or writes itself (server-owned, a slug, a value every create defaults), nor
+/// the project the request names. None for OneUptime itself or a master admin.
 fn server_only_columns_sent(
     table: &PgTableDescriptor,
     data: &PgRow,
     props: &InteractionProps,
-) -> PgRow {
+) -> Vec<String> {
     if writes_any_row(props) {
-        return PgRow::new();
+        return Vec::new();
     }
-    data.iter()
-        .filter(|(column, _)| {
+    data.keys()
+        .filter(|column| {
             find_column(table, column).is_some_and(|col| {
                 effective_column_permissions(table, col, DatabaseRequestType::Create).is_empty()
                     && !is_server_owned_on_create(col)
@@ -3764,24 +3764,26 @@ fn server_only_columns_sent(
                     && table.tenant_column != Some(col.name)
             })
         })
-        .map(|(column, value)| (column.clone(), value.clone()))
+        .cloned()
         .collect()
 }
 
-/// Node's `checkCreatePermissionsOnRecord`, for the columns nobody may set: what the caller sent
-/// there is refused once the hooks have had their turn, on the record as it will be written - a
-/// hook may refuse the create first, in its own words. A value a hook took out or replaced is
-/// OneUptime's, and passes.
+/// Node's `checkCreatePermissionsOnRecord`, for the columns nobody may set: a value the caller
+/// gave one is refused once the hooks have had their turn, on the record as it will be written -
+/// a hook may refuse the create first, in its own words, or take the value out, as Node's
+/// hooks take out a project's goals. One a hook wrote over it is refused all the same: the
+/// caller sent it. What a hook writes there of its own is OneUptime's
+/// ([`PgService::check_columns_hook_wrote`]).
 fn refuse_server_only_columns_sent(
     table: &PgTableDescriptor,
-    sent: &PgRow,
+    sent: &[String],
     create_by: &CreateBy,
 ) -> Result<(), DbError> {
     match sent
         .iter()
-        .find(|(column, value)| create_by.data.get(*column) == Some(*value))
+        .find(|column| create_by.data.contains_key(column.as_str()))
     {
-        Some((column, _)) => Err(DbError::BadData(column_write_refusal(
+        Some(column) => Err(DbError::BadData(column_write_refusal(
             DatabaseRequestType::Create.verb(),
             column,
             table.singular_name,
