@@ -27,7 +27,7 @@ use crate::cloud_savings::clouds::Clouds;
 use chrono::{DateTime, Duration, Utc};
 use ou_analytics_api::cloud_cost::numbers::locale_compare;
 use ou_model_hooks::js;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 const RESOURCE_COST_TARGET: &str = "AWSInsightsIndexService.GetCostAndUsageWithResources";
@@ -542,6 +542,10 @@ mod tests {
 
     const EC2: &str = "Amazon Elastic Compute Cloud - Compute";
 
+    /// What a test reads of a record: its Region, its resource, whether it is the service's
+    /// total, and its billed, amortized and net amounts.
+    type Told = (String, String, bool, f64, Option<f64>, Option<f64>);
+
     fn now() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 12, 16, 9, 0, 0)
             .single()
@@ -718,7 +722,7 @@ mod tests {
             &covered,
             &places,
         );
-        let told: Vec<(String, String, bool, f64, Option<f64>, Option<f64>)> = split
+        let told: Vec<Told> = split
             .iter()
             .map(|record| {
                 (
