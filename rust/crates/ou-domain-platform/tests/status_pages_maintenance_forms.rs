@@ -1735,6 +1735,9 @@ fn private_page(
 /// with no master password (its private users' sign-in is not held here).
 async fn a_private_status_page_is_read_only_with_its_master_password() -> TestResult {
     let (state, store) = common::twin_platform();
+    if let Some(pool) = store.pool() {
+        common::contents::apply_incident_history_migration(pool).await?;
+    }
     let project_id = Uuid::new_v4().to_string();
     let guarded = Uuid::new_v4().to_string();
     let unguarded = Uuid::new_v4().to_string();
