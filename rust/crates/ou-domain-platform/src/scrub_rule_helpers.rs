@@ -345,7 +345,10 @@ pub fn fold_counts(rows: &[Value], names: &HashMap<String, String>) -> Vec<RuleV
             value_count: read("readValueCount").parse().unwrap_or_default(),
             last_changed_at: iso_time(read("readLastChangedAt")),
         };
-        let rule = match rules.iter_mut().position(|rule| rule.scrub_rule_id == rule_id) {
+        let rule = match rules
+            .iter_mut()
+            .position(|rule| rule.scrub_rule_id == rule_id)
+        {
             Some(index) => rules.get_mut(index),
             None => {
                 rules.push(RuleValueCount {
@@ -395,14 +398,28 @@ async fn service_names(
     let select = selecting(&["_id", "name"]);
     let limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
     let found = service
-        .find_by(table, query, Some(&select), None, 0, limit, &asked.props, false)
+        .find_by(
+            table,
+            query,
+            Some(&select),
+            None,
+            0,
+            limit,
+            &asked.props,
+            false,
+        )
         .await;
     match found {
         Ok(found) => found
             .rows
             .iter()
             .filter(|row| !text(row, "name").is_empty())
-            .map(|row| (text(row, "_id").to_lowercase(), text(row, "name").to_string()))
+            .map(|row| {
+                (
+                    text(row, "_id").to_lowercase(),
+                    text(row, "name").to_string(),
+                )
+            })
             .collect(),
         Err(error) => {
             tracing::debug!(%error, "scrub rule counts: the services are not named for this person");
@@ -424,8 +441,9 @@ async fn read_counts(
     rule_ids: &[String],
     since: DateTime<Utc>,
 ) -> Result<Vec<Value>, ClickHouseError> {
-    let client =
-        client.ok_or_else(|| ClickHouseError::Http("this server has no ClickHouse database".to_string()))?;
+    let client = client.ok_or_else(|| {
+        ClickHouseError::Http("this server has no ClickHouse database".to_string())
+    })?;
     let statement = counts_statement(client.database(), project_id, rule_ids, since);
     client
         .query_statement_json_values(&statement, &counts_settings())
@@ -654,18 +672,21 @@ pub fn describe_hash_instead(description: &str, signal: RuleSignal) -> Option<St
         return None;
     }
     let until = " from now on.";
-    let (start, end, fields) = ["It redacts every ip address in ", "It masks every ip address in "]
-        .into_iter()
-        .flat_map(|does| description.match_indices(does))
-        .filter_map(|(start, does)| {
-            let said = description.get(start + does.len()..)?;
-            // At least one character of the fields comes first, and no full stop.
-            let first = said.chars().next()?.len_utf8();
-            let length = first + said.get(first..)?.find(until)?;
-            let fields = said.get(..length).filter(|fields| !fields.contains('.'))?;
-            Some((start, start + does.len() + length + until.len(), fields))
-        })
-        .min_by_key(|(start, ..)| *start)?;
+    let (start, end, fields) = [
+        "It redacts every ip address in ",
+        "It masks every ip address in ",
+    ]
+    .into_iter()
+    .flat_map(|does| description.match_indices(does))
+    .filter_map(|(start, does)| {
+        let said = description.get(start + does.len()..)?;
+        // At least one character of the fields comes first, and no full stop.
+        let first = said.chars().next()?.len_utf8();
+        let length = first + said.get(first..)?.find(until)?;
+        let fields = said.get(..length).filter(|fields| !fields.contains('.'))?;
+        Some((start, start + does.len() + length + until.len(), fields))
+    })
+    .min_by_key(|(start, ..)| *start)?;
     let records = match signal {
         RuleSignal::Log => "logs",
         RuleSignal::Trace => "spans",
@@ -706,9 +727,8 @@ async fn hash_instead(
 ) -> Result<Response, Response> {
     let refused = |message: &str| thrown(ExceptionCode::BadDataException, message);
     let asked = Asked::read(state, headers, body).await?;
-    let signal = RuleSignal::read(&asked.body).ok_or_else(|| {
-        refused("Say which scrub rule this is: signal \"log\" or \"trace\".")
-    })?;
+    let signal = RuleSignal::read(&asked.body)
+        .ok_or_else(|| refused("Say which scrub rule this is: signal \"log\" or \"trace\"."))?;
     let rule_id = asked
         .body
         .get("ruleId")
@@ -825,14 +845,22 @@ mod tests {
     #[test]
     fn a_rule_hides_addresses_where_security_events_reads_them() {
         let hides = |signal, pattern: &str, action: &str, fields: &str| {
-            let rule = row(json!({ "patternType": pattern, "scrubAction": action, "fieldsToScrub": fields }));
+            let rule = row(
+                json!({ "patternType": pattern, "scrubAction": action, "fieldsToScrub": fields }),
+            );
             hides_addresses(signal, &rule)
         };
         for fields in ["", "both", "body", "attributes"] {
-            assert!(hides(RuleSignal::Log, "ipAddress", "redact", fields), "{fields}");
+            assert!(
+                hides(RuleSignal::Log, "ipAddress", "redact", fields),
+                "{fields}"
+            );
         }
         for fields in ["", "all", "attributes"] {
-            assert!(hides(RuleSignal::Trace, "ipAddress", "mask", fields), "{fields}");
+            assert!(
+                hides(RuleSignal::Trace, "ipAddress", "mask", fields),
+                "{fields}"
+            );
         }
         assert!(hides(RuleSignal::Log, "ipAddress", "", "both"));
         for (signal, fields) in [

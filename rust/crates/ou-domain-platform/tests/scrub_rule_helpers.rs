@@ -164,7 +164,10 @@ async fn a_rules_count_is_what_the_ingest_counted_in_the_last_week() -> TestResu
 
     // No rule asked about.
     let none = json!({ "signal": "log", "scrubRuleIds": [] });
-    assert_eq!(post(&router, COUNTS, &owner, none).await?.1["rules"], json!([]));
+    assert_eq!(
+        post(&router, COUNTS, &owner, none).await?.1["rules"],
+        json!([])
+    );
     Ok(())
 }
 
@@ -397,7 +400,8 @@ async fn hash_instead_switches_the_rule_for_who_may_edit_it() -> TestResult {
     }
     assert_eq!(action(others).await?.0, "redact");
 
-    let hashed = json!({ "signal": "log", "ruleId": rule, "ruleName": "Addresses", "scrubAction": "hash" });
+    let hashed =
+        json!({ "signal": "log", "ruleId": rule, "ruleName": "Addresses", "scrubAction": "hash" });
     assert_eq!(
         post(&router, HASH_INSTEAD, &owner, ask(&rule)).await?,
         (StatusCode::OK, hashed.clone())
