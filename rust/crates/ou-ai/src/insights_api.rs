@@ -455,6 +455,34 @@ pub fn report_summary(markdown: &str) -> Option<String> {
     if markdown.trim().is_empty() {
         return None;
     }
+    let (sections, body) = report_sections(markdown);
+    let section = match first_section(&sections, ReportSection::Summary)
+        .or_else(|| first_section(&sections, ReportSection::RootCause))
+    {
+        Some(section) => section,
+        None if sections.is_empty() => body,
+        None => return None,
+    };
+    flatten_summary(&without_citations(&section))
+}
+
+/// The Summary section of a report as it is written (`parseInvestigationReport(...).summary`),
+/// when it has one.
+pub(crate) fn summary_section(markdown: &str) -> Option<String> {
+    first_section(&report_sections(markdown).0, ReportSection::Summary)
+}
+
+/// The first section of a kind that says something.
+fn first_section(sections: &[(ReportSection, String)], wanted: ReportSection) -> Option<String> {
+    sections
+        .iter()
+        .filter(|(section, _)| *section == wanted)
+        .map(|(_, text)| text.trim().to_string())
+        .find(|text| !text.is_empty())
+}
+
+/// A report's sections in order, and the text before the first.
+fn report_sections(markdown: &str) -> (Vec<(ReportSection, String)>, String) {
     let mut sections: Vec<(ReportSection, Vec<String>)> = Vec::new();
     let mut body: Vec<String> = Vec::new();
     for line in markdown.replace("\r\n", "\n").replace('\r', "\n").lines() {
@@ -478,20 +506,11 @@ pub fn report_summary(markdown: &str) -> Option<String> {
             body.push(line.to_string());
         }
     }
-    let first_of = |wanted: ReportSection| {
-        sections
-            .iter()
-            .filter(|(section, _)| *section == wanted)
-            .map(|(_, lines)| lines.join("\n").trim().to_string())
-            .find(|text| !text.is_empty())
-    };
-    let section =
-        match first_of(ReportSection::Summary).or_else(|| first_of(ReportSection::RootCause)) {
-            Some(section) => section,
-            None if sections.is_empty() => body.join("\n"),
-            None => return None,
-        };
-    flatten_summary(&without_citations(&section))
+    let sections = sections
+        .into_iter()
+        .map(|(section, lines)| (section, lines.join("\n")))
+        .collect();
+    (sections, body.join("\n"))
 }
 
 /// Drops citation markers (`[C3]`) and the space a dropped one leaves before punctuation.
@@ -535,7 +554,7 @@ fn without_citations(text: &str) -> String {
 /// (headings, quote and list markers, links, emphasis, code marks), white space collapsed, a
 /// leading "Summary:" / "TL;DR:" label removed; `None` under [`MIN_SUMMARY_CHARS`]; cut on a
 /// word boundary with an ellipsis past [`MAX_SUMMARY_CHARS`].
-fn flatten_summary(text: &str) -> Option<String> {
+pub(crate) fn flatten_summary(text: &str) -> Option<String> {
     let mut lines: Vec<String> = Vec::new();
     for line in text.lines() {
         let mut line = line.trim().to_string();

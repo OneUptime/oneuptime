@@ -419,6 +419,16 @@ pub(crate) async fn run_incident_state_change_follow_ups(
                 "Failed releasing monitors on incident resolve"
             );
         }
+        // Its postmortem is drafted by itself, when the project wants one.
+        if let Err(err) = crate::postmortem_drafts::want_draft(pool, project_id, incident_id).await
+        {
+            tracing::error!(
+                project_id = %project_id,
+                incident_id = %incident_id,
+                error = %err,
+                "Failed to ask for the postmortem draft of a resolved incident"
+            );
+        }
     }
 
     // 5. Refresh unresolved reminder schedule.

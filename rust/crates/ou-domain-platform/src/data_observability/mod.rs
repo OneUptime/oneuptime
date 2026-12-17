@@ -36,6 +36,7 @@ pub mod check_rules;
 pub mod check_sql;
 pub mod collection;
 pub mod data_type_catalog;
+pub mod database_agents;
 pub mod js;
 pub mod metric_rows;
 pub mod personal_data_columns;
