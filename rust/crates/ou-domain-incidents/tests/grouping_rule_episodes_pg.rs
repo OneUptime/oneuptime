@@ -6,12 +6,17 @@
 //! members, its first state, the rule's Episode Owners (the project's members and teams only, and
 //! not its default assignee), its "Episode Created by grouping rule" entry, its owner rules and its
 //! follow-up job - and a record a rule adds to an open episode is announced as a member and named
-//! in the one entry its follow-up job writes.
+//! in the one entry its follow-up job writes. An episode a rule reopens within its reopen window is
+//! moved back into its created state through its state timeline, as Node's `reopenEpisode` moved
+//! it: its timeline's hooks run, its owners are told (an alert episode's only while it does not
+//! flap), and an alert episode's reopens are counted, and an alert episode that starts to flap says
+//! so in its feed.
 
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
-    InteractionProps, PgHookRegistry, PgService, PgServiceConfig, RecordingAuditEmitter,
-    RecordingWorkflowEmitter, SqlxPgExecutor,
+    CreateBy, DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
+    RecordingAuditEmitter, RecordingWorkflowEmitter, SqlxPgExecutor, UserPermission,
+    UserTenantAccessPermission,
 };
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
@@ -514,6 +519,339 @@ async fn an_alert_episode_a_rule_opens_is_created_as_node_created_it() -> TestRe
     assert_eq!(
         jobs.last(),
         Some(&("EpisodeMembersAddedPost".to_string(), json!([alert])))
+    );
+    Ok(())
+}
+
+const INCIDENT_RESOLVED: &str = "55555555-5555-4555-8555-555555555561";
+const ALERT_RESOLVED: &str = "55555555-5555-4555-8555-555555555563";
+
+/// The states incidents and alerts are resolved in, and a rule of `table` that reopens an episode
+/// resolved within the last half hour.
+async fn seed_reopening(pool: &PgPool, table: &str, rule: &str) -> TestResult {
+    execute(
+        pool,
+        &format!("INSERT INTO \"IncidentState\" (_id, version, \"projectId\", name, slug, color, \"order\", \"isResolvedState\") VALUES ('{INCIDENT_RESOLVED}', 1, '{PROJECT}', 'Resolved', 'resolved', '#00ff00', 3, true)"),
+    )
+    .await?;
+    execute(
+        pool,
+        &format!("INSERT INTO \"AlertState\" (_id, version, \"projectId\", name, color, \"order\", \"isResolvedState\") VALUES ('{ALERT_RESOLVED}', 1, '{PROJECT}', 'Resolved', '#00ff00', 3, true)"),
+    )
+    .await?;
+    execute(
+        pool,
+        &format!(r#"UPDATE "{table}" SET "enableReopenWindow" = TRUE, "reopenWindowMinutes" = 30 WHERE "_id" = '{rule}'"#),
+    )
+    .await
+}
+
+/// Resolves an episode as a person does, through its state timeline.
+async fn resolve(
+    service: &PgService,
+    timeline: &str,
+    episode_column: &str,
+    state_column: &str,
+    episode: &str,
+    resolved: &str,
+) -> TestResult {
+    create(
+        service,
+        timeline,
+        json!({"projectId": PROJECT, episode_column: episode, state_column: resolved}),
+    )
+    .await?;
+    Ok(())
+}
+
+/// The rows of an episode's state timeline, oldest first: (state, root cause, owners told).
+async fn timeline_rows(
+    pool: &PgPool,
+    timeline: &str,
+    episode_column: &str,
+    state_column: &str,
+    episode: &str,
+) -> TestResult<Vec<(String, Option<String>, bool)>> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "{state_column}"::text, "rootCause", COALESCE("isOwnerNotified", FALSE)
+           FROM "{timeline}" WHERE "{episode_column}" = $1::uuid AND "deletedAt" IS NULL
+           ORDER BY "startsAt", "createdAt""#
+    )))
+    .bind(episode)
+    .fetch_all(pool)
+    .await?)
+}
+
+const REOPENED_BY_INCIDENT: &str =
+    "Reopened because a new incident joined it within its reopen window.";
+const REOPENED_BY_ALERT: &str = "Reopened because a new alert joined it within its reopen window.";
+
+#[tokio::test]
+async fn an_episode_a_rule_reopens_is_reopened_through_its_state_timeline() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    seed(&pool).await?;
+    seed_rule(
+        &pool,
+        "IncidentGroupingRule",
+        INCIDENT_RULE,
+        "incidentGroupingRuleId",
+    )
+    .await?;
+    seed_reopening(&pool, "IncidentGroupingRule", INCIDENT_RULE).await?;
+    let workflows = Arc::new(RecordingWorkflowEmitter::default());
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let service = service(&pool, &workflows, &audit)?;
+
+    let first = create(
+        &service,
+        "Incident",
+        json!({"projectId": PROJECT, "title": "Checkout down", "incidentSeverityId": INCIDENT_SEVERITY}),
+    )
+    .await?;
+    let episode: String = sqlx::query_scalar(
+        r#"SELECT "incidentEpisodeId"::text FROM "IncidentEpisodeMember" WHERE "incidentId" = $1::uuid"#,
+    )
+    .bind(&first)
+    .fetch_one(&pool)
+    .await?;
+    resolve(
+        &service,
+        "IncidentEpisodeStateTimeline",
+        "incidentEpisodeId",
+        "incidentStateId",
+        &episode,
+        INCIDENT_RESOLVED,
+    )
+    .await?;
+
+    // A new incident of the group, within the rule's reopen window, reopens the episode.
+    let second = create(
+        &service,
+        "Incident",
+        json!({"projectId": PROJECT, "title": "Checkout down again", "incidentSeverityId": INCIDENT_SEVERITY}),
+    )
+    .await?;
+    let joined: String = sqlx::query_scalar(
+        r#"SELECT "incidentEpisodeId"::text FROM "IncidentEpisodeMember" WHERE "incidentId" = $1::uuid"#,
+    )
+    .bind(&second)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(joined, episode);
+
+    // Its timeline moved it back into the created state, saying why, with its owners to be told.
+    let rows = timeline_rows(
+        &pool,
+        "IncidentEpisodeStateTimeline",
+        "incidentEpisodeId",
+        "incidentStateId",
+        &episode,
+    )
+    .await?;
+    let states: Vec<&str> = rows.iter().map(|(state, _, _)| state.as_str()).collect();
+    assert_eq!(
+        states,
+        vec![INCIDENT_STATE, INCIDENT_RESOLVED, INCIDENT_STATE]
+    );
+    assert_eq!(
+        rows.last()
+            .map(|(_, cause, told)| (cause.as_deref(), *told)),
+        Some((Some(REOPENED_BY_INCIDENT), false))
+    );
+    let reopen: String = sqlx::query_scalar(
+        r#"SELECT "_id"::text FROM "IncidentEpisodeStateTimeline" WHERE "incidentEpisodeId" = $1::uuid AND "rootCause" = $2"#,
+    )
+    .bind(&episode)
+    .bind(REOPENED_BY_INCIDENT)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        creates_of(&workflows, &audit, "IncidentEpisodeStateTimeline", &reopen),
+        (1, 1)
+    );
+
+    // The episode is in it and no longer resolved; the incident resolved with it stays resolved.
+    let (state, resolved_at, all_resolved_at): (String, Option<String>, Option<String>) =
+        sqlx::query_as(
+            r#"SELECT "currentIncidentStateId"::text, "resolvedAt"::text, "allIncidentsResolvedAt"::text
+               FROM "IncidentEpisode" WHERE "_id" = $1::uuid"#,
+        )
+        .bind(&episode)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        (state.as_str(), resolved_at, all_resolved_at),
+        (INCIDENT_STATE, None, None)
+    );
+    let first_state: String = sqlx::query_scalar(
+        r#"SELECT "currentIncidentStateId"::text FROM "Incident" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&first)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(first_state, INCIDENT_RESOLVED);
+
+    // Its feed tells of the move, and why.
+    let causes = texts(
+        &pool,
+        r#"SELECT "moreInformationInMarkdown" FROM "IncidentEpisodeFeed"
+           WHERE "incidentEpisodeId" = $1::uuid AND "incidentEpisodeFeedEventType" = 'EpisodeStateChanged'
+             AND "feedInfoInMarkdown" LIKE '%Created%' ORDER BY "createdAt""#,
+        &episode,
+    )
+    .await?;
+    assert_eq!(causes.len(), 1, "{causes:?}");
+    assert!(
+        causes
+            .iter()
+            .all(|cause| cause.ends_with(REOPENED_BY_INCIDENT)),
+        "{causes:?}"
+    );
+
+    // Only OneUptime reopens an episode for its rule: a person who asks to is held to the state
+    // move rule, which keeps a resolved episode from moving back up the list.
+    resolve(
+        &service,
+        "IncidentEpisodeStateTimeline",
+        "incidentEpisodeId",
+        "incidentStateId",
+        &episode,
+        INCIDENT_RESOLVED,
+    )
+    .await?;
+    let mut ada = InteractionProps::for_user(ADA, Some(PROJECT));
+    ada.current_plan = Some(PlanType::Enterprise);
+    ada.user_tenant_access_permission.insert(
+        PROJECT.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    let mut asked = CreateBy::new(
+        obj(
+            json!({"projectId": PROJECT, "incidentEpisodeId": episode, "incidentStateId": INCIDENT_STATE}),
+        ),
+        ada,
+    );
+    asked
+        .misc_data_props
+        .insert("isGroupingRuleReopen".to_string(), json!(true));
+    let refused = service
+        .create_with(
+            find_table("IncidentEpisodeStateTimeline").ok_or("no table")?,
+            asked,
+        )
+        .await;
+    assert!(
+        matches!(&refused, Err(DbError::BadData(refusal)) if refusal.contains("cannot transition to")),
+        "{refused:?}"
+    );
+    let state: String = sqlx::query_scalar(
+        r#"SELECT "currentIncidentStateId"::text FROM "IncidentEpisode" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&episode)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(state, INCIDENT_RESOLVED);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_alert_episode_a_rule_reopens_counts_it_and_tells_its_owners_until_it_flaps(
+) -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    seed(&pool).await?;
+    seed_rule(
+        &pool,
+        "AlertGroupingRule",
+        ALERT_RULE,
+        "alertGroupingRuleId",
+    )
+    .await?;
+    seed_reopening(&pool, "AlertGroupingRule", ALERT_RULE).await?;
+    // Three alerts within an hour make the episode flap, and hold it 20 minutes.
+    execute(
+        &pool,
+        &format!(r#"UPDATE "AlertGroupingRule" SET "enableFlappingDetection" = TRUE, "flappingAlertCountThreshold" = 3, "flappingWindowMinutes" = 60, "flappingCooldownMinutes" = 20 WHERE "_id" = '{ALERT_RULE}'"#),
+    )
+    .await?;
+    let workflows = Arc::new(RecordingWorkflowEmitter::default());
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let service = service(&pool, &workflows, &audit)?;
+    let alert = |title: &str| json!({"projectId": PROJECT, "title": title, "alertSeverityId": ALERT_SEVERITY});
+
+    let first = create(&service, "Alert", alert("Disk full")).await?;
+    let episode: String = sqlx::query_scalar(
+        r#"SELECT "alertEpisodeId"::text FROM "AlertEpisodeMember" WHERE "alertId" = $1::uuid"#,
+    )
+    .bind(&first)
+    .fetch_one(&pool)
+    .await?;
+    // Resolved, then reopened by a second alert and, resolved again, by a third.
+    for title in ["Disk full again", "Disk full a third time"] {
+        resolve(
+            &service,
+            "AlertEpisodeStateTimeline",
+            "alertEpisodeId",
+            "alertStateId",
+            &episode,
+            ALERT_RESOLVED,
+        )
+        .await?;
+        create(&service, "Alert", alert(title)).await?;
+    }
+    let rows = timeline_rows(
+        &pool,
+        "AlertEpisodeStateTimeline",
+        "alertEpisodeId",
+        "alertStateId",
+        &episode,
+    )
+    .await?;
+    let reopens: Vec<(Option<&str>, bool)> = rows
+        .iter()
+        .filter(|(state, _, _)| state == ALERT_STATE)
+        .skip(1)
+        .map(|(_, cause, told)| (cause.as_deref(), *told))
+        .collect();
+    // The first reopen tells its owners; the second, which makes it flap, does not page them again.
+    assert_eq!(
+        reopens,
+        vec![
+            (Some(REOPENED_BY_ALERT), false),
+            (Some(REOPENED_BY_ALERT), true)
+        ]
+    );
+    // Both reopens are counted, and the episode is open and flapping.
+    let episode_now: (String, i32, bool, Option<String>) = sqlx::query_as(
+        r#"SELECT "currentAlertStateId"::text, COALESCE("reopenCount", 0), COALESCE("isFlapping", FALSE), "resolvedAt"::text
+           FROM "AlertEpisode" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&episode)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(episode_now, (ALERT_STATE.to_string(), 2, true, None));
+    // Its feed says once that it started to flap, in Node's words.
+    let flapping: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        r#"SELECT "feedInfoInMarkdown", "moreInformationInMarkdown", "displayColor" FROM "AlertEpisodeFeed"
+           WHERE "alertEpisodeId" = $1::uuid AND "alertEpisodeFeedEventType" = 'EpisodeUpdated'
+             AND "feedInfoInMarkdown" LIKE '%Flapping%'"#,
+    )
+    .bind(&episode)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        flapping,
+        vec![(
+            "⚠️ **Flapping detected** — 3 alerts arrived within 60 minutes.".to_string(),
+            Some("Auto-resolve will wait at least **20 minutes** after all alerts resolve, and extra reopen notifications are dampened until this episode stabilizes.".to_string()),
+            Some("#ffbf53".to_string()),
+        )]
     );
     Ok(())
 }
