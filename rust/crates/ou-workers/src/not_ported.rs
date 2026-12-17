@@ -373,11 +373,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14998,
         "Emails the week's findings, scores and a newer release when there is something to say; Node also said what runs out within 30 days at its rate.",
     ),
-    not_run(
-        "Kubernetes:RefreshComplianceSummaries",
-        14503,
-        "Worked out each due cluster's compliance summary; the job here stamped it refreshed without working anything out.",
-    ),
     partial(
         "Llm:EvaluateLlmCostBudgets",
         14466,
@@ -642,11 +637,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "ServerSending:CheckServerCredentials",
         14998,
         "Checks the Twilio, Telegram and WhatsApp credentials only, every run; Node also checked each email provider, when due, and kept the results apart from sends.",
-    ),
-    partial(
-        "SignInSettingsCleared:SendEmail",
-        14752,
-        "Sends Node's email to each person whose sign-in settings were cleared, but writes when they were cleared the English way for every reader, where Node wrote it in the reader's language.",
     ),
     partial(
         "Slo:EvaluateSlos",
