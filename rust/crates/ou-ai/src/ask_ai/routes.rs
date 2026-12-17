@@ -22,6 +22,7 @@ use crate::api::{
     assert_authenticated_project_member, body_of, holds_any_of, next_err, request_id_of, wire,
     AUTHENTICATION_REQUIRED_MESSAGE, NOT_AUTHORIZED_FOR_PROJECT_MESSAGE,
 };
+use crate::external_mcp::toolkit::may_use_servers;
 use crate::governance::AI_DISABLED_MESSAGE;
 use crate::llm::is_js_white_space;
 use crate::pipelines::{AiState, SPOOFABLE_HEADERS};
@@ -50,7 +51,7 @@ const PERMISSION_MODES: [&str; 3] = ["AskForApproval", "AutoRun", "ReadOnly"];
 
 /// What `respond-to-approval` answers when an answer written before this server does wait for
 /// an approval: this server runs no action that needs one.
-const APPROVALS_NOT_SERVED: &str =
+pub(crate) const APPROVALS_NOT_SERVED: &str =
     "Approving or denying an action Ask AI proposed is not served by this OneUptime server yet.";
 
 /// Ask AI without the server's PostgreSQL database, which a server always has.
@@ -58,7 +59,7 @@ const NEEDS_POSTGRES: &str =
     "Ask AI needs this server's PostgreSQL database, and this server was started without it.";
 
 /// Ask AI without the server's AI service, which a server always has.
-const NEEDS_AI_SERVICE: &str =
+pub(crate) const NEEDS_AI_SERVICE: &str =
     "Ask AI needs this server's AI service, and this server was started without it.";
 
 /// A bad request, in Node's words.
@@ -404,6 +405,7 @@ async fn send(
             llm,
             tools: Arc::clone(&state.observability_executor),
             run_limits: state.run_limits_source(),
+            external_mcp: state.external_mcp_access(),
         },
         TurnRequest {
             project_id,
@@ -416,6 +418,8 @@ async fn send(
             language: requested_reader_language(body.get("language")),
             timezone: requested_timezone(body.get("timezone")),
             offered_tools: offered_tool_names(props, state.reads_telemetry()),
+            shared_thread: None,
+            may_use_mcp_servers: may_use_servers(props),
         },
     );
 
@@ -547,33 +551,19 @@ async fn respond(
     Err(bad(APPROVALS_NOT_SERVED))
 }
 
-/// `cancel-run`'s work (`ChatRunCancellation.cancelActiveRun`): the conversation's answer in
-/// flight stopped, its message saying so, and the activity closed - each write only while the
-/// row is still in flight, so a turn that finished first keeps what it wrote.
-async fn cancel(
-    state: &AiState,
-    props: &InteractionProps,
-    body: &Map<String, Value>,
-) -> Result<Value, DbError> {
-    assert_ask_ai_is_on(state).await?;
-    let project_id = assert_authenticated_project_member(props)?;
-    let user_id = caller_id(props)?;
-    if !is_truthy(body.get("conversationId")) {
-        return Err(bad("conversationId is required."));
-    }
-    let store = store_of(state)?;
-    let conversation_id = own_conversation(
-        &store,
-        props,
-        project_id,
-        user_id,
-        body_id(body, "conversationId"),
-    )
-    .await?;
-    let ai_run_id = store
-        .active_run(project_id, conversation_id)
-        .await?
-        .ok_or_else(|| bad("No response is being generated in this conversation."))?;
+/// Stops a conversation's answer in flight (`ChatRunCancellation.cancelActiveRun`), its message
+/// saying so and its activity closed - each write only while the row is still in flight, so a
+/// turn that finished first keeps what it wrote. The run, and whether this stopped it; `None`
+/// when nothing is being answered.
+pub(crate) async fn cancel_active_run(
+    store: &AskAiStore,
+    project_id: Uuid,
+    conversation_id: Uuid,
+    user_id: Uuid,
+) -> Result<Option<(Uuid, bool)>, DbError> {
+    let Some(ai_run_id) = store.active_run(project_id, conversation_id).await? else {
+        return Ok(None);
+    };
     let cancelled = store.stop_run(ai_run_id, STOPPED_BY_USER_TEXT).await?;
     store
         .stop_messages_of_run(ai_run_id, STOPPED_BY_USER_TEXT)
@@ -597,10 +587,37 @@ async fn cancel(
             tracing::error!("Failed to emit AI chat cancel event: {error}");
         }
     }
+    Ok(Some((ai_run_id, cancelled > 0)))
+}
+
+/// `cancel-run`'s work: Stop, in one of the caller's conversations.
+async fn cancel(
+    state: &AiState,
+    props: &InteractionProps,
+    body: &Map<String, Value>,
+) -> Result<Value, DbError> {
+    assert_ask_ai_is_on(state).await?;
+    let project_id = assert_authenticated_project_member(props)?;
+    let user_id = caller_id(props)?;
+    if !is_truthy(body.get("conversationId")) {
+        return Err(bad("conversationId is required."));
+    }
+    let store = store_of(state)?;
+    let conversation_id = own_conversation(
+        &store,
+        props,
+        project_id,
+        user_id,
+        body_id(body, "conversationId"),
+    )
+    .await?;
+    let (ai_run_id, cancelled) = cancel_active_run(&store, project_id, conversation_id, user_id)
+        .await?
+        .ok_or_else(|| bad("No response is being generated in this conversation."))?;
     Ok(json!({
         "conversationId": conversation_id.to_string(),
         "aiRunId": ai_run_id.to_string(),
-        "cancelled": cancelled > 0,
+        "cancelled": cancelled,
     }))
 }
 

@@ -38,10 +38,13 @@ pub mod user_notifications;
 pub mod executors {
     pub mod ai_and_platform;
     pub mod code_fix_queue;
+    pub mod credentials_at_rest;
+    pub mod data_migration_markers;
     pub mod domain_jobs;
     pub mod domain_sweeps;
     pub mod finding_alerts;
     pub mod health_record;
+    pub(crate) mod incident_custom_fields;
     pub mod incidents;
     pub mod instance_capacity;
     pub mod instance_health_notification;
@@ -81,8 +84,8 @@ pub use crate::cron::{
 };
 pub use crate::driver::{DriverSettings, StalledJob, WorkerRunReport};
 pub use crate::executors::support::{
-    BrandingSource, ExecutorDeps, InstallationHealthSource, InvestigationAdmission,
-    OneUptimeBranding, RecordOnCallPolicyStarter,
+    BrandingSource, ExecutorDeps, InstallationHealthSource, OneUptimeBranding,
+    RecordOnCallPolicyStarter,
 };
 pub use crate::process_registry::PgProcessRegistry;
 pub use crate::run_history::ValkeyRunRecorder;
