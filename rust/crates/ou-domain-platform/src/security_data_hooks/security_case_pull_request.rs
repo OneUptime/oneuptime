@@ -337,11 +337,8 @@ impl ModelHooks for SecurityCasePullRequestHooks {
         let data = &mut create_by.data;
         data.insert("projectId".to_string(), json!(project_id));
         data.insert("pullRequestUrl".to_string(), json!(link.url));
-        relation_id::stamp(
-            data,
-            &CODE_REPOSITORY_KEYS,
-            Some(&repository.id.to_string()),
-        );
+        let repository_id = repository.id.to_string();
+        relation_id::stamp(data, &CODE_REPOSITORY_KEYS, Some(repository_id.as_str()));
         data.insert("pullRequestNumber".to_string(), json!(link.number));
         let organization = repository
             .organization_name
