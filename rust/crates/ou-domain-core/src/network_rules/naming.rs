@@ -286,7 +286,7 @@ impl ParsedNamePattern {
                         .fold(values.read(placeholder), |value, filter| filter.apply(&value));
                     let value = js::trim(&value);
                     if value.is_empty() {
-                        return Err(placeholder);
+                        return Err(*placeholder);
                     }
                     value.to_string()
                 }
@@ -465,7 +465,7 @@ pub fn parse_name_pattern(pattern: Option<&Value>) -> Result<ParsedNamePattern, 
             }
             NameSegment::Value(placeholder, _) => {
                 if !parsed.placeholders.contains(placeholder) {
-                    parsed.placeholders.push(placeholder);
+                    parsed.placeholders.push(*placeholder);
                 }
             }
             NameSegment::Text(_) => {}
