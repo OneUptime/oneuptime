@@ -116,8 +116,8 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/ai-agent-task-pull-request/revert-pull-request", "#14464"),
     ("POST", "/api/code-task/review-again/{}", "#14464"),
     ("POST", "/api/code-task/review-pull-request/{}", "#14464"),
-    // #14468: cloud savings.
-    ("POST", "/api/cloud-savings/fix-in-code", "#14468"),
+    // #14929: Fix in code on a saving.
+    ("POST", "/api/cloud-savings/fix-in-code", "#14929"),
     // #14511: the Security product's routes that refuse (ou_app::not_ported).
     ("POST", "/api/detection-rule/draft-with-ai", "#14511"),
     ("POST", "/api/detection-rule/late-arrivals", "#14511"),

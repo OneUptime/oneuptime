@@ -339,7 +339,7 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         routes: &[
             "POST /api/cloud-savings/fix-in-code",
         ],
-        issue: 14468,
+        issue: 14929,
     },
     NotPortedRoute {
         answer: "Reading a Kubernetes object with its pods and findings is not served by this OneUptime server yet.",
