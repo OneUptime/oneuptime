@@ -15,7 +15,7 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
-use super::fixtures::{deps, mail_to, Mailbox, TestResult};
+use super::fixtures::{deps, mail_to, server_email, Mailbox, TestResult};
 
 async fn create_project(pool: &PgPool) -> Result<Uuid, sqlx::Error> {
     sqlx::query_scalar(
@@ -96,6 +96,7 @@ async fn a_runners_owner_is_told_once_it_goes_offline_and_once_it_is_back() -> T
     let (deps, _cache) = deps(&pool, Vec::new());
     let mailbox = Arc::new(Mailbox::default());
     let deps = deps.with_mail_service(mail_to(&pool, &mailbox));
+    server_email(&pool).await?;
     let project = create_project(&pool).await?;
     let owner = person(&pool, project, "runner-owner@example.com").await?;
     sqlx::query(r#"UPDATE "User" SET "clockFormat" = '24-hour' WHERE _id = $1"#)

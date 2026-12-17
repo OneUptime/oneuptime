@@ -13,7 +13,7 @@
 //! - the Send Test texts through the server's SMS gateway and emails the
 //!   Admin Notification Email and the admin who pressed it.
 
-use crate::fixtures::{deps, mail_to, Mailbox, TestResult};
+use crate::fixtures::{deps, mail_to, server_email, Mailbox, TestResult};
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -185,28 +185,6 @@ fn links() -> DestinationLinks {
         origin: "https://status.example.com".to_string(),
         is_enterprise_edition: false,
     }
-}
-
-/// The server's settings row, its email set up.
-async fn global_config(pool: &PgPool) -> TestResult {
-    sqlx::query(
-        r#"INSERT INTO "GlobalConfig" ("_id", "version") VALUES ($1, 1)
-           ON CONFLICT ("_id") DO NOTHING"#,
-    )
-    .bind(Uuid::nil())
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        r#"UPDATE "GlobalConfig"
-           SET "emailServerType" = 'Custom SMTP', "smtpHost" = 'smtp.test.local',
-               "smtpPort" = 587, "smtpFromEmail" = 'alerts@oneuptime.com',
-               "smtpFromName" = 'OneUptime'
-           WHERE "_id" = $1"#,
-    )
-    .bind(Uuid::nil())
-    .execute(pool)
-    .await?;
-    Ok(())
 }
 
 async fn create_master_admin(pool: &PgPool, email: &str) -> Result<Uuid, sqlx::Error> {
@@ -705,7 +683,7 @@ async fn a_message_goes_only_through_the_server_s_channels_that_can_send_now() -
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let deps = server(&pool, &Arc::new(Mailbox::default()));
     create_master_admin(&pool, "admin@example.com").await?;
-    global_config(&pool).await?;
+    server_email(&pool).await?;
     let now = Utc::now();
     for at in [now - Duration::minutes(5), now] {
         record_check(&pool, &check(at, &["self-heartbeat-not-taken"])).await?;
@@ -787,7 +765,7 @@ async fn email_that_stops_is_told_by_push_and_to_each_destination_and_again_when
     let deps = server(&pool, &Arc::new(Mailbox::default()));
     let (receiver, base) = stand_in().await?;
     create_master_admin(&pool, "admin@example.com").await?;
-    global_config(&pool).await?;
+    server_email(&pool).await?;
     sqlx::query(r#"UPDATE "GlobalConfig" SET "serverAlertDestinations" = $2 WHERE "_id" = $1"#)
         .bind(Uuid::nil())
         .bind(
@@ -952,7 +930,7 @@ async fn background_work_that_stops_is_told_and_a_capacity_email_speaks_for_post
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let deps = server(&pool, &Arc::new(Mailbox::default()));
     create_master_admin(&pool, "admin@example.com").await?;
-    global_config(&pool).await?;
+    server_email(&pool).await?;
     // Push turned off: each master admin's own email carries it all.
     sqlx::query(r#"UPDATE "GlobalConfig" SET "disablePushNotifications" = TRUE WHERE "_id" = $1"#)
         .bind(Uuid::nil())
@@ -1035,7 +1013,7 @@ async fn the_send_test_texts_emails_and_says_what_each_way_did() -> TestResult {
     let mailbox = Arc::new(Mailbox::default());
     let deps = server(&pool, &mailbox);
     let (gateway, base) = stand_in().await?;
-    global_config(&pool).await?;
+    server_email(&pool).await?;
     sqlx::query(
         r#"UPDATE "GlobalConfig"
            SET "serverAlertPhoneNumber" = '+1 415 555 0100', "isServerAlertPushOn" = TRUE,
@@ -1141,7 +1119,7 @@ async fn the_card_reads_whom_outage_notifications_reach_and_what_they_told() -> 
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let mailbox = Arc::new(Mailbox::default());
     let deps = server(&pool, &mailbox);
-    global_config(&pool).await?;
+    server_email(&pool).await?;
     let ada = create_master_admin(&pool, "ada@example.com").await?;
     create_master_admin(&pool, "grace@example.com").await?;
     let project: Uuid = sqlx::query_scalar(

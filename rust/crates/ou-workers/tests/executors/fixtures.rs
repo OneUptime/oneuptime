@@ -190,3 +190,27 @@ pub fn mail_to(pool: &PgPool, mailbox: &Arc<Mailbox>) -> Arc<MailService> {
         "https://status.example.com/admin".to_owned(),
     ))
 }
+
+/// The server's settings row, its email going out through an SMTP server of its own: the mail
+/// service of [`mail_to`] hands every email to its mailbox only once the server has one, as a
+/// server with no email set up sends none.
+pub async fn server_email(pool: &PgPool) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "version") VALUES ($1, 1)
+           ON CONFLICT ("_id") DO NOTHING"#,
+    )
+    .bind(Uuid::nil())
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "emailServerType" = 'Custom SMTP', "smtpHost" = 'smtp.test.local',
+               "smtpPort" = 587, "smtpFromEmail" = 'alerts@oneuptime.com',
+               "smtpFromName" = 'OneUptime'
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::nil())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
