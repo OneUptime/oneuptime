@@ -942,7 +942,7 @@ pub(super) async fn timeline(
     }));
 
     let fetched = entries.len();
-    entries.sort_by(|a, b| b.at.cmp(&a.at));
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.at));
     entries.truncate(usize::try_from(limit).unwrap_or(50));
     entries.reverse();
     let rows: Vec<Row> = entries.into_iter().map(|entry| entry.row).collect();
