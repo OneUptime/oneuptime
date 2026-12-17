@@ -1613,6 +1613,7 @@ fn tool_import_settings(state: &PlatformDomainState) -> crate::tool_import::runs
         previous_encryption_secret: state.config.previous_encryption_secret.clone(),
         billing_enabled: state.config.is_billing_enabled,
         subscription_plans: state.config.subscription_plans.clone(),
+        free_plan_active_monitor_limit: state.config.free_plan_active_monitor_limit,
     }
 }
 
@@ -1701,7 +1702,7 @@ async fn tool_import_get_run(
     crate::tool_import::runs::get_run(
         &pool,
         &tool_import_rbac(&state),
-        state.config.is_billing_enabled,
+        &tool_import_settings(&state),
         &props,
         &project_id,
         &user_id,
