@@ -30,7 +30,6 @@ use http::header::{HeaderName, HeaderValue};
 use http::{HeaderMap, Method};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService, UpdateBy};
-pub use ou_http_kit::outbound_user_agent;
 use ou_http_kit::{send_pinned_request, HttpClientError, RetryConfig, SsrfPolicy};
 use ou_notifications::email_words::{replace_html_markup_as, HtmlMarkupReading};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
@@ -737,6 +736,8 @@ pub async fn request_token(
         &secrets,
     )
 }
+
+pub use ou_http_kit::outbound_user_agent;
 
 /// The production transport (`sendThroughEgressGuard`): the token URL checked against
 /// `policy` and its addresses pinned, through the outbound proxy the environment names as
