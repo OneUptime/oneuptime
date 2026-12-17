@@ -9,10 +9,10 @@ use chrono::Utc;
 use http_body_util::BodyExt as _;
 use ou_base_api::{InMemoryAuthResolver, UserSessionClaims};
 use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_db_pg::UserPermission;
 use ou_mcp::*;
 use ou_security::{InMemoryRateLimitStore, ManualClock, McpOAuthRateLimitConfig};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::sync::Arc;
 use tower::ServiceExt as _;
@@ -44,7 +44,7 @@ fn member(user_id: &str) -> LiveUserAccess {
         project_active: true,
         has_authorize_mcp_permission: true,
         sso_fresh: true,
-        permissions: vec!["ProjectOwner".to_string()],
+        permissions: vec![UserPermission::allow("ProjectOwner")],
     }
 }
 
@@ -105,7 +105,7 @@ fn build_harness_counting_with(
         ApiKeyIdentity {
             project_id: Some(PROJECT.to_string()),
             key_name: "RW Key".to_string(),
-            permissions: BTreeSet::from(["ProjectOwner".to_string()]),
+            permissions: vec![UserPermission::allow("ProjectOwner")],
             can_write: true,
             is_master_admin: false,
         },
