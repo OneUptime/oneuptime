@@ -13,7 +13,7 @@
 
 use crate::state::PlatformDomainState;
 use crate::unserved::{Check, Unserved};
-use crate::{PlatformError, RequestHeaders};
+use crate::RequestHeaders;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
