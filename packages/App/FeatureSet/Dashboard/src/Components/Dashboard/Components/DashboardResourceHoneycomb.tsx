@@ -79,6 +79,10 @@ export const HONEYCOMB_LEGEND_TEST_ID: string = "dashboard-honeycomb-legend";
 export const HONEYCOMB_LEGEND_ITEM_TEST_ID: string =
   "dashboard-honeycomb-legend-item";
 
+// The line of no height between two rows of tiles.
+export const HONEYCOMB_ROW_BREAK_TEST_ID: string =
+  "dashboard-honeycomb-row-break";
+
 // The ring round a tile that has the keyboard's focus.
 export const HONEYCOMB_FOCUS_RING_TEST_ID: string =
   "dashboard-honeycomb-focus-ring";
@@ -120,6 +124,9 @@ interface HexProps {
   tile: HoneycombTile;
   width: number;
   height: number;
+  // How far up the tile sits over the row above, and how far in, in pixels.
+  raisedBy: number;
+  indentedBy: number;
   // The open tooltip's id while it is this tile's (aria-describedby).
   describedById?: string | undefined;
   onHoverStart: (
@@ -269,7 +276,11 @@ const Hex: FunctionComponent<HexProps> = (props: HexProps): ReactElement => {
    */
   return (
     <div
-      style={hasKeyboardFocus ? { position: "relative", zIndex: 1 } : undefined}
+      style={{
+        marginTop: -props.raisedBy,
+        marginInlineStart: props.indentedBy,
+        ...(hasKeyboardFocus ? { position: "relative", zIndex: 1 } : {}),
+      }}
     >
       <div
         ref={ref}
@@ -695,27 +706,38 @@ const DashboardResourceHoneycomb: FunctionComponent<
         ref={containerRef}
         className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden"
       >
-        <div className="px-2 pt-2 pb-1">
-          {rows.map((row: Array<HoneycombTile>, rowIdx: number) => {
-            return (
-              <div
-                key={rowIdx}
-                className="flex"
-                style={{
-                  gap: `${HEX_GAP}px`,
-                  marginTop:
-                    rowIdx === 0 ? 0 : `${-hexHeight * ROW_VERTICAL_OVERLAP}px`,
-                  paddingInlineStart:
-                    rowIdx % 2 === 1 ? `${(hexWidth + HEX_GAP) / 2}px` : 0,
-                }}
-              >
-                {row.map((tile: HoneycombTile) => {
+        {/*
+         * Every tile is a child of the one box, its rows told apart by a line
+         * of no height between them, never by a box a row: a new width cuts
+         * the rows anew, and a tile that moved from one row's box to another
+         * was made again, so the tile a keyboard reader was on lost the focus
+         * and its ring.
+         */}
+        <div
+          className="flex flex-wrap px-2 pt-2 pb-1"
+          style={{ columnGap: `${HEX_GAP}px` }}
+        >
+          {rows.flatMap(
+            (
+              row: Array<HoneycombTile>,
+              rowIdx: number,
+            ): Array<ReactElement> => {
+              const rowTiles: Array<ReactElement> = row.map(
+                (tile: HoneycombTile, tileIdx: number): ReactElement => {
                   return (
                     <Hex
-                      key={tile.id}
+                      key={`tile-${tile.id}`}
                       tile={tile}
                       width={hexWidth}
                       height={hexHeight}
+                      raisedBy={
+                        rowIdx === 0 ? 0 : hexHeight * ROW_VERTICAL_OVERLAP
+                      }
+                      indentedBy={
+                        rowIdx % 2 === 1 && tileIdx === 0
+                          ? (hexWidth + HEX_GAP) / 2
+                          : 0
+                      }
                       describedById={
                         tooltipState?.tile.id === tile.id
                           ? tooltipId
@@ -725,10 +747,21 @@ const DashboardResourceHoneycomb: FunctionComponent<
                       onHoverEnd={onHoverEnd}
                     />
                   );
-                })}
-              </div>
-            );
-          })}
+                },
+              );
+
+              return rowIdx === 0
+                ? rowTiles
+                : [
+                    <div
+                      key={`row-${rowIdx}`}
+                      data-testid={HONEYCOMB_ROW_BREAK_TEST_ID}
+                      style={{ flexBasis: "100%", height: 0 }}
+                    />,
+                    ...rowTiles,
+                  ];
+            },
+          )}
         </div>
       </div>
       {/*

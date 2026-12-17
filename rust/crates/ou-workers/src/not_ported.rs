@@ -203,11 +203,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14597,
         "Sends due reports to their people, teams, addresses and Slack channels; Node also sent reports of a cost view or a cost group (#14597), posted in Microsoft Teams channels (#14598) and wrote the figures in each reader's language (#14599).",
     ),
-    not_run(
-        "Cloud:WatchCloudTags",
-        14468,
-        "Checked resources against tag watches and told people about changes; nothing here checks them.",
-    ),
     partial(
         "CloudConnection:Read",
         14468,
@@ -236,7 +231,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "DataObservability:CollectDueStores",
         14516,
-        "Collects table sizes from PostgreSQL, MySQL and ClickHouse only, with no checks, metrics or schema changes, and fails every other kind of store.",
+        "Collects PostgreSQL, MySQL and MariaDB databases with their checks, but records the other engines Node read (SQL Server, Redshift, Snowflake, BigQuery, ClickHouse, Databricks, Athena, Oracle, MongoDB, Dataverse) and buckets' watched paths as not collected, keeps no sample of failing rows, and adds new tables past a project's free ones where watched tables are charged.",
     ),
     partial(
         "DataObservability:CountWatchedTables",
@@ -518,11 +513,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14515,
         "Copies the list's maker and client name onto monitored devices' discovered details, but does not work each device's manufacturer out again from them, as Node did.",
     ),
-    not_run(
-        "OnCallDutyPolicy:BackfillNotificationRulesForNewSeverities",
-        14513,
-        "Gave responders rules for severities created in the last hour; the job here copied rules onto every severity a person had none for, re-adding rules people removed.",
-    ),
     partial(
         "OnCallDutyPolicy:WeeklyReadinessDigest",
         14513,
@@ -531,17 +521,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "OnCallDutySchedule:RefreshHandoffTime",
         14513,
-        "Tells each person of their shifts through their notification settings, once per policy that pages the schedule, and keeps each rule's time logs; writes nothing in the policy's feed or channels, and the Slack user groups that follow the schedule wait for their own job's next round.",
-    ),
-    partial(
-        "OnCallDutySchedule:SendShiftReminders",
-        14513,
-        "Reminds only each schedule's next person, by plain email; Node worked out every upcoming shift across layers and used each person's notification settings.",
-    ),
-    partial(
-        "OnCallDutySchedule:TellLayerChanges",
-        14513,
-        "Refreshes the roster and tells its people as a hand-off does; Node also bumped the shift version, cleared the calendar feed cache and sent catch-up and reassigned-shift notices.",
+        "Tells each person of their shifts, each policy's feed and its channels; the Slack user groups that follow the schedule wait for their own job's next round.",
     ),
     partial(
         "OpenStack:RefreshCapacity",
@@ -562,11 +542,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Probe:NotifyMajorReleaseBehind",
         14514,
         "Told probe owners, or else project owners, about custom probes a major release behind; the job here only counted probes.",
-    ),
-    partial(
-        "Rum:PublishSessionReplayBudgetMetrics",
-        14517,
-        "Posts app monthly use under its own metric names; Node posted project daily and app monthly use and percent from the ingest counters.",
     ),
     partial(
         "ScheduledMaintenance:RefreshExternalCalendars",
@@ -747,11 +722,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "TelemetryException:MergeBackExceptionsSplitByFailedLookups",
         14436,
         "Merged back exceptions that failed lookups had split, resuming where it stopped; the job here only marked the sweep done.",
-    ),
-    partial(
-        "TelemetryIngestionBudget:PublishTelemetryIngestionBudgetMetrics",
-        14517,
-        "Posts the total budget from ClickHouse size guesses under its own metric names; Node posted every budget scope from the ingest gate's counters and told owners.",
     ),
     partial(
         "TelemetryUsage:MeterTelemetryUsage",
