@@ -10,7 +10,7 @@ use axum::http::{Method, StatusCode};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::{Duration, Utc};
-use common::{api_key_headers, send, send_json, user_headers, TestResult};
+use common::{api_key_headers, member_headers, send, send_json, user_headers, TestResult};
 use ou_domain_platform::security_data::{
     hash_blocklist_secret, md5_hex, BLOCKLIST_FEED_CHALLENGE, BLOCKLIST_FEED_NOT_FOUND_MESSAGE,
     BLOCKLIST_FEED_REALM, DATA_SOURCE_MAX_QUERY_LENGTH, SELF_APPROVAL_REFUSED_MESSAGE,
@@ -2971,5 +2971,230 @@ async fn blocklist_feed_secret_uses_encryption_secret_keyed_hash_and_rotation() 
     assert_eq!(rotated_resp.status, StatusCode::OK);
     assert_eq!(rotated_resp.text()?, "203.0.113.9\n");
 
+    Ok(())
+}
+
+/// A security case, what OneUptime AI did on it, a playbook run and a blocklist feed's secret
+/// answer only roles that may read or work them (Node's `SecurityCaseAPI`,
+/// `SecurityPlaybookRunAPI` and `SecurityBlocklistFeedService`): a member who may only work status
+/// pages is refused each, with Node's words, and changes nothing; a Security Admin is let through.
+#[tokio::test]
+async fn security_cases_runs_and_feed_secrets_answer_only_roles_that_may_work_them() -> TestResult
+{
+    let (state, _) = common::platform();
+    let project_id = Uuid::new_v4().to_string();
+    let case_id = Uuid::new_v4().to_string();
+    let feed_id = Uuid::new_v4().to_string();
+    let run_id = Uuid::new_v4().to_string();
+    let secret = "a-feed-secret-every-firewall-reads-today";
+    let secret_hash = hash_blocklist_secret(secret, &state.config.encryption_secret);
+    state
+        .store
+        .upsert_security_case(SecurityCaseRecord {
+            id: case_id.clone(),
+            project_id: project_id.clone(),
+            title: "Payroll export by a departing admin".to_string(),
+            severity: "High".to_string(),
+            status: "Open".to_string(),
+            declared_incident_id: None,
+            ai_triage_status: "Idle".to_string(),
+            ai_response_status: "Idle".to_string(),
+            ai_response_actions: BTreeMap::new(),
+            evidence_files: BTreeMap::new(),
+            attached_events: vec![json!({ "user": "jane.doe", "address": "203.0.113.7" })],
+        })
+        .await?;
+    state
+        .store
+        .upsert_blocklist_feed(SecurityBlocklistFeedRecord {
+            id: feed_id.clone(),
+            project_id: project_id.clone(),
+            name: "Edge Firewalls".to_string(),
+            secret_hash: Some(secret_hash.clone()),
+            previous_secret_hash: None,
+            previous_secret_expires_at: None,
+            source_ip_allowlist: vec![],
+            entries: vec![],
+            protected_addresses: HashSet::new(),
+            protection_check_unavailable: false,
+            fetch_count: 0,
+            last_fetched_at: None,
+        })
+        .await?;
+    state
+        .store
+        .upsert_playbook_run(SecurityPlaybookRunRecord {
+            id: run_id.clone(),
+            project_id: project_id.clone(),
+            security_case_id: Some(case_id.clone()),
+            playbook_name: "Contain Compromise".to_string(),
+            status: PlaybookRunStatus::WaitingForApproval,
+            triggered_by_user_id: "starter".to_string(),
+            current_step_index: 0,
+            step_results: vec![],
+            version: 1,
+        })
+        .await?;
+    let router = common::router(Arc::clone(&state));
+    let pages_only = member_headers("pages-only", &project_id, "StatusPageAdmin");
+
+    let triage_refused =
+        "Reading a case's AI triage takes a Security role, or Project Owner or Project Admin.";
+    let working_refused =
+        "Asking OneUptime AI to work a case takes a role that can work security cases.";
+    let block_refused =
+        "Blocking an address from a case takes a role that can run playbooks and block addresses.";
+    let secret_refused =
+        "Changing a blocklist feed's secret takes a role that can edit blocklist feeds.";
+    for (uri, body, refusal) in [
+        (
+            format!("/api/security-case/{case_id}/ai-triage"),
+            None,
+            triage_refused,
+        ),
+        (
+            format!("/api/security-case/{case_id}/ai-triage/evidence"),
+            None,
+            triage_refused,
+        ),
+        (
+            format!("/api/security-case/{case_id}/ai-triage/start"),
+            None,
+            "Asking OneUptime AI to triage a case takes a role that can work security cases.",
+        ),
+        (
+            format!("/api/security-case/{case_id}/ai-response"),
+            None,
+            "Reading what OneUptime AI did on a case takes a Security role, or Project Owner or Project Admin.",
+        ),
+        (
+            format!("/api/security-case/{case_id}/ai-response/start"),
+            None,
+            working_refused,
+        ),
+        (
+            format!("/api/security-case/{case_id}/ai-response/take-over"),
+            None,
+            working_refused,
+        ),
+        (
+            format!("/api/security-case/{case_id}/ai-response/page-now"),
+            None,
+            "Alerting people about a case OneUptime AI is on takes a role that can work security cases.",
+        ),
+        (
+            format!("/api/security-case/{case_id}/ai-response/actions/act-1/approve"),
+            None,
+            working_refused,
+        ),
+        (
+            format!("/api/security-case/{case_id}/ai-response/actions/act-1/decline"),
+            None,
+            working_refused,
+        ),
+        (
+            format!("/api/security-playbook-run/{run_id}/approval"),
+            None,
+            "Reading a playbook step's approval takes a role that can read security cases.",
+        ),
+        (
+            format!("/api/security-playbook-run/{run_id}/undo"),
+            Some(json!({ "stepId": "step-1", "value": "203.0.113.7" })),
+            "Undoing a containment step takes a role that can run playbooks.",
+        ),
+        (
+            "/api/security-playbook-run/block-address".to_string(),
+            Some(json!({ "address": "203.0.113.7", "securityCaseId": case_id })),
+            block_refused,
+        ),
+        (
+            "/api/security-playbook-run/block-campaign".to_string(),
+            Some(json!({ "addresses": ["203.0.113.7"], "securityCaseId": case_id })),
+            block_refused,
+        ),
+        (
+            format!("/api/security-blocklist-feed/{feed_id}/rotate-secret"),
+            None,
+            secret_refused,
+        ),
+        (
+            format!("/api/security-blocklist-feed/{feed_id}/revoke-secret"),
+            None,
+            secret_refused,
+        ),
+    ] {
+        let answered = match &body {
+            Some(body) => send_json(&router, Method::POST, &uri, &pages_only, body).await?,
+            None => send(&router, Method::POST, &uri, &pages_only, None).await?,
+        };
+        assert_eq!(answered.status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+        let answer = answered.json()?;
+        assert_eq!(answer["message"], json!(refusal), "{uri}");
+        assert!(answer.get("events").is_none(), "{uri}: {answer}");
+    }
+    // Nothing they asked for was done: the feed keeps its secret, the case its AI state.
+    let feed = state
+        .store
+        .get_blocklist_feed(&feed_id)
+        .await?
+        .ok_or("the feed")?;
+    assert_eq!(feed.secret_hash.as_deref(), Some(secret_hash.as_str()));
+    let case = state
+        .store
+        .get_security_case(&project_id, &case_id)
+        .await?
+        .ok_or("the case")?;
+    assert_eq!(case.ai_response_status, "Idle");
+
+    // A project API key changes no feed's secret either: that takes a person.
+    let key = api_key_headers(&project_id);
+    let by_key = send(
+        &router,
+        Method::POST,
+        &format!("/api/security-blocklist-feed/{feed_id}/rotate-secret"),
+        &key,
+        None,
+    )
+    .await?;
+    assert_eq!(by_key.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // A Security Admin reads the case's evidence and rotates the feed's secret.
+    let security_admin = member_headers("security-admin", &project_id, "SecurityAdmin");
+    let evidence = send(
+        &router,
+        Method::POST,
+        &format!("/api/security-case/{case_id}/ai-triage/evidence"),
+        &security_admin,
+        None,
+    )
+    .await?;
+    assert_eq!(evidence.status, StatusCode::OK);
+    assert_eq!(evidence.json()?["events"][0]["user"], json!("jane.doe"));
+    let rotated = send(
+        &router,
+        Method::POST,
+        &format!("/api/security-blocklist-feed/{feed_id}/rotate-secret"),
+        &security_admin,
+        None,
+    )
+    .await?;
+    assert_eq!(rotated.status, StatusCode::OK);
+    let new_secret = rotated.json()?["secret"]
+        .as_str()
+        .ok_or("a new secret")?
+        .to_string();
+    assert_ne!(new_secret, secret);
+    let feed = state
+        .store
+        .get_blocklist_feed(&feed_id)
+        .await?
+        .ok_or("the feed")?;
+    assert_eq!(
+        feed.secret_hash,
+        Some(hash_blocklist_secret(
+            &new_secret,
+            &state.config.encryption_secret
+        ))
+    );
     Ok(())
 }
