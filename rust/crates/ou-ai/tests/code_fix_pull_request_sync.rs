@@ -13,6 +13,7 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use base64::Engine as _;
+use ou_ai::code_fix::ci_repair::CiRepairs;
 use ou_ai::code_fix::github_deliveries::GitHubDeliveries;
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::code_fix::pull_request_sync::{PullRequestSync, SyncReport};
@@ -284,6 +285,26 @@ impl FakeCodeHost {
                         "head_pipeline": { "status": "success" },
                     }),
                 ),
+                ("GET", "/api/v4/projects/101/merge_requests/8") => answer(
+                    200,
+                    json!({
+                        "iid": 8,
+                        "state": "opened",
+                        "head_pipeline": { "id": 55, "status": "failed", "sha": MERGE_COMMIT },
+                    }),
+                ),
+                ("GET", "/api/v4/projects/101/pipelines/55/jobs") => answer(
+                    200,
+                    json!([
+                        { "id": 70, "name": "lint", "stage": "check", "status": "success" },
+                        { "id": 71, "name": "unit", "stage": "test", "status": "failed", "failure_reason": "script_failure" },
+                    ]),
+                ),
+                ("GET", "/api/v4/projects/101/jobs/71/trace") => (
+                    StatusCode::OK,
+                    "section_start:1700000000:step_script\r\u{1b}[31mFAIL\u{1b}[0m checkout\nExpected 2, received 3\n",
+                )
+                    .into_response(),
                 ("GET", "/api/v1/repos/acme/api/pulls/12") => answer(
                     200,
                     json!({ "number": 12, "state": "open", "merged": false }),
@@ -1146,6 +1167,83 @@ async fn a_gitlab_merge_request_and_a_forgejo_pull_request_are_followed_through_
                 branch_of(&pull_request_run)
             ),
         ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_sweep_repairs_failing_ci_on_the_hosts_whose_webhooks_say_nothing_of_it() -> TestResult
+{
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let host = FakeCodeHost::default();
+    let base = host.serve().await?;
+    let code_hosts = CodeHosts::new(Arc::clone(&h.service), Arc::new(UnguardedTransportForTests));
+    let sync = h.sync(None).with_ci_repairs(
+        CiRepairs::new(h.pool.clone(), h.store.clone()).with_code_hosts(code_hosts),
+    );
+    sqlx::query(r#"UPDATE "Project" SET "enableAutomaticExceptionRemediation" = true"#)
+        .execute(&h.pool)
+        .await?;
+    let (gitlab, _) = h.connected_repository("GitLab", &base).await?;
+    let run = h.run("FixException", None).await?;
+    let merge_request = h.opened(Uuid::new_v4(), &run, gitlab, "api", 8).await?;
+    let (forgejo, _) = h.connected_repository("Forgejo", &base).await?;
+    let run_on_forgejo = h.run("FixException", None).await?;
+    h.opened(Uuid::new_v4(), &run_on_forgejo, forgejo, "api", 12)
+        .await?;
+
+    let report = h.sweep(&sync).await?;
+    assert_eq!((report.due, report.read), (2, 2), "{report:?}");
+    let repairs = |repository: Uuid| {
+        sqlx::query_scalar::<_, Value>(
+            r#"SELECT "taskContext" FROM "AIRun" WHERE "codeRepositoryId" = $1 AND "codeFixTaskType" = 'GitHubPullRequestRevision' AND "status" = 'Queued'"#,
+        )
+        .bind(repository)
+        .fetch_all(&h.pool)
+    };
+    let queued = repairs(gitlab).await?;
+    assert_eq!(queued.len(), 1);
+    let repair = &queued[0]["ciFailureAutoRepair"];
+    for (key, value) in [
+        ("pullRequestRecordId", json!(merge_request)),
+        ("pullRequestNumber", json!(8)),
+        ("headRefName", json!(branch_of(&run))),
+        ("headSha", json!(MERGE_COMMIT)),
+        ("triggerSource", json!("polling")),
+        ("failingCheckNames", json!(["unit"])),
+        (
+            "failureSummary",
+            json!("### GitLab Job: unit\nStage: test\nStatus: failed\nFailure reason: script_failure\nLog tail:\n```text\nFAIL checkout\nExpected 2, received 3\n```"),
+        ),
+    ] {
+        assert_eq!(repair[key], value, "{key}: {repair}");
+    }
+    assert_eq!(
+        queued[0]["codeHostPullRequest"],
+        json!({
+            "codeRepositoryId": gitlab,
+            "provider": "GitLab",
+            "pullRequestNumber": 8,
+            "pullRequestUrl": "https://github.com/acme/api/pull/8",
+            "isPullRequestFromFork": false,
+        })
+    );
+    assert!(queued[0].get("github").is_none());
+    let queued = repairs(forgejo).await?;
+    assert_eq!(queued.len(), 1);
+    assert_eq!(
+        queued[0]["ciFailureAutoRepair"]["failureSummary"],
+        json!("### Status: CI check\nState: failure")
+    );
+
+    // Half an hour later both are still red, and each still has its one repair.
+    h.half_an_hour_later().await?;
+    h.sweep(&sync).await?;
+    assert_eq!(
+        (repairs(gitlab).await?.len(), repairs(forgejo).await?.len()),
+        (1, 1)
     );
     Ok(())
 }

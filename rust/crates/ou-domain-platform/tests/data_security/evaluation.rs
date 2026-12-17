@@ -123,13 +123,20 @@ async fn a_public_store_of_card_numbers_opens_issues_a_case_an_alert_and_an_emai
             .contains("data-store:cloud:aws:invoices"),
         "{cases:?}"
     );
-    let linked = h
+    // Each Critical issue links to the case and to its alert.
+    let links = h
         .read(
-            r#"SELECT "checkId" FROM "DataSecurityIssue"
-                 WHERE "securityCaseId" IS NOT NULL AND "alertId" IS NOT NULL ORDER BY "checkId""#,
+            r#"SELECT "checkId", "securityCaseId" IS NOT NULL AS "case", "alertId" IS NOT NULL AS "alert"
+                 FROM "DataSecurityIssue" WHERE "severity" = 'Critical' ORDER BY "checkId""#,
         )
         .await?;
-    assert_eq!(linked.len(), critical.len());
+    assert_eq!(links.len(), critical.len());
+    assert!(
+        links
+            .iter()
+            .all(|link| link["case"] == json!(true) && link["alert"] == json!(true)),
+        "{links:?}"
+    );
 
     // An alert for each, about the issue by its fingerprint.
     let alerts = h

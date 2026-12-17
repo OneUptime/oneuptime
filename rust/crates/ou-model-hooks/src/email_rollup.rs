@@ -1,7 +1,8 @@
 //! Hooks for `UserNotificationEmailRollupBatch` and `UserNotificationEmailRollupItem` (Node's
-//! `UserNotificationEmailRollupBatchService` and `UserNotificationEmailRollupItemService`).
+//! `UserNotificationEmailRollupBatchService` and `UserNotificationEmailRollupItemService`), and
+//! for `UserNotificationEmailRollupSetting`, a person's one switch for them in a project.
 //!
-//! Both tables are the server's own, in every direction: a pending item is what makes a deferred
+//! The first two tables are the server's own, in every direction: a pending item is what makes a deferred
 //! notification email arrive, and a batch row is the claim that wins its rollup, so a caller who
 //! could write one could keep a notification from being sent, or have it sent twice. Only
 //! OneUptime itself creates, changes or deletes their rows; anyone else - master admins included,
@@ -11,9 +12,10 @@
 
 use async_trait::async_trait;
 use ou_db_pg::{
-    CreateBy, DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnCreate, OnDelete,
-    OnUpdate, UpdateBy,
+    relation_id, CreateBy, DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnCreate,
+    OnDelete, OnUpdate, UpdateBy,
 };
+use serde_json::{json, Map};
 
 /// What anyone but OneUptime is told who writes an email rollup batch.
 pub const EMAIL_ROLLUP_BATCH_REFUSAL: &str =
@@ -80,5 +82,39 @@ impl ModelHooks for ServerWritesOnlyHooks {
     ) -> Result<OnDelete, DbError> {
         self.refuse_unless_root(&delete_by.props)?;
         Ok(OnDelete::new(delete_by))
+    }
+}
+
+/// What is said of a person's second rollup setting in a project.
+pub const ROLLUP_SETTING_EXISTS_MESSAGE: &str =
+    "An email rollup setting already exists for this user in this project.";
+
+/// The hooks of `UserNotificationEmailRollupSetting` (`UserNotificationEmailRollupSettingService`):
+/// one a person a project. The settings page makes it on the first toggle, and a double click
+/// would otherwise leave two.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EmailRollupSettingHooks;
+
+#[async_trait]
+impl ModelHooks for EmailRollupSettingHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let mut query = Map::new();
+        for column in ["projectId", "userId"] {
+            let id = create_by.data.get(column).and_then(relation_id::read);
+            let id = id.ok_or_else(|| DbError::BadData(format!("{column} is required")))?;
+            query.insert(column.to_string(), json!(id));
+        }
+        let existing = ctx
+            .service
+            .count_by(ctx.table, query, Some(1), &InteractionProps::root(), false)
+            .await?;
+        if existing.count > 0 {
+            return Err(DbError::BadData(ROLLUP_SETTING_EXISTS_MESSAGE.to_string()));
+        }
+        Ok(OnCreate::new(create_by))
     }
 }

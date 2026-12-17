@@ -319,6 +319,30 @@ const CloudSettings: SettingGroupDefinition = {
       },
     },
     {
+      name: "GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY",
+      type: SettingType.Secret,
+      helm: "cloudMarketplace.googleCloud.serviceAccountKey",
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME",
+      type: SettingType.String,
+      helm: "cloudMarketplace.googleCloud.serviceName",
+      template: {
+        value: "",
+      },
+    },
+    {
+      name: "GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC",
+      type: SettingType.String,
+      helm: "cloudMarketplace.googleCloud.usageMetric",
+      template: {
+        value: "",
+      },
+    },
+    {
       name: "GOOGLE_CLOUD_MARKETPLACE_PUBSUB_SERVICE_ACCOUNT_EMAIL",
       type: SettingType.String,
       helm: "cloudMarketplace.googleCloud.pubSubServiceAccountEmail",

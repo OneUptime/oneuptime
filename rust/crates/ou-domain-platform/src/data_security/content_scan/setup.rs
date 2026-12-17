@@ -2,7 +2,6 @@
 //! `DataSecurityRunner.ts`): the built-in detectors and the project's own, the types and values it
 //! turned off, and its limits.
 
-use ou_model_hooks::linear_pattern::linear_regexp;
 use chrono::{DateTime, Duration, Utc};
 use ou_data_classifier::custom_data_type_detector::{
     compile_custom_data_type, custom_data_type_id, CustomDataTypeDefinition,
@@ -11,6 +10,7 @@ use ou_data_classifier::custom_data_type_detector::{
 use ou_data_classifier::field_name_hints::NameHints;
 use ou_data_classifier::fingerprint::derive_fingerprint_key;
 use ou_data_classifier::{CandidateFinder, Scanner, ScannerOptions};
+use ou_model_hooks::linear_pattern::linear_regexp;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;

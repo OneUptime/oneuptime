@@ -30,10 +30,11 @@ use crate::js::utf16::{
     utf16_last_index_of, utf16_len, utf16_slice, utf16_starts_with, utf16_units_as_strings,
 };
 use crate::js::value::{
-    check_nesting_at, is_symbol_property_key, string_to_number, Builtin, BuiltinProto,
+    check_nesting_at, is_symbol_property_key, push_within, string_to_number, Builtin, BuiltinProto,
     DataViewData, DeferredPromiseOp, EnvFrame, GeneratorData, HashData, HashInput, HashState,
     IntlFormatter, JsClass, JsFunction, JsSymbol, JsValue, NativeHandle, PendingHttpOp,
     PromiseReaction, PromiseState, ProxyData, SuperClass, TypedArrayData, TypedArrayKind,
+    MAX_VALUE_DEPTH,
 };
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
@@ -42,7 +43,7 @@ use parking_lot::Mutex;
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::{Map, Value};
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::mem::size_of;
 use std::pin::Pin;
@@ -6876,6 +6877,9 @@ impl Evaluator {
         } else {
             (args.first().map(JsValue::to_js_string), None, args.get(1))
         };
+        // An address made of an array's text the run had no room for is no
+        // address to send to.
+        self.host.memory.check()?;
         let merged_config = axios::merge_config(defaults, given_config);
         let raw_config_val = merged_config.as_ref();
 
@@ -7981,26 +7985,35 @@ impl Evaluator {
                     Ok(JsValue::Undefined)
                 }
             }
-            "toString" => Ok(JsValue::string(arr_val.to_js_string())),
+            "toString" => {
+                let mut out = String::new();
+                arr_val
+                    .write_js_string(&mut out, self.host.memory.room())
+                    .map_err(|needed| self.host.memory.out_of_room(needed))?;
+                Ok(JsValue::string(out))
+            }
             "join" => {
                 let sep = match args.first() {
                     None | Some(JsValue::Undefined) => ",".to_string(),
                     Some(v) => v.to_js_string(),
                 };
+                // The text is made in one buffer held to what the run has left,
+                // never part by part first: an array holding one large string
+                // many times is small, but its text is not.
                 let arr = cell.snapshot();
-                let parts = arr
-                    .iter()
-                    .map(|v| match v {
-                        JsValue::Null | JsValue::Undefined => String::new(),
-                        other => other.to_js_string(),
-                    })
-                    .collect::<Vec<_>>();
-                let total = parts.iter().map(String::len).fold(
-                    sep.len().saturating_mul(parts.len().saturating_sub(1)),
-                    usize::saturating_add,
-                );
-                self.host.memory.ensure_room(total)?;
-                Ok(JsValue::string(parts.join(&sep)))
+                let room = self.host.memory.room();
+                let mut out = String::new();
+                for (index, item) in arr.iter().enumerate() {
+                    if index > 0 {
+                        push_within(&mut out, &sep, room)
+                            .map_err(|needed| self.host.memory.out_of_room(needed))?;
+                    }
+                    if !matches!(item, JsValue::Null | JsValue::Undefined) {
+                        item.write_js_string(&mut out, room)
+                            .map_err(|needed| self.host.memory.out_of_room(needed))?;
+                    }
+                }
+                Ok(JsValue::string(out))
             }
             "includes" => {
                 let needle = args.first().unwrap_or(&JsValue::Undefined);
@@ -9367,14 +9380,17 @@ impl Evaluator {
                     ",".to_string()
                 };
                 let bytes = ta.buffer.lock();
-                let joined = (0..ta.length)
-                    .map(|i| {
-                        ta.kind
-                            .read_element(&bytes, ta.byte_offset, i)
-                            .to_js_string()
-                    })
-                    .collect::<Vec<_>>()
-                    .join(&sep);
+                let room = self.host.memory.room();
+                let mut joined = String::new();
+                for i in 0..ta.length {
+                    if i > 0 {
+                        push_within(&mut joined, &sep, room)
+                            .map_err(|needed| self.host.memory.out_of_room(needed))?;
+                    }
+                    let element = ta.kind.read_element(&bytes, ta.byte_offset, i);
+                    push_within(&mut joined, &element.to_js_string(), room)
+                        .map_err(|needed| self.host.memory.out_of_room(needed))?;
+                }
                 Ok(JsValue::string(joined))
             }
             "at" => {
@@ -11174,37 +11190,37 @@ fn enumerable_keys_in_chain(cell: &SharedCell<JsObjectData>) -> Vec<String> {
 }
 
 fn value_has_to_json(val: &JsValue) -> bool {
-    let mut visited = Vec::new();
-    value_has_to_json_inner(val, &mut visited)
+    let mut seen = HashSet::new();
+    value_has_to_json_inner(val, &mut seen, 0)
 }
 
-fn value_has_to_json_inner(val: &JsValue, visited: &mut Vec<usize>) -> bool {
+/// Each array and object is looked into once, however many places hold it
+/// (`a = [a, a]`, again and again, has more paths than a walk of each could
+/// follow), and none deeper than `MAX_VALUE_DEPTH`.
+fn value_has_to_json_inner(val: &JsValue, seen: &mut HashSet<usize>, depth: usize) -> bool {
+    if depth >= MAX_VALUE_DEPTH {
+        return false;
+    }
     match val {
         JsValue::Object(cell) => {
-            let addr = cell.addr();
-            if visited.contains(&addr) {
+            if !seen.insert(cell.addr()) {
                 return false;
             }
-            visited.push(addr);
             if has_property_in_chain(cell, "toJSON") {
-                visited.pop();
                 return true;
             }
             let vals = cell.lock().all_values_cloned();
-            let found = vals.iter().any(|v| value_has_to_json_inner(v, visited));
-            visited.pop();
-            found
+            vals.iter()
+                .any(|v| value_has_to_json_inner(v, seen, depth + 1))
         }
         JsValue::Array(cell) => {
-            let addr = cell.addr();
-            if visited.contains(&addr) {
+            if !seen.insert(cell.addr()) {
                 return false;
             }
-            visited.push(addr);
             let items = cell.snapshot();
-            let found = items.iter().any(|v| value_has_to_json_inner(v, visited));
-            visited.pop();
-            found
+            items
+                .iter()
+                .any(|v| value_has_to_json_inner(v, seen, depth + 1))
         }
         _ => false,
     }

@@ -97,7 +97,9 @@ async fn a_store_a_person_adds_is_checked_and_said_on_its_timeline() -> TestResu
         ("provider", "self-managed"),
         ("family", "Database"),
         ("discoveredFrom", "Manual"),
-        ("exposure", "Not checked yet"),
+        // Nothing OneUptime has reads how exposed a database a person runs is (Node's
+        // `getDataStoreExposureCheck`): it says so rather than wait for a check to come.
+        ("exposure", "Can't be checked"),
     ] {
         assert_eq!(row[column], value, "{column}");
     }
