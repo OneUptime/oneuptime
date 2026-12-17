@@ -484,7 +484,11 @@ async fn the_card_shows_the_run_the_runner_wrote_and_its_verdict_and_evidence_wo
     assert_eq!(card["waitingInvestigation"], Value::Null);
 
     // Polled again holding the report: only what is new, and the report is not sent again.
-    let last_sequence = card["events"][3]["sequence"].as_i64().ok_or("sequence")?;
+    let last_sequence = card["events"]
+        .as_array()
+        .and_then(|events| events.last())
+        .and_then(|event| event["sequence"].as_i64())
+        .ok_or("sequence")?;
     let held = json!({
         "runId": run.to_string().to_uppercase(),
         "runStatus": "Completed",
