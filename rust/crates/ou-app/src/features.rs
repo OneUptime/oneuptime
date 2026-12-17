@@ -1359,6 +1359,12 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
         Some(jobs) => state.with_scheduled_jobs(jobs),
         None => state,
     };
+    // What the update check stored, for what lies between this release and a newer one.
+    let state = state.with_update_source(Arc::new(ou_workers::update_check::HealthUpdates::new(
+        context.datastores.postgres.clone(),
+        context.env,
+        crate::billing_enabled(context.env),
+    )));
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
     builder.wired(ADMIN_ROUTER, context.log_levels.wiring());
 }
@@ -2148,10 +2154,26 @@ impl ou_ai::pipelines::AiFirstResponderHoldReleaser for DomainAiFirstResponderHo
     }
 }
 
-/// The ClickHouse models' API, its aggregates cached in Valkey (HA mode) or
-/// `LocalCacheBackend` (single-node mode) via `SnappedWindowCache`. Under /api,
-/// where Node's BaseAPI mounts TelemetryAPI, the analytics models, PrometheusAPI
-/// and LokiAPI.
+/// What reads the telemetry in ClickHouse, its aggregates cached in Valkey (HA mode) or
+/// `LocalCacheBackend` (single-node mode) via `SnappedWindowCache`, for the callers `resolver`
+/// tells apart.
+fn analytics_state(
+    context: &Context<'_>,
+    resolver: Arc<dyn AuthResolver>,
+) -> Arc<AnalyticsApiState> {
+    let scopes = PgResourceScopeStore::new(context.datastores.postgres.clone());
+    let callers = AuthenticatedCallers::new(resolver, Arc::new(scopes));
+    Arc::new(
+        AnalyticsApiState::new(context.datastores.clickhouse.clone(), Arc::new(callers))
+            .with_cache(SnappedWindowCache::new(context.datastores.cache_backend()))
+            .with_pg_pool(context.datastores.postgres.clone())
+            .with_encryption_secret(keys::encryption_secret(context.env))
+            .with_previous_encryption_secret(context.env.previous_encryption_secret()),
+    )
+}
+
+/// The ClickHouse models' API. Under /api, where Node's BaseAPI mounts TelemetryAPI, the
+/// analytics models, PrometheusAPI and LokiAPI.
 fn analytics(
     context: &Context<'_>,
     builder: &mut Builder,
@@ -2159,15 +2181,7 @@ fn analytics(
     exception_ai: ExceptionAi,
 ) {
     let feature_set = Some(FeatureSet::BaseApi);
-    let scopes = PgResourceScopeStore::new(context.datastores.postgres.clone());
-    let callers = AuthenticatedCallers::new(resolver, Arc::new(scopes));
-    let state = Arc::new(
-        AnalyticsApiState::new(context.datastores.clickhouse.clone(), Arc::new(callers))
-            .with_cache(SnappedWindowCache::new(context.datastores.cache_backend()))
-            .with_pg_pool(context.datastores.postgres.clone())
-            .with_encryption_secret(keys::encryption_secret(context.env))
-            .with_previous_encryption_secret(context.env.previous_encryption_secret()),
-    );
+    let state = analytics_state(context, resolver);
     let mut warnings = Vec::new();
     let products = ServerProducts::from_env(context.database.service(), context.env, &mut warnings);
     for warning in &warnings {
@@ -2317,6 +2331,7 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
         read_only: env.parse_switch("MCP_READ_ONLY", false, false, &mut warnings),
         allow_destructive: env.parse_switch("MCP_ALLOW_DESTRUCTIVE", true, false, &mut warnings),
     };
+    let server_products = ServerProducts::from_env(context.database.service(), env, &mut warnings);
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
@@ -2339,8 +2354,12 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
     let mut backend =
         PgMcpBackend::with_auth_resolver(context.database.service(), Arc::clone(&resolver))
             .with_api_client(Arc::new(builder.app.clone()))
-            // What record_deployment links what it recorded to (`DashboardClientUrl`).
-            .with_dashboard_base_url(format!("{}/dashboard", context.config.base_url()));
+            // What the tools link what they read or recorded to (`DashboardClientUrl`).
+            .with_dashboard_base_url(format!("{}/dashboard", context.config.base_url()))
+            // A tool of a product switched off on this server is refused.
+            .with_server_products(server_products)
+            // What is normal for a metric is read where no route answers it.
+            .with_analytics(analytics_state(context, Arc::clone(&resolver)));
     // search_docs and read_docs read the docs /docs serves; without them, they say so.
     match McpDocs::from_app_files(&context.files.app()) {
         Some(docs) => backend = backend.with_docs_reader(Arc::new(docs)),
@@ -3114,10 +3133,25 @@ fn runbook(context: &Context<'_>, builder: &mut Builder) {
         "runbook:",
         context.datastores.cache_backend(),
     );
-    let wiring = vec![(
-        "answers_raised_log_levels",
-        pg_runbook.server_state().has_raised_log_levels(),
-    )];
+    // A Database Agent's databases, handed out and their collections recorded (#11148).
+    pg_runbook.server_state().set_data_observability(Arc::new(
+        crate::data_observability_desk::DataObservabilityDesk::new(
+            context.datastores.postgres.clone(),
+            context.database.service(),
+            context.datastores.clickhouse.clone(),
+            context.datastores.cache.clone(),
+        ),
+    ));
+    let wiring = vec![
+        (
+            "answers_raised_log_levels",
+            pg_runbook.server_state().has_raised_log_levels(),
+        ),
+        (
+            "serves_data_observability",
+            pg_runbook.server_state().serves_data_observability(),
+        ),
+    ];
     builder.mount(feature_set, RUNBOOK_ROUTER, pg_runbook.router());
     builder.wired(RUNBOOK_ROUTER, wiring);
 }
