@@ -121,6 +121,10 @@ pub struct ReportedUsage {
     pub breakdown: Value,
 }
 
+/// A usage report as [`VercelBilling::resource_usage`] reads it: its period's start and end, its
+/// usage units and its breakdown.
+type ReportRow = (DateTime<Utc>, DateTime<Utc>, i32, Option<Value>);
+
 /// A resource's reports on one plan (`ResourceUsage`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResourceUsage {
@@ -917,7 +921,7 @@ impl VercelBilling<'_> {
     ) -> Result<Vec<ResourceUsage>, String> {
         let mut usage = Vec::new();
         for purchase in self.list_purchases(installation_id).await? {
-            let reports: Vec<(DateTime<Utc>, DateTime<Utc>, i32, Option<Value>)> = sqlx::query_as(
+            let reports: Vec<ReportRow> = sqlx::query_as(
                 r#"SELECT "periodStart", "periodEnd", "quantity", "breakdown"
                    FROM "MarketplaceUsageReport"
                    WHERE "marketplaceSubscriptionId" = $1 AND "status" = 'Reported'
