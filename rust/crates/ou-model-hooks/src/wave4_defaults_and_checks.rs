@@ -15,6 +15,7 @@ use ou_db_pg::{
     PgRow, UpdateBy,
 };
 use ou_security::disposable_email::{self, DISPOSABLE_EMAIL_SIGN_UP_MESSAGE};
+use ou_security::email_domain_blocklist::{self, BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE};
 use rand::Rng;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
@@ -254,7 +255,7 @@ pub fn register_wave4_hooks(
     registry.register_additional("Team", Arc::new(TeamBuiltInProtectionHooks))?;
     registry.register_additional("TeamOwnerUser", Arc::new(TeamOwnerBuiltInGuardHooks))?;
     registry.register_additional("TeamOwnerTeam", Arc::new(TeamOwnerBuiltInGuardHooks))?;
-    registry.register_additional("User", Arc::new(UserEmailChangeHooks))?;
+    registry.register_additional("User", Arc::new(UserEmailChangeHooks::default()))?;
     Ok(())
 }
 
@@ -2302,8 +2303,53 @@ fn read_email_field(val: &Value) -> Option<String> {
     (!trimmed.is_empty()).then_some(trimmed)
 }
 
+/// Where [`UserEmailChangeHooks`] reads the email domains a master admin
+/// blocked: `GlobalConfig.blockedEmailDomains` on a server, a list of its own
+/// in tests.
 #[derive(Debug, Default)]
-struct UserEmailChangeHooks;
+enum BlockedEmailDomains {
+    /// `GlobalConfig.blockedEmailDomains`, read when an address changes.
+    #[default]
+    GlobalConfig,
+    /// A list as a master admin types it.
+    #[cfg(test)]
+    Listed(Option<String>),
+}
+
+impl BlockedEmailDomains {
+    /// The list as typed (`GlobalConfig.blockedEmailDomains`), `None` when
+    /// none is.
+    async fn read(&self, ctx: HookContext<'_>) -> Result<Option<String>, DbError> {
+        match self {
+            Self::GlobalConfig => {
+                let Some(table) = find_table("GlobalConfig") else {
+                    return Ok(None);
+                };
+                let select =
+                    Map::from_iter([("blockedEmailDomains".to_string(), Value::Bool(true))]);
+                let mut root = InteractionProps::root();
+                root.ignore_hooks = true;
+                let found = ctx
+                    .service
+                    .find_by(table, Map::new(), Some(&select), None, 0, 1, &root, false)
+                    .await?;
+                Ok(found
+                    .rows
+                    .first()
+                    .and_then(|row| row.get("blockedEmailDomains"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string))
+            }
+            #[cfg(test)]
+            Self::Listed(list) => Ok(list.clone()),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct UserEmailChangeHooks {
+    blocked_email_domains: BlockedEmailDomains,
+}
 
 #[async_trait]
 impl ModelHooks for UserEmailChangeHooks {
@@ -2329,15 +2375,30 @@ impl ModelHooks for UserEmailChangeHooks {
             }
         }
         // OneUptime Cloud keeps no account at a disposable email service
-        // (`ou_security::disposable_email`): an account's address is not
-        // changed to one, as no account signs up with one. OneUptime's own
-        // writes (root) are not asked; a master admin's are.
-        if !update_by.props.is_root && ctx.service.rbac().is_billing_enabled {
-            let requested = update_by.data.get("email").and_then(read_email_field);
-            if requested.is_some_and(|email| disposable_email::is_disposable(&email)) {
-                return Err(DbError::BadData(
-                    DISPOSABLE_EMAIL_SIGN_UP_MESSAGE.to_string(),
-                ));
+        // (`ou_security::disposable_email`), and no server one at a domain
+        // its master admin blocked (`ou_security::email_domain_blocklist`):
+        // an account's address is not changed to one, as no account signs up
+        // with one. OneUptime's own writes (root) are not asked; a master
+        // admin's are.
+        if !update_by.props.is_root {
+            if let Some(requested) = update_by.data.get("email").and_then(read_email_field) {
+                if disposable_email::is_refused_for_account(
+                    &requested,
+                    ctx.service.rbac().is_billing_enabled,
+                ) {
+                    return Err(DbError::BadData(
+                        DISPOSABLE_EMAIL_SIGN_UP_MESSAGE.to_string(),
+                    ));
+                }
+                let blocked = self.blocked_email_domains.read(ctx).await?;
+                if email_domain_blocklist::is_listed(
+                    &requested,
+                    &email_domain_blocklist::parse(blocked.as_deref()),
+                ) {
+                    return Err(DbError::BadData(
+                        BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE.to_string(),
+                    ));
+                }
             }
         }
         if update_by.props.is_root || update_by.props.is_master_admin {
@@ -2503,6 +2564,17 @@ mod tests {
         props: InteractionProps,
         is_billing_enabled: bool,
     ) -> Result<Result<(), DbError>, Box<dyn std::error::Error>> {
+        email_change_with_blocked_domains(email, props, is_billing_enabled, None).await
+    }
+
+    /// The same, on a server whose master admin blocked `blocked_domains`
+    /// (as typed on Settings > Authentication).
+    async fn email_change_with_blocked_domains(
+        email: Option<&str>,
+        props: InteractionProps,
+        is_billing_enabled: bool,
+        blocked_domains: Option<&str>,
+    ) -> Result<Result<(), DbError>, Box<dyn std::error::Error>> {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .acquire_timeout(std::time::Duration::from_millis(250))
             .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
@@ -2528,10 +2600,10 @@ mod tests {
             service: &service,
             table,
         };
-        Ok(UserEmailChangeHooks
-            .on_before_update(ctx, update_by)
-            .await
-            .map(|_| ()))
+        let hooks = UserEmailChangeHooks {
+            blocked_email_domains: BlockedEmailDomains::Listed(blocked_domains.map(str::to_string)),
+        };
+        Ok(hooks.on_before_update(ctx, update_by).await.map(|_| ()))
     }
 
     const PERSON: &str = "33333333-3333-4333-8333-333333333333";
@@ -2598,6 +2670,77 @@ mod tests {
         let answer = email_change(Some("someone@gmail.com"), person, true).await?;
         assert!(!refused_as_disposable(&answer), "{answer:?}");
         assert!(answer.is_err(), "the hook read no account: {answer:?}");
+        Ok(())
+    }
+
+    fn refused_as_blocked(answer: &Result<(), DbError>) -> bool {
+        matches!(answer, Err(DbError::BadData(m)) if m == BLOCKED_EMAIL_DOMAIN_SIGN_UP_MESSAGE)
+    }
+
+    #[tokio::test]
+    async fn an_address_is_not_changed_to_one_at_a_blocked_domain_on_any_server(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let blocked = Some("blocked-mail.test\nschool.test");
+        for is_billing_enabled in [true, false] {
+            for props in [
+                InteractionProps::for_user(PERSON, None::<String>),
+                InteractionProps::master_admin(Some(PERSON)),
+            ] {
+                for email in ["someone@blocked-mail.test", " Someone@Mail.School.TEST "] {
+                    let answer = email_change_with_blocked_domains(
+                        Some(email),
+                        props.clone(),
+                        is_billing_enabled,
+                        blocked,
+                    )
+                    .await?;
+                    assert!(refused_as_blocked(&answer), "{email}: {answer:?}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_disposable_address_is_refused_as_disposable_before_the_blocked_list(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let admin = InteractionProps::master_admin(Some(PERSON));
+        let answer = email_change_with_blocked_domains(
+            Some("someone@mailinator.com"),
+            admin,
+            true,
+            Some("mailinator.com"),
+        )
+        .await?;
+        assert!(refused_as_disposable(&answer), "{answer:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_blocked_list_leaves_other_addresses_and_oneuptimes_own_writes_alone(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let blocked = Some("blocked-mail.test");
+        let admin = InteractionProps::master_admin(Some(PERSON));
+        assert_eq!(
+            email_change_with_blocked_domains(
+                Some("someone@notblocked-mail.test"),
+                admin,
+                false,
+                blocked,
+            )
+            .await?,
+            Ok(())
+        );
+        assert_eq!(
+            email_change_with_blocked_domains(
+                Some("someone@blocked-mail.test"),
+                InteractionProps::root(),
+                false,
+                blocked,
+            )
+            .await?,
+            Ok(())
+        );
         Ok(())
     }
 
