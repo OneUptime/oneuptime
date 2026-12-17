@@ -67,6 +67,7 @@ pub(super) fn register(
             record,
             postgres: deps.postgres.clone(),
             encryption_secret: deps.encryption_secret.clone(),
+            project_llm: deps.project_llm.clone(),
         };
         registry.register(record.names().table, Arc::new(hooks))?;
         registry.register(
@@ -675,6 +676,8 @@ struct RecordHooks {
     postgres: Option<PgPool>,
     /// Encryption secret used for private-record episode grouping HMAC keys.
     encryption_secret: String,
+    /// The project's AI service, asked before an automatic investigation is queued.
+    project_llm: ou_ai::ProjectLlmRelay,
 }
 
 /// Maximum alerts that can be linked when declaring an incident (`MAX_ALERTS_PER_INCIDENT_LINK_ACTION`).
@@ -1216,9 +1219,15 @@ impl ModelHooks for RecordHooks {
                 Record::Incident => "incident",
                 Record::Alert => "alert",
             };
-            let inv_res =
-                ou_ai::trigger_investigation_on_create(pool, proj_uuid, ai_subject_kind, rec_uuid)
-                    .await;
+            let admission = self.project_llm.get();
+            let inv_res = ou_ai::trigger_investigation_on_create(
+                pool,
+                admission.as_deref(),
+                proj_uuid,
+                ai_subject_kind,
+                rec_uuid,
+            )
+            .await;
             or_logged(
                 inv_res.map(|_| ()),
                 (),
