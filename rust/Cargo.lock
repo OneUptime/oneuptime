@@ -2903,6 +2903,7 @@ dependencies = [
  "ou-domain-platform",
  "ou-frontend-host",
  "ou-http-kit",
+ "ou-notifications",
  "ou-schema-ir",
  "ou-testkit",
  "parking_lot",
