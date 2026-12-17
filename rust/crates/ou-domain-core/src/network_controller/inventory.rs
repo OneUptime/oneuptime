@@ -73,7 +73,7 @@ pub fn stored_reading<'a>(
 }
 
 /// Who made a stored reading.
-pub fn reader_id<'a>(reading: &'a Map<String, Value>) -> &'a str {
+pub fn reader_id(reading: &Map<String, Value>) -> &str {
     reading
         .get("readBy")
         .and_then(|reader| reader.get("id"))

@@ -7,7 +7,7 @@
 //! nothing else, and let go otherwise. A device that is gone has its host archived, and back
 //! again if it returns.
 
-use super::device::{iso, Provider};
+use super::device::Provider;
 use super::identity::{
     canonical, fallback_host_name, host_name, shared_names, unique_host_name, usable_serial,
 };

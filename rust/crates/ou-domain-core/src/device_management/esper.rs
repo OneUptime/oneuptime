@@ -4,9 +4,9 @@
 
 use super::api::{Api, Failure, Stop};
 use super::device::{
-    clean, compact, date, first, gigabytes_of, iso, mac, number, object, short, text, whole,
-    Details, FleetRead, Platform, ProviderApp, ProviderCheckIn, ProviderDevice, ProviderGroup,
-    CUT_SHORT_WARNING, LONG_TEXT, MAX_IP_ADDRESSES,
+    clean, date, first, gigabytes_of, mac, number, object, short, text, whole, Details, FleetRead,
+    Platform, ProviderApp, ProviderCheckIn, ProviderDevice, ProviderGroup, CUT_SHORT_WARNING,
+    LONG_TEXT, MAX_IP_ADDRESSES,
 };
 use crate::cloud_savings::cloud::FailureKind;
 use chrono::{DateTime, Duration, Utc};
@@ -555,6 +555,7 @@ fn parse_app(value: &Value) -> Option<ProviderApp> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device_management::device::{compact, iso};
     use serde_json::json;
 
     #[test]

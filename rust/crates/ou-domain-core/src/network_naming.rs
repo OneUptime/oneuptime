@@ -449,7 +449,6 @@ struct Site {
 /// What a project's naming runs read once (`DeviceNamingContext`).
 #[derive(Debug, Clone)]
 pub struct NamingContext {
-    project_id: Uuid,
     session: NamingSession,
     sites: HashMap<Uuid, Site>,
     site_rules: Vec<SiteRule>,
@@ -547,7 +546,6 @@ pub async fn load_context(
         registry.add(&name.unwrap_or_default(), Some(device));
     }
     Ok(Some(NamingContext {
-        project_id,
         session: NamingSession::new(rules, registry),
         sites,
         site_rules: load_site_rules(pool, project_id).await?,

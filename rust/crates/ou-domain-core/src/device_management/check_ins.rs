@@ -193,8 +193,11 @@ fn attributes_of(
     attributes
 }
 
+/// What a metric adds to a device's attributes.
+type ExtraAttributes = Vec<(&'static str, String)>;
+
 /// A device's metrics: each with its value and what it adds to the attributes.
-fn values_of(reading: &Reading) -> Vec<(Metric, f64, Vec<(&'static str, String)>)> {
+fn values_of(reading: &Reading) -> Vec<(Metric, f64, ExtraAttributes)> {
     let mut values = vec![(CHECK_IN_AGE, reading.age_in_minutes as f64, Vec::new())];
     if let Some((level, age)) = &reading.security_patch {
         values.push((
