@@ -27,7 +27,7 @@ Every resource of the OneUptime API is a command, 450 and more of them, from `in
 ## Before you begin
 
 - **Node.js and npm**, a current LTS release, to install the CLI.
-- **A computer the CLI is built for**: Linux on x64 or arm64 with glibc 2.38 or newer (such as Ubuntu 24.04, Debian 13, Fedora 39 or RHEL 10 and later), macOS on Intel or Apple silicon, or Windows on x64. Alpine Linux and other Linux systems without glibc are not supported yet.
+- **A computer the CLI is built for**: Linux on x64 or arm64, whatever the distribution (Alpine, Debian 12 and Ubuntu 22.04 included), macOS on Intel or Apple silicon, or Windows on x64 or arm64.
 - **An API key of your project.** Create one in **Project Settings → Advanced → API Keys** with **Create API Key**: see [Create an API key](/docs/api-reference/api-reference#create-an-api-key).
 - **On OneUptime Cloud, the Growth plan or above.** A project's API keys work only on it: see [API keys and SCIM below their plan](/docs/api-reference/api-reference#api-keys-and-scim-below-their-plan).
 
@@ -77,7 +77,7 @@ It answers `Logged in successfully. Context "default" is now active.` On a self-
 oneuptime whoami --check
 ```
 
-`login` saves the key without asking OneUptime about it. `--check` asks: it shows the key's project, your OneUptime's version and the CLI's, and what to install when the two differ. If OneUptime refuses the key, see [Troubleshooting](/docs/cli/authentication#troubleshooting).
+`login` checks the key with OneUptime before saving it. `--check` asks: it shows the key's project, your OneUptime's version and the CLI's, and what to install when the two differ. If OneUptime refuses the key, see [Troubleshooting](/docs/cli/authentication#troubleshooting).
 
 ### List your incidents
 

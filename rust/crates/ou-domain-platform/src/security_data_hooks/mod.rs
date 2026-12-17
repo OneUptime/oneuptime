@@ -10,15 +10,48 @@
 //!   [`security_automatic_response_policy`].
 //! - `SecurityCase` (`SecurityCaseService`): [`security_case`].
 //! - `DataCheck` (`DataCheckService`'s create and update): [`data_check`].
+//! - `DetectionRuleException` (`DetectionRuleExceptionService`): [`detection_rule_exception`].
+//! - `SecurityLogSource` (`SecurityLogSourceService`): [`security_log_source`].
+//! - `DataSource`, `DataObservabilitySetting`, `DataSecuritySetting`, `DataBiConnection`,
+//!   `DataSecurityCheckSetting`, `DataSecurityResidencyRule`: [`data_source`],
+//!   [`data_observability_setting`], [`data_security_setting`], [`data_bi_connection`],
+//!   [`data_security_check_setting`], [`data_security_residency_rule`], queueing Data
+//!   Security's work as Node does ([`data_security_jobs`]).
+//! - `DataProduct`, `DataIssueReport`, `DataStoreFinding`: [`data_product`],
+//!   [`data_issue_report`], [`data_store_finding`].
+//! - `DataSecurityCustomDataType`: [`data_security_custom_data_type`], its pattern held to what
+//!   the linear matcher runs ([`linear_pattern`]).
+//! - `DataSecurityComplianceSetting`: [`data_security_compliance_setting`], against the
+//!   frameworks' catalog ([`compliance_catalog`]).
+//! - `DataAsset`: [`data_asset`], its label and owner rules matched as Node's engines match
+//!   them ([`rule_criteria`]).
 //! - `SecurityUserErasureRequest`, `DataStore`, `SecurityBlocklistFeed`,
 //!   `SecurityBlockCloudWaf`, `SecurityHunt`, `SecurityPlaybookRun`:
 //!   [`security_record_hooks`].
 //! - `ServiceLevelObjective`, `ServiceLevelObjectiveBurnRateRule`,
 //!   `ServiceLevelObjectiveErrorBudgetPolicyTier`: [`slo_hooks`].
 
-mod common;
+pub(crate) mod common;
+pub mod compliance_catalog;
+pub mod data_asset;
+pub mod data_bi_connection;
 pub mod data_check;
+pub mod data_issue_report;
+pub mod data_observability_setting;
+pub mod data_product;
+mod data_rows;
+pub mod data_security_check_setting;
+pub mod data_security_compliance_setting;
+pub mod data_security_custom_data_type;
+pub mod data_security_jobs;
+pub mod data_security_residency_rule;
+pub mod data_security_setting;
+pub mod data_source;
+pub mod data_store_finding;
+pub mod detection_rule_exception;
+pub mod linear_pattern;
 pub mod network_address_block;
+pub mod rule_criteria;
 pub mod security_automatic_response_policy;
 pub mod security_block;
 pub mod security_block_indicator;
@@ -29,17 +62,32 @@ pub mod security_blocklist_jobs;
 pub mod security_case;
 pub mod security_case_feed;
 pub mod security_case_step_checks;
+pub mod security_log_source;
 pub mod security_record_hooks;
 pub mod slo_hooks;
 
 pub use common::SecurityDataHookDeps;
 
+use data_asset::DataAssetHooks;
+use data_bi_connection::DataBiConnectionHooks;
 use data_check::DataCheckHooks;
+use data_issue_report::DataIssueReportHooks;
+use data_observability_setting::DataObservabilitySettingHooks;
+use data_product::DataProductHooks;
+use data_security_check_setting::DataSecurityCheckSettingHooks;
+use data_security_compliance_setting::DataSecurityComplianceSettingHooks;
+use data_security_custom_data_type::DataSecurityCustomDataTypeHooks;
+use data_security_residency_rule::DataSecurityResidencyRuleHooks;
+use data_security_setting::DataSecuritySettingHooks;
+use data_source::DataSourceHooks;
+use data_store_finding::DataStoreFindingHooks;
+use detection_rule_exception::DetectionRuleExceptionHooks;
 use ou_db_pg::{HookRegistryError, PgHookRegistry};
 use security_automatic_response_policy::SecurityAutomaticResponsePolicyHooks;
 use security_block::SecurityBlockHooks;
 use security_block_targets::PgBlockTargets;
 use security_case::SecurityCaseHooks;
+use security_log_source::SecurityLogSourceHooks;
 use security_record_hooks::{
     DataStoreHooks, SecurityBlockCloudWafHooks, SecurityBlocklistFeedHooks, SecurityHuntHooks,
     SecurityPlaybookRunHooks, SecurityUserErasureRequestHooks,
@@ -59,6 +107,11 @@ pub fn register_model_hooks(
     let block = SecurityBlockHooks::new(deps.clone(), targets);
     registry.register("SecurityBlock", Arc::new(block))?;
     registry.register(
+        "DetectionRuleException",
+        Arc::new(DetectionRuleExceptionHooks),
+    )?;
+    registry.register("SecurityLogSource", Arc::new(SecurityLogSourceHooks))?;
+    registry.register(
         "SecurityAutomaticResponsePolicy",
         Arc::new(SecurityAutomaticResponsePolicyHooks),
     )?;
@@ -72,6 +125,42 @@ pub fn register_model_hooks(
     )?;
     registry.register_additional("DataStore", Arc::new(DataStoreHooks))?;
     registry.register_additional("DataCheck", Arc::new(DataCheckHooks::new(deps.clone())))?;
+    registry.register_additional("DataSource", Arc::new(DataSourceHooks))?;
+    registry.register_additional(
+        "DataObservabilitySetting",
+        Arc::new(DataObservabilitySettingHooks::new(deps.clone())),
+    )?;
+    registry.register_additional(
+        "DataSecuritySetting",
+        Arc::new(DataSecuritySettingHooks::new(deps.clone())),
+    )?;
+    registry.register_additional("DataBiConnection", Arc::new(DataBiConnectionHooks))?;
+    registry.register_additional(
+        "DataSecurityCheckSetting",
+        Arc::new(DataSecurityCheckSettingHooks::new(deps.clone())),
+    )?;
+    registry.register_additional(
+        "DataSecurityResidencyRule",
+        Arc::new(DataSecurityResidencyRuleHooks::new(deps.clone())),
+    )?;
+    registry.register_additional("DataProduct", Arc::new(DataProductHooks))?;
+    registry.register_additional(
+        "DataIssueReport",
+        Arc::new(DataIssueReportHooks::new(deps.clone())),
+    )?;
+    registry.register_additional(
+        "DataStoreFinding",
+        Arc::new(DataStoreFindingHooks::new(deps.clone())),
+    )?;
+    registry.register_additional(
+        "DataSecurityCustomDataType",
+        Arc::new(DataSecurityCustomDataTypeHooks::new(deps.clone())),
+    )?;
+    registry.register_additional(
+        "DataSecurityComplianceSetting",
+        Arc::new(DataSecurityComplianceSettingHooks::new(deps.clone())),
+    )?;
+    registry.register_additional("DataAsset", Arc::new(DataAssetHooks::new(deps.clone())))?;
     registry.register_additional(
         "SecurityBlocklistFeed",
         Arc::new(SecurityBlocklistFeedHooks::new(deps.clone())),

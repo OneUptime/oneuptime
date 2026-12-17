@@ -5,7 +5,8 @@
 //!   until OneUptime answers (`registration`)
 //! - Control HTTP server (`/status/live`, `/status/ready`, `/metrics/queue-size`, `/metrics/network-device-poll`)
 //! - Optional `IncomingRequestIngress` HTTP listener (`PROBE_INGRESS_PORT`)
-//! - Separate concurrency semaphores for lightweight monitors vs. synthetic browser monitors
+//! - Separate concurrency limits for lightweight monitors and synthetic browser monitors, the
+//!   synthetic ones held to their slots and a bounded queue (`check_slots`)
 //! - Monitor polling (`/monitor/list`), interactive test polling (`/monitor-test/list`),
 //!   batched result delivery (`ProbeResponseBatcher`), periodic `/alive` heartbeats,
 //!   and optional passive receivers (SNMP Trap, Syslog, NetFlow/IPFIX/sFlow)
@@ -15,6 +16,7 @@
 
 use crate::agentless::AgentlessCoordinator;
 use crate::batcher::{BatcherConfig, ProbeResponseBatcher};
+use crate::check_slots::{Reservation, SyntheticLane, SyntheticPlace, SyntheticRejection};
 use crate::client::{MonitorsDueHint, ProbeApiClient, ProbeClientError};
 use crate::config::ProbeConfig;
 use crate::ingress::{
@@ -55,10 +57,12 @@ use ou_runtime::log_level::{apply_raised_log_level, LogLevelSwitch, RaiseApplied
 use ou_runtime::{read_process_rss_bytes, RuntimeState, ShutdownSignal};
 use rand::Rng;
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, UdpSocket};
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::MissedTickBehavior;
 use tracing::instrument::WithSubscriber;
@@ -98,6 +102,184 @@ impl DaemonWakeups {
     }
 }
 
+/// Where a claimed monitor's check runs: in a lightweight slot, or in the synthetic lane,
+/// with its place there and its slot, or its place in the queue until one comes free.
+enum CheckLane {
+    Lightweight,
+    Synthetic {
+        place: SyntheticPlace,
+        reservation: Reservation,
+    },
+}
+
+/// Whether `monitor` is checked in the synthetic lane (`laneForMonitorType`).
+fn is_synthetic_monitor(monitor: &Value) -> bool {
+    monitor.get("monitorType").and_then(Value::as_str) == Some("Synthetic Monitor")
+}
+
+/// A monitor's id, plain or wrapped (`{ "_type": "ObjectID", "value": ... }`).
+fn monitor_id_of(monitor: &Value) -> Option<String> {
+    ["_id", "id"].iter().find_map(|key| {
+        let id = monitor.get(*key)?;
+        id.as_str()
+            .or_else(|| id.get("value").and_then(Value::as_str))
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+    })
+}
+
+/// The least time between two warnings that a monitor was handed out while its last check
+/// still ran (`MONITOR_WAIT_WARNING_EVERY_MS`, 10 minutes).
+const CHECK_OVERLAP_WARNING_EVERY: Duration = Duration::from_secs(10 * 60);
+
+/// ONE CHECK OF A MONITOR AT A TIME (#12298, the TS probe's `FetchList.ts`). The server moves
+/// a claimed monitor to its next check time whether or not its check has ended, so a check
+/// that runs past its interval was handed out again while it ran, and several checks of one
+/// dead target held several slots and could report out of order. Now a monitor handed out
+/// while a check of it is still running - or waiting for a synthetic slot - waits for that
+/// check, and starts in its slot when it ends. Only the newest hand-out waits: one handed
+/// out before it is superseded, and the newest carries the monitor as it is now. Both are
+/// counted (`probe.monitor.check.overlap.count`) and said.
+#[derive(Debug, Default)]
+struct RunningChecks {
+    /// By the monitor's id: the newest hand-out that waits for its running check, if any.
+    by_monitor: parking_lot::Mutex<HashMap<String, Option<Value>>>,
+    /// Hand-outs that waited for their monitor's running check.
+    deferred: AtomicU64,
+    /// Of those, the ones a newer hand-out superseded while they waited.
+    superseded: AtomicU64,
+    last_warned_at: parking_lot::Mutex<Option<Instant>>,
+}
+
+impl RunningChecks {
+    /// A hand-out of the monitor `id`: it starts now (handed back) unless a check of the
+    /// monitor runs, in which case it waits for that check to end, in place of any hand-out
+    /// of it that waited before.
+    fn start_or_defer(&self, id: &str, monitor: Value) -> Option<Value> {
+        let monitor_type = monitor
+            .get("monitorType")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_string();
+        let superseding = {
+            let mut by_monitor = self.by_monitor.lock();
+            match by_monitor.get_mut(id) {
+                None => {
+                    by_monitor.insert(id.to_string(), None);
+                    return Some(monitor);
+                }
+                Some(waiting) => waiting.replace(monitor).is_some(),
+            }
+        };
+        let deferred = self.deferred.fetch_add(1, Ordering::Relaxed) + 1;
+        let superseded = if superseding {
+            self.superseded.fetch_add(1, Ordering::Relaxed) + 1
+        } else {
+            self.superseded.load(Ordering::Relaxed)
+        };
+        let overlap = &ou_runtime::app_metrics::probe::MONITOR_CHECK_OVERLAP_COUNT;
+        overlap.add(
+            1.0,
+            &[("monitor.type", &monitor_type), ("outcome", "deferred")],
+        );
+        if superseding {
+            overlap.add(
+                1.0,
+                &[("monitor.type", &monitor_type), ("outcome", "superseded")],
+            );
+        }
+        if self.is_time_to_warn() {
+            tracing::warn!(
+                "Monitor {id} ({monitor_type}) was handed out while its last check is still \
+                 running: it is checked once that check ends, not twice at once ({deferred} such \
+                 hand-outs on this probe so far, {superseded} of them superseded by a newer one \
+                 while they waited). A check that runs past its monitor's interval puts the \
+                 monitor's next check late: lower the step's timeout or retries, or lengthen the \
+                 interval."
+            );
+        } else {
+            tracing::debug!(
+                "Monitor {id} ({monitor_type}) was handed out while its last check is still \
+                 running: it is checked once that check ends."
+            );
+        }
+        None
+    }
+
+    /// The check of the monitor `id` has ended (or the hand-out meant to follow it could not
+    /// start): the newest hand-out that waited for it starts now, and the monitor stays
+    /// running; with none, it is running no more.
+    fn end(&self, id: &str) -> Option<Value> {
+        let mut by_monitor = self.by_monitor.lock();
+        let next = by_monitor.get_mut(id).and_then(Option::take);
+        if next.is_none() {
+            by_monitor.remove(id);
+        }
+        next
+    }
+
+    fn is_time_to_warn(&self) -> bool {
+        let mut last = self.last_warned_at.lock();
+        let now = Instant::now();
+        if last.is_some_and(|at| now.saturating_duration_since(at) < CHECK_OVERLAP_WARNING_EVERY) {
+            return false;
+        }
+        *last = Some(now);
+        true
+    }
+
+    /// The monitors a check of which runs now.
+    #[cfg(test)]
+    fn running(&self) -> Vec<String> {
+        let mut running: Vec<String> = self.by_monitor.lock().keys().cloned().collect();
+        running.sort();
+        running
+    }
+
+    /// The monitors handed out again that wait for their running check.
+    #[cfg(test)]
+    fn waiting(&self) -> Vec<String> {
+        let mut waiting: Vec<String> = self
+            .by_monitor
+            .lock()
+            .iter()
+            .filter(|(_, next)| next.is_some())
+            .map(|(id, _)| id.clone())
+            .collect();
+        waiting.sort();
+        waiting
+    }
+}
+
+/// The hand-out of the monitor `id` that waited for its check to end, and where it starts:
+/// a lightweight one in the slot that check leaves, a synthetic one in its place in the
+/// synthetic lane (`kept_place`, the check's, or one taken) with a slot or a place in the
+/// queue (`endCheck`). One that finds no room in the lane is skipped and counted, as a
+/// synthetic monitor handed out then would be, and a hand-out that came since is tried.
+fn next_check_of(
+    id: &str,
+    running_checks: &RunningChecks,
+    synthetic_lane: &Arc<SyntheticLane>,
+    mut kept_place: Option<SyntheticPlace>,
+) -> Option<(Value, CheckLane)> {
+    loop {
+        let next = running_checks.end(id)?;
+        if !is_synthetic_monitor(&next) {
+            return Some((next, CheckLane::Lightweight));
+        }
+        let place = kept_place
+            .take()
+            .unwrap_or_else(|| synthetic_lane.take_place());
+        match synthetic_lane.try_reserve() {
+            Some(reservation) => return Some((next, CheckLane::Synthetic { place, reservation })),
+            None => {
+                drop(place);
+                synthetic_lane.note_rejected(SyntheticRejection::WaiterQueueFull);
+            }
+        }
+    }
+}
+
 const SYSLOG_BIND_FAILED: &str = "syslog receiver could not bind UDP/TCP port";
 const OTLP_METRICS_EXPORT_INTERVAL: Duration = Duration::from_secs(60);
 /// Interval between SNMPv3 trap receiver user syncs (`SyncSnmpTrapReceiver.ts`: 30 seconds).
@@ -117,7 +299,15 @@ pub struct ProbeDaemon {
     network_device_batcher: NetworkDeviceResponseBatcher,
     executor: MonitorExecutor,
     lightweight_sem: Arc<Semaphore>,
-    synthetic_sem: Arc<Semaphore>,
+    /// The synthetic checks' slots and bounded queue, and the room claims hold in them.
+    synthetic_lane: Arc<SyntheticLane>,
+    /// Whether the server the last monitor list came from held its claim to the synthetic
+    /// room this probe sent (#12299). Until an answer says so, and whenever one does not
+    /// (a server from before #12299, which hands out synthetic monitors whatever room the
+    /// probe has), the probe asks for no monitors while its synthetic lane is full.
+    server_holds_synthetic_limit: Arc<AtomicBool>,
+    /// The check of each monitor running now, and the hand-out of each that waits for it.
+    running_checks: Arc<RunningChecks>,
     network_device_sem: Arc<Semaphore>,
     network_device_poll: NetworkDevicePollTracker,
     pending_work: ProbePendingWorkGate,
@@ -160,7 +350,11 @@ impl ProbeDaemon {
             NetworkDeviceResponseBatcher::new(client.clone(), nd_batcher_cfg);
         let executor = MonitorExecutor::from_config(&config);
         let lightweight_sem = Arc::new(Semaphore::new(config.max_concurrent_monitor_checks()));
-        let synthetic_sem = Arc::new(Semaphore::new(config.synthetic_max_concurrency.max(1)));
+        let synthetic_lane = SyntheticLane::new(
+            config.synthetic_max_concurrency.max(1),
+            config.synthetic_max_queue_size,
+        );
+        synthetic_lane.observe_slots();
         let nd_conc = config.network_device_poll_concurrency.max(1);
         let network_device_sem = Arc::new(Semaphore::new(nd_conc));
         let network_device_poll = NetworkDevicePollTracker::new(nd_conc);
@@ -186,7 +380,9 @@ impl ProbeDaemon {
             network_device_batcher,
             executor,
             lightweight_sem,
-            synthetic_sem,
+            synthetic_lane,
+            server_holds_synthetic_limit: Arc::new(AtomicBool::new(false)),
+            running_checks: Arc::default(),
             network_device_sem,
             network_device_poll,
             pending_work,
@@ -224,7 +420,7 @@ impl ProbeDaemon {
             0
         };
         let synthetic_used = if playwright_ready {
-            synthetic_total.saturating_sub(self.synthetic_sem.available_permits())
+            self.synthetic_lane.running()
         } else {
             0
         };
@@ -242,8 +438,8 @@ impl ProbeDaemon {
             "monitorSlotsTotal": monitor_total,
             "syntheticSlotsUsed": synthetic_used,
             "syntheticSlotsTotal": synthetic_total,
-            "syntheticWaiterCount": self.executor.synthetic_waiter_count(),
-            "syntheticRejectedCount": self.executor.synthetic_rejected_count(),
+            "syntheticWaiterCount": self.synthetic_lane.waiting(),
+            "syntheticRejectedCount": self.synthetic_lane.rejected_count(),
             "devicePollSlotsUsed": nd_snap.in_flight,
             "devicePollSlotsTotal": nd_snap.limit,
             "devicePollSaturated": nd_snap.saturated,
@@ -436,79 +632,71 @@ impl ProbeDaemon {
         &self.batcher
     }
 
-    /// Number of synthetic monitor slots this probe can advertise when claiming work:
-    /// `0` whenever Playwright / the browser runner is not ready so the probe never claims
-    /// synthetic monitors it cannot execute.
-    fn available_synthetic_slots(&self) -> usize {
+    /// The synthetic room this probe may claim now: none whenever Playwright / the browser
+    /// runner is not ready, so the probe never claims synthetic monitors it cannot execute;
+    /// otherwise the free slots and places of its synthetic lane.
+    fn synthetic_room(&self) -> usize {
         if self.executor.playwright_status().0 {
-            self.synthetic_sem.available_permits()
+            self.synthetic_lane.room()
         } else {
             0
         }
     }
 
-    /// Spawns one claimed monitor check onto `tasks`, acquiring its concurrency permit and
-    /// notifying `slot_freed` (when supplied) upon completion.
+    /// Spawns one claimed monitor check onto `tasks`, in its slot of `lane`, notifying
+    /// `slot_freed` (when supplied) upon completion. When it ends, the hand-out of its monitor
+    /// that waited for it, if any, runs next in the same slot (#12298).
     fn spawn_monitor_check(
         &self,
         tasks: &mut JoinSet<()>,
         monitor: Value,
         probe_id: String,
+        lane: CheckLane,
         slot_freed: Option<Arc<Notify>>,
     ) {
-        let is_synthetic =
-            monitor.get("monitorType").and_then(Value::as_str) == Some("Synthetic Monitor");
-        let sem = if is_synthetic {
-            Arc::clone(&self.synthetic_sem)
-        } else {
-            Arc::clone(&self.lightweight_sem)
-        };
+        let lightweight_sem = Arc::clone(&self.lightweight_sem);
+        let synthetic_lane = Arc::clone(&self.synthetic_lane);
+        let running_checks = Arc::clone(&self.running_checks);
         let exec = self.executor.clone();
         let batcher = self.batcher.clone();
         let deadline_ms = self.config.monitor_check_timeout_ms;
+        let monitor_id = monitor_id_of(&monitor);
 
         tasks.spawn(
             async move {
-                // The semaphores are never closed, so this always holds a permit.
-                let _permit = sem.acquire_owned().await;
-                // Within its time budget: 90% of its interval, at most the deadline. Every
-                // attempt, retry and traceroute of the check fits in it; the deadline stays,
-                // for a check that never settles.
-                let budget = check_budget::budget_for(
-                    monitor.get("monitoringInterval").and_then(Value::as_str),
-                    Duration::from_millis(deadline_ms),
-                    Utc::now(),
-                );
-                let check = async {
-                    let results = probe_egress::run_scheduled(check_budget::run(
-                        budget,
-                        exec.execute_monitor_json(&monitor, &probe_id),
-                    ))
-                    .await;
-                    for result in results {
-                        let label = format!("monitor {}", result.monitor_id.as_str());
-                        if let Err(err) = batcher.enqueue(result, label).await {
-                            tracing::warn!(error = %err, "failed to enqueue probe monitor response");
+                let mut next = Some((monitor, lane));
+                // A lightweight slot passes to the monitor's next check when it is one.
+                let mut lightweight_permit: Option<OwnedSemaphorePermit> = None;
+                while let Some((monitor, lane)) = next.take() {
+                    // Its slot: a lightweight one (the semaphore is never closed, so this
+                    // always holds a permit), or a synthetic one once one comes free. A
+                    // synthetic check keeps its place in the lane until it ends.
+                    let synthetic_slot = match lane {
+                        CheckLane::Lightweight => {
+                            if lightweight_permit.is_none() {
+                                lightweight_permit =
+                                    Arc::clone(&lightweight_sem).acquire_owned().await.ok();
+                            }
+                            None
                         }
-                    }
-                };
-                // A check that does not settle is abandoned at the deadline, reporting
-                // nothing, as the TS probe's `probeMonitorWithDeadline` does.
-                if tokio::time::timeout(Duration::from_millis(deadline_ms), check)
-                    .await
-                    .is_err()
-                {
-                    let message = format!(
-                        "Monitor {} ({}) did not finish probing within {deadline_ms}ms. Abandoning \
-                         this check \u{2014} the monitor implementation is not settling. Raise \
-                         PROBE_MONITOR_CHECK_TIMEOUT_IN_MS if this monitor legitimately needs \
-                         longer.",
-                        monitor_label(&monitor, &["_id", "id"]),
-                        monitor_label(&monitor, &["monitorType"]),
-                    );
-                    tracing::error!("{message}");
+                        CheckLane::Synthetic { place, reservation } => {
+                            lightweight_permit = None;
+                            Some((place, reservation.slot().await))
+                        }
+                    };
+                    run_monitor_check(&exec, &batcher, &monitor, &probe_id, deadline_ms).await;
+                    // A check has ended (#12298): the newest hand-out of its monitor that
+                    // waited for it starts now, in its slot. A synthetic check's slot goes
+                    // back to the checks waiting for one, and its place in the lane passes on.
+                    let kept_place = synthetic_slot.map(|(place, slot)| {
+                        drop(slot);
+                        place
+                    });
+                    next = monitor_id.as_deref().and_then(|id| {
+                        next_check_of(id, &running_checks, &synthetic_lane, kept_place)
+                    });
                 }
-                drop(_permit);
+                drop(lightweight_permit);
                 if let Some(notify) = slot_freed {
                     notify.notify_one();
                 }
@@ -534,22 +722,43 @@ impl ProbeDaemon {
         if self.server_busy.is_backing_off(WORK_MONITORS) {
             return Ok((0, MonitorsDueHint::Unknown));
         }
+        // Back-pressure (#12027), against a server that does not hold its claim to the
+        // synthetic room this probe sends: with the synthetic lane full - no free slot and
+        // its queue full - every synthetic monitor it handed out would be skipped, so the
+        // probe asks for nothing, and leaves the work to replicas with room. A server that
+        // holds its claim to that room (#12299) is asked on with none: it hands out the
+        // probe's other monitors and leaves its synthetic ones due, so a full synthetic lane
+        // does not hold up the probe's Website, API, Ping and Port checks.
+        if self.synthetic_lane.is_saturated() {
+            if !self.server_holds_synthetic_limit.load(Ordering::Relaxed) {
+                self.synthetic_lane
+                    .note_rejected(SyntheticRejection::ClaimBackpressure);
+                return Ok((0, MonitorsDueHint::Unknown));
+            }
+            self.synthetic_lane.warn_lane_full();
+        }
         let probe_id = self
             .client
             .probe_id()
             .ok_or_else(|| ProbeClientError::Config("probe not registered".to_string()))?;
-        let synthetic_avail = self.available_synthetic_slots();
+        let synthetic_room = self.synthetic_room();
         let light_avail = self.lightweight_sem.available_permits();
-        if light_avail == 0 && synthetic_avail == 0 {
+        if light_avail == 0 && synthetic_room == 0 {
             return Ok((0, MonitorsDueHint::Unknown));
         }
         let limit = self.config.monitor_fetch_limit.min(light_avail.max(1));
+        // Room in the synthetic lane for this batch - free slots and free places in its
+        // queue - held while the claim is out, and sent as `syntheticLimit`, so claims made
+        // at once never take more than the lane has (#12299).
+        let mut synthetic_hold =
+            self.synthetic_lane
+                .hold_room(if synthetic_room == 0 { 0 } else { limit });
 
         self.pending_work
             .mark_polled(ProbePendingWorkFeature::Monitors, now_ms);
         let resp = match self
             .client
-            .fetch_monitor_list(limit, Some(synthetic_avail))
+            .fetch_monitor_list(limit, Some(synthetic_hold.count()))
             .await
         {
             Ok(resp) => resp,
@@ -578,11 +787,66 @@ impl ProbeDaemon {
         };
         self.pending_work
             .note_answer(ProbePendingWorkFeature::Monitors, now_ms, answer_hint);
+        self.server_holds_synthetic_limit
+            .store(resp.synthetic_limit_applied.is_some(), Ordering::Relaxed);
         let count = resp.list.data.len();
 
         for monitor in resp.list.data {
-            self.spawn_monitor_check(in_flight, monitor, probe_id.clone(), slot_freed.clone());
+            // A check of this monitor is still running (#12298): this hand-out waits for it,
+            // and starts in its slot when it ends. It takes no slot, and no place in the
+            // synthetic lane: the room held for it goes back with the batch's.
+            let monitor_id = monitor_id_of(&monitor);
+            let monitor = match &monitor_id {
+                Some(id) => match self.running_checks.start_or_defer(id, monitor) {
+                    Some(monitor) => monitor,
+                    None => continue,
+                },
+                None => monitor,
+            };
+            let lane = if is_synthetic_monitor(&monitor) {
+                // Its place in the lane: one held for this batch, or, past those (a server
+                // that does not hold its claim to the room sent), one taken all the same.
+                let place = synthetic_hold.take_place();
+                match self.synthetic_lane.try_reserve() {
+                    Some(reservation) => CheckLane::Synthetic { place, reservation },
+                    None => {
+                        // No free slot and no place in the queue. Not while the server holds
+                        // its claim to the room the probe sends: each synthetic monitor then
+                        // comes with the place held for it. One past the lane's last place
+                        // is skipped and counted: the server has moved it on, so it goes
+                        // unchecked for this interval.
+                        drop(place);
+                        self.synthetic_lane
+                            .note_rejected(SyntheticRejection::WaiterQueueFull);
+                        // A hand-out of it deferred meanwhile starts instead.
+                        let deferred = monitor_id.as_deref().and_then(|id| {
+                            next_check_of(id, &self.running_checks, &self.synthetic_lane, None)
+                        });
+                        if let Some((monitor, lane)) = deferred {
+                            self.spawn_monitor_check(
+                                in_flight,
+                                monitor,
+                                probe_id.clone(),
+                                lane,
+                                slot_freed.clone(),
+                            );
+                        }
+                        continue;
+                    }
+                }
+            } else {
+                CheckLane::Lightweight
+            };
+            self.spawn_monitor_check(
+                in_flight,
+                monitor,
+                probe_id.clone(),
+                lane,
+                slot_freed.clone(),
+            );
         }
+        // The room held for synthetic monitors the server did not hand out goes back.
+        drop(synthetic_hold);
         Ok((count, resp.monitors_due_hint))
     }
 
@@ -1646,6 +1910,50 @@ fn alive_failure_reason(error: &ProbeClientError) -> String {
 
 /// The text of the first of `keys` a monitor carries (a plain or wrapped value), as the TS
 /// probe printed it in its logs: "undefined" when it has none.
+/// Checks `monitor` within its time budget: 90% of its interval, at most the deadline. Every
+/// attempt, retry and traceroute of the check fits in it; the deadline stays, for a check
+/// that never settles, which is abandoned there reporting nothing, as the TS probe's
+/// `probeMonitorWithDeadline` does.
+async fn run_monitor_check(
+    exec: &MonitorExecutor,
+    batcher: &ProbeResponseBatcher,
+    monitor: &Value,
+    probe_id: &str,
+    deadline_ms: u64,
+) {
+    let budget = check_budget::budget_for(
+        monitor.get("monitoringInterval").and_then(Value::as_str),
+        Duration::from_millis(deadline_ms),
+        Utc::now(),
+    );
+    let check = async {
+        let results = probe_egress::run_scheduled(check_budget::run(
+            budget,
+            exec.execute_monitor_json(monitor, probe_id),
+        ))
+        .await;
+        for result in results {
+            let label = format!("monitor {}", result.monitor_id.as_str());
+            if let Err(err) = batcher.enqueue(result, label).await {
+                tracing::warn!(error = %err, "failed to enqueue probe monitor response");
+            }
+        }
+    };
+    if tokio::time::timeout(Duration::from_millis(deadline_ms), check)
+        .await
+        .is_err()
+    {
+        let message = format!(
+            "Monitor {} ({}) did not finish probing within {deadline_ms}ms. Abandoning this \
+             check \u{2014} the monitor implementation is not settling. Raise \
+             PROBE_MONITOR_CHECK_TIMEOUT_IN_MS if this monitor legitimately needs longer.",
+            monitor_label(monitor, &["_id", "id"]),
+            monitor_label(monitor, &["monitorType"]),
+        );
+        tracing::error!("{message}");
+    }
+}
+
 fn monitor_label(monitor: &Value, keys: &[&str]) -> String {
     keys.iter()
         .filter_map(|key| monitor.get(*key))
@@ -3439,6 +3747,523 @@ mod tests {
             probe::NETWORK_DEVICE_INGEST_QUEUE_SIZE.read_now(),
             vec![(0.0, Vec::new())]
         );
+        Ok(())
+    }
+
+    /// A browser runner that holds each run until the test lets one end, and counts the
+    /// runs at once.
+    #[derive(Clone)]
+    struct HeldRunner {
+        running: Arc<AtomicUsize>,
+        peak: Arc<AtomicUsize>,
+        ended: Arc<AtomicUsize>,
+        gate: Arc<Semaphore>,
+    }
+
+    impl Default for HeldRunner {
+        fn default() -> Self {
+            Self {
+                running: Arc::default(),
+                peak: Arc::default(),
+                ended: Arc::default(),
+                gate: Arc::new(Semaphore::new(0)),
+            }
+        }
+    }
+
+    impl HeldRunner {
+        async fn serve(&self) -> Result<String, Box<dyn std::error::Error>> {
+            let app = Router::new()
+                .route(
+                    "/healthz",
+                    get(|| async { Json(json!({ "concurrency": 8 })) }),
+                )
+                .route(
+                    "/run",
+                    post(|State(runner): State<HeldRunner>| async move {
+                        let now = runner.running.fetch_add(1, Ordering::SeqCst) + 1;
+                        runner.peak.fetch_max(now, Ordering::SeqCst);
+                        if let Ok(permit) = runner.gate.acquire().await {
+                            permit.forget();
+                        }
+                        runner.running.fetch_sub(1, Ordering::SeqCst);
+                        runner.ended.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({ "result": "ok", "executionTimeInMS": 1.0 }))
+                    }),
+                )
+                .with_state(self.clone());
+            Ok(format!("http://{}", serve(app).await?))
+        }
+
+        /// Lets `runs` of the held runs end.
+        fn end(&self, runs: usize) {
+            self.gate.add_permits(runs);
+        }
+    }
+
+    /// A server with `due` synthetic monitors for the probe: one that holds its claim to the
+    /// synthetic room the probe sends (#12299), or one from before, which hands out a batch
+    /// of `limit` whatever that room is, and says nothing of it.
+    #[derive(Clone, Default)]
+    struct SyntheticMonitorServer {
+        due: Arc<Mutex<Vec<Value>>>,
+        holds_synthetic_limit: bool,
+        lists_asked: Arc<AtomicUsize>,
+        synthetic_limits_sent: Arc<Mutex<Vec<u64>>>,
+    }
+
+    impl SyntheticMonitorServer {
+        fn with_due(count: usize, holds_synthetic_limit: bool) -> Self {
+            let due = (0..count)
+                .map(|n| {
+                    json!({
+                        "_id": format!("mon-syn-{n:02}"),
+                        "projectId": "proj-1",
+                        "monitorType": "Synthetic Monitor",
+                        "monitorSteps": { "monitorStepsInstanceArray": [{
+                            "id": "step-s1",
+                            "customCode": "return 1;"
+                        }] }
+                    })
+                })
+                .collect();
+            Self {
+                due: Arc::new(Mutex::new(due)),
+                holds_synthetic_limit,
+                ..Self::default()
+            }
+        }
+
+        async fn serve(&self) -> Result<String, Box<dyn std::error::Error>> {
+            let app =
+                Router::new()
+                    .route(
+                        "/probe-ingest/monitor/list",
+                        post(
+                            |State(server): State<SyntheticMonitorServer>,
+                             Json(body): Json<Value>| async move {
+                                server.lists_asked.fetch_add(1, Ordering::SeqCst);
+                                let limit = body["limit"].as_u64().unwrap_or(10) as usize;
+                                let synthetic_limit = body["syntheticLimit"].as_u64();
+                                server
+                                    .synthetic_limits_sent
+                                    .lock()
+                                    .push(synthetic_limit.unwrap_or(u64::MAX));
+                                let handed = if server.holds_synthetic_limit {
+                                    limit.min(synthetic_limit.unwrap_or(0) as usize)
+                                } else {
+                                    limit
+                                };
+                                let batch: Vec<Value> = {
+                                    let mut due = server.due.lock();
+                                    let handed = handed.min(due.len());
+                                    due.drain(..handed).collect()
+                                };
+                                let mut answer = Json(json!({ "data": batch })).into_response();
+                                if server.holds_synthetic_limit {
+                                    answer.headers_mut().insert(
+                                        crate::wire::PROBE_SYNTHETIC_LIMIT_APPLIED_HEADER,
+                                        HeaderValue::from(synthetic_limit.unwrap_or(0)),
+                                    );
+                                }
+                                answer
+                            },
+                        ),
+                    )
+                    .route(
+                        "/probe-ingest/probe/response/ingest-batch",
+                        post(|| async { Json(json!({ "ok": true })) }),
+                    )
+                    .with_state(self.clone());
+            Ok(format!("http://{}", serve(app).await?))
+        }
+
+        fn lists_asked(&self) -> usize {
+            self.lists_asked.load(Ordering::SeqCst)
+        }
+
+        fn still_due(&self) -> usize {
+            self.due.lock().len()
+        }
+    }
+
+    fn rejected(reason: &str) -> f64 {
+        ou_runtime::app_metrics::probe::SYNTHETIC_REJECTED_COUNT.sum_of(&[("reason", reason)])
+    }
+
+    /// A daemon with two synthetic slots and a queue of three behind them, asking for ten
+    /// monitors at a time, that runs synthetic checks on `runner`.
+    fn synthetic_lane_daemon(
+        server: &str,
+        runner: &str,
+    ) -> Result<ProbeDaemon, Box<dyn std::error::Error>> {
+        let config = daemon_config(
+            server,
+            &[
+                ("PROBE_MONITOR_FETCH_LIMIT", "10"),
+                ("PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY", "2"),
+                ("PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE", "3"),
+                ("PROBE_BROWSER_RUNNER_URL", runner),
+            ],
+        )?;
+        Ok(ProbeDaemon::new(config)?)
+    }
+
+    #[tokio::test]
+    async fn synthetic_checks_are_held_to_their_slots_and_queue_and_a_full_lane_asks_for_nothing(
+    ) -> TestResult {
+        // A server from before #12299: twenty synthetic monitors due, handed out ten at a
+        // time whatever room the probe sends.
+        let server = SyntheticMonitorServer::with_due(20, false);
+        let runner = HeldRunner::default();
+        let daemon = synthetic_lane_daemon(&server.serve().await?, &runner.serve().await?)?;
+        let (queue_full, backpressure) = (
+            rejected("waiter_queue_full"),
+            rejected("claim_backpressure"),
+        );
+        let mut in_flight = JoinSet::new();
+
+        let (claimed, _) = daemon
+            .claim_and_dispatch_monitors_once(&mut in_flight, None)
+            .await?;
+        assert_eq!(claimed, 10);
+        // Its room went out with the claim: two slots and three places in the queue.
+        assert_eq!(*server.synthetic_limits_sent.lock(), [5]);
+        wait_until(&|| runner.running.load(Ordering::SeqCst) == 2).await?;
+        // Two run, three wait for a slot, and five found no place: skipped, and counted.
+        assert_eq!(
+            (
+                daemon.synthetic_lane.running(),
+                daemon.synthetic_lane.waiting()
+            ),
+            (2, 3)
+        );
+        assert_eq!(rejected("waiter_queue_full") - queue_full, 5.0);
+        assert_eq!(
+            ou_runtime::app_metrics::probe::SYNTHETIC_SLOTS_RUNNING.read_now(),
+            vec![(2.0, Vec::new())]
+        );
+        assert_eq!(
+            ou_runtime::app_metrics::probe::SYNTHETIC_SLOTS_WAITING.read_now(),
+            vec![(3.0, Vec::new())]
+        );
+
+        // The lane is full and the server does not hold its claim to the room: the probe
+        // asks for nothing, every time, and says why.
+        for _ in 0..2 {
+            let (claimed, _) = daemon
+                .claim_and_dispatch_monitors_once(&mut in_flight, None)
+                .await?;
+            assert_eq!(claimed, 0);
+        }
+        assert_eq!(server.lists_asked(), 1);
+        assert_eq!(server.still_due(), 10);
+        assert_eq!(rejected("claim_backpressure") - backpressure, 2.0);
+        let diagnostics = daemon.diagnostics(Utc::now());
+        assert_eq!(diagnostics["syntheticSlotsUsed"], json!(2));
+        assert_eq!(diagnostics["syntheticWaiterCount"], json!(3));
+        assert_eq!(diagnostics["syntheticRejectedCount"], json!(7));
+
+        // A check ends: the first waiting takes its slot, and with a place free in the queue
+        // the probe asks again.
+        runner.end(1);
+        wait_until(&|| {
+            runner.ended.load(Ordering::SeqCst) == 1 && daemon.synthetic_lane.waiting() == 2
+        })
+        .await?;
+        wait_until(&|| runner.running.load(Ordering::SeqCst) == 2).await?;
+        let (claimed, _) = daemon
+            .claim_and_dispatch_monitors_once(&mut in_flight, None)
+            .await?;
+        assert_eq!(claimed, 10);
+        assert_eq!(server.lists_asked(), 2);
+        assert_eq!(server.still_due(), 0);
+        assert_eq!(daemon.synthetic_lane.waiting(), 3);
+
+        // Every check let in runs - two at first, three queued, one more queued - never
+        // more than two at once.
+        runner.end(usize::from(u16::MAX));
+        while in_flight.join_next().await.is_some() {}
+        assert_eq!(runner.ended.load(Ordering::SeqCst), 6);
+        assert_eq!(runner.peak.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            (
+                daemon.synthetic_lane.running(),
+                daemon.synthetic_lane.held()
+            ),
+            (0, 0)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_server_that_holds_its_claim_to_the_room_is_asked_on_while_the_lane_is_full(
+    ) -> TestResult {
+        let server = SyntheticMonitorServer::with_due(10, true);
+        let runner = HeldRunner::default();
+        let daemon = synthetic_lane_daemon(&server.serve().await?, &runner.serve().await?)?;
+        let (queue_full, backpressure) = (
+            rejected("waiter_queue_full"),
+            rejected("claim_backpressure"),
+        );
+        let mut in_flight = JoinSet::new();
+
+        // Handed as many synthetic monitors as the lane has room for: none is skipped.
+        let (claimed, _) = daemon
+            .claim_and_dispatch_monitors_once(&mut in_flight, None)
+            .await?;
+        assert_eq!(claimed, 5);
+        wait_until(&|| runner.running.load(Ordering::SeqCst) == 2).await?;
+        assert_eq!(daemon.synthetic_lane.waiting(), 3);
+
+        // Full, but the server leaves the synthetic monitors due: the probe asks on, with no
+        // synthetic room, so its other monitors are still handed out.
+        let (claimed, _) = daemon
+            .claim_and_dispatch_monitors_once(&mut in_flight, None)
+            .await?;
+        assert_eq!(claimed, 0);
+        assert_eq!(*server.synthetic_limits_sent.lock(), [5, 0]);
+        assert_eq!(server.still_due(), 5);
+        assert_eq!(rejected("waiter_queue_full") - queue_full, 0.0);
+        assert_eq!(rejected("claim_backpressure") - backpressure, 0.0);
+
+        runner.end(usize::from(u16::MAX));
+        while in_flight.join_next().await.is_some() {}
+        assert_eq!(runner.ended.load(Ordering::SeqCst), 5);
+        assert_eq!(daemon.synthetic_lane.held(), 0);
+        Ok(())
+    }
+
+    /// A monitored website that holds each request until the test lets one end, and counts
+    /// the requests at once, and which hand-out each came from (`?v=`).
+    #[derive(Clone)]
+    struct HeldWebsite {
+        running: Arc<AtomicUsize>,
+        peak: Arc<AtomicUsize>,
+        versions: Arc<Mutex<Vec<String>>>,
+        gate: Arc<Semaphore>,
+    }
+
+    impl HeldWebsite {
+        fn new() -> Self {
+            Self {
+                running: Arc::default(),
+                peak: Arc::default(),
+                versions: Arc::default(),
+                gate: Arc::new(Semaphore::new(0)),
+            }
+        }
+
+        async fn serve(&self) -> Result<String, Box<dyn std::error::Error>> {
+            let app = Router::new()
+                .route(
+                    "/held",
+                    get(
+                        |State(site): State<HeldWebsite>,
+                         axum::extract::Query(query): axum::extract::Query<
+                            std::collections::HashMap<String, String>,
+                        >| async move {
+                            site.versions
+                                .lock()
+                                .push(query.get("v").cloned().unwrap_or_default());
+                            let now = site.running.fetch_add(1, Ordering::SeqCst) + 1;
+                            site.peak.fetch_max(now, Ordering::SeqCst);
+                            if let Ok(permit) = site.gate.acquire().await {
+                                permit.forget();
+                            }
+                            site.running.fetch_sub(1, Ordering::SeqCst);
+                            "ok"
+                        },
+                    ),
+                )
+                .with_state(self.clone());
+            Ok(format!("http://{}/held", serve(app).await?))
+        }
+
+        fn end(&self, requests: usize) {
+            self.gate.add_permits(requests);
+        }
+    }
+
+    /// The `version`th hand-out of the Website monitor `id`, checking `url` with the version
+    /// in its query, as an edit made between hand-outs would change it.
+    fn website_hand_out(id: &str, url: &str, version: usize) -> Value {
+        json!({
+            "_id": id,
+            "projectId": "proj-1",
+            "monitorType": "Website",
+            "monitorSteps": { "monitorStepsInstanceArray": [{
+                "id": "step-1",
+                "monitorDestination": { "_type": "URL", "value": format!("{url}?v={version}") }
+            }] }
+        })
+    }
+
+    fn overlaps(monitor_type: &str, outcome: &str) -> f64 {
+        ou_runtime::app_metrics::probe::MONITOR_CHECK_OVERLAP_COUNT
+            .sum_of(&[("monitor.type", monitor_type), ("outcome", outcome)])
+    }
+
+    #[tokio::test]
+    async fn a_monitor_handed_out_while_its_check_runs_is_checked_once_that_check_ends(
+    ) -> TestResult {
+        let site = HeldWebsite::new();
+        let url = site.serve().await?;
+        // Each claim hands out the same monitor, edited in between: version 1, 2, 3, 4.
+        let handed = Arc::new(AtomicUsize::new(0));
+        let hand_out = {
+            let handed = Arc::clone(&handed);
+            let url = url.clone();
+            move || {
+                let version = handed.fetch_add(1, Ordering::SeqCst) + 1;
+                async move { Json(json!({ "data": [website_hand_out("mon-dead", &url, version)] })) }
+            }
+        };
+        let app = Router::new()
+            .route("/probe-ingest/monitor/list", post(hand_out))
+            .route(
+                "/probe-ingest/probe/response/ingest-batch",
+                post(|| async { Json(json!({ "ok": true })) }),
+            );
+        let config = daemon_config(&format!("http://{}", serve(app).await?), &[])?;
+        let exec = MonitorExecutor::from_config(&config)
+            .with_ssrf_policy(crate::test_support::loopback_ssrf_policy());
+        let daemon = ProbeDaemon::new(config)?.with_executor(exec);
+        let (deferred, superseded) = (
+            overlaps("Website", "deferred"),
+            overlaps("Website", "superseded"),
+        );
+        let (logs, _guard) = capture_logs();
+        let mut in_flight = JoinSet::new();
+
+        // The first hand-out is checked; its check hangs.
+        daemon
+            .claim_and_dispatch_monitors_once(&mut in_flight, None)
+            .await?;
+        wait_until(&|| site.running.load(Ordering::SeqCst) == 1).await?;
+
+        // Handed out three times more while it runs: each waits, the newest in place of the
+        // one before it.
+        for _ in 0..3 {
+            let (claimed, _) = daemon
+                .claim_and_dispatch_monitors_once(&mut in_flight, None)
+                .await?;
+            assert_eq!(claimed, 1);
+        }
+        assert_eq!(daemon.running_checks.running(), ["mon-dead"]);
+        assert_eq!(daemon.running_checks.waiting(), ["mon-dead"]);
+        assert_eq!(
+            site.versions.lock().len(),
+            1,
+            "never two checks of it at once"
+        );
+        assert_eq!(overlaps("Website", "deferred") - deferred, 3.0);
+        assert_eq!(overlaps("Website", "superseded") - superseded, 2.0);
+        assert_eq!(
+            logs.count(
+                "WARN message=Monitor mon-dead (Website) was handed out while its last check is \
+                 still running"
+            ),
+            1,
+            "said once, at warn, however often it happens"
+        );
+
+        // The check ends: the newest hand-out, as the monitor is now, is checked next, in the
+        // slot the check leaves.
+        site.end(1);
+        wait_until(&|| site.versions.lock().len() == 2).await?;
+        assert_eq!(*site.versions.lock(), ["1", "4"]);
+        assert!(daemon.running_checks.waiting().is_empty());
+        site.end(1);
+        while in_flight.join_next().await.is_some() {}
+
+        assert_eq!(site.peak.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            site.versions.lock().len(),
+            2,
+            "two checks for four hand-outs"
+        );
+        assert!(daemon.running_checks.running().is_empty());
+        assert_eq!(
+            daemon.lightweight_sem.available_permits(),
+            daemon.config.max_concurrent_monitor_checks()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn checks_that_end_before_their_monitor_is_handed_out_again_never_wait() -> TestResult {
+        let site = HeldWebsite::new();
+        let url = site.serve().await?;
+        site.end(usize::from(u16::MAX));
+        let handed = Arc::new(AtomicUsize::new(0));
+        let hand_out = {
+            let handed = Arc::clone(&handed);
+            move || {
+                let version = handed.fetch_add(1, Ordering::SeqCst) + 1;
+                let url = url.clone();
+                async move { Json(json!({ "data": [website_hand_out("mon-fine", &url, version)] })) }
+            }
+        };
+        let app = Router::new()
+            .route("/probe-ingest/monitor/list", post(hand_out))
+            .route(
+                "/probe-ingest/probe/response/ingest-batch",
+                post(|| async { Json(json!({ "ok": true })) }),
+            );
+        let config = daemon_config(&format!("http://{}", serve(app).await?), &[])?;
+        let exec = MonitorExecutor::from_config(&config)
+            .with_ssrf_policy(crate::test_support::loopback_ssrf_policy());
+        let daemon = ProbeDaemon::new(config)?.with_executor(exec);
+        let deferred = overlaps("Website", "deferred");
+        for _ in 0..3 {
+            daemon.poll_and_execute_monitors_once().await?;
+        }
+        assert_eq!(*site.versions.lock(), ["1", "2", "3"]);
+        assert_eq!(overlaps("Website", "deferred") - deferred, 0.0);
+        assert!(daemon.running_checks.running().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_synthetic_check_that_runs_past_its_interval_hands_its_place_on() -> TestResult {
+        // Handed out again and again whatever room is sent: a server from before #12299.
+        let server = SyntheticMonitorServer::default();
+        let monitor = json!({
+            "_id": "mon-syn",
+            "projectId": "proj-1",
+            "monitorType": "Synthetic Monitor",
+            "monitorSteps": { "monitorStepsInstanceArray": [{
+                "id": "step-s1",
+                "customCode": "return 1;"
+            }] }
+        });
+        *server.due.lock() = vec![monitor.clone(); 4];
+        let runner = HeldRunner::default();
+        let daemon = synthetic_lane_daemon(&server.serve().await?, &runner.serve().await?)?;
+        let deferred = overlaps("Synthetic Monitor", "deferred");
+        let mut in_flight = JoinSet::new();
+
+        // Four hand-outs of one synthetic monitor in one batch: one check, one place held.
+        let (claimed, _) = daemon
+            .claim_and_dispatch_monitors_once(&mut in_flight, None)
+            .await?;
+        assert_eq!(claimed, 4);
+        wait_until(&|| runner.running.load(Ordering::SeqCst) == 1).await?;
+        assert_eq!(daemon.synthetic_lane.held(), 1);
+        assert_eq!(overlaps("Synthetic Monitor", "deferred") - deferred, 3.0);
+
+        // It ends: the newest hand-out runs in its place, then nothing is held.
+        runner.end(1);
+        wait_until(&|| runner.ended.load(Ordering::SeqCst) == 1).await?;
+        wait_until(&|| runner.running.load(Ordering::SeqCst) == 1).await?;
+        assert_eq!(daemon.synthetic_lane.held(), 1);
+        runner.end(1);
+        while in_flight.join_next().await.is_some() {}
+        assert_eq!(runner.ended.load(Ordering::SeqCst), 2);
+        assert_eq!(runner.peak.load(Ordering::SeqCst), 1);
+        assert_eq!(daemon.synthetic_lane.held(), 0);
+        assert!(daemon.running_checks.running().is_empty());
         Ok(())
     }
 

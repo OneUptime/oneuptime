@@ -27,7 +27,7 @@ Hver ressurs i OneUptime-API-et er en kommando, 450 og flere, fra `incident` og 
 ## Før du begynner
 
 - **Node.js og npm**, i en aktuell LTS-versjon, for å installere CLI-en.
-- **En datamaskin CLI-en er bygget for**: Linux på x64 eller arm64 med glibc 2.38 eller nyere (som Ubuntu 24.04, Debian 13, Fedora 39 eller RHEL 10 og senere), macOS på Intel eller Apple silicon, eller Windows på x64. Alpine Linux og andre Linux-systemer uten glibc støttes ikke ennå.
+- **En datamaskin CLI-en er bygget for**: Linux på x64 eller arm64, uansett distribusjon (også Alpine, Debian 12 og Ubuntu 22.04), macOS på Intel eller Apple silicon, eller Windows på x64 eller arm64.
 - **En API-nøkkel til prosjektet ditt.** Opprett en under **Prosjektinnstillinger → Avansert → API-nøkler** med **Opprett API-nøkkel**: se [Opprett en API-nøkkel](/docs/api-reference/api-reference#opprett-en-api-nøkkel).
 - **På OneUptime Cloud abonnementet Growth eller høyere.** Et prosjekts API-nøkler virker bare på det: se [API-nøkler og SCIM under abonnementet sitt](/docs/api-reference/api-reference#api-nøkler-og-scim-under-abonnementet-sitt).
 
@@ -77,7 +77,7 @@ Den svarer `Logged in successfully. Context "default" is now active.` På en sel
 oneuptime whoami --check
 ```
 
-`login` lagrer nøkkelen uten å spørre OneUptime om den. `--check` spør: den viser prosjektet til nøkkelen, versjonen av OneUptime-en din og CLI-ens, og hva du skal installere når de to er ulike. Avviser OneUptime nøkkelen, se [Feilsøking](/docs/cli/authentication#feilsøking).
+`login` sjekker nøkkelen hos OneUptime før den lagrer den. `--check` spør: den viser prosjektet til nøkkelen, versjonen av OneUptime-en din og CLI-ens, og hva du skal installere når de to er ulike. Avviser OneUptime nøkkelen, se [Feilsøking](/docs/cli/authentication#feilsøking).
 
 ### List hendelsene dine
 

@@ -36,9 +36,13 @@ use ou_admin::{
     build_admin_router, fleet_processes, instance_changes, AdminServices, AdminSettings,
     AdminState, HealthSettings,
 };
+use ou_ai::code_task::readiness::{build_ai_readiness_router, CodeFixReadiness};
 use ou_analytics_api::caller::AuthenticatedCallers;
 use ou_analytics_api::read_scope::PgResourceScopeStore;
 use ou_analytics_api::scope::SnappedWindowCache;
+use ou_analytics_api::telemetry_exception_ai::{
+    build_telemetry_exception_ai_router, TelemetryExceptionAiState,
+};
 use ou_analytics_api::telemetry_exception_api::build_telemetry_exception_dashboard_summary_router;
 use ou_analytics_api::{analytics_router, AnalyticsApiState};
 use ou_auth::crypto_tokens::TokenSigningKey;
@@ -79,6 +83,7 @@ use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{
     BotFrameworkTokenVerifier, MicrosoftTeamsClient, MicrosoftTeamsCloud,
 };
+use ou_notifications::telegram_updates::DEFAULT_VERIFICATION_CODE_EXPIRY_MINUTES;
 use ou_notifications::voice_sms::{CallAndSmsGatewayClient, TwilioClient};
 use ou_notifications::whatsapp_store::PgWhatsAppStatusStore;
 use ou_runbook::{
@@ -112,6 +117,7 @@ use crate::frontend::admin::AdminPageAccess;
 use crate::frontend::env::FrontendEnvironment;
 use crate::frontend::{FirstAccount, FrontendHost, FrontendSettings, PublicPages};
 use crate::licensing::{LicenseResponseSettings, LicenseRoute};
+use crate::mcp_docs::McpDocs;
 use crate::not_served::{self, NOT_SERVED};
 use crate::{auth, http, identity, ingest, keys, probes, realtime, workers, AppFiles};
 
@@ -301,6 +307,10 @@ impl Composition {
                 }
             })
             .await;
+        // A new incident's or alert's automatic investigation asks the project's AI service
+        // whether today's AI budget still lets one be queued (`InvestigationQueue.enqueue`).
+        self.database
+            .set_project_llm(build_ai_service_for_composition(self, &signing_key));
         let session_lengths = crate::enterprise::session_lengths(module, &enterprise);
         let auth = self
             .started
@@ -326,12 +336,16 @@ impl Composition {
             .await?;
         // The log level a master admin raised for a while for this kind of
         // service (#12835): read now and every 10 seconds, so it takes effect
-        // without a restart, and goes back by itself.
+        // without a restart, and goes back by itself - which Instance Logs
+        // says, once, written by whichever process saw it go first.
         let log_levels = self
             .started
             .log_levels
             .get_or_init(|| async {
-                let controller = Arc::new(self.log_level_controller());
+                let controller = Arc::new(
+                    self.log_level_controller()
+                        .with_instance_logs(self.datastores.postgres.clone()),
+                );
                 let refresh = tokio::spawn(
                     Arc::clone(&controller).refresh_every(Some(self.datastores.cache_backend())),
                 );
@@ -945,20 +959,23 @@ pub struct Builder {
 const APP_ROUTER_ANSWER_LIMIT: usize = 64 * 1024 * 1024;
 
 /// The app's own routes, called in process (Node's MCP server called the API over HTTP,
-/// `OneUptimeApiService`): the MCP tools that read what a route serves - a public status page -
-/// read it through the app's router, with the route's own checks (#14465). The router is set by
-/// `mount` once every router is mounted; a call before that is refused.
+/// `OneUptimeApiService`): the MCP tools that read what a route serves - a public status page,
+/// telemetry, a project's Setup Health - read it through the app's router, with the route's own
+/// checks (#14465). The router is set by `mount` once every router is mounted; a call before
+/// that is refused.
 #[derive(Debug, Clone, Default)]
 pub struct AppRouterApiClient {
     router: Arc<std::sync::OnceLock<Router>>,
 }
 
-#[async_trait::async_trait]
-impl McpApiClient for AppRouterApiClient {
-    async fn post_json(
+impl AppRouterApiClient {
+    /// Sends `method` to `path` through the app's router, with `body` as JSON when there is one,
+    /// and answers with what the route answered.
+    async fn send(
         &self,
+        method: axum::http::Method,
         path: &str,
-        body: serde_json::Value,
+        body: Option<serde_json::Value>,
         headers: &[(String, String)],
     ) -> Result<McpApiResponse, String> {
         let router = self
@@ -967,15 +984,19 @@ impl McpApiClient for AppRouterApiClient {
             .cloned()
             .ok_or_else(|| "the server is still starting".to_owned())?;
         let mut request = axum::http::Request::builder()
-            .method(axum::http::Method::POST)
+            .method(method)
             .uri(path)
-            .header(axum::http::header::CONTENT_TYPE, "application/json")
             .header(axum::http::header::ACCEPT, "application/json");
+        if body.is_some() {
+            request = request.header(axum::http::header::CONTENT_TYPE, "application/json");
+        }
         for (name, value) in headers {
             request = request.header(name.as_str(), value.as_str());
         }
         let request = request
-            .body(axum::body::Body::from(body.to_string()))
+            .body(body.map_or_else(axum::body::Body::empty, |body| {
+                axum::body::Body::from(body.to_string())
+            }))
             .map_err(|error| error.to_string())?;
         let response = match router.oneshot(request).await {
             Ok(response) => response,
@@ -993,6 +1014,28 @@ impl McpApiClient for AppRouterApiClient {
             })
         };
         Ok(McpApiResponse { status, body })
+    }
+}
+
+#[async_trait::async_trait]
+impl McpApiClient for AppRouterApiClient {
+    async fn post_json(
+        &self,
+        path: &str,
+        body: serde_json::Value,
+        headers: &[(String, String)],
+    ) -> Result<McpApiResponse, String> {
+        self.send(axum::http::Method::POST, path, Some(body), headers)
+            .await
+    }
+
+    async fn get_json(
+        &self,
+        path: &str,
+        headers: &[(String, String)],
+    ) -> Result<McpApiResponse, String> {
+        self.send(axum::http::Method::GET, path, None, headers)
+            .await
     }
 }
 
@@ -1410,6 +1453,13 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
         email_event_secrets: context.email_event_secrets.clone(),
         alt_callback_secrets,
         client_ip_resolver: ClientIpResolver::from_env(env),
+        verification_code_expiry_minutes: env.parse_int(
+            "NOTIFICATION_VERIFICATION_CODE_EXPIRY_MINUTES",
+            DEFAULT_VERIFICATION_CODE_EXPIRY_MINUTES,
+            Some(1),
+            None,
+            &mut Vec::new(),
+        ),
         ..NotificationRouterState::default()
     }
     .with_pg_stores(
@@ -1453,7 +1503,7 @@ const INCIDENTS_ROUTER: &str = "ou_domain_incidents::build_router (incidents, al
 const PLATFORM_ROUTER: &str = "ou_domain_platform::build_api_router (status pages, dashboards, forms, workspaces, security and data; under /api, the feeds left to the frontends) on PgPlatformStore and CacheRateLimitStore, telling callers apart with the shared PgAuthResolver";
 
 /// The analytics API's name in the report.
-const ANALYTICS_ROUTER: &str = "ou_analytics_api::analytics_router (the ClickHouse models' API, telemetry, PromQL and LogQL; under /api) on ClickHouse and SnappedWindowCache, telling callers apart with the shared PgAuthResolver";
+const ANALYTICS_ROUTER: &str = "ou_analytics_api::analytics_router (the ClickHouse models' API, telemetry, PromQL and LogQL, and OneUptime AI's checks of an exception; under /api) on ClickHouse, SnappedWindowCache, the project's AiService and ServerProducts, telling callers apart with the shared PgAuthResolver";
 
 /// Shared AI stores & LLM service wired into both `ou_ai` and `ou_domain_incidents`.
 struct AiCore {
@@ -1599,6 +1649,12 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
     );
     let ai_core = build_ai_core(context);
     let ai_service_for_core = Arc::clone(&ai_core.ai_service);
+    // What the AI buttons of an exception's page, and Code's, read (#14436).
+    let code_fix_readiness = code_fix_readiness(context, &ai_core);
+    let exception_ai = ExceptionAi {
+        llm: Arc::clone(&ai_core.ai_service) as Arc<dyn ou_ai::ProjectLlm>,
+        readiness: Arc::clone(&code_fix_readiness),
+    };
     let billing_provider_for_core = context
         .edition
         .module()
@@ -1620,7 +1676,13 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         ),
     }
     let project_llm_for_platform: Arc<dyn ou_ai::ProjectLlm> = ai_core.ai_service.clone();
-    ai(context, builder, Arc::clone(&resolver), ai_core);
+    ai(
+        context,
+        builder,
+        Arc::clone(&resolver),
+        ai_core,
+        code_fix_readiness,
+    );
     let app_cache = context.datastores.app_cache();
     let (platform, platform_wiring) = crate::platform::router(
         context,
@@ -1640,7 +1702,29 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
     builder.mount(feature_set, CORE_ROUTER, core);
     builder.wired(CORE_ROUTER, core_wiring);
     cloud_cost_reports(context, builder, Arc::clone(&resolver));
-    analytics(context, builder, resolver);
+    analytics(context, builder, resolver, exception_ai);
+}
+
+/// Whether OneUptime AI can fix code in a project (`CodeFixReadiness`): its repositories and
+/// Runners read as OneUptime itself, its AI through `ai_core`. Global Runners stay out of a
+/// repository reached through its connection's own token where
+/// [`keeps_connection_tokens_off_global_runners`] says so.
+fn code_fix_readiness(context: &Context<'_>, ai_core: &AiCore) -> Arc<CodeFixReadiness> {
+    Arc::new(CodeFixReadiness::new(
+        context.database.service(),
+        context.datastores.postgres.clone(),
+        ai_core.store.clone(),
+        ai_core.store.clone(),
+        ai_core.billing.clone(),
+        keeps_connection_tokens_off_global_runners(context),
+    ))
+}
+
+/// What the OneUptime AI buttons of an exception's page ask through: the project's AI, and
+/// the checks of a fix.
+struct ExceptionAi {
+    llm: Arc<dyn ou_ai::ProjectLlm>,
+    readiness: Arc<CodeFixReadiness>,
 }
 
 /// `router`, under `/api`, with its routes under the paths of the tables
@@ -1651,7 +1735,7 @@ fn not_served_yet(router: Router) -> Router {
 }
 
 /// The Code product's routes' name in the report.
-const CODE_TASK_ROUTER: &str = "ou_ai::code_task::build_code_task_router (the Code product: /api/code-task repositories, tasks, conversations and progress, and asking AI in a repository, replying to, retrying and stopping its tasks; /api/code-fix-run runs and logs; /api/ai-agent-task-pull-request/outcome-stats) on PostgreSQL, telling callers apart with the shared PgAuthResolver";
+const CODE_TASK_ROUTER: &str = "ou_ai::code_task::build_code_task_router (the Code product: /api/code-task repositories, tasks, conversations and progress, and asking AI in a repository, replying to, retrying and stopping its tasks; /api/code-fix-run runs and logs; /api/ai-agent-task-pull-request/outcome-stats; /api/ai-readiness/code-fix) on PostgreSQL, telling callers apart with the shared PgAuthResolver";
 
 /// Code's connection routes' name in the report.
 const CODE_CONNECTION_ROUTER: &str = "ou_ai::code_connect::build_code_connection_router (Code's GitLab, Forgejo, Gitea and Git connections: /api/code-repository-connection repositories, connect, connect-git, list and token) on PostgreSQL, reaching Git servers through the egress guard, telling callers apart with the shared PgAuthResolver";
@@ -1664,6 +1748,22 @@ const AI_PIPELINES_ROUTER: &str = "ou_ai::build_app_pipelines_router (Ask AI cha
 
 /// What charging for AI credits lacks when no payment provider is configured.
 const AI_CHARGES_LACK: &str = "an ou_ai::billing::AiCreditCharger: this edition has no payment provider to charge (requires Enterprise Edition with BILLING_ENABLED=true)";
+
+/// Whether the GitLab, Forgejo, Gitea and Git servers this server reaches are reached with
+/// private addresses kept out: on OneUptime Cloud, and wherever
+/// `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES` says so (`DataSourceEgressGuard`).
+pub(crate) fn code_hosts_block_private_addresses(
+    env: &EnvSource,
+    warnings: &mut Vec<ou_config::ConfigWarning>,
+) -> bool {
+    crate::billing_enabled(env)
+        || env.parse_switch(
+            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+            false,
+            false,
+            warnings,
+        )
+}
 
 /// Whether global Runners stay out of repositories reached with their connection's own token:
 /// on OneUptime Cloud, and wherever `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY` says so.
@@ -1682,6 +1782,7 @@ fn ai(
     builder: &mut Builder,
     resolver: Arc<dyn AuthResolver>,
     ai_core: AiCore,
+    code_fix_readiness: Arc<CodeFixReadiness>,
 ) {
     let feature_set = Some(FeatureSet::BaseApi);
     let state = ou_ai::api::AiApiState::new(
@@ -1730,21 +1831,16 @@ fn ai(
         CODE_TASK_ROUTER,
         not_served_yet(Router::new().nest(
             "/api",
-            ou_ai::code_task::build_code_task_router(Arc::new(code_state)),
+            ou_ai::code_task::build_code_task_router(Arc::new(code_state)).merge(
+                build_ai_readiness_router(Arc::clone(&resolver), code_fix_readiness),
+            ),
         )),
     );
     // GitLab, Forgejo, Gitea and Git servers a person names are reached through the egress
-    // guard: private addresses are kept out on OneUptime Cloud, and wherever
-    // DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES says so (`DataSourceEgressGuard`).
+    // guard.
     let mut warnings = Vec::new();
     let billing_enabled = crate::billing_enabled(context.env);
-    let block_private = billing_enabled
-        || context.env.parse_switch(
-            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
-            false,
-            false,
-            &mut warnings,
-        );
+    let block_private = code_hosts_block_private_addresses(context.env, &mut warnings);
     let products = ou_db_pg::server_products::ServerProducts::from_env(
         context.database.service(),
         context.env,
@@ -1927,7 +2023,12 @@ impl ou_ai::pipelines::AiFirstResponderHoldReleaser for DomainAiFirstResponderHo
 /// `LocalCacheBackend` (single-node mode) via `SnappedWindowCache`. Under /api,
 /// where Node's BaseAPI mounts TelemetryAPI, the analytics models, PrometheusAPI
 /// and LokiAPI.
-fn analytics(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn AuthResolver>) {
+fn analytics(
+    context: &Context<'_>,
+    builder: &mut Builder,
+    resolver: Arc<dyn AuthResolver>,
+    exception_ai: ExceptionAi,
+) {
     let feature_set = Some(FeatureSet::BaseApi);
     let scopes = PgResourceScopeStore::new(context.datastores.postgres.clone());
     let callers = AuthenticatedCallers::new(resolver, Arc::new(scopes));
@@ -1938,8 +2039,20 @@ fn analytics(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn Aut
             .with_encryption_secret(keys::encryption_secret(context.env))
             .with_previous_encryption_secret(context.env.previous_encryption_secret()),
     );
+    let mut warnings = Vec::new();
+    let products = ServerProducts::from_env(context.database.service(), context.env, &mut warnings);
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    let exception_ai = TelemetryExceptionAiState::new(
+        Arc::clone(&state),
+        exception_ai.llm,
+        products,
+        exception_ai.readiness,
+    );
     let router = analytics_router(Arc::clone(&state))
-        .merge(build_telemetry_exception_dashboard_summary_router(state));
+        .merge(build_telemetry_exception_dashboard_summary_router(state))
+        .merge(build_telemetry_exception_ai_router(exception_ai));
     builder.mount(
         feature_set,
         ANALYTICS_ROUTER,
@@ -2026,14 +2139,22 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
         rate_limiter,
         Arc::new(PgMcpOAuthStore::new(pool.clone())),
     ));
+    let mut backend =
+        PgMcpBackend::with_auth_resolver(context.database.service(), Arc::clone(&resolver))
+            .with_api_client(Arc::new(builder.app.clone()));
+    // search_docs and read_docs read the docs /docs serves; without them, they say so.
+    match McpDocs::from_app_files(&context.files.app()) {
+        Some(docs) => backend = backend.with_docs_reader(Arc::new(docs)),
+        None => tracing::warn!(
+            nav = DOCS_NAV_FILE,
+            "the MCP server's search_docs and read_docs have no docs to read: the image has no docs nav"
+        ),
+    }
     let mut state = McpState::with_components(
         Arc::new(McpCatalog::build_from_schema_ir()),
         oauth,
         write_policy,
-        Arc::new(
-            PgMcpBackend::with_auth_resolver(context.database.service(), Arc::clone(&resolver))
-                .with_api_client(Arc::new(builder.app.clone())),
-        ),
+        Arc::new(backend),
         Arc::new(PgApiKeyVerifier::new(Arc::clone(&resolver))),
     )
     .with_app_version(env.get("APP_VERSION"))
@@ -2301,12 +2422,15 @@ fn frontend(context: &Context<'_>, builder: &mut Builder) {
 /// when the image is built.
 pub const DOCS_NAV_FILE: &str = "FeatureSet/Docs/nav.json";
 
+/// The docs' nav under `app` (`packages/App`), when the image has it ([`DOCS_NAV_FILE`]).
+pub fn read_docs_nav(app: &std::path::Path) -> Option<Vec<DocsNavGroup>> {
+    let raw = std::fs::read_to_string(app.join(DOCS_NAV_FILE)).ok()?;
+    serde_json::from_str::<Vec<DocsNavGroup>>(&raw).ok()
+}
+
 fn docs(context: &Context<'_>, builder: &mut Builder) {
     let docs = context.files.app().join("FeatureSet").join("Docs");
-    let nav = std::fs::read_to_string(context.files.app().join(DOCS_NAV_FILE))
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Vec<DocsNavGroup>>(&raw).ok());
-    let Some(nav) = nav else {
+    let Some(nav) = read_docs_nav(&context.files.app()) else {
         builder.lacks(
             Some(FeatureSet::Docs),
             "ou_frontend_host::docs::DocsEngine (/docs)",

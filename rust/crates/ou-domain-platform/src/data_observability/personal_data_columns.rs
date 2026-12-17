@@ -37,8 +37,9 @@ const PERSONAL_DATA_CATEGORIES: [&str; 5] = [
 ];
 
 /// The last segments that need their parent to mean anything.
-const GENERIC_LAST_SEGMENTS: [&str; 9] =
-    ["number", "no", "num", "value", "id", "code", "key", "token", "data"];
+const GENERIC_LAST_SEGMENTS: [&str; 9] = [
+    "number", "no", "num", "value", "id", "code", "key", "token", "data",
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -80,7 +81,9 @@ pub fn split_field_name(name: &str) -> Vec<String> {
         if !current.is_empty() {
             let lower_to_upper = previous == Kind::Lower && kind == Kind::Upper;
             let letter_to_digit = (previous == Kind::Digit) != (kind == Kind::Digit);
-            let next_is_lower = units.get(index + 1).is_some_and(|next| kind_of(*next) == Kind::Lower);
+            let next_is_lower = units
+                .get(index + 1)
+                .is_some_and(|next| kind_of(*next) == Kind::Lower);
             let capital_run_ends = previous == Kind::Upper && kind == Kind::Upper && next_is_lower;
             if lower_to_upper || letter_to_digit || capital_run_ends {
                 flush(&mut current, &mut words);
@@ -112,7 +115,10 @@ fn is_array_index(segment: &str) -> bool {
 /// when the last is a generic word.
 pub fn field_name_words(field_path: &str) -> Vec<String> {
     let bounded: String = {
-        let units: Vec<u16> = field_path.encode_utf16().take(MAX_FIELD_PATH_LENGTH).collect();
+        let units: Vec<u16> = field_path
+            .encode_utf16()
+            .take(MAX_FIELD_PATH_LENGTH)
+            .collect();
         String::from_utf16_lossy(&units)
     };
     let segments: Vec<&str> = bounded
@@ -171,7 +177,9 @@ fn sensitivity_rank(sensitivity: &str) -> i32 {
 pub fn data_type_of_column_name(column_name: &str) -> Option<&'static DataTypeInfo> {
     let mut found: Option<&'static DataTypeInfo> = None;
     for info in hinted_data_types(column_name) {
-        if found.is_none_or(|known| sensitivity_rank(info.sensitivity) > sensitivity_rank(known.sensitivity)) {
+        if found.is_none_or(|known| {
+            sensitivity_rank(info.sensitivity) > sensitivity_rank(known.sensitivity)
+        }) {
             found = Some(info);
         }
     }
@@ -213,7 +221,10 @@ pub fn find_new_personal_data_columns(
 }
 
 /// `readNewPersonalDataColumns`: the ones still inside the window, the newest first.
-pub fn read_new_personal_data_columns(raw: Option<&Value>, now: DateTime<Utc>) -> Vec<NewPersonalDataColumn> {
+pub fn read_new_personal_data_columns(
+    raw: Option<&Value>,
+    now: DateTime<Utc>,
+) -> Vec<NewPersonalDataColumn> {
     let Some(Value::Array(items)) = raw else {
         return Vec::new();
     };
@@ -238,7 +249,7 @@ pub fn read_new_personal_data_columns(raw: Option<&Value>, now: DateTime<Utc>) -
         })
         .collect();
     // `Array.prototype.sort` is stable, as is this: the newest first.
-    kept.sort_by(|a, b| b.0.cmp(&a.0));
+    kept.sort_by_key(|a| std::cmp::Reverse(a.0));
     kept.into_iter().map(|(_, item)| item).collect()
 }
 
@@ -271,7 +282,10 @@ mod tests {
     fn names_split_into_words_as_node_split_them() {
         assert_eq!(split_field_name("dateOfBirth"), vec!["date", "of", "birth"]);
         assert_eq!(split_field_name("SSNNumber"), vec!["ssn", "number"]);
-        assert_eq!(split_field_name("customer_email2"), vec!["customer", "email", "2"]);
+        assert_eq!(
+            split_field_name("customer_email2"),
+            vec!["customer", "email", "2"]
+        );
         assert_eq!(field_name_words("card.number"), vec!["card", "number"]);
         assert_eq!(field_name_words("customer.address.city"), vec!["city"]);
         assert_eq!(field_name_words("items[0].email"), vec!["email"]);

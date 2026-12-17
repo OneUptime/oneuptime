@@ -5,3 +5,17 @@
 # hangs ends the run with its name instead of holding CI until the job's own
 # timeout. The slowest test takes about a minute on a CI runner, instrumented.
 slow-timeout = { period = "60s", terminate-after = 5 }
+
+[test-groups]
+# The Code product's suites over live PostgreSQL make a database for each
+# test and work it hard. On a loaded machine eight at once outlasted the five
+# minutes above, where two at a time passed in two (#14617).
+ou-ai-code-live = { max-threads = 2 }
+
+[[profile.default.overrides]]
+filter = 'package(ou-ai) & (binary(code_task_live) | binary(code_task_writes_live) | binary(code_fix_pull_request_sync))'
+test-group = 'ou-ai-code-live'
+# Each of their databases is a copy of the 75 MB baseline template: on a
+# shared test PostgreSQL under load, one such test took five minutes where a
+# CI runner takes two seconds, so they are stopped after ten.
+slow-timeout = { period = "60s", terminate-after = 10 }

@@ -122,7 +122,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     spec.name
                 )));
             }
-            // The savings jobs stop and start machines in customers' clouds: they are
+            // The savings jobs make changes in customers' clouds: they are
             // `ou_domain_core::cloud_savings`'s, which the server registers over this one.
             "CloudSavings:RunOffHoursSchedules" | "CloudSavings:StepActions" => {
                 return Err(HandlerError::Failed(format!(
@@ -146,6 +146,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     "cephClusterId",
                     "CEPH_INVENTORY_STALE_MINUTES",
                     5,
+                    None,
                     &ctx.deadline,
                 )
                 .await?
@@ -170,6 +171,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     "dockerHostId",
                     "DOCKER_INVENTORY_STALE_MINUTES",
                     5,
+                    Some(&DOCKER_CONTAINER_COUNTS),
                     &ctx.deadline,
                 )
                 .await?
@@ -182,6 +184,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     "dockerSwarmClusterId",
                     "DOCKER_SWARM_INVENTORY_STALE_MINUTES",
                     5,
+                    None,
                     &ctx.deadline,
                 )
                 .await?
@@ -213,6 +216,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     "podmanHostId",
                     "PODMAN_INVENTORY_STALE_MINUTES",
                     5,
+                    Some(&PODMAN_CONTAINER_COUNTS),
                     &ctx.deadline,
                 )
                 .await?
@@ -225,6 +229,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     "serverlessFunctionId",
                     "SERVERLESS_INSTANCE_STALE_MINUTES",
                     10,
+                    None,
                     &ctx.deadline,
                 )
                 .await?
@@ -261,6 +266,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     "vmwareVCenterId",
                     "VMWARE_INVENTORY_STALE_MINUTES",
                     5,
+                    None,
                     &ctx.deadline,
                 )
                 .await?
@@ -765,6 +771,7 @@ async fn cleanup_stale_cloud_resources(
 /// not lost every object, and pruning then would empty its pages for a fault that
 /// is not in it. Without it, every connected parent's inventory from before the
 /// upgrade went 15 minutes after it (`#14440`).
+#[allow(clippy::too_many_arguments)]
 async fn cleanup_connected_parent_children(
     deps: &ExecutorDeps,
     parent_table: &str,
@@ -772,6 +779,7 @@ async fn cleanup_connected_parent_children(
     parent_fk_col: &str,
     env_key: &str,
     min_minutes: i64,
+    container_counts: Option<&ContainerCountTables>,
     deadline: &JobDeadline,
 ) -> Result<u64, HandlerError> {
     if deadline.has_passed() {
@@ -814,11 +822,88 @@ async fn cleanup_connected_parent_children(
             .await
             .map_err(failed)?;
         total_deleted = total_deleted.saturating_add(res.rows_affected());
+        if let Some(tables) = container_counts {
+            refresh_container_counts(&deps.pool, tables, &parent_ids).await?;
+        }
         if i64::try_from(page_len).unwrap_or(0) < BATCH_LIMIT {
             break;
         }
     }
     Ok(total_deleted)
+}
+
+/// A container host's inventory tables (Node's `HostInventoryTables`): the host
+/// rows that count their containers, and the inventory they count.
+#[derive(Debug, Clone, Copy)]
+struct ContainerCountTables {
+    host_table: &'static str,
+    resource_table: &'static str,
+    host_column: &'static str,
+}
+
+/// `DOCKER_INVENTORY_TABLES`.
+const DOCKER_CONTAINER_COUNTS: ContainerCountTables = ContainerCountTables {
+    host_table: "DockerHost",
+    resource_table: "DockerResource",
+    host_column: "dockerHostId",
+};
+
+/// `PODMAN_INVENTORY_TABLES`.
+const PODMAN_CONTAINER_COUNTS: ContainerCountTables = ContainerCountTables {
+    host_table: "PodmanHost",
+    resource_table: "PodmanResource",
+    host_column: "podmanHostId",
+};
+
+/// The counts the hosts list shows (`containersRunning`, `containersStopped`,
+/// `containersPaused`), from each host's own project's live containers, as
+/// Node's `refreshContainerCountsForHosts` (`getContainerCountsOfHostsStatement`)
+/// refreshed them after each page of the prune. A host with no container left
+/// counts zero; a host whose counts did not change is not written.
+async fn refresh_container_counts(
+    pool: &sqlx::PgPool,
+    tables: &ContainerCountTables,
+    host_ids: &[Uuid],
+) -> Result<u64, HandlerError> {
+    if host_ids.is_empty() {
+        return Ok(0);
+    }
+    let ContainerCountTables {
+        host_table,
+        resource_table,
+        host_column,
+    } = *tables;
+    let sql = format!(
+        r#"UPDATE "{host_table}" AS h SET
+             "containersRunning" = c."running",
+             "containersStopped" = c."stopped",
+             "containersPaused" = c."paused",
+             "updatedAt" = now(),
+             "version" = h."version" + 1
+           FROM (
+             SELECT host."_id" AS "hostId",
+               COUNT(r."_id") FILTER (WHERE LOWER(r."state") = 'running')::integer AS "running",
+               COUNT(r."_id") FILTER (WHERE LOWER(r."state") IN ('exited', 'dead', 'created'))::integer AS "stopped",
+               COUNT(r."_id") FILTER (WHERE LOWER(r."state") = 'paused')::integer AS "paused"
+             FROM "{host_table}" AS host
+             LEFT JOIN "{resource_table}" AS r
+               ON r."{host_column}" = host."_id"
+              AND r."projectId" = host."projectId"
+              AND r."kind" = 'Container'
+              AND r."deletedAt" IS NULL
+             WHERE host."_id" = ANY($1::uuid[])
+             GROUP BY host."_id"
+           ) AS c
+           WHERE h."_id" = c."hostId"
+             AND (h."containersRunning", h."containersStopped", h."containersPaused")
+               IS DISTINCT FROM (c."running", c."stopped", c."paused")"#
+    );
+    let res = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(host_ids)
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+    Ok(res.rows_affected())
 }
 
 /// `Kubernetes:CleanupStaleResources` (`KubernetesResourceService.ts` parity):

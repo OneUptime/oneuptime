@@ -8,11 +8,11 @@ use crate::marketplace::{
     is_foreign_page_request, marketplace_usage_hour, posted_token, redirect_with_claim_cookie,
     refused_arrival, vercel_error, verify_vercel_webhook_signature, CloudMarketplaceKind,
     MarketplaceAdapter, MarketplacePurchaseResolver, MarketplaceTokenRefusal,
-    PendingMarketplaceClaim, SelfHostedUsageState, SelfHostedUsageStore, VercelInstallationRecord,
-    VercelResourceRecord, AWS_EVENTS_SECRET_HEADER, CHOOSE_A_PROJECT, MARKETPLACE_CLAIM_COOKIE,
-    MARKETPLACE_PURCHASE_TTL_HOURS, NOT_FROM_ONEUPTIME, NO_PURCHASE_WAITING, PLEASE_SIGN_IN,
-    PROJECT_USAGE_READ_PERMISSIONS, USAGE_NOT_YOURS, VERCEL_SIGN_IN_EXPIRED,
-    VERCEL_SIGN_IN_UNCHECKED,
+    PendingMarketplaceClaim, SelfHostedUsageState, SelfHostedUsageStore, StoredSelfHostedBilling,
+    VercelInstallationRecord, VercelResourceRecord, AWS_EVENTS_SECRET_HEADER, CHOOSE_A_PROJECT,
+    MARKETPLACE_CLAIM_COOKIE, MARKETPLACE_PURCHASE_TTL_HOURS, NOT_FROM_ONEUPTIME,
+    NO_PURCHASE_WAITING, PLEASE_SIGN_IN, PROJECT_USAGE_READ_PERMISSIONS, USAGE_NOT_YOURS,
+    VERCEL_SIGN_IN_EXPIRED, VERCEL_SIGN_IN_UNCHECKED,
 };
 use crate::marketplace_clients::{
     confirm_azure_webhook_operation, parse_aws_marketplace_event, parse_gcp_pubsub_event,
@@ -1349,11 +1349,13 @@ impl PgMarketplaceStore {
     }
 }
 
+/// `GlobalConfig.enterpriseMarketplaceBilling` (`MarketplaceBillingStore`): read and
+/// written as root, the license column it is.
 #[async_trait]
 impl SelfHostedUsageStore for PgMarketplaceStore {
-    async fn load(&self) -> Result<SelfHostedUsageState, String> {
-        let row = sqlx::query(
-            r#"SELECT "enterpriseMarketplaceBilling"
+    async fn load(&self) -> Result<Option<StoredSelfHostedBilling>, String> {
+        let row: Option<(Option<Uuid>, Option<Value>)> = sqlx::query_as(
+            r#"SELECT "instanceId", "enterpriseMarketplaceBilling"
                FROM "GlobalConfig"
                WHERE "_id" = $1 AND "deletedAt" IS NULL
                LIMIT 1"#,
@@ -1362,31 +1364,38 @@ impl SelfHostedUsageStore for PgMarketplaceStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(mp_err_str)?;
-
-        let Some(raw) =
-            row.and_then(|r| r.get::<Option<serde_json::Value>, _>("enterpriseMarketplaceBilling"))
-        else {
-            return Ok(SelfHostedUsageState::default());
+        let Some((instance_id, billing)) = row else {
+            return Ok(None);
         };
-        // CRITICAL (#14478 Finding 1): Never silently replace an unreadable state with empty default!
-        serde_json::from_value::<SelfHostedUsageState>(raw).map_err(|err| {
-            format!("refusing to overwrite unreadable enterpriseMarketplaceBilling state: {err}")
-        })
+        // What was bought is never written over by a state that could not be read (#14478).
+        let state = SelfHostedUsageState::from_json(&billing.unwrap_or(Value::Null))?;
+        Ok(Some(StoredSelfHostedBilling {
+            state,
+            instance_id: instance_id.map(|id| id.to_string()),
+        }))
     }
 
     async fn save(&self, state: &SelfHostedUsageState) -> Result<(), String> {
-        let value = serde_json::to_value(state).map_err(mp_err_str)?;
         sqlx::query(
             r#"UPDATE "GlobalConfig"
                SET "enterpriseMarketplaceBilling" = $2, "updatedAt" = NOW()
                WHERE "_id" = $1"#,
         )
         .bind(GLOBAL_CONFIG_ID)
-        .bind(value)
+        .bind(state.to_json())
         .execute(&self.pool)
         .await
         .map_err(mp_err_str)?;
         Ok(())
+    }
+
+    async fn count_users(&self) -> Result<u64, String> {
+        let count: i64 =
+            sqlx::query_scalar(r#"SELECT COUNT(*) FROM "User" WHERE "deletedAt" IS NULL"#)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(mp_err_str)?;
+        Ok(u64::try_from(count).unwrap_or(0))
     }
 }
 

@@ -18,7 +18,8 @@
 //!   workers, probes, and process system metrics (`App/API/AdminHealth.ts`);
 //! - `GET`/`POST /api/admin/log-level` and `POST /api/admin/log-level/end`:
 //!   master-admin dynamic tracing log level inspection & temporary raises
-//!   (`App/API/AdminLogLevel.ts`);
+//!   (`App/API/AdminLogLevel.ts`), each recorded in Instance Logs
+//!   ([`raised_log_level_audit`]);
 //! - `GET /api/admin/configuration`: master-admin redacted server
 //!   configuration inspection (`App/API/AdminConfiguration.ts`);
 //! - `GET`/`POST /api/admin/self-monitoring`: master-admin self-monitoring
@@ -42,12 +43,15 @@ pub mod health_findings;
 pub mod health_history;
 pub mod ingress_certificates;
 pub mod instance_changes;
+pub mod instance_health_log;
 pub mod master_admin_auth;
 pub mod migration_status;
 pub mod probe_scheduling;
+pub mod raised_log_level_audit;
 pub mod runtime_config;
 pub mod status_health;
 pub mod text;
+pub mod tls_certificates;
 pub mod version_util;
 
 use std::collections::HashMap;
@@ -147,6 +151,10 @@ pub struct HealthSettings {
     /// What this process read of its own settings as it started: the
     /// Environment configuration check reads it.
     pub runtime_config: runtime_config::RuntimeConfigFacts,
+    /// HOST, HTTP_PROTOCOL, PROVISION_SSL, SSL_CERTIFICATE_FILE and the
+    /// authorities of your own this server trusts: the TLS certificate check
+    /// reads them.
+    pub tls_certificates: tls_certificates::TlsCertificateSettings,
 }
 
 impl Default for HealthSettings {
@@ -161,6 +169,7 @@ impl Default for HealthSettings {
             app_role: String::new(),
             git_sha: None,
             runtime_config: runtime_config::RuntimeConfigFacts::default(),
+            tls_certificates: tls_certificates::TlsCertificateSettings::default(),
         }
     }
 }
@@ -189,6 +198,7 @@ impl HealthSettings {
             app_role: env.get("APP_ROLE").unwrap_or_default().to_string(),
             git_sha: env.get_non_empty("GIT_SHA"),
             runtime_config: runtime_config::RuntimeConfigFacts::from_env(env),
+            tls_certificates: tls_certificates::TlsCertificateSettings::from_env(env),
         }
     }
 }
@@ -225,7 +235,8 @@ pub fn server_health_evaluator(
         .with_runtime_config(
             settings.runtime_config.clone(),
             runtime_config::encryption_settings(env),
-        );
+        )
+        .with_tls_certificates(settings.tls_certificates.clone());
     if let Some(clickhouse) = clickhouse {
         evaluator = evaluator.with_clickhouse(clickhouse);
     }
@@ -617,7 +628,8 @@ impl AdminState {
                         .runtime_config
                         .is_encryption_secret_shipped,
                 },
-            );
+            )
+            .with_tls_certificates(self.health_settings.tls_certificates.clone());
         if let Some(ref ch) = self.clickhouse {
             eval = eval.with_clickhouse(Arc::clone(ch));
         }

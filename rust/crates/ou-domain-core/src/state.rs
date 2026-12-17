@@ -3056,6 +3056,15 @@ pub trait UserStore: Send + Sync {
     async fn get_api_key(&self, id: &str) -> Result<Option<ApiKeyRecord>, DomainError>;
     /// Inserts or updates an API key (hash-only!).
     async fn upsert_api_key(&self, key: ApiKeyRecord) -> Result<(), DomainError>;
+    /// The allow rows of the API key `api_key_id` of `project_id` - its own permissions and
+    /// its custom roles' copies alike - each a permission and its labels, lower-cased: what
+    /// taking the key, resetting it, hands its taker (Node's
+    /// `ApiKeyPermissionService.assertCallerCanTakeKey`).
+    async fn api_key_allow_rows(
+        &self,
+        api_key_id: &str,
+        project_id: &str,
+    ) -> Result<Vec<(String, Vec<String>)>, DomainError>;
     /// Fetches a user by normalized email address.
     async fn find_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, DomainError> {
         let needle = email.trim().to_ascii_lowercase();
@@ -4089,6 +4098,7 @@ struct InMemoryData {
     users: HashMap<String, UserRecord>,
     revoked_sessions: HashSet<String>,
     api_keys: HashMap<String, ApiKeyRecord>,
+    api_key_allow_rows: HashMap<String, Vec<(String, Vec<String>)>>,
     notification_channels: HashMap<(VerificationChannelKind, String), NotificationChannelRecord>,
     telegram_channels: HashMap<String, TelegramChannelRecord>,
     testable_channels: HashMap<(String, String), TestableChannelRecord>,
@@ -4244,6 +4254,23 @@ impl InMemoryCoreStore {
             .write()
             .api_keys
             .insert(key.id.to_ascii_lowercase(), key);
+    }
+
+    /// Gives the API key `api_key_id` an allow of `permission` at `labels` (none: the whole
+    /// project), as its own permission or a custom role's copy would.
+    pub fn insert_api_key_allow(&self, api_key_id: &str, permission: &str, labels: &[&str]) {
+        self.inner
+            .write()
+            .api_key_allow_rows
+            .entry(api_key_id.to_ascii_lowercase())
+            .or_default()
+            .push((
+                permission.to_string(),
+                labels
+                    .iter()
+                    .map(|label| label.to_ascii_lowercase())
+                    .collect(),
+            ));
     }
 
     /// Seeds a verifiable notification channel synchronously.
@@ -5057,6 +5084,26 @@ impl UserStore for InMemoryCoreStore {
             .api_keys
             .insert(key.id.to_ascii_lowercase(), key);
         Ok(())
+    }
+
+    async fn api_key_allow_rows(
+        &self,
+        api_key_id: &str,
+        project_id: &str,
+    ) -> Result<Vec<(String, Vec<String>)>, DomainError> {
+        let inner = self.inner.read();
+        let of_project = inner
+            .api_keys
+            .get(&api_key_id.to_ascii_lowercase())
+            .is_some_and(|key| key.project_id.eq_ignore_ascii_case(project_id));
+        if !of_project {
+            return Ok(Vec::new());
+        }
+        Ok(inner
+            .api_key_allow_rows
+            .get(&api_key_id.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_default())
     }
 
     async fn find_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, DomainError> {
@@ -7007,6 +7054,10 @@ pub struct CoreDomainState {
     /// The clouds a savings change is made in, and this OneUptime's own AWS identity
     /// (the IAM role way of connecting AWS). `None` on a server that reaches none.
     pub clouds: Option<crate::cloud_savings::clouds::Clouds>,
+    /// How a person's savings change tells the resource's owners what OneUptime could not
+    /// do - a schedule's stop it could not start again - as the step job tells them.
+    /// `None` until a deployment wires its mail.
+    pub savings_mail: Option<Arc<ou_notifications::email_service::MailService>>,
 }
 
 /// In-memory label/permission filtering for `list_custom_domains_for_parent_as_caller`.
@@ -7129,6 +7180,7 @@ impl CoreDomainState {
             )),
             client_ip: ClientIpResolver::default(),
             clouds: None,
+            savings_mail: None,
             clock,
             domain_verifier: Arc::new(InMemoryDomainVerifier::default()),
             dns_checker: Arc::new(InMemoryDnsChecker),
@@ -7282,6 +7334,7 @@ impl CoreDomainState {
             client_ip: ClientIpResolver::from_env(env),
             monitor_locks: cache,
             clouds,
+            savings_mail: None,
         }
     }
 

@@ -70,7 +70,9 @@ async fn store(
 
 async fn run_on(pool: &PgPool, statements: &[&str]) -> Result<(), sqlx::Error> {
     for statement in statements {
-        sqlx::query(sqlx::AssertSqlSafe(*statement)).execute(pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(*statement))
+            .execute(pool)
+            .await?;
     }
     Ok(())
 }
@@ -96,11 +98,20 @@ async fn feed_of(pool: &PgPool, asset_id: Uuid) -> Result<Vec<(String, String)>,
     .fetch_all(pool)
     .await?;
     rows.iter()
-        .map(|row| Ok((row.try_get("dataAssetFeedEventType")?, row.try_get("feedInfoInMarkdown")?)))
+        .map(|row| {
+            Ok((
+                row.try_get("dataAssetFeedEventType")?,
+                row.try_get("feedInfoInMarkdown")?,
+            ))
+        })
         .collect()
 }
 
-async fn asset(pool: &PgPool, store_id: Uuid, key: &str) -> Result<sqlx::postgres::PgRow, sqlx::Error> {
+async fn asset(
+    pool: &PgPool,
+    store_id: Uuid,
+    key: &str,
+) -> Result<sqlx::postgres::PgRow, sqlx::Error> {
     sqlx::query(
         r#"SELECT _id, "assetKind", "columnCount", "columns", "rowCount", "isDropped",
                   "lastChangedAt", "dataStoreName", "dataStoreKind", "schemaName", name
@@ -149,7 +160,9 @@ async fn a_postgresql_store_is_claimed_collected_and_checked_as_node_did() -> Te
     .await?;
 
     // The worker queue, as the server makes it at start-up.
-    ou_jobs::PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
     let project_id = Uuid::new_v4();
     project(&pool, project_id).await?;
     let store_id = store(&pool, project_id, "PostgreSQL", Some(customer.url())).await?;
@@ -192,7 +205,9 @@ async fn a_postgresql_store_is_claimed_collected_and_checked_as_node_did() -> Te
     ];
     expected.sort();
     assert_eq!(keys, expected);
-    assert!(jobs.iter().all(|(payload, _)| payload["jobName"] == COLLECT_STORE_JOB));
+    assert!(jobs
+        .iter()
+        .all(|(payload, _)| payload["jobName"] == COLLECT_STORE_JOB));
     let held: Option<chrono::DateTime<Utc>> = store_state(&pool, store_id)
         .await?
         .try_get("nextTableHealthCollectionAt")?;
@@ -218,14 +233,25 @@ async fn a_postgresql_store_is_claimed_collected_and_checked_as_node_did() -> Te
         .ok_or("the store was not collected")?;
     assert_eq!((first.created, first.dropped), (3, 0));
     let state = store_state(&pool, store_id).await?;
-    assert_eq!(state.try_get::<Option<String>, _>("tableHealthStatus")?.as_deref(), Some("Collected"));
-    assert_eq!(state.try_get::<Option<i32>, _>("tableHealthAssetCount")?, Some(3));
+    assert_eq!(
+        state
+            .try_get::<Option<String>, _>("tableHealthStatus")?
+            .as_deref(),
+        Some("Collected")
+    );
+    assert_eq!(
+        state.try_get::<Option<i32>, _>("tableHealthAssetCount")?,
+        Some(3)
+    );
     let target: Option<Value> = state.try_get("tableHealthTarget")?;
     assert_eq!(
         target.as_ref().and_then(|t| t["databaseName"].as_str()),
         Some(customer.name())
     );
-    assert_eq!(target.as_ref().and_then(|t| t["host"].as_str()), Some("127.0.0.1"));
+    assert_eq!(
+        target.as_ref().and_then(|t| t["host"].as_str()),
+        Some("127.0.0.1")
+    );
     let next: Option<chrono::DateTime<Utc>> = state.try_get("nextTableHealthCollectionAt")?;
     assert!(next.is_some_and(|at| at < Utc::now() + Duration::minutes(5)));
 
@@ -233,7 +259,12 @@ async fn a_postgresql_store_is_claimed_collected_and_checked_as_node_did() -> Te
     let orders_id: Uuid = orders.try_get("_id")?;
     assert_eq!(orders.try_get::<String, _>("assetKind")?, "Table");
     assert_eq!(orders.try_get::<Option<i32>, _>("columnCount")?, Some(4));
-    assert_eq!(orders.try_get::<Option<String>, _>("dataStoreName")?.as_deref(), Some("Shop database"));
+    assert_eq!(
+        orders
+            .try_get::<Option<String>, _>("dataStoreName")?
+            .as_deref(),
+        Some("Shop database")
+    );
     let columns: Value = orders.try_get("columns")?;
     assert_eq!(columns[2]["name"], "status");
     assert_eq!(columns[2]["dataType"], "text");
@@ -247,20 +278,26 @@ async fn a_postgresql_store_is_claimed_collected_and_checked_as_node_did() -> Te
             "Found table **public.orders** in Shop database, with 4 columns.".to_string()
         )]
     );
-    assert!(
-        sqlx::query(r#"SELECT 1 FROM "DataAsset" WHERE "dataStoreId" = $1 AND name = 'audit_log'"#)
-            .bind(store_id)
-            .fetch_optional(&pool)
-            .await?
-            .is_none()
-    );
+    assert!(sqlx::query(
+        r#"SELECT 1 FROM "DataAsset" WHERE "dataStoreId" = $1 AND name = 'audit_log'"#
+    )
+    .bind(store_id)
+    .fetch_optional(&pool)
+    .await?
+    .is_none());
     // The metrics of a table: what is known, never a zero for what is not.
     let names = metric_names_of(&writer, "public.orders");
-    assert!(names.contains(&"oneuptime.data.table.row_count".to_string()), "{names:?}");
+    assert!(
+        names.contains(&"oneuptime.data.table.row_count".to_string()),
+        "{names:?}"
+    );
     assert!(names.contains(&"oneuptime.data.table.schema_changes".to_string()));
     assert!(!names.contains(&"oneuptime.data.table.seconds_since_change".to_string()));
-    assert!(writer.rows().iter().all(|row| row["primaryEntityType"] == "DataStore"
-        && row["primaryEntityId"] == store_id.to_string()));
+    assert!(writer
+        .rows()
+        .iter()
+        .all(|row| row["primaryEntityType"] == "DataStore"
+            && row["primaryEntityId"] == store_id.to_string()));
     // The view's lineage: it reads both tables.
     let lineage: Vec<(Option<Uuid>, String)> = sqlx::query_as(
         r#"SELECT "upstreamDataAssetId", source FROM "DataAssetLineage"
@@ -270,8 +307,12 @@ async fn a_postgresql_store_is_claimed_collected_and_checked_as_node_did() -> Te
     .fetch_all(&pool)
     .await?;
     assert_eq!(lineage.len(), 2);
-    assert!(lineage.iter().all(|(_, source)| source == "View Definition"));
-    assert!(lineage.iter().any(|(upstream, _)| *upstream == Some(orders_id)));
+    assert!(lineage
+        .iter()
+        .all(|(_, source)| source == "View Definition"));
+    assert!(lineage
+        .iter()
+        .any(|(upstream, _)| *upstream == Some(orders_id)));
 
     // A check due on the table, one on a column gone, and the table's freshness column.
     let null_check = Uuid::new_v4();
@@ -329,7 +370,9 @@ async fn a_postgresql_store_is_claimed_collected_and_checked_as_node_did() -> Te
     assert_eq!(ran.1.as_deref(), Some("25"));
     assert_eq!(ran.2, Some(1));
     // Hourly by default, a minute's slack keeping it on the five-minute tick.
-    assert!(ran.3.is_some_and(|at| at > Utc::now() + Duration::minutes(55)));
+    assert!(ran
+        .3
+        .is_some_and(|at| at > Utc::now() + Duration::minutes(55)));
     let broken: (Option<String>, Option<String>) = sqlx::query_as(
         r#"SELECT "lastRunStatus", "lastRunMessage" FROM "DataCheck" WHERE _id = $1"#,
     )
@@ -345,8 +388,14 @@ async fn a_postgresql_store_is_claimed_collected_and_checked_as_node_did() -> Te
         .collect();
     assert_eq!(check_rows.len(), 1);
     assert_eq!(check_rows[0]["value"], 25);
-    assert_eq!(check_rows[0]["attributes"]["oneuptime.data.check.id"], null_check.to_string());
-    assert_eq!(check_rows[0]["attributes"]["oneuptime.data.table.key"], "public.orders");
+    assert_eq!(
+        check_rows[0]["attributes"]["oneuptime.data.check.id"],
+        null_check.to_string()
+    );
+    assert_eq!(
+        check_rows[0]["attributes"]["oneuptime.data.table.key"],
+        "public.orders"
+    );
 
     // The freshness column says when the table's data last changed, to the second.
     let orders = asset(&pool, store_id, "public.orders").await?;
@@ -357,10 +406,13 @@ async fn a_postgresql_store_is_claimed_collected_and_checked_as_node_did() -> Te
         "{changed:?}"
     );
     let feed = feed_of(&pool, orders_id).await?;
-    assert!(feed.contains(&(
-        "ColumnAdded".to_string(),
-        "Column **email** (`text`) was added.".to_string()
-    )), "{feed:?}");
+    assert!(
+        feed.contains(&(
+            "ColumnAdded".to_string(),
+            "Column **email** (`text`) was added.".to_string()
+        )),
+        "{feed:?}"
+    );
     let customers = asset(&pool, store_id, "public.customers").await?;
     assert!(customers.try_get::<bool, _>("isDropped")?);
     assert!(feed_of(&pool, customers.try_get("_id")?).await?.contains(&(
@@ -377,7 +429,9 @@ async fn a_postgresql_store_is_claimed_collected_and_checked_as_node_did() -> Te
     .await?;
     assert_eq!(edges, vec![Some(orders_id)]);
     // The new column's name says it holds personal data: Data Security is told on the store.
-    let personal: Option<Value> = store_state(&pool, store_id).await?.try_get("newPersonalDataColumns")?;
+    let personal: Option<Value> = store_state(&pool, store_id)
+        .await?
+        .try_get("newPersonalDataColumns")?;
     assert_eq!(
         personal.as_ref().and_then(|p| p[0]["column"].as_str()),
         Some("public.orders.email")
@@ -386,22 +440,34 @@ async fn a_postgresql_store_is_claimed_collected_and_checked_as_node_did() -> Te
     // A store of a kind this server does not read says so, and is tried again later.
     assert!(collect_store(&ctx, project_id, snowflake).await?.is_none());
     let state = store_state(&pool, snowflake).await?;
-    assert_eq!(state.try_get::<Option<String>, _>("tableHealthStatus")?.as_deref(), Some("Failed"));
+    assert_eq!(
+        state
+            .try_get::<Option<String>, _>("tableHealthStatus")?
+            .as_deref(),
+        Some("Failed")
+    );
     assert_eq!(
         state.try_get::<Option<String>, _>("tableHealthMessage")?.as_deref(),
         Some("OneUptime does not collect Snowflake stores on this server yet: it collects PostgreSQL, MySQL and MariaDB databases.")
     );
     // A probe's store is its probe's.
-    assert!(collect_store(&ctx, project_id, probe_store).await?.is_none());
+    assert!(collect_store(&ctx, project_id, probe_store)
+        .await?
+        .is_none());
     assert_eq!(
-        store_state(&pool, probe_store).await?.try_get::<Option<String>, _>("tableHealthStatus")?,
+        store_state(&pool, probe_store)
+            .await?
+            .try_get::<Option<String>, _>("tableHealthStatus")?,
         None
     );
     // A store with no connection string says so.
     let empty = store(&pool, project_id, "PostgreSQL", None).await?;
     assert!(collect_store(&ctx, project_id, empty).await?.is_none());
     assert_eq!(
-        store_state(&pool, empty).await?.try_get::<Option<String>, _>("tableHealthMessage")?.as_deref(),
+        store_state(&pool, empty)
+            .await?
+            .try_get::<Option<String>, _>("tableHealthMessage")?
+            .as_deref(),
         Some(NO_CONNECTION_STRING)
     );
     Ok(())
@@ -437,9 +503,16 @@ async fn a_store_on_the_loopback_is_refused_and_its_password_never_said() -> Tes
     };
     assert!(collect_store(&ctx, project_id, store_id).await?.is_none());
     let state = store_state(&pool, store_id).await?;
-    assert_eq!(state.try_get::<Option<String>, _>("tableHealthStatus")?.as_deref(), Some("Failed"));
     assert_eq!(
-        state.try_get::<Option<String>, _>("tableHealthMessage")?.as_deref(),
+        state
+            .try_get::<Option<String>, _>("tableHealthStatus")?
+            .as_deref(),
+        Some("Failed")
+    );
+    assert_eq!(
+        state
+            .try_get::<Option<String>, _>("tableHealthMessage")?
+            .as_deref(),
         Some("Database host 127.0.0.1 is not allowed: loopback address.")
     );
     assert!(writer.rows().is_empty());
@@ -452,9 +525,21 @@ async fn a_store_on_the_loopback_is_refused_and_its_password_never_said() -> Tes
         Some("postgres://reader:hunter2-secret@127.0.0.1:1/shop"),
     )
     .await?;
-    let open = CollectionContext { guard: &ThisMachine, ..ctx };
-    assert!(collect_store(&open, project_id, unreachable).await?.is_none());
-    let message: Option<String> = store_state(&pool, unreachable).await?.try_get("tableHealthMessage")?;
-    assert!(message.as_deref().is_some_and(|m| !m.is_empty() && !m.contains("hunter2")), "{message:?}");
+    let open = CollectionContext {
+        guard: &ThisMachine,
+        ..ctx
+    };
+    assert!(collect_store(&open, project_id, unreachable)
+        .await?
+        .is_none());
+    let message: Option<String> = store_state(&pool, unreachable)
+        .await?
+        .try_get("tableHealthMessage")?;
+    assert!(
+        message
+            .as_deref()
+            .is_some_and(|m| !m.is_empty() && !m.contains("hunter2")),
+        "{message:?}"
+    );
     Ok(())
 }

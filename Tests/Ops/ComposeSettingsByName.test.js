@@ -84,9 +84,7 @@ const NOT_IN_COMPOSE_APP_NAMES = new Set([
   // Legacy Node.js heap/telemetry/profiling toggles & TestServer/ClamAV/E2E-only vars.
   "APP_NODE_MAX_HEAP_MB",
   "DISABLE_TELEMETRY_FOR_APP",
-  "DISABLE_TELEMETRY_FOR_TEST_SERVER",
   "ENABLE_PROFILING_FOR_APP",
-  "ENABLE_PROFILING_FOR_TEST_SERVER",
   "OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY",
   "TEST_SERVER_PORT",
   "CLAMAV_PRIVATE_MIRROR",
@@ -112,7 +110,6 @@ const NOT_IN_COMPOSE_APP_NAMES = new Set([
   "GOOGLE_CLOUD_MARKETPLACE_ACCESS_TOKEN",
   "GOOGLE_CLOUD_MARKETPLACE_JWKS_URL",
   "GOOGLE_CLOUD_MARKETPLACE_PUSH_AUDIENCE",
-  "TZDIR",
   "WHATSAPP_META_APP_SECRET",
   "WHATSAPP_META_WEBHOOK_VERIFY_TOKEN",
   "ACME_EMAIL",
@@ -277,7 +274,7 @@ describe("every setting the server reads reaches the app container on Docker Com
 
 describe(`the ${BY_NAME_BLOCK} block`, () => {
   test("is merged into the app's environment, and into no other service's", () => {
-    expect(BY_NAME.length).toBeGreaterThan(300);
+    expect(BY_NAME.length).toBeGreaterThan(250);
     expect(BASE_TEXT).toContain(
       "      <<: [*common-runtime-variables, *settings-by-name]\n",
     );

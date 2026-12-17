@@ -1236,6 +1236,35 @@ const READ_INCIDENT: &str = r#"SELECT "projectId", "postmortemNote" FROM "Incide
 /// Updates `Incident.postmortemNote` during write-back (`WriteSource.PostmortemEditor`).
 const UPDATE_INCIDENT_POSTMORTEM_NOTE: &str = r#"UPDATE "Incident" SET "postmortemNote" = $2, "updatedAt" = now(), "lastModifiedAt" = now(), "lastModifiedByUserId" = COALESCE($3::uuid, "lastModifiedByUserId"), "version" = "version" + 1 WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
 
+/// Reads, with the incident's note, what the write-back's update compares the postmortem with
+/// before it writes (`recordStoredValuesBeforeUpdate`): whether the status page is to show it,
+/// and where its subscriber notification stands.
+const READ_INCIDENT_POSTMORTEM: &str = r#"SELECT "projectId", "postmortemNote", "showPostmortemOnStatusPage", "subscriberNotificationStatusOnPostmortemPublished" FROM "Incident" WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
+
+/// Puts the postmortem's subscriber notification back to Pending for
+/// `Incident:SendPostmortemNotificationToSubscribers`, only while it still stands at `$2`
+/// (`IncidentService.setPostmortemNotificationPending`: a hook-free compare-and-set, a null
+/// matched as null).
+const QUEUE_POSTMORTEM_NOTIFICATION: &str = r#"UPDATE "Incident" SET "subscriberNotificationStatusOnPostmortemPublished" = 'Pending', "subscriberNotificationStatusMessageOnPostmortemPublished" = $3, "updatedAt" = now() WHERE "_id" = $1 AND "deletedAt" IS NULL AND "subscriberNotificationStatusOnPostmortemPublished" IS NOT DISTINCT FROM $2"#;
+
+/// What the postmortem's notification says while it waits for the job
+/// (`IncidentPostmortemPublication.queuedMessage`).
+pub const POSTMORTEM_QUEUED_MESSAGE: &str =
+    "Postmortem published. Subscribers will be notified shortly.";
+
+/// Whether the status page shows a postmortem whose Publish on Status Page switch is `show`
+/// and whose note is `note`: switched on, with a note that says something
+/// (`IncidentPostmortemPublication.isPublished`).
+fn is_postmortem_published(show: bool, note: &str) -> bool {
+    show && !note.trim().is_empty()
+}
+
+/// Whether a notification is on its way already: waiting for the job, or being sent
+/// (`IncidentPostmortemPublication.isOnItsWay`).
+fn is_notification_on_its_way(status: Option<&str>) -> bool {
+    matches!(status, Some("Pending" | "InProgress"))
+}
+
 /// Reads an incident's number fields for composing its postmortem feed entry.
 const READ_INCIDENT_NUMBER: &str = r#"SELECT "incidentNumber", "incidentNumberWithPrefix" FROM "Incident" WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
 
@@ -1788,12 +1817,15 @@ impl PostmortemDocumentStore for PgPostmortemDocumentStore {
             });
         }
 
-        let incident: Option<(Uuid, Option<String>)> = sqlx::query_as(READ_INCIDENT)
-            .bind(incident_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(failed)?;
-        let Some((_inc_project_id, incident_note_opt)) = incident else {
+        let incident: Option<(Uuid, Option<String>, bool, Option<String>)> =
+            sqlx::query_as(READ_INCIDENT_POSTMORTEM)
+                .bind(incident_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(failed)?;
+        let Some((_inc_project_id, incident_note_opt, show_on_status_page, notification_status)) =
+            incident
+        else {
             tx.commit().await.map_err(failed)?;
             return Ok(PostmortemWriteBack {
                 project_id: Some(project_id_str),
@@ -1829,6 +1861,28 @@ impl PostmortemDocumentStore for PgPostmortemDocumentStore {
                 .execute(&mut *tx)
                 .await
                 .map_err(failed)?;
+
+            // A note written into a postmortem that is switched on but had nothing to show
+            // publishes it: its subscribers are told, as when the API writes it
+            // (`IncidentService.applyPostmortemUpdate`). A notification on its way already is
+            // left to go, unless the run holding it skipped it meanwhile, as not shown yet.
+            if !is_postmortem_published(show_on_status_page, &incident_note)
+                && is_postmortem_published(show_on_status_page, &markdown)
+            {
+                let expected_status = if is_notification_on_its_way(notification_status.as_deref())
+                {
+                    Some("Skipped")
+                } else {
+                    notification_status.as_deref()
+                };
+                sqlx::query(QUEUE_POSTMORTEM_NOTIFICATION)
+                    .bind(incident_id)
+                    .bind(expected_status)
+                    .bind(POSTMORTEM_QUEUED_MESSAGE)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(failed)?;
+            }
         }
 
         let next_started_markdown = if merged.is_some() && document.editing_started_at.is_some() {

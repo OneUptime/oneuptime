@@ -100,7 +100,11 @@ pub fn quote_identifier(engine: &str, name: &str) -> Result<String, String> {
 }
 
 /// `tableReference`: MySQL's schema is its database; the session's database is the store's.
-pub fn table_reference(engine: &str, schema_name: &str, table_name: &str) -> Result<String, String> {
+pub fn table_reference(
+    engine: &str,
+    schema_name: &str,
+    table_name: &str,
+) -> Result<String, String> {
     if schema_name.is_empty() {
         quote_identifier(engine, table_name)
     } else {
@@ -170,7 +174,11 @@ fn require_column(target: &DataCheckTarget) -> Result<&str, String> {
 }
 
 /// The rows an Invalid Percent or a Format Mismatch Percent check counts.
-fn violation(engine: &str, target: &DataCheckTarget, params: &mut Vec<String>) -> Result<String, String> {
+fn violation(
+    engine: &str,
+    target: &DataCheckTarget,
+    params: &mut Vec<String>,
+) -> Result<String, String> {
     let column = quote_identifier(engine, require_column(target)?)?;
     if target.check_type == INVALID_PERCENT {
         let values: Vec<&String> = target
@@ -195,7 +203,10 @@ fn violation(engine: &str, target: &DataCheckTarget, params: &mut Vec<String>) -
             placeholders.join(", ")
         ));
     }
-    let pattern = utf16_prefix(target.pattern.as_deref().unwrap_or_default(), MAX_PATTERN_LENGTH);
+    let pattern = utf16_prefix(
+        target.pattern.as_deref().unwrap_or_default(),
+        MAX_PATTERN_LENGTH,
+    );
     if pattern.is_empty() {
         return refuse("A Format Mismatch Percent check needs a pattern.");
     }
@@ -263,7 +274,11 @@ fn sample_of(engine: &str, table: &str, percent: Option<f64>) -> Sample {
 }
 
 /// A value of the check's own: one aggregate over the table's rows.
-fn value_expression(engine: &str, target: &DataCheckTarget, params: &mut Vec<String>) -> Result<String, String> {
+fn value_expression(
+    engine: &str,
+    target: &DataCheckTarget,
+    params: &mut Vec<String>,
+) -> Result<String, String> {
     if target.check_type == ROW_COUNT {
         return Ok("COUNT(*)".to_string());
     }
@@ -289,7 +304,11 @@ fn value_expression(engine: &str, target: &DataCheckTarget, params: &mut Vec<Str
 }
 
 /// The rows of an Orphan Count check: a value with no row to refer to.
-fn orphans_of(engine: &str, target: &DataCheckTarget, table: &str) -> Result<(String, String), String> {
+fn orphans_of(
+    engine: &str,
+    target: &DataCheckTarget,
+    table: &str,
+) -> Result<(String, String), String> {
     let column = quote_identifier(engine, require_column(target)?)?;
     let (Some(reference_table), Some(reference_column)) = (
         non_empty(&target.reference_table_name),
@@ -321,8 +340,16 @@ fn orphans_of(engine: &str, target: &DataCheckTarget, table: &str) -> Result<(St
     })
 }
 
-fn with_segments(engine: &str, value: &str, from: &str, where_clause: Option<&str>, segment: &str) -> String {
-    let where_text = where_clause.map(|w| format!(" WHERE {w}")).unwrap_or_default();
+fn with_segments(
+    engine: &str,
+    value: &str,
+    from: &str,
+    where_clause: Option<&str>,
+    segment: &str,
+) -> String {
+    let where_text = where_clause
+        .map(|w| format!(" WHERE {w}"))
+        .unwrap_or_default();
     let segment_text = as_text(engine, segment);
     match engine {
         "sqlserver" => format!("SELECT TOP {MAX_SEGMENTS_PER_CHECK} {segment_text} AS segment, {value} AS value FROM {from}{where_text} GROUP BY {segment} ORDER BY COUNT(*) DESC"),
@@ -363,7 +390,10 @@ fn custom_query(target: &DataCheckTarget) -> Result<String, String> {
 }
 
 /// `buildDataCheckStatement`: the one statement a check runs on `engine`.
-pub fn build_data_check_statement(engine: &str, target: &DataCheckTarget) -> Result<DataCheckStatement, String> {
+pub fn build_data_check_statement(
+    engine: &str,
+    target: &DataCheckTarget,
+) -> Result<DataCheckStatement, String> {
     if engine == "mongodb" {
         return refuse("MongoDB checks are aggregation pipelines this server does not build yet.");
     }
@@ -405,7 +435,13 @@ pub fn build_data_check_statement(engine: &str, target: &DataCheckTarget) -> Res
         let (from, where_clause) = orphans_of(engine, target, &table)?;
         if let Some(segment) = segment {
             return Ok(DataCheckStatement {
-                sql: with_segments(engine, "COUNT(*)", &from, Some(&where_clause), &format!("checked.{segment}")),
+                sql: with_segments(
+                    engine,
+                    "COUNT(*)",
+                    &from,
+                    Some(&where_clause),
+                    &format!("checked.{segment}"),
+                ),
                 params,
                 is_segmented: true,
             });
@@ -431,24 +467,41 @@ pub fn build_data_check_statement(engine: &str, target: &DataCheckTarget) -> Res
     );
     if let Some(segment) = segment {
         return Ok(DataCheckStatement {
-            sql: with_segments(engine, &value, &sample.from, sample.where_clause.as_deref(), &segment),
+            sql: with_segments(
+                engine,
+                &value,
+                &sample.from,
+                sample.where_clause.as_deref(),
+                &segment,
+            ),
             params,
             is_segmented: true,
         });
     }
-    let where_text = sample.where_clause.map(|w| format!(" WHERE {w}")).unwrap_or_default();
+    let where_text = sample
+        .where_clause
+        .map(|w| format!(" WHERE {w}"))
+        .unwrap_or_default();
     Ok(DataCheckStatement {
-        sql: format!("SELECT {value} AS {} FROM {}{where_text}", value_alias(engine), sample.from),
+        sql: format!(
+            "SELECT {value} AS {} FROM {}{where_text}",
+            value_alias(engine),
+            sample.from
+        ),
         params,
         is_segmented: false,
     })
 }
 
 fn limited(engine: &str, select: &str, from: &str, where_clause: Option<&str>) -> String {
-    let where_text = where_clause.map(|w| format!(" WHERE {w}")).unwrap_or_default();
+    let where_text = where_clause
+        .map(|w| format!(" WHERE {w}"))
+        .unwrap_or_default();
     match engine {
         "sqlserver" => format!("SELECT TOP {MAX_FAILING_ROWS} {select} FROM {from}{where_text}"),
-        "oracle" => format!("SELECT {select} FROM {from}{where_text} FETCH FIRST {MAX_FAILING_ROWS} ROWS ONLY"),
+        "oracle" => format!(
+            "SELECT {select} FROM {from}{where_text} FETCH FIRST {MAX_FAILING_ROWS} ROWS ONLY"
+        ),
         _ => format!("SELECT {select} FROM {from}{where_text} LIMIT {MAX_FAILING_ROWS}"),
     }
 }
@@ -471,7 +524,11 @@ pub fn build_data_check_sample_statement(
             limited(
                 engine,
                 "*",
-                &format!("({}){}", custom_query(target)?, alias_of(engine, "oneuptime_check")),
+                &format!(
+                    "({}){}",
+                    custom_query(target)?,
+                    alias_of(engine, "oneuptime_check")
+                ),
                 None,
             ),
             params,
@@ -482,12 +539,20 @@ pub fn build_data_check_sample_statement(
     if target.check_type == ORPHAN_COUNT {
         let (from, where_clause) = orphans_of(engine, target, &table)?;
         return Ok(Some((
-            limited(engine, &format!("checked.{column}"), &from, Some(&where_clause)),
+            limited(
+                engine,
+                &format!("checked.{column}"),
+                &from,
+                Some(&where_clause),
+            ),
             params,
         )));
     }
     let where_clause = violation(engine, target, &mut params)?;
-    Ok(Some((limited(engine, &column, &table, Some(&where_clause)), params)))
+    Ok(Some((
+        limited(engine, &column, &table, Some(&where_clause)),
+        params,
+    )))
 }
 
 /// `buildFreshnessStatement`: the newest value of a table's freshness column.
@@ -498,9 +563,15 @@ pub fn build_freshness_statement(
     column_name: &str,
 ) -> Result<String, String> {
     if engine == "mongodb" {
-        return refuse("MongoDB freshness reads are aggregation pipelines this server does not build yet.");
+        return refuse(
+            "MongoDB freshness reads are aggregation pipelines this server does not build yet.",
+        );
     }
-    let engine = if engine == "dataverse" { "sqlserver" } else { engine };
+    let engine = if engine == "dataverse" {
+        "sqlserver"
+    } else {
+        engine
+    };
     Ok(format!(
         "SELECT MAX({}) AS {} FROM {}",
         quote_identifier(engine, column_name)?,
@@ -606,7 +677,10 @@ mod tests {
                 vec!["paid".to_string()]
             ))
         );
-        assert_eq!(build_data_check_sample_statement("postgresql", &target(ROW_COUNT))?, None);
+        assert_eq!(
+            build_data_check_sample_statement("postgresql", &target(ROW_COUNT))?,
+            None
+        );
         assert_eq!(
             build_freshness_statement("mysql", "", "orders", "updated_at")?,
             "SELECT MAX(`updated_at`) AS value FROM `orders`"

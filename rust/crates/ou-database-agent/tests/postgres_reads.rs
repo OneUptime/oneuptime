@@ -41,7 +41,11 @@ async fn values_of(
     let statement = build_check_statement(DatabaseAgentEngine::Postgresql, check, true)?;
     let params: Vec<Param> = statement.params.iter().cloned().map(Param::Text).collect();
     let rows = session.rows(&statement.sql, &params).await?;
-    Ok(read_check_rows(&check.check_type, statement.is_segmented, &rows))
+    Ok(read_check_rows(
+        &check.check_type,
+        statement.is_segmented,
+        &rows,
+    ))
 }
 
 #[tokio::test]
@@ -96,7 +100,10 @@ async fn a_postgresql_database_is_read_as_node_read_it() -> TestResult {
         .collect();
     assert_eq!(columns[0], ("id", "integer", false));
     assert_eq!(columns[3], ("amount", "numeric(10,2)", true));
-    assert_eq!(by_name("paid_orders").map(|t| t.kind.as_str()), Some(asset_kind::VIEW));
+    assert_eq!(
+        by_name("paid_orders").map(|t| t.kind.as_str()),
+        Some(asset_kind::VIEW)
+    );
     assert_eq!(
         by_name("events").map(|t| t.kind.as_str()),
         Some(asset_kind::PARTITIONED_TABLE)
@@ -122,11 +129,17 @@ async fn a_postgresql_database_is_read_as_node_read_it() -> TestResult {
     // format mismatch with its pattern bound, and a person's own query.
     assert_eq!(
         values_of(&mut session, &check("Null Percent", Some("status"))).await?,
-        vec![CheckValue { segment: None, value: 25.0 }]
+        vec![CheckValue {
+            segment: None,
+            value: 25.0
+        }]
     );
     assert_eq!(
         values_of(&mut session, &check("Sum", Some("amount"))).await?,
-        vec![CheckValue { segment: None, value: 35.75 }]
+        vec![CheckValue {
+            segment: None,
+            value: 35.75
+        }]
     );
     let mut by_region = check("Row Count", None);
     by_region.segment_column = Some("region".to_string());
@@ -136,9 +149,18 @@ async fn a_postgresql_database_is_read_as_node_read_it() -> TestResult {
     assert_eq!(
         regions,
         vec![
-            CheckValue { segment: Some("(empty)".to_string()), value: 1.0 },
-            CheckValue { segment: Some("eu".to_string()), value: 2.0 },
-            CheckValue { segment: Some("us".to_string()), value: 1.0 },
+            CheckValue {
+                segment: Some("(empty)".to_string()),
+                value: 1.0
+            },
+            CheckValue {
+                segment: Some("eu".to_string()),
+                value: 2.0
+            },
+            CheckValue {
+                segment: Some("us".to_string()),
+                value: 1.0
+            },
         ]
     );
     let mut orphans = check("Orphan Count", Some("customer_id"));
@@ -147,18 +169,27 @@ async fn a_postgresql_database_is_read_as_node_read_it() -> TestResult {
     orphans.reference_column_name = Some("id".to_string());
     assert_eq!(
         values_of(&mut session, &orphans).await?,
-        vec![CheckValue { segment: None, value: 1.0 }]
+        vec![CheckValue {
+            segment: None,
+            value: 1.0
+        }]
     );
     let mut format = check("Format Mismatch Percent", Some("status"));
     format.pattern = Some("^(paid|open)$".to_string());
     let mismatched = values_of(&mut session, &format).await?;
     assert_eq!(mismatched.len(), 1);
-    assert!((mismatched[0].value - 100.0 / 3.0).abs() < 1e-9, "{mismatched:?}");
+    assert!(
+        (mismatched[0].value - 100.0 / 3.0).abs() < 1e-9,
+        "{mismatched:?}"
+    );
     let mut custom = check("Custom SQL", None);
     custom.custom_sql = Some("SELECT 'all' AS label, COUNT(*) AS n FROM orders".to_string());
     assert_eq!(
         values_of(&mut session, &custom).await?,
-        vec![CheckValue { segment: None, value: 4.0 }]
+        vec![CheckValue {
+            segment: None,
+            value: 4.0
+        }]
     );
 
     // A freshness column: its newest value.

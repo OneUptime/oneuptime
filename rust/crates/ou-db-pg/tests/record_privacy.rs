@@ -755,12 +755,93 @@ async fn creates_and_deletes(service: &PgService, people: &People) -> TestResult
     Ok(())
 }
 
+/// What a write would do, asked of its checks without making it (`find_one_updatable_by_id`,
+/// `find_one_deletable_by_id`, `check_caller_may_create`, as a record's page asks), is what the
+/// write then does, for every person: each change, delete and create asked first, then made.
+async fn asked_without_writing(service: &PgService, people: &People) -> TestResult {
+    let everyone = [
+        ("admin", &people.admin),
+        ("named", &people.named),
+        ("teammate", &people.teammate),
+        ("invited", &people.invited),
+        ("outsider", &people.outsider),
+        ("editor", &people.editor),
+        ("labelled", &people.labelled),
+        ("limited", &people.limited),
+        ("blind", &people.blind),
+    ];
+    let incidents = table("Incident")?;
+    let notes = table("IncidentInternalNote")?;
+    let mut select = Map::new();
+    select.insert("_id".to_string(), json!(true));
+    let mut root = InteractionProps::root();
+    root.ignore_hooks = true;
+    let mut made = (0, 0, 0);
+    for (who, props) in everyone {
+        for incident in [PUBLIC, PRIVATE] {
+            let id = uuid::Uuid::parse_str(incident)?;
+            let asked = service
+                .find_one_updatable_by_id(incidents, id, &select, props)
+                .await;
+            let renamed = row(json!({ "title": format!("Renamed by {who}") }));
+            let written = service
+                .update_one_by_id(incidents, id, renamed, None, props)
+                .await;
+            let is_written = matches!(written, Ok(n) if n > 0);
+            assert_eq!(
+                matches!(asked, Ok(Some(_))),
+                is_written,
+                "{who} changing incident {incident}: asked {asked:?}, wrote {written:?}"
+            );
+            made.0 += usize::from(is_written);
+
+            let note = row(json!({ "projectId": PROJECT, "incidentId": incident, "note": who }));
+            let asked = service
+                .check_caller_may_create(notes, note.clone(), props)
+                .await;
+            let created = service.create(notes, note, props, Vec::new()).await;
+            assert_eq!(
+                asked.is_ok(),
+                created.is_ok(),
+                "{who} adding a note to incident {incident}: asked {asked:?}, made {:?}",
+                created.map(|_| ())
+            );
+            made.1 += usize::from(asked.is_ok());
+
+            let theirs =
+                row(json!({ "projectId": PROJECT, "incidentId": incident, "note": "Old" }));
+            let note = service
+                .create(notes, theirs, &root, Vec::new())
+                .await?
+                .record;
+            let id = uuid::Uuid::parse_str(note["_id"].as_str().ok_or("the note's _id")?)?;
+            let asked = service
+                .find_one_deletable_by_id(notes, id, &select, props)
+                .await;
+            let deleted = service.delete_one_by_id(notes, id, false, props).await;
+            let is_deleted = matches!(deleted, Ok(n) if n > 0);
+            assert_eq!(
+                matches!(asked, Ok(Some(_))),
+                is_deleted,
+                "{who} deleting a note on incident {incident}: asked {asked:?}, deleted {deleted:?}"
+            );
+            made.2 += usize::from(is_deleted);
+        }
+    }
+    // Some of each were made, and some refused: the answers were weighed both ways.
+    for count in [made.0, made.1, made.2] {
+        assert!(count > 0 && count < 2 * everyone.len(), "{made:?}");
+    }
+    Ok(())
+}
+
 async fn scenario(service: &PgService) -> TestResult {
     seed(service).await?;
     let people = people();
     reads_and_counts(service, &people).await?;
     updates_and_deletes(service, &people).await?;
-    creates_and_deletes(service, &people).await
+    creates_and_deletes(service, &people).await?;
+    asked_without_writing(service, &people).await
 }
 
 #[tokio::test]

@@ -1673,6 +1673,21 @@ fn parse_record_channels(val: Option<&Value>) -> Vec<WorkspaceRecordChannel> {
                     .collect()
             })
             .unwrap_or_default();
+        // A channel stored before a channel kept several rules names its one rule
+        // (`NotificationRuleWorkspaceChannelUtil.isChannelOfRule` reads both).
+        if let Some(rule_id) = item
+            .get("notificationRuleId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+        {
+            if !ch
+                .notification_rule_ids
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(rule_id))
+            {
+                ch.notification_rule_ids.insert(0, rule_id.to_owned());
+            }
+        }
         out.push(ch);
     }
     out
@@ -1710,24 +1725,233 @@ fn rule_string_list(rule: &Value, keys: &[&str]) -> Vec<String> {
     Vec::new()
 }
 
+/// Whether a message of `kinds` goes wherever the record's messages go, whatever the rules
+/// chose (Node's `NotificationRuleUpdates.isPostedEverywhere`): one that says nothing of its
+/// kind, and one of a kind every rule posts (`ALWAYS_POSTED_UPDATE_KINDS`: `Created`,
+/// `VideoCallStarted`).
+fn is_posted_everywhere(kinds: Option<&[WorkspaceUpdateKind]>) -> bool {
+    kinds.is_none_or(|kinds| {
+        kinds.is_empty()
+            || kinds.iter().any(|kind| {
+                matches!(
+                    kind,
+                    WorkspaceUpdateKind::Created | WorkspaceUpdateKind::VideoCallStarted
+                )
+            })
+    })
+}
+
+/// Whether `rule` posts a message of `wanted` (Node's `NotificationRuleUpdates.wantsUpdate`):
+/// one posted everywhere ([`is_posted_everywhere`]), or one of the updates the rule chose on
+/// its Updates step (`updatesToPost`). A rule with no list - saved before rules chose, or set
+/// to every update - posts every update.
 fn rule_wants_update_kind(rule: &Value, wanted: Option<&[WorkspaceUpdateKind]>) -> bool {
-    let Some(kinds) = wanted else {
+    let Some(kinds) = wanted.filter(|_| !is_posted_everywhere(wanted)) else {
         return true;
     };
-    if kinds.contains(&WorkspaceUpdateKind::Created)
-        || kinds.contains(&WorkspaceUpdateKind::VideoCallStarted)
-    {
+    let Some(chosen) = rule.get("updatesToPost").and_then(Value::as_array) else {
+        return true;
+    };
+    kinds
+        .iter()
+        .any(|kind| chosen.iter().any(|c| c.as_str() == Some(kind.as_str())))
+}
+
+/// Whether `rule` mentions the person who comes on call in its hand-off lines (Node's
+/// `NotificationRuleUpdates.isMentioningWhoIsOnCall`): only when it says so, and only while
+/// it posts who is on call now.
+fn rule_mentions_who_is_on_call(rule: &Value) -> bool {
+    rule.get("shouldMentionWhoIsOnCall")
+        .and_then(Value::as_bool)
+        == Some(true)
+        && rule_wants_update_kind(rule, Some(&[WorkspaceUpdateKind::OnCallNow]))
+}
+
+/// A rule test a destination's rule must also pass (Node's `onlyWhereRule`).
+type RuleTest = fn(&Value) -> bool;
+
+/// Whether a message of `kinds` is posted in `channel`, a channel OneUptime opened for the
+/// record (Node's `NotificationRuleUpdates.isWantedInChannel`): when one of the rules it was
+/// opened for wants it (and passes `only_where_rule`). A channel stored before its rules were
+/// recorded, or whose every rule was deleted since, has no rule left to ask, and gets every
+/// message - but none that only a rule's own test lets through.
+fn record_channel_wants(
+    channel: &WorkspaceRecordChannel,
+    rules: &[LoadedWorkspaceRule],
+    kinds: Option<&[WorkspaceUpdateKind]>,
+    only_where_rule: Option<RuleTest>,
+) -> bool {
+    if only_where_rule.is_none() && is_posted_everywhere(kinds) {
         return true;
     }
-    let configured = rule_string_list(rule, &["updateKinds", "enabledUpdateKinds"]);
-    if configured.is_empty() {
-        return true;
+    let mut rules_of_channel = rules
+        .iter()
+        .filter(|loaded| {
+            loaded.workspace_type == channel.workspace_type
+                && channel
+                    .notification_rule_ids
+                    .iter()
+                    .any(|id| id.eq_ignore_ascii_case(&loaded.id))
+        })
+        .peekable();
+    if rules_of_channel.peek().is_none() {
+        return only_where_rule.is_none();
     }
-    kinds.iter().any(|k| {
-        configured
-            .iter()
-            .any(|c| c.eq_ignore_ascii_case(k.as_str()))
+    rules_of_channel.any(|loaded| {
+        rule_wants_update_kind(&loaded.rule, kinds)
+            && only_where_rule.is_none_or(|test| test(&loaded.rule))
     })
+}
+
+/// A place a message goes (Node's `WorkspaceMessagePayload`): its workspace, the channel or
+/// chat it is posted in, the channel's name, a Microsoft Teams channel's team, and whether it
+/// is a Microsoft Teams chat.
+type Destination = (WorkspaceType, String, Option<String>, Option<String>, bool);
+
+/// Every place a message of `kinds` about a record goes (Node's
+/// `WorkspaceNotificationRuleService.getMessageDestinations`): the channels OneUptime opened
+/// for the record that a rule they were opened for wants it in ([`record_channel_wants`]),
+/// and - unless `only_record_channels` - the existing channels and chats named by the record's
+/// matching rules that want it ([`rule_wants_update_kind`]). A channel two rules name gets
+/// the message when either wants it, once. With `only_where_rule`, only where a rule that
+/// wants it also passes that test.
+fn message_destinations(
+    rules: &[LoadedWorkspaceRule],
+    snap: Option<&RecordSnapshot>,
+    kinds: Option<&[WorkspaceUpdateKind]>,
+    only_record_channels: bool,
+    only_where_rule: Option<RuleTest>,
+) -> Vec<Destination> {
+    let mut destinations: Vec<Destination> = Vec::new();
+    let mut seen: HashSet<(WorkspaceType, String)> = HashSet::new();
+
+    if let Some(s) = snap {
+        for ch in &s.existing_channels {
+            if !record_channel_wants(ch, rules, kinds, only_where_rule) {
+                continue;
+            }
+            if seen.insert((ch.workspace_type, ch.id.clone())) {
+                destinations.push((
+                    ch.workspace_type,
+                    ch.id.clone(),
+                    Some(ch.name.clone()),
+                    ch.team_id.clone(),
+                    false,
+                ));
+            }
+        }
+    }
+
+    if only_record_channels {
+        return destinations;
+    }
+    for loaded in rules {
+        if !rule_matches_snapshot(&loaded.rule, snap)
+            || !rule_wants_update_kind(&loaded.rule, kinds)
+            || !only_where_rule.is_none_or(|test| test(&loaded.rule))
+        {
+            continue;
+        }
+        if !rule_bool(
+            &loaded.rule,
+            &[
+                "shouldPostToExistingChannel",
+                "postToExistingChannel",
+                "shouldPostToExistingChannels",
+            ],
+        ) && rule_string_list(
+            &loaded.rule,
+            &[
+                "existingChannelNames",
+                "existingChannelIds",
+                "existingChatIds",
+            ],
+        )
+        .is_empty()
+        {
+            continue;
+        }
+        let team_id =
+            rule_str(&loaded.rule, &["teamId", "microsoftTeamsTeamId"]).map(str::to_owned);
+        for ch_id in rule_string_list(
+            &loaded.rule,
+            &["existingChannelIds", "existingChannelNames"],
+        ) {
+            if seen.insert((loaded.workspace_type, ch_id.clone())) {
+                destinations.push((loaded.workspace_type, ch_id, None, team_id.clone(), false));
+            }
+        }
+        for chat_id in rule_string_list(&loaded.rule, &["existingChatIds"]) {
+            if seen.insert((loaded.workspace_type, chat_id.clone())) {
+                destinations.push((loaded.workspace_type, chat_id, None, None, true));
+            }
+        }
+    }
+    destinations
+}
+
+/// The places a message goes, as one of several messages about one change, each said for the
+/// channels that want it said that way (Node's `getMessageDestinationsWanting`): where a rule
+/// wants one of its `update_kinds`; when given, only where a rule also wants one of its
+/// `also_wanted_update_kinds`, and nowhere a rule wants one of its `not_wanted_update_kinds`;
+/// and for a hand-off line said with the person on call mentioned and without (`mentioning`),
+/// only where a rule that wants it mentions them (`true`), or only where none does (`false`).
+///
+/// So an on-call hand-off is one message in every channel: "now on call, then Bob" where a
+/// rule wants who is on call now and who is next, "now on call" where one wants only the
+/// first, "next on call" where one wants only the second, never two of them in one channel.
+fn message_destinations_wanting(
+    rules: &[LoadedWorkspaceRule],
+    snap: Option<&RecordSnapshot>,
+    message: &WorkspaceMessage,
+) -> Vec<Destination> {
+    let mut destinations = message_destinations(
+        rules,
+        snap,
+        message.update_kinds.as_deref(),
+        message.only_record_channels,
+        None,
+    );
+    if destinations.is_empty() {
+        return destinations;
+    }
+    // The places a message of `kinds` goes, by where each goes (`getKeysWanting`).
+    let keys_wanting = |kinds: Option<&[WorkspaceUpdateKind]>,
+                        only_where_rule: Option<RuleTest>| {
+        message_destinations(rules, snap, kinds, false, only_where_rule)
+            .into_iter()
+            .map(|(ws_type, id, ..)| (ws_type, id))
+            .collect::<HashSet<_>>()
+    };
+    let also_wanted = message
+        .also_wanted_update_kinds
+        .as_deref()
+        .filter(|kinds| !kinds.is_empty())
+        .map(|kinds| keys_wanting(Some(kinds), None));
+    let not_wanted = message
+        .not_wanted_update_kinds
+        .as_deref()
+        .filter(|kinds| !kinds.is_empty())
+        .map(|kinds| keys_wanting(Some(kinds), None));
+    let mention_wanted = message.mentioning.map(|_| {
+        keys_wanting(
+            message.update_kinds.as_deref(),
+            Some(rule_mentions_who_is_on_call),
+        )
+    });
+    destinations.retain(|(ws_type, channel_id, ..)| {
+        let key = (*ws_type, channel_id.clone());
+        also_wanted
+            .as_ref()
+            .is_none_or(|channels| channels.contains(&key))
+            && not_wanted
+                .as_ref()
+                .is_none_or(|channels| !channels.contains(&key))
+            && mention_wanted
+                .as_ref()
+                .is_none_or(|channels| Some(channels.contains(&key)) == message.mentioning)
+    });
+    destinations
 }
 
 fn rule_matches_snapshot(rule: &Value, snap: Option<&RecordSnapshot>) -> bool {
@@ -2052,75 +2276,9 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
             })
             .unwrap_or_default();
 
-        // Collect deduplicated destinations: (workspace_type, channel_id, channel_name, team_id, is_chat).
-        let mut destinations: Vec<(WorkspaceType, String, Option<String>, Option<String>, bool)> =
-            Vec::new();
-        let mut seen: HashSet<(WorkspaceType, String)> = HashSet::new();
-
-        if let Some(s) = &snap {
-            for ch in &s.existing_channels {
-                if seen.insert((ch.workspace_type, ch.id.clone())) {
-                    destinations.push((
-                        ch.workspace_type,
-                        ch.id.clone(),
-                        Some(ch.name.clone()),
-                        ch.team_id.clone(),
-                        false,
-                    ));
-                }
-            }
-        }
-
-        if !message.only_record_channels {
-            for loaded in &rules {
-                if !rule_matches_snapshot(&loaded.rule, snap.as_ref()) {
-                    continue;
-                }
-                if !rule_wants_update_kind(&loaded.rule, message.update_kinds.as_deref()) {
-                    continue;
-                }
-                if !rule_bool(
-                    &loaded.rule,
-                    &[
-                        "shouldPostToExistingChannel",
-                        "postToExistingChannel",
-                        "shouldPostToExistingChannels",
-                    ],
-                ) && rule_string_list(
-                    &loaded.rule,
-                    &[
-                        "existingChannelNames",
-                        "existingChannelIds",
-                        "existingChatIds",
-                    ],
-                )
-                .is_empty()
-                {
-                    continue;
-                }
-                let team_id =
-                    rule_str(&loaded.rule, &["teamId", "microsoftTeamsTeamId"]).map(str::to_owned);
-                for ch_id in rule_string_list(
-                    &loaded.rule,
-                    &["existingChannelIds", "existingChannelNames"],
-                ) {
-                    if seen.insert((loaded.workspace_type, ch_id.clone())) {
-                        destinations.push((
-                            loaded.workspace_type,
-                            ch_id,
-                            None,
-                            team_id.clone(),
-                            false,
-                        ));
-                    }
-                }
-                for chat_id in rule_string_list(&loaded.rule, &["existingChatIds"]) {
-                    if seen.insert((loaded.workspace_type, chat_id.clone())) {
-                        destinations.push((loaded.workspace_type, chat_id, None, None, true));
-                    }
-                }
-            }
-        }
+        // Where it goes: the record's channels and its rules' channels and chats that want it
+        // (`getMessageDestinationsWanting`).
+        let destinations = message_destinations_wanting(&rules, snap.as_ref(), message);
 
         let mut posted = Vec::new();
         for (ws_type, channel_id, channel_name, team_id, is_chat) in destinations {

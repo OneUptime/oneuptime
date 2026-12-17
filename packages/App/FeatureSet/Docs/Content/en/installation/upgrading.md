@@ -163,7 +163,7 @@ Your `config.env` began as a copy of `config.example.env`, so it holds the defau
 | `DATABASE_BACKUP_DIRECTORY`, `DATABASE_RESTORE_DIRECTORY` | `/Backups`, up to 18.0.0 | `./Backups` | `./Backups` is the `Backups` folder beside `config.env`, which `/Backups` also means unless a folder `/Backups` exists at the server's root. | Says so, and leaves them |
 | `DATABASE_RESTORE_FILENAME` | `db-31.backup`, up to 18.4.0 | empty | Empty, `npm run restore` restores the newest backup, and shows when it was made before it asks. | Sets the new default |
 | `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` and `1610612736`, up to 18.4.0 | empty | `probe-1` fits its synthetic checks to its memory limit, which `npm start` gives it on a server with less than 16 GB while both are empty. | Says so, and leaves them |
-| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` and `1610612736`, up to 18.4.0 | empty | `probe-2` fits its synthetic checks to a memory limit you give it, and without one runs as before. | Sets the new default |
+| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY` | `4`, up to 18.4.0 | empty | `probe-2` fits its synthetic checks to a memory limit you give it, and without one runs as before. | Sets the new default |
 | `DATABASE_SSL_REJECT_UNAUTHORIZED` | `false`, up to 18.4.0 | `true` | Over TLS, OneUptime accepts only a certificate signed for `DATABASE_HOST` by the CA in `DATABASE_SSL_CA`, or by a public CA. | Sets the new default, unless `config.env` turns on TLS to PostgreSQL: then says so, and leaves it |
 | `VALKEY_HOST` | `valkey`, up to 18.8.0 | empty | Empty runs single-node in-process cache and pub/sub without a Valkey container; set `COMPOSE_PROFILES=ha` and `VALKEY_HOST=valkey` for multi-replica HA. | Sets the new default, unless `config.env` runs a Compose HA or scale profile that starts Valkey: then says so, and leaves it |
 
@@ -483,6 +483,29 @@ master admin turned off ClickHouse's disk notification.
   the Rust worker image with `deployment.worker.strategy.type: Recreate`.
   Rust workers also inspect Valkey at startup and log a warning if
   leftover BullMQ jobs remain.
+- **From the release after 18.7.0, the Kubernetes agent runs its log tailer,
+  cost agent and AI agent from the `oneuptime/agent` image.** The
+  `kubernetes-log-tailer`, `kubernetes-cost-agent` and `kubernetes-ai-agent`
+  images are no longer built: 18.7.0 is their last version. If your nodes pull
+  through a mirror or an image allowlist, add `oneuptime/agent` to it before
+  you upgrade the chart. An upgrade that would still run one of the old
+  images, as `helm upgrade --reuse-values` does with the values of the chart
+  you installed, stops before it changes anything, with a message that names
+  its setting: `logs.api.image.repository`, `cost.agent.image.repository` or
+  `aiAgent.image.repository`. Upgrade with `--reset-then-reuse-values`
+  instead, and where you set one of those to a mirror of an old image, set it
+  to your mirror of `oneuptime/agent`.
+- **From the release after 18.7.0, the infrastructure agent is no longer
+  published for Alpine Linux (`.apk`), Arch Linux, Termux, FreeBSD or
+  OpenBSD.** It is published for Linux, macOS and Windows, on x86-64 and
+  ARM64, in the ways the [Server / VM Monitor](/docs/monitor/server-monitor)
+  page installs it. On Arch Linux, run the agent's `stop` and `uninstall`,
+  remove its package with `sudo pacman -R oneuptime-infrastructure-agent`,
+  then install it with the install script and run `configure` and `start`
+  again. On Alpine Linux and Termux, which have no systemd, the agent cannot
+  install itself as a service, and no agent is built for FreeBSD or OpenBSD:
+  on those systems, keep the agent of 18.7.0, which goes on reporting to an
+  upgraded server but gets none of the fixes that come after it.
 - **From the release after 18.4.0, ClickHouse's disk tells the master admins
   when it is filling, on every self-hosted server, existing ones too.** Its
   notification, **Notify on high capacity** on the ClickHouse page of

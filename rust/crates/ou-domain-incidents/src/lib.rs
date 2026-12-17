@@ -19,15 +19,18 @@ pub mod monitor_pause;
 pub mod node_dates;
 pub mod oncall_api;
 pub mod owner_reminders;
+pub mod owner_rule_preview;
 pub mod page_links;
 pub mod pg;
 pub mod policy_runs;
 pub mod postmortem;
+pub mod record_access;
 pub mod record_locks;
 pub mod record_on_call;
 pub mod rules;
 pub mod schedule_layers_save;
 pub mod schedule_math;
+pub mod setup_health;
 pub mod sla;
 pub mod sla_breach_notice;
 pub mod sla_note_reminder;
@@ -52,7 +55,8 @@ use std::sync::Arc;
 pub fn build_router(state: Arc<IncidentsDomainState>) -> Router {
     Router::new()
         .merge(incidents_api::router(Arc::clone(&state)))
-        .merge(oncall_api::router().with_state(state))
+        .merge(oncall_api::router().with_state(Arc::clone(&state)))
+        .merge(setup_health::router().with_state(state))
 }
 
 /// Puts every job this crate runs on the worker's executors, reading and writing through

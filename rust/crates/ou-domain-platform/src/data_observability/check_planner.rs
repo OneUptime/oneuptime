@@ -336,8 +336,12 @@ async fn read_assets_of(
                     schema_name: row
                         .try_get::<Option<String>, _>("schemaName")?
                         .unwrap_or_default(),
-                    name: row.try_get::<Option<String>, _>("name")?.unwrap_or_default(),
-                    is_dropped: row.try_get::<Option<bool>, _>("isDropped")?.unwrap_or(false),
+                    name: row
+                        .try_get::<Option<String>, _>("name")?
+                        .unwrap_or_default(),
+                    is_dropped: row
+                        .try_get::<Option<bool>, _>("isDropped")?
+                        .unwrap_or(false),
                 },
             ))
         })
@@ -437,7 +441,8 @@ pub async fn plan_due_checks(
             .get(&check.data_asset_id)
             .filter(|asset| !asset.is_dropped && !asset.name.is_empty())
         else {
-            plan.refused.push(DataCheckRunResult::failed(check_id, TABLE_GONE_REFUSAL));
+            plan.refused
+                .push(DataCheckRunResult::failed(check_id, TABLE_GONE_REFUSAL));
             continue;
         };
         match build_data_check_statement(engine, &target_of(check, asset)) {
@@ -449,7 +454,9 @@ pub async fn plan_due_checks(
                 params: statement.params,
                 max_bytes_scanned: limits,
             }),
-            Err(error) => plan.refused.push(DataCheckRunResult::failed(check_id, error)),
+            Err(error) => plan
+                .refused
+                .push(DataCheckRunResult::failed(check_id, error)),
         }
     }
     Ok(plan)
@@ -493,12 +500,14 @@ pub async fn plan_due_checks_for_agent(
             .get(&check.data_asset_id)
             .filter(|asset| !asset.is_dropped && !asset.name.is_empty())
         else {
-            plan.refused.push(DataCheckRunResult::failed(check_id, TABLE_GONE_REFUSAL));
+            plan.refused
+                .push(DataCheckRunResult::failed(check_id, TABLE_GONE_REFUSAL));
             continue;
         };
         let target = target_of(check, asset);
         if let Err(error) = build_data_check_statement(engine, &target) {
-            plan.refused.push(DataCheckRunResult::failed(check_id, error));
+            plan.refused
+                .push(DataCheckRunResult::failed(check_id, error));
             continue;
         }
         let has_reference = target

@@ -144,7 +144,7 @@ pub struct AssetPlan {
 
 fn stored_count(state: Option<&Value>, key: &str) -> Option<u64> {
     let value = state?.get(key)?.as_f64()?;
-    (value.is_finite() && value >= 0.0).then(|| value as u64)
+    (value.is_finite() && value >= 0.0).then_some(value as u64)
 }
 
 fn seconds(value: u64) -> Duration {
@@ -352,11 +352,12 @@ pub fn table_metric_values(
             values.push((metric::OVERDUE_SECONDS, overdue as f64));
         }
     }
-    if let (true, Some(rows), Some(previous)) = (holds_rows, table.estimated_rows, previous_row_count)
+    if let (true, Some(rows), Some(previous)) =
+        (holds_rows, table.estimated_rows, previous_row_count)
     {
         if previous >= ROW_COUNT_CHANGE_MIN_ROWS {
-            let change = (((rows as f64 - previous as f64) / previous as f64) * 10000.0).round()
-                / 100.0;
+            let change =
+                (((rows as f64 - previous as f64) / previous as f64) * 10000.0).round() / 100.0;
             values.push((
                 metric::ROW_COUNT_CHANGE_PERCENT,
                 apply_row_count_tolerance(change, row_count_change_tolerance_percent),
@@ -424,13 +425,13 @@ async fn read_existing_assets(
     rows.iter()
         .map(|row| {
             let state: Option<Value> = row.try_get("collectionState")?;
-            let columns_known = state
-                .as_ref()
-                .and_then(|s| s.get("columnsKnown"))
-                != Some(&Value::Bool(false));
+            let columns_known =
+                state.as_ref().and_then(|s| s.get("columnsKnown")) != Some(&Value::Bool(false));
             let columns: Option<Value> = row.try_get("columns")?;
             Ok(ExistingAsset {
-                key: row.try_get::<Option<String>, _>("assetKey")?.unwrap_or_default(),
+                key: row
+                    .try_get::<Option<String>, _>("assetKey")?
+                    .unwrap_or_default(),
                 previous: PreviousAssetState {
                     id: row.try_get("_id")?,
                     columns: columns_known.then(|| read_data_asset_columns(columns.as_ref())),
@@ -445,7 +446,9 @@ async fn read_existing_assets(
                         .try_get::<Option<i32>, _>("updateIntervalInSeconds")?
                         .map(i64::from),
                     write_count: stored_count(state.as_ref(), "writeCount"),
-                    is_dropped: row.try_get::<Option<bool>, _>("isDropped")?.unwrap_or(false),
+                    is_dropped: row
+                        .try_get::<Option<bool>, _>("isDropped")?
+                        .unwrap_or(false),
                     reads: ReadState {
                         read_count: stored_count(state.as_ref(), "readCount"),
                         last_read_at: row.try_get("lastReadAt")?,
@@ -510,7 +513,10 @@ fn describe_column_change(change: &ColumnChange) -> (String, &'static str, &'sta
             (
                 FeedMarkdown::template(
                     &["Column **", "** (", ") was added."],
-                    &[MarkdownArg::Text(&change.column), MarkdownArg::Markdown(&code)],
+                    &[
+                        MarkdownArg::Text(&change.column),
+                        MarkdownArg::Markdown(&code),
+                    ],
                 )
                 .as_str()
                 .to_string(),
@@ -523,7 +529,10 @@ fn describe_column_change(change: &ColumnChange) -> (String, &'static str, &'sta
             (
                 FeedMarkdown::template(
                     &["Column **", "** (", ") was removed."],
-                    &[MarkdownArg::Text(&change.column), MarkdownArg::Markdown(&code)],
+                    &[
+                        MarkdownArg::Text(&change.column),
+                        MarkdownArg::Markdown(&code),
+                    ],
                 )
                 .as_str()
                 .to_string(),
@@ -568,7 +577,10 @@ fn describe_column_change(change: &ColumnChange) -> (String, &'static str, &'sta
                 if allows {
                     bold_text(["Column **", "** now allows empty values."], &change.column)
                 } else {
-                    bold_text(["Column **", "** no longer allows empty values."], &change.column)
+                    bold_text(
+                        ["Column **", "** no longer allows empty values."],
+                        &change.column,
+                    )
                 },
                 "ColumnNullabilityChanged",
                 if allows { YELLOW_500 } else { BLUE_500 },
@@ -591,10 +603,20 @@ async fn write_column_changes(
         } else {
             color
         };
-        write_feed_item(service, store.project_id, asset_id, event_type, color, &markdown, collected_at)
-            .await;
+        write_feed_item(
+            service,
+            store.project_id,
+            asset_id,
+            event_type,
+            color,
+            &markdown,
+            collected_at,
+        )
+        .await;
     }
-    let rest = changes.len().saturating_sub(MAX_COLUMN_FEED_ITEMS_PER_TABLE);
+    let rest = changes
+        .len()
+        .saturating_sub(MAX_COLUMN_FEED_ITEMS_PER_TABLE);
     if rest > 0 {
         let markdown = FeedMarkdown::template(
             &["And ", " more column changes in the same collection."],
@@ -660,9 +682,11 @@ async fn create_asset(
     if let Some(interval) = plan.update_interval_in_seconds {
         data.insert("updateIntervalInSeconds".to_string(), json!(interval));
     }
-    if let Some(late_at) =
-        data_asset_late_at(&table.kind, plan.last_changed_at, plan.update_interval_in_seconds)
-    {
+    if let Some(late_at) = data_asset_late_at(
+        &table.kind,
+        plan.last_changed_at,
+        plan.update_interval_in_seconds,
+    ) {
         data.insert("lateAt".to_string(), json!(iso(late_at)));
     }
     if let Some(read) = plan.reads.last_read_at {
@@ -673,7 +697,12 @@ async fn create_asset(
     }
     let created = ctx
         .service
-        .create(table_descriptor, data, &InteractionProps::root(), Vec::new())
+        .create(
+            table_descriptor,
+            data,
+            &InteractionProps::root(),
+            Vec::new(),
+        )
         .await
         .map_err(|e| e.to_string())?;
     let id = created
@@ -711,8 +740,11 @@ async fn update_asset(
     plan: &AssetPlan,
     collected_at: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
-    let late_at =
-        data_asset_late_at(&table.kind, plan.last_changed_at, plan.update_interval_in_seconds);
+    let late_at = data_asset_late_at(
+        &table.kind,
+        plan.last_changed_at,
+        plan.update_interval_in_seconds,
+    );
     let columns = plan.columns.as_ref().map(|columns| json!(columns));
     let column_count = plan
         .columns
@@ -735,8 +767,7 @@ async fn update_asset(
                "entitySetName" = COALESCE($15, "entitySetName"),
                "isDropped" = CASE WHEN $16 THEN false ELSE "isDropped" END,
                "droppedAt" = CASE WHEN $16 THEN NULL ELSE "droppedAt" END,
-               "updatedAt" = NOW(),
-               "version" = "version" + 1
+               "updatedAt" = NOW()
            WHERE "_id" = $1"#,
     )
     .bind(asset_id)
@@ -773,12 +804,30 @@ fn table_metric_row(
     retention_days: i64,
 ) -> Value {
     let mut attributes = BTreeMap::new();
-    attributes.insert(crate::data_observability::asset_facts::attribute::DATA_STORE_ID.to_string(), store.id.to_string());
-    attributes.insert(crate::data_observability::asset_facts::attribute::DATA_STORE_NAME.to_string(), store.name.clone());
-    attributes.insert(crate::data_observability::asset_facts::attribute::DATA_STORE_KIND.to_string(), store.kind.clone());
-    attributes.insert(crate::data_observability::asset_facts::attribute::TABLE_ID.to_string(), asset_id.to_string());
-    attributes.insert(crate::data_observability::asset_facts::attribute::TABLE_SCHEMA.to_string(), table.schema.clone());
-    attributes.insert(crate::data_observability::asset_facts::attribute::TABLE_NAME.to_string(), table.name.clone());
+    attributes.insert(
+        crate::data_observability::asset_facts::attribute::DATA_STORE_ID.to_string(),
+        store.id.to_string(),
+    );
+    attributes.insert(
+        crate::data_observability::asset_facts::attribute::DATA_STORE_NAME.to_string(),
+        store.name.clone(),
+    );
+    attributes.insert(
+        crate::data_observability::asset_facts::attribute::DATA_STORE_KIND.to_string(),
+        store.kind.clone(),
+    );
+    attributes.insert(
+        crate::data_observability::asset_facts::attribute::TABLE_ID.to_string(),
+        asset_id.to_string(),
+    );
+    attributes.insert(
+        crate::data_observability::asset_facts::attribute::TABLE_SCHEMA.to_string(),
+        table.schema.clone(),
+    );
+    attributes.insert(
+        crate::data_observability::asset_facts::attribute::TABLE_NAME.to_string(),
+        table.name.clone(),
+    );
     attributes.insert(
         crate::data_observability::asset_facts::attribute::TABLE_KEY.to_string(),
         data_table_key(&table.schema, &table.name),
@@ -824,7 +873,9 @@ pub async fn record_snapshot(
             && !existing_by_key.contains_key(data_table_key(&table.schema, &table.name).as_str())
     });
     let mut room_for_new_tables = if has_new_billed_table {
-        ctx.watched_tables.room_for_new_tables(store.project_id).await
+        ctx.watched_tables
+            .room_for_new_tables(store.project_id)
+            .await
     } else {
         None
     };
@@ -837,7 +888,12 @@ pub async fn record_snapshot(
         }
         let known = existing_by_key.get(key.as_str()).copied();
         let previous = known.map(|asset| &asset.previous);
-        let plan = plan_asset_update(previous, table, collected_at, snapshot.seconds_since_stats_reset);
+        let plan = plan_asset_update(
+            previous,
+            table,
+            collected_at,
+            snapshot.seconds_since_stats_reset,
+        );
         let asset_id = match previous {
             None => {
                 if is_billed_as_watched_table(&table.kind) {
@@ -910,8 +966,14 @@ pub async fn record_snapshot(
                 }
                 if !plan.column_changes.is_empty() {
                     result.schema_changes += plan.column_changes.len();
-                    write_column_changes(ctx.service, store, asset_id, &plan.column_changes, collected_at)
-                        .await;
+                    write_column_changes(
+                        ctx.service,
+                        store,
+                        asset_id,
+                        &plan.column_changes,
+                        collected_at,
+                    )
+                    .await;
                     // A column first seen in a sample of documents is not a change to the table.
                     if !table.columns_are_inferred {
                         let added: Vec<String> = plan
@@ -957,7 +1019,7 @@ pub async fn record_snapshot(
             }
             let marked = sqlx::query(
                 r#"UPDATE "DataAsset"
-                   SET "isDropped" = true, "droppedAt" = $2, "updatedAt" = NOW(), "version" = "version" + 1
+                   SET "isDropped" = true, "droppedAt" = $2, "updatedAt" = NOW()
                    WHERE "_id" = $1"#,
             )
             .bind(asset.previous.id)
@@ -974,7 +1036,10 @@ pub async fn record_snapshot(
             }
             let markdown = FeedMarkdown::template(
                 &["**", "** is gone from ", "."],
-                &[MarkdownArg::Text(&asset.key), MarkdownArg::Text(&store.name)],
+                &[
+                    MarkdownArg::Text(&asset.key),
+                    MarkdownArg::Text(&store.name),
+                ],
             );
             write_feed_item(
                 ctx.service,
@@ -1023,7 +1088,10 @@ pub async fn record_snapshot(
             ctx.pool,
             ctx.service,
             store.project_id,
-            snapshot.target.as_ref().and_then(|t| t.database_name.as_deref()),
+            snapshot
+                .target
+                .as_ref()
+                .and_then(|t| t.database_name.as_deref()),
             lineage,
             snapshot.is_view_lineage_complete,
             &asset_id_by_key,
@@ -1038,7 +1106,8 @@ pub async fn record_snapshot(
         }
     }
 
-    write_new_personal_data_columns(ctx.pool, store, &new_personal_data_columns, collected_at).await;
+    write_new_personal_data_columns(ctx.pool, store, &new_personal_data_columns, collected_at)
+        .await;
     link_database_server(ctx.pool, store, snapshot.target.as_ref()).await;
 
     let now = Utc::now();
@@ -1053,8 +1122,7 @@ pub async fn record_snapshot(
                "tableHealthAssetCount" = $6,
                "tableHealthTarget" = COALESCE($7, "tableHealthTarget"),
                "nextTableHealthCollectionAt" = $8,
-               "updatedAt" = NOW(),
-               "version" = "version" + 1
+               "updatedAt" = NOW()
            WHERE "_id" = $1"#,
     )
     .bind(store.id)
@@ -1064,7 +1132,10 @@ pub async fn record_snapshot(
     .bind(message)
     .bind(i32::try_from(seen_keys.len()).unwrap_or(i32::MAX))
     .bind(snapshot.target.as_ref().map(TableHealthTarget::to_json))
-    .bind(next_collection_time(now, TABLE_HEALTH_COLLECTION_INTERVAL_IN_MINUTES))
+    .bind(next_collection_time(
+        now,
+        TABLE_HEALTH_COLLECTION_INTERVAL_IN_MINUTES,
+    ))
     .execute(ctx.pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -1083,8 +1154,7 @@ pub async fn record_failure(pool: &PgPool, store_id: Uuid, error: &str) -> Resul
                "tableHealthMessage" = $3,
                "tableHealthAttemptedAt" = $4,
                "nextTableHealthCollectionAt" = $5,
-               "updatedAt" = NOW(),
-               "version" = "version" + 1
+               "updatedAt" = NOW()
            WHERE "_id" = $1"#,
     )
     .bind(store_id)
@@ -1118,7 +1188,7 @@ async fn write_new_personal_data_columns(
         let merged = merge_new_personal_data_columns(previous.as_ref(), found, collected_at);
         sqlx::query(
             r#"UPDATE "DataStore"
-               SET "newPersonalDataColumns" = $2, "updatedAt" = NOW(), "version" = "version" + 1
+               SET "newPersonalDataColumns" = $2, "updatedAt" = NOW()
                WHERE "_id" = $1"#,
         )
         .bind(store.id)
@@ -1165,8 +1235,15 @@ pub fn format_database_endpoint(host: &str, port: Option<u16>) -> String {
 /// `linkDatabaseServer`: the Database product's server this store's database runs on, by the
 /// address the collection read - asked only until it is known; one that fails leaves the
 /// collection as it was.
-async fn link_database_server(pool: &PgPool, store: &IngestStore, target: Option<&TableHealthTarget>) {
-    let Some(host) = target.and_then(|t| t.host.as_deref()).filter(|h| !h.is_empty()) else {
+async fn link_database_server(
+    pool: &PgPool,
+    store: &IngestStore,
+    target: Option<&TableHealthTarget>,
+) {
+    let Some(host) = target
+        .and_then(|t| t.host.as_deref())
+        .filter(|h| !h.is_empty())
+    else {
         return;
     };
     let endpoint = format_database_endpoint(host, target.and_then(|t| t.port));
@@ -1193,7 +1270,7 @@ async fn link_database_server(pool: &PgPool, store: &IngestStore, target: Option
         .flatten();
         if let Some(server) = server {
             sqlx::query(
-                r#"UPDATE "DataStore" SET "databaseServerId" = $2, "updatedAt" = NOW(), "version" = "version" + 1 WHERE "_id" = $1"#,
+                r#"UPDATE "DataStore" SET "databaseServerId" = $2, "updatedAt" = NOW() WHERE "_id" = $1"#,
             )
             .bind(store.id)
             .bind(server)
@@ -1204,7 +1281,10 @@ async fn link_database_server(pool: &PgPool, store: &IngestStore, target: Option
     }
     .await;
     if let Err(error) = linked {
-        tracing::debug!("Data Observability: could not link store {} to its database server: {error}", store.id);
+        tracing::debug!(
+            "Data Observability: could not link store {} to its database server: {error}",
+            store.id
+        );
     }
 }
 
@@ -1212,7 +1292,11 @@ async fn link_database_server(pool: &PgPool, store: &IngestStore, target: Option
 fn collected_edge_key(source: &str, upstream: Uuid, downstream: Uuid) -> String {
     format!(
         "{upstream}:{downstream}:{}",
-        if source == "Query History" { "query" } else { "view" }
+        if source == "Query History" {
+            "query"
+        } else {
+            "view"
+        }
     )
 }
 
@@ -1244,7 +1328,10 @@ async fn record_collected_lineage(
     let mut edges: Vec<ResolvedEdge> = Vec::new();
     for edge in lineage {
         let Some(downstream) = asset_id_by_key
-            .get(&data_table_key(&edge.downstream_schema, &edge.downstream_table))
+            .get(&data_table_key(
+                &edge.downstream_schema,
+                &edge.downstream_table,
+            ))
             .copied()
         else {
             continue;
@@ -1301,7 +1388,10 @@ async fn record_collected_lineage(
     )
     .bind(project_id)
     .bind(&downstream_ids)
-    .bind(vec!["Query History".to_string(), "View Definition".to_string()])
+    .bind(vec![
+        "Query History".to_string(),
+        "View Definition".to_string(),
+    ])
     .fetch_all(pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -1330,8 +1420,14 @@ async fn record_collected_lineage(
             None => {
                 let mut data = Map::new();
                 data.insert("projectId".to_string(), json!(project_id.to_string()));
-                data.insert("upstreamDataAssetId".to_string(), json!(edge.upstream.to_string()));
-                data.insert("downstreamDataAssetId".to_string(), json!(edge.downstream.to_string()));
+                data.insert(
+                    "upstreamDataAssetId".to_string(),
+                    json!(edge.upstream.to_string()),
+                );
+                data.insert(
+                    "downstreamDataAssetId".to_string(),
+                    json!(edge.downstream.to_string()),
+                );
                 data.insert("edgeKey".to_string(), json!(key));
                 data.insert("source".to_string(), json!(edge.source));
                 data.insert("firstSeenAt".to_string(), json!(iso(edge.last_seen_at)));
@@ -1358,7 +1454,7 @@ async fn record_collected_lineage(
                 if (edge.last_seen_at - *last_seen_at).num_milliseconds() >= precision * 1000 {
                     sqlx::query(
                         r#"UPDATE "DataAssetLineage"
-                           SET "lastSeenAt" = $2, "seenBy" = $3, "updatedAt" = NOW(), "version" = "version" + 1
+                           SET "lastSeenAt" = $2, "seenBy" = $3, "updatedAt" = NOW()
                            WHERE "_id" = $1"#,
                     )
                     .bind(id)
@@ -1374,7 +1470,9 @@ async fn record_collected_lineage(
     if is_view_lineage_complete {
         let gone: Vec<Uuid> = kept
             .iter()
-            .filter(|(key, (_, source, _, _))| source == "View Definition" && !by_key.contains_key(*key))
+            .filter(|(key, (_, source, _, _))| {
+                source == "View Definition" && !by_key.contains_key(*key)
+            })
             .map(|(_, (id, _, _, _))| *id)
             .collect();
         if !gone.is_empty() {
@@ -1414,7 +1512,11 @@ mod tests {
         }
     }
 
-    fn previous(rows: Option<u64>, writes: Option<u64>, changed: Option<DateTime<Utc>>) -> PreviousAssetState {
+    fn previous(
+        rows: Option<u64>,
+        writes: Option<u64>,
+        changed: Option<DateTime<Utc>>,
+    ) -> PreviousAssetState {
         PreviousAssetState {
             id: Uuid::nil(),
             columns: Some(Vec::new()),
@@ -1435,15 +1537,30 @@ mod tests {
         let now = DateTime::parse_from_rfc3339("2026-01-01T01:00:00Z")?.to_utc();
         let before = now - Duration::hours(1);
         let known = previous(Some(10), Some(5), Some(before));
-        assert_eq!(detect_change_time(Some(&known), &table(Some(10), Some(7)), now), Some(now));
-        assert_eq!(detect_change_time(Some(&known), &table(Some(10), Some(5)), now), None);
+        assert_eq!(
+            detect_change_time(Some(&known), &table(Some(10), Some(7)), now),
+            Some(now)
+        );
+        assert_eq!(
+            detect_change_time(Some(&known), &table(Some(10), Some(5)), now),
+            None
+        );
         // The rows moved where no counter is read.
-        assert_eq!(detect_change_time(Some(&known), &table(Some(11), None), now), Some(now));
+        assert_eq!(
+            detect_change_time(Some(&known), &table(Some(11), None), now),
+            Some(now)
+        );
         // A table seen for the first time: when it last changed is not known.
-        assert_eq!(detect_change_time(None, &table(Some(10), Some(5)), now), None);
+        assert_eq!(
+            detect_change_time(None, &table(Some(10), Some(5)), now),
+            None
+        );
         // The interval learned is the time between the two changes.
         let plan = plan_asset_update(Some(&known), &table(Some(10), Some(7)), now, None);
-        assert_eq!((plan.last_changed_at, plan.update_interval_in_seconds), (Some(now), Some(3600)));
+        assert_eq!(
+            (plan.last_changed_at, plan.update_interval_in_seconds),
+            (Some(now), Some(3600))
+        );
         assert!(plan.needs_write);
         let still = plan_asset_update(Some(&known), &table(Some(10), Some(5)), now, None);
         assert!(!still.needs_write);
@@ -1454,24 +1571,39 @@ mod tests {
     fn the_metrics_of_a_table_leave_out_what_is_not_known() -> Result<(), chrono::ParseError> {
         let now = DateTime::parse_from_rfc3339("2026-01-01T01:00:00Z")?.to_utc();
         let plan = plan_asset_update(None, &table(Some(2000), Some(1)), now, None);
-        let names: Vec<&str> = table_metric_values(&table(Some(2000), Some(1)), &plan, now, None, None)
-            .iter()
-            .map(|(name, _)| *name)
-            .collect();
+        let names: Vec<&str> =
+            table_metric_values(&table(Some(2000), Some(1)), &plan, now, None, None)
+                .iter()
+                .map(|(name, _)| *name)
+                .collect();
         assert_eq!(
             names,
-            vec![metric::ROW_COUNT, metric::SIZE, metric::SCHEMA_CHANGES, metric::BREAKING_SCHEMA_CHANGES]
+            vec![
+                metric::ROW_COUNT,
+                metric::SIZE,
+                metric::SCHEMA_CHANGES,
+                metric::BREAKING_SCHEMA_CHANGES
+            ]
         );
         let grown = table_metric_values(&table(Some(2000), Some(1)), &plan, now, Some(1000), None);
-        assert_eq!(grown.last(), Some(&(metric::ROW_COUNT_CHANGE_PERCENT, 100.0)));
+        assert_eq!(
+            grown.last(),
+            Some(&(metric::ROW_COUNT_CHANGE_PERCENT, 100.0))
+        );
         Ok(())
     }
 
     #[test]
     fn an_endpoint_is_written_as_the_database_product_writes_it() {
-        assert_eq!(format_database_endpoint(" DB.Example.com ", Some(5432)), "db.example.com:5432");
+        assert_eq!(
+            format_database_endpoint(" DB.Example.com ", Some(5432)),
+            "db.example.com:5432"
+        );
         assert_eq!(format_database_endpoint("::1", None), "[::1]");
-        assert_eq!(format_database_endpoint("sql\\Inst", Some(1433)), "sql\\inst:1433");
+        assert_eq!(
+            format_database_endpoint("sql\\Inst", Some(1433)),
+            "sql\\inst:1433"
+        );
     }
 
     #[test]
@@ -1488,10 +1620,17 @@ mod tests {
         };
         assert_eq!(
             describe_column_change(&change),
-            ("Column **email** (`text`) was added.".to_string(), "ColumnAdded", GREEN_500)
+            (
+                "Column **email** (`text`) was added.".to_string(),
+                "ColumnAdded",
+                GREEN_500
+            )
         );
         change.kind = ColumnChangeKind::Renamed;
         change.previous_name = Some("mail".to_string());
-        assert_eq!(describe_column_change(&change).0, "Column **mail** was renamed to **email**.");
+        assert_eq!(
+            describe_column_change(&change).0,
+            "Column **mail** was renamed to **email**."
+        );
     }
 }

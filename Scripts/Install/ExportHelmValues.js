@@ -8,6 +8,7 @@ const {
   isConfigValueUnused,
 } = require("./ReplacePlaceholderSecrets");
 const { KEEP_SETTING, oldDefaultsIn } = require("./ChangedDefaults");
+const { readSettingRegistry } = require("./SettingValues");
 
 /*
  * WHY
@@ -153,6 +154,19 @@ const secretOfFileSetting = (key) => {
   return match && SECRETS_READ_FROM_FILES.indexOf(match[1]) !== -1
     ? match[1]
     : null;
+};
+
+/*
+ * A setting OneUptime read once and nothing reads now (SettingRegistry.json's
+ * notRead, from Scripts/Settings/Config/NoLongerRead.ts, #14400), or null: a
+ * config.env that still sets one is told why it is not carried.
+ */
+const noLongerReadSetting = (key) => {
+  const registry = readSettingRegistry();
+  const setting =
+    registry && registry.notReadByName ? registry.notReadByName.get(key) : null;
+
+  return setting && setting.lastShippedIn ? setting : null;
 };
 
 /*
@@ -400,10 +414,6 @@ const SETTINGS = {
       "telemetryWriter.disableTelemetryCollection",
       "ingest.disableTelemetryCollection",
     ],
-    as: asBoolean,
-  },
-  DISABLE_TELEMETRY_FOR_TEST_SERVER: {
-    path: "testServer.disableTelemetryCollection",
     as: asBoolean,
   },
   DISABLE_TELEMETRY_FOR_PROBE: {
@@ -677,12 +687,6 @@ const SETTINGS = {
     bundled: { reason: OWN_VALKEY },
     external: { path: "externalValkey.username", always: true },
   },
-  VALKEY_IP_FAMILY: {
-    store: "valkey",
-    fallback: ["REDIS_IP_FAMILY"],
-    bundled: { reason: OWN_VALKEY },
-    external: { path: "externalValkey.ipFamily" },
-  },
   VALKEY_TLS_CA: {
     store: "valkey",
     fallback: ["REDIS_TLS_CA"],
@@ -827,10 +831,6 @@ const SETTINGS = {
   GLOBAL_PROBE_2_ONEUPTIME_URL: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY: { reason: PROBE_TWO },
-  GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: {
-    reason: PROBE_TWO,
-  },
-  GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_SHM_SIZE: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS: {
     reason: PROBE_TWO,
@@ -1082,14 +1082,6 @@ const SETTINGS = {
     ],
     as: asInteger,
   },
-  TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY: {
-    path: [
-      "app.telemetryFanInMaxBatchRowsSessionReplay",
-      "worker.telemetryFanInMaxBatchRowsSessionReplay",
-      "telemetryWriter.telemetryFanInMaxBatchRowsSessionReplay",
-    ],
-    as: asInteger,
-  },
   TELEMETRY_FANIN_MAX_WAIT_MS: {
     path: [
       "app.telemetryFanInMaxWaitMs",
@@ -1103,22 +1095,6 @@ const SETTINGS = {
       "app.telemetryFanInMaxConcurrentInserts",
       "worker.telemetryFanInMaxConcurrentInserts",
       "telemetryWriter.telemetryFanInMaxConcurrentInserts",
-    ],
-    as: asInteger,
-  },
-  TELEMETRY_FANIN_MAX_PENDING_ROWS: {
-    path: [
-      "app.telemetryFanInMaxPendingRows",
-      "worker.telemetryFanInMaxPendingRows",
-      "telemetryWriter.telemetryFanInMaxPendingRows",
-    ],
-    as: asInteger,
-  },
-  TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS: {
-    path: [
-      "app.telemetryFanInRetryMaxAttempts",
-      "worker.telemetryFanInRetryMaxAttempts",
-      "telemetryWriter.telemetryFanInRetryMaxAttempts",
     ],
     as: asInteger,
   },
@@ -1154,8 +1130,6 @@ const SETTINGS = {
   SESSION_REPLAY_DEBUG: { extraEnv: true },
   SESSION_REPLAY_MAX_CHUNKS_PER_PROJECT_PER_MINUTE: { extraEnv: true },
   SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY: { extraEnv: true },
-  SESSION_REPLAY_INLINE_STAGING_MAX_BYTES: { extraEnv: true },
-  SESSION_REPLAY_WORKER_CONCURRENCY: { extraEnv: true },
   SESSION_REPLAY_TRUSTED_GEO_HEADER: { extraEnv: true },
   MQTT_INGEST_ENABLED: { extraEnv: true },
   MQTT_INGEST_PORT: {
@@ -1174,10 +1148,7 @@ const SETTINGS = {
     as: asInteger,
   },
   RECORD_CREATED_FOLLOW_UP_CONCURRENCY: { extraEnv: true },
-  RECORD_CREATED_FOLLOW_UP_IN_QUEUE: { extraEnv: true },
   AUDIT_LOG_WRITE_CONCURRENCY: { extraEnv: true },
-  AUDIT_LOG_WRITE_IN_QUEUE: { extraEnv: true },
-  AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT: { extraEnv: true },
   DISABLE_QUEUE_WORKERS: {
     reason:
       "the chart sets it itself, on the app, while worker.enabled runs the queues in pods of their own",
@@ -1246,10 +1217,6 @@ const SETTINGS = {
     ],
     as: asBoolean,
   },
-  ENABLE_PROFILING_FOR_TEST_SERVER: {
-    path: "testServer.enableProfiling",
-    as: asBoolean,
-  },
   ENABLE_PROFILING_FOR_PROBE: {
     path: "probes.one.enableProfiling",
     as: asBoolean,
@@ -1291,7 +1258,6 @@ const SETTINGS = {
   GITHUB_APP_CLIENT_SECRET: { path: "gitHubApp.clientSecret" },
   GITHUB_APP_PRIVATE_KEY: { path: "gitHubApp.privateKey" },
   GITHUB_APP_WEBHOOK_SECRET: { path: "gitHubApp.webhookSecret" },
-  INBOUND_EMAIL_PROVIDER: { path: "inboundEmail.provider" },
   INBOUND_EMAIL_DOMAIN: { path: "inboundEmail.domain" },
   INBOUND_EMAIL_WEBHOOK_SECRET: { path: "inboundEmail.webhookSecret" },
   SUBSCRIPTION_PLAN_BASIC: { path: "subscriptionPlan.basic" },
@@ -1322,41 +1288,9 @@ const SETTINGS = {
     path: "billing.callHighRiskValueInCentsPerMinute",
     as: asInteger,
   },
-  AVERAGE_SPAN_ROW_SIZE_IN_BYTES: {
-    path: "billing.telemetry.averageSpanRowSizeInBytes",
-    as: asInteger,
-  },
-  AVERAGE_LOG_ROW_SIZE_IN_BYTES: {
-    path: "billing.telemetry.averageLogRowSizeInBytes",
-    as: asInteger,
-  },
-  AVERAGE_METRIC_ROW_SIZE_IN_BYTES: {
-    path: "billing.telemetry.averageMetricRowSizeInBytes",
-    as: asInteger,
-  },
-  AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES: {
-    path: "billing.telemetry.averageExceptionRowSizeInBytes",
-    as: asInteger,
-  },
   ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN: {
     path: "billing.allowedActiveMonitorCountInFreePlan",
     as: asInteger,
-  },
-  WATCHED_TABLES_INCLUDED_PER_PROJECT: {
-    path: "billing.watchedTables.includedPerProject",
-    as: asInteger,
-  },
-  WATCHED_TABLE_PRICE_IN_USD: {
-    path: "billing.watchedTables.pricePerTableInUSD",
-    as: asNumber,
-  },
-  WATCHED_TABLE_VOLUME_THRESHOLD: {
-    path: "billing.watchedTables.volumeThreshold",
-    as: asInteger,
-  },
-  WATCHED_TABLE_VOLUME_PRICE_IN_USD: {
-    path: "billing.watchedTables.volumePricePerTableInUSD",
-    as: asNumber,
   },
   WATCHED_TABLE_STRIPE_PRICE_ID: {
     path: "billing.watchedTables.stripePriceId",
@@ -1367,26 +1301,8 @@ const SETTINGS = {
     path: "analytics.googleTagManager.enabled",
     as: asBoolean,
   },
-  GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET: {
-    path: "analytics.googleAnalytics.measurementProtocolApiSecret",
-  },
-  OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL: {
-    path: "openSourceDeployment.webhookUrl",
-  },
-  NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER: {
-    path: "notifications.webhooks.slack.onCreateUser",
-  },
-  NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT: {
-    path: "notifications.webhooks.slack.onCreateProject",
-  },
-  NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT: {
-    path: "notifications.webhooks.slack.onDeleteProject",
-  },
   NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE: {
     path: "notifications.webhooks.slack.onSubscriptionUpdate",
-  },
-  NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK: {
-    path: "notifications.webhooks.slack.onAiFeedback",
   },
   AWS_MARKETPLACE_ACCESS_KEY_ID: { path: "cloudMarketplace.aws.accessKeyId" },
   AWS_MARKETPLACE_SECRET_ACCESS_KEY: {
@@ -1401,15 +1317,6 @@ const SETTINGS = {
   },
   GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID: {
     path: "cloudMarketplace.googleCloud.providerId",
-  },
-  GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY: {
-    path: "cloudMarketplace.googleCloud.serviceAccountKey",
-  },
-  GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME: {
-    path: "cloudMarketplace.googleCloud.serviceName",
-  },
-  GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC: {
-    path: "cloudMarketplace.googleCloud.usageMetric",
   },
   GOOGLE_CLOUD_MARKETPLACE_PUBSUB_SERVICE_ACCOUNT_EMAIL: {
     path: "cloudMarketplace.googleCloud.pubSubServiceAccountEmail",
@@ -1542,8 +1449,6 @@ const OTHER_SETTINGS = {
     reason:
       "the Docker Compose files this server runs: on the chart, worker.enabled and telemetryWriter.enabled run the scale overlay's services",
   },
-  // config.example.env had it until nothing read it any more.
-  FLUENT_LOGS_CONCURRENCY: { reason: "nothing in OneUptime reads it any more" },
   // ChangedDefaults.js: the old defaults it names are carried as yours (#13082).
   [KEEP_SETTING]: {
     reason:
@@ -1557,7 +1462,6 @@ const ALIASES = [
   "REDIS_DB",
   "REDIS_USERNAME",
   "REDIS_PASSWORD",
-  "REDIS_IP_FAMILY",
   "REDIS_TLS_CA",
   "REDIS_TLS_CERT",
   "REDIS_TLS_KEY",
@@ -1766,13 +1670,16 @@ const exportHelmValues = (settings, defaults, contents) => {
 
     if (!spec) {
       const secret = secretOfFileSetting(key);
+      const noLongerRead = noLongerReadSetting(key);
 
       if (text) {
         notCarried.push({
           key: key,
           reason: secret
             ? `OneUptime reads ${secret} from this file, at a path inside Docker Compose's containers that the chart's pods do not have: give the chart what the file holds as ${secret}'s value, or give the pods the file as ${SECRETS_ON_KUBERNETES} says`
-            : "config.example.env has no such setting",
+            : noLongerRead
+              ? `nothing in OneUptime reads it any more: ${noLongerRead.why}`
+              : "config.example.env has no such setting",
         });
       }
 
