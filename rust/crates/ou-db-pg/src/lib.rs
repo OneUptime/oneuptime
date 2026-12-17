@@ -13,6 +13,7 @@ pub mod encrypted_json;
 pub mod grant_ceiling;
 pub mod hooks;
 pub mod instance_change_events;
+mod kept_columns;
 pub mod labelled_references;
 pub mod list_order;
 pub mod metadata;
