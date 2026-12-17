@@ -1259,6 +1259,8 @@
     "datastoreError.too-many-connections": "{{datastore}} turned OneUptime away because it has all the clients it allows ({{error}}).",
     "datastoreError.unknown": "{{datastore}} did not answer: {{error}}.",
     "datastoreError.unreachable": "OneUptime cannot reach {{datastore}} ({{error}}).",
+    "enterpriseLicense.expiring": "The OneUptime Enterprise license expires in {{expiresIn}}.",
+    "enterpriseLicense.grace": "The OneUptime Enterprise license is in its grace period and expires in {{expiresIn}}.",
     "globalProbeDisconnected.fewer": "Global probe {{probe}} has not reported since {{time}}. {{fewer}}.",
     "globalProbeDisconnected.unchecked": "Global probe {{probe}} has not reported since {{time}}. {{unchecked}}.",
     "globalProbeDisconnected.unused": "Global probe {{probe}} has not reported since {{time}}, and no monitor uses it.",
