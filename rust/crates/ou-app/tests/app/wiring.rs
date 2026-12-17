@@ -11,7 +11,6 @@ use chrono::Utc;
 use ou_app::datastores::Datastores;
 use ou_app::enterprise::EnterpriseModule;
 use ou_app::keys::token_signing_key;
-use ou_app::not_ported::NOT_PORTED_ROUTES;
 use ou_app::{AppFiles, BootPolicy, ServerInputs};
 use ou_auth::crypto_tokens::{JsonWebToken, UserSessionClaims};
 use ou_auth::store::{IdentityStore, UserRecord};
@@ -292,16 +291,14 @@ async fn the_composed_server_holds_the_real_part_of_every_feature() -> TestResul
         ),
         Some(true)
     );
-    // A Database Agent is told Data Observability is not served, and the register says so.
-    let refused = NOT_PORTED_ROUTES
-        .iter()
-        .find(|entry| {
-            entry
-                .routes
-                .contains(&"POST /resource-ai-agent-ingest/data-observability/work")
-        })
-        .ok_or("the Database Agent's routes are not in the register")?;
-    assert_eq!(refused.issue, 14516);
+    // A Database Agent is handed its server's databases to read (`data_observability_agent.rs`).
+    assert_eq!(
+        has(
+            "ou_runbook::server_api::build_router",
+            "serves_data_observability"
+        ),
+        Some(true)
+    );
 
     let seeded = seed(&pool, &env).await?;
     let router = &server.router;

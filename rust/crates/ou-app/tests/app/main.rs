@@ -7,6 +7,7 @@ mod auth;
 mod boot;
 mod client_routes;
 mod compose;
+mod data_observability_agent;
 mod database;
 mod datastores;
 mod edition;

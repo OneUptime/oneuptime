@@ -7,8 +7,9 @@
 use crate::config::{resolve_ingestion_key, resolved_agent_version, ConfigError};
 use crate::data_observability::{
     data_observability_posture, report_target, resolve_data_observability_settings,
-    DataObservabilitySettings,
+    DataObservabilitySettings, FIRST_ROUND_DELAY,
 };
+use crate::database_identity::{resolve_database_identity, DatabaseIdentity};
 use crate::framework::{
     build_http_client_with_proxy, parse_retry_after, AgentError, Collector, CollectorContext,
     MAX_RETRY_AFTER_SECS, MIN_RETRY_AFTER_SECS,
@@ -42,7 +43,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::{watch, Semaphore};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 /// Maximum words (including argv[0]) allowed in one resource command.
 pub const MAX_RESOURCE_COMMAND_TOKENS: usize = 64;
@@ -1410,7 +1411,92 @@ pub struct ResourceAiConfig {
     /// Whether, and with which logins, a Database Agent reads its databases for Data
     /// Observability (`ONEUPTIME_DATA_OBSERVABILITY`).
     pub data_observability: DataObservabilitySettings,
-    pub ai_settings: Option<Value>,
+    /// The id of the row in OneUptime the agent was given (`DATABASE_SERVER_ID`), and what its
+    /// environment says of the database it serves.
+    pub database: DatabaseIdentity,
+    /// What its configuration lets OneUptime AI do on the resource, defaults included.
+    pub ai_settings: AgentAiSettings,
+}
+
+/// What an agent's configuration lets OneUptime AI do (Node's `AgentAiSettings`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentAiSettings {
+    /// AI may run read-only commands while it investigates.
+    pub investigation: bool,
+    /// How much a fix may do on its own.
+    pub fixes: AgentAiFixesMode,
+    /// Whether the configuration names at least one of the two settings: otherwise these are the
+    /// agent's defaults.
+    pub is_configured: bool,
+}
+
+/// How much OneUptime AI's fixes may do on their own (`AgentAiFixesMode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum AgentAiFixesMode {
+    /// None.
+    Disabled,
+    /// Each one a person approves.
+    RequireApproval,
+    /// Those the project's rules allow.
+    Automatic,
+    /// Every one.
+    BypassApproval,
+}
+
+impl AgentAiFixesMode {
+    /// `parseAgentAiFixesSetting`: `ask-for-approval`, `Ask for approval` and
+    /// `RequireApproval` read alike.
+    fn parse(value: &str) -> Option<Self> {
+        match squash_setting(value).as_str() {
+            "off" | "disabled" => Some(Self::Disabled),
+            "askforapproval" | "requireapproval" => Some(Self::RequireApproval),
+            "automatic" => Some(Self::Automatic),
+            "bypassapproval" => Some(Self::BypassApproval),
+            _ => None,
+        }
+    }
+}
+
+/// A setting without what its spelling may vary in: case, spaces, dashes and underscores.
+fn squash_setting(value: &str) -> String {
+    value
+        .to_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-' && *c != '_')
+        .collect()
+}
+
+/// `resolveAgentAiSettings`: what `ONEUPTIME_AI_INVESTIGATION` and `ONEUPTIME_AI_FIXES` allow,
+/// with `allow_writes` the agent's write switch. One it cannot read allows nothing, and is said.
+pub fn resolve_agent_ai_settings(env: &EnvSource, allow_writes: bool) -> AgentAiSettings {
+    let investigation = env.get_non_empty("ONEUPTIME_AI_INVESTIGATION");
+    let fixes = env.get_non_empty("ONEUPTIME_AI_FIXES");
+    let is_configured = investigation.is_some() || fixes.is_some();
+    let investigation = match investigation {
+        None => true,
+        Some(value) => match squash_setting(&value).as_str() {
+            "true" => true,
+            "false" => false,
+            _ => {
+                warn!("ONEUPTIME_AI_INVESTIGATION=\"{value}\" is not \"true\" or \"false\", so AI investigation stays off. Set it to \"true\" or \"false\".");
+                false
+            }
+        },
+    };
+    let fixes = match fixes {
+        None if allow_writes => AgentAiFixesMode::RequireApproval,
+        None => AgentAiFixesMode::Disabled,
+        Some(value) => AgentAiFixesMode::parse(&value).unwrap_or_else(|| {
+            warn!("ONEUPTIME_AI_FIXES=\"{value}\" is not one of off, ask-for-approval, automatic, bypass-approval, so AI fixes stay off.");
+            AgentAiFixesMode::Disabled
+        }),
+    };
+    AgentAiSettings {
+        investigation,
+        fixes,
+        is_configured,
+    }
 }
 
 /// Resolves the resource AI agent key, accepting `ONEUPTIME_AI_AGENT_KEY`,
@@ -1440,8 +1526,9 @@ fn resolve_resource_identifier(env: &EnvSource, resource_type: Option<AiResource
             .get_non_empty("VMWARE_VCENTER_NAME")
             .or_else(|| env.get_non_empty("VCENTER_NAME")),
         Some(AiResourceType::CephCluster) => env.get_non_empty("CEPH_CLUSTER_NAME"),
-        Some(AiResourceType::DatabaseServer) => env
-            .get_non_empty("DATABASE_SERVER_NAME")
+        Some(AiResourceType::DatabaseServer) => resolve_database_identity(env, None)
+            .identifier
+            .or_else(|| env.get_non_empty("DATABASE_SERVER_NAME"))
             .or_else(|| env.get_non_empty("DATABASE_SERVER_IDENTIFIER"))
             .or_else(|| env.get_non_empty("DATABASE_SERVER_HOST")),
         Some(AiResourceType::AwsAccount) => env.get_non_empty("AWS_ACCOUNT_ID"),
@@ -1493,13 +1580,13 @@ impl ResourceAiConfig {
             .unwrap_or_else(|| format!("ou-resource-ai-{resource_identifier}"));
 
         let allow_writes_setting = env.get_non_empty("ONEUPTIME_AI_ALLOW_WRITES");
-        let fixes_raw = env.get_non_empty("ONEUPTIME_AI_FIXES");
-        let fixes = fixes_raw.clone().unwrap_or_default().to_ascii_lowercase();
-        let writes_off_by_fixes = fixes == "off" || fixes == "disabled";
-        let allow_writes = !writes_off_by_fixes
-            && allow_writes_setting
-                .as_deref()
-                .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+        let write_switch = allow_writes_setting
+            .as_deref()
+            .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+        let ai_settings = resolve_agent_ai_settings(env, write_switch);
+        let writes_off_by_fixes = ai_settings.fixes == AgentAiFixesMode::Disabled
+            && env.get_non_empty("ONEUPTIME_AI_FIXES").is_some();
+        let allow_writes = write_switch && !writes_off_by_fixes;
 
         let write_targets = parse_csv_env(env, "ONEUPTIME_AI_WRITE_TARGETS");
         let protected_targets = parse_csv_env(env, "ONEUPTIME_AI_PROTECTED_TARGETS");
@@ -1554,20 +1641,15 @@ impl ResourceAiConfig {
             resolve_data_observability_settings(&EnvSource::default())
         };
 
-        let ai_settings = {
-            let inv = env.get_non_empty("ONEUPTIME_AI_INVESTIGATION");
-            if inv.is_some() || fixes_raw.is_some() {
-                let mut m = serde_json::Map::new();
-                if let Some(i) = inv {
-                    m.insert("investigation".to_string(), Value::String(i));
-                }
-                if let Some(f) = fixes_raw {
-                    m.insert("fixes".to_string(), Value::String(f));
-                }
-                Some(Value::Object(m))
-            } else {
-                None
-            }
+        let database = if resource_type == Some(AiResourceType::DatabaseServer) {
+            resolve_database_identity(
+                env,
+                env.get_non_empty("ONEUPTIME_AI_AGENT_RESOURCE_NAME")
+                    .or_else(|| env.get_non_empty("RESOURCE_IDENTIFIER"))
+                    .as_deref(),
+            )
+        } else {
+            DatabaseIdentity::default()
         };
 
         Self {
@@ -1594,6 +1676,7 @@ impl ResourceAiConfig {
             proxmox_guest_tasks_enabled,
             proxmox_guest_tasks_interval,
             data_observability,
+            database,
             ai_settings,
         }
     }
@@ -1604,12 +1687,18 @@ impl ResourceAiConfig {
         let mut posture = json!({
             "resourceType": self.resource_type.map(|rt| rt.info().wire_name),
             "resourceIdentifier": self.resource_identifier,
+            "agentVersion": self.agent_version,
             "allowWrites": self.allow_writes,
+            "allowWritesSetting": self.allow_writes_setting,
             "writeTargets": self.write_targets,
             "protectedTargets": protected_targets,
+            "aiSettings": self.ai_settings,
         });
-        if let Some(ai_settings) = &self.ai_settings {
-            posture["aiSettings"] = ai_settings.clone();
+        if let Some(reason) = &self.writes_off_reason {
+            posture["writesOffReason"] = json!(reason);
+        }
+        if !self.database.details.is_empty() {
+            posture["details"] = Value::Object(self.database.details.clone());
         }
         // What a Database Agent says of Data Observability: never a login, never an endpoint.
         if self.resource_type == Some(AiResourceType::DatabaseServer) {
@@ -2064,6 +2153,11 @@ impl ResourceAiIngestClient {
         *self.agent_key.write() = agent_key;
     }
 
+    /// Returns the registered `agentId`, if any.
+    pub fn agent_id(&self) -> Option<String> {
+        self.agent_id.read().clone()
+    }
+
     /// Returns the currently stored `agentKey`, if any.
     pub fn agent_key(&self) -> Option<String> {
         self.agent_key.read().clone()
@@ -2131,6 +2225,8 @@ impl ResourceAiIngestClient {
         if let Some(prev) = previous_agent_key.filter(|s| !s.trim().is_empty()) {
             body["previousAgentKey"] = Value::String(prev.to_string());
         }
+        // The id the agent was given comes first; else the one its last registration answered.
+        let resource_id = config.database.resource_id.as_deref().or(resource_id);
         if let Some(rid) = resource_id.filter(|s| !s.trim().is_empty()) {
             body["resourceId"] = Value::String(rid.to_string());
         }
@@ -2482,6 +2578,52 @@ fn gzip_bytes(raw: &[u8]) -> Result<Vec<u8>, AgentError> {
     let mut enc = GzEncoder::new(Vec::new(), Compression::default());
     enc.write_all(raw)?;
     Ok(enc.finish()?)
+}
+
+/// The Data Observability rounds of an agent (`DataObservabilityCollector.start`), one at a
+/// time until `shutdown`: the first a little after start-up, then `interval` after each ends. A
+/// server that has no Data Observability is said so once and left for
+/// [`DATA_OBS_API_MISSING_BACKOFF`]; an agent not registered yet asks for nothing.
+pub async fn run_data_observability_rounds(
+    client: ResourceAiIngestClient,
+    collect: Arc<dyn DataObservabilityCollect>,
+    mut shutdown: watch::Receiver<bool>,
+    first_round_delay: Duration,
+    interval: Duration,
+) {
+    let mut has_said_missing = false;
+    let mut wait = first_round_delay;
+    loop {
+        tokio::select! {
+            // Stop on `true`, and also once the shutdown sender is gone.
+            _ = async { shutdown.wait_for(|stop| *stop).await.map(drop) } => return,
+            () = tokio::time::sleep(wait) => {}
+        }
+        wait = interval;
+        let Some(agent_id) = client.agent_id() else {
+            continue;
+        };
+        let round = tokio::select! {
+            _ = async { shutdown.wait_for(|stop| *stop).await.map(drop) } => return,
+            round = run_data_observability_round(&client, &agent_id, collect.as_ref()) => round,
+        };
+        match round {
+            Ok((_, Some(backoff))) => {
+                wait = backoff;
+                if !has_said_missing {
+                    has_said_missing = true;
+                    warn!(
+                        route = DATABASE_AGENT_WORK_ROUTE,
+                        "This OneUptime server hands out no Data Observability work: upgrade it to this agent's version. Asking again every five minutes."
+                    );
+                }
+            }
+            Ok((_, None)) => has_said_missing = false,
+            Err(err) => {
+                debug!(error = %err, "could not ask OneUptime for Data Observability work");
+            }
+        }
+    }
 }
 
 /// One Data Observability round (`DataObservabilityCollector.round`): ask for work, read each
@@ -3838,14 +3980,26 @@ async fn run_resource_ai_loop(
         None
     };
 
-    // Only while its owner turned it on: an agent that is off asks for nothing.
-    let data_obs_runner = config.data_observability.is_on.then(|| {
+    // Only while its owner turned it on: an agent that is off asks for nothing. On a task of
+    // its own, as Node's collector ran: no heartbeat and no command waits for a database of
+    // thousands of tables to be read. Dropped, and so stopped, with the agent.
+    let mut data_observability = tokio::task::JoinSet::new();
+    if config.data_observability.is_on {
         info!(
             collector = collector_name,
             "Reading this database server's databases for Data Observability when OneUptime asks"
         );
-        DatabaseAgentCollect::new(config.data_observability.clone(), &ctx.env)
-    });
+        data_observability.spawn(run_data_observability_rounds(
+            client.clone(),
+            Arc::new(DatabaseAgentCollect::new(
+                config.data_observability.clone(),
+                &ctx.env,
+            )),
+            shutdown.clone(),
+            FIRST_ROUND_DELAY,
+            DEFAULT_DATA_OBSERVABILITY_POLL_INTERVAL,
+        ));
+    }
 
     let mut registered_agent_id: Option<String> = None;
     let mut resource_id: Option<String> = None;
@@ -3855,8 +4009,6 @@ async fn run_resource_ai_loop(
     let mut heartbeat_tick = tokio::time::interval(config.heartbeat_interval);
     let mut poll_tick = tokio::time::interval(config.poll_interval);
     let mut pve_tick = tokio::time::interval(config.proxmox_guest_tasks_interval);
-    let mut data_obs_tick = tokio::time::interval(DEFAULT_DATA_OBSERVABILITY_POLL_INTERVAL);
-    let mut data_obs_backoff_until: Option<std::time::Instant> = None;
     let mut pve_cursor: usize = 0;
     let mut recent_jobs = RecentJobs::new(256);
 
@@ -3952,23 +4104,6 @@ async fn run_resource_ai_loop(
                     .await
                     {
                         warn!(collector = collector_name, error = %err, "proxmox guest power task poll failed");
-                    }
-                }
-            }
-            _ = data_obs_tick.tick(), if data_obs_runner.is_some() => {
-                if data_obs_backoff_until.is_none_or(|until| std::time::Instant::now() >= until) {
-                    if let Some(runner) = &data_obs_runner {
-                        match run_data_observability_round(&client, &agent_id, runner).await {
-                            Ok((_, Some(backoff))) => {
-                                data_obs_backoff_until = Some(std::time::Instant::now() + backoff);
-                            }
-                            Ok((_, None)) => {
-                                data_obs_backoff_until = None;
-                            }
-                            Err(err) => {
-                                warn!(collector = collector_name, error = %err, "data observability round failed");
-                            }
-                        }
                     }
                 }
             }
@@ -4672,7 +4807,10 @@ mod tests {
                 data_store_id: work.data_store_id.clone(),
                 started_at: "2026-01-01T00:00:00.000Z".to_string(),
                 snapshot: None,
-                error: Some(format!("read {}", work.database_name.clone().unwrap_or_default())),
+                error: Some(format!(
+                    "read {}",
+                    work.database_name.clone().unwrap_or_default()
+                )),
             }
         }
     }
@@ -5836,9 +5974,10 @@ mod tests {
         let app = Router::new().route(
             "/resource-ai-agent-ingest/data-observability/work",
             post(|| async {
-                Json(json!({"work": [
-                    {"workId": "w-1", "databaseType": "postgres", "databaseName": "app", "checks": []},
-                    {"workId": 42},
+                Json(json!({"stores": [
+                    {"dataStoreId": "0b6b4fd3-4d3f-4f2e-9f43-6a1e2f3b4c5d", "engine": "postgresql", "databaseName": "app", "checks": []},
+                    {"dataStoreId": "0b6b4fd3-4d3f-4f2e-9f43-6a1e2f3b4c5e", "engine": "redis", "databaseName": "app"},
+                    {"dataStoreId": 42},
                 ]}))
             }),
         );
@@ -5848,7 +5987,76 @@ mod tests {
         let (work, api_missing) = client.poll_data_observability_work("a").await?;
         assert!(!api_missing);
         assert_eq!(work.len(), 1);
-        assert_eq!(work[0].work_id, "w-1");
+        assert_eq!(
+            work[0].data_store_id,
+            "0b6b4fd3-4d3f-4f2e-9f43-6a1e2f3b4c5d"
+        );
+        Ok(())
+    }
+
+    /// The rounds run on a task of their own: none before the agent is registered, one at a
+    /// time after, a database that is refused not stopping the next round, and none once the
+    /// agent stops.
+    #[tokio::test]
+    async fn data_observability_rounds_run_while_the_agent_is_registered(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let reported = Arc::new(parking_lot::Mutex::new(Vec::<Value>::new()));
+        let (asked_of_server, told) = (Arc::clone(&asked), Arc::clone(&reported));
+        let app = Router::new()
+            .route(
+                "/resource-ai-agent-ingest/data-observability/work",
+                post(move || {
+                    let asked = Arc::clone(&asked_of_server);
+                    async move {
+                        asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Json(json!({ "stores": [{
+                            "dataStoreId": "0b6b4fd3-4d3f-4f2e-9f43-6a1e2f3b4c5d",
+                            "engine": "postgresql",
+                            "databaseName": "app",
+                            "checks": []
+                        }] }))
+                    }
+                }),
+            )
+            .route(
+                "/resource-ai-agent-ingest/data-observability/result",
+                post(move |body: Bytes| {
+                    let told = Arc::clone(&told);
+                    async move {
+                        told.lock().push(gunzip_json(&body));
+                        // The first report is refused: the next round goes on all the same.
+                        if told.lock().len() == 1 {
+                            return (
+                                axum::http::StatusCode::BAD_REQUEST,
+                                Json(json!({ "message": "Data store not found." })),
+                            );
+                        }
+                        (axum::http::StatusCode::OK, Json(json!({ "accepted": true })))
+                    }
+                }),
+            );
+        let base = serve(app).await?;
+        let http = build_http_client(None, Duration::from_secs(5), true)?;
+        let client = ResourceAiIngestClient::new(&base, "k", http);
+        let (stop, stopped) = watch::channel(false);
+        let rounds = tokio::spawn(run_data_observability_rounds(
+            client.clone(),
+            Arc::new(FakeDataObsRunner),
+            stopped,
+            Duration::from_millis(1),
+            Duration::from_millis(10),
+        ));
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+        client.set_credentials(Some("agent-1".into()), Some("key-1".into()));
+        wait_until(|| reported.lock().len() >= 2).await?;
+        let first = reported.lock()[0].clone();
+        assert_eq!(first["agentId"], "agent-1");
+        assert_eq!(first["agentKey"], "key-1");
+        assert_eq!(first["error"], "read app");
+        stop.send(true)?;
+        tokio::time::timeout(Duration::from_secs(5), rounds).await??;
         Ok(())
     }
 

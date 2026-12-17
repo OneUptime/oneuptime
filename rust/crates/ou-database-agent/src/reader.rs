@@ -234,14 +234,23 @@ pub async fn collect_database(
 ) -> DatabaseAgentReport {
     let started_at = iso(Utc::now());
     let secrets: Vec<String> = settings
-        .map(|s| vec![s.catalog_login.password.clone(), s.checks_login.password.clone()])
+        .map(|s| {
+            vec![
+                s.catalog_login.password.clone(),
+                s.checks_login.password.clone(),
+            ]
+        })
         .unwrap_or_default();
     let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
     let fail = |error: &str| DatabaseAgentReport {
         data_store_id: work.data_store_id.clone(),
         started_at: started_at.clone(),
         snapshot: None,
-        error: Some(mask_secrets(error, &secret_refs, DATABASE_AGENT_MAX_ERROR_LENGTH)),
+        error: Some(mask_secrets(
+            error,
+            &secret_refs,
+            DATABASE_AGENT_MAX_ERROR_LENGTH,
+        )),
     };
     let Some(settings) = settings else {
         return fail(OFF_REFUSAL);
@@ -254,14 +263,20 @@ pub async fn collect_database(
         ));
     }
     if work.database_name.is_none() && !settings.engine.supports_server_wide() {
-        return fail("Name the database on this PostgreSQL server to read, in this database's Settings.");
+        return fail(
+            "Name the database on this PostgreSQL server to read, in this database's Settings.",
+        );
     }
-    let mut catalog_session =
-        match open_session(settings, &settings.catalog_login, work.database_name.as_deref()).await
-        {
-            Ok(session) => session,
-            Err(error) => return fail(&error.0),
-        };
+    let mut catalog_session = match open_session(
+        settings,
+        &settings.catalog_login,
+        work.database_name.as_deref(),
+    )
+    .await
+    {
+        Ok(session) => session,
+        Err(error) => return fail(&error.0),
+    };
     let mut checks_session: Option<ReadOnlySession> = None;
     let read = collect_with(
         work,
@@ -302,8 +317,13 @@ async fn collect_with(
     let collected_at = Utc::now();
     let read = match settings.engine {
         DatabaseAgentEngine::Postgresql => {
-            read_postgres_catalog(catalog_session, work.max_tables, work.max_columns, READ_REPLICA_WARNING)
-                .await?
+            read_postgres_catalog(
+                catalog_session,
+                work.max_tables,
+                work.max_columns,
+                READ_REPLICA_WARNING,
+            )
+            .await?
         }
         DatabaseAgentEngine::Mysql => {
             read_mysql_catalog(catalog_session, work.max_tables, work.max_columns).await?
@@ -347,8 +367,12 @@ async fn collect_with(
             // are one.
             if settings.checks_login != settings.catalog_login {
                 *checks_session = Some(
-                    open_session(settings, &settings.checks_login, work.database_name.as_deref())
-                        .await?,
+                    open_session(
+                        settings,
+                        &settings.checks_login,
+                        work.database_name.as_deref(),
+                    )
+                    .await?,
                 );
             }
             let session = match checks_session.as_mut() {
@@ -357,8 +381,9 @@ async fn collect_with(
             };
             // Each check on its own: one that cannot run never stops the others.
             for check in &work.checks {
-                check_results
-                    .push(run_check(session, check, &catalog, settings.runs_custom_sql, secrets).await);
+                check_results.push(
+                    run_check(session, check, &catalog, settings.runs_custom_sql, secrets).await,
+                );
             }
             for item in &work.freshness_reads {
                 if let Some(refusal) = freshness_refusal(item, &catalog) {
@@ -435,7 +460,11 @@ mod tests {
     #[test]
     fn passwords_are_masked_in_what_is_reported() {
         assert_eq!(
-            mask_secrets("password authentication failed: s3cret!", &["s3cret!", "ab"], 1000),
+            mask_secrets(
+                "password authentication failed: s3cret!",
+                &["s3cret!", "ab"],
+                1000
+            ),
             "password authentication failed: [redacted]"
         );
         assert_eq!(mask_secrets("abcdef", &[], 3), "abc");

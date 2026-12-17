@@ -25,6 +25,7 @@
 //! The endpoint, TLS and engine are the collector's own (`DATABASE_SYSTEM`,
 //! `DATABASE_ENDPOINT`, `DATABASE_TLS_INSECURE`, ...).
 
+use crate::database_identity::parse_tcp_port;
 use ou_config::EnvSource;
 use ou_database_agent::reader::{DatabaseLogin, DatabaseTlsMode, ReaderSettings};
 use ou_database_agent::work::{
@@ -75,10 +76,6 @@ pub const DATABASE_SERVER_ADDRESS_ENV: &str = "DATABASE_SERVER_ADDRESS";
 /// The database's port as the applications that use it name it.
 pub const DATABASE_SERVER_PORT_ENV: &str = "DATABASE_SERVER_PORT";
 
-/// How long a server without this conversation is left before it is asked again.
-pub const API_MISSING_RETRY: Duration = Duration::from_secs(5 * 60);
-/// How often the agent asks for work.
-pub const POLL_INTERVAL: Duration = Duration::from_secs(60);
 /// The first round, a little after start-up, once registration has settled.
 pub const FIRST_ROUND_DELAY: Duration = Duration::from_secs(15);
 /// The largest CA bundle read.
@@ -113,7 +110,11 @@ pub fn unescape_collector_value(value: &str) -> String {
     value.replace("$$", "$")
 }
 
-fn own_login(env: &EnvSource, user_variable: &str, password_variable: &str) -> Option<DatabaseLogin> {
+fn own_login(
+    env: &EnvSource,
+    user_variable: &str,
+    password_variable: &str,
+) -> Option<DatabaseLogin> {
     let username = trimmed(env, user_variable);
     let password = raw(env, password_variable);
     if username.is_empty() && password.is_empty() {
@@ -139,16 +140,13 @@ fn is_host_name(host: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
-fn parse_port(value: &str) -> Option<u16> {
-    if value.is_empty() || value.len() > 5 || !value.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    value.parse::<u16>().ok().filter(|port| *port >= 1)
-}
-
 /// `parseDatabaseEndpoint`: `host:port`, `[v6]:port`, `host` or a bare IPv6 address - never a
 /// URL - or the problem, in words an operator can act on.
-pub fn parse_database_endpoint(raw: &str, variable: &str, default_port: u16) -> Result<(String, u16), String> {
+pub fn parse_database_endpoint(
+    raw: &str,
+    variable: &str,
+    default_port: u16,
+) -> Result<(String, u16), String> {
     let value = raw.trim();
     if value.is_empty() {
         return Err(format!("{variable} is not set. Set it {WHERE_TO_SET} to the host:port the agent connects to, the collector's own endpoint (e.g. db.internal:{default_port}, or host.docker.internal:{default_port} for a database on this machine)."));
@@ -165,22 +163,31 @@ pub fn parse_database_endpoint(raw: &str, variable: &str, default_port: u16) -> 
             return Err(format!("{variable}=\"{value}\" is a URL, but the Database AI agent connects to host:port (e.g. db.internal:{default_port}). Remove the scheme."));
         }
     }
-    if value.chars().any(|c| matches!(c, '/' | '?' | '#') || c.is_whitespace()) {
+    if value
+        .chars()
+        .any(|c| matches!(c, '/' | '?' | '#') || c.is_whitespace())
+    {
         return Err(format!("{variable}=\"{value}\" is not host:port. Set it to the database's host and port only (e.g. db.internal:{default_port})."));
     }
     let (host, port_text): (String, Option<&str>) = if let Some(rest) = value.strip_prefix('[') {
         let Some((inside, after)) = rest.split_once(']') else {
-            return Err(format!("{variable}=\"{value}\" has brackets but no IPv6 address inside them."));
+            return Err(format!(
+                "{variable}=\"{value}\" has brackets but no IPv6 address inside them."
+            ));
         };
         if inside.parse::<Ipv6Addr>().is_err() {
-            return Err(format!("{variable}=\"{value}\" has brackets but no IPv6 address inside them."));
+            return Err(format!(
+                "{variable}=\"{value}\" has brackets but no IPv6 address inside them."
+            ));
         }
         let port = match after {
             "" => None,
             other => match other.strip_prefix(':') {
                 Some(port) => Some(port),
                 None => {
-                    return Err(format!("{variable}=\"{value}\" has brackets but no IPv6 address inside them."))
+                    return Err(format!(
+                        "{variable}=\"{value}\" has brackets but no IPv6 address inside them."
+                    ))
                 }
             },
         };
@@ -199,9 +206,11 @@ pub fn parse_database_endpoint(raw: &str, variable: &str, default_port: u16) -> 
     };
     match port_text {
         None => Ok((host, default_port)),
-        Some(text) => parse_port(text)
+        Some(text) => parse_tcp_port(text)
             .map(|port| (host, port))
-            .ok_or_else(|| format!("{variable}=\"{value}\" names a port that is not a number from 1 to 65535.")),
+            .ok_or_else(|| {
+                format!("{variable}=\"{value}\" names a port that is not a number from 1 to 65535.")
+            }),
     }
 }
 
@@ -218,7 +227,7 @@ fn resolve_endpoint(env: &EnvSource, default_port: u16) -> Result<(String, u16),
     let port = if port_setting.is_empty() {
         None
     } else {
-        Some(parse_port(&port_setting).ok_or_else(|| {
+        Some(parse_tcp_port(&port_setting).ok_or_else(|| {
             format!("{DATABASE_ENDPOINT_PORT_ENV}=\"{port_setting}\" is not a port (1-65535).")
         })?)
     };
@@ -227,7 +236,8 @@ fn resolve_endpoint(env: &EnvSource, default_port: u16) -> Result<(String, u16),
     } else {
         host
     };
-    let (host, parsed_port) = parse_database_endpoint(&written, DATABASE_ENDPOINT_HOST_ENV, default_port)?;
+    let (host, parsed_port) =
+        parse_database_endpoint(&written, DATABASE_ENDPOINT_HOST_ENV, default_port)?;
     Ok((host, port.unwrap_or(parsed_port)))
 }
 
@@ -267,12 +277,16 @@ pub fn resolve_data_observability_settings(env: &EnvSource) -> DataObservability
             reader: None,
         };
     }
-    let catalog_login = own_login(env, DATA_OBSERVABILITY_USERNAME_ENV, DATA_OBSERVABILITY_PASSWORD_ENV)
-        .unwrap_or_else(|| DatabaseLogin {
-            username: unescape_collector_value(&trimmed(env, DATABASE_USERNAME_ENV)),
-            password: unescape_collector_value(&raw(env, DATABASE_PASSWORD_ENV)),
-            source: format!("{DATABASE_USERNAME_ENV}/{DATABASE_PASSWORD_ENV}"),
-        });
+    let catalog_login = own_login(
+        env,
+        DATA_OBSERVABILITY_USERNAME_ENV,
+        DATA_OBSERVABILITY_PASSWORD_ENV,
+    )
+    .unwrap_or_else(|| DatabaseLogin {
+        username: unescape_collector_value(&trimmed(env, DATABASE_USERNAME_ENV)),
+        password: unescape_collector_value(&raw(env, DATABASE_PASSWORD_ENV)),
+        source: format!("{DATABASE_USERNAME_ENV}/{DATABASE_PASSWORD_ENV}"),
+    });
     if catalog_login.username.is_empty() {
         return off(setting, format!("Set {DATA_OBSERVABILITY_USERNAME_ENV} and {DATA_OBSERVABILITY_PASSWORD_ENV}, or the collector's {DATABASE_USERNAME_ENV}, to the login Data Observability reads the catalog with."));
     }
@@ -338,7 +352,8 @@ pub fn resolve_data_observability_settings(env: &EnvSource) -> DataObservability
             catalog_login,
             checks_login,
             runs_checks,
-            runs_custom_sql: runs_checks && trimmed(env, DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL_ENV) == "true",
+            runs_custom_sql: runs_checks
+                && trimmed(env, DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL_ENV) == "true",
         }),
     }
 }
@@ -351,20 +366,27 @@ fn read_ca(path: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("The CA bundle {path} could not be read: {e}"))?
         .len();
     if size > MAX_CA_FILE_BYTES {
-        return Err(format!("The CA bundle {path} is larger than {MAX_CA_FILE_BYTES} bytes."));
+        return Err(format!(
+            "The CA bundle {path} is larger than {MAX_CA_FILE_BYTES} bytes."
+        ));
     }
     std::fs::read(path).map_err(|e| format!("The CA bundle {path} could not be read: {e}"))
 }
 
 /// `getDataObservabilityPosture`: what the posture tells OneUptime - never a login, never an
 /// endpoint.
-pub fn data_observability_posture(settings: &DataObservabilitySettings) -> DatabaseAgentDataObservabilityPosture {
+pub fn data_observability_posture(
+    settings: &DataObservabilitySettings,
+) -> DatabaseAgentDataObservabilityPosture {
     DatabaseAgentDataObservabilityPosture {
         is_on: settings.is_on,
         setting: settings.setting.clone(),
         off_reason: settings.off_reason.clone(),
         engine: settings.reader.as_ref().map(|reader| reader.engine),
-        runs_checks: settings.reader.as_ref().is_some_and(|reader| reader.runs_checks),
+        runs_checks: settings
+            .reader
+            .as_ref()
+            .is_some_and(|reader| reader.runs_checks),
         runs_custom_sql: settings
             .reader
             .as_ref()
@@ -376,9 +398,12 @@ pub fn data_observability_posture(settings: &DataObservabilitySettings) -> Datab
 /// The database as the applications that use it name it - the identity the collector stamps
 /// (`DATABASE_SERVER_ADDRESS`, `_PORT`) - so their spans are tied to its tables; else the
 /// endpoint the agent reads.
-pub fn report_target(env: &EnvSource, settings: &DataObservabilitySettings) -> (Option<String>, Option<u16>) {
+pub fn report_target(
+    env: &EnvSource,
+    settings: &DataObservabilitySettings,
+) -> (Option<String>, Option<u16>) {
     let address = trimmed(env, DATABASE_SERVER_ADDRESS_ENV);
-    let port = parse_port(&trimmed(env, DATABASE_SERVER_PORT_ENV));
+    let port = parse_tcp_port(&trimmed(env, DATABASE_SERVER_PORT_ENV));
     let reader = settings.reader.as_ref();
     (
         if address.is_empty() {
@@ -395,16 +420,13 @@ mod tests {
     use super::*;
 
     fn env(pairs: &[(&str, &str)]) -> EnvSource {
-        let mut env = EnvSource::default();
-        for (key, value) in pairs {
-            env.set(key, value);
-        }
-        env
+        EnvSource::from_pairs(pairs.iter().copied())
     }
 
     #[test]
     fn reading_is_on_only_when_its_owner_says_exactly_true() {
-        let settings = resolve_data_observability_settings(&env(&[(DATA_OBSERVABILITY_ENV, "yes")]));
+        let settings =
+            resolve_data_observability_settings(&env(&[(DATA_OBSERVABILITY_ENV, "yes")]));
         assert!(!settings.is_on);
         assert_eq!(settings.setting.as_deref(), Some("yes"));
         assert_eq!(settings.off_reason, None);
@@ -456,7 +478,10 @@ mod tests {
             (DATA_OBSERVABILITY_ENV, "true"),
             (DATABASE_SYSTEM_ENV, "postgresql"),
         ]));
-        assert!(no_login.off_reason.as_deref().is_some_and(|r| r.starts_with("Set ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME")));
+        assert!(no_login
+            .off_reason
+            .as_deref()
+            .is_some_and(|r| r.starts_with("Set ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME")));
         let redis = resolve_data_observability_settings(&env(&[
             (DATA_OBSERVABILITY_ENV, "true"),
             (DATABASE_SYSTEM_ENV, "redis"),
@@ -474,6 +499,9 @@ mod tests {
             parse_database_endpoint("[::1]:6432", DATABASE_ENDPOINT_ENV, 5432),
             Ok(("::1".to_string(), 6432))
         );
-        assert!(parse_database_endpoint("user:pw@db", DATABASE_ENDPOINT_ENV, 5432).is_err_and(|e| !e.contains("pw")));
+        assert!(
+            parse_database_endpoint("user:pw@db", DATABASE_ENDPOINT_ENV, 5432)
+                .is_err_and(|e| !e.contains("pw"))
+        );
     }
 }

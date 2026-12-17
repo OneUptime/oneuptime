@@ -1428,9 +1428,9 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
     assert_eq!(st_rres, StatusCode::OK);
     assert_eq!(rres["accepted"], true);
 
-    // A Database Agent's Data Observability work and results: refused once the agent is
-    // who it says it is, as Data Observability is not ported (#14516), and never answered
-    // with work or "accepted" it would take for collected.
+    // A Database Agent's Data Observability work and results, on a server built without the
+    // Data Observability that serves them: refused once the agent is who it says it is, and
+    // never answered with work or "accepted" it would take for collected.
     for route in [
         "/resource-ai-agent-ingest/data-observability/work",
         "/resource-ai-agent-ingest/data-observability/result",

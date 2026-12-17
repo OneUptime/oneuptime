@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::PgService;
 use ou_domain_platform::data_observability::database_agents::{
-    accept_result, hand_out_work, keep_agent_posture, read_database_agent, AgentCollectContext,
+    accept_result, hand_out_work, read_database_agent, AgentCollectContext,
 };
 use ou_domain_platform::data_observability::metric_rows::{
     ClickHouseMetricRowsWriter, MetricCatalog,
@@ -90,9 +90,5 @@ impl DatabaseAgentDataObservability for DataObservabilityDesk {
             return Ok(Err(NO_SUCH_AGENT.to_string()));
         };
         accept_result(&self.context(), &agent, body).await
-    }
-
-    async fn keep_posture(&self, agent_id: Uuid, posture: Option<&Value>) {
-        keep_agent_posture(&self.pool, agent_id, posture).await;
     }
 }

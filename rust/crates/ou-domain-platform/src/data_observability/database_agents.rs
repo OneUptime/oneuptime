@@ -193,7 +193,10 @@ pub async fn claim_due_stores_for_agent(
     if limit <= 0 {
         return Ok(Vec::new());
     }
-    let statuses: Vec<String> = ACTIVE_SUBSCRIPTION_STATUSES.iter().map(|s| s.to_string()).collect();
+    let statuses: Vec<String> = ACTIVE_SUBSCRIPTION_STATUSES
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     sqlx::query_scalar(CLAIM_DUE_TABLE_HEALTH_STORES_FOR_AGENT_STATEMENT)
         .bind(database_server_id)
         .bind(project_id)
@@ -275,7 +278,11 @@ pub async fn hand_out_work(
         let kind: String = row.try_get("kind").map_err(read)?;
         let name: Option<String> = row.try_get("name").map_err(read)?;
         let database_name: Option<String> = row.try_get("tableHealthDatabaseName").map_err(read)?;
-        let raw_name = database_name.as_deref().unwrap_or_default().trim().to_string();
+        let raw_name = database_name
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_string();
         let engine = database_agent_engine_of_kind(Some(&kind));
         let Some(engine) = engine.filter(|engine| *engine == agent_engine) else {
             record_failure(
@@ -309,8 +316,15 @@ pub async fn hand_out_work(
             kind: kind.clone(),
         };
         if !plan.refused.is_empty() {
-            record_check_results(ctx.pool, ctx.service, ctx.writer, &store, &plan.refused, now)
-                .await?;
+            record_check_results(
+                ctx.pool,
+                ctx.service,
+                ctx.writer,
+                &store,
+                &plan.refused,
+                now,
+            )
+            .await?;
         }
         // `buildDatabaseAgentWork`: none when no agent could do it.
         let database_name = if raw_name.is_empty() {
@@ -398,9 +412,13 @@ pub async fn accept_result(
         .and_then(Value::as_str)
         .filter(|e| !e.trim().is_empty())
     {
-        record_failure(ctx.pool, data_store_id, utf16_prefix(error, MAX_ERROR_LENGTH))
-            .await
-            .map_err(|e| e.to_string())?;
+        record_failure(
+            ctx.pool,
+            data_store_id,
+            utf16_prefix(error, MAX_ERROR_LENGTH),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
         return Ok(Ok(json!({ "accepted": true })));
     }
     let Some(mut snapshot) = body
@@ -624,7 +642,8 @@ fn read_target(value: Option<&Value>) -> Option<TableHealthTarget> {
                 !n.is_empty()
                     && ou_database_agent::js::utf16_len(n) <= MAX_IDENTIFIER_LENGTH
                     && !n.chars().any(|c| {
-                        ou_database_agent::js::is_js_white_space(c) || matches!(c, '/' | '?' | '#' | '@')
+                        ou_database_agent::js::is_js_white_space(c)
+                            || matches!(c, '/' | '?' | '#' | '@')
                     })
             })
             .map(str::to_string)
@@ -640,7 +659,10 @@ fn read_target(value: Option<&Value>) -> Option<TableHealthTarget> {
 
 /// `readTableHealthSnapshot`: a snapshot a probe or a Database Agent sent, read strictly. A
 /// collection time in the future, or more than a day old, is read as now.
-pub fn read_table_health_snapshot(value: &Value, now: DateTime<Utc>) -> Option<TableHealthSnapshot> {
+pub fn read_table_health_snapshot(
+    value: &Value,
+    now: DateTime<Utc>,
+) -> Option<TableHealthSnapshot> {
     let item: &Map<String, Value> = value.as_object()?;
     let engine = item.get("engine").and_then(Value::as_str)?;
     if !matches!(
@@ -681,7 +703,9 @@ pub fn read_table_health_snapshot(value: &Value, now: DateTime<Utc>) -> Option<T
             Value::String(text) => ou_database_agent::rows::js_date_parse(text),
             _ => None,
         })
-        .filter(|ms| *ms <= now.timestamp_millis() + 60_000 && *ms >= now.timestamp_millis() - 86_400_000)
+        .filter(|ms| {
+            *ms <= now.timestamp_millis() + 60_000 && *ms >= now.timestamp_millis() - 86_400_000
+        })
         .and_then(|ms| DateTime::from_timestamp_millis(ms.min(now.timestamp_millis())))
         .unwrap_or(now);
     let lineage = item.get("lineage").and_then(Value::as_array).map(|edges| {
@@ -765,23 +789,36 @@ mod tests {
         assert_eq!(snapshot.warnings, vec!["x".repeat(300)]);
         assert_eq!(
             snapshot.target,
-            Some(TableHealthTarget { database_name: Some("shop".to_string()), host: None, port: Some(5432) })
+            Some(TableHealthTarget {
+                database_name: Some("shop".to_string()),
+                host: None,
+                port: Some(5432)
+            })
         );
         let results = snapshot.check_results.unwrap_or_default();
         assert_eq!(results.len(), 1);
-        assert_eq!(results[0].values, vec![CheckValue { segment: None, value: 2.5 }]);
-        assert!(read_table_health_snapshot(&json!({ "engine": "excel", "tables": [] }), now).is_none());
+        assert_eq!(
+            results[0].values,
+            vec![CheckValue {
+                segment: None,
+                value: 2.5
+            }]
+        );
+        assert!(
+            read_table_health_snapshot(&json!({ "engine": "excel", "tables": [] }), now).is_none()
+        );
     }
 
     #[test]
     fn an_agent_is_handed_work_only_while_its_owner_turned_it_on() {
-        let agent = |posture: Option<DatabaseAgentDataObservabilityPosture>| AuthenticatedDatabaseAgent {
-            id: Uuid::nil(),
-            project_id: Uuid::nil(),
-            resource_id: Some(Uuid::nil()),
-            resource_type: DATABASE_SERVER_RESOURCE_TYPE.to_string(),
-            posture,
-        };
+        let agent =
+            |posture: Option<DatabaseAgentDataObservabilityPosture>| AuthenticatedDatabaseAgent {
+                id: Uuid::nil(),
+                project_id: Uuid::nil(),
+                resource_id: Some(Uuid::nil()),
+                resource_type: DATABASE_SERVER_RESOURCE_TYPE.to_string(),
+                posture,
+            };
         let on = DatabaseAgentDataObservabilityPosture {
             is_on: true,
             setting: Some("true".to_string()),
@@ -792,50 +829,18 @@ mod tests {
             work_version: 2,
         };
         assert!(agent_data_observability(&agent(Some(on.clone()))).is_some());
-        assert!(agent_data_observability(&agent(Some(DatabaseAgentDataObservabilityPosture {
-            is_on: false,
-            ..on.clone()
-        })))
-        .is_none());
+        assert!(
+            agent_data_observability(&agent(Some(DatabaseAgentDataObservabilityPosture {
+                is_on: false,
+                ..on.clone()
+            })))
+            .is_none()
+        );
         assert!(agent_data_observability(&agent(None)).is_none());
         assert_eq!(
             database_agent_engine_of_kind(Some("MySQL")),
             Some(DatabaseAgentEngine::Mysql)
         );
         assert_eq!(database_agent_engine_of_kind(Some("SQL Server")), None);
-    }
-}
-
-/// Keeps what a Database Agent said of Data Observability in its posture: the part read
-/// strictly, or none when it says nothing of it (an agent older than it, or another kind).
-pub async fn keep_agent_posture(pool: &PgPool, agent_id: Uuid, posture: Option<&Value>) {
-    let data_observability = posture
-        .and_then(|p| p.get("dataObservability"))
-        .and_then(read_database_agent_posture)
-        .and_then(|p| serde_json::to_value(p).ok());
-    let kept = match data_observability {
-        Some(value) => {
-            sqlx::query(
-                r#"UPDATE "ResourceAiAgent"
-                   SET "posture" = COALESCE("posture", '{}'::jsonb) || jsonb_build_object('dataObservability', $2::jsonb)
-                   WHERE "_id" = $1"#,
-            )
-            .bind(agent_id)
-            .bind(value)
-            .execute(pool)
-            .await
-        }
-        None => {
-            sqlx::query(
-                r#"UPDATE "ResourceAiAgent" SET "posture" = "posture" - 'dataObservability'
-                   WHERE "_id" = $1 AND "posture" ? 'dataObservability'"#,
-            )
-            .bind(agent_id)
-            .execute(pool)
-            .await
-        }
-    };
-    if let Err(error) = kept {
-        tracing::warn!(agent_id = %agent_id, error = %error, "a Database Agent's Data Observability posture could not be kept");
     }
 }
