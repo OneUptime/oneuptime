@@ -13,11 +13,12 @@
 //! `plurals` and `times` for the page to fill them in its reader's language.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::OnceLock;
 
 use chrono::{DateTime, Utc};
 use ou_config::setup::InstallKind;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::status_health::InstallationHealthLevel;
 
@@ -154,6 +155,9 @@ pub struct Catalogue {
     pub action_audit_words: BTreeMap<String, String>,
     /// The pages of OneUptime Health a finding links to.
     pub admin_paths: BTreeMap<String, String>,
+    /// The page a check that could not run links to, by check, where one has it
+    /// (`INSTALLATION_HEALTH_CHECK_ADMIN_PATHS`).
+    pub check_admin_paths: BTreeMap<String, String>,
     /// The guides a finding links to.
     pub guides: BTreeMap<String, String>,
     /// The words a finding chooses between, by `"<group>.<case>"`.
@@ -168,6 +172,9 @@ pub struct Catalogue {
     pub served_certificate: BTreeMap<String, ServedCertificateWords>,
     /// The same where it is your own certificate, by its state.
     pub served_own_certificate: BTreeMap<String, ServedOwnCertificateWords>,
+    /// Fixes each install has its own words for, by what they fix: `both`, on
+    /// any install, and each install kind's own (`getInstallKindWords`).
+    pub install_words: BTreeMap<String, BTreeMap<String, String>>,
     /// Counts' words.
     pub plurals: BTreeMap<String, PluralWords>,
     /// The presets' titles (`PRESET_TITLES`).
@@ -233,12 +240,34 @@ impl Catalogue {
 
     /// A count's words: `"scheduledJobs"`.
     pub fn plural(&self, key: &str, count: u64) -> HealthPlural {
+        self.counted(key, PluralCount::whole(count))
+    }
+
+    /// A count to a tenth, with its words: `"postgresDeadRows"`,
+    /// `"5.2 million dead rows"`.
+    pub fn plural_to_a_tenth(&self, key: &str, count: f64) -> HealthPlural {
+        self.counted(key, PluralCount::to_a_tenth(count))
+    }
+
+    fn counted(&self, key: &str, count: PluralCount) -> HealthPlural {
         let words = self.plurals.get(key).cloned().unwrap_or_default();
         HealthPlural {
             count,
             one: words.one,
             other: words.other,
         }
+    }
+
+    /// The fix `key` in the words of `install_kind` (`"postgresDiskExternal"`),
+    /// or the ones any install reads (`getInstallKindWords`).
+    pub fn install_words(&self, key: &str, install_kind: InstallKind) -> String {
+        self.install_words
+            .get(key)
+            .map_or_else(String::new, |by_kind| {
+                own_words(by_kind, install_kind)
+                    .or_else(|| by_kind.get("both").cloned())
+                    .unwrap_or_default()
+            })
     }
 
     /// A preset's title (`PRESET_TITLES`).
@@ -376,11 +405,53 @@ pub fn format_bytes(bytes: u64) -> String {
     format!("{shown}\u{A0}GB")
 }
 
+/// How many, as the page reads it: a whole number, or one to a tenth
+/// (`123.4`, of "123.4 million transaction IDs").
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PluralCount {
+    tenths: u64,
+}
+
+impl PluralCount {
+    /// A whole number of them.
+    pub fn whole(count: u64) -> Self {
+        Self {
+            tenths: count.saturating_mul(10),
+        }
+    }
+
+    /// A number of them to a tenth; none for less than none.
+    pub fn to_a_tenth(count: f64) -> Self {
+        Self {
+            tenths: (count * 10.0).round().max(0.0) as u64,
+        }
+    }
+}
+
+impl fmt::Display for PluralCount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.tenths % 10 {
+            0 => write!(f, "{}", self.tenths / 10),
+            tenth => write!(f, "{}.{tenth}", self.tenths / 10),
+        }
+    }
+}
+
+impl Serialize for PluralCount {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.tenths.is_multiple_of(10) {
+            serializer.serialize_u64(self.tenths / 10)
+        } else {
+            serializer.serialize_f64(self.tenths as f64 / 10.0)
+        }
+    }
+}
+
 /// A count in a finding's words (`InstallationHealthPlural`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct HealthPlural {
     /// How many.
-    pub count: u64,
+    pub count: PluralCount,
     /// The words for one.
     pub one: String,
     /// The words for any other count.
@@ -390,12 +461,34 @@ pub struct HealthPlural {
 impl HealthPlural {
     /// The count's English words: `"11 hours"`, `"1 probe"` (`englishPlural`).
     pub fn english(&self) -> String {
-        let words = if self.count == 1 {
+        let words = if self.count == PluralCount::whole(1) {
             &self.one
         } else {
             &self.other
         };
         words.replace("{{count}}", &self.count.to_string())
+    }
+}
+
+/// A length of time as a finding says it: whole seconds under a minute, then
+/// whole minutes, hours or, from two days, days (`ClockSkewUtil.getAmount`).
+pub fn length_of_time(seconds: f64) -> HealthPlural {
+    let seconds = if seconds.is_finite() {
+        seconds.max(0.0)
+    } else {
+        0.0
+    };
+    let catalogue = catalogue();
+    if seconds < 59.5 {
+        return catalogue.plural("seconds", (seconds.round() as u64).max(1));
+    }
+    let minutes = (seconds / 60.0).floor() as u64;
+    if minutes < 60 {
+        catalogue.plural("minutes", minutes.max(1))
+    } else if minutes < 2 * 24 * 60 {
+        catalogue.plural("hours", minutes / 60)
+    } else {
+        catalogue.plural("days", minutes / (24 * 60))
     }
 }
 
@@ -646,10 +739,16 @@ impl FindingBuilder {
 /// Why a check did not run (`InstallationHealthUncheckedReason`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UncheckedReason {
-    /// Its read failed, or this release does not make it: why.
+    /// Its read failed: why. A finding says so too ([`unchecked_finding`]).
     Failed(String),
-    /// The datastore it reads does not answer: that datastore's check.
+    /// It was not made, as this release does not make it, or this server has
+    /// nothing for it to read: why. The page lists it; no finding asks for anything.
+    NotMade(String),
+    /// The datastore it reads does not answer: that datastore's check, whose
+    /// own finding says so.
     DatastoreDown(&'static str),
+    /// Its read did not answer within its deadline, of so many seconds.
+    TimedOut(u64),
 }
 
 /// What this release says of a check it does not make.
@@ -666,8 +765,11 @@ pub struct HealthUnchecked {
     pub title: String,
     /// Why it did not run, with `{{placeholders}}`.
     pub words: String,
-    /// The placeholders' values.
+    /// The placeholders' values; counts in English too.
     pub values: BTreeMap<String, String>,
+    /// Counts, for the page to word in its reader's language.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plurals: Option<BTreeMap<String, HealthPlural>>,
     /// `words`, filled in English.
     pub sentence: String,
 }
@@ -676,8 +778,9 @@ pub struct HealthUnchecked {
 pub fn unchecked(check: &str, reason: &UncheckedReason) -> HealthUnchecked {
     let catalogue = catalogue();
     let mut values = BTreeMap::new();
+    let mut plurals = BTreeMap::new();
     let words = match reason {
-        UncheckedReason::Failed(error) => {
+        UncheckedReason::Failed(error) | UncheckedReason::NotMade(error) => {
             let error = if error.trim().is_empty() {
                 "no reason was given".to_string()
             } else {
@@ -693,6 +796,12 @@ pub fn unchecked(check: &str, reason: &UncheckedReason) -> HealthUnchecked {
             );
             catalogue.unchecked_words_of("datastore-down")
         }
+        UncheckedReason::TimedOut(seconds) => {
+            let seconds = catalogue.plural("seconds", *seconds);
+            values.insert("seconds".to_string(), seconds.english());
+            plurals.insert("seconds".to_string(), seconds);
+            catalogue.unchecked_words_of("timed-out")
+        }
     };
     HealthUnchecked {
         check: check.to_string(),
@@ -700,8 +809,43 @@ pub fn unchecked(check: &str, reason: &UncheckedReason) -> HealthUnchecked {
         words: words.to_string(),
         sentence: fill_template(words, &values),
         values,
+        plurals: (!plurals.is_empty()).then_some(plurals),
     }
 }
+
+/// What a check that could not run says as a finding, worth a look, so the
+/// gap shows wherever findings do (`InstallationHealthUtil.uncheckedFindings`):
+/// one whose own read failed or ran out of time. One a datastore that does not
+/// answer left out has none - that datastore's finding says so, and fixing it
+/// is the fix - nor has one this release does not make.
+pub fn unchecked_finding(check: &str, reason: &UncheckedReason) -> Option<HealthFinding> {
+    let fix = match reason {
+        UncheckedReason::Failed(_) => "failed",
+        UncheckedReason::TimedOut(_) => "timedOut",
+        UncheckedReason::NotMade(_) | UncheckedReason::DatastoreDown(_) => return None,
+    };
+    let catalogue = catalogue();
+    let said = unchecked(check, reason);
+    let mut built = finding(
+        &format!("{UNCHECKED_PREFIX}{check}"),
+        InstallationHealthLevel::Warn,
+        InstallKind::Unknown,
+    )
+    .title(&said.title)
+    .words(&said.words)
+    .fix(Catalogue::text(&catalogue.unchecked_fix, fix))
+    .admin_path(Catalogue::text(&catalogue.check_admin_paths, check));
+    for (key, value) in said.values {
+        built = built.value(&key, value);
+    }
+    for (key, plural) in said.plurals.unwrap_or_default() {
+        built = built.plural(&key, plural);
+    }
+    Some(built.build())
+}
+
+/// How the finding of a check that could not run is named: this, then the check.
+pub const UNCHECKED_PREFIX: &str = "unchecked-";
 
 #[cfg(test)]
 mod tests {
@@ -935,7 +1079,7 @@ mod tests {
     fn a_check_that_did_not_run_says_why() {
         let not_made = unchecked(
             "tls-certificates",
-            &UncheckedReason::Failed(NOT_MADE_BY_THIS_RELEASE.to_string()),
+            &UncheckedReason::NotMade(NOT_MADE_BY_THIS_RELEASE.to_string()),
         );
         assert_eq!(not_made.words, "Could not be checked: {{error}}");
         assert_eq!(

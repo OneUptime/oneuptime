@@ -1602,11 +1602,16 @@ async fn billing_model_hooks_refresh_cache_lock_detach_and_enqueue_jobs() -> Tes
 
     // 3. Valid read triggers Stripe sync, replaces rows, clears stale pin, updates Project CAS, invalidates Valkey!
     let read_pm_props = props_with_permission(project_id, "ReadBillingPaymentMethod");
+    // A read answers only the columns it names.
+    let pm_select = Map::from_iter([(
+        "paymentProviderPaymentMethodId".to_string(),
+        Value::Bool(true),
+    )]);
     let res = svc
         .find_by(
             pm_table,
             Map::new(),
-            None,
+            Some(&pm_select),
             None,
             0,
             10,
@@ -1704,11 +1709,12 @@ async fn billing_model_hooks_refresh_cache_lock_detach_and_enqueue_jobs() -> Tes
 
     // Forget cache -> diff-based keepInvoices updates in_h1 and soft-deletes in_h2!
     PgBillingStore::forget_invoice_list_read(Some(cache.as_ref()), project_id).await;
+    let inv_select = Map::from_iter([("invoiceNumber".to_string(), Value::Bool(true))]);
     let inv_res2 = svc
         .find_by(
             inv_table,
             Map::new(),
-            None,
+            Some(&inv_select),
             None,
             0,
             10,
