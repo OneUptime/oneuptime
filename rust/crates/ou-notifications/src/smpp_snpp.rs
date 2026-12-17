@@ -10,7 +10,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ou_http_kit::{is_forbidden_hostname, SsrfPolicy, TrustRoots};
+use ou_http_kit::{SsrfPolicy, TrustRoots};
 use rustls::ClientConfig;
 use rustls_pki_types::ServerName;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -764,12 +764,9 @@ async fn resolve_validated_tcp_target(
             "{label}: host is required."
         )));
     }
-    let host_allowlisted = policy.allowlist.iter().any(|e| e.matches_host(bare));
-    if is_forbidden_hostname(bare) && !host_allowlisted {
-        return Err(TelephonyError::Validation(format!(
-            "{label} host blocked by SSRF policy: forbidden host '{bare}'"
-        )));
-    }
+    policy.validate_hostname(bare).map_err(|e| {
+        TelephonyError::Validation(format!("{label} host blocked by SSRF policy: {e}"))
+    })?;
     let resolved_ips: Vec<IpAddr> = if let Ok(ip) = bare.parse::<IpAddr>() {
         vec![ip]
     } else {
