@@ -90,7 +90,7 @@ pub use metadata::{
     SYSTEM_SERVER_OWNED_COLUMNS,
 };
 pub use props::{
-    DatabaseRequestType, DbError, InteractionProps, PermissionScope, PlanType,
+    holds_project_wide, DatabaseRequestType, DbError, InteractionProps, PermissionScope, PlanType,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission, UserType,
 };
 pub use query::{
