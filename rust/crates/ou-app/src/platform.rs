@@ -29,6 +29,7 @@ use ou_security::CacheRateLimitStore;
 use crate::features::{Context, WiredParts};
 use crate::import_query::LiveImportQueryConverter;
 use crate::keys;
+use crate::rule_runs::RecordRuleRuns;
 
 /// The routes on `context`'s PostgreSQL, telling callers apart with `auth`,
 /// with their rate limits counted and their connect flows' OAuth states kept
@@ -73,7 +74,11 @@ where
         env,
     )
     .with_workspace_cache(workspace_cache)
-    .with_hooked_service(context.database.service());
+    .with_hooked_service(context.database.service())
+    .with_rule_runs(Arc::new(RecordRuleRuns::new(
+        context.datastores.postgres.clone(),
+        context.database.service(),
+    )));
     // OneUptime AI converts an imported dashboard's query through the project's model.
     let state = match project_llm {
         Some(llm) => {

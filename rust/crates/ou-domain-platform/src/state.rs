@@ -12,6 +12,7 @@ use crate::topology::{
     TopologyCollectionSearchRequest, TopologyEntityAllTimeConnectionsRequest,
     TopologyEntityAllTimeRequest, TopologyEntityConnectionsRequest, TopologyEntityRequest,
 };
+use crate::rule_run::RuleRuns;
 use crate::PlatformError;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
@@ -4235,6 +4236,8 @@ pub struct PlatformDomainState {
     /// composed it; those routes then refuse as they did before they were
     /// served.
     pub hooked_service: Option<Arc<PgService>>,
+    /// What Run now applies a rule with; `None` where no server composed it, which then runs none.
+    pub rule_runs: Option<Arc<dyn RuleRuns>>,
     /// When OneUptime itself was not receiving data (`ReceivingCoverage`),
     /// read from the store's PostgreSQL database; `None` without one.
     pub receiving_coverage: Option<ReceivingCoverage>,
@@ -4308,6 +4311,7 @@ impl PlatformDomainState {
             oauth_states_in_valkey: false,
             workspace_cache: Arc::new(LocalCacheBackend::new(4096)),
             hooked_service: None,
+            rule_runs: None,
             receiving_coverage,
             import_query_converter: None,
         }
@@ -4421,6 +4425,12 @@ impl PlatformDomainState {
     /// every table's hooks.
     pub fn with_hooked_service(mut self, service: Arc<PgService>) -> Self {
         self.hooked_service = Some(service);
+        self
+    }
+
+    /// Runs rules over the records there are already through `runs`.
+    pub fn with_rule_runs(mut self, runs: Arc<dyn RuleRuns>) -> Self {
+        self.rule_runs = Some(runs);
         self
     }
 
