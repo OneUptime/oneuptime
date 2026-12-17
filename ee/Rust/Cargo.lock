@@ -2417,6 +2417,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-data-classifier"
+version = "18.8.0"
+dependencies = [
+ "flate2",
+ "hmac 0.12.1",
+ "icu_properties",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "ou-database-agent"
 version = "18.8.0"
 dependencies = [
@@ -2604,6 +2617,7 @@ dependencies = [
  "ou-cache",
  "ou-config",
  "ou-crypto",
+ "ou-data-classifier",
  "ou-database-agent",
  "ou-db-ch",
  "ou-db-pg",
