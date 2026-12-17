@@ -228,6 +228,15 @@ pub struct FixesOnTheirWay {
     held: Mutex<Transaction<'static, Postgres>>,
 }
 
+/// The project it holds: the transaction behind the lock says nothing more.
+impl std::fmt::Debug for FixesOnTheirWay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FixesOnTheirWay")
+            .field("project", &self.project)
+            .finish_non_exhaustive()
+    }
+}
+
 fn failed(error: sqlx::Error) -> DbError {
     DbError::Database(error.to_string())
 }
