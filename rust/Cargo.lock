@@ -3337,6 +3337,7 @@ dependencies = [
  "hyper",
  "ou-base-api",
  "ou-cache",
+ "ou-code-host",
  "ou-config",
  "ou-crypto",
  "ou-db-pg",
