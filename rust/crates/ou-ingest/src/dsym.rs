@@ -1320,7 +1320,7 @@ fn js_trim(text: &str) -> &str {
 /// JavaScript's `slice(0, units)`, which counts UTF-16 code units. Where it
 /// would cut a character in two, the half it keeps is stored as U+FFFD, as
 /// writing it as UTF-8 does.
-fn js_slice(text: &str, units: usize) -> String {
+pub(crate) fn js_slice(text: &str, units: usize) -> String {
     let mut sliced = String::with_capacity(text.len().min(units * 4));
     let mut taken = 0;
     for c in text.chars() {

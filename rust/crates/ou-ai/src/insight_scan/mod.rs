@@ -5,14 +5,14 @@
 //! has on, files what they find through the store (one row per finding, refreshed while it
 //! stays open, quiet for a while after a person resolves or dismisses it, at most
 //! [`store::MAX_NEW_INSIGHTS_PER_PROJECT_PER_SCAN`] new rows a project a scan) and moves each
-//! new row from `Detected` to `ActionRequired`. Nothing runs while the server has AI Insights
-//! switched off.
+//! new row from `Detected` to `ActionRequired`. What waits for a triage then gets one
+//! ([`crate::insight_triage`]). Nothing runs while the server has AI Insights switched off.
 //!
 //! The detectors that run here are [`PORTED_INSIGHT_TYPES`]. Every other detector of Node's
 //! ([`NOT_PORTED_INSIGHT_TYPES`]) does not run on this server, and the AI Insights and
 //! telemetry AI settings pages say so. Neither does what Node did with a new finding after
-//! filing it: its triage, its fix pull request, the priority ranking before the cap, the
-//! correlation of findings into one episode and the detector tuning learnt from verdicts.
+//! filing it: its fix pull request, the priority ranking before the cap, the correlation of
+//! findings into one episode and the detector tuning learnt from verdicts.
 
 pub mod error_logs;
 pub mod exception_text;

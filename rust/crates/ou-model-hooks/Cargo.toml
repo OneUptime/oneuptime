@@ -20,7 +20,9 @@ ou-crypto.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
 ou-markdown.workspace = true
+ou-sandbox.workspace = true
 ou-schema-ir.workspace = true
+ou-security.workspace = true
 ou-tz.workspace = true
 ou-wire.workspace = true
 rand.workspace = true
@@ -30,6 +32,7 @@ sha2.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+unicode-normalization.workspace = true
 url.workspace = true
 uuid.workspace = true
 

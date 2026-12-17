@@ -5,6 +5,7 @@
 //!   `LlmConversationPrivacy` enforcement, and `SnappedWindowCache` backed by `ou-cache`.
 //! - `base_api`: Generic `BaseAnalyticsAPI` Axum router factory for all 15 CRUD
 //!   ClickHouse models plus `AuditLog` and `CloudCost` subclass extensions.
+//! - `reads`: The same rows read for someone the server acts for, under their permissions.
 //! - `telemetry_api`: Complete `/telemetry/*` and `/network-traffic/*` Axum
 //!   routers.
 //! - `promql_check`: Whether PromQL is a query this server runs as written, and why
@@ -31,6 +32,7 @@ pub mod promql_check;
 pub mod promql_loki;
 pub mod query_rewrites;
 pub mod read_scope;
+pub mod reads;
 pub mod scope;
 pub mod session_replay;
 pub mod source_maps;

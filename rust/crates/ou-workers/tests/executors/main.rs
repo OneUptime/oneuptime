@@ -9,6 +9,7 @@ mod domains;
 mod fixtures;
 mod health_record;
 mod kubernetes_cleanup;
+mod kubernetes_compliance;
 mod llm_budgets;
 mod llm_connections;
 mod recording_rules;

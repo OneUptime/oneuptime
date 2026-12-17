@@ -329,11 +329,8 @@ impl BillingPaymentMethodHooks {
             Ok(tx) => tx,
             Err(mut rx) => {
                 let _ = rx.wait_for(|v| v.is_some()).await;
-                return rx.borrow().clone().unwrap_or_else(|| {
-                    Err(DbError::Database(
-                        "Payment method sync interrupted".to_string(),
-                    ))
-                });
+                let interrupted = DbError::Database("Payment method sync interrupted".to_string());
+                return rx.borrow().clone().unwrap_or(Err(interrupted));
             }
         };
 

@@ -162,6 +162,7 @@ async fn answer(
     let host = header(&headers, "host");
     let base = format!("http://{host}");
     let path = uri.path();
+    let query = format!("{}&", uri.query().unwrap_or_default());
 
     if let Some(api) = path.strip_prefix("/api/v4") {
         if header(&headers, "private-token") != gitlab_token() {
@@ -247,6 +248,35 @@ async fn answer(
                 }
                 StatusCode::NO_CONTENT.into_response()
             }
+            ("GET", "/projects/101/repository/branches") => {
+                // GitLab's search matches inside names too, on older versions.
+                let all = ["develop", "feature/cart", "old-feature"];
+                let names: Vec<Value> = all
+                    .iter()
+                    .filter(|name| !query.contains("search=") || name.contains("feature"))
+                    .map(|name| json!({"name": name}))
+                    .collect();
+                json_answer(StatusCode::OK, Value::Array(names))
+            }
+            ("GET", "/projects/101/repository/branches/feature%2Fcart") => {
+                json_answer(StatusCode::OK, json!({"name": "feature/cart"}))
+            }
+            ("GET", "/projects/101/repository/tree") => {
+                let is_second = query.contains("page_token=src%2Fa.ts");
+                let entries = if is_second {
+                    json!([{"type": "blob", "path": "src/b.ts"}])
+                } else {
+                    json!([{"type": "tree", "path": "src"}, {"type": "blob", "path": "src/a.ts"}])
+                };
+                let mut response = json_answer(StatusCode::OK, entries);
+                let next = format!(
+                    "<{base}/api/v4/projects/101/repository/tree?page_token=src%2Fa.ts>; rel=\"next\", <{base}/first>; rel=\"first\""
+                );
+                if let (false, Ok(next)) = (is_second, next.parse()) {
+                    response.headers_mut().insert("link", next);
+                }
+                response
+            }
             ("GET", "/projects/101/merge_requests") => json_answer(
                 StatusCode::OK,
                 Value::Array(
@@ -301,6 +331,21 @@ async fn answer(
                 json_answer(
                     StatusCode::CREATED,
                     json!({"id": 4012, "number": 12, "state": "open", "html_url": format!("{base}/ada/app/pulls/12")}),
+                )
+            }
+            ("GET", "/repos/ada/app/branches") => json_answer(
+                StatusCode::OK,
+                json!([{"name": "main"}, {"name": "release/1"}, {"name": "release/2"}]),
+            ),
+            ("GET", "/repos/ada/app/branches/release/1") => {
+                json_answer(StatusCode::OK, json!({"name": "release/1"}))
+            }
+            ("GET", "/repos/ada/app/git/trees/release%2F1") => {
+                let is_first = query.contains("page=1&");
+                let file = if is_first { "main.go" } else { "jobs/run.go" };
+                json_answer(
+                    StatusCode::OK,
+                    json!({"tree": [{"type": "blob", "path": file}], "truncated": is_first}),
                 )
             }
             ("GET", "/repos/ada/app/pulls") => json_answer(
