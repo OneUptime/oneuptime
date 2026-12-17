@@ -260,7 +260,10 @@ pub fn service_brief(
         "tracing"
     };
     let (subject_title, observed) = if service_name.is_empty() {
-        (format!("Improve {pillar}"), "in this repository".to_string())
+        (
+            format!("Improve {pillar}"),
+            "in this repository".to_string(),
+        )
     } else {
         (
             format!("Improve {pillar} for {service_name}"),
@@ -277,7 +280,8 @@ pub fn service_brief(
 }
 
 /// A trace's performance fix that carries no evidence.
-pub const NO_TRACE_EVIDENCE_MESSAGE: &str = "This performance-fix task has no stored trace evidence — the task has nothing to work from.";
+pub const NO_TRACE_EVIDENCE_MESSAGE: &str =
+    "This performance-fix task has no stored trace evidence — the task has nothing to work from.";
 
 /// What a Runner is told when no repository resolves for a trace's performance fix.
 pub const NO_REPOSITORY_RESOLVED_FOR_TRACE_MESSAGE: &str = "Could not resolve a repository for this performance-fix task: the trace's spans carried no matching code file paths, no connected repository name matches the affected service, and the project has more than one repository. Connect the right repository via the GitHub App, or rename one to match the service.";
@@ -328,8 +332,7 @@ pub fn trace_brief(task_context: Option<&Value>) -> Result<TraceBrief, DbError> 
         .unwrap_or_default();
     Ok(TraceBrief {
         subject_title: top.headline.clone(),
-        analysis_markdown: ToolResultSerializer::redact(&render_findings_markdown(&findings))
-            .text,
+        analysis_markdown: ToolResultSerializer::redact(&render_findings_markdown(&findings)).text,
         service_name: text("serviceName"),
         trace_id,
         findings: findings_value,
@@ -374,9 +377,17 @@ mod tests {
             "codeLocations": [{ "filePath": "src/render.ts", "functionName": "render", "lineNumber": 12 }],
         });
         let brief = trace_brief(Some(&context))?;
-        assert_eq!(brief.subject_title, "Dominant span: \"render\" is 85% of the trace");
-        assert!(brief.analysis_markdown.starts_with("### Finding 1: Dominant span"));
-        assert_eq!(brief.stack_trace.as_deref(), Some("    at render (src/render.ts:12)"));
+        assert_eq!(
+            brief.subject_title,
+            "Dominant span: \"render\" is 85% of the trace"
+        );
+        assert!(brief
+            .analysis_markdown
+            .starts_with("### Finding 1: Dominant span"));
+        assert_eq!(
+            brief.stack_trace.as_deref(),
+            Some("    at render (src/render.ts:12)")
+        );
         assert_eq!(brief.span_summaries.len(), 1);
         assert!(trace_brief(Some(&json!({ "traceId": "4bf92f35" }))).is_err());
         assert!(trace_brief(None).is_err());

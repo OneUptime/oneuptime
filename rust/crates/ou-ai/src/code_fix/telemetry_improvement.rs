@@ -313,15 +313,27 @@ mod tests {
 
     #[test]
     fn a_card_backed_by_no_evidence_offers_nothing_it_cannot_do() {
-        assert_eq!(telemetry_improvement_offer(true, false, true, false), Offer::Act);
+        assert_eq!(
+            telemetry_improvement_offer(true, false, true, false),
+            Offer::Act
+        );
         assert_eq!(
             telemetry_improvement_offer(true, true, true, false),
             Offer::InProgress
         );
         // No repository, or blocked: nothing, rather than a setup step.
-        assert_eq!(telemetry_improvement_offer(true, false, false, false), Offer::None);
-        assert_eq!(telemetry_improvement_offer(true, false, true, true), Offer::None);
-        assert_eq!(telemetry_improvement_offer(false, false, true, false), Offer::None);
+        assert_eq!(
+            telemetry_improvement_offer(true, false, false, false),
+            Offer::None
+        );
+        assert_eq!(
+            telemetry_improvement_offer(true, false, true, true),
+            Offer::None
+        );
+        assert_eq!(
+            telemetry_improvement_offer(false, false, true, false),
+            Offer::None
+        );
         assert!(is_telemetry_improvement(CodeFixTaskType::ImproveTracing));
         assert!(!is_telemetry_improvement(CodeFixTaskType::FixPerformance));
         assert_eq!(

@@ -808,7 +808,8 @@ impl CodeFixReadiness {
         let (found, _) = self
             .repository_of_trace(project_id, stack_trace, &resolvable)
             .await?;
-        let by_trace = found.and_then(|id| resolvable.iter().find(|repository| repository.id == id));
+        let by_trace =
+            found.and_then(|id| resolvable.iter().find(|repository| repository.id == id));
         if let Some(repository) = by_trace {
             return Ok(Some(NamedResolution {
                 id: repository.id,

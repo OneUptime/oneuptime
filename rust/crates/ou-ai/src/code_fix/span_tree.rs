@@ -403,7 +403,11 @@ pub fn analyze_trace(spans: &[AnalyzableSpan]) -> Vec<PerformanceFinding> {
     let mut n_plus_one_groups: HashSet<String> = HashSet::new();
     let mut findings = detect_n_plus_one(&tree, trace_ms, &mut n_plus_one_groups);
     findings.extend(detect_dominant_spans(&normalized, &tree, trace_ms));
-    findings.extend(detect_sequential_siblings(&tree, trace_ms, &n_plus_one_groups));
+    findings.extend(detect_sequential_siblings(
+        &tree,
+        trace_ms,
+        &n_plus_one_groups,
+    ));
     findings.sort_by(|a, b| {
         b.combined_duration_ms
             .total_cmp(&a.combined_duration_ms)
@@ -422,7 +426,9 @@ fn detect_n_plus_one(
     for (parent_id, siblings) in &tree.children {
         let parent = tree.by_id.get(parent_id);
         for (key, group) in group_siblings(siblings) {
-            let Some(sample) = group.first().filter(|_| group.len() >= N_PLUS_ONE_MIN_SIBLINGS)
+            let Some(sample) = group
+                .first()
+                .filter(|_| group.len() >= N_PLUS_ONE_MIN_SIBLINGS)
             else {
                 continue;
             };
@@ -598,9 +604,7 @@ fn detect_sequential_siblings(
                 continue;
             };
             ordered.sort_by(|a, b| a.0 .0.total_cmp(&b.0 .0));
-            let is_sequential = ordered
-                .windows(2)
-                .all(|pair| pair[1].0 .0 >= pair[0].0 .1);
+            let is_sequential = ordered.windows(2).all(|pair| pair[1].0 .0 >= pair[0].0 .1);
             if !is_sequential {
                 continue;
             }
@@ -741,11 +745,20 @@ mod tests {
         let mut spans = vec![span("root", None, "GET /orders", 0.0, 400.0)];
         for i in 0..6 {
             let start = 10.0 + f64::from(i) * 50.0;
-            let mut child = span(&format!("q{i}"), Some("root"), &format!("SELECT user {i}"), start, start + 40.0);
+            let mut child = span(
+                &format!("q{i}"),
+                Some("root"),
+                &format!("SELECT user {i}"),
+                start,
+                start + 40.0,
+            );
+            child.attributes.insert(
+                "db.statement".to_string(),
+                format!("SELECT * FROM users WHERE id = {i}"),
+            );
             child
                 .attributes
-                .insert("db.statement".to_string(), format!("SELECT * FROM users WHERE id = {i}"));
-            child.attributes.insert("db.system".to_string(), "postgresql".to_string());
+                .insert("db.system".to_string(), "postgresql".to_string());
             spans.push(child);
         }
         let findings = analyze_trace(&spans);
@@ -753,7 +766,10 @@ mod tests {
         assert_eq!(findings.len(), 1, "{findings:?}");
         let finding = &findings[0];
         assert_eq!(finding.finding_type, PerformanceFindingType::NPlusOneQuery);
-        assert_eq!(finding.headline, "N+1: 6× \"SELECT user {n}\" under \"GET /orders\"");
+        assert_eq!(
+            finding.headline,
+            "N+1: 6× \"SELECT user {n}\" under \"GET /orders\""
+        );
         assert_eq!(finding.combined_duration_ms, 240.0);
         assert_eq!(finding.percent_of_trace, 60.0);
         assert_eq!(
@@ -765,7 +781,9 @@ mod tests {
             .contains("Combined they take 240ms of the 400ms trace (60%); average 40ms per span."));
         let markdown = render_findings_markdown(&findings);
         assert!(markdown.starts_with("### Finding 1: N+1: 6×"), "{markdown}");
-        assert!(markdown.contains("Normalized statement (postgresql):\n```sql\nSELECT * FROM users WHERE id = ?\n```"));
+        assert!(markdown.contains(
+            "Normalized statement (postgresql):\n```sql\nSELECT * FROM users WHERE id = ?\n```"
+        ));
     }
 
     #[test]
@@ -777,9 +795,15 @@ mod tests {
         let findings = analyze_trace(&spans);
         // The root covers the whole trace but spends little of it itself.
         assert_eq!(findings.len(), 1, "{findings:?}");
-        assert_eq!(findings[0].finding_type, PerformanceFindingType::DominantSpan);
+        assert_eq!(
+            findings[0].finding_type,
+            PerformanceFindingType::DominantSpan
+        );
         assert_eq!(findings[0].combined_duration_ms, 850.0);
-        assert_eq!(findings[0].headline, "Dominant span: \"render pdf\" is 85% of the trace");
+        assert_eq!(
+            findings[0].headline,
+            "Dominant span: \"render pdf\" is 85% of the trace"
+        );
     }
 
     #[test]

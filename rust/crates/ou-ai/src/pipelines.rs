@@ -2550,7 +2550,8 @@ async fn chat_providers(
 /// its way, is not ported to this server (#14464). The page that asks offers nothing when it is
 /// refused. The fix pull request of an investigation, a trace's performance fix and a service's
 /// logging or tracing are served ([`investigation_fix`]).
-pub const SUGGESTED_FIXES_NOT_SERVED_MESSAGE: &str = "OneUptime AI's fixes from a profile are not served by this OneUptime server yet.";
+pub const SUGGESTED_FIXES_NOT_SERVED_MESSAGE: &str =
+    "OneUptime AI's fixes from a profile are not served by this OneUptime server yet.";
 
 /// What the card's fix pull request routes answer on a server whose AI store is not on
 /// PostgreSQL, where Code's repositories and runs are not read.
@@ -4713,7 +4714,8 @@ async fn trace_task_details(
     let brief = subject_task_details::trace_brief(run.task_context.as_ref())?;
     let project_id = Uuid::parse_str(&run.project_id)
         .map_err(|_| AiError::BadData("Task not found".to_string()))?;
-    let allowance = crate::code_fix::subject_run::run_repository_allowance(run.task_context.as_ref());
+    let allowance =
+        crate::code_fix::subject_run::run_repository_allowance(run.task_context.as_ref());
     let resolution = match state.suggested_fixes() {
         Some(fixes) => fixes
             .readiness()
@@ -4760,7 +4762,8 @@ async fn service_task_details(
     let brief = subject_task_details::service_brief(recipe, run.task_context.as_ref())?;
     let project_id = Uuid::parse_str(&run.project_id)
         .map_err(|_| AiError::BadData("Task not found".to_string()))?;
-    let allowance = crate::code_fix::subject_run::run_repository_allowance(run.task_context.as_ref());
+    let allowance =
+        crate::code_fix::subject_run::run_repository_allowance(run.task_context.as_ref());
     let service_name = Some(brief.service_name.as_str()).filter(|name| !name.is_empty());
     let resolution = match state.suggested_fixes() {
         Some(fixes) => fixes

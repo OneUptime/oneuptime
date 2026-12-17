@@ -65,9 +65,7 @@ const ALREADY_ON_ITS_WAY_MESSAGE: &str =
 /// The least time a pattern must cost, in milliseconds (`WORTH_FIXING_MIN_MS`).
 fn worth_fixing_min_ms(finding_type: PerformanceFindingType) -> f64 {
     match finding_type {
-        PerformanceFindingType::NPlusOneQuery | PerformanceFindingType::SequentialSiblings => {
-            100.0
-        }
+        PerformanceFindingType::NPlusOneQuery | PerformanceFindingType::SequentialSiblings => 100.0,
         PerformanceFindingType::DominantSpan => 500.0,
     }
 }
@@ -229,7 +227,9 @@ impl PerformanceTrace {
 }
 
 fn failed(error: sqlx::Error) -> DbError {
-    DbError::Database(format!("a trace's performance fix could not be decided: {error}"))
+    DbError::Database(format!(
+        "a trace's performance fix could not be decided: {error}"
+    ))
 }
 
 fn bad(message: impl Into<String>) -> DbError {

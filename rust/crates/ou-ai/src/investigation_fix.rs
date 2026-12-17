@@ -19,8 +19,8 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::Json;
 use chrono::Utc;
-use ou_db_pg::metadata::find_table;
 use ou_code_host::task_type::CodeFixTaskType;
+use ou_db_pg::metadata::find_table;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{DatabaseRequestType, PgService};
 use serde_json::{json, Map, Value};
@@ -32,10 +32,10 @@ use crate::code_fix::fix_from_incident::{
 use crate::code_fix::fix_performance::{
     create_from_trace, suggestion_for_trace, PerformanceFixAsked,
 };
+use crate::code_fix::suggested_fixes::SuggestedFixes;
 use crate::code_fix::telemetry_improvement::{
     create_improvement, suggestion_for_service, ImprovementAsked,
 };
-use crate::code_fix::suggested_fixes::SuggestedFixes;
 use crate::investigation_card::{
     assert_subject_readable, bad_data, displayed_run_id, refuse_while_product_off, viewer,
     CardError, SubjectKind, TenantCheck, Viewer,
@@ -259,8 +259,7 @@ pub async fn investigation_performance_fix_suggestion(
     let viewer = viewer(&state, &headers, &body, TenantCheck::Scoped).await?;
     let trace_id = trace_id(&body)?;
     let fixes = suggested_fixes(&state)?;
-    let suggestion =
-        suggestion_for_trace(fixes, viewer.tenant, trace_id, &viewer.props).await?;
+    let suggestion = suggestion_for_trace(fixes, viewer.tenant, trace_id, &viewer.props).await?;
     Ok(Json(suggestion.to_json()))
 }
 
@@ -307,7 +306,11 @@ async fn improvement_asked(
     let task_type = match body.get("taskType").and_then(Value::as_str) {
         Some("ImproveLogging") => CodeFixTaskType::ImproveLogging,
         Some("ImproveTracing") => CodeFixTaskType::ImproveTracing,
-        _ => return Err(bad_data("taskType must be ImproveLogging or ImproveTracing.")),
+        _ => {
+            return Err(bad_data(
+                "taskType must be ImproveLogging or ImproveTracing.",
+            ))
+        }
     };
     let not_found = || bad_data("Telemetry service not found (or you do not have access to it).");
     let service_id = Uuid::parse_str(service_id)
@@ -319,7 +322,16 @@ async fn improvement_asked(
     let select = Map::from_iter([("_id".to_string(), json!(true))]);
     let found = fixes
         .db()
-        .find_by(table, query, Some(&select), None, 0, 1, &viewer.props, false)
+        .find_by(
+            table,
+            query,
+            Some(&select),
+            None,
+            0,
+            1,
+            &viewer.props,
+            false,
+        )
         .await?;
     if found.rows.is_empty() {
         return Err(not_found());
@@ -338,8 +350,7 @@ pub async fn investigation_telemetry_improvement_suggestion(
     let fixes = suggested_fixes(&state)?;
     let (service_id, task_type) = improvement_asked(fixes, &body, &viewer).await?;
     let suggestion =
-        suggestion_for_service(fixes, viewer.tenant, service_id, task_type, &viewer.props)
-            .await?;
+        suggestion_for_service(fixes, viewer.tenant, service_id, task_type, &viewer.props).await?;
     Ok(Json(suggestion.to_json()))
 }
 

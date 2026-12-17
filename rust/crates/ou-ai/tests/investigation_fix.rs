@@ -20,13 +20,13 @@ use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::code_fix::fix_from_incident::{
     NO_CONNECTED_REPOSITORY_FOR_CODE_FIX_MESSAGE, PICK_A_REPOSITORY_FOR_AN_INCIDENT_FIX_MESSAGE,
 };
+use ou_ai::code_fix::fix_performance::{
+    PERFORMANCE_FIX_ALREADY_DONE_MESSAGE, TRACE_NOT_WORTH_FIXING_MESSAGE,
+};
 use ou_ai::code_fix::start_gate::{
     PICKED_REPOSITORY_NOT_ASKABLE_MESSAGE, PICKED_REPOSITORY_NOT_FOUND_MESSAGE,
 };
 use ou_ai::code_fix::suggested_fixes::SuggestedFixes;
-use ou_ai::code_fix::fix_performance::{
-    PERFORMANCE_FIX_ALREADY_DONE_MESSAGE, TRACE_NOT_WORTH_FIXING_MESSAGE,
-};
 use ou_ai::code_task::readiness::CodeFixReadiness;
 use ou_ai::code_task::telemetry::{LogLine, LogSearch, TelemetryReads, TraceSpan};
 use ou_ai::code_task::CodeTaskApiState;
@@ -121,7 +121,10 @@ impl TelemetryReads for Traces {
                             "db.statement".to_string(),
                             format!("SELECT * FROM users WHERE id = {item}"),
                         ),
-                        ("code.filepath".to_string(), "src/orders/list.ts".to_string()),
+                        (
+                            "code.filepath".to_string(),
+                            "src/orders/list.ts".to_string(),
+                        ),
                         ("code.lineno".to_string(), "42".to_string()),
                     ]);
                     spans.push(query);
@@ -882,7 +885,10 @@ async fn a_trace_with_nothing_worth_fixing_offers_nothing() -> TestResult {
     let Some(h) = harness().await? else {
         return Ok(());
     };
-    assert_eq!(h.trace_suggestion(FAST_TRACE).await?["offer"], json!("None"));
+    assert_eq!(
+        h.trace_suggestion(FAST_TRACE).await?["offer"],
+        json!("None")
+    );
     let (status, body) = h.fix_trace(FAST_TRACE).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["message"], json!(TRACE_NOT_WORTH_FIXING_MESSAGE));
@@ -900,7 +906,10 @@ async fn a_trace_with_nothing_worth_fixing_offers_nothing() -> TestResult {
         .bind(PROJ)
         .execute(&h.pool)
         .await?;
-    assert_eq!(h.trace_suggestion(SLOW_TRACE).await?["offer"], json!("None"));
+    assert_eq!(
+        h.trace_suggestion(SLOW_TRACE).await?["offer"],
+        json!("None")
+    );
     assert!(h.fixes().await?.is_empty());
     Ok(())
 }
@@ -941,7 +950,10 @@ async fn a_services_logging_is_improved_once_in_the_repository_named_like_it() -
         .fetch_one(&h.pool)
         .await?;
     assert_eq!(recipe.as_deref(), Some("ImproveLogging"));
-    assert_eq!(repository.map(|id| id.to_string()), Some(REPO_CHECKOUT.to_string()));
+    assert_eq!(
+        repository.map(|id| id.to_string()),
+        Some(REPO_CHECKOUT.to_string())
+    );
     assert_eq!(
         context,
         Some(json!({
@@ -977,9 +989,15 @@ async fn a_services_logging_is_improved_once_in_the_repository_named_like_it() -
     let (status, details) = h.details(&run_id, json!([])).await?;
     assert_eq!(status, StatusCode::OK, "{details}");
     assert_eq!(details["subjectType"], json!("service"));
-    assert_eq!(details["subjectTitle"], json!("Improve logging for checkout"));
+    assert_eq!(
+        details["subjectTitle"],
+        json!("Improve logging for checkout")
+    );
     assert_eq!(details["repositories"][0]["id"], json!(REPO_CHECKOUT));
-    assert_eq!(details["repositories"][0]["resolutionMethod"], json!("name-match"));
+    assert_eq!(
+        details["repositories"][0]["resolutionMethod"],
+        json!("name-match")
+    );
 
     // A service that is not there, or a recipe of no service's telemetry.
     let (status, body) = h
