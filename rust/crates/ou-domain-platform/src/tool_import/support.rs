@@ -17,6 +17,7 @@ use super::types::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+use ou_monitor::json::truthy;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -199,6 +200,15 @@ pub fn create_client(
 /// `asRecord(value)[key]`: the field, or null.
 pub fn field<'a>(value: &'a Value, key: &str) -> &'a Value {
     value.get(key).unwrap_or(&Value::Null)
+}
+
+/// `value || other`: `value`, or `other` when JavaScript counts `value` as false.
+pub fn either<'a>(value: &'a Value, other: &'a Value) -> &'a Value {
+    if truthy(Some(value)) {
+        value
+    } else {
+        other
+    }
 }
 
 /// `asArray`: the items, or none.
