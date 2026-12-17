@@ -1318,6 +1318,15 @@ const SETTINGS = {
   GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID: {
     path: "cloudMarketplace.googleCloud.providerId",
   },
+  GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY: {
+    path: "cloudMarketplace.googleCloud.serviceAccountKey",
+  },
+  GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME: {
+    path: "cloudMarketplace.googleCloud.serviceName",
+  },
+  GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC: {
+    path: "cloudMarketplace.googleCloud.usageMetric",
+  },
   GOOGLE_CLOUD_MARKETPLACE_PUBSUB_SERVICE_ACCOUNT_EMAIL: {
     path: "cloudMarketplace.googleCloud.pubSubServiceAccountEmail",
   },
