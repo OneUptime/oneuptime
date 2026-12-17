@@ -352,7 +352,7 @@ async fn an_slo_measures_the_monitors_its_rules_match() -> TestResult {
     .await?;
     let added: Vec<Uuid> = has.iter().copied().chain([other]).collect();
     let answer = api
-        .edit("slo", slo, json!({ "monitors": ids(&added) }))
+        .edit(SLO, slo, json!({ "monitors": ids(&added) }))
         .await?;
     assert_eq!(
         refusal(&answer),
@@ -360,7 +360,7 @@ async fn an_slo_measures_the_monitors_its_rules_match() -> TestResult {
         "{answer:?}"
     );
     let answer = api
-        .edit("slo", slo, json!({ "monitors": ids(&[shop]) }))
+        .edit(SLO, slo, json!({ "monitors": ids(&[shop]) }))
         .await?;
     assert_eq!(
         refusal(&answer),
