@@ -721,13 +721,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Copied the policy's oldest remaining number onto the policy's older single-number fields after a number was attached or removed.",
     },
     NotPortedHook {
-        table: "KubernetesAiAgent",
-        when: &[When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14521,
-        missing: "Cleared the cached agent sign-in when an agent was edited or deleted, so a deleted agent's key stopped working at once on every server process.",
-    },
-    NotPortedHook {
         table: "LlmCostBudget",
         when: &[When::Create, When::Update],
         gap: Gap::NotRun,
@@ -845,13 +838,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14523,
         missing: "Checked the probe's capability and interface, the device, filter, limits and free capture slots, reset name, status and results, and deleted the stored capture file on delete.",
-    },
-    NotPortedHook {
-        table: "ResourceAiAgent",
-        when: &[When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14521,
-        missing: "Dropped the cached agent credentials after an update or delete, so a deleted agent stopped signing in at once on every server process.",
     },
     NotPortedHook {
         table: "RumProductAnalyticsSavedView",
@@ -1114,10 +1100,10 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
     },
     NotPortedHook {
         table: "UserSession",
-        when: &[When::Update, When::Delete],
+        when: &[When::Update],
         gap: Gap::Partial,
         issue: 14521,
-        missing: "Announced sessions deleted through the API so every server refused their tokens at once and closed their live updates, and wrote session-end audit entries.",
+        missing: "Wrote the audit log entries of sessions revoked through the API, saying whose each was, how it signed in, why and when it ended.",
     },
     NotPortedHook {
         table: "VMwareHealthRuleOverride",
