@@ -217,9 +217,10 @@ async fn the_teams_picked_on_a_rules_form_own_it() -> TestResult {
     let rules = Rules(&world);
     let member = world.member(&RUNS_OWNER_RULES).await?;
     let (first, second) = (world.member(&[]).await?.team, world.member(&[]).await?.team);
+    // The rule adds something, as the form asks of a new one: owners inherited from monitors.
     let form = |name: &str, teams: Value| {
         json!({
-            "data": { "name": name, "projectId": world.project },
+            "data": { "name": name, "projectId": world.project, "inheritOwnersFromMonitors": true },
             "miscDataProps": { "owningTeams": teams },
         })
     };
@@ -272,14 +273,12 @@ async fn the_teams_picked_on_a_rules_form_own_it() -> TestResult {
         .await?;
     assert_eq!(renamed.status, StatusCode::OK, "{renamed:?}");
     assert_eq!(rules.teams_of(rule).await?.len(), 3);
-    let handed_on = world
-        .ask(
-            &member,
-            Method::PUT,
-            &path,
-            form("Handed on", json!([first])),
-        )
-        .await?;
+    // An edit sends what it changes, and the teams picked, never the project.
+    let edit = json!({
+        "data": { "name": "Handed on" },
+        "miscDataProps": { "owningTeams": [first] },
+    });
+    let handed_on = world.ask(&member, Method::PUT, &path, edit).await?;
     assert_eq!(handed_on.status, StatusCode::OK, "{handed_on:?}");
     assert_eq!(rules.teams_of(rule).await?, BTreeSet::from([first]));
     assert_eq!(rules.name_of(rule).await?.as_deref(), Some("Handed on"));

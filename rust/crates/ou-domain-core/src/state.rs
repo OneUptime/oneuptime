@@ -83,6 +83,20 @@ pub struct CoreDomainConfig {
     pub update_channel: ou_workers::update_check::ReleaseChannel,
 }
 
+impl CoreDomainConfig {
+    /// A value a column keeps encrypted at rest, as its readers see it: decrypted, or as it is
+    /// where it was stored before its column was kept encrypted. `None` when it is blank, or
+    /// cannot be read with this server's secrets.
+    pub fn read_stored_value(&self, stored: &str) -> Option<String> {
+        ou_crypto::read_stored_value(
+            stored.trim(),
+            &self.encryption_secret,
+            self.previous_encryption_secret.as_deref(),
+        )
+        .filter(|read| !read.trim().is_empty())
+    }
+}
+
 impl std::fmt::Debug for CoreDomainConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         const REDACTED: &str = "<redacted>";
@@ -6826,6 +6840,30 @@ impl GitHubAppConfig {
     }
 }
 
+/// The Enterprise Edition feature where a master admin points Help's items -
+/// Give feedback among them - at the server's own team (Node's
+/// `EnterpriseFeature.HelpAndSupport`, as a license names it).
+pub const HELP_AND_SUPPORT_FEATURE: &str = "help-and-support";
+
+/// Whether an Enterprise Edition feature works now (Node's
+/// `EnterpriseEdition.isFeatureActive`): its runtime, as opposed to whether
+/// its configuration may be changed. The Community Edition's answer is no
+/// ([`CommunityEditionFeatures`]); an Enterprise server answers by its license.
+pub trait EnterpriseFeatures: Send + Sync + std::fmt::Debug {
+    /// Whether `feature` (`"help-and-support"`) works now.
+    fn is_feature_active(&self, feature: &str) -> bool;
+}
+
+/// The Community Edition's features: no Enterprise feature works.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CommunityEditionFeatures;
+
+impl EnterpriseFeatures for CommunityEditionFeatures {
+    fn is_feature_active(&self, _feature: &str) -> bool {
+        false
+    }
+}
+
 /// Shared runtime state injected into all Wave 1 & Wave 2 Axum handlers.
 pub struct CoreDomainState {
     /// Core runtime configuration.
@@ -6902,6 +6940,15 @@ pub struct CoreDomainState {
     /// do - a schedule's stop it could not start again - as the step job tells them.
     /// `None` until a deployment wires its mail.
     pub savings_mail: Option<Arc<ou_notifications::email_service::MailService>>,
+    /// The server's own mail, for what a route emails once it has answered:
+    /// Give feedback, to the team that reads it. `None` until a deployment
+    /// wires its mail, and then nothing is said to be emailed.
+    pub mail: Option<Arc<ou_notifications::email_service::MailService>>,
+    /// Which Enterprise Edition features work now: none on the Community Edition.
+    pub enterprise_features: Arc<dyn EnterpriseFeatures>,
+    /// What the product feedback routes count in this process: each person's
+    /// answers an hour, and how much Give feedback is emailed.
+    pub product_feedback_limits: Arc<crate::product_feedback::ProductFeedbackLimits>,
 }
 
 /// In-memory label/permission filtering for `list_custom_domains_for_parent_as_caller`.
@@ -7025,6 +7072,9 @@ impl CoreDomainState {
             client_ip: ClientIpResolver::default(),
             clouds: None,
             savings_mail: None,
+            mail: None,
+            enterprise_features: Arc::new(CommunityEditionFeatures),
+            product_feedback_limits: Arc::default(),
             clock,
             domain_verifier: Arc::new(InMemoryDomainVerifier::default()),
             dns_checker: Arc::new(InMemoryDnsChecker),
@@ -7181,6 +7231,9 @@ impl CoreDomainState {
             monitor_locks: cache,
             clouds,
             savings_mail: None,
+            mail: None,
+            enterprise_features: Arc::new(CommunityEditionFeatures),
+            product_feedback_limits: Arc::default(),
         }
     }
 
