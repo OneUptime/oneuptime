@@ -1164,6 +1164,9 @@ pub async fn run(enterprise: Enterprise) -> ExitCode {
     if let Some(code) = ops::run_ops_command(std::env::args_os().collect()).await {
         return ExitCode::from(code);
     }
+    // This is a server process: it keeps its record for Health > Processes,
+    // as a test's composition does not (#14998).
+    ou_app::record_this_process();
     let mut env = EnvSource::from_process_env();
     match &mut env {
         Ok(env) => match run_cli(std::env::args_os(), env, enterprise).await {
