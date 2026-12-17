@@ -12,7 +12,7 @@ use ou_billing::{
     SubscribeToPlan, SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus,
     SubscriptionStatusPage, Trial,
 };
-use ou_cache::LocalCacheBackend;
+use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
 use ou_db_pg::{
     AccessChange, AccessChangeAnnouncer, AccessChangeRelay, DbError, HookRegistryError,
     InteractionProps, PermissionRefreshRelay, PgHookRegistry, PgRow, PgService, PgServiceConfig,
@@ -29,6 +29,8 @@ use ou_domain_core::hooks::{
 use ou_domain_core::monitors_probes::{
     MONITOR_STATUS_OLDEST_WITHIN_90_DAYS_DELETE_MESSAGE, MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE,
 };
+use ou_telemetry::auth::{BatchCount, BudgetSignal};
+use ou_telemetry::PgValkeyBudgetGate;
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -797,6 +799,71 @@ impl BillingProvider for RecordingRechargeBilling {
 /// Enabling SMS/Call or AI Auto Recharge through `PgService` immediately charges
 /// via `BillingProvider` when the project balance is below threshold, and direct
 /// `paymentProviderPlanId` updates are refused when billing is enabled (#14264).
+/// A project's ingestion budget, or whether it publishes its usage as metrics, saved through
+/// the API applies at once to the ingest of the server that saved it
+/// (`ProjectService.onUpdateSuccess`: `clearProjectCache` and `forgetProject`), not a minute
+/// later.
+#[tokio::test]
+async fn a_projects_budgets_saved_here_apply_at_once_to_this_servers_ingest() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let Some(url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
+        return Ok(());
+    };
+    let valkey = ValkeyCacheBackend::connect(&url).await?;
+    // This server's ingest: what it reads of the project is kept a minute.
+    let gate = PgValkeyBudgetGate::new(pool.clone(), Some(valkey.client().clone()));
+    let batch = BatchCount {
+        bytes: 100,
+        charge: None,
+    };
+    assert_eq!(
+        gate.daily_limit_of_project(PROJECT, BudgetSignal::Logs)
+            .await,
+        None
+    );
+    assert!(gate
+        .attribute_at(PROJECT, BudgetSignal::Logs, &batch, Utc::now())
+        .await
+        .is_none());
+
+    let mut registry = PgHookRegistry::new();
+    registry.register("Project", Arc::new(ProjectHooks::default()))?;
+    let api = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks: registry,
+            ..PgServiceConfig::default()
+        },
+    );
+    let root = InteractionProps::root();
+    update(
+        &api,
+        "Project",
+        PROJECT,
+        json!({ "logsDailyIngestionBudgetInGB": 2 }),
+        &root,
+    )
+    .await??;
+    assert_eq!(
+        gate.daily_limit_of_project(PROJECT, BudgetSignal::Logs)
+            .await,
+        Some(2 * 1024 * 1024 * 1024)
+    );
+    update(
+        &api,
+        "Project",
+        PROJECT,
+        json!({ "publishTelemetryUsageMetrics": true }),
+        &root,
+    )
+    .await??;
+    assert!(gate
+        .attribute_at(PROJECT, BudgetSignal::Logs, &batch, Utc::now())
+        .await
+        .is_some());
+    Ok(())
+}
+
 #[tokio::test]
 async fn project_hooks_block_direct_plan_edits_and_auto_recharge_low_balances() -> TestResult {
     let (_database, pool) = ou_testkit::or_skip!(database().await?);

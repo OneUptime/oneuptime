@@ -1210,13 +1210,30 @@ impl ModelHooks for ProjectHooks {
 
     /// Announces `SignInRulesChanged` / `ProjectBlockChanged` so cached project
     /// standing (`PgAuthResolver`) immediately reflects `requireSsoForLogin`,
-    /// `requireSsoWithSsoProviderId`, and `isBlocked` updates.
+    /// `requireSsoWithSsoProviderId`, and `isBlocked` updates. A project's
+    /// ingestion budgets, or whether it publishes its usage as metrics, apply at
+    /// once to this server's ingest, and within a minute on every other's
+    /// (`clearProjectCache`, `forgetProject`).
     async fn on_update_success(
         &self,
         _ctx: HookContext<'_>,
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
+        let data = &on_update.update_by.data;
+        let budgets_changed = ou_telemetry::PROJECT_BUDGET_COLUMNS
+            .iter()
+            .any(|column| data.contains_key(*column));
+        let usage_metrics_changed = data.contains_key("publishTelemetryUsageMetrics");
+        for id in updated_ids {
+            let project_id = id.to_string();
+            if budgets_changed {
+                ou_telemetry::forget_project_budgets(&project_id);
+            } else if usage_metrics_changed {
+                ou_telemetry::forget_project_attribution(&project_id);
+            }
+        }
+
         let sign_in_changed = on_update.update_by.data.contains_key("requireSsoForLogin")
             || on_update
                 .update_by

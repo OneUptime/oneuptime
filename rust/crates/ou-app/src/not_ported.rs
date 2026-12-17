@@ -734,13 +734,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Validated and cleaned up platform, address, user, fingerprint and password, and reused the array's saved password for the address, probe and certificate it was saved for.",
     },
     NotPortedHook {
-        table: "TelemetryIngestionTeamLabelBudget",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Told ingest of a changed budget at once on the server that saved it; ingest reads a changed budget again within a minute.",
-    },
-    NotPortedHook {
         table: "UserOnCallLogTimeline",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,

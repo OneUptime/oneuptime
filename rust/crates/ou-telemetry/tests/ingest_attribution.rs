@@ -16,6 +16,7 @@ use http_body_util::{BodyExt, Full};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
 use ou_db_ch::{IngestBuffer, WalConfig};
+use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_telemetry::auth::{
     BudgetRefusalKind, BudgetSignal, InMemoryKeyStore, InMemoryQueueShedder, InMemoryRpmLimiter,
     IngestionBudgetGate, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
@@ -39,6 +40,7 @@ use ou_telemetry::otlp_http::{
 };
 use ou_telemetry::pipelines::InMemoryScrubRuleStore;
 use ou_telemetry::service_resolution::{PgTelemetryServiceStore, TelemetryServiceResolver};
+use ou_telemetry::team_label_budget::TeamLabelBudgetHooks;
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -539,6 +541,73 @@ async fn a_team_that_used_up_its_budget_has_its_services_dropped_and_no_one_else
         assert_eq!(fixture.counted(&project_day, "used").await?, total);
         let usage: u64 = fixture.usage().await?.iter().map(|entry| entry.bytes).sum();
         assert_eq!(usage, total);
+        TestResult::Ok(())
+    }
+    .await;
+    fixture.clean().await?;
+    outcome
+}
+
+/// A team's budget saved on this server, through the service the API saves with, holds for
+/// the very next batch, as Node's server that saved it read it again at once
+/// (`forgetProject`); so does deleting it.
+#[tokio::test]
+async fn a_team_budget_saved_on_this_server_holds_for_the_very_next_batch() -> TestResult {
+    // A GiB a day: checkout's batches fit, and the budget is remembered for a minute.
+    let fixture = ou_testkit::or_skip!(Fixture::new(GIB as u64).await?);
+    let outcome = async {
+        let checkout = [("checkout", "order placed")];
+        assert_eq!(fixture.send_logs(&checkout).await?, StatusCode::OK);
+        let first = fixture.stored().await?;
+        assert_eq!(first.get("checkout").map(|(rows, _)| *rows), Some(1));
+
+        let mut hooks = PgHookRegistry::new();
+        hooks.register(
+            "TelemetryIngestionTeamLabelBudget",
+            Arc::new(TeamLabelBudgetHooks::new(Some(fixture.pool.clone()))),
+        )?;
+        let api = PgService::new(
+            Arc::new(SqlxPgExecutor::new(fixture.pool.clone(), None)),
+            PgServiceConfig {
+                hooks,
+                ..PgServiceConfig::default()
+            },
+        );
+        let table = ou_db_pg::find_table("TelemetryIngestionTeamLabelBudget").ok_or("the table")?;
+        let budget: Uuid = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "TelemetryIngestionTeamLabelBudget" WHERE "teamId" = $1"#,
+        )
+        .bind(fixture.team)
+        .fetch_one(&fixture.pool)
+        .await?;
+        let root = InteractionProps::root();
+
+        // Cut to a few bytes, which checkout's first batch used up.
+        let cut = json!({ "logsDailyIngestionBudgetInGB": "0.00000001" });
+        let cut = cut.as_object().cloned().unwrap_or_default();
+        assert_eq!(
+            api.update_one_by_id(table, budget, cut, None, &root)
+                .await?,
+            1
+        );
+        assert_eq!(fixture.send_logs(&checkout).await?, StatusCode::OK);
+        assert_eq!(
+            fixture.stored().await?.get("checkout"),
+            first.get("checkout"),
+            "the batch right after the save is held to it"
+        );
+
+        // Deleted: the very next batch of checkout's has no team budget to be held to.
+        assert_eq!(api.delete_one_by_id(table, budget, false, &root).await?, 1);
+        assert_eq!(fixture.send_logs(&checkout).await?, StatusCode::OK);
+        assert_eq!(
+            fixture
+                .stored()
+                .await?
+                .get("checkout")
+                .map(|(rows, _)| *rows),
+            Some(2)
+        );
         TestResult::Ok(())
     }
     .await;
