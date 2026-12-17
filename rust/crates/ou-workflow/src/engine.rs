@@ -775,10 +775,58 @@ pub struct WorkflowEngineConfig {
     pub ssrf_policy: SsrfPolicy,
 }
 
+/// The smallest `WORKFLOW_MAX_LOG_CHARS` and `WORKFLOW_MAX_RESUME_DATA_BYTES`
+/// take; below it the default holds (Node's `getMaxWorkflowLogChars`).
+pub const MIN_WORKFLOW_LIMIT: usize = 1024;
+
+/// The caps on a run's stored text (#14400): `WORKFLOW_MAX_LOG_CHARS` (the
+/// characters of its log kept, its head and tail, default 512 KiB) and
+/// `WORKFLOW_MAX_RESUME_DATA_BYTES` (what a sleeping run keeps to resume,
+/// default 1 MiB). Each is a whole number of at least 1024, else its default
+/// with a warning.
+pub fn workflow_storage_limits(
+    env: &ou_config::EnvSource,
+    warnings: &mut Vec<ou_config::ConfigWarning>,
+) -> (usize, usize) {
+    let mut read = |key: &str, default: usize| {
+        let value = env.parse_int(
+            key,
+            i64::try_from(default).unwrap_or(i64::MAX),
+            Some(i64::try_from(MIN_WORKFLOW_LIMIT).unwrap_or(1024)),
+            None,
+            warnings,
+        );
+        usize::try_from(value).unwrap_or(default)
+    };
+    (
+        read("WORKFLOW_MAX_LOG_CHARS", DEFAULT_MAX_WORKFLOW_LOG_CHARS),
+        read(
+            "WORKFLOW_MAX_RESUME_DATA_BYTES",
+            WORKFLOW_MAX_RESUME_DATA_BYTES,
+        ),
+    )
+}
+
 impl WorkflowEngineConfig {
+    /// Builds a [`WorkflowEngineConfig`] from `env` as [`Self::from_lookup`]
+    /// does, with each setting it does not take in `warnings`.
+    pub fn from_env(
+        env: &ou_config::EnvSource,
+        warnings: &mut Vec<ou_config::ConfigWarning>,
+    ) -> Self {
+        let (max_log_chars, max_resume_data_bytes) = workflow_storage_limits(env, warnings);
+        Self {
+            max_log_chars,
+            max_resume_data_bytes,
+            ..Self::from_lookup(|key| env.get(key).map(ToString::to_string))
+        }
+    }
+
     /// Builds a [`WorkflowEngineConfig`] reading `WORKFLOW_TIMEOUT_IN_MS`,
-    /// `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`, `ALLOW_PRIVATE_NETWORK_WEBHOOKS`, and
-    /// `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` from `lookup` (`#14456` F3/F4, `#14459` F8).
+    /// `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`, `ALLOW_PRIVATE_NETWORK_WEBHOOKS`,
+    /// `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST`, `WORKFLOW_MAX_LOG_CHARS` and
+    /// `WORKFLOW_MAX_RESUME_DATA_BYTES` from `lookup` (`#14456` F3/F4, `#14459`
+    /// F8, `#14400`).
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Self {
         let parse_u64 = |key: &str, default: u64| {
             lookup(key)
@@ -793,11 +841,18 @@ impl WorkflowEngineConfig {
             lookup("ALLOW_PRIVATE_NETWORK_WEBHOOKS").as_deref(),
             lookup("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST").as_deref(),
         );
+        let limits_env = ou_config::EnvSource::from_pairs(
+            ["WORKFLOW_MAX_LOG_CHARS", "WORKFLOW_MAX_RESUME_DATA_BYTES"]
+                .into_iter()
+                .filter_map(|key| lookup(key).map(|value| (key, value))),
+        );
+        let (max_log_chars, max_resume_data_bytes) =
+            workflow_storage_limits(&limits_env, &mut Vec::new());
         Self {
             workflow_timeout_ms,
             script_timeout_ms,
-            max_log_chars: DEFAULT_MAX_WORKFLOW_LOG_CHARS,
-            max_resume_data_bytes: WORKFLOW_MAX_RESUME_DATA_BYTES,
+            max_log_chars,
+            max_resume_data_bytes,
             ssrf_policy,
         }
     }

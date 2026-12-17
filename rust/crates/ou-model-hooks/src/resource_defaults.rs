@@ -2952,6 +2952,8 @@ pub const FREE_PLAN_STATUS_PAGE_LIMIT_MESSAGE: &str =
     "You have reached the maximum allowed status page limit for the free plan. Please upgrade your plan to add more status pages.";
 pub const UNPAID_SUBSCRIPTION_STATUS_PAGE_MESSAGE: &str =
     "Your subscription is unpaid. Please update your payment method and pay all the outstanding invoices to add more status pages.";
+/// The status pages a project on the Free plan may have when
+/// `ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN` does not say.
 pub const ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN: u64 = 1;
 
 fn is_valid_email_domain_entry(domain: &str) -> bool {
@@ -3208,15 +3210,33 @@ fn stored_bool_value(value: Option<&Value>) -> Option<bool> {
 ///   when reporting settings change.
 /// - On create success: seeds recommended `StatusPageHistoryChartBarColorRule` rows when
 ///   `miscDataProps.addRecommendedBarColorRules == true` (all-or-none) and attaches picked owners.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct StatusPageHooks {
     billing_enabled: bool,
+    /// The status pages a project on the Free plan may have
+    /// (`ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN`).
+    free_plan_limit: u64,
+}
+
+impl Default for StatusPageHooks {
+    fn default() -> Self {
+        Self::new(false)
+    }
 }
 
 impl StatusPageHooks {
     /// Creates `StatusPageHooks` configured with whether billing limits are enabled.
     pub const fn new(billing_enabled: bool) -> Self {
-        Self { billing_enabled }
+        Self {
+            billing_enabled,
+            free_plan_limit: ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN,
+        }
+    }
+
+    /// The same, letting a project on the Free plan have `limit` status pages.
+    pub const fn with_free_plan_limit(mut self, limit: u64) -> Self {
+        self.free_plan_limit = limit;
+        self
     }
 }
 
@@ -3294,7 +3314,7 @@ impl ModelHooks for StatusPageHooks {
                     .count_by(ctx.table, count_q, None, &root_no_hooks(), false)
                     .await?
                     .count;
-                if count >= ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN {
+                if count >= self.free_plan_limit {
                     return Err(DbError::BadData(
                         FREE_PLAN_STATUS_PAGE_LIMIT_MESSAGE.to_string(),
                     ));
