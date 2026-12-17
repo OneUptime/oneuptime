@@ -2,8 +2,17 @@
 //! new installation has: a custom probe a major release behind has its owners told once, for
 //! each major release of OneUptime (#9977).
 
+use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_config::EnvSource;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
+use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
+use ou_notifications::email_settings::{
+    EmailServer, SendGridConfig, ServerEmailEnvironmentReading,
+};
+use ou_notifications::email_store::PgEmailStore;
+use ou_notifications::email_templates::EmailRenderSettings;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::probe_major_release::{
     notify_probes_major_release_behind, EVENT_PROBE_MAJOR_RELEASE_BEHIND,
@@ -11,17 +20,86 @@ use ou_workers::executors::probe_major_release::{
 };
 use ou_workers::ExecutorDeps;
 use sqlx::PgPool;
+use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 use super::fixtures::{deps, run_job, TestResult};
 
-/// A server that runs `version`, at app.example.com.
-fn server(pool: &PgPool, version: &str) -> ExecutorDeps {
-    deps(pool, Vec::new()).0.with_env(EnvSource::from_pairs([
-        ("HTTP_PROTOCOL", "https"),
-        ("HOST", "app.example.com"),
-        ("APP_VERSION", version),
-    ]))
+/// A mail server that takes every email it is handed.
+#[derive(Debug)]
+struct Mailbox;
+
+#[async_trait]
+impl MailTransport for Mailbox {
+    fn provider_name(&self) -> &'static str {
+        "ProbeMajorReleaseTestMailbox"
+    }
+
+    async fn send_mail(&self, _message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        Ok(None)
+    }
+}
+
+#[async_trait]
+impl MailTransports for Mailbox {
+    async fn transport(
+        &self,
+        _server: &EmailServer,
+        _timeout: Option<Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        Ok(Box::new(Mailbox))
+    }
+
+    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+        Box::new(Mailbox)
+    }
+}
+
+/// A server that runs `version`, at app.example.com, whose email goes out.
+async fn server(pool: &PgPool, version: &str) -> Result<ExecutorDeps, sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version")
+           VALUES ($1, NOW(), NOW(), 1)
+           ON CONFLICT ("_id") DO NOTHING"#,
+    )
+    .bind(Uuid::nil())
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "emailServerType" = 'Custom SMTP', "smtpHost" = 'smtp.test.local',
+               "smtpPort" = 587, "smtpFromEmail" = 'alerts@oneuptime.com',
+               "smtpFromName" = 'OneUptime'
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::nil())
+    .execute(pool)
+    .await?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let mail = Arc::new(MailService::new(
+        Arc::new(PgEmailStore::new(service)),
+        Arc::new(Mailbox),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings {
+            branding: None,
+            is_billing_enabled: false,
+            server_support_email: None,
+            year: None,
+        },
+        "https://app.example.com/admin".to_owned(),
+    ));
+    Ok(deps(pool, Vec::new())
+        .0
+        .with_env(EnvSource::from_pairs([
+            ("HTTP_PROTOCOL", "https"),
+            ("HOST", "app.example.com"),
+            ("APP_VERSION", version),
+        ]))
+        .with_mail_service(mail))
 }
 
 struct Project {
@@ -169,7 +247,7 @@ async fn a_probes_owners_are_told_once_of_each_major_release_it_is_behind() -> T
     owned_by(&pool, project.id, edge, ben).await?;
     let unowned = probe(&pool, project.id, "Attic", None).await?;
     let current = probe(&pool, project.id, "Lab", Some("18.0.0")).await?;
-    let deps = server(&pool, "18.1.0");
+    let deps = server(&pool, "18.1.0").await?;
 
     let result = run_job(&deps, PROBE_MAJOR_RELEASE_JOB_NAME, JobDeadline::none()).await?;
     assert_eq!(result.records_processed, 3, "{}", result.summary);
@@ -236,7 +314,7 @@ async fn a_test_build_tells_nobody_and_forgets_nothing() -> TestResult {
         .bind(edge)
         .execute(&pool)
         .await?;
-    let deps = server(&pool, "18.1.0-test");
+    let deps = server(&pool, "18.1.0-test").await?;
     let result = run_job(&deps, PROBE_MAJOR_RELEASE_JOB_NAME, JobDeadline::none()).await?;
     assert_eq!(result.records_processed, 0, "{}", result.summary);
     assert!(emails_to(&pool, "ana@example.com").await?.is_empty());
@@ -276,7 +354,7 @@ async fn owners_a_stopped_run_left_are_told_by_the_next_run() -> TestResult {
         .await?;
     }
 
-    let deps = server(&pool, "18.1.0");
+    let deps = server(&pool, "18.1.0").await?;
     let run =
         notify_probes_major_release_behind(&deps, "18.1.0", now, &JobDeadline::none()).await?;
     assert_eq!((run.taken_up, run.told), (1, 0), "{run:?}");

@@ -635,7 +635,9 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
     let off_status = create_monitor_status(&pool, project_id, "Offline", 2, false, true).await?;
     let now = Utc::now();
 
-    // 1. Monitor with mismatched currentMonitorStatusId + raw secret key needing at-rest hash
+    // 1. Monitor whose earlier status row was left open by a later one (two results
+    // milliseconds apart), so its current status is not the later one's, + raw secret key
+    // needing at-rest hash
     let monitor_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "Monitor"
            (version, "projectId", name, slug, "monitorType", "currentMonitorStatusId",
@@ -647,17 +649,22 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
     .bind(op_status)
     .fetch_one(&pool)
     .await?;
-    sqlx::query(
-        r#"INSERT INTO "MonitorStatusTimeline"
-           (version, "projectId", "monitorId", "monitorStatusId", "startsAt")
-           VALUES (1, $1, $2, $3, $4)"#,
-    )
-    .bind(project_id)
-    .bind(monitor_id)
-    .bind(off_status)
-    .bind(now)
-    .execute(&pool)
-    .await?;
+    for (status, starts_at) in [
+        (op_status, now - ChronoDuration::hours(1)),
+        (off_status, now),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatusTimeline"
+               (version, "projectId", "monitorId", "monitorStatusId", "startsAt")
+               VALUES (1, $1, $2, $3, $4)"#,
+        )
+        .bind(project_id)
+        .bind(monitor_id)
+        .bind(status)
+        .bind(starts_at)
+        .execute(&pool)
+        .await?;
+    }
 
     // 2. Stale connected Probe -> disconnected
     let probe_id: Uuid = sqlx::query_scalar(
