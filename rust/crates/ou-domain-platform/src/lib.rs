@@ -21,6 +21,7 @@ pub mod dashboards_integrations;
 pub mod data_observability;
 pub mod detection_rule_evaluator;
 pub mod detection_rule_exceptions;
+pub mod drop_filter_impact;
 pub mod external_calendar_read_now;
 pub mod file_response;
 pub mod ical_shortlink_import_ops;
@@ -78,6 +79,7 @@ pub mod status_page_subscribers;
 pub mod status_page_test_report;
 pub mod status_page_uptime;
 pub mod status_pages_forms;
+pub mod telemetry_field_readers;
 mod telemetry_reads;
 #[cfg(feature = "testing")]
 pub mod testing;

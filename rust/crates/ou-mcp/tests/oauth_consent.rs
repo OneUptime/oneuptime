@@ -19,7 +19,9 @@ use ou_base_api::{
     ResolvedApiKey, SsoCheckStatus, UserSessionClaims,
 };
 use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_db_pg::{DbError, PlanType, UserGlobalAccessPermission, UserTenantAccessPermission};
+use ou_db_pg::{
+    DbError, PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+};
 use ou_mcp::*;
 use serde_json::{json, Value};
 use sha2::Sha256;
@@ -196,7 +198,7 @@ fn member() -> LiveUserAccess {
         project_active: true,
         has_authorize_mcp_permission: true,
         sso_fresh: true,
-        permissions: vec!["ProjectOwner".to_string()],
+        permissions: vec![UserPermission::allow("ProjectOwner")],
     }
 }
 

@@ -519,13 +519,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14510,
     },
     NotPortedRoute {
-        answer: "Testing a workspace summary is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/workspace-notification-summary/test/:workspaceNotificationSummaryId",
-        ],
-        issue: 14510,
-    },
-    NotPortedRoute {
         answer: "Testing {title} connections is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/llm-observability-connection/test",
@@ -738,7 +731,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create, When::Update, When::Delete],
         gap: Gap::Partial,
         issue: 14525,
-        missing: "Held a team's or a label's telemetry to its daily budget at ingest, and told ingest of a changed budget at once: ingest reads none of these budgets.",
+        missing: "Told ingest of a changed budget at once on the server that saved it; ingest reads a changed budget again within a minute.",
     },
     NotPortedHook {
         table: "UserOnCallLogTimeline",
