@@ -5,7 +5,7 @@ use http_body_util::BodyExt as _;
 use ou_ai::*;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tower::ServiceExt as _;
