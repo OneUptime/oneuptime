@@ -752,8 +752,8 @@ fn parse_rfc3164(
     if trimmed.len() < 16 {
         return None;
     }
-    let month_str = &trimmed[..3];
-    let month = match month_str {
+    // `get`: a line may start with any letters, and its fourth byte be inside one.
+    let month = match trimmed.get(..3)? {
         "Jan" => 1,
         "Feb" => 2,
         "Mar" => 3,

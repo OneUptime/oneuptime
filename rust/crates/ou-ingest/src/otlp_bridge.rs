@@ -98,12 +98,13 @@ pub fn format_ch_datetime64(dt: DateTime<Utc>) -> String {
     dt.format("%Y-%m-%d %H:%M:%S%.9f").to_string()
 }
 
-/// Computes a ClickHouse `retentionDate` `days` after `base` (clamping `days >= 1`).
+/// Computes a ClickHouse `retentionDate` `days` after `base` (the default for `days` below 1, and
+/// at most the longest a retention may be set to).
 pub fn format_ch_retention_date(base: DateTime<Utc>, days: i64) -> String {
     let clamped = if days <= 0 {
         DEFAULT_TELEMETRY_RETENTION_DAYS
     } else {
-        days
+        days.min(ou_telemetry::TELEMETRY_RETENTION_MAX_CONFIGURABLE_DAYS)
     };
     format_ch_datetime(base + ChronoDuration::days(clamped))
 }
