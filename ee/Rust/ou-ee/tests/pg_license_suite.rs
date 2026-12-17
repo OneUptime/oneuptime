@@ -360,10 +360,29 @@ async fn pg_license_store_crud_reconciliation_and_reminders() -> TestResult {
     .execute(&pool)
     .await?;
     assert!(store.mark_email_pending(lic_id).await?);
-    assert_eq!(store.process_pending_customer_emails(now).await?, 1);
-    assert_eq!(store.process_expiry_reminders(now).await?, 1);
-    // Already reminded within window -> 0 on immediate repeat.
-    assert_eq!(store.process_expiry_reminders(now).await?, 0);
+    let url = "https://oneuptime.test";
+    assert_eq!(
+        store
+            .process_pending_customer_emails_with_mailer(Some(mailer.as_ref()), url, now)
+            .await?
+            .sent,
+        1
+    );
+    assert_eq!(
+        store
+            .process_expiry_reminders_with_mailer(Some(mailer.as_ref()), url, now)
+            .await?
+            .expiry_reminders,
+        1
+    );
+    // Already reminded for this stage -> 0 on immediate repeat.
+    assert_eq!(
+        store
+            .process_expiry_reminders_with_mailer(Some(mailer.as_ref()), url, now)
+            .await?
+            .expiry_reminders,
+        0
+    );
 
     // Access links & revocation (valid contact link succeeds; non-contact link is rejected).
     let portal_tok = "portal-token-abc";
@@ -399,7 +418,9 @@ async fn pg_license_store_crud_reconciliation_and_reminders() -> TestResult {
         .find_license_by_access_link_hash(&tok_hash, now)
         .await?
         .is_some());
-    assert_eq!(store.revoke_access_links(lic_id, now).await?, 4);
+    // The two above, and the links its contact was sent with the license email, the expiry
+    // reminder and the user limit email (its 102 users are over its 100).
+    assert_eq!(store.revoke_access_links(lic_id, now).await?, 5);
     assert!(store
         .find_license_by_access_link_hash(&tok_hash, now)
         .await?
@@ -2326,8 +2347,22 @@ async fn pg_license_mailer_legacy_reports_offline_env_and_downgrade_refusal() ->
     .await?;
     let mailer_ok = Arc::new(TestLicenseMailer::ok());
     store.set_mailer(Some(mailer_ok.clone()), "https://oneuptime.test");
-    assert_eq!(store.process_pending_customer_emails(now).await?, 1);
-    assert_eq!(store.process_expiry_reminders(now).await?, 0);
+    let url = "https://oneuptime.test";
+    // A new license with no contact waits for one; its reminder goes to nobody.
+    assert_eq!(
+        store
+            .process_pending_customer_emails_with_mailer(Some(mailer_ok.as_ref()), url, now)
+            .await?
+            .waiting,
+        1
+    );
+    assert_eq!(
+        store
+            .process_expiry_reminders_with_mailer(Some(mailer_ok.as_ref()), url, now)
+            .await?
+            .expiry_reminders,
+        0
+    );
 
     // 2. Renewal email (customerNotifiedExpiresAt IS NOT NULL) + expiry reminders with no mailer (DELIVERY_FAILED)
     //    and with partial-failure mailer.
@@ -2352,14 +2387,23 @@ async fn pg_license_mailer_legacy_reports_offline_env_and_downgrade_refusal() ->
     .await?;
     let partial_mailer = Arc::new(TestLicenseMailer::failing_for("fail@"));
     // Without a mailer, process_pending_customer_emails fails delivery and keeps pending=true (1604).
+    let no_mailer = store
+        .process_pending_customer_emails_with_mailer(None, "https://oneuptime.test", now)
+        .await?;
+    assert_eq!((no_mailer.sent, no_mailer.undelivered), (0, 1));
+    store.set_mailer(Some(partial_mailer.clone()), "https://oneuptime.test");
+    // Tried again the next quarter hour.
     assert_eq!(
         store
-            .process_pending_customer_emails_with_mailer(None, "https://oneuptime.test", now)
-            .await?,
-        0
+            .process_pending_customer_emails_with_mailer(
+                Some(partial_mailer.as_ref()),
+                "https://oneuptime.test",
+                now + ChronoDuration::minutes(15),
+            )
+            .await?
+            .sent,
+        1
     );
-    store.set_mailer(Some(partial_mailer.clone()), "https://oneuptime.test");
-    assert_eq!(store.process_pending_customer_emails(now).await?, 1);
 
     // Seed an instance with duplicate + new masterAdminEmails and matching notificationCopy to cover dedup branches (1693, 1699).
     let inst_admins = vec![
@@ -2386,14 +2430,15 @@ async fn pg_license_mailer_legacy_reports_offline_env_and_downgrade_refusal() ->
     .execute(&pool)
     .await?;
 
-    // No-mailer expiry reminder fails delivery and does not mark reminded.
+    // A reminder is claimed before it is sent, as Node's was: one the mail service took for
+    // nobody is not sent again for its stage.
     assert_eq!(
         store
             .process_expiry_reminders_with_mailer(None, "https://oneuptime.test", now)
-            .await?,
+            .await?
+            .expiry_reminders,
         0
     );
-    // Partial-failure mailer sends to valid contact and marks reminder sent.
     assert_eq!(
         store
             .process_expiry_reminders_with_mailer(
@@ -2401,8 +2446,9 @@ async fn pg_license_mailer_legacy_reports_offline_env_and_downgrade_refusal() ->
                 "https://oneuptime.test",
                 now,
             )
-            .await?,
-        1
+            .await?
+            .expiry_reminders,
+        0
     );
     // Clear temporary instance so legacy report-user-count test below sees 0 active instances.
     sqlx::query(r#"DELETE FROM "EnterpriseLicenseInstance" WHERE "enterpriseLicenseId" = $1"#)

@@ -918,20 +918,20 @@
     },
     "valkey-eviction-policy": {
       "title": "Valkey eviction policy",
-      "words": "{{instance}} uses maxmemory-policy {{policy}} instead of noeviction, so it silently evicts BullMQ job state and cron locks.",
-      "fix": "Set maxmemory-policy noeviction in your Valkey configuration so background jobs and locks are never evicted.",
+      "words": "{{instance}} uses maxmemory-policy {{policy}} instead of noeviction, so when its memory fills it silently evicts OneUptime's locks, counts and caches.",
+      "fix": "Set maxmemory-policy noeviction in your Valkey configuration so locks and counts are never evicted.",
       "guide": "/docs/self-hosted/oneuptime-health#valkey-eviction-policy"
     },
     "valkey-evictions": {
       "title": "Valkey key evictions",
-      "words": "{{instance}} has evicted {{count}} keys, dropping BullMQ jobs, rate-limit counters or distributed locks.",
+      "words": "{{instance}} has evicted {{count}} keys, dropping rate-limit counters, distributed locks or cached data.",
       "fix": "Set maxmemory-policy noeviction and raise Valkey maxmemory so keys are never evicted.",
       "guide": "/docs/self-hosted/oneuptime-health#valkey-key-evictions"
     },
     "valkey-memory": {
       "title": "Valkey memory",
       "words": "{{instance}} is using {{percent}}% of its memory limit ({{used}} of {{max}}). When memory fills, writes fail and jobs stop.",
-      "fix": "Raise Valkey maxmemory, or isolate background queues onto a dedicated VALKEY_QUEUE_HOST instance.",
+      "fix": "Give Valkey more memory: raise its maxmemory.",
       "guide": "/docs/self-hosted/oneuptime-health#valkey-memory"
     },
     "valkey-persistence-failed": {
@@ -1200,6 +1200,20 @@
     "versions": "/admin/health/versions",
     "whatsapp": "/admin/settings/whatsapp"
   },
+  "checkAdminPaths": {
+    "clickhouse-disk": "/admin/health/clickhouse",
+    "clickhouse-health": "/admin/health/clickhouse",
+    "global-probes": "/admin/health/probes",
+    "migrations": "/admin/health/migrations",
+    "notification-delivery": "/admin/health/delivery",
+    "own-checks": "/admin/health/queues",
+    "postgres-health": "/admin/health/postgres",
+    "probe-fleet": "/admin/health/probes",
+    "processes": "/admin/health/processes",
+    "queue-workers": "/admin/health/queues",
+    "queues": "/admin/health/queues",
+    "valkey-health": "/admin/health/redis"
+  },
   "guides": {
     "address": "/docs/installation/self-hosting-guide#turn-on-https",
     "auditLogEntriesNotStored": "/docs/self-hosted/architecture#when-audit-log-entries-could-not-be-stored",
@@ -1242,6 +1256,31 @@
     "noQueueWorkers.notifications": "No server takes jobs from these queues: {{queues}}. Subscriber notifications, reports and digests are not sent.",
     "noQueueWorkers.other": "No server takes jobs from these queues: {{queues}}. Their jobs wait, and none runs.",
     "noQueueWorkers.paging": "No server takes jobs from these queues: {{queues}}. On-call paging, escalations and heartbeat checks are not running.",
+    "postgresDisk.chartFix": "Raise {{setting}} in your Helm values and run helm upgrade: PostgreSQL's volume grows in place when its StorageClass allows volume expansion.",
+    "postgresDisk.cnpgFix": "Raise {{setting}} in your Helm values and run helm upgrade: CloudNativePG grows its volumes in place when their StorageClass allows volume expansion.",
+    "postgresDisk.usageWithSlot": "PostgreSQL's volume is {{percent}}% full: {{used}} of {{total}}. Replication slot {{slot}}, which nothing uses, keeps {{retained}} of WAL on it. When it fills, PostgreSQL refuses every write, and OneUptime stops working.",
+    "postgresLockWaits.migration": "PostgreSQL queries have waited more than 30 seconds for a lock: {{queries}}, the longest for {{waited}}. The session holding the lock, {{session}}, is running a OneUptime migration.",
+    "postgresLockWaits.migrationFix": "Let the migration finish, and do not end its session: the queries carry on once it is done.",
+    "postgresLockWaits.prepared": "PostgreSQL queries have waited more than 30 seconds for a lock: {{queries}}, the longest for {{waited}}. A prepared transaction holds the lock.",
+    "postgresLockWaits.preparedFix": "Find it in pg_prepared_xacts, and commit or roll it back as the application that prepared it would, with COMMIT PREPARED or ROLLBACK PREPARED and its gid.",
+    "postgresLockWaits.session": "PostgreSQL queries have waited more than 30 seconds for a lock: {{queries}}, the longest for {{waited}}. The session holding the lock is {{session}}.",
+    "postgresLockWaits.sessionFix": "End that session with SELECT pg_terminate_backend({{pid}}), which rolls back its open transaction, unless it is running a migration: never end a session that runs a migration, let it finish.",
+    "postgresLongTransaction.backup": "A PostgreSQL backup or restore has held its transaction open for {{open}}, so vacuum cannot remove the rows it may still see: {{session}}.",
+    "postgresLongTransaction.backupFix": "It is a backup or a restore: let it finish if it is still running, since ending it with SELECT pg_terminate_backend({{pid}}) makes it fail. End it only if it is stuck.",
+    "postgresLongTransaction.migration": "A OneUptime migration has held a PostgreSQL transaction open for {{open}}, so vacuum cannot remove the rows it may still see: {{session}}.",
+    "postgresLongTransaction.migrationFix": "Let the migration finish, and do not end its session: a migration ended halfway starts over on the next start.",
+    "postgresLongTransaction.prepared": "A PostgreSQL prepared transaction, {{gid}}, has been open for {{open}}, so vacuum cannot remove the rows it may still see.",
+    "postgresLongTransaction.preparedFix": "Commit or roll it back as the application that prepared it would: COMMIT PREPARED {{gid}}, or ROLLBACK PREPARED {{gid}}.",
+    "postgresLongTransaction.session": "A PostgreSQL transaction has been open for {{open}}, so vacuum cannot remove the rows it may still see: {{session}}.",
+    "postgresLongTransaction.sessionFix": "End it with SELECT pg_terminate_backend({{pid}}), which rolls back its transaction. If a tool of yours left it open, such as psql or a reporting tool, have it commit or roll back its transactions.",
+    "postgresLongTransaction.slot": "PostgreSQL replication slot {{slot}} holds back vacuum by {{xids}}, so vacuum cannot remove the rows changed since its standby or consumer last caught up.",
+    "postgresLongTransaction.slotFix": "If that standby or consumer is gone, drop the slot with SELECT pg_drop_replication_slot('{{slot}}'). If it is still in use, find out why it has fallen behind.",
+    "postgresLongTransaction.snapshot": "A PostgreSQL session holds back vacuum by {{xids}}, so vacuum cannot remove the rows it may still see: {{session}}.",
+    "postgresLongTransaction.snapshotFix": "End it with SELECT pg_terminate_backend({{pid}}), which rolls back its transaction. If a tool of yours left it open, such as psql or a reporting tool, have it commit or roll back its transactions.",
+    "postgresTableBloat.heldByPreparedFix": "Vacuum cannot remove them while the prepared transaction {{gid}} is open. Once it is committed or rolled back, run VACUUM (VERBOSE, ANALYZE) {{table}} to remove them.",
+    "postgresTableBloat.heldBySessionFix": "Vacuum cannot remove them while {{session}} holds its transaction open. Once it has ended, run VACUUM (VERBOSE, ANALYZE) {{table}} to remove them.",
+    "postgresTableBloat.heldBySlotFix": "Vacuum cannot remove them while replication slot {{slot}} holds them back. Once its standby or consumer has caught up, or the slot is dropped, run VACUUM (VERBOSE, ANALYZE) {{table}} to remove them.",
+    "postgresTableBloat.neverVacuumed": "PostgreSQL table {{table}} holds {{rows}}, more than a fifth of its live rows, and PostgreSQL has no record of vacuuming it.",
     "raisedLogLevelAudit.ended": "{{who}} ended the raise of the log level of {{service}} to {{level}} before {{until}}: back to LOG_LEVEL.",
     "raisedLogLevelAudit.raised": "{{who}} raised the log level of {{service}} to {{level}} until {{until}}. It goes back to LOG_LEVEL by itself then.",
     "raisedLogLevelAudit.ranOut": "The raise of the log level of {{service}} to {{level}} ran out at {{until}}: back to LOG_LEVEL.",
@@ -1250,11 +1289,32 @@
     "raisedLogLevelAuditServices.runner": "the global Runner",
     "raisedLogLevelAuditServices.telemetry-writer": "the telemetry writer",
     "raisedLogLevelAuditServices.worker": "the worker",
-    "servedCertificate.unnamedIssuer": "an unnamed issuer"
+    "scheduledJobFailing.one": "The scheduled job {{job}} failed its last {{runs}}. The last error: {{error}}",
+    "scheduledJobFailing.several": "{{jobs}} keep failing: {{names}}. {{job}} failed its last {{runs}}, the last with: {{error}}",
+    "scheduledJobNotRunning.one": "The scheduled job {{job}} has not run since {{time}}: three of its intervals have passed without a run.",
+    "scheduledJobNotRunning.several": "{{jobs}} have not run for three of their intervals or more: {{names}}.",
+    "scheduledJobSkipped.fix": "A run takes longer than the job's schedule allows. Read the log of the servers that work the queues for why, such as a slow database, and give them more memory and CPU.",
+    "scheduledJobSkipped.one": "The scheduled job {{job}} was skipped its last {{runs}} because its previous run was still going, so it runs less often than its schedule says.",
+    "scheduledJobSkipped.several": "{{jobs}} were skipped their last runs because their previous run was still going, so they run less often than their schedules say: {{names}}.",
+    "servedCertificate.unnamedIssuer": "an unnamed issuer",
+    "telemetryLost.body-expired": "OneUptime accepted telemetry between {{from}} and {{to}} and lost it before it was stored: it waited in the queue longer than OneUptime keeps it, as the workers were too far behind.",
+    "telemetryLost.queue-lost": "OneUptime accepted telemetry between {{from}} and {{to}} and lost it before it was stored: the queue's Valkey lost what it held, as when it restarts without keeping its data.",
+    "telemetryLost.scrub-rules-unreadable": "OneUptime accepted telemetry between {{from}} and {{to}} and did not store it: its project's scrub rules could not be read, and OneUptime never stores telemetry without them.",
+    "telemetryLost.storage-refused": "OneUptime accepted telemetry between {{from}} and {{to}} and could not store it: ClickHouse refused it until OneUptime gave up."
   },
   "sentences": {
+    "clickhouseReadOnlySessionExpired": "{{readOnly}} ({{tables}}) because ClickHouse lost its Keeper session. ClickHouse refuses every insert into a read-only table, so that telemetry is not saved.",
+    "clockSkewBehind": "The clock of the OneUptime app that checked is {{amount}} behind {{datastore}}'s. OneUptime compares the times both write, so monitors and probes can look late or offline, and charts and monitors can miss data.",
     "databaseMigratedBy": "The database was migrated by a newer version of OneUptime than this one: it has {{migrations}} this version does not know, and OneUptime {{version}} ran on it from {{time}}.",
+    "globalRunnerSilentWithOthers": "{{runner}} has not heartbeated since {{time}}. Runbook steps that use global Runners run on the others until it is back.",
+    "notReceivingOngoing": "No OneUptime process has been able to take in and store data since {{from}}, for {{duration}}, so telemetry and heartbeats sent now are lost unless their senders send them again.",
+    "notReceivingOngoingDatastoresFix": "Fix the datastores that do not answer first: {{datastores}}. OneUptime takes in data only while PostgreSQL, ClickHouse and Valkey answer.",
+    "notReceivingSeveral": "OneUptime was not receiving data {{times}} between {{from}} and {{to}}, for {{duration}} in all: no process could take it in and store it, as during a restart or an upgrade.",
+    "ownChecksCapacity": "OneUptime's capacity check has not run since {{time}}, so no email warns before this server runs out of room.",
+    "postgresIdleSlotFix": "If nothing needs replication slot {{slot}} any more, drop it to free the WAL it keeps: SELECT pg_drop_replication_slot('{{slot}}'). If a standby or a tool still needs it, bring that back so it catches up.",
+    "postgresMultixactWraparound": "PostgreSQL multixact ID age is at {{percent}}% of the wraparound limit, where PostgreSQL halts all writes. Row locks that several transactions share, such as those of foreign keys, use multixact IDs.",
     "selfHeartbeatRefused": "The heartbeat URL answered {{status}} at {{time}}, so whoever watches this server from outside does not hear from it.",
+    "telemetryLostQueues": "The queue's Valkey lost what it held between {{from}} and {{to}}, as when it restarts without keeping its data: the jobs waiting then were lost, by queue {{queues}}, and so was any telemetry OneUptime had accepted and not yet stored.",
     "tlsExpiredReason": "The TLS certificate for {{domain}} has expired, so browsers will reject HTTPS connections. Its last order failed: {{reason}}",
     "tlsExpiring": "The TLS certificate for {{domain}} expires in {{expiresIn}}.",
     "tlsExpiringReason": "The TLS certificate for {{domain}} expires in {{expiresIn}}, and its last renewal failed: {{reason}}",
@@ -1264,7 +1324,56 @@
     "tlsRenewalFailingReason": "Automatic TLS certificate renewal for {{domain}} has failed repeatedly: {{reason}}",
     "trustedCaExpiring": "{{subject}}, a certificate authority OneUptime trusts as your own, expires in {{expiresIn}}, on {{expiresAt}}. From then on OneUptime refuses the servers it signed.",
     "trustedCaNoCertificates": "The file of certificate authorities OneUptime was given to trust holds no certificate, so OneUptime refuses the servers your own certificate authority signed.",
-    "unusedGlobalProbeFix": "Start the probe again if you still need it (its log says why it stopped), or delete it under Settings > Global Probes: no monitor uses it."
+    "unusedGlobalProbeFix": "Start the probe again if you still need it (its log says why it stopped), or delete it under Settings > Global Probes: no monitor uses it.",
+    "valkeyEvictedLately": "{{instance}} evicted {{count}} keys in the last {{window}}, dropping rate-limit counters, distributed locks or cached data ({{total}} since it started).",
+    "valkeyMemoryRefusingTelemetry": "{{instance}} is using {{percent}}% of its memory limit ({{used}} of {{max}}), and OneUptime refuses telemetry from {{limit}}%, so every project's telemetry is being refused. When memory fills, writes fail and jobs stop.",
+    "valkeyNoMemoryLimit": "{{instance}} has no memory limit (maxmemory): it uses {{used}}, and can grow until the server it runs on runs out of memory. Then it is killed, and what it holds is lost unless it keeps it on disk.",
+    "valkeyRefusedLately": "{{instance}} rejected {{count}} client connections in the last {{window}} because it reached its client limit ({{total}} since it started).",
+    "valkeyRestartedEmpty": "{{instance}} restarted at {{restartedAt}} and came back empty. Background jobs are kept in PostgreSQL, so none was lost, but what OneUptime kept in Valkey was: the locks that stop two servers doing the same work at once, counts such as wrong two-factor codes, and caches.",
+    "valkeyRestartedEmptyFix": "Nothing queued was lost, and OneUptime makes its locks, counts and caches again as it goes. If no one restarted it, find why it did in its log and in its container's or pod's events, such as running out of memory.",
+    "valkeyRestartedKept": "{{instance}} restarted at {{restartedAt}}. It keeps an append-only file, so it kept what it held, but for at most the last second of writes.",
+    "valkeyRestartedKeptFix": "Nothing queued was lost. If no one restarted it, find why it did in its log and in its container's or pod's events, such as running out of memory."
+  },
+  "installWords": {
+    "bundledGlobalRunner": {
+      "both": "Check that the global-runner service is running in Docker Compose, or the globalRunner deployment in the Helm chart, and read its log for the reason. To run without it, set GLOBAL_RUNNER_REPLICAS=0 in config.env, or globalRunner.enabled to false in the Helm values.",
+      "docker-compose": "Check that the global-runner service is running, and read its log for the reason. To run without it, set GLOBAL_RUNNER_REPLICAS=0 in config.env, then run npm start.",
+      "docker-compose-quickstart": "Check that the global-runner service is running, and read its log for the reason: docker compose -f compose.quickstart.yml logs global-runner. To run without it, set GLOBAL_RUNNER_REPLICAS=0 in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d.",
+      "kubernetes": "Check that the globalRunner deployment is running, and read its log for the reason. To run without it, set globalRunner.enabled to false in your Helm values, then run helm upgrade."
+    },
+    "notReceivingOngoing": {
+      "both": "Check that the containers or pods that take in data are running, and read their log. A process with RECEIVES_INGRESS_TRAFFIC=false does not count.",
+      "docker-compose-quickstart": "Check that the app container, which takes in data, is running (docker compose -f compose.quickstart.yml ps), and read its log (docker compose -f compose.quickstart.yml logs app)."
+    },
+    "postgresConnectionsBehindPgBouncer": {
+      "both": "PgBouncer opens these connections for OneUptime: raise PostgreSQL's max_connections, or lower what PgBouncer may open (pgbouncer.maxDbConnections in Helm, PGBOUNCER_MAX_DB_CONNECTIONS in Compose) so it leaves room for PostgreSQL's other connections.",
+      "docker-compose": "PgBouncer opens these connections for OneUptime: raise POSTGRES_MAX_CONNECTIONS in config.env, or lower PGBOUNCER_MAX_DB_CONNECTIONS so PgBouncer leaves room for PostgreSQL's other connections.",
+      "kubernetes": "PgBouncer opens these connections for OneUptime: raise PostgreSQL's max_connections, or lower pgbouncer.maxDbConnections in your Helm values so PgBouncer leaves room for PostgreSQL's other connections, and run helm upgrade."
+    },
+    "postgresDiskExternal": {
+      "both": "Grow the disk PostgreSQL keeps its data on, then set {{setting}} to its new size.",
+      "docker-compose": "Grow the disk PostgreSQL keeps its data on, then set {{setting}} in config.env to its new size.",
+      "docker-compose-quickstart": "Grow the disk PostgreSQL keeps its data on, then set {{setting}} in .env beside compose.quickstart.yml to its new size, then run docker compose -f compose.quickstart.yml up -d.",
+      "kubernetes": "Grow your PostgreSQL's disk where it runs, then set {{setting}} in your Helm values to its new size and run helm upgrade."
+    },
+    "telemetryLost.body-expired": {
+      "both": "Give the workers that store telemetry more CPU and memory, or more replicas, and read the reasons under Why jobs failed on the Background Queues page of OneUptime Health.",
+      "docker-compose-quickstart": "Give the app container, which stores telemetry, more CPU and memory, such as a larger server, and read the reasons under Why jobs failed on the Background Queues page of OneUptime Health."
+    },
+    "telemetryLost.queue-lost": {
+      "both": "Keep Valkey's data across restarts. On Docker Compose, set VALKEY_APPEND_ONLY=yes in config.env and run npm start. On Kubernetes, set valkey.queue.enabled: true for a queue Valkey kept on disk, or valkey.master.persistence.enabled: true, and run helm upgrade. If Valkey already keeps its data, read its log for a flush or a failover.",
+      "docker-compose-quickstart": "Keep Valkey's data across restarts: set VALKEY_APPEND_ONLY=yes in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d. If Valkey already keeps its data, read its log (docker compose -f compose.quickstart.yml logs valkey) for a flush or a failover."
+    },
+    "telemetryLost.scrub-rules-unreadable": {
+      "both": "Check that PostgreSQL answers and keeps up: read the PostgreSQL findings here, the queries under Lock waits on the PostgreSQL page of OneUptime Health, and PostgreSQL's log."
+    },
+    "telemetryLost.storage-refused": {
+      "both": "Find why ClickHouse refused it, such as a full disk or too many parts: read the ClickHouse findings here, the disk under ClickHouse capacity and the mutations under Mutations and merges on the ClickHouse page of OneUptime Health, and ClickHouse's log."
+    },
+    "valkeyNoMemoryLimit": {
+      "both": "Give {{instance}} a memory limit, so a full Valkey refuses writes instead of being killed: set VALKEY_MAX_MEMORY in config.env on Docker Compose, valkey.master.resources.limits.memory or valkey.maxmemory on Kubernetes (valkey.queue.master.resources.limits.memory for a separate queue Valkey), or the maxmemory of an external Valkey.",
+      "docker-compose-quickstart": "Give {{instance}} a memory limit, so a full Valkey refuses writes instead of being killed: set VALKEY_MAX_MEMORY in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d, or set the maxmemory of an external Valkey."
+    }
   },
   "tlsFixByCause": {
     "account-rate-limit": "Nothing to change: OneUptime orders again once Let's Encrypt's limit has passed. Look for CoreSSL in the app or worker logs for each attempt.",
@@ -1337,13 +1446,29 @@
     }
   },
   "plurals": {
+    "clickhouseQueuedFiles": {
+      "one": "{{count}} file",
+      "other": "{{count}} files"
+    },
+    "clickhouseReadOnlyTables": {
+      "one": "{{count}} ClickHouse table is read-only",
+      "other": "{{count}} ClickHouse tables are read-only"
+    },
     "days": {
       "one": "{{count}} day",
       "other": "{{count}} days"
     },
+    "hours": {
+      "one": "{{count}} hour",
+      "other": "{{count}} hours"
+    },
     "migrations": {
       "one": "{{count}} migration",
       "other": "{{count}} migrations"
+    },
+    "minutes": {
+      "one": "{{count}} minute",
+      "other": "{{count}} minutes"
     },
     "monitorsCheckedByNoOtherProbe": {
       "one": "{{count}} monitor is checked by no other probe",
@@ -1353,11 +1478,39 @@
       "one": "{{count}} monitor is checked from fewer probes than set",
       "other": "{{count}} monitors are checked from fewer probes than set"
     },
+    "notReceivingTimes": {
+      "one": "{{count}} time",
+      "other": "{{count}} times"
+    },
+    "postgresDeadRows": {
+      "one": "{{count}} million dead rows",
+      "other": "{{count}} million dead rows"
+    },
+    "postgresQueries": {
+      "one": "{{count}} query",
+      "other": "{{count}} queries"
+    },
+    "postgresTransactionIds": {
+      "one": "{{count}} million transaction IDs",
+      "other": "{{count}} million transaction IDs"
+    },
     "queueJobFailures": {
       "one": "{{count}} job failed",
       "other": "{{count}} jobs failed"
     },
+    "scheduledJobRuns": {
+      "one": "{{count}} run",
+      "other": "{{count}} runs"
+    },
     "scheduledJobs": {
+      "one": "{{count}} scheduled job",
+      "other": "{{count}} scheduled jobs"
+    },
+    "seconds": {
+      "one": "{{count}} second",
+      "other": "{{count}} seconds"
+    },
+    "severalScheduledJobs": {
       "one": "{{count}} scheduled job",
       "other": "{{count}} scheduled jobs"
     }

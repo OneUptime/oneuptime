@@ -57,10 +57,15 @@ use ou_config::{AppConfig, DatastoreConfig, EnvSource, FeatureSet};
 use ou_crypto::decrypt_with_rotation;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::SqlxPgExecutor;
+use ou_domain_core::cloud_budgets::routes::{routes as cloud_budget_routes, BudgetRoutesState};
+use ou_domain_core::cloud_cost_groups::routes::{
+    routes as cloud_cost_group_routes, CostGroupRoutesState,
+};
 use ou_domain_core::cloud_cost_reports::routes::{
     routes as cloud_cost_report_routes, ReportRoutesState,
 };
 use ou_domain_core::cloud_cost_reports::sender::ReportReader;
+use ou_domain_core::cloud_tags::routes::{routes as cloud_tag_routes, CoverageRoutesState};
 use ou_frontend_host::api_reference::ApiReferenceEngine;
 use ou_frontend_host::docs::{load_docs_locales, DocsContentStore, DocsEngine, DocsNavGroup};
 use ou_frontend_host::pg_resolver::{PgFrontendResolver, PgFrontendSettings};
@@ -607,6 +612,12 @@ impl Routes {
                     .mounted
                     .send_replace(Some((router, Arc::new(mounts))));
                 composition.say_it_runs();
+                crate::receiving::start(
+                    &composition.config,
+                    &composition.env,
+                    &composition.datastores,
+                    &composition.gate,
+                );
                 Ok(report)
             }
         })
@@ -1340,6 +1351,14 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
         Some(runner) => state.with_migrations_runner(runner.clone()),
         None => state,
     };
+    // The scheduled jobs, where this process runs the background jobs' code.
+    let jobs = context
+        .workers
+        .and_then(|runtime| crate::workers::scheduled_job_records(runtime, context.datastores));
+    let state = match jobs {
+        Some(jobs) => state.with_scheduled_jobs(jobs),
+        None => state,
+    };
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
     builder.wired(ADMIN_ROUTER, context.log_levels.wiring());
 }
@@ -1702,6 +1721,9 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
     builder.mount(feature_set, CORE_ROUTER, core);
     builder.wired(CORE_ROUTER, core_wiring);
     cloud_cost_reports(context, builder, Arc::clone(&resolver));
+    cloud_budgets(context, builder, Arc::clone(&resolver));
+    cloud_cost_groups(context, builder, Arc::clone(&resolver));
+    cloud_tags(context, builder, Arc::clone(&resolver));
     analytics(context, builder, resolver, exception_ai);
 }
 
@@ -2105,6 +2127,73 @@ fn cloud_cost_reports(
         Some(FeatureSet::BaseApi),
         CLOUD_COST_REPORT_ROUTER,
         Router::new().nest("/api", cloud_cost_report_routes(state)),
+    );
+}
+
+const CLOUD_BUDGET_ROUTER: &str = "ou_domain_core::cloud_budgets::routes (a budget's spend month by month and a scope's forecast; under /api) on ClickHouse and ServerProducts, telling callers apart with the shared PgAuthResolver";
+
+/// `CloudBudgetAPI`'s spend and forecast: a budget's figures and a scope's forecast, read from
+/// ClickHouse as the person asking may read them.
+fn cloud_budgets(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn AuthResolver>) {
+    // The products' warnings are said where the incidents' routes read them.
+    let mut warnings = Vec::new();
+    let products = ServerProducts::from_env(context.database.service(), context.env, &mut warnings);
+    let state = Arc::new(BudgetRoutesState {
+        auth: resolver,
+        pool: context.datastores.postgres.clone(),
+        clickhouse: Some(context.datastores.clickhouse.clone()),
+        products: Arc::new(products),
+    });
+    builder.mount(
+        Some(FeatureSet::BaseApi),
+        CLOUD_BUDGET_ROUTER,
+        Router::new().nest("/api", cloud_budget_routes(state)),
+    );
+}
+
+const CLOUD_COST_GROUP_ROUTER: &str = "ou_domain_core::cloud_cost_groups::routes (the groups of a cost view made per tag value or owner team, made now; under /api) on PgService, ClickHouse and ServerProducts, telling callers apart with the shared PgAuthResolver";
+
+/// `CloudCostViewAPI`'s make-groups: the groups a view is missing, made now rather than at the
+/// hourly job, from the costs in ClickHouse and written with the records' hooks. What a view
+/// allocates is the analytics API's.
+fn cloud_cost_groups(
+    context: &Context<'_>,
+    builder: &mut Builder,
+    resolver: Arc<dyn AuthResolver>,
+) {
+    // The products' warnings are said where the incidents' routes read them.
+    let mut warnings = Vec::new();
+    let products = ServerProducts::from_env(context.database.service(), context.env, &mut warnings);
+    let state = Arc::new(CostGroupRoutesState {
+        auth: resolver,
+        service: context.database.service(),
+        pool: context.datastores.postgres.clone(),
+        clickhouse: Some(context.datastores.clickhouse.clone()),
+        products: Arc::new(products),
+    });
+    builder.mount(
+        Some(FeatureSet::BaseApi),
+        CLOUD_COST_GROUP_ROUTER,
+        Router::new().nest("/api", cloud_cost_group_routes(state)),
+    );
+}
+
+/// The required tags' coverage route's name in the report.
+const CLOUD_TAG_ROUTER: &str = "ou_domain_core::cloud_tags::routes (how much of the clouds' spend and resources carry their required tags; under /api) on PostgreSQL and ClickHouse, telling callers apart with the shared PgAuthResolver";
+
+/// `CloudRequiredTagAPI`'s coverage read: the accounts' spend and resources that carry their
+/// required tags, read as the caller may read the accounts and the resources.
+fn cloud_tags(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn AuthResolver>) {
+    let state = Arc::new(CoverageRoutesState {
+        auth: resolver,
+        pool: context.datastores.postgres.clone(),
+        service: context.database.service(),
+        clickhouse: Some(context.datastores.clickhouse.clone()),
+    });
+    builder.mount(
+        Some(FeatureSet::BaseApi),
+        CLOUD_TAG_ROUTER,
+        Router::new().nest("/api", cloud_tag_routes(state)),
     );
 }
 

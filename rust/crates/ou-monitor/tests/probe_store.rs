@@ -267,6 +267,7 @@ fn says_when_the_next_monitor_comes_due() {
         monitor_probe_ids: vec![],
         synthetic_claimed: 1,
         withheld_reports: vec![],
+        handed_out: vec![],
     };
     assert!(!handed_out_everything_due(&claim, 2, None));
     assert!(handed_out_everything_due(&claim, 3, None));

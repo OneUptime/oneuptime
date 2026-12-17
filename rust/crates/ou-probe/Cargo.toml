@@ -41,6 +41,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha1.workspace = true
 sha2.workspace = true
+socket2.workspace = true
 sqlx = { workspace = true, features = ["mysql"] }
 subtle.workspace = true
 thiserror.workspace = true
@@ -54,6 +55,13 @@ url.workspace = true
 uuid.workspace = true
 webpki-roots.workspace = true
 x509-parser.workspace = true
+
+# Windows Integrated Authentication for SQL Server links Kerberos's GSSAPI library, which needs
+# libkrb5-dev and libclang-dev to build, and libgssapi-krb5-2 to run. The probe's image has them
+# (`rust/Dockerfile.probe` builds with `--cfg ou_mssql_integrated_auth`); the other images, whose
+# binary holds the probe too, do not.
+[target.'cfg(ou_mssql_integrated_auth)'.dependencies]
+tiberius = { workspace = true, features = ["integrated-auth-gssapi"] }
 
 [dev-dependencies]
 tempfile.workspace = true

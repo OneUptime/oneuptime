@@ -119,16 +119,7 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     // #14466: the AI provider accounts and company AI tools, which no connector reads yet.
     ("POST", "/api/llm-observability-connection/test", "#14466"),
     ("POST", "/api/llm-observability-connection/{}/read-now", "#14466"),
-    // #14468: cloud cost.
-    ("POST", "/api/cloud-budget/forecast", "#14468"),
-    ("POST", "/api/cloud-budget/{}/spend", "#14468"),
-    ("POST", "/api/cloud-cost-group/{}/spend", "#14597"),
-    ("POST", "/api/cloud-cost-report/{}/preview", "#14597"),
-    ("POST", "/api/cloud-cost-report/{}/send-copy", "#14597"),
-    ("POST", "/api/cloud-cost-view/{}/allocation", "#14597"),
-    ("POST", "/api/cloud-cost-view/{}/make-groups", "#14597"),
-    ("POST", "/api/cloud-cost/breakdown", "#14597"),
-    ("POST", "/api/cloud-required-tag/coverage", "#14468"),
+    // #14468: cloud savings.
     ("POST", "/api/cloud-savings/fix-in-code", "#14468"),
     // #14511: the Security product's routes that refuse (ou_app::not_ported).
     ("POST", "/api/detection-rule/draft-with-ai", "#14511"),

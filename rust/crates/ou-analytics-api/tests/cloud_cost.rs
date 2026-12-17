@@ -659,14 +659,478 @@ async fn live_breakdown_sums_the_costs_the_caller_may_read() -> TestResult {
         "{body}"
     );
     assert_eq!(answer["shares"], json!([]), "{body}");
+    Ok(())
+}
 
-    // A breakdown by cost group reads an allocation this server does not port yet: refused.
+const DEV: &str = "a0000000-0000-4000-8000-000000000003";
+const CORE_TEAM: &str = "7ea30000-0000-4000-8000-000000000001";
+const DATA_TEAM: &str = "7ea30000-0000-4000-8000-000000000002";
+const VIEW: &str = "51e30000-0000-4000-8000-000000000001";
+const PAYMENTS: &str = "96000000-0000-4000-8000-000000000001";
+const CORE: &str = "96000000-0000-4000-8000-000000000002";
+const SUPPORT: &str = "96000000-0000-4000-8000-000000000003";
+const NEVER: &str = "96000000-0000-4000-8000-000000000004";
+const CLUSTER: &str = "c1050000-0000-4000-8000-000000000001";
+const CLUSTER_VIEW: &str = "51e30000-0000-4000-8000-000000000002";
+const CHECKOUT: &str = "96000000-0000-4000-8000-000000000005";
+const NODES: &str = "96000000-0000-4000-8000-000000000006";
+
+/// A project's cost views: "By team", whose groups take a tag, an owner team and a service
+/// shared in proportion, with a group an earlier one leaves nothing; and "By cluster", whose
+/// nodes are split by what each namespace cost.
+async fn seed_views(pool: &PgPool, client: &ClickHouseClient) -> TestResult {
+    let p = TEST_TENANT_ID;
+    let summary = json!({"state": "reading", "currency": "USD"}).to_string();
+    let payments_rule = json!([{"conditions": [
+        {"field": "tag", "operator": "is", "key": "team", "values": ["Payments"]}
+    ]}]);
+    let core_rule = json!([{"conditions": [
+        {"field": "ownerTeam", "operator": "is", "values": [CORE_TEAM]}
+    ]}]);
+    let support_rule = json!([{"conditions": [
+        {"field": "service", "operator": "contains", "values": ["support"]}
+    ]}]);
+    let never_rule = json!([{"conditions": [
+        {"field": "tag", "operator": "is", "key": "team", "values": ["payments"]},
+        {"field": "region", "operator": "is", "values": ["us-east-1"]}
+    ]}]);
+    let checkout_rule = json!([{"conditions": [
+        {"field": "tag", "operator": "is", "key": "app", "values": ["checkout"]}
+    ]}]);
+    let nodes_rule = json!([{"conditions": [
+        {"field": "service", "operator": "is", "values": ["Amazon Elastic Compute Cloud"]}
+    ]}]);
+    let statements = [
+        format!(
+            r#"INSERT INTO "Team" (_id, version, "projectId", name, slug) VALUES
+               ('{CORE_TEAM}', 1, '{p}', 'Core', 'core'), ('{DATA_TEAM}', 1, '{p}', 'Data', 'data')"#
+        ),
+        format!(
+            r#"INSERT INTO "CloudAccount" (_id, version, "projectId", name, "accountId", provider, "costSummary") VALUES
+               ('{PROD}', 1, '{p}', 'Prod', '111111111111', 'aws', '{summary}'::jsonb),
+               ('{DEV}', 1, '{p}', 'Dev', '222222222222', 'aws', '{summary}'::jsonb)"#
+        ),
+        format!(
+            r#"INSERT INTO "CloudCostSetting" (_id, version, "projectId", "costBasis") VALUES
+               ('{}', 1, '{p}', 'billed')"#,
+            Uuid::new_v4()
+        ),
+        // A resource two teams own: each has half of what it costs.
+        format!(
+            r#"INSERT INTO "CloudResource" (_id, version, "projectId", name, slug, "resourceIdentifier", "cloudResourceKind", "cloudProvider", "cloudAccountId", "providerResourceId") VALUES
+               ('{ENVIRONMENT}', 1, '{p}', 'shared-db', 'shared-db', 'i-shared', 'resource', 'aws', '111111111111', 'i-shared')"#
+        ),
+        format!(
+            r#"INSERT INTO "CloudResourceOwnerTeam" (_id, version, "projectId", "cloudResourceId", "teamId") VALUES
+               ('{}', 1, '{p}', '{ENVIRONMENT}', '{CORE_TEAM}'),
+               ('{}', 1, '{p}', '{ENVIRONMENT}', '{DATA_TEAM}')"#,
+            Uuid::new_v4(),
+            Uuid::new_v4()
+        ),
+        format!(
+            r#"INSERT INTO "KubernetesCluster" (_id, version, "projectId", name, slug, "clusterIdentifier") VALUES
+               ('{CLUSTER}', 1, '{p}', 'prod', 'prod', 'prod')"#
+        ),
+        format!(
+            r#"INSERT INTO "CloudCostView" (_id, version, "projectId", name, "grouping") VALUES
+               ('{VIEW}', 1, '{p}', 'By team', 'Rules'),
+               ('{CLUSTER_VIEW}', 1, '{p}', 'By cluster', 'Rules')"#
+        ),
+        format!(
+            r#"INSERT INTO "CloudCostGroup" (_id, version, "projectId", "cloudCostViewId", name, "order", rules, "isShared", "sharedSplit", "teamId", "kubernetesClusterId") VALUES
+               ('{PAYMENTS}', 1, '{p}', '{VIEW}', 'Payments', 1, '{payments_rule}'::jsonb, false, 'Proportional', NULL, NULL),
+               ('{CORE}', 1, '{p}', '{VIEW}', 'Core', 2, '{core_rule}'::jsonb, false, 'Proportional', '{CORE_TEAM}', NULL),
+               ('{SUPPORT}', 1, '{p}', '{VIEW}', 'Support', 3, '{support_rule}'::jsonb, true, 'Proportional', NULL, NULL),
+               ('{NEVER}', 1, '{p}', '{VIEW}', 'Payments in Virginia', 4, '{never_rule}'::jsonb, false, 'Proportional', NULL, NULL),
+               ('{CHECKOUT}', 1, '{p}', '{CLUSTER_VIEW}', 'Checkout', 1, '{checkout_rule}'::jsonb, false, 'Proportional', NULL, NULL),
+               ('{NODES}', 1, '{p}', '{CLUSTER_VIEW}', 'Nodes', 2, '{nodes_rule}'::jsonb, true, 'Kubernetes', NULL, '{CLUSTER}')"#
+        ),
+        // 300 a month on a group from November on, and a one-off credit on an account no group
+        // takes.
+        format!(
+            r#"INSERT INTO "CloudCostLineItem" (_id, version, "projectId", name, kind, amount, currency, recurrence, "startDate", "cloudCostGroupId", "cloudAccountId") VALUES
+               ('{}', 1, '{p}', 'Support contract', 'Charge', 300, 'USD', 'Monthly', '2026-11-01T00:00:00Z', '{PAYMENTS}', NULL),
+               ('{}', 1, '{p}', 'Enterprise credit', 'Credit', 50, 'USD', 'Once', '2026-11-15T00:00:00Z', NULL, '{DEV}')"#,
+            Uuid::new_v4(),
+            Uuid::new_v4()
+        ),
+    ];
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL session_replication_role = replica")
+        .execute(&mut *tx)
+        .await?;
+    for statement in &statements {
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+
+    let ec2 = "Amazon Elastic Compute Cloud";
+    let cost =
+        |account: &str, day: &str, service: &str, resource: &str, billed: f64, tags: Value| {
+            let cloud_id = if account == PROD {
+                "111111111111"
+            } else {
+                "222222222222"
+            };
+            let figures = (billed, billed, billed);
+            cost_row(
+                p,
+                account,
+                cloud_id,
+                day,
+                service,
+                "us-east-1",
+                resource,
+                figures,
+                tags,
+            )
+        };
+    let rows = [
+        cost(
+            PROD,
+            "2026-11-02",
+            ec2,
+            "i-pay",
+            60.0,
+            json!({"team": "payments"}),
+        ),
+        cost(
+            PROD,
+            "2026-11-03",
+            ec2,
+            "i-shared",
+            40.0,
+            json!({"Name": "db"}),
+        ),
+        cost(
+            PROD,
+            "2026-11-05",
+            "AWS Support (Business)",
+            "",
+            100.0,
+            json!({}),
+        ),
+        cost(
+            DEV,
+            "2026-11-20",
+            "Amazon Simple Storage Service",
+            "logs",
+            30.0,
+            json!({}),
+        ),
+        cost(
+            PROD,
+            "2026-10-10",
+            ec2,
+            "i-pay",
+            50.0,
+            json!({"team": "payments"}),
+        ),
+        cost(
+            PROD,
+            "2026-10-12",
+            "AWS Support (Business)",
+            "",
+            10.0,
+            json!({}),
+        ),
+        cost_row(
+            OTHER_PROJECT,
+            PROD,
+            "111111111111",
+            "2026-11-02",
+            ec2,
+            "us-east-1",
+            "i-other",
+            (99.0, 99.0, 99.0),
+            json!({"team": "payments"}),
+        ),
+    ];
+    let ndjson: String = rows.iter().map(|row| format!("{row}\n")).collect();
+    client
+        .insert_json_each_row_bytes("CloudCostV1", ndjson.as_bytes())
+        .await?;
+
+    // What the cluster's namespaces cost in November: half of it one app's, a quarter nobody's,
+    // a quarter idle.
+    let share = |namespace: &str, app: &str, amount: f64| {
+        json!({
+            "projectId": p, "kubernetesClusterId": CLUSTER, "clusterName": "prod",
+            "windowStart": "2026-11-04 00:00:00", "windowEnd": "2026-11-05 00:00:00",
+            "namespace": namespace, "podName": format!("{namespace}-1"),
+            "labels": {"app": app, "pod-template-hash": "5d9f"}, "totalCost": amount,
+            "currency": "USD", "_id": Uuid::new_v4().to_string(),
+            "createdAt": "2026-11-05 00:00:00", "retentionDate": "2036-01-01 00:00:00",
+        })
+    };
+    let rows = [
+        share("checkout", "Checkout", 2.0),
+        share("tools", "wiki", 1.0),
+        share("__idle__", "", 1.0),
+    ];
+    let ndjson: String = rows.iter().map(|row| format!("{row}\n")).collect();
+    client
+        .insert_json_each_row_bytes("KubernetesCostAllocationV1", ndjson.as_bytes())
+        .await?;
+    Ok(())
+}
+
+/// A group of an allocation's answer, by its ID.
+fn group_of<'a>(answer: &'a Value, id: &str) -> Result<&'a Value, Box<dyn std::error::Error>> {
+    answer["groups"]
+        .as_array()
+        .and_then(|groups| groups.iter().find(|group| group["id"] == id))
+        .ok_or_else(|| format!("no group {id} in {answer}").into())
+}
+
+/// A cost view sorts each cost once: into the first group that matches it, a resource two
+/// teams own split between them, a shared group's costs split across the others, line items
+/// added and the rest unallocated - so the groups and the unallocated add up to the spend.
+/// The breakdown by group and a group's own page answer the same figures, as the caller may
+/// read them.
+#[tokio::test]
+async fn live_a_views_groups_take_each_cost_once_and_share_the_shared_ones() -> TestResult {
+    let Some((_pg_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, ch_client)) = ou_db_ch::testing::fresh_clickhouse().await? else {
+        return Ok(());
+    };
+    seed_views(&pool, &ch_client).await?;
+    let resolver = resolver();
+    let router = router_for(ch_client, Arc::clone(&resolver), pool);
+    let owner = bearer(&resolver, vec![grant("ProjectOwner", &[])])?;
+    let owner_headers = [
+        ("authorization", owner.as_str()),
+        ("tenantid", TEST_TENANT_ID),
+    ];
+    let november = json!({"startDate": "2026-11-01", "endDate": "2026-11-30"});
+
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        &format!("/cloud-cost-view/{VIEW}/allocation"),
+        &owner_headers,
+        Some(november.clone()),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let answer: Value = serde_json::from_str(&body)?;
+    assert_eq!(answer["viewName"], "By team");
+    assert_eq!(answer["currency"], "USD");
+    assert_eq!(answer["basis"], "billed", "the project's basis");
+    assert_eq!(answer["interval"], "day");
+    assert_eq!(answer["buckets"].as_array().map(Vec::len), Some(30));
+    assert_eq!(answer["previousStart"], "2026-10-01");
+    assert_eq!(answer["previousLastDay"], "2026-10-31");
+    assert_eq!(
+        [
+            &answer["cloud"],
+            &answer["lineItems"],
+            &answer["total"],
+            &answer["previousTotal"]
+        ],
+        [&json!(230.0), &json!(250.0), &json!(480.0), &json!(60.0)]
+    );
+
+    // Support's 100 goes to Payments and Core by what each spent in the month: 60 and 20.
+    let payments = group_of(&answer, PAYMENTS)?;
+    assert_eq!(payments["cloud"], json!(60.0));
+    assert_eq!(payments["lineItems"], json!(300.0));
+    assert_eq!(payments["sharedIn"], json!(75.0));
+    assert_eq!(payments["total"], json!(435.0));
+    assert_eq!(payments["previousTotal"], json!(60.0));
+    assert_eq!(payments["wouldMatch"], json!(60.0));
+    assert_eq!(
+        payments["sharedFrom"],
+        json!([{"key": SUPPORT, "amount": 75.0}])
+    );
+    assert_eq!(payments["series"][1], json!(70.0));
+    assert_eq!(payments["series"][4], json!(85.0));
+    let core = group_of(&answer, CORE)?;
+    assert_eq!(core["teamId"], CORE_TEAM);
+    assert_eq!(core["cloud"], json!(20.0), "half of what two teams own");
+    assert_eq!(core["total"], json!(45.0));
+    let support = group_of(&answer, SUPPORT)?;
+    assert_eq!(support["split"], "Proportional");
+    assert_eq!(support["sharedOut"], json!(100.0));
+    assert_eq!(support["total"], json!(0.0));
+    assert_eq!(
+        support["sharedTo"],
+        json!([{"key": PAYMENTS, "amount": 75.0}, {"key": CORE, "amount": 25.0}])
+    );
+    let never = group_of(&answer, NEVER)?;
+    assert_eq!(never["total"], json!(0.0));
+    assert_eq!(never["wouldMatch"], json!(60.0));
+    assert_eq!(never["coveredByGroupId"], PAYMENTS);
+
+    let unallocated = &answer["unallocated"];
+    assert_eq!(unallocated["cloud"], json!(50.0));
+    assert_eq!(unallocated["lineItems"], json!(-50.0));
+    assert_eq!(unallocated["total"], json!(0.0));
+    assert_eq!(
+        unallocated["topServices"],
+        json!([
+            {"key": "Amazon Simple Storage Service", "amount": 30.0},
+            {"key": "Amazon Elastic Compute Cloud", "amount": 20.0}
+        ])
+    );
+    assert_eq!(
+        unallocated["topAccounts"],
+        json!([{"key": DEV, "amount": 30.0}, {"key": PROD, "amount": 20.0}])
+    );
+    assert_eq!(
+        unallocated["topTagValues"],
+        json!([{"key": "Name", "value": "db", "amount": 20.0}])
+    );
+    assert_eq!(
+        unallocated["topOwnerTeams"],
+        json!([{"key": DATA_TEAM, "amount": 20.0}])
+    );
+
+    // Some accounts' costs alone, with those accounts' line items and no group's.
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        &format!("/cloud-cost-view/{VIEW}/allocation"),
+        &owner_headers,
+        Some(
+            json!({"startDate": "2026-11-01", "endDate": "2026-11-30", "interval": "month",
+            "cloudAccountIds": [DEV], "compareWithPrevious": false}),
+        ),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let answer: Value = serde_json::from_str(&body)?;
+    assert_eq!(answer["buckets"], json!(["2026-11-01"]));
+    assert_eq!(answer["total"], json!(-20.0));
+    assert!(answer.get("previousTotal").is_none(), "{answer}");
+    assert_eq!(group_of(&answer, PAYMENTS)?["total"], json!(0.0));
+
+    // A group's own page: its figures and its tops, and no other group's.
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        &format!("/cloud-cost-group/{PAYMENTS}/spend"),
+        &owner_headers,
+        Some(november.clone()),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let page: Value = serde_json::from_str(&body)?;
+    assert_eq!(page["viewId"], VIEW);
+    assert_eq!(page["group"]["total"], json!(435.0));
+    assert_eq!(
+        page["group"]["topServices"],
+        json!([{"key": "Amazon Elastic Compute Cloud", "amount": 60.0}])
+    );
+    assert_eq!(
+        page["group"]["topResources"],
+        json!([{"key": "i-pay", "amount": 60.0}])
+    );
+    assert_eq!(
+        page["group"]["topAccounts"],
+        json!([{"key": PROD, "amount": 60.0}])
+    );
+    assert!(!body.contains("\"Core\""), "{body}");
+
+    // The breakdown by the view's groups, as the page and the CLI read it, and as a CSV.
+    let by_group = json!({"by": "group", "cloudCostViewId": VIEW, "startDate": "2026-11-01",
+        "endDate": "2026-11-30"});
     let (status, body) = send_json(
         &router,
         Method::POST,
         "/cloud-cost/breakdown",
         &owner_headers,
-        Some(json!({"by": "group", "cloudCostViewId": Uuid::new_v4().to_string()})),
+        Some(by_group.clone()),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let answer: Value = serde_json::from_str(&body)?;
+    assert_eq!(answer["viewName"], "By team");
+    assert_eq!(
+        answer["shares"],
+        json!([
+            {"key": PAYMENTS, "name": "Payments", "amount": 435.0, "previousAmount": 60.0},
+            {"key": CORE, "name": "Core", "amount": 45.0, "previousAmount": 0.0}
+        ])
+    );
+    assert_eq!(answer["total"], json!(480.0));
+    let mut as_csv = by_group;
+    as_csv["format"] = json!("csv");
+    let (status, headers, csv) = send_json_with_headers(
+        &router,
+        Method::POST,
+        "/cloud-cost/breakdown",
+        &owner_headers,
+        Some(as_csv),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{csv}");
+    assert!(
+        headers
+            .get("content-disposition")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|name| name.contains("cloud-costs-by-cost-group-by-team-billed-")),
+        "{headers:?}"
+    );
+    assert!(csv.contains("\"Payments\""), "{csv}");
+
+    // A shared group holding a cluster's nodes, split by what its namespaces cost: the app's
+    // half goes to its group, the idle capacity and what no group takes stay with the nodes.
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        &format!("/cloud-cost-view/{CLUSTER_VIEW}/allocation"),
+        &owner_headers,
+        Some(november.clone()),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let answer: Value = serde_json::from_str(&body)?;
+    let nodes = group_of(&answer, NODES)?;
+    assert_eq!(nodes["cloud"], json!(100.0));
+    assert_eq!(nodes["sharedOut"], json!(50.0));
+    assert_eq!(nodes["total"], json!(50.0));
+    assert_eq!(group_of(&answer, CHECKOUT)?["total"], json!(50.0));
+
+    // Someone who may not read costs reads no view; a view that is not the project's is none.
+    let stranger = bearer(&resolver, vec![grant("ReadIncident", &[])])?;
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        &format!("/cloud-cost-view/{VIEW}/allocation"),
+        &[
+            ("authorization", stranger.as_str()),
+            ("tenantid", TEST_TENANT_ID),
+        ],
+        Some(november.clone()),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(!body.contains("By team"), "{body}");
+    for path in [
+        format!("/cloud-cost-view/{}/allocation", Uuid::new_v4()),
+        format!("/cloud-cost-group/{}/spend", Uuid::new_v4()),
+    ] {
+        let (status, body) = send_json(
+            &router,
+            Method::POST,
+            &path,
+            &owner_headers,
+            Some(november.clone()),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
+    }
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        "/cloud-cost-view/by-team/allocation",
+        &owner_headers,
+        Some(november),
     )
     .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");

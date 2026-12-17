@@ -228,7 +228,8 @@ pub struct ProbeConfig {
     pub syslog_receiver_enabled: bool,
     /// UDP/TCP port for Syslog receiver (`PROBE_SYSLOG_RECEIVER_PORT`, default `5140`).
     pub syslog_receiver_port: u16,
-    /// Rate limit for Syslog messages per minute (`PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE`, default `3000`).
+    /// Rate limit for Syslog messages per minute (`PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE`, default `600`,
+    /// `DEFAULT_SYSLOG_RATE_LIMIT_PER_MINUTE` of `SyslogReceiverDefaults.ts`).
     pub syslog_rate_limit_per_minute: u32,
     /// Enable NetFlow/IPFIX/sFlow collector (`PROBE_NETFLOW_RECEIVER_ENABLED`, default `true`).
     pub netflow_receiver_enabled: bool,
@@ -704,12 +705,12 @@ impl ProbeConfig {
             env.parse_port("PROBE_SYSLOG_RECEIVER_PORT", 5140, &mut warnings);
         let syslog_rate_limit_per_minute = u32::try_from(env.parse_int(
             "PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE",
-            3000,
+            600,
             Some(1),
             None,
             &mut warnings,
         ))
-        .unwrap_or(3000);
+        .unwrap_or(600);
 
         let netflow_receiver_enabled =
             env.parse_bool("PROBE_NETFLOW_RECEIVER_ENABLED", true, false, &mut warnings);
@@ -1065,7 +1066,7 @@ fn parse_otlp_headers(raw: &str) -> BTreeMap<String, String> {
 const SETTINGS_THIS_PROBE_IGNORES: &[(&str, &str)] = &[
     (
         "SQL_SERVER_ODBC_DRIVER",
-        "SQL_SERVER_ODBC_DRIVER is set, but this probe connects to SQL Server without ODBC and ignores it. Windows Integrated Authentication is not available in this probe build; give SQL Server monitors a SQL Server login.",
+        "SQL_SERVER_ODBC_DRIVER is set, but this probe connects to SQL Server without ODBC and ignores it.",
     ),
 ];
 

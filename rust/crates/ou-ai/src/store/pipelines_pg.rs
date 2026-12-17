@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::code_fix::auto_retry::try_again_later;
 use crate::external_mcp_tools::read_external_mcp_server_tools;
 use crate::llm::LlmType;
 use crate::pipelines::{
@@ -29,10 +30,10 @@ use crate::store::pipelines::{
     ApprovalDecisionInput, ApprovalDecisionRecord, AutoRemediationDecisionRecord,
     AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate, BeginInvestigationInput,
     CodeFixAgentSource, CodeFixClaimer, CodeFixExceptionDetails, CodeFixRepositoryRecord,
-    CodeWorkerKind, CompleteInvestigationInput, ConversationMessageRecord, ConversationRecord,
-    CreateConversationMessageInput, PullRequestRecord, RepositoryRunnerDecision,
-    SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord, UpsertConversationInput,
-    UpsertExternalMcpServerInput,
+    CodeFixRunEnd, CodeWorkerKind, CompleteInvestigationInput, ConversationMessageRecord,
+    ConversationRecord, CreateConversationMessageInput, PullRequestRecord,
+    RepositoryRunnerDecision, SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord,
+    UpsertConversationInput, UpsertExternalMcpServerInput,
 };
 use crate::store::pipelines_memory::apply_tool_action_decision;
 
@@ -2882,85 +2883,59 @@ impl AiPipelineStore for PgAiPipelinesStore {
             .map_err(failed("AIRun"))
     }
 
-    async fn update_code_fix_task_status(
+    async fn finish_code_fix_run(
         &self,
-        task_id: &str,
-        status: &str,
-    ) -> Result<Option<CodeFixTaskRecord>, DbError> {
-        self.update_code_fix_task_outcome(task_id, status, None, &[])
-            .await
-    }
-
-    async fn update_code_fix_task_outcome(
-        &self,
-        task_id: &str,
-        status: &str,
-        status_message: Option<&str>,
-        pull_request_urls: &[String],
-    ) -> Result<Option<CodeFixTaskRecord>, DbError> {
-        let id = parse_uuid("taskId", task_id)?;
-        let effective_status = if status.eq_ignore_ascii_case("InProgress") {
-            "Running"
-        } else {
-            status
-        };
-        let is_terminal = matches!(
-            effective_status,
-            "Completed" | "NoFixFound" | "Error" | "Failed" | "Cancelled"
-        );
-        let error_msg: Option<String> = if matches!(effective_status, "Error" | "Failed") {
-            status_message
-                .map(str::trim)
-                .filter(|m| !m.is_empty())
-                .map(|m| truncate_chars(m, 500))
-        } else {
-            None
-        };
-        let mut patch = serde_json::Map::new();
-        if let Some(msg) = status_message.map(str::trim).filter(|m| !m.is_empty()) {
-            patch.insert("statusMessage".to_string(), json!(msg));
-        }
-        if !pull_request_urls.is_empty() {
-            patch.insert("pullRequestUrls".to_string(), json!(pull_request_urls));
-            if let Some(first) = pull_request_urls.first() {
-                patch.insert("pullRequestUrl".to_string(), json!(first));
-            }
-        }
-        let outcome_patch = if patch.is_empty() {
-            None
-        } else {
-            Some(Value::Object(patch))
-        };
-        let row = sqlx::query(
+        run_id: &str,
+        end: &CodeFixRunEnd,
+    ) -> Result<bool, DbError> {
+        let id = parse_uuid("taskId", run_id)?;
+        let outcome = end.outcome.as_ref();
+        let ended = sqlx::query(
             r#"UPDATE "AIRun"
-               SET "status" = $1,
+               SET "status" = $2,
+                   "completedAt" = CURRENT_TIMESTAMP,
                    "lastHeartbeatAt" = CURRENT_TIMESTAMP,
-                   "completedAt" = CASE WHEN $2 THEN COALESCE("completedAt", CURRENT_TIMESTAMP) ELSE "completedAt" END,
                    "errorMessage" = COALESCE($3, "errorMessage"),
+                   "taskContext" = COALESCE($4::jsonb, "taskContext"),
                    "taskOutcome" = CASE
-                       WHEN $4::jsonb IS NOT NULL THEN COALESCE("taskOutcome", '{}'::jsonb) || $4::jsonb
+                       WHEN $5::jsonb IS NOT NULL THEN COALESCE("taskOutcome", '{}'::jsonb) || $5::jsonb
                        ELSE "taskOutcome"
                    END,
+                   "codeChanges" = COALESCE($6::jsonb, "codeChanges"),
+                   "needsUserInput" = COALESCE($7, "needsUserInput"),
                    "version" = "version" + 1,
                    "updatedAt" = CURRENT_TIMESTAMP
-               WHERE "_id" = $5
+               WHERE "_id" = $1
                  AND "runType" = 'CodeFix'
-                 AND "deletedAt" IS NULL
-               RETURNING "_id", "projectId", "codeFixTaskType", "status",
-                         "triggeredByTelemetryExceptionId", "triggeredByIncidentId",
-                         "taskContext", "taskOutcome""#,
+                 AND "status" = 'Running'
+                 AND "deletedAt" IS NULL"#,
         )
-        .bind(truncate_chars(effective_status, 100))
-        .bind(is_terminal)
-        .bind(error_msg)
-        .bind(outcome_patch)
         .bind(id)
-        .fetch_optional(&self.pool)
+        .bind(&end.status)
+        .bind(
+            end.error_message
+                .as_deref()
+                .map(|message| truncate_chars(message, 500)),
+        )
+        .bind(end.task_context.as_ref())
+        .bind(outcome.map(|read| &read.outcome))
+        .bind(outcome.and_then(|read| read.changes.as_ref()))
+        // Only a turn that finished can wait for an answer.
+        .bind(outcome.map(|read| read.needs_input && end.status == "Completed"))
+        .execute(&self.pool)
         .await
         .map_err(failed("AIRun"))?;
-        row.as_ref()
-            .map(code_fix_task_from_row)
-            .transpose()
+        Ok(ended.rows_affected() > 0)
+    }
+
+    async fn retry_code_fix_run(
+        &self,
+        run_id: &str,
+        failure: &str,
+    ) -> Result<Option<String>, DbError> {
+        let id = parse_uuid("taskId", run_id)?;
+        try_again_later(&self.pool, id, failure, Utc::now())
+            .await
             .map_err(failed("AIRun"))
     }
 
@@ -2971,6 +2946,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                SET "lastHeartbeatAt" = $1,
                    "updatedAt" = CURRENT_TIMESTAMP
                WHERE "_id" = $2
+                 AND "status" = 'Running'
                  AND "deletedAt" IS NULL"#,
         )
         .bind(at)

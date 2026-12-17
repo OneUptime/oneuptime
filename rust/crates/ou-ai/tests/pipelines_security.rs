@@ -901,7 +901,7 @@ async fn ai_agent_routes_enforce_constant_time_key_auth_and_project_scope() -> T
     .await?;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
-    let (st, _) = send(
+    let (st, refused) = send(
         &f.app,
         Method::POST,
         "/api/ai-agent-task/update-task-status",
@@ -914,7 +914,9 @@ async fn ai_agent_routes_enforce_constant_time_key_auth_and_project_scope() -> T
         })),
     )
     .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    // Said as for a run that is not there, so a key that probes cannot tell them apart.
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["message"], json!("Task not found"));
 
     // 5. Project A agent calling get-pending-task without projectId is pinned to Project A
     //    and MUST NOT receive Project B's task!

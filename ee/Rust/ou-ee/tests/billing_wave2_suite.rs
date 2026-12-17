@@ -221,6 +221,14 @@ async fn insert_project(
     .bind(marketplace)
     .execute(pool)
     .await?;
+    // A project with a metered subscription has been billed for its telemetry for a while.
+    sqlx::query(
+        r#"UPDATE "Project" SET "meteredBillingStartsAt" = NOW() - INTERVAL '30 days'
+           WHERE _id = $1 AND "paymentProviderMeteredSubscriptionId" IS NOT NULL"#,
+    )
+    .bind(id)
+    .execute(pool)
+    .await?;
     Ok(id)
 }
 
@@ -959,6 +967,14 @@ async fn enterprise_billing_provider_and_notification_recharge_end_to_end() -> T
         .subscriptions
         .is_empty());
     assert!(enterprise.has_payment_methods("cus_ent").await?);
+    // A customer of no stamp yet starts now.
+    let first_pass = Utc::now();
+    assert_eq!(
+        enterprise
+            .metered_billing_start("cus_first", first_pass)
+            .await?,
+        first_pass
+    );
     assert_eq!(enterprise.get_payment_methods("cus_ent").await?.len(), 2);
     enterprise
         .set_default_payment_method("cus_ent", "pm_1")
@@ -1602,11 +1618,16 @@ async fn billing_model_hooks_refresh_cache_lock_detach_and_enqueue_jobs() -> Tes
 
     // 3. Valid read triggers Stripe sync, replaces rows, clears stale pin, updates Project CAS, invalidates Valkey!
     let read_pm_props = props_with_permission(project_id, "ReadBillingPaymentMethod");
+    // A read answers only the columns it names.
+    let pm_select = Map::from_iter([(
+        "paymentProviderPaymentMethodId".to_string(),
+        Value::Bool(true),
+    )]);
     let res = svc
         .find_by(
             pm_table,
             Map::new(),
-            None,
+            Some(&pm_select),
             None,
             0,
             10,
@@ -1704,11 +1725,12 @@ async fn billing_model_hooks_refresh_cache_lock_detach_and_enqueue_jobs() -> Tes
 
     // Forget cache -> diff-based keepInvoices updates in_h1 and soft-deletes in_h2!
     PgBillingStore::forget_invoice_list_read(Some(cache.as_ref()), project_id).await;
+    let inv_select = Map::from_iter([("invoiceNumber".to_string(), Value::Bool(true))]);
     let inv_res2 = svc
         .find_by(
             inv_table,
             Map::new(),
-            None,
+            Some(&inv_select),
             None,
             0,
             10,
@@ -4017,7 +4039,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
         "TelErr",
         Some("cus_telerr"),
         Some("price_growth_m"),
-        Some("sub_te_p"),
+        None,
         Some("sub_te_m"),
         Some("active"),
         Some("active"),
@@ -4081,6 +4103,12 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     .fetch_one(&pool)
     .await?;
     assert!(is_rep_after_500);
+    sqlx::query(
+        r#"UPDATE "Project" SET "paymentProviderSubscriptionId" = 'sub_te_p' WHERE _id = $1"#,
+    )
+    .bind(p_tel)
+    .execute(&pool)
+    .await?;
     // Active monitor report with project_id = None and provider enabled (unauthorized PAYG skipped cleanly):
     let _ = store
         .report_active_monitor_usage_with_provider(None, &bs_bad, &payg_local, now)
