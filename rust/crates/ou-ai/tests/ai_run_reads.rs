@@ -821,7 +821,7 @@ async fn a_second_fix_of_a_problem_waits_for_the_first_to_end() -> TestResult {
         create(of_the_incident.clone()),
         create(of_the_incident.clone())
     );
-    let mut answers = vec![one?, other?];
+    let mut answers = [one?, other?];
     answers.sort_by_key(|(status, _)| *status != StatusCode::OK);
     let (written, refused) = (&answers[0], &answers[1]);
     assert_eq!(written.0, StatusCode::OK, "{}", written.1);
