@@ -22,6 +22,7 @@
 
 pub mod ai_billing;
 pub mod ai_events;
+pub mod approval_inbox;
 pub mod assets;
 pub mod auth;
 pub mod boot;

@@ -11,6 +11,7 @@ use crate::agentic::{
 use crate::api::{
     AI_RECHARGE_PERMISSIONS, AUTHENTICATION_REQUIRED_MESSAGE, NOT_AUTHORIZED_FOR_PROJECT_MESSAGE,
 };
+use crate::ask_ai;
 use crate::billing::AiBilling;
 use crate::code_fix::agent_completion::{
     answer_limits, evaluate_run_limits, legacy_budget, CodeAgentLimitDecision, CodeAgentRunUsage,
@@ -36,6 +37,9 @@ use crate::code_fix::runner_token::{
     github_token_scope, opens_pull_requests_through_server, read_supported_code_hosts,
     RunnerTokenDecision, RunnerTokenRequest, SUPPORTED_CODE_HOSTS_FIELD,
 };
+use crate::external_mcp::access::server_to_test as external_mcp_server_to_test;
+use crate::external_mcp::check::{record_connection, run_connection_check, ExternalMcpSettings};
+use crate::external_mcp::store::ExternalMcpServerStore;
 use crate::governance::{
     frame_memory_reference, get_daily_usage_lanes, untrusted_line, AIBillingService,
     AIRunPrivacyFilter, AiDailyUsageCounter, AlwaysSucceedCharger, AutoRechargeCharger,
@@ -71,12 +75,10 @@ use crate::run_transcript::{clamp_payload, is_truthy};
 use crate::service::{AiLogRequest, ProjectLlm};
 use crate::store::{
     is_unowned_global_provider, AiAgentRecord, AiInsightAction, AiLogStore, AiPipelineStore,
-    AiRunRecord, AppendRunEventInput, ApprovalDecisionInput, AutoRemediationSuggestionUpdate,
-    CodeFixAgentSource, CodeFixClaimer, CodeFixRepositoryRecord, CodeFixRunEnd, CodeWorkerKind,
-    CreateConversationMessageInput, InMemoryAiPipelinesStore, LlmLogRecord,
-    LlmLogStatus as StoreLlmLogStatus, LlmProviderStore, ProjectAiStore, PullRequestRecord,
-    RunCompletionUsage, UpsertConversationInput, UpsertExternalMcpServerInput,
-    CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
+    AiRunRecord, AppendRunEventInput, AutoRemediationSuggestionUpdate, CodeFixAgentSource,
+    CodeFixClaimer, CodeFixRepositoryRecord, CodeFixRunEnd, CodeWorkerKind,
+    InMemoryAiPipelinesStore, LlmLogRecord, LlmLogStatus as StoreLlmLogStatus, LlmProviderStore,
+    ProjectAiStore, PullRequestRecord, RunCompletionUsage, CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
 };
 use crate::tokens::{count as count_ai_tokens, AiTokenUsageSum};
 use crate::toolbox::{
@@ -88,6 +90,7 @@ use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderName};
+use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
@@ -519,20 +522,6 @@ pub struct GlobalLlmEntry {
     pub is_default: bool,
 }
 
-/// External MCP server configuration entry.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExternalMcpServerEntry {
-    /// Server UUID.
-    pub id: String,
-    /// Display name.
-    pub name: String,
-    /// Remote MCP endpoint URL (validated via SSRF guard).
-    pub url: String,
-    /// Discovered read-only tool names.
-    pub discovered_tools: Vec<String>,
-}
-
 /// Stored SRE investigation record.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -740,6 +729,10 @@ pub struct AiState {
     /// The OneUptime GitHub App this server opens code fixes' pull requests and posts AI
     /// reviews as; without one, both are refused, saying so.
     github_app: Option<Arc<GitHubApp>>,
+    /// The products the server has switched off (Node's `ServerProducts`): Ask AI's routes are
+    /// refused while Ask AI is, and the investigation card's buttons while the incident's or
+    /// alert's product is; without it, every product is on.
+    server_products: Option<ServerProducts>,
     /// What GitLab, Forgejo and Gitea are reached with, to open a fix's merge or pull
     /// request there through the repository's connection; none on a server that reaches
     /// them for nothing.
@@ -751,9 +744,13 @@ pub struct AiState {
     /// `AIRunLimitsReader`): set whenever the pipelines are on PostgreSQL, and given to the
     /// agentic runner and every investigation (#14466).
     run_limits: Option<Arc<dyn AiRunLimitsSource>>,
-    /// The products this server switches off (Node's `ServerProducts`): the investigation
-    /// card's buttons refuse while the incident's or alert's product is off. Unset, none is.
-    pub(crate) server_products: Option<ServerProducts>,
+    /// The projects' own MCP servers, read with their secrets, and the Runner jobs a server
+    /// behind a Runner is reached with, for `POST /external-mcp-server/test`; without them no
+    /// server is found.
+    external_mcp_store: Option<Arc<dyn ExternalMcpServerStore>>,
+    /// What a connection to a project's MCP server is made with; host names are looked up
+    /// with [`AiState::with_dns_lookup`]'s resolver.
+    external_mcp_settings: ExternalMcpSettings,
 }
 
 impl std::fmt::Debug for AiState {
@@ -771,6 +768,7 @@ impl std::fmt::Debug for AiState {
                 &self.closed_loop_publisher.is_some(),
             )
             .field("has_clickhouse_client", &self.clickhouse_client.is_some())
+            .field("server_products", &self.server_products)
             .field("run_limits", &self.run_limits)
             .finish()
     }
@@ -880,17 +878,25 @@ impl AiState {
             project_llm: None,
             llm_provider_store: None,
             github_app: None,
+            server_products: None,
             code_hosts: None,
             keeps_connection_tokens_off_global_runners: false,
             run_limits,
-            server_products: None,
+            external_mcp_store: None,
+            external_mcp_settings: ExternalMcpSettings::default(),
         }
     }
 
-    /// The products this server switches off (Node's `ServerProducts`), which the
-    /// investigation card's buttons refuse while off.
-    pub fn with_server_products(mut self, server_products: ServerProducts) -> Self {
-        self.server_products = Some(server_products);
+    /// Reads the projects' own MCP servers (and sends the Runner jobs of those behind a
+    /// Runner) for `POST /external-mcp-server/test` (Node's `ExternalMcpServerAPI`), connecting
+    /// to them with `settings`.
+    pub fn with_external_mcp_servers(
+        mut self,
+        store: Arc<dyn ExternalMcpServerStore>,
+        settings: ExternalMcpSettings,
+    ) -> Self {
+        self.external_mcp_store = Some(store);
+        self.external_mcp_settings = settings;
         self
     }
 
@@ -1031,6 +1037,41 @@ impl AiState {
     pub fn with_github_app(mut self, app: Arc<GitHubApp>) -> Self {
         self.github_app = Some(app);
         self
+    }
+
+    /// Refuses Ask AI's routes while the server has switched Ask AI off, in Node's words
+    /// (`ServerProductRoutes.refuseWhileOff(ProductKey.AIChat)`), and the investigation card's
+    /// buttons while the incident's or alert's product is off.
+    pub fn with_server_products(mut self, products: ServerProducts) -> Self {
+        self.server_products = Some(products);
+        self
+    }
+
+    /// The products the server has switched off, when it says.
+    pub(crate) fn server_products(&self) -> Option<&ServerProducts> {
+        self.server_products.as_ref()
+    }
+
+    /// The project's AI service, every model call's way to the project's provider.
+    pub(crate) fn project_llm_service(&self) -> Option<Arc<dyn ProjectLlm>> {
+        self.project_llm.clone()
+    }
+
+    /// Whether this server bills for OneUptime (`IsBillingEnabled`).
+    pub(crate) fn is_billing_enabled(&self) -> bool {
+        self.live_billing
+            .as_ref()
+            .is_some_and(AiBilling::is_billing_enabled)
+    }
+
+    /// Where each run's limits per run are read from, when the pipelines are on PostgreSQL.
+    pub(crate) fn run_limits_source(&self) -> Option<Arc<dyn AiRunLimitsSource>> {
+        self.run_limits.clone()
+    }
+
+    /// Whether the tools read the project's telemetry (ClickHouse).
+    pub(crate) fn reads_telemetry(&self) -> bool {
+        self.clickhouse_client.is_some()
     }
 
     /// Opens code fixes' merge and pull requests on GitLab, Forgejo and Gitea through each
@@ -1421,7 +1462,7 @@ pub(crate) fn opt_str<'a>(body: &'a Map<String, Value>, key: &str) -> Option<&'a
 // ============================================================================
 
 /// Spoofable internal identity/permission headers stripped before invoking `AuthResolver`.
-const SPOOFABLE_HEADERS: &[&str] = &[
+pub(crate) const SPOOFABLE_HEADERS: &[&str] = &[
     "x-user-id",
     "x-permissions",
     "x-ou-user-id",
@@ -1473,21 +1514,10 @@ const AI_PIPELINE_WRITE_PERMISSIONS: &[&str] = &[
     "EditAiConversation",
 ];
 
-/// Permissions permitting administrative AI configuration (LLM providers, External MCP servers).
-const AI_PIPELINE_ADMIN_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "SettingsAdmin",
-    "CreateProjectLlm",
-    "EditProjectLlm",
-    "ManageProjectBilling",
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PipelineAccess {
     Read,
     Write,
-    Admin,
     Billing,
     MasterAdmin,
 }
@@ -1599,7 +1629,6 @@ fn authorize_project(
     let required: &[&str] = match access {
         PipelineAccess::Read => AI_PIPELINE_READ_PERMISSIONS,
         PipelineAccess::Write => AI_PIPELINE_WRITE_PERMISSIONS,
-        PipelineAccess::Admin => AI_PIPELINE_ADMIN_PERMISSIONS,
         PipelineAccess::Billing => &AI_RECHARGE_PERMISSIONS,
         PipelineAccess::MasterAdmin => &[],
     };
@@ -1938,18 +1967,24 @@ async fn validate_ssrf_url(
 pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
     Router::new()
         // Ask AI Chat
-        .route("/ai-chat/send-message", post(chat_send_message))
+        .route("/ai-chat/send-message", post(ask_ai::routes::send_message))
         .route("/ai-chat/providers", post(chat_providers))
         .route(
             "/ai-chat/respond-to-approval",
-            post(chat_respond_to_approval),
+            post(ask_ai::routes::respond_to_approval),
         )
-        .route("/ai-chat/cancel-run", post(chat_cancel_run))
-        .route("/ai-chat/message-feedback", post(chat_message_feedback))
-        .route("/ai-chat/message-test-page", post(chat_message_test_page))
+        .route("/ai-chat/cancel-run", post(ask_ai::routes::cancel_run))
+        .route(
+            "/ai-chat/message-feedback",
+            post(ask_ai::routes::message_feedback),
+        )
+        .route(
+            "/ai-chat/message-test-page",
+            post(ask_ai::routes::message_test_page),
+        )
         .route(
             "/ai-chat/rename-conversation",
-            post(chat_rename_conversation),
+            post(ask_ai::routes::rename_conversation),
         )
         // SRE Investigations
         // The investigation card of an incident or alert and its buttons (#14462).
@@ -2076,14 +2111,9 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
             post(exception_create_task),
         )
         .route(
-            "/telemetry-exception/ai-explanation/{id}",
-            post(exception_ai_explanation),
-        )
-        .route(
             "/telemetry-exception/get-ai-agent-task/{id}",
             get(exception_get_task),
         )
-        .route("/telemetry-exception/ai-digest", post(exception_summary))
         // Auto-Remediation (all 10 Node AutoRemediationAPI routes)
         .route("/auto-remediation/approve", post(auto_remediation_approve))
         .route("/auto-remediation/dry-run", post(auto_remediation_dry_run))
@@ -2227,10 +2257,6 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
             post(crate::insights_api::llm_observability_connection_read_now),
         )
         .route("/external-mcp-server/test", post(external_mcp_server_test))
-        .route(
-            "/external-mcp-server/discover",
-            post(external_mcp_server_discover),
-        )
         .with_state(state)
 }
 
@@ -2248,17 +2274,23 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
     let state = Arc::new(enforced);
     let nested_api = Router::new()
         // Ask AI Chat (except /ai-chat/providers, owned by api::build_ai_api_router)
-        .route("/ai-chat/send-message", post(chat_send_message))
+        .route("/ai-chat/send-message", post(ask_ai::routes::send_message))
         .route(
             "/ai-chat/respond-to-approval",
-            post(chat_respond_to_approval),
+            post(ask_ai::routes::respond_to_approval),
         )
-        .route("/ai-chat/cancel-run", post(chat_cancel_run))
-        .route("/ai-chat/message-feedback", post(chat_message_feedback))
-        .route("/ai-chat/message-test-page", post(chat_message_test_page))
+        .route("/ai-chat/cancel-run", post(ask_ai::routes::cancel_run))
+        .route(
+            "/ai-chat/message-feedback",
+            post(ask_ai::routes::message_feedback),
+        )
+        .route(
+            "/ai-chat/message-test-page",
+            post(ask_ai::routes::message_test_page),
+        )
         .route(
             "/ai-chat/rename-conversation",
-            post(chat_rename_conversation),
+            post(ask_ai::routes::rename_conversation),
         )
         // SRE Investigations
         // The investigation card of an incident or alert and its buttons (#14462).
@@ -2360,14 +2392,9 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
             post(exception_create_task),
         )
         .route(
-            "/telemetry-exception/ai-explanation/{id}",
-            post(exception_ai_explanation),
-        )
-        .route(
             "/telemetry-exception/get-ai-agent-task/{id}",
             get(exception_get_task),
         )
-        .route("/telemetry-exception/ai-digest", post(exception_summary))
         // Auto-Remediation (all 10 Node AutoRemediationAPI routes)
         .route("/auto-remediation/approve", post(auto_remediation_approve))
         .route("/auto-remediation/dry-run", post(auto_remediation_dry_run))
@@ -2407,11 +2434,7 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
             "/llm-observability-connection/{id}/read-now",
             post(crate::insights_api::llm_observability_connection_read_now),
         )
-        .route("/external-mcp-server/test", post(external_mcp_server_test))
-        .route(
-            "/external-mcp-server/discover",
-            post(external_mcp_server_discover),
-        );
+        .route("/external-mcp-server/test", post(external_mcp_server_test));
 
     // Code-Fix Server APIs already carry their `/api/` prefix.
     let agent_api = Router::new()
@@ -2489,99 +2512,6 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
 
 // --- Ask AI Chat handlers ---
 
-async fn chat_send_message(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-    let acting_user = effective_user_id(&body, caller.as_ref());
-    let message = opt_str(&body, "message")
-        .ok_or_else(|| AiError::BadData("message is required".to_string()))?;
-    let conv_id = opt_str(&body, "conversationId")
-        .map(ToString::to_string)
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
-    if let Some(existing) = state.pipeline_store.get_conversation(&conv_id).await? {
-        authorize_resource_project(
-            Some(&body),
-            caller.as_ref(),
-            &existing.project_id,
-            PipelineAccess::Write,
-        )?;
-    }
-    let run_id = Uuid::new_v4().to_string();
-    let incident_id = opt_str(&body, "incidentId");
-    let alert_id = opt_str(&body, "alertId");
-
-    let answer = state
-        .generate_text(&project_id, "Ask AI Chat", message, incident_id, alert_id)
-        .await?;
-
-    let now = Utc::now();
-    state
-        .pipeline_store
-        .upsert_conversation(UpsertConversationInput {
-            conversation_id: conv_id.clone(),
-            project_id: project_id.clone(),
-            title: Some(untrusted_line(message, 80)),
-            last_message_at: Some(now),
-            created_by_user_id: acting_user.clone(),
-            llm_provider_id: opt_str(&body, "llmProviderId").map(ToString::to_string),
-            permission_mode: opt_str(&body, "permissionMode").map(ToString::to_string),
-            page_context: body.get("pageContext").cloned(),
-            incident_id: incident_id.map(ToString::to_string),
-            alert_id: alert_id.map(ToString::to_string),
-        })
-        .await?;
-
-    let mut run = AiRunRecord::new(run_id.clone(), project_id.clone(), "Chat", "Completed");
-    run.conversation_id = Some(conv_id.clone());
-    run.user_id = acting_user.clone();
-    run.started_at = Some(now);
-    run.completed_at = Some(now);
-    run.llm_call_count = 1;
-    state.pipeline_store.create_run(run).await?;
-
-    state
-        .pipeline_store
-        .create_conversation_message(CreateConversationMessageInput {
-            id: None,
-            project_id: project_id.clone(),
-            conversation_id: conv_id.clone(),
-            user_id: acting_user,
-            role: "User".to_string(),
-            content_in_markdown: Some(message.to_string()),
-            status: "Completed".to_string(),
-            ai_run_id: Some(run_id.clone()),
-            ..CreateConversationMessageInput::default()
-        })
-        .await?;
-
-    let assistant_msg = state
-        .pipeline_store
-        .create_conversation_message(CreateConversationMessageInput {
-            id: None,
-            project_id,
-            conversation_id: conv_id.clone(),
-            user_id: None,
-            role: "Assistant".to_string(),
-            content_in_markdown: Some(answer.clone()),
-            status: "Completed".to_string(),
-            ai_run_id: Some(run_id.clone()),
-            ..CreateConversationMessageInput::default()
-        })
-        .await?;
-
-    Ok(Json(json!({
-        "conversationId": conv_id,
-        "runId": run_id,
-        "messageId": assistant_msg.id,
-        "answer": answer,
-        "status": "Completed"
-    })))
-}
-
 async fn chat_providers(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
@@ -2595,197 +2525,6 @@ async fn chat_providers(
         .list_chat_providers(project_id.as_deref())
         .await?;
     Ok(Json(json!({ "providers": list })))
-}
-
-async fn chat_respond_to_approval(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let acting_user = effective_user_id(&body, caller.as_ref());
-    let approval_id = opt_str(&body, "approvalId")
-        .ok_or_else(|| AiError::BadData("approvalId is required".to_string()))?;
-    let decision = opt_str(&body, "decision")
-        .ok_or_else(|| AiError::BadData("decision is required".to_string()))?;
-    if !matches!(decision, "approve" | "reject") {
-        return Err(AiError::BadData(
-            "decision must be 'approve' or 'reject'".to_string(),
-        ));
-    }
-    let mut authorized_pid =
-        authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Write)?;
-    if let Some(run_id) = opt_str(&body, "runId") {
-        if let Some(run) = state.pipeline_store.get_run(run_id).await? {
-            authorize_resource_project(
-                Some(&body),
-                caller.as_ref(),
-                &run.project_id,
-                PipelineAccess::Write,
-            )?;
-            if let Some(ref existing_pid) = authorized_pid {
-                if !existing_pid.eq_ignore_ascii_case(&run.project_id) {
-                    return Err(AiError::Forbidden(
-                        NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
-                    ));
-                }
-            }
-            authorized_pid = Some(run.project_id);
-        }
-    }
-    if let Some(message_id) = opt_str(&body, "messageId") {
-        if let Some(msg) = state
-            .pipeline_store
-            .get_conversation_message(message_id)
-            .await?
-        {
-            authorize_resource_project(
-                Some(&body),
-                caller.as_ref(),
-                &msg.project_id,
-                PipelineAccess::Write,
-            )?;
-            if let Some(ref existing_pid) = authorized_pid {
-                if !existing_pid.eq_ignore_ascii_case(&msg.project_id) {
-                    return Err(AiError::Forbidden(
-                        NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
-                    ));
-                }
-            }
-            authorized_pid = Some(msg.project_id);
-        }
-    }
-    if caller.is_some() && authorized_pid.is_none() {
-        authorized_pid = Some(require_authorized_project_id(
-            &body,
-            caller.as_ref(),
-            PipelineAccess::Write,
-        )?);
-    }
-    let rec = state
-        .pipeline_store
-        .record_approval_decision(ApprovalDecisionInput {
-            approval_id: approval_id.to_string(),
-            decision: decision.to_string(),
-            project_id: authorized_pid,
-            ai_run_id: opt_str(&body, "runId").map(ToString::to_string),
-            message_id: opt_str(&body, "messageId").map(ToString::to_string),
-            tool_name: opt_str(&body, "toolName").map(ToString::to_string),
-            user_id: acting_user,
-        })
-        .await?;
-    Ok(Json(json!({
-        "approvalId": rec.approval_id,
-        "decision": rec.decision,
-        "eventType": rec.event_type,
-        "eventId": rec.event_id,
-        "recorded": true
-    })))
-}
-
-async fn chat_cancel_run(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let run_id =
-        opt_str(&body, "runId").ok_or_else(|| AiError::BadData("runId is required".to_string()))?;
-    if let Some(run) = state.pipeline_store.get_run(run_id).await? {
-        authorize_resource_project(
-            Some(&body),
-            caller.as_ref(),
-            &run.project_id,
-            PipelineAccess::Write,
-        )?;
-    } else if caller.is_some() {
-        require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-        return Err(AiError::NotFound(format!("run '{run_id}' not found")));
-    }
-    state.pipeline_store.cancel_run(run_id).await?;
-    Ok(Json(json!({ "runId": run_id, "cancelled": true })))
-}
-
-async fn chat_message_feedback(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let message_id = opt_str(&body, "messageId")
-        .ok_or_else(|| AiError::BadData("messageId is required".to_string()))?;
-    if let Some(msg) = state
-        .pipeline_store
-        .get_conversation_message(message_id)
-        .await?
-    {
-        authorize_resource_project(
-            Some(&body),
-            caller.as_ref(),
-            &msg.project_id,
-            PipelineAccess::Write,
-        )?;
-    } else if caller.is_some() {
-        require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-        return Err(AiError::NotFound(format!(
-            "message '{message_id}' not found"
-        )));
-    }
-    let rating = opt_str(&body, "rating").unwrap_or("up");
-    state
-        .pipeline_store
-        .record_message_feedback(message_id, rating)
-        .await?;
-    Ok(Json(json!({
-        "messageId": message_id,
-        "rating": rating,
-        "saved": true
-    })))
-}
-
-async fn chat_message_test_page(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Read)?;
-    Ok(Json(
-        json!({ "ok": true, "path": opt_str(&body, "path").unwrap_or("/") }),
-    ))
-}
-
-async fn chat_rename_conversation(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let conv_id = opt_str(&body, "conversationId")
-        .ok_or_else(|| AiError::BadData("conversationId is required".to_string()))?;
-    let title =
-        opt_str(&body, "title").ok_or_else(|| AiError::BadData("title is required".to_string()))?;
-    if let Some(conv) = state.pipeline_store.get_conversation(conv_id).await? {
-        authorize_resource_project(
-            Some(&body),
-            caller.as_ref(),
-            &conv.project_id,
-            PipelineAccess::Write,
-        )?;
-    } else if caller.is_some() {
-        require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-        return Err(AiError::NotFound(format!(
-            "conversation '{conv_id}' not found"
-        )));
-    }
-    let safe_title = untrusted_line(title, 100);
-    state
-        .pipeline_store
-        .rename_conversation(conv_id, &safe_title)
-        .await?;
-    Ok(Json(
-        json!({ "conversationId": conv_id, "title": safe_title }),
-    ))
 }
 
 // --- SRE Investigation handlers ---
@@ -3270,28 +3009,6 @@ async fn exception_create_task(
     Ok(Json(json!({ "exceptionId": id, "task": saved })))
 }
 
-async fn exception_ai_explanation(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-    let explanation = state
-        .generate_text(
-            &project_id,
-            "Telemetry Exception Explanation",
-            &format!("Explain telemetry exception {id}"),
-            None,
-            None,
-        )
-        .await?;
-    Ok(Json(
-        json!({ "exceptionId": id, "explanation": explanation }),
-    ))
-}
-
 async fn exception_get_task(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
@@ -3312,25 +3029,6 @@ async fn exception_get_task(
         )?;
     }
     Ok(Json(json!({ "exceptionId": id, "task": found })))
-}
-
-async fn exception_summary(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Read)?;
-    let summary = state
-        .generate_text(
-            &project_id,
-            "Telemetry Exception Digest",
-            "Summarize top telemetry exceptions",
-            None,
-            None,
-        )
-        .await?;
-    Ok(Json(json!({ "summary": summary })))
 }
 
 // --- Auto-Remediation handlers (all 10 Node AutoRemediationAPI routes, #14463 #2 & #3) ---
@@ -6364,66 +6062,40 @@ async fn llm_provider_test(
     ))
 }
 
+/// `POST /external-mcp-server/test` (Node's `ExternalMcpServerAPI`): the server named by
+/// `externalMcpServerId`, once the caller may change it, connected to as an investigation
+/// would connect to it, its tools listed; what the test found is answered and kept on its row.
 async fn external_mcp_server_test(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
+) -> Result<axum::response::Response, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Admin)?;
-    let url =
-        opt_str(&body, "url").ok_or_else(|| AiError::BadData("url is required".to_string()))?;
-    // Strictly public-only real DNS + SSRF check for project external MCP servers.
-    let _pinned = validate_ssrf_url(
-        state.dns_lookup.as_ref(),
-        url,
-        false,
-        "External MCP server URL",
-    )
-    .await?;
-    Ok(Json(json!({ "ok": true, "url": url })))
-}
-
-async fn external_mcp_server_discover(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let authorized_pid =
-        require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Admin)?;
-    let url =
-        opt_str(&body, "url").ok_or_else(|| AiError::BadData("url is required".to_string()))?;
-    let name = opt_str(&body, "name").unwrap_or("External MCP");
-    let _pinned = validate_ssrf_url(
-        state.dns_lookup.as_ref(),
-        url,
-        false,
-        "External MCP server URL",
-    )
-    .await?;
-    let discovered_tools = body
-        .get("tools")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-        })
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| vec!["external_status_check".to_string()]);
-    let entry = state
-        .pipeline_store
-        .upsert_external_mcp_server(UpsertExternalMcpServerInput {
-            id: opt_str(&body, "serverId")
-                .or_else(|| opt_str(&body, "id"))
-                .map(ToString::to_string),
-            project_id: Some(authorized_pid),
-            name: name.to_string(),
-            url: url.to_string(),
-            discovered_tools,
-        })
-        .await?;
-    Ok(Json(json!({ "server": entry })))
+    let store = state.external_mcp_store.as_deref();
+    let server = external_mcp_server_to_test(store, caller.as_ref(), &body).await?;
+    let Some(store) = store else {
+        return Err(AiError::Internal(
+            "No store of MCP servers is configured.".to_string(),
+        ));
+    };
+    let mut settings = state.external_mcp_settings.clone();
+    settings.egress.dns = Arc::clone(&state.dns_lookup);
+    let check = match run_connection_check(store, &server, &settings).await {
+        Ok(check) => check,
+        // Settings OneUptime cannot read fail before the test, as Node's route hands them to
+        // its error handler: an unexplained server error, the detail kept in the log.
+        Err(failure) => {
+            let wire = ou_base_api::router::route_error_answer(
+                &ou_db_pg::DbError::Database(failure.message),
+                None,
+            );
+            let status = axum::http::StatusCode::from_u16(wire.status)
+                .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+            return Ok((status, Json(Value::Object(wire.body))).into_response());
+        }
+    };
+    record_connection(store, &server, &check).await;
+    let answer = serde_json::to_value(&check)
+        .map_err(|error| AiError::Internal(format!("The test could not be answered: {error}")))?;
+    Ok(Json(answer).into_response())
 }

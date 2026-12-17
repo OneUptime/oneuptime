@@ -2228,6 +2228,7 @@ dependencies = [
  "hex",
  "http",
  "http-body-util",
+ "hyper",
  "ou-ai",
  "ou-base-api",
  "ou-cache",
@@ -2237,8 +2238,10 @@ dependencies = [
  "ou-db-ch",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-kubectl-policy",
  "ou-markdown",
  "ou-model-hooks",
+ "ou-runbook",
  "ou-schema-ir",
  "ou-telemetry",
  "ou-testkit",
@@ -2246,9 +2249,11 @@ dependencies = [
  "parking_lot",
  "rand 0.8.8",
  "regex-automata",
+ "reqwest",
  "serde",
  "serde_json",
  "sha1 0.10.7",
+ "sha2 0.10.9",
  "sqlx",
  "thiserror",
  "tokio",
@@ -2279,6 +2284,7 @@ dependencies = [
  "ou-db-pg",
  "ou-model-hooks",
  "ou-schema-ir",
+ "ou-security",
  "ou-testkit",
  "ou-tz",
  "ou-wire",
@@ -2603,6 +2609,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-data-classifier"
+version = "18.8.0"
+dependencies = [
+ "flate2",
+ "hmac 0.12.1",
+ "icu_properties",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "ou-database-agent"
 version = "18.8.0"
 dependencies = [
@@ -2709,6 +2728,7 @@ dependencies = [
  "ou-http-kit",
  "ou-i18n",
  "ou-jobs",
+ "ou-kubernetes",
  "ou-markdown",
  "ou-model-hooks",
  "ou-notifications",
@@ -2820,6 +2840,7 @@ dependencies = [
  "ou-sandbox",
  "ou-schema-ir",
  "ou-security",
+ "ou-security-connectors",
  "ou-telemetry",
  "ou-testkit",
  "ou-tz",
@@ -3099,6 +3120,15 @@ dependencies = [
 name = "ou-kubectl-policy"
 version = "18.8.0"
 dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "ou-kubernetes"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "serde",
  "serde_json",
 ]
 
@@ -3640,6 +3670,7 @@ dependencies = [
  "ou-db-ch",
  "ou-db-pg",
  "ou-jobs",
+ "ou-kubernetes",
  "ou-testkit",
  "ou-tz",
  "ou-workers",

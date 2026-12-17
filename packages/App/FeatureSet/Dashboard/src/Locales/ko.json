@@ -36164,7 +36164,6 @@
   "POST the case as JSON to a URL: a ticketing system, a firewall's API gateway, or your own automation.": "케이스를 JSON으로 URL에 POST합니다. 티켓 시스템, 방화벽의 API 게이트웨이, 자체 자동화 등에 보낼 수 있습니다.",
   "PR #": "PR 번호",
   "PR #{{number}}": "PR #{{number}}",
-  "PR Number": "PR 번호",
   "PR {{number}}: {{title}}": "PR {{number}}: {{title}}",
   "PUT": "PUT",
   "PV": "PV",
