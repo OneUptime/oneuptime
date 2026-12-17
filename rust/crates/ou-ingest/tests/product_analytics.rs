@@ -19,7 +19,7 @@ use ou_db_ch::{
 use ou_ingest::auth::{InMemoryTelemetryKeyStore, TelemetryKeyPolicy};
 use ou_ingest::replay_artifacts::RecorderArtifacts;
 use ou_ingest::replay_liveness::InMemoryApplicationLiveness;
-use ou_ingest::replay_policy::{PgSessionReplayPolicySource, SessionReplayGate};
+use ou_ingest::replay_policy::{kill_key, PgSessionReplayPolicySource, SessionReplayGate};
 use ou_ingest::replay_valkey::{ReplayValkey, ValkeyReplay};
 use ou_ingest::rum_metrics::{IngestRumMetricStore, RumMetrics};
 use ou_ingest::session_replay::{
@@ -280,6 +280,11 @@ impl Shop {
             .await?)
     }
 
+    /// The key a batch of the project's is remembered by.
+    fn claim_of(&self, batch_id: char) -> String {
+        format!("product-analytics:batch:{}:{}", self.project, id(batch_id))
+    }
+
     async fn forget(&self, keys: &[String]) -> TestResult {
         let _: i64 = self.valkey.client().del(keys.to_vec()).await?;
         Ok(())
@@ -337,6 +342,9 @@ async fn a_batch_is_filed_under_its_application_and_counted_a_minute_at_a_time()
         shop.send(&[], &sent).await?,
         (StatusCode::ACCEPTED, "accepted".to_string())
     );
+    let claim = shop.claim_of('a');
+    let remembered: i64 = shop.valkey.client().ttl(&claim).await?;
+    assert!((1..=600).contains(&remembered), "{remembered}");
     // A recorder that lost the answer sends it again: filed once.
     assert_eq!(
         shop.send(&[], &sent).await?,
@@ -415,12 +423,7 @@ async fn a_batch_is_filed_under_its_application_and_counted_a_minute_at_a_time()
             "oneuptime.rum.product.sessions",
         ]
     );
-    shop.forget(&[format!(
-        "product-analytics:batch:{}:{}",
-        shop.project,
-        id('a')
-    )])
-    .await
+    shop.forget(&[shop.claim_of('a')]).await
 }
 
 #[tokio::test]
@@ -445,12 +448,7 @@ async fn who_the_user_is_is_kept_only_where_the_application_captures_it() -> Tes
         kept,
         [json!({ "identifiedUserKey": "", "userProperties": "{}" })]
     );
-    shop.forget(&[format!(
-        "product-analytics:batch:{}:{}",
-        shop.project,
-        id('a')
-    )])
-    .await
+    shop.forget(&[shop.claim_of('a')]).await
 }
 
 #[tokio::test]
@@ -609,12 +607,7 @@ async fn a_batch_not_taken_says_why_and_files_nothing() -> TestResult {
         shop.send(&[home], &consented).await?,
         (StatusCode::ACCEPTED, "accepted".to_string())
     );
-    shop.forget(&[format!(
-        "product-analytics:batch:{}:{}",
-        shop.project,
-        id('a')
-    )])
-    .await
+    shop.forget(&[shop.claim_of('a')]).await
 }
 
 #[tokio::test]
@@ -627,6 +620,21 @@ async fn an_application_that_is_off_tells_its_recorders_to_stop() -> TestResult 
             StatusCode::NO_CONTENT,
             "product-analytics-not-enabled".to_string()
         )
+    );
+
+    // So does one whose project's replay an operator switched off.
+    let killed = ou_testkit::or_skip!(Shop::open(json!({})).await?);
+    let kill = kill_key(&killed.project.to_string());
+    let _: () = killed
+        .valkey
+        .client()
+        .set(&kill, "1", None, None, false)
+        .await?;
+    let answer = killed.send(&[], &batch('a')).await?;
+    killed.forget(&[kill]).await?;
+    assert_eq!(
+        answer,
+        (StatusCode::NO_CONTENT, "project-killed".to_string())
     );
     Ok(())
 }
