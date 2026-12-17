@@ -39,7 +39,7 @@ use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings};
 use ou_billing::BillingProvider;
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
-use ou_config::EnvSource;
+use ou_config::{EnvSource, FreePlanLimits};
 use ou_db_pg::{AuditEmitter, HookRegistryError, PgHookRegistry};
 use ou_frontend_host::spa::ProductBranding;
 use ou_workers::catalog::DomainExecutorRegistry;
@@ -527,6 +527,9 @@ impl OneUptimeEnterprise {
             semaphore,
             plans: subscription_plans_from_env(env),
         });
+        // The app's model hooks say what is wrong with these settings.
+        self.billing_hook_runtime
+            .set_free_plan_limits(FreePlanLimits::from_env(env, &mut Vec::new()));
     }
 }
 
