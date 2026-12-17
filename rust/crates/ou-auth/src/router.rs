@@ -3666,12 +3666,61 @@ async fn collect_project_sso_providers(
     project_id: &str,
     rule: Option<&ProjectSignInRule>,
 ) -> Result<Vec<SignInProvider>, AuthError> {
-    let own_saml = state.store.list_scoped_saml_providers(project_id).await?;
-    let own_oidc = state.store.list_scoped_oidc_providers(project_id).await?;
-    let global_saml = state.store.list_global_saml_providers().await?;
-    let global_oidc = state.store.list_global_oidc_providers().await?;
-    let kept = state
-        .store
+    project_sso_providers_in(state.store.as_ref(), project_id, rule).await
+}
+
+/// The names of the providers that sign people in to `project_id`, as its sign-in page
+/// lists them (`SsoSignInMethods.getProjectSignInMethods(..).ssoProviders`): its own that
+/// are on, then the server's that reach it, only the one it requires when it requires one.
+/// None for a project that is not there.
+///
+/// # Errors
+///
+/// When `store` cannot read them.
+pub async fn project_sso_provider_names(
+    store: &dyn IdentityStore,
+    project_id: &str,
+) -> Result<Vec<String>, AuthError> {
+    let Some(rule) = store.find_project_sign_in_rule(project_id).await? else {
+        return Ok(Vec::new());
+    };
+    let providers = project_sso_providers_in(store, project_id, Some(&rule)).await?;
+    Ok(providers
+        .into_iter()
+        .map(|provider| provider.name)
+        .collect())
+}
+
+/// The names of the server's own providers that are on, as the sign-in page lists them
+/// while the server requires single sign-on (`SsoSignInMethods.getInstanceWideProviders`).
+///
+/// # Errors
+///
+/// When `store` cannot read them.
+pub async fn instance_wide_sso_provider_names(
+    store: &dyn IdentityStore,
+) -> Result<Vec<String>, AuthError> {
+    let saml = store.list_global_saml_providers().await?;
+    let oidc = store.list_global_oidc_providers().await?;
+    let mut providers = sign_in_providers("GlobalSSO", saml.iter().map(saml_row));
+    providers.extend(sign_in_providers("GlobalOIDC", oidc.iter().map(oidc_row)));
+    providers.sort_by(by_name);
+    Ok(providers
+        .into_iter()
+        .map(|provider| provider.name)
+        .collect())
+}
+
+async fn project_sso_providers_in(
+    store: &dyn IdentityStore,
+    project_id: &str,
+    rule: Option<&ProjectSignInRule>,
+) -> Result<Vec<SignInProvider>, AuthError> {
+    let own_saml = store.list_scoped_saml_providers(project_id).await?;
+    let own_oidc = store.list_scoped_oidc_providers(project_id).await?;
+    let global_saml = store.list_global_saml_providers().await?;
+    let global_oidc = store.list_global_oidc_providers().await?;
+    let kept = store
         .list_global_providers_kept_to_attached_projects()
         .await?;
     // `doesProviderGovernProject`: a provider with no attachment rows

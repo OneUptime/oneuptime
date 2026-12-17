@@ -749,29 +749,6 @@ impl PlatformStore for ScriptedStore {
         self.inner.delete_short_link(short_id).await
     }
 
-    async fn list_tool_import_runs(
-        &self,
-        project_id: &str,
-        limit: usize,
-    ) -> StoreResult<Vec<ToolImportRunRecord>> {
-        self.gate("list_tool_import_runs")?;
-        self.inner.list_tool_import_runs(project_id, limit).await
-    }
-
-    async fn get_tool_import_run(
-        &self,
-        project_id: &str,
-        run_id: &str,
-    ) -> StoreResult<Option<ToolImportRunRecord>> {
-        self.gate("get_tool_import_run")?;
-        self.inner.get_tool_import_run(project_id, run_id).await
-    }
-
-    async fn upsert_tool_import_run(&self, record: ToolImportRunRecord) -> StoreResult<()> {
-        self.gate("upsert_tool_import_run")?;
-        self.inner.upsert_tool_import_run(record).await
-    }
-
     async fn topology_service_map(
         &self,
         project_id: &str,
