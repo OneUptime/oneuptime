@@ -328,7 +328,7 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Loading an investigation's evidence again for anyone but the project's owners and admins is not served by this OneUptime server yet.",
+        answer: "Loading evidence again for someone who may read only part of it is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/ai-investigation/evidence",
         ],
@@ -549,11 +549,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-case/:caseId/ai-triage/start",
         ],
         issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Triaging an AI insight again is not served by this OneUptime server yet.",
-        routes: &["POST /api/ai-insight/triage-try-again"],
-        issue: 14462,
     },
     NotPortedRoute {
         answer: "Turning blocking on and off is not served by this OneUptime server yet.",
