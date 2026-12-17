@@ -699,8 +699,17 @@ async fn a_request_is_refused_while_ai_cannot_do_it() -> TestResult {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
         body["error"],
-        json!(context_not_served_message("Exception"))
+        json!("That exception was not found in this project, or you cannot see it.")
     );
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            json!({ "repositoryId": REPO_WEB, "message": "Hi", "context": [{ "type": "Trace", "traceId": "4bf92f3577b34da6a3ce929d0e0e4736" }] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], json!(context_not_served_message("Trace")));
     let (status, body) = h
         .post(
             "/code-task/create",
@@ -1214,6 +1223,68 @@ async fn stopping_a_task_stops_its_turns_at_work() -> TestResult {
 }
 
 #[tokio::test]
+async fn an_exception_goes_with_a_request_with_its_values_scrubbed() -> TestResult {
+    const SERVICE: &str = "c0de1000-0000-4000-8000-0000000000d7";
+    const EXCEPTION: &str = "c0de1000-0000-4000-8000-0000000000d8";
+    let h = ou_testkit::or_skip!(harness().await?);
+    let stack: String = std::iter::once("TypeError: no cart for ada@example.com".to_string())
+        .chain((1..=80).map(|line| format!("    at load (/app/src/cart.ts:{line}:7)")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1::uuid, 1, $2::uuid, 'checkout', 'checkout-writes')"#,
+    )
+    .bind(SERVICE)
+    .bind(PROJ)
+    .execute(&h.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId", "message", "exceptionType", "stackTrace", "environment", "occuranceCount", "isResolved")
+           VALUES ($1::uuid, 1, $2::uuid, $3::uuid, 'no cart for ada@example.com', 'TypeError', $4, 'production', 42, false)"#,
+    )
+    .bind(EXCEPTION)
+    .bind(PROJ)
+    .bind(SERVICE)
+    .bind(&stack)
+    .execute(&h.pool)
+    .await?;
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            json!({
+                "repositoryId": REPO_WEB,
+                "message": "Fix this",
+                "context": [{ "type": "Exception", "id": EXCEPTION }],
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let task_id = body["taskId"].as_str().ok_or("no task")?;
+    let item: Value = sqlx::query_scalar(
+        r#"SELECT "taskContext" #> '{request,context,0}' FROM "AIRun" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(task_id)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(item["type"], json!("Exception"), "{item}");
+    assert_eq!(item["recordId"], json!(EXCEPTION));
+    assert_eq!(item["label"], json!("TypeError: no cart for <EMAIL>"));
+    let snapshot = item["snapshot"].as_str().unwrap_or_default();
+    assert!(
+        snapshot.starts_with("TypeError: no cart for <EMAIL>\n\nService: checkout\nEnvironment: production\nOccurrences: 42\n"),
+        "{snapshot}"
+    );
+    assert!(snapshot.contains("Stack trace:\n"), "{snapshot}");
+    assert!(!snapshot.contains("ada@example.com"), "{snapshot}");
+    // The top of the stack trace alone.
+    assert!(snapshot.contains("cart.ts"), "{snapshot}");
+    assert_eq!(snapshot.matches("cart.ts").count(), 59, "{snapshot}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_pages_open_on_a_task_hear_of_each_step_and_of_its_stop() -> TestResult {
     let bus = Arc::new(RecordingRealtimeEmitter::default());
     let h = ou_testkit::or_skip!(
@@ -1329,7 +1400,7 @@ async fn nothing_is_written_while_the_server_has_code_switched_off() -> TestResu
 #[tokio::test]
 async fn try_again_is_held_to_thirty_presses_in_fifteen_minutes() -> TestResult {
     let h = ou_testkit::or_skip!(
-        harness_with(|state, _| {
+        harness_with(|state, _, _| {
             state.with_try_again_counters(Arc::new(LocalCacheBackend::new(1_000)))
         })
         .await?

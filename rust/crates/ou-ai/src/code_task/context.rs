@@ -1,14 +1,17 @@
 //! What a person adds to a request beside their own words, and what the AI is given of it
 //! (Node's `CodeTaskContextInputUtil.readList` and `CodeTaskContextBuilder.build`).
 //!
-//! Notes, links and paths are kept as written. An incident, an alert or a monitor is read now,
-//! under the person's own permissions - one of another project, or one their labels keep from
-//! them, is refused as missing - and kept as a snapshot, redacted the way the AI toolbox
-//! redacts what it hands a model and capped.
+//! Notes, links and paths are kept as written. An incident, an alert, an exception or a monitor
+//! is read now, under the person's own permissions - one of another project, or one their
+//! labels keep from them, is refused as missing - and kept as a snapshot, redacted the way the
+//! AI toolbox redacts what it hands a model and capped.
 //!
-//! An exception, a trace, a log search and a profile are not added yet: Node reads them through
-//! its source maps and the AI toolbox's telemetry reads, which this route does not hold. They
-//! are refused, saying so ([`context_not_served_message`]) - never added without what Node
+//! An exception's stack trace is as it was reported: Node's also named the original lines of a
+//! minified one, from the release's source maps, which this route does not read yet.
+//!
+//! A trace, a log search and a profile are not added yet: Node reads them through the AI
+//! toolbox's telemetry reads, held to what the person may read, which this route does not hold.
+//! They are refused, saying so ([`context_not_served_message`]) - never added without what Node
 //! would have read of them.
 
 use std::collections::HashSet;
@@ -18,7 +21,8 @@ use ou_db_pg::{DbError, InteractionProps, PgRow, PgService};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-use super::access::{select_of, table};
+use super::access::{select_of, table, uuid_at};
+use super::brief::{sanitize_exception_message, sanitize_stack_trace};
 use super::present::{is_js_space, js_trim, utf16_len, utf16_prefix};
 use crate::daily_limits::to_iso_string;
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
@@ -49,10 +53,12 @@ const MAX_SNAPSHOT_LENGTH: usize = 8000;
 const NOTE_LABEL_LENGTH: usize = 60;
 const RECORD_LABEL_LENGTH: usize = 90;
 
+/// How much of an exception's stack trace is kept (`STACK_TRACE_LINES`).
+const STACK_TRACE_LINES: usize = 60;
+
 /// What a request is told when it adds a kind of context this server does not read yet.
 pub fn context_not_served_message(kind: &str) -> String {
     let what = match kind {
-        "Exception" => "an exception",
         "Trace" => "a trace",
         "Logs" => "a log search",
         _ => "a profile",
@@ -133,7 +139,7 @@ fn read_item(raw: &Value) -> Result<ContextInput, DbError> {
         "File" => Ok(ContextInput::File {
             path: normalize_path(entry.get("path"))?,
         }),
-        "Incident" | "Alert" | "Monitor" => Ok(ContextInput::Record {
+        "Incident" | "Alert" | "Exception" | "Monitor" => Ok(ContextInput::Record {
             kind,
             id: read_record_id(entry.get("id"), kind)?,
         }),
@@ -394,6 +400,7 @@ impl ContextBuilder<'_> {
             ContextInput::Record { kind, id } => match *kind {
                 "Incident" => self.incident(*id).await?,
                 "Alert" => self.alert(*id).await?,
+                "Exception" => self.exception(*id).await?,
                 _ => self.monitor(*id).await?,
             },
         })
@@ -532,6 +539,75 @@ impl ContextBuilder<'_> {
                 ]),
                 section("Description", text_of(&row, "description")),
                 section("Root cause", text_of(&row, "rootCause")),
+            ]),
+        }))
+    }
+
+    /// `buildException`: its type and message with their values scrubbed, where and how often it
+    /// happened, and the top of its stack trace.
+    async fn exception(&self, id: Uuid) -> Result<Value, DbError> {
+        let row = self
+            .read(
+                "TelemetryException",
+                id,
+                select_of(&[
+                    "_id",
+                    "message",
+                    "exceptionType",
+                    "stackTrace",
+                    "occuranceCount",
+                    "firstSeenAt",
+                    "lastSeenAt",
+                    "environment",
+                    "isResolved",
+                    "primaryEntityId",
+                ]),
+                "That exception was not found in this project, or you cannot see it.",
+            )
+            .await?;
+        // The service's name, when the person may see the service.
+        let service = match uuid_at(&row, "primaryEntityId") {
+            Some(service_id) => self
+                .read("Service", service_id, select_of(&["_id", "name"]), "")
+                .await
+                .ok()
+                .and_then(|service| text_of(&service, "name")),
+            None => None,
+        };
+        let message = sanitize_exception_message(&text_of(&row, "message").unwrap_or_default());
+        let exception_type =
+            text_of(&row, "exceptionType").unwrap_or_else(|| "Exception".to_string());
+        let label = if message.is_empty() {
+            exception_type.clone()
+        } else {
+            format!("{exception_type}: {message}")
+        };
+        let stack_trace = sanitize_stack_trace(&text_of(&row, "stackTrace").unwrap_or_default())
+            .split('\n')
+            .take(STACK_TRACE_LINES)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let occurrences = match row.get("occuranceCount") {
+            Some(Value::Number(count)) => Some(count.to_string()),
+            Some(Value::String(count)) => Some(count.clone()),
+            _ => None,
+        };
+        let is_resolved = row.get("isResolved") == Some(&Value::Bool(true));
+        Ok(json!({
+            "type": "Exception",
+            "recordId": id.to_string(),
+            "label": shorten(&label, RECORD_LABEL_LENGTH),
+            "snapshot": render_snapshot(&[
+                format!("{exception_type}: {message}"),
+                facts(&[
+                    ("Service", service),
+                    ("Environment", text_of(&row, "environment")),
+                    ("Occurrences", occurrences),
+                    ("First seen", date_of(&row, "firstSeenAt")),
+                    ("Last seen", date_of(&row, "lastSeenAt")),
+                    ("Resolved", is_resolved.then(|| "yes".to_string())),
+                ]),
+                section("Stack trace", Some(stack_trace)),
             ]),
         }))
     }
