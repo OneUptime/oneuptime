@@ -64,6 +64,8 @@ pub const MCP_READ_ONLY_TOKEN: &str = "mcp-read-only-token";
 
 /// The password `Fixture::confirm_master` gives the master administrator.
 pub const MASTER_PASSWORD: &str = "a master admin's own passphrase";
+/// The owner's password, set by [`Fixture::confirm_owner`].
+pub const OWNER_PASSWORD: &str = "a project owner's own passphrase";
 
 /// 2026-01-01T00:00:00Z, where every fixture's clock starts.
 pub const START_MS: u64 = 1_767_225_600_000;
@@ -326,6 +328,24 @@ impl Fixture {
         self.post("/api/user/reauthentication")
             .by_master()
             .json(json!({ "password": MASTER_PASSWORD }))
+            .send()
+            .await?
+            .assert_ok();
+        Ok(())
+    }
+
+    /// The project owner, given `OWNER_PASSWORD`, confirms it's them in their session,
+    /// as a clear of their people's sign-in settings asks first.
+    pub async fn confirm_owner(&self) -> TestResult {
+        let mut owner = self.store.get_user(OWNER).await?.ok_or("no owner")?;
+        let salt = generate_password_salt();
+        let secret = &self.state.config.encryption_secret;
+        owner.password_hash = Some(hash_password(OWNER_PASSWORD, &salt, secret)?);
+        owner.password_salt = Some(salt);
+        self.store.upsert_user(owner).await?;
+        self.post("/api/user/reauthentication")
+            .by_owner()
+            .json(json!({ "password": OWNER_PASSWORD }))
             .send()
             .await?
             .assert_ok();
