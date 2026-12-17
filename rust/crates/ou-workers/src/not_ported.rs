@@ -373,11 +373,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14998,
         "Emails the week's findings, scores and a newer release when there is something to say; Node also said what runs out within 30 days at its rate.",
     ),
-    not_run(
-        "Kubernetes:RefreshComplianceSummaries",
-        14503,
-        "Worked out each due cluster's compliance summary; the job here stamped it refreshed without working anything out.",
-    ),
     partial(
         "Llm:EvaluateLlmCostBudgets",
         14466,
