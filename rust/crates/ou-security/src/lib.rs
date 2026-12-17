@@ -3,11 +3,13 @@
 
 pub mod auth_middleware;
 pub mod client_ip;
+pub mod connector_normalizers;
 pub mod entity_risk;
 pub mod event_normalizer;
 pub mod http_guards;
 pub mod log_parsers;
 pub mod malware_scan;
+pub mod mitre;
 mod node_env;
 mod node_text;
 pub mod normalized_event;

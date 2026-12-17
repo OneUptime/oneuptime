@@ -18,7 +18,7 @@ use crate::catalog::{
 use crate::cron::{CronExpression, HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
 use crate::executors::code_fix_queue;
-use crate::executors::platform_jobs::{self, CustomDomainCertAction, CustomDomainKind};
+use crate::executors::platform_jobs;
 use crate::executors::retention;
 use crate::executors::runner_status;
 use crate::executors::status_page_subscribers;
@@ -217,7 +217,8 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             }
             // Platform (includes 4 run_on_startup jobs — zero outbound HTTP on empty baseline!)
             "CredentialsAtRest:EncryptInPlace" => {
-                platform_jobs::encrypt_credentials_at_rest(&self.deps, &ctx.deadline).await?
+                super::credentials_at_rest::encrypt_credentials_at_rest(&self.deps, &ctx.deadline)
+                    .await?
             }
             "PresentedKeys:ProtectAtRest" => {
                 protect_presented_keys_at_rest(&self.deps, &ctx.deadline).await?
@@ -264,144 +265,6 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             }
             "Certificates:RemoveExpiredUnownedCertificates" => {
                 remove_expired_unowned_certificates(&self.deps, &ctx.deadline).await?
-            }
-            "Certificates:NotifyCustomDomainOwners" => {
-                platform_jobs::notify_custom_domain_owners(&self.deps, &ctx.deadline).await?
-            }
-            "StatusPageCerts:VerifyCnameWhoseCnameisNotVerified" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::StatusPage,
-                    CustomDomainCertAction::VerifyCname,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "StatusPageCerts:OrderSSL" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::StatusPage,
-                    CustomDomainCertAction::OrderSsl,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "StatusPageCerts:CheckOrderStatus" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::StatusPage,
-                    CustomDomainCertAction::CheckOrderStatus,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "StatusPageCerts:CheckSslProvisioningStatus" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::StatusPage,
-                    CustomDomainCertAction::CheckSslProvisioningStatus,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "StatusPageCerts:RenewCerts" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::StatusPage,
-                    CustomDomainCertAction::RenewCerts,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "DashboardCerts:VerifyCnameWhoseCnameisNotVerified" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Dashboard,
-                    CustomDomainCertAction::VerifyCname,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "DashboardCerts:OrderSSL" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Dashboard,
-                    CustomDomainCertAction::OrderSsl,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "DashboardCerts:CheckOrderStatus" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Dashboard,
-                    CustomDomainCertAction::CheckOrderStatus,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "DashboardCerts:CheckSslProvisioningStatus" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Dashboard,
-                    CustomDomainCertAction::CheckSslProvisioningStatus,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "DashboardCerts:RenewCerts" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Dashboard,
-                    CustomDomainCertAction::RenewCerts,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "FormCerts:VerifyCnameWhoseCnameisNotVerified" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Form,
-                    CustomDomainCertAction::VerifyCname,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "FormCerts:OrderSSL" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Form,
-                    CustomDomainCertAction::OrderSsl,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "FormCerts:CheckOrderStatus" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Form,
-                    CustomDomainCertAction::CheckOrderStatus,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "FormCerts:CheckSslProvisioningStatus" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Form,
-                    CustomDomainCertAction::CheckSslProvisioningStatus,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "FormCerts:RenewCerts" => {
-                platform_jobs::run_custom_domain_cert_job(
-                    &self.deps,
-                    CustomDomainKind::Form,
-                    CustomDomainCertAction::RenewCerts,
-                    &ctx.deadline,
-                )
-                .await?
             }
             // Integrations
             "EmailRollup:FlushDueRollups" => {
@@ -2824,10 +2687,7 @@ async fn protect_presented_keys_at_rest(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let Some(secret) = deps.env.encryption_secret() else {
-        tracing::warn!("PresentedKeys:ProtectAtRest skipped because ENCRYPTION_SECRET is not set");
-        return Ok(0);
-    };
+    let secret = deps.env.encryption_secret_or_default();
     let previous_secret = deps.env.previous_encryption_secret();
 
     let already_protected = has_data_migration_marker(&deps.pool, PROTECTED_AT_REST_MARKER).await?;

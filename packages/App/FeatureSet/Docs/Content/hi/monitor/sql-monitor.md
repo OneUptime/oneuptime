@@ -157,7 +157,15 @@ ALTER ROLE db_datareader ADD MEMBER oneuptime_ro;
 
 ### Windows Integrated Authentication
 
-Microsoft SQL Server के लिए, **प्रमाणीकरण** में **Windows Integrated Authentication** का विकल्प है, जो उपयोगकर्ता नाम और पासवर्ड के बजाय प्रोब process की पहचान से एक भरोसेमंद कनेक्शन खोलता है। इस रिलीज़ का प्रोब अभी इस तरह साइन इन नहीं कर सकता: जाँच `Windows Integrated Authentication is not available in this probe build` के साथ विफल होती है, या, जब प्रोब के पास Kerberos टिकट न हो, तो `Windows Integrated Authentication requires a valid Kerberos ticket on the probe` के साथ। तब तक, मॉनिटर को **उपयोगकर्ता नाम और पासवर्ड** के अंतर्गत एक केवल-पढ़ने वाला SQL Server लॉगिन दें।
+Microsoft SQL Server के लिए, प्रोब process की पहचान से एक भरोसेमंद कनेक्शन खोलने हेतु **प्रमाणीकरण** में **Windows Integrated Authentication** चुनें। तब फ़ॉर्म **उपयोगकर्ता नाम** और **पासवर्ड** छिपा देता है, और इनमें से कोई भी driver को नहीं भेजा जाता। क्योंकि प्रोब को ऐसी पहचान चाहिए जिस पर आपका domain भरोसा करे, इस प्रमाणीकरण मोड के लिए self-hosted प्रोब का उपयोग करें।
+
+प्रोब Kerberos से साइन इन करता है, जो केवल आधिकारिक प्रोब image (`oneuptime/probe`) में शामिल है। इसे चाहिए:
+
+1. **एक account** आपके domain का, प्रोब के लिए, जिसके पास केवल-पढ़ने वाला SQL Server login हो।
+2. **Kerberos कॉन्फ़िगरेशन** SQL Server domain का। इसे container में `/etc/krb5.conf` के रूप में mount करें, या `KRB5_CONFIG` को इसकी जगह पर सेट करें। प्रोब को पोर्ट `88` पर किसी domain controller तक पहुँचना चाहिए।
+3. **एक keytab** उस account का। इसे container में mount करें, इसे प्रोब process के लिए पढ़ने योग्य बनाएँ, जो user `65532` के रूप में चलता है, और `KRB5_CLIENT_KTNAME` को इसके path पर सेट करें। तब प्रोब अपने Kerberos tickets खुद लेता है और उन्हें नवीनीकृत करता है। अगर आप ticket cache खुद रखते हैं, तो इसके बजाय `KRB5CCNAME` को उस पर सेट करें।
+
+SQL Server के पास उपयुक्त `MSSQLSvc` service principal name होना चाहिए, प्रोब और domain controller की घड़ियाँ synchronized होनी चाहिए, और प्रोब को SQL Server तक उस hostname से resolve करके पहुँचना चाहिए जिसे वह service principal कवर करता है। भरोसेमंद पहचान को केवल वही डेटाबेस अधिकार दें जिनकी निगरानी क्वेरी को ज़रूरत है।
 
 ## क्वेरी लिखें
 
@@ -265,7 +273,7 @@ WHERE status = 'CANCELLED'
 :::
 
 :::details Windows Integrated Authentication विफल होता है
-इस रिलीज़ का प्रोब अभी Windows खाते से SQL Server में साइन इन नहीं कर सकता: [Windows Integrated Authentication](#windows-integrated-authentication) देखें। मॉनिटर को **उपयोगकर्ता नाम और पासवर्ड** के अंतर्गत एक केवल-पढ़ने वाला SQL Server लॉगिन दें।
+प्रोब को आधिकारिक प्रोब image और ऐसी पहचान चाहिए जिस पर आपका domain भरोसा करे। जाँच की त्रुटि बताती है कि Kerberos ने मना क्यों किया, उदाहरण के लिए क्योंकि प्रोब के पास ticket नहीं है, या क्योंकि domain में ऐसा service principal name नहीं है। [Windows Integrated Authentication](#windows-integrated-authentication) में सेटअप जाँचें।
 :::
 
 ## अगले कदम

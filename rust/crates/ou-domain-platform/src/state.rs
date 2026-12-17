@@ -4,6 +4,7 @@
 use crate::live_data_source::{clickhouse_config_from_settings, LiveDataSourceExecutor};
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::not_served::NotServed;
+use crate::security_connections::SecurityConnections;
 use crate::status_page_subscribers::LiveSubscriberNotifier;
 use crate::topology::{
     evaluate_collection_page, evaluate_collection_search, evaluate_entity,
@@ -211,6 +212,9 @@ pub struct PlatformConfig {
     /// How many checked monitors a project on the Free plan may have
     /// (`ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN`, 10).
     pub free_plan_active_monitor_limit: u64,
+    /// Whether an address a project member names may not be on a private
+    /// network ([`blocks_private_addresses_from_env`]).
+    pub blocks_private_addresses: bool,
 }
 
 impl Default for PlatformConfig {
@@ -239,6 +243,7 @@ impl Default for PlatformConfig {
             subscription_plans: Vec::new(),
             captcha: CaptchaVerifier::new(false, None),
             free_plan_active_monitor_limit: 10,
+            blocks_private_addresses: true,
         }
     }
 }
@@ -285,6 +290,7 @@ impl PlatformConfig {
         env: &EnvSource,
         warnings: &mut Vec<ConfigWarning>,
     ) -> Self {
+        let is_billing_enabled = env.parse_switch("BILLING_ENABLED", false, true, warnings);
         Self {
             http_protocol: server.http_protocol,
             host: server.host,
@@ -292,7 +298,7 @@ impl PlatformConfig {
             token_signing_key: server.token_signing_key,
             issues_free_custom_domain_certificates: server.issues_free_custom_domain_certificates,
             previous_encryption_secret: env.previous_encryption_secret(),
-            is_billing_enabled: env.parse_switch("BILLING_ENABLED", false, true, warnings),
+            is_billing_enabled,
             disable_on_call_calendar_feed: AtomicBool::new(env.parse_switch(
                 "DISABLE_ON_CALL_CALENDAR_FEED",
                 false,
@@ -306,6 +312,7 @@ impl PlatformConfig {
             subscription_plans: subscription_plans_from_env(env),
             captcha: CaptchaVerifier::from_env(env),
             free_plan_active_monitor_limit: free_plan_active_monitor_limit_from_env(env),
+            blocks_private_addresses: blocks_private_addresses_from_env(env, is_billing_enabled),
             ..Self::default()
         }
     }
@@ -362,6 +369,21 @@ pub fn free_plan_active_monitor_limit_from_env(env: &EnvSource) -> u64 {
         &mut Vec::new(),
     );
     u64::try_from(limit).unwrap_or(10)
+}
+
+/// Whether an address a project member names may not be on a private
+/// network (`DataSourceEgressGuard.shouldBlockPrivateAddresses`): on OneUptime
+/// Cloud (`billing_enabled`), and wherever `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`
+/// says so. A self-hosted install may otherwise reach its own network. The
+/// live data sources warn of a value that is not a switch when they start.
+pub fn blocks_private_addresses_from_env(env: &EnvSource, billing_enabled: bool) -> bool {
+    billing_enabled
+        || env.parse_switch(
+            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+            false,
+            false,
+            &mut Vec::new(),
+        )
 }
 
 /// Reads the standard `SUBSCRIPTION_PLAN_*` entries from `env`.
@@ -4239,6 +4261,9 @@ pub struct PlatformDomainState {
     /// composed it; those routes then refuse as they did before they were
     /// served.
     pub hooked_service: Option<Arc<PgService>>,
+    /// What runs and tests the project's connections to security products; `None` where no server
+    /// composed it, whose routes then refuse.
+    pub security_connections: Option<Arc<SecurityConnections>>,
     /// When OneUptime itself was not receiving data (`ReceivingCoverage`),
     /// read from the store's PostgreSQL database; `None` without one.
     pub receiving_coverage: Option<ReceivingCoverage>,
@@ -4314,6 +4339,7 @@ impl PlatformDomainState {
             workspace_cache: Arc::clone(&workspace_cache) as Arc<dyn CacheBackend>,
             workspace_lock_cache: workspace_cache,
             hooked_service: None,
+            security_connections: None,
             receiving_coverage,
             import_query_converter: None,
         }
@@ -4431,6 +4457,12 @@ impl PlatformDomainState {
     /// every table's hooks.
     pub fn with_hooked_service(mut self, service: Arc<PgService>) -> Self {
         self.hooked_service = Some(service);
+        self
+    }
+
+    /// Runs and tests the project's connections to security products through `connections`.
+    pub fn with_security_connections(mut self, connections: SecurityConnections) -> Self {
+        self.security_connections = Some(Arc::new(connections));
         self
     }
 
