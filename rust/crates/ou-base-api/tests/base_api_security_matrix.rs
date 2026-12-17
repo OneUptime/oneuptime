@@ -1586,8 +1586,9 @@ async fn auth_resolver_default_enterprise_edition_returns_true() {
 }
 
 #[tokio::test]
-async fn base_api_mounts_all_659_crud_models_and_conditional_routes() {
-    let (_, summary) = BaseApiRouter::build_with_summary(BaseApiConfig {
+async fn base_api_mounts_all_654_crud_models_and_conditional_routes(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (app, summary) = BaseApiRouter::build_with_summary(BaseApiConfig {
         executor: Arc::new(InMemoryPgExecutor::new()),
         auth_resolver: Arc::new(InMemoryAuthResolver::new("s")),
         service_config: PgServiceConfig::default(),
@@ -1596,10 +1597,36 @@ async fn base_api_mounts_all_659_crud_models_and_conditional_routes() {
         mount_prefix: "/api".into(),
     });
     assert_eq!(summary.total_pg_models, 707);
-    assert_eq!(summary.mounted_crud_models, 659);
+    assert_eq!(summary.mounted_crud_models, 654);
     assert_eq!(summary.markdown_files_models, 73);
     assert_eq!(summary.record_ownership_models, 44);
     assert_eq!(summary.move_in_list_models, 45);
+
+    // The sessions people sign in with, and the links to a license, have no routes of their own.
+    for path in [
+        "dashboard-private-user-session",
+        "enterprise-license-access-link",
+        "form-private-user-session",
+        "status-page-private-user-session",
+        "user-session",
+    ] {
+        for (method, uri) in [
+            (Method::POST, format!("/api/{path}")),
+            (Method::POST, format!("/api/{path}/get-list")),
+            (
+                Method::DELETE,
+                format!("/api/{path}/00000000-0000-4000-8000-000000000001"),
+            ),
+        ] {
+            let request = Request::builder()
+                .method(method.clone())
+                .uri(&uri)
+                .body(Body::from("{}"))?;
+            let answer = app.clone().oneshot(request).await?;
+            assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{method} {uri}");
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test]
