@@ -658,13 +658,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked the issue, the pull request address and its connected repository, refused duplicates and closed pull requests, stored their details and wrote issue timeline entries.",
     },
     NotPortedHook {
-        table: "DetectionRuleException",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Required a rule, checked each exception's kind, value, dates and expiry, tidied text, cleared fields of other kinds, and capped exceptions per rule.",
-    },
-    NotPortedHook {
         table: "ExceptionSavedView",
         when: &[When::Create, When::Update],
         gap: Gap::NotRun,
@@ -929,13 +922,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14524,
         missing: "Lower-cased and de-duplicated Azure resource IDs in events created through the API.",
-    },
-    NotPortedHook {
-        table: "SecurityLogSource",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Allowed one log source per project, started scanning from now on create and when turned back on, and cleared the last error.",
     },
     NotPortedHook {
         table: "SecurityPlaybook",
