@@ -11,6 +11,7 @@ mod llm_budgets;
 mod llm_connections;
 mod registry;
 mod retention;
+mod runner_status;
 mod scheduled_maintenance;
 mod served_certificate;
 mod server_alerts;
