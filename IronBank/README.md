@@ -13,9 +13,9 @@ worker and the telemetry writer run the App's image.
 
 | Folder | Image | Copies the release's | Iron Bank base image | Repo1 project |
 | --- | --- | --- | --- | --- |
-| [App](App) | the App, Enterprise Edition | `oneuptime/app:enterprise-<version>` | `opensource/nodejs/nodejs26`: Node.js 26, Alpine 3.24 | `dsop/oneuptime/app` |
+| [App](App) | the App, Enterprise Edition | `oneuptime/app:enterprise-<version>` | `opensource/debian/debian`: Debian 12 | `dsop/oneuptime/app` |
 | [Ingress](Ingress) | the nginx ingress | `oneuptime/nginx:<version>` | `opensource/nginx/nginx-alpine`: nginx 1.30, Alpine 3.24 | `dsop/oneuptime/ingress` |
-| [Runner](Runner) | the runner | `oneuptime/runner:<version>` | `opensource/nodejs/debian/nodejs`: Node.js 26, Debian 13 | `dsop/oneuptime/runner` |
+| [Runner](Runner) | the runner | `oneuptime/runner:<version>` | `opensource/debian/debian`: Debian 12 | `dsop/oneuptime/runner` |
 | [Probe](Probe) | the probe | `oneuptime/probe:<version>` | `opensource/debian/debian`: Debian 12 | `dsop/oneuptime/probe` |
 
 Iron Bank's onboarding team picks the final Repo1 paths; keep each manifest's
@@ -76,29 +76,27 @@ sets, those suites say what to change here.
   global Runner's JavaScript steps as a user of its own (setuid root, run by
   the `node` group alone, which the Dockerfile sets again) and the bundle that
   step's process runs.
-- **Probe.** It copies `/usr/src`, the Node.js that runs it, the Chromium and
-  Firefox that Playwright downloaded, and the synthetic monitors' native
-  helpers. Playwright's own `install-deps` installs the browsers' libraries.
-  It leaves out the release's `curl`, which only the release's build uses.
-  Microsoft's ODBC Driver 18 for SQL Server comes from Microsoft's repository,
-  which Iron Bank's pipeline cannot reach. So the manifest pins its package by
-  URL and sha256, and Data Security's names-and-addresses model the same way,
-  as the App's does. Update both values from Microsoft's
-  [package index](https://packages.microsoft.com/debian/12/prod/dists/bookworm/main/binary-amd64/Packages).
+- **Probe.** It copies the probe's one binary, `/usr/local/bin/oneuptime`,
+  its health check `/usr/local/bin/oneuptime-healthcheck`, and the release's
+  CA certificates. It installs the Debian packages the release keeps: the
+  network tools (`dnsutils`, `fping`, `iputils-ping`, `traceroute`) and
+  Kerberos (`krb5-user`, `libgssapi-krb5-2`) for SQL Server monitors that sign
+  in with Windows Integrated Authentication. It has no browser and no ODBC
+  driver: synthetic browser checks run in `oneuptime/browser-runner` (see
+  below), and the probe reads SQL Server without one. `ping` keeps
+  `cap_net_raw`, so the probe runs as 65532 as its release does.
 
 ### Running as root
 
-Iron Bank asks for a justification for an image that runs as root. The App and
-the runner run as `node`. The ingress and the probe run as root, as their
-releases do:
+Iron Bank asks for a justification for an image that runs as root. The App,
+the runner and the probe run as user 65532, as their releases do. The ingress
+runs as root, as its release does: its start script renders nginx's
+configuration into `/etc/nginx/conf.d` and provisions certificates, then starts
+nginx, whose worker processes run as the `nginx` user, as with the official
+nginx image.
 
-- **Ingress:** its start script renders nginx's configuration into
-  `/etc/nginx/conf.d` and provisions certificates, then starts nginx, whose
-  worker processes run as the `nginx` user, as with the official nginx image.
-- **Probe:** ping, traceroute and tcpdump open raw sockets.
-
-`Scripts/IronBank/lint.sh` accepts root for those two only, and the workflow
-lists them.
+`Scripts/IronBank/lint.sh` accepts root only where the workflow allows it: for
+the ingress alone.
 
 `Scripts/IronBank/PinRelease.js` moves a project to another release. It
 updates the tag, the version label, the resource's digest, the release stage,
