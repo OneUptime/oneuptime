@@ -15,6 +15,11 @@
 //! ([`CREDENTIAL_SETTINGS`]) and the forms a status page shows ([`NAMED_ONLY_BY_TABLE_READERS`])
 //! are read as a whole table, and named only by someone who may read it.
 //!
+//! A record a create is about that can be private, beside the one it is read through - the
+//! incident a page of an on-call policy or a runbook's run is about - takes it only with the
+//! permissions of the teams that own it and of the people named as its owners
+//! ([`PgService::check_named_private_records`]).
+//!
 //! The parent a model is read through is the parent rule's (`PgService::check_parents_readable`),
 //! and every other record - labels, teams, people, severities - is one every member reads, which
 //! the reference checks hold to the project. OneUptime and master admins are not asked.
@@ -25,7 +30,10 @@ use crate::owned_scope::owned_through;
 use crate::project_references::{checks_references, refusal_message, resolve_reference_ids};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps, UserType};
 use crate::rbac::{labelled_fk_references, RbacEngine};
-use crate::record_privacy::{kind_of, service_narrowing, ServiceRequest};
+use crate::record_privacy::{
+    kind_of, private_parent_write_reason, private_record_columns, read_through, service_narrowing,
+    should_bypass_record_privacy, ServiceRequest,
+};
 use crate::relation_id;
 use crate::service::{PgRow, PgService};
 use crate::{extract_uuid, operational_wildcard_for, ScopePredicate};
@@ -400,6 +408,68 @@ impl PgService {
         let named = named_ids(table, data, false)?;
         self.check_named(table, created(table, &named, data, props))
             .await
+    }
+
+    /// Node's `DatabaseService.checkNamedPrivateRecords`, of a create as it will be written, once
+    /// its hooks have run: each private record it is about beside the one it is read through
+    /// (`record_privacy`'s `ALSO_PART_OF`) is one the caller's permission to create it reaches -
+    /// through a team that owns the record, or as a person who does. One the caller sees is
+    /// refused saying why; one they do not, as one that does not exist, telling them nothing of
+    /// it.
+    pub async fn check_named_private_records(
+        &self,
+        table: &'static PgTableDescriptor,
+        data: &Map<String, Value>,
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        if should_bypass_record_privacy(props) {
+            return Ok(());
+        }
+        let parent = read_through(table.table_name).map(|parent| parent.column);
+        let mut caller = props.clone();
+        caller.tenant_id = created(table, &NamedIds::new(), data, props).project;
+        for column in private_record_columns(table.table_name) {
+            if column.is_record || Some(column.column) == parent {
+                continue;
+            }
+            let Some(id) = data
+                .get(column.column)
+                .and_then(|value| extract_uuid(value).ok())
+            else {
+                continue;
+            };
+            let create = DatabaseRequestType::Create;
+            if self
+                .private_record_reached(table, create, id, column.kind, &caller)
+                .await?
+            {
+                continue;
+            }
+            let records = column.kind.records()?;
+            let mut find = FindBy::new(
+                query_of(records, &[id.to_string()], caller.tenant_id.as_ref()),
+                unhooked_root(),
+            );
+            find.narrowed_by.extend(column.kind.self_filter(&caller));
+            if !self.ids_found(records, find).await?.is_empty() {
+                return Err(DbError::NotAuthorized(format!(
+                    "You do not have permission to create {}. {}",
+                    table.singular_name,
+                    private_parent_write_reason(column.kind.noun)
+                )));
+            }
+            let title = table
+                .relations()
+                .iter()
+                .find(|relation| relation.join_column == Some(column.column))
+                .and_then(|relation| relation.title)
+                .unwrap_or(records.singular_name);
+            return Err(DbError::BadData(refusal_message(
+                Some(&table.singular_name.to_lowercase()),
+                &[format!("{title} \"{id}\"")],
+            )));
+        }
+        Ok(())
     }
 
     /// Asks about the records a create names: before its hooks run (`asked` is none), so no hook
