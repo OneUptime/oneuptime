@@ -4,6 +4,7 @@
 use crate::live_data_source::{clickhouse_config_from_settings, LiveDataSourceExecutor};
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::not_served::NotServed;
+use crate::rule_run::RuleRuns;
 use crate::security_connections::SecurityConnections;
 use crate::status_page_subscribers::{LiveSubscriberNotifier, SubscriberMessageLimits};
 use crate::topology::{
@@ -4271,6 +4272,8 @@ pub struct PlatformDomainState {
     /// composed it; those routes then refuse as they did before they were
     /// served.
     pub hooked_service: Option<Arc<PgService>>,
+    /// What Run now applies a rule with; `None` where no server composed it, which then runs none.
+    pub rule_runs: Option<Arc<dyn RuleRuns>>,
     /// Reads a calendar drawn on the maintenance calendar at once (Read now on Calendar
     /// Settings), as the scheduled reads do; `None` without a PostgreSQL database.
     pub external_calendar_reader: Option<ExternalCalendarReader>,
@@ -4357,6 +4360,7 @@ impl PlatformDomainState {
             workspace_cache: Arc::clone(&workspace_cache) as Arc<dyn CacheBackend>,
             workspace_lock_cache: workspace_cache,
             hooked_service: None,
+            rule_runs: None,
             external_calendar_reader: None,
             security_connections: None,
             receiving_coverage,
@@ -4486,6 +4490,12 @@ impl PlatformDomainState {
     /// every table's hooks.
     pub fn with_hooked_service(mut self, service: Arc<PgService>) -> Self {
         self.hooked_service = Some(service);
+        self
+    }
+
+    /// Runs rules over the records there are already through `runs`.
+    pub fn with_rule_runs(mut self, runs: Arc<dyn RuleRuns>) -> Self {
+        self.rule_runs = Some(runs);
         self
     }
 

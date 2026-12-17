@@ -9,9 +9,9 @@ use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, SloChanges, WorkspaceAccount,
     WorkspaceChannelNameSource, WorkspaceChannelToSkip, WorkspaceChannelsCreated,
     WorkspaceEventType, WorkspaceInviteReason, WorkspaceMention, WorkspaceMessage,
-    WorkspaceMessageBlocks, WorkspaceMessageOfMany, WorkspaceMessaging, WorkspaceMessagingRelay,
-    WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel, WorkspaceType,
-    WorkspaceUpdateKind,
+    WorkspaceMessageBlocks, WorkspaceMessageOfMany, WorkspaceMessagesOfMany, WorkspaceMessaging,
+    WorkspaceMessagingRelay, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
+    WorkspaceType, WorkspaceUpdateKind,
 };
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -127,8 +127,13 @@ impl WorkspaceMessaging for Recording {
         vec![posted]
     }
 
-    async fn post_messages_together(&self, messages: &[WorkspaceMessageOfMany]) {
-        self.ask(format!("together {}", messages.len()));
+    async fn post_held_messages(&self, record: &WorkspaceRecord) -> Result<(), String> {
+        self.ask(format!("post what waits for {}", record.id));
+        Ok(())
+    }
+
+    async fn post_messages_together(&self, messages: &WorkspaceMessagesOfMany) {
+        self.ask(format!("together {}", messages.messages.len()));
     }
 
     async fn connected_workspaces(&self, project_id: &str) -> Vec<WorkspaceType> {
@@ -237,11 +242,17 @@ async fn a_relay_hands_every_call_to_the_engine_it_is_filled_with() -> TestResul
         (posted[0].message_id.as_str(), posted[0].team_id.as_deref()),
         ("m-1", Some("team"))
     );
+    assert_eq!(relay.post_held_messages(&record).await, Ok(()));
     relay
-        .post_messages_together(&[WorkspaceMessageOfMany {
-            message: message.clone(),
-            say_together_as: "declared".to_string(),
-        }])
+        .post_messages_together(&WorkspaceMessagesOfMany {
+            messages: vec![WorkspaceMessageOfMany {
+                message: message.clone(),
+                say_together_as: "declared".to_string(),
+                heading: "{count} incidents declared:".to_string(),
+                line: "Incident 7".to_string(),
+            }],
+            ..WorkspaceMessagesOfMany::default()
+        })
         .await;
     assert_eq!(
         relay.connected_workspaces(PROJECT).await,
@@ -280,6 +291,7 @@ async fn a_relay_hands_every_call_to_the_engine_it_is_filled_with() -> TestResul
             "now match incident-7",
             "not added incident-7 1",
             "post **Incident 7** was declared.",
+            "post what waits for incident-7",
             "together 1",
             "connected 11111111-1111-4111-8111-111111111111",
             "account user-1 Slack",
