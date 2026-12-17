@@ -126,10 +126,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Free disk space if the runner is short of it
+      # A runner starts with about 86 GB free, and this job fills it: every
+      # crate's tests, instrumented, with the datastores' files and the
+      # coverage the tests write. On 2026-12-17 run 50000380172 was out of
+      # space at test 9,407 of 11,342, so PostgreSQL could make no database
+      # and every test after it that needs one failed. So the cleanup always
+      # runs here.
+      - name: Free disk space
         uses: ./.github/actions/free-disk-space
         with:
-          min-free-gb: "70"
+          min-free-gb: "110"
           aggressive: "true"
 
       # The datastores every install runs (docker-compose.base.yml): PostgreSQL
@@ -229,6 +235,16 @@ jobs:
         run: |
           cargo llvm-cov clean --workspace
           cargo llvm-cov nextest --workspace --all-features --no-fail-fast --summary-only
+
+      # What the step above left of the disk, so that a run says how close it
+      # came before one runs out again.
+      - name: Disk space after the tests
+        if: ${{ !cancelled() }}
+        run: |
+          df -h /
+          du -sh rust/target/llvm-cov-target
+          find rust/target/llvm-cov-target -maxdepth 1 -name '*.profraw' -printf '%s\n' \
+            | awk '{ bytes += $1 } END { printf "%d coverage profiles: %.1f GB\n", NR, bytes / 1024 ^ 3 }'
 
       # The generated code the repository commits - the TypeScript SDK's
       # models in packages/SDK/src/generated - must be what the generator
