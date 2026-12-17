@@ -390,6 +390,7 @@ fn incident_event_type(name: &str) -> IncidentFeedEventType {
         "AlertLinked" => IncidentFeedEventType::ALERT_LINKED,
         "AlertUnlinked" => IncidentFeedEventType::ALERT_UNLINKED,
         "OnCallPolicy" => IncidentFeedEventType::ON_CALL_POLICY,
+        "PrivacyRuleExecuted" => IncidentFeedEventType::PRIVACY_RULE_EXECUTED,
         _ => IncidentFeedEventType::INCIDENT_UPDATED,
     }
 }
@@ -411,6 +412,7 @@ fn alert_event_type(name: &str) -> AlertFeedEventType {
         "LinkedToIncident" => AlertFeedEventType::LINKED_TO_INCIDENT,
         "UnlinkedFromIncident" => AlertFeedEventType::UNLINKED_FROM_INCIDENT,
         "OnCallPolicy" => AlertFeedEventType::ON_CALL_POLICY,
+        "PrivacyRuleExecuted" => AlertFeedEventType::PRIVACY_RULE_EXECUTED,
         _ => AlertFeedEventType::ALERT_UPDATED,
     }
 }
@@ -433,6 +435,7 @@ fn incident_episode_event_type(name: &str) -> IncidentEpisodeFeedEventType {
         "OwnerTeamAdded" => IncidentEpisodeFeedEventType::OWNER_TEAM_ADDED,
         "OwnerTeamRemoved" => IncidentEpisodeFeedEventType::OWNER_TEAM_REMOVED,
         "SeverityChanged" => IncidentEpisodeFeedEventType::SEVERITY_CHANGED,
+        "PrivacyRuleExecuted" => IncidentEpisodeFeedEventType::PRIVACY_RULE_EXECUTED,
         _ => IncidentEpisodeFeedEventType::EPISODE_UPDATED,
     }
 }
@@ -451,6 +454,7 @@ fn alert_episode_event_type(name: &str) -> AlertEpisodeFeedEventType {
         "OwnerTeamAdded" => AlertEpisodeFeedEventType::OWNER_TEAM_ADDED,
         "OwnerTeamRemoved" => AlertEpisodeFeedEventType::OWNER_TEAM_REMOVED,
         "SeverityChanged" => AlertEpisodeFeedEventType::SEVERITY_CHANGED,
+        "PrivacyRuleExecuted" => AlertEpisodeFeedEventType::PRIVACY_RULE_EXECUTED,
         _ => AlertEpisodeFeedEventType::EPISODE_UPDATED,
     }
 }

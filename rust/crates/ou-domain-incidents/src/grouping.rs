@@ -6,7 +6,8 @@ use crate::escalation::TriggeredRecordKind;
 use crate::record_locks::RecordLocks;
 use crate::record_on_call::schedule_on_call_policies_for_record;
 use crate::rules::{
-    advisory_lock_key, apply_label_rules, load_rule_subject, load_state_definitions, matches_rule,
+    advisory_lock_key, apply_label_rules, apply_privacy_rules, load_rule_subject,
+    load_state_definitions, matches_rule,
     LegacyRuleFilter, RuleRecordKind,
 };
 use crate::state::{
@@ -1718,11 +1719,20 @@ pub async fn group_record_in_postgres_with_options(
 
     tx.commit().await.map_err(pg_group_err)?;
 
-    // Post-commit: apply episode label rules & schedule on-call policies.
+    // Post-commit: the project's privacy rules first, then episode label rules & on-call
+    // policies (`IncidentEpisodeService.onCreateSuccess`).
     let ep_rule_kind = match kind {
         EpisodeKind::Incident => RuleRecordKind::IncidentEpisode,
         EpisodeKind::Alert => RuleRecordKind::AlertEpisode,
     };
+    if let Err(err) = apply_privacy_rules(pool, ep_rule_kind, project_id, new_episode_id).await {
+        tracing::error!(
+            project_id = %project_id,
+            episode_id = %new_episode_id,
+            error = %err,
+            "Applying privacy rules failed for newly grouped episode"
+        );
+    }
     if let Err(err) = apply_label_rules(pool, ep_rule_kind, project_id, new_episode_id).await {
         tracing::error!(
             project_id = %project_id,

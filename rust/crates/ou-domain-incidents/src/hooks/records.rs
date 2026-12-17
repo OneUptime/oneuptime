@@ -25,7 +25,8 @@ use crate::record_on_call::{
     schedule_on_call_policies_for_record,
 };
 use crate::rules::{
-    apply_label_rules, apply_owner_rules, apply_runbook_rules, evaluate_alert_incident_rules,
+    apply_label_rules, apply_owner_rules, apply_privacy_rules, apply_runbook_rules,
+    evaluate_alert_incident_rules,
     on_incident_state_changed_sla, recalculate_sla_for_incident, refresh_reminder_schedule,
     start_sla_for_incident, AlertIncidentRuleResult, ReminderRecordKind, RuleRecordKind,
 };
@@ -56,6 +57,52 @@ use std::collections::HashSet;
 use std::fmt::Display;
 use std::sync::Arc;
 use uuid::Uuid;
+
+/// Runs the project's privacy rules on a record just created (`apply_privacy_rules`): when one
+/// matches, the record is private in the database and in `created`, and its feed says which rule
+/// made it so. A failure is logged and the create goes on, as Node's did.
+pub(crate) async fn apply_privacy_rules_on_create(
+    ctx: HookContext<'_>,
+    pool: Option<&PgPool>,
+    (feed_kind, rule_kind): (FeedRecordKind, RuleRecordKind),
+    created: &mut PgRow,
+    props: &InteractionProps,
+) {
+    let record_id = id_of(created, "_id");
+    let project_id = id_of(created, "projectId");
+    let (Some(pool), Ok(project_uuid), Ok(record_uuid)) = (
+        pool,
+        Uuid::parse_str(&project_id),
+        Uuid::parse_str(&record_id),
+    ) else {
+        return;
+    };
+    match apply_privacy_rules(pool, rule_kind, project_uuid, record_uuid).await {
+        Ok(applied) => {
+            if let Some(markdown) = applied.feed_markdown {
+                created.insert("isPrivate".to_string(), Value::Bool(true));
+                feeds::write_feed_entry(
+                    ctx.service,
+                    feed_kind,
+                    &project_id,
+                    &record_id,
+                    "PrivacyRuleExecuted",
+                    markdown,
+                    None,
+                    Some(RED_500.to_string()),
+                    props,
+                )
+                .await;
+            }
+        }
+        Err(error) => tracing::error!(
+            %project_id,
+            %record_id,
+            error = %error,
+            "Applying privacy rules failed in onCreateSuccess"
+        ),
+    }
+}
 
 /// Registers the hooks of incidents', alerts', and episodes' records and of their state timelines.
 pub(super) fn register(
@@ -931,12 +978,31 @@ impl ModelHooks for RecordHooks {
         &self,
         ctx: HookContext<'_>,
         on_create: &mut OnCreate,
-        created: PgRow,
+        mut created: PgRow,
     ) -> Result<PgRow, DbError> {
         let names = self.record.names();
         let create_by = &on_create.create_by;
         let record_id = id_of(&created, "_id");
         let project_id = id_of(&created, "projectId");
+        // The project's privacy rules first, before anything is posted or sent about the record,
+        // so all that follows sees it private (`IncidentPrivacyRuleEngineService`,
+        // `AlertPrivacyRuleEngineService`).
+        let feed_kind = match self.record {
+            Record::Incident => FeedRecordKind::Incident,
+            Record::Alert => FeedRecordKind::Alert,
+        };
+        let rule_kind = match self.record {
+            Record::Incident => RuleRecordKind::Incident,
+            Record::Alert => RuleRecordKind::Alert,
+        };
+        apply_privacy_rules_on_create(
+            ctx,
+            self.postgres.as_ref(),
+            (feed_kind, rule_kind),
+            &mut created,
+            &create_by.props,
+        )
+        .await;
         let first_state = first_state(ctx, self.record, &created, &create_by.props).await;
         or_logged(
             first_state,
@@ -3453,12 +3519,30 @@ impl ModelHooks for EpisodeHooks {
         &self,
         ctx: HookContext<'_>,
         on_create: &mut OnCreate,
-        created: PgRow,
+        mut created: PgRow,
     ) -> Result<PgRow, DbError> {
         let names = self.episode.names();
         let create_by = &on_create.create_by;
         let record_id = id_of(&created, "_id");
         let project_id = id_of(&created, "projectId");
+
+        // The project's privacy rules first (`IncidentEpisodePrivacyRuleEngineService`,
+        // `AlertEpisodePrivacyRuleEngineService`).
+        let kinds = match self.episode {
+            EpisodeRecord::Incident => (
+                FeedRecordKind::IncidentEpisode,
+                RuleRecordKind::IncidentEpisode,
+            ),
+            EpisodeRecord::Alert => (FeedRecordKind::AlertEpisode, RuleRecordKind::AlertEpisode),
+        };
+        apply_privacy_rules_on_create(
+            ctx,
+            self.postgres.as_ref(),
+            kinds,
+            &mut created,
+            &create_by.props,
+        )
+        .await;
 
         let first_tl = episode_first_state(ctx, self.episode, &created, &create_by.props).await;
         or_logged(
