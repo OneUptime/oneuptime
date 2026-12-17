@@ -7,12 +7,12 @@ mod support;
 
 use axum::http::StatusCode;
 use axum::Router;
-use ou_db_pg::testing::TestPgDatabase;
 use ou_db_pg::{InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::messaging_push::WhatsAppClient;
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::whatsapp_templates::WHATSAPP_TEMPLATES;
 use ou_schema_ir::find_pg_table;
+use ou_testkit::TestPgDatabase;
 use router_support::{
     get_with_headers, post_json_with_headers, router, Reply, TestAuthFixture, TestResult,
 };
