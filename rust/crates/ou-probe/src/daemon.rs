@@ -37,6 +37,7 @@ use crate::network_device::{
     DIAGNOSTIC_CONCURRENCY, NETWORK_DEVICE_DIAGNOSTIC_CLAIM_LIMIT,
 };
 use crate::pending_work::{AnswerDueHint, ProbePendingWorkFeature, ProbePendingWorkGate};
+use crate::receivers::flow_address_namer::FlowAddressNamer;
 use crate::receivers::netflow::NetFlowReceiver;
 use crate::receivers::snmp_trap::{parse_v3_users_from_receiver_response, SnmpTrapReceiver};
 use crate::receivers::syslog::SyslogReceiver;
@@ -1839,6 +1840,11 @@ impl ProbeDaemon {
         }
 
         if self.config.netflow_receiver_enabled {
+            // One for every port: the limits are the probe's, not a port's.
+            let namer = FlowAddressNamer::new(self.config.flow_names.clone());
+            if let Some(lookups) = self.config.flow_names.describe() {
+                tracing::info!("{lookups}");
+            }
             for port in self.config.netflow_listening_ports() {
                 let bind_addr = format!("{}:{port}", self.config.bind_host);
                 match UdpSocket::bind(&bind_addr).await {
@@ -1846,6 +1852,7 @@ impl ProbeDaemon {
                         let recv = NetFlowReceiver::new(
                             self.client.clone(),
                             self.config.netflow_rate_limit_per_minute,
+                            Arc::clone(&namer),
                         );
                         let sig = shutdown.clone();
                         tasks.spawn(async move {
