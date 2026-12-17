@@ -364,12 +364,12 @@ struct ResolvedRepository {
 }
 
 /// A repository AI can work in, as resolution reads it (`ResolvableRepository`).
-#[derive(Debug, Clone)]
-struct ResolvableRepository {
-    id: Uuid,
-    name: String,
-    organization_name: String,
-    repository_name: String,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvableRepository {
+    pub(crate) id: Uuid,
+    pub(crate) name: String,
+    pub(crate) organization_name: String,
+    pub(crate) repository_name: String,
 }
 
 impl CodeFixReadiness {
@@ -762,48 +762,39 @@ impl CodeFixReadiness {
         &self,
         project_id: Uuid,
     ) -> Result<Vec<ResolvableRepository>, DbError> {
-        let rows = sqlx::query(
-            r#"SELECT "_id", "name", "organizationName", "repositoryName"
-               FROM "CodeRepository"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               ORDER BY "_id" ASC"#,
-        )
-        .bind(project_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(failed)?;
-        let repositories = rows
-            .iter()
-            .map(|row| {
-                let text = |column: &str| {
-                    row.try_get::<Option<String>, _>(column)
-                        .map(Option::unwrap_or_default)
-                };
-                Ok(ResolvableRepository {
-                    id: row.try_get("_id")?,
-                    name: text("name")?,
-                    organization_name: text("organizationName")?,
-                    repository_name: text("repositoryName")?,
-                })
-            })
-            .collect::<Result<Vec<_>, sqlx::Error>>()
-            .map_err(failed)?;
-        if repositories.is_empty() {
-            return Ok(repositories);
+        resolvable_repositories(&self.db, &self.pool, project_id).await
+    }
+
+    /// [`Self::resolvable_repositories`], for the fixes a person asks for outside Code.
+    pub(crate) async fn resolvable(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Vec<ResolvableRepository>, DbError> {
+        self.resolvable_repositories(project_id).await
+    }
+
+    /// The repository a new fix resolves to (`CodeRepositoryService.resolveRepositoryForException`
+    /// with an allowance): of the repositories AI can work in that `allowance` lets the fix
+    /// use, the one its stack trace's files are in, else the one named like the service, else
+    /// the only one. None when nothing resolves.
+    pub(crate) async fn resolve_for_run(
+        &self,
+        project_id: Uuid,
+        stack_trace: Option<&str>,
+        service_name: Option<&str>,
+        allowance: &ou_code_host::allowance::CodeRepositoryAllowance,
+    ) -> Result<Option<Uuid>, DbError> {
+        let resolvable = crate::code_fix::start_gate::keep_allowed(
+            allowance,
+            self.resolvable_repositories(project_id).await?,
+        );
+        if resolvable.is_empty() {
+            return Ok(None);
         }
-        let ids: Vec<Uuid> = repositories
-            .iter()
-            .map(|repository| repository.id)
-            .collect();
-        let summaries = connection_summaries(&self.db, project_id, &ids).await?;
-        Ok(repositories
-            .into_iter()
-            .filter(|repository| {
-                summaries
-                    .get(&repository.id)
-                    .is_some_and(|summary| summary.state == ConnectionState::Connected)
-            })
-            .collect())
+        let (found, _) = self
+            .repository_of_trace(project_id, stack_trace, &resolvable)
+            .await?;
+        Ok(found.or_else(|| resolve_by_name(service_name, &resolvable)))
     }
 
     /// What the agent check reads of the repository an exception resolved to.
@@ -834,6 +825,67 @@ impl CodeFixReadiness {
         .transpose()
         .map_err(failed)
     }
+}
+
+/// `CodeRepositoryService.getResolvableRepositories`: every repository of the project AI can
+/// work in - one whose GitHub installation the project owns, or whose connection is the
+/// project's and was not refused - by id, read as OneUptime itself.
+pub(crate) async fn resolvable_repositories(
+    db: &PgService,
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Vec<ResolvableRepository>, DbError> {
+    let rows = sqlx::query(
+        r#"SELECT "_id", "name", "organizationName", "repositoryName"
+           FROM "CodeRepository"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "_id" ASC"#,
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(failed)?;
+    let repositories = rows
+        .iter()
+        .map(|row| {
+            let text = |column: &str| {
+                row.try_get::<Option<String>, _>(column)
+                    .map(Option::unwrap_or_default)
+            };
+            Ok(ResolvableRepository {
+                id: row.try_get("_id")?,
+                name: text("name")?,
+                organization_name: text("organizationName")?,
+                repository_name: text("repositoryName")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()
+        .map_err(failed)?;
+    if repositories.is_empty() {
+        return Ok(repositories);
+    }
+    let ids: Vec<Uuid> = repositories
+        .iter()
+        .map(|repository| repository.id)
+        .collect();
+    let summaries = connection_summaries(db, project_id, &ids).await?;
+    Ok(repositories
+        .into_iter()
+        .filter(|repository| {
+            summaries
+                .get(&repository.id)
+                .is_some_and(|summary| summary.state == ConnectionState::Connected)
+        })
+        .collect())
+}
+
+/// The repository named like the service among `repositories`, else the only one there is
+/// (`resolveWithoutStackTrace`).
+pub(crate) fn resolve_by_name(
+    service_name: Option<&str>,
+    repositories: &[ResolvableRepository],
+) -> Option<Uuid> {
+    resolve_without_stack_trace(service_name, repositories).map(|resolved| resolved.id)
 }
 
 /// `resolveWithoutStackTrace`: the one repository whose name is the service's, else the
