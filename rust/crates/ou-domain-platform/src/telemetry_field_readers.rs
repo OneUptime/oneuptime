@@ -811,21 +811,65 @@ impl ReadersOfKind {
     }
 }
 
-/// A record as a reader of what is asked about (`asReader`): the fields of the queries the change
-/// reaches, the first few, each once - or `None` when it reaches none of them.
+/// What a caller asks of the records (`ReaderQuestion`): of each field they read (a scrub rule),
+/// or of each query they keep records by (a drop filter, which takes whole records rather than a
+/// field of them).
+#[derive(Clone, Copy)]
+pub enum ReaderQuestion<'a> {
+    /// Whether the change takes away what a field reference reads.
+    Field(&'a (dyn Fn(&FieldReference) -> bool + Sync)),
+    /// Whether the change takes records a query keeps.
+    Query(&'a (dyn Fn(&ReadQuery) -> bool + Sync)),
+}
+
+/// What of a record reads what is asked about (`readingOfPart`): the fields it reads that the
+/// change takes, or every field of the queries whose records it takes. `None` when nothing of it
+/// does; none when a query the change reaches reads no field (a monitor counting every log of a
+/// service).
+fn reading_of<'r>(
+    references: &'r [FieldReference],
+    queries: &'r [ReadQuery],
+    question: ReaderQuestion<'_>,
+) -> Option<Vec<&'r FieldReference>> {
+    let reading: Vec<&FieldReference> = match question {
+        ReaderQuestion::Field(reads) => {
+            let reading: Vec<&FieldReference> = references
+                .iter()
+                .filter(|reference| reads(reference))
+                .collect();
+            if reading.is_empty() {
+                return None;
+            }
+            reading
+        }
+        ReaderQuestion::Query(reaches) => {
+            let reached: Vec<&ReadQuery> = queries.iter().filter(|query| reaches(query)).collect();
+            if reached.is_empty() {
+                return None;
+            }
+            reached
+                .into_iter()
+                .flat_map(|query| &query.references)
+                .collect()
+        }
+    };
+    Some(reading)
+}
+
+/// A record as a reader of what is asked about (`asReader`): what of it reads what the change
+/// takes, the first few, each once - or `None` when nothing of it does. `references` are every
+/// field the record reads, `queries` the queries it keeps records by.
 fn as_reader(
     id: String,
     name: String,
+    references: &[FieldReference],
     queries: &[ReadQuery],
-    reaches: &dyn Fn(&ReadQuery) -> bool,
+    question: ReaderQuestion<'_>,
 ) -> Option<Reader> {
-    let reached: Vec<&ReadQuery> = queries.iter().filter(|query| reaches(query)).collect();
-    if reached.is_empty() {
-        return None;
-    }
+    let reading = reading_of(references, queries, question)?;
     let mut seen: HashSet<String> = HashSet::new();
     let mut reads: Vec<FieldRead> = Vec::new();
-    for reference in reached.iter().flat_map(|query| &query.references) {
+    for reference in reading {
         let read = FieldRead {
             part: reference.part,
             key: reference.key.clone(),
@@ -941,7 +985,7 @@ pub async fn monitor_readers(
     service: &PgService,
     props: &InteractionProps,
     project_id: &str,
-    reaches: &(dyn Fn(&ReadQuery) -> bool + Sync),
+    question: ReaderQuestion<'_>,
 ) -> ReadersOfKind {
     let Some(table) = find_table("Monitor") else {
         return ReadersOfKind::unchecked();
@@ -978,7 +1022,13 @@ pub async fn monitor_readers(
                 .to_string();
             let queries =
                 find_monitor_telemetry_queries(monitor.get("monitorSteps").unwrap_or(&Value::Null));
-            as_reader(id, name, &queries, reaches)
+            // Every field its steps read: the references of each of its queries, in order
+            // (`findMonitorFieldReferences`).
+            let references: Vec<FieldReference> = queries
+                .iter()
+                .flat_map(|query| query.references.iter().cloned())
+                .collect();
+            as_reader(id, name, &references, &queries, question)
         })
         .collect();
     named_or_counted(service, props, project_id, "Monitor", found).await
@@ -1110,7 +1160,7 @@ pub async fn slo_readers(
     service: &PgService,
     props: &InteractionProps,
     project_id: &str,
-    reaches: &(dyn Fn(&ReadQuery) -> bool + Sync),
+    question: ReaderQuestion<'_>,
 ) -> ReadersOfKind {
     let Ok(project) = Uuid::try_parse(project_id) else {
         return ReadersOfKind::unchecked();
@@ -1148,8 +1198,9 @@ pub async fn slo_readers(
             as_reader(
                 id.to_lowercase(),
                 name.unwrap_or_default(),
+                &slo_field_references(&slo),
                 &slo_telemetry_queries(&slo),
-                reaches,
+                question,
             )
         })
         .collect();
@@ -1370,13 +1421,42 @@ mod tests {
                 "body": "x",
             }),
         ));
-        let reader = as_reader("id".to_string(), "Mine".to_string(), &queries, &|_| true);
-        let reads = reader.map(|reader| reader.reads).unwrap_or_default();
+        let references: Vec<FieldReference> = queries
+            .iter()
+            .flat_map(|query| query.references.iter().cloned())
+            .collect();
+        let ask = |question: ReaderQuestion<'_>| {
+            as_reader(
+                "id".to_string(),
+                "Mine".to_string(),
+                &references,
+                &queries,
+                question,
+            )
+        };
+        let every_query = |_: &ReadQuery| true;
+        let reads = ask(ReaderQuestion::Query(&every_query))
+            .map(|reader| reader.reads)
+            .unwrap_or_default();
         assert_eq!(reads.len(), MAX_READS_PER_READER);
         assert_eq!(
             serde_json::to_value(&reads[0]).ok(),
             Some(json!({ "part": "attributes", "key": "A", "use": "filter" }))
         );
-        assert!(as_reader("id".to_string(), String::new(), &queries, &|_| false).is_none());
+        let no_query = |_: &ReadQuery| false;
+        assert!(ask(ReaderQuestion::Query(&no_query)).is_none());
+
+        // Asked of fields, only the fields the change takes are said.
+        let of_b = |reference: &FieldReference| reference.key.as_deref() == Some("b");
+        assert_eq!(
+            ask(ReaderQuestion::Field(&of_b)).map(|reader| reader.reads),
+            Some(vec![FieldRead {
+                part: FieldPart::Attributes,
+                key: Some("b".to_string()),
+                field_use: FieldUse::Filter,
+            }])
+        );
+        let no_field = |_: &FieldReference| false;
+        assert!(ask(ReaderQuestion::Field(&no_field)).is_none());
     }
 }
