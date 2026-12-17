@@ -22,7 +22,7 @@ use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{
     CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgHookRegistry, PgService,
-    PgServiceConfig, SqlxPgExecutor,
+    PgServiceConfig, SqlxPgExecutor, UserPermission,
 };
 use ou_mcp::{
     build_router, ApiKeyVerifier, AuthorizeParams, CimdResolver, ClientMetadata, LiveAccessChecker,
@@ -35,7 +35,6 @@ use ou_mcp::{
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -158,7 +157,7 @@ async fn pg_mcp_backend_executes_crud_with_tenant_isolation_and_read_only_guards
         is_oauth: true,
         mcp_client_id: Some("client-1".to_owned()),
         mcp_client_name: Some("Test Client".to_owned()),
-        permissions: BTreeSet::from(["ProjectOwner".to_owned()]),
+        permissions: vec![UserPermission::allow("ProjectOwner")],
         can_write: true,
         ..ToolExecutionContext::default()
     };
@@ -258,7 +257,7 @@ async fn pg_mcp_backend_executes_crud_with_tenant_isolation_and_read_only_guards
     let ctx_b = ToolExecutionContext {
         project_id: Some(project_b.to_string()),
         mcp_client_name: Some("Project B Key".to_owned()),
-        permissions: BTreeSet::from(["ProjectOwner".to_owned()]),
+        permissions: vec![UserPermission::allow("ProjectOwner")],
         can_write: true,
         ..ToolExecutionContext::default()
     };
@@ -354,7 +353,10 @@ async fn pg_api_key_verifier_live_access_and_project_directory_match_pg_state() 
         Some(project_id.to_string().as_str())
     );
     assert_eq!(verified.key_name, "CI MCP Key");
-    assert!(verified.permissions.contains("ReadIncident"));
+    assert!(verified
+        .permissions
+        .iter()
+        .any(|row| row.is_allow_row() && row.permission == "ReadIncident"));
     assert!(!verified.is_master_admin);
     assert!(verifier.verify_api_key("not-a-uuid").await.is_none());
     assert!(verifier
@@ -383,7 +385,10 @@ async fn pg_api_key_verifier_live_access_and_project_directory_match_pg_state() 
         .ok_or("expected live access")?;
     assert!(access.allows_mcp());
     assert_eq!(access.user_email, "ops@acme.test");
-    assert!(access.permissions.iter().any(|p| p == "ProjectOwner"));
+    assert!(access
+        .permissions
+        .iter()
+        .any(|row| row.is_allow_row() && row.permission == "ProjectOwner"));
 
     // Non-member of other_project -> allows_mcp() == false
     let non_member = live
@@ -825,7 +830,7 @@ async fn pg_mcp_backend_updates_from_top_level_fields_and_hands_owners_to_the_cr
         project_id: Some(project_id.to_string()),
         user_id: Some(user_id.to_string()),
         is_oauth: true,
-        permissions: BTreeSet::from(["ProjectOwner".to_owned()]),
+        permissions: vec![UserPermission::allow("ProjectOwner")],
         can_write: true,
         ..ToolExecutionContext::default()
     };
@@ -1089,7 +1094,7 @@ async fn pg_mcp_workflow_tools_write_what_the_dashboard_writes() -> TestResult {
         project_id: Some(project_id.to_string()),
         user_id: Some(user_id.to_string()),
         is_oauth: true,
-        permissions: BTreeSet::from(["ProjectOwner".to_owned()]),
+        permissions: vec![UserPermission::allow("ProjectOwner")],
         can_write: true,
         ..ToolExecutionContext::default()
     };
@@ -1508,5 +1513,210 @@ async fn pg_mcp_public_status_page_tools_read_the_pages_own_routes() -> TestResu
     )
     .await?
     .is_err());
+    Ok(())
+}
+
+/// One permission an API key is given: its name, the label it is limited to, and whether it is a
+/// block.
+type KeyGrant<'a> = (&'a str, Option<&'a str>, bool);
+
+/// An API key of `project` that holds `grants`: what it is sent as.
+async fn seed_api_key(
+    pool: &PgPool,
+    project: Uuid,
+    grants: &[KeyGrant<'_>],
+) -> Result<String, sqlx::Error> {
+    let (key, secret) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "ApiKey" (_id, version, "projectId", name, slug, "apiKey", "expiresAt")
+           VALUES ($1, 1, $2, 'Deploys', $1::text, $3, now() + interval '1 day')"#,
+    )
+    .bind(key)
+    .bind(project)
+    .bind(secret)
+    .execute(pool)
+    .await?;
+    for (permission, label, is_block) in grants {
+        let grant = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "ApiKeyPermission"
+                 (_id, version, "projectId", "apiKeyId", permission, "isBlockPermission", scope)
+               VALUES ($1, 1, $2, $3, $4, $5, CASE WHEN $6::uuid IS NULL THEN 'All' ELSE 'Labels' END)"#,
+        )
+        .bind(grant)
+        .bind(project)
+        .bind(key)
+        .bind(permission)
+        .bind(is_block)
+        .bind(label.and_then(|label| Uuid::parse_str(label).ok()))
+        .execute(pool)
+        .await?;
+        if let Some(label) = label {
+            sqlx::query(
+                r#"INSERT INTO "ApiKeyPermissionLabel" ("apiKeyPermissionId", "labelId")
+                   VALUES ($1, $2::uuid)"#,
+            )
+            .bind(grant)
+            .bind(label)
+            .execute(pool)
+            .await?;
+        }
+    }
+    Ok(secret.to_string())
+}
+
+/// What `key` is answered when it calls `tool` over `POST /mcp`.
+async fn call_tool(
+    app: &axum::Router,
+    key: &str,
+    tool: &str,
+    arguments: Value,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let call = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": tool, "arguments": arguments }
+    });
+    let request = Request::builder()
+        .method("POST")
+        .uri("/mcp")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json")
+        .header(HEADER_X_API_KEY, key)
+        .body(Body::from(call.to_string()))?;
+    let answer = app.clone().oneshot(request).await?;
+    assert_eq!(answer.status(), StatusCode::OK);
+    let answer: Value = serde_json::from_slice(&answer.into_body().collect().await?.to_bytes())?;
+    Ok(answer["result"].clone())
+}
+
+/// The names of the on-call policies `key` is listed over MCP.
+async fn policies_listed(
+    app: &axum::Router,
+    key: &str,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let answer = call_tool(app, key, "list_on_call_policies", json!({})).await?;
+    let rows = answer["structuredContent"]["data"]
+        .as_array()
+        .ok_or_else(|| format!("no list in {answer}"))?;
+    let mut names: Vec<String> = rows
+        .iter()
+        .filter_map(|row| row["name"].as_str().map(str::to_owned))
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+/// An API key reaches over MCP the records it reaches on the API: those its labels select, and
+/// none a block takes away.
+#[tokio::test]
+async fn pg_an_api_keys_labels_and_blocks_hold_over_mcp() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project, _, _) =
+        seed_project_and_user(&pool, "Labels Co", "labels-co", "dev@labels.test").await?;
+    let payments = Uuid::new_v4();
+    sqlx::query(
+        r##"INSERT INTO "Label" (_id, version, "projectId", name, slug, color)
+            VALUES ($1, 1, $2, 'Payments', 'payments', '#000000')"##,
+    )
+    .bind(payments)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    let (paying, platform) = (Uuid::new_v4(), Uuid::new_v4());
+    for (policy, name) in [(paying, "Payments on call"), (platform, "Platform on call")] {
+        sqlx::query(
+            r#"INSERT INTO "OnCallDutyPolicy" (_id, version, "projectId", name, slug)
+               VALUES ($1, 1, $2, $3, $1::text)"#,
+        )
+        .bind(policy)
+        .bind(project)
+        .bind(name)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyLabel" ("onCallDutyPolicyId", "labelId") VALUES ($1, $2)"#,
+    )
+    .bind(paying)
+    .bind(payments)
+    .execute(&pool)
+    .await?;
+
+    let resolver: Arc<dyn AuthResolver> = Arc::new(PgAuthResolver::with_signing_key(
+        pool.clone(),
+        PgAuthSettings::default(),
+        "mcp-test-signing-key".to_owned(),
+    ));
+    let config = McpOAuthConfig::new("https", "oneuptime.test", "mcp-test-signing-key");
+    let base = McpState::new(config, WritePolicy::default());
+    let app = build_router(Arc::new(McpState::with_components(
+        Arc::clone(&base.catalog),
+        Arc::clone(&base.oauth),
+        WritePolicy::default(),
+        Arc::new(PgMcpBackend::with_auth_resolver(
+            test_pg_service(&pool),
+            Arc::clone(&resolver),
+        )),
+        Arc::new(PgApiKeyVerifier::new(resolver)),
+    )));
+    let label = payments.to_string();
+    let name_of = |policy: Uuid| {
+        sqlx::query_scalar::<_, String>(r#"SELECT name FROM "OnCallDutyPolicy" WHERE _id = $1"#)
+            .bind(policy)
+            .fetch_one(&pool)
+    };
+
+    // A key for the Payments label: it lists, counts, reads and changes what carries it alone.
+    let limited = seed_api_key(
+        &pool,
+        project,
+        &[
+            ("ReadProjectOnCallDutyPolicy", Some(&label), false),
+            ("EditProjectOnCallDutyPolicy", Some(&label), false),
+        ],
+    )
+    .await?;
+    assert_eq!(policies_listed(&app, &limited).await?, ["Payments on call"]);
+    let counted = call_tool(&app, &limited, "count_on_call_policies", json!({})).await?;
+    assert_eq!(counted["structuredContent"]["count"], 1, "{counted}");
+    let refused = call_tool(
+        &app,
+        &limited,
+        "get_on_call_policy",
+        json!({ "id": platform }),
+    )
+    .await?;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(!refused.to_string().contains("Platform on call"));
+    let rename = |policy: Uuid| json!({ "id": policy, "data": { "name": "Renamed" } });
+    let refused = call_tool(&app, &limited, "update_on_call_policy", rename(platform)).await?;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert_eq!(name_of(platform).await?, "Platform on call");
+    let renamed = call_tool(&app, &limited, "update_on_call_policy", rename(paying)).await?;
+    assert_ne!(renamed["isError"], true, "{renamed}");
+    assert_eq!(name_of(paying).await?, "Renamed");
+
+    // A key for the whole project, less what carries the label.
+    let blocked = seed_api_key(
+        &pool,
+        project,
+        &[
+            ("ProjectMember", None, false),
+            ("ReadProjectOnCallDutyPolicy", Some(&label), true),
+        ],
+    )
+    .await?;
+    assert_eq!(policies_listed(&app, &blocked).await?, ["Platform on call"]);
+
+    // And one for all of it.
+    let whole = seed_api_key(&pool, project, &[("ProjectMember", None, false)]).await?;
+    assert_eq!(
+        policies_listed(&app, &whole).await?,
+        ["Platform on call", "Renamed"]
+    );
     Ok(())
 }

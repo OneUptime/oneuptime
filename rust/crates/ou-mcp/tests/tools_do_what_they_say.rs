@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
 use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_db_pg::UserPermission;
 use ou_mcp::*;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
@@ -513,7 +514,7 @@ async fn a_backend_never_answers_ok_for_a_tool_it_cannot_run() -> TestResult {
     tool.name = "invite_people".to_string();
     let ctx = ToolExecutionContext {
         project_id: Some(PROJECT.to_string()),
-        permissions: BTreeSet::from(["ProjectOwner".to_string()]),
+        permissions: vec![UserPermission::allow("ProjectOwner")],
         can_write: true,
         ..ToolExecutionContext::default()
     };
@@ -546,7 +547,7 @@ fn state() -> (Arc<McpState>, Arc<InMemoryMcpBackend>) {
         ApiKeyIdentity {
             project_id: Some(PROJECT.to_string()),
             key_name: "RW Key".to_string(),
-            permissions: BTreeSet::from(["ProjectOwner".to_string()]),
+            permissions: vec![UserPermission::allow("ProjectOwner")],
             can_write: true,
             is_master_admin: false,
         },
