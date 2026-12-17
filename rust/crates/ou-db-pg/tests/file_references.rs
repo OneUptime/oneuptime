@@ -49,10 +49,8 @@ fn assert_refused<T: std::fmt::Debug>(result: Result<T, DbError>, expected: &str
     }
 }
 
-async fn seeded() -> Result<
-    Option<(ou_testkit::TestPgDatabase, PgPool, PgService)>,
-    Box<dyn std::error::Error>,
-> {
+async fn seeded(
+) -> Result<Option<(ou_testkit::TestPgDatabase, PgPool, PgService)>, Box<dyn std::error::Error>> {
     let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(None);
     };
@@ -169,9 +167,15 @@ async fn a_note_attaches_only_its_projects_files() -> TestResult {
     assert_refused(created, ATTACHMENTS_REFUSED)?;
 
     let created = service
-        .create(announcements, announced(json!([{ "_id": OURS }])), &root, vec![])
+        .create(
+            announcements,
+            announced(json!([{ "_id": OURS }])),
+            &root,
+            vec![],
+        )
         .await?;
     let id = created
+        .record
         .get("_id")
         .and_then(Value::as_str)
         .and_then(|id| Uuid::parse_str(id).ok())

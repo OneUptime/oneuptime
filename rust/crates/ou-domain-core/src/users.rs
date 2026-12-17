@@ -11,7 +11,7 @@ use crate::reauthentication::{
 use crate::sign_in_clearing;
 use crate::state::{
     CoreDomainState, CustomNotificationChannelRecord, NotificationChannelRecord, PushDeviceRecord,
-    UserRecord, UserWebAuthnCredential, VerificationChannelKind,
+    StoredFileRecord, UserRecord, UserWebAuthnCredential, VerificationChannelKind,
 };
 use crate::{
     assert_authenticated_project_member, assert_authenticated_user, assert_credential_can_write,

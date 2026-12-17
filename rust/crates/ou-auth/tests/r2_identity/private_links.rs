@@ -608,13 +608,15 @@ async fn a_sign_in_page_answers_the_addresses_its_page_is_open_to() -> TestResul
                 ))
         };
         for name in ["login", "forgot-password", "sign-in-methods"] {
-            let (status, _, answer) = app.send(ask(name, "198.51.100.42")?).await?;
+            let (status, _, bytes) = app.send(ask(name, "198.51.100.42")?).await?;
+            let answer: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
             assert_eq!(
                 (status, answer),
                 (StatusCode::FORBIDDEN, message(blocked)),
                 "{kind:?} {name}"
             );
-            let (status, _, answer) = app.send(ask(name, "203.0.113.9")?).await?;
+            let (status, _, bytes) = app.send(ask(name, "203.0.113.9")?).await?;
+            let answer = String::from_utf8_lossy(&bytes);
             assert_eq!(status, StatusCode::OK, "{kind:?} {name} {answer}");
         }
         // Nobody was mailed from the address that was refused.
@@ -649,7 +651,11 @@ fn set_cookies(headers: &HeaderMap) -> Vec<String> {
 async fn a_sign_out_that_ends_nothing_says_so() -> TestResult {
     let app = App::new()?;
     for (kind, resource_id, public_url) in [
-        (PrivateResourceKind::StatusPage, STATUS_PAGE, STATUS_PAGE_URL),
+        (
+            PrivateResourceKind::StatusPage,
+            STATUS_PAGE,
+            STATUS_PAGE_URL,
+        ),
         (PrivateResourceKind::Dashboard, DASHBOARD, DASHBOARD_URL),
         (PrivateResourceKind::Form, FORM, FORM_URL),
     ] {

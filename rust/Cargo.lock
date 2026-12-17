@@ -2901,6 +2901,7 @@ dependencies = [
  "ou-frontend-host",
  "ou-http-kit",
  "ou-schema-ir",
+ "ou-security",
  "ou-testkit",
  "parking_lot",
  "percent-encoding",
