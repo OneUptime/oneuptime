@@ -112,9 +112,9 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
         ..PgServiceConfig::default()
     };
     // The project's Slack, where Olga connected her account.
-    let channels = Arc::new(RecordedChannels {
-        connected: vec![WorkspaceType::Slack],
-        accounts: vec![(
+    let channels = Arc::new(RecordedChannels::connected_to(
+        vec![WorkspaceType::Slack],
+        vec![(
             OWNER.to_string(),
             WorkspaceType::Slack,
             WorkspaceAccount {
@@ -123,8 +123,7 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
                 connected_as: None,
             },
         )],
-        ..RecordedChannels::default()
-    });
+    ));
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         service_config.clone(),
