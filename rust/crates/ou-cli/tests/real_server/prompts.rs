@@ -62,8 +62,10 @@ async fn delete_in_a_script_needs_force() -> TestResult {
         .cli(&["incident", "delete", INCIDENT_2, "--yes", "--json"])
         .await;
     assert_eq!(out.exit_code, CliExitCode::Success, "{out:?}");
-    let answer: Value = serde_json::from_str(&out.stdout)?;
-    assert_eq!(answer["deleted"], Value::Bool(true));
+    assert_eq!(
+        out.stdout,
+        format!("{{\n  \"_id\": \"{INCIDENT_2}\",\n  \"deleted\": true\n}}")
+    );
     assert!(server.texts(LIVE_INCIDENT, INCIDENT_2).await?.is_empty());
     Ok(())
 }
