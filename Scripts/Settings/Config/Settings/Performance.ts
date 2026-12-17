@@ -29,6 +29,8 @@ const PerformanceSettings: SettingGroupDefinition = {
     {
       name: "NETWORK_DEVICE_POLL_FETCH_LIMIT",
       type: SettingType.Integer,
+      defaultValue: "250",
+      min: 1,
       helm: "app.networkDevicePollFetchLimit",
       template: {
         value: "",
@@ -564,11 +566,17 @@ const PerformanceSettings: SettingGroupDefinition = {
     },
     {
       name: "CACHE_GENERATIONS_SHARED_READ_TTL_MS",
-      type: SettingType.String,
+      type: SettingType.Duration,
+      description:
+        "How long a server process goes by a cache generation it read from Valkey before it reads it again: how soon it sees a change another process made to an ingestion key or an API key's permissions.",
+      defaultValue: "1000",
+      min: 100,
     },
     {
       name: "GRPC_MAX_CONCURRENT_STREAMS",
       type: SettingType.Integer,
+      description:
+        "The HTTP/2 streams one OTLP/gRPC connection may have open at once.",
       defaultValue: "256",
       min: 1,
     },
@@ -590,7 +598,11 @@ const PerformanceSettings: SettingGroupDefinition = {
     },
     {
       name: "PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS",
-      type: SettingType.String,
+      type: SettingType.Duration,
+      description:
+        "How long a product analytics batch id is remembered, so a batch a recorder sends again in that time is stored once.",
+      defaultValue: "600",
+      min: 1,
     },
     {
       name: "RUNBOOK_CONCURRENCY",
@@ -648,6 +660,8 @@ const PerformanceSettings: SettingGroupDefinition = {
     {
       name: "TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT",
       type: SettingType.Boolean,
+      description:
+        "Inserts into the metric table wait until ClickHouse has delivered them to every shard (distributed_foreground_insert), so a read right after sees them.",
       defaultValue: "false",
     },
     {
@@ -699,11 +713,19 @@ const PerformanceSettings: SettingGroupDefinition = {
     },
     {
       name: "WORKFLOW_MAX_LOG_CHARS",
-      type: SettingType.String,
+      type: SettingType.Integer,
+      description:
+        "The characters of a workflow run's log that are kept: its start and its end, with what is left out between them.",
+      defaultValue: "524288",
+      min: 1024,
     },
     {
       name: "WORKFLOW_MAX_RESUME_DATA_BYTES",
-      type: SettingType.String,
+      type: SettingType.Integer,
+      description:
+        "What a sleeping workflow run may keep to resume, in bytes: a run whose state is larger fails instead of sleeping.",
+      defaultValue: "1048576",
+      min: 1024,
     },
   ] as Array<SettingDefinition>,
 };

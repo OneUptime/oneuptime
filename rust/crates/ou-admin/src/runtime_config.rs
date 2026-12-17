@@ -474,7 +474,7 @@ fn setting_names(names: &[String]) -> Vec<String> {
 }
 
 /// A link to each setting's row in Settings > Configuration (`settingLinksOf`).
-fn setting_links(names: &[String]) -> Vec<HealthLink> {
+pub(crate) fn setting_links(names: &[String]) -> Vec<HealthLink> {
     let configuration = catalogue().admin_path("configuration");
     let mut links: Vec<HealthLink> = Vec::new();
     for entry in names {
