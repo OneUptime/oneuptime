@@ -26,6 +26,7 @@ ou-auth.workspace = true
 ou-base-api.workspace = true
 ou-billing.workspace = true
 ou-cache.workspace = true
+ou-code-host.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-ch.workspace = true

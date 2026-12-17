@@ -1861,10 +1861,10 @@ async fn put_and_post_update_item_aliases(
 
     let (st3, item) = req_json(
         &app,
-        Method::GET,
+        Method::POST,
         &format!("/api/incident/{id}/get-item"),
         &[("apikey", &key_s)],
-        None,
+        Some(json!({"select": {"title": true}})),
     )
     .await?;
     assert_eq!(st3, StatusCode::OK);
