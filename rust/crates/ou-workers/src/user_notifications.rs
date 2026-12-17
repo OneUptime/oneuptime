@@ -16,7 +16,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
-use ou_crypto::{decrypt_with_rotation, encrypt as encrypt_secret_value};
+use ou_crypto::{decrypt_with_rotation, encrypt as encrypt_secret_value, read_stored_value};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_notifications::custom_channel::{
     build_custom_channel_notification_payload, build_personal_webhook_payload,
@@ -59,6 +59,7 @@ use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, AlternativeTelephonyDispatcher, CallAndSmsGatewayClient,
     CallAndSmsGatewayEvent, GatewayPayloadInput, TelephonyProviderKind, TwilioClient, TwimlStep,
 };
+use ou_notifications::webhook_address::{mask_webhook_address, mask_webhook_address_in};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap};
@@ -1122,13 +1123,13 @@ impl ChannelDispatcher {
             .ok()
             .flatten()
             .unwrap_or_else(|| "http".to_string());
-        let webhook_url: Option<String> = row.try_get("webhookUrl").ok().flatten();
-        let secret_raw: Option<String> = row.try_get("secret").ok().flatten();
-        let secret = self.decrypt_secret(secret_raw);
+        // The address, the secrets and the certificates are kept encrypted at rest.
+        let read = |column: &str| self.decrypt_secret(row.try_get(column).ok().flatten());
+        let webhook_url = read("webhookUrl");
+        let secret = read("secret");
         let delivery_health: Option<Value> = row.try_get("deliveryHealth").ok().flatten();
         let mqtt = if transport.trim().eq_ignore_ascii_case("mqtt") {
-            let broker_url: Option<String> = row.try_get("mqttBrokerUrl").ok().flatten();
-            broker_url
+            read("mqttBrokerUrl")
                 .filter(|u| !u.trim().is_empty())
                 .map(|broker_url| {
                     let topic_template = row
@@ -1154,26 +1155,17 @@ impl ChannelDispatcher {
                         .flatten()
                         .filter(|s| !s.trim().is_empty())
                         .unwrap_or_else(|| DEFAULT_MQTT_CLIENT_ID_PREFIX.to_string());
-                    let username: Option<String> = row.try_get("mqttUsername").ok().flatten();
-                    let password_raw: Option<String> = row.try_get("mqttPassword").ok().flatten();
-                    let password = self.decrypt_secret(password_raw);
-                    let ca_cert_pem: Option<String> = row.try_get("mqttCaCertPem").ok().flatten();
-                    let client_cert_pem: Option<String> =
-                        row.try_get("mqttClientCertPem").ok().flatten();
-                    let client_key_raw: Option<String> =
-                        row.try_get("mqttClientKeyPem").ok().flatten();
-                    let client_key_pem = self.decrypt_secret(client_key_raw);
                     MqttChannelConfig {
                         broker_url,
                         topic_template,
                         qos,
                         retain,
                         client_id_prefix,
-                        username,
-                        password,
-                        ca_cert_pem,
-                        client_cert_pem,
-                        client_key_pem,
+                        username: row.try_get("mqttUsername").ok().flatten(),
+                        password: read("mqttPassword"),
+                        ca_cert_pem: read("mqttCaCertPem"),
+                        client_cert_pem: read("mqttClientCertPem"),
+                        client_key_pem: read("mqttClientKeyPem"),
                     }
                 })
         } else {
@@ -1200,23 +1192,16 @@ impl ChannelDispatcher {
         &self.public_base_url
     }
 
-    /// Decrypts a SaltedAES encrypted secret column, returning plaintext unchanged.
+    /// A value a column keeps encrypted at rest, as its readers see it: decrypted, or as it is
+    /// where it was stored before its column was kept encrypted. `None` when it is blank, or
+    /// cannot be read with this server's secrets.
     pub fn decrypt_secret(&self, value: Option<String>) -> Option<String> {
-        let raw = value?;
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) && !self.encryption_secret.is_empty() {
-            decrypt_with_rotation(
-                trimmed,
-                &self.encryption_secret,
-                self.previous_encryption_secret.as_deref(),
-            )
-            .ok()
-        } else {
-            Some(trimmed.to_string())
-        }
+        read_stored_value(
+            value?.trim(),
+            &self.encryption_secret,
+            self.previous_encryption_secret.as_deref(),
+        )
+        .filter(|read| !read.trim().is_empty())
     }
 
     /// Sends an email via `MailService` (which writes `EmailLog` and calls
@@ -3518,6 +3503,16 @@ impl ChannelDispatcher {
             Err(err) => Err(err),
         };
 
+        // The log is read by everyone who reads the project's notification logs, and a webhook's
+        // address is its credential: the log keeps its scheme and host alone, and an error that
+        // quotes it says no more.
+        let logged_url = mask_webhook_address(webhook_url);
+        let logged_error = |error: &str| {
+            clip_text(
+                &mask_webhook_address_in(error, webhook_url),
+                MAX_STATUS_MSG_LEN,
+            )
+        };
         let (sent, log_status, status_code, resp_body, attempts, status_message) = match res {
             Ok(delivery) => {
                 let attempts_i32 = i32::try_from(delivery.attempts.max(1)).unwrap_or(1);
@@ -3544,18 +3539,11 @@ impl ChannelDispatcher {
                         delivery.status_code.map(i32::from),
                         None::<String>,
                         attempts_i32,
-                        clip_text(&err_msg, MAX_STATUS_MSG_LEN),
+                        logged_error(&err_msg),
                     )
                 }
             }
-            Err(err) => (
-                false,
-                "Error",
-                None,
-                None,
-                1,
-                clip_text(&err, MAX_STATUS_MSG_LEN),
-            ),
+            Err(err) => (false, "Error", None, None, 1, logged_error(&err)),
         };
 
         if let Some(project_id) = about.project_id {
@@ -3579,7 +3567,7 @@ impl ChannelDispatcher {
             )
             .bind(Uuid::new_v4())
             .bind(project_id)
-            .bind(clip_text(webhook_url, 500))
+            .bind(clip_text(&logged_url, 500))
             .bind(&req_body)
             .bind(status_code)
             .bind(resp_body.as_deref())
@@ -4656,7 +4644,16 @@ impl UserNotificationService {
                 Some(&req.email_envelope.subject),
                 Some(&req.sms_message),
             );
-            for (url, raw_secret) in webhooks {
+            for (stored_url, raw_secret) in webhooks {
+                // The address is kept encrypted at rest, as the secret is.
+                let Some(url) = self.dispatcher.decrypt_secret(Some(stored_url)) else {
+                    tracing::error!(
+                        user_id = %req.user_id,
+                        project_id = %req.project_id,
+                        "A webhook notification method was not sent to: its address cannot be read with this server's ENCRYPTION_SECRET."
+                    );
+                    continue;
+                };
                 let secret = self.dispatcher.decrypt_secret(raw_secret);
                 let out = self
                     .dispatcher

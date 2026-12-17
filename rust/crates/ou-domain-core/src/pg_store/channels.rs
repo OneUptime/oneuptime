@@ -400,16 +400,18 @@ const fn testable(kind: &str) -> Option<(&'static str, &'static str)> {
 }
 
 impl PgCoreStore {
-    /// A value Node keeps encrypted at rest, read with this store's secret,
-    /// or with the previous one while it is rotated (Node's
-    /// `Encryption.decrypt`); empty when there is none to read it with.
-    fn decrypted(&self, ciphertext: &str) -> String {
-        let Some(secret) = self.encryption_secret.as_deref() else {
-            return String::new();
-        };
-        let previous = self.previous_encryption_secret.as_deref();
-        ou_crypto::decrypt_with_rotation(ciphertext, secret, previous).unwrap_or_else(|_| {
-            tracing::warn!("ou-domain-core could not decrypt a value Node encrypted at rest.");
+    /// A value kept encrypted at rest, read with this store's secret, or with
+    /// the previous one while it is rotated (Node's `DatabaseService.decrypt`),
+    /// and as it is where it was stored before its column was kept encrypted;
+    /// empty when there is no secret to read it with.
+    fn read_stored(&self, stored: &str) -> String {
+        ou_crypto::read_stored_value(
+            stored,
+            self.encryption_secret.as_deref().unwrap_or_default(),
+            self.previous_encryption_secret.as_deref(),
+        )
+        .unwrap_or_else(|| {
+            tracing::warn!("ou-domain-core could not decrypt a value kept encrypted at rest.");
             String::new()
         })
     }
@@ -599,7 +601,7 @@ impl ChannelStore for PgCoreStore {
                 project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
                 user_id: uuid_text(&row, "userId")?.unwrap_or_default(),
                 target: if table == "UserWebhook" {
-                    self.decrypted(&target)
+                    self.read_stored(&target)
                 } else {
                     target
                 },
