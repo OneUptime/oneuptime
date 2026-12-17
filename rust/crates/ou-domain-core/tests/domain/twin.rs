@@ -143,6 +143,8 @@ const WRITTEN_TABLES: &[&str] = &[
     "MonitorTemplate",
     "MonitorStatus",
     "Probe",
+    "ApiKeyPermissionLabel",
+    "ApiKeyPermission",
     "Label",
     "TeamMember",
     "Team",
@@ -195,6 +197,8 @@ enum Seed {
     User(UserRecord),
     Project(Box<ProjectRecord>),
     ApiKey(ApiKeyRecord),
+    /// An allow of an API key's: its key, the key's project, the permission and its labels.
+    ApiKeyAllow(ApiKeyAllowSeed),
     Team(TeamRecord),
     TeamMember(TeamMemberRecord),
     Monitors(monitors::MonitorSeed),
@@ -211,7 +215,7 @@ impl Seed {
             Self::User(_) => 1,
             Self::Project(_) => 2,
             Self::ApiKey(_) | Self::Team(_) => 3,
-            Self::TeamMember(_) => 4,
+            Self::TeamMember(_) | Self::ApiKeyAllow(_) => 4,
             Self::Monitors(seed) => seed.rank(),
             Self::Channels(seed) => seed.rank(),
             Self::Settings(seed) => seed.rank(),
@@ -304,7 +308,7 @@ impl TwinStore {
             Seed::Monitors(seed) => seed.note(&mut written.monitors),
             Seed::Settings(seed) => seed.note(&mut written.settings),
             Seed::Network(seed) => seed.note(&mut written.network),
-            Seed::ApiKey(_) | Seed::Team(_) | Seed::Channels(_) => {}
+            Seed::ApiKey(_) | Seed::ApiKeyAllow(_) | Seed::Team(_) | Seed::Channels(_) => {}
         }
         postgres.pending.lock().push(seed);
     }
@@ -446,6 +450,23 @@ impl TwinStore {
 
     pub fn insert_api_key(&self, key: ApiKeyRecord) {
         self.seed(Seed::ApiKey(key));
+    }
+
+    /// Gives the API key `key` of `project` an allow of `permission` at `labels` (none: the
+    /// whole project), as its own permission row - with its labels' rows on PostgreSQL.
+    pub fn insert_api_key_allow(
+        &self,
+        key: &str,
+        project: &str,
+        permission: &str,
+        labels: &[&str],
+    ) {
+        self.seed(Seed::ApiKeyAllow(ApiKeyAllowSeed {
+            api_key_id: key.to_string(),
+            project_id: project.to_string(),
+            permission: permission.to_string(),
+            labels: labels.iter().map(|label| (*label).to_string()).collect(),
+        }));
     }
 
     /// Whether the session `session_id` has been ended.
@@ -685,6 +706,10 @@ fn seed_memory(memory: &InMemoryCoreStore, seed: Seed) {
         Seed::User(user) => memory.insert_user(user),
         Seed::Project(project) => memory.insert_project(*project),
         Seed::ApiKey(key) => memory.insert_api_key(key),
+        Seed::ApiKeyAllow(allow) => {
+            let labels: Vec<&str> = allow.labels.iter().map(String::as_str).collect();
+            memory.insert_api_key_allow(&allow.api_key_id, &allow.permission, &labels);
+        }
         Seed::Team(team) => memory.insert_team(team),
         Seed::TeamMember(member) => memory.insert_team_member(member),
         Seed::Monitors(seed) => seed.into_memory(memory),
@@ -696,6 +721,59 @@ fn seed_memory(memory: &InMemoryCoreStore, seed: Seed) {
 
 fn sql(err: sqlx::Error) -> DomainError {
     DomainError::Internal(format!("seeding: {err}"))
+}
+
+/// An allow of an API key's, as a test seeds it.
+#[derive(Debug, Clone)]
+struct ApiKeyAllowSeed {
+    api_key_id: String,
+    project_id: String,
+    permission: String,
+    labels: Vec<String>,
+}
+
+fn uuid_of(id: &str) -> Result<Uuid, DomainError> {
+    Uuid::parse_str(id).map_err(|err| DomainError::Internal(format!("seeding {id}: {err}")))
+}
+
+/// An allow of an API key's, as Node writes one: its row, and a row of each of its labels,
+/// each label written first when the project holds none of that id.
+async fn seed_api_key_allow(pool: &PgPool, allow: &ApiKeyAllowSeed) -> Result<(), DomainError> {
+    let (key, project) = (uuid_of(&allow.api_key_id)?, uuid_of(&allow.project_id)?);
+    let row = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ApiKeyPermission" ("_id", "version", "apiKeyId", "projectId", "permission", "isBlockPermission")
+           VALUES ($1, 1, $2, $3, $4, false)"#,
+    )
+    .bind(row)
+    .bind(key)
+    .bind(project)
+    .bind(&allow.permission)
+    .execute(pool)
+    .await
+    .map_err(sql)?;
+    for label in &allow.labels {
+        let label = uuid_of(label)?;
+        sqlx::query(
+            r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+               VALUES ($1, 1, $2, $3, $3, '#000000') ON CONFLICT ("_id") DO NOTHING"#,
+        )
+        .bind(label)
+        .bind(project)
+        .bind(format!("label-{}", label.simple()))
+        .execute(pool)
+        .await
+        .map_err(sql)?;
+        sqlx::query(
+            r#"INSERT INTO "ApiKeyPermissionLabel" ("apiKeyPermissionId", "labelId") VALUES ($1, $2)"#,
+        )
+        .bind(row)
+        .bind(label)
+        .execute(pool)
+        .await
+        .map_err(sql)?;
+    }
+    Ok(())
 }
 
 async fn seed_postgres(store: &PgCoreStore, seed: Seed) -> Result<(), DomainError> {
@@ -723,6 +801,7 @@ async fn seed_postgres(store: &PgCoreStore, seed: Seed) -> Result<(), DomainErro
             seed_providers(store.pool(), &id, &providers.1, true).await
         }
         Seed::ApiKey(key) => store.upsert_api_key(key).await,
+        Seed::ApiKeyAllow(allow) => seed_api_key_allow(store.pool(), &allow).await,
         Seed::Team(team) => seed_team(store.pool(), &team).await,
         Seed::TeamMember(member) => store.upsert_team_member(member).await,
         Seed::Monitors(seed) => seed.into_postgres(store).await,
@@ -1548,6 +1627,17 @@ impl UserStore for TwinStore {
         match self.pg().await? {
             Some(pg) => pg.upsert_api_key(key).await,
             None => self.memory.upsert_api_key(key).await,
+        }
+    }
+
+    async fn api_key_allow_rows(
+        &self,
+        api_key_id: &str,
+        project_id: &str,
+    ) -> Result<Vec<(String, Vec<String>)>, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.api_key_allow_rows(api_key_id, project_id).await,
+            None => self.memory.api_key_allow_rows(api_key_id, project_id).await,
         }
     }
 }
