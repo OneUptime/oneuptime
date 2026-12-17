@@ -321,7 +321,10 @@ fn references_of(table: &PgTableDescriptor) -> Vec<LabelledReference> {
         return references;
     };
     let kinds = resources.into_iter().map(|(_, labels)| labels);
-    match references.iter_mut().find(|reference| reference.column == key) {
+    match references
+        .iter_mut()
+        .find(|reference| reference.column == key)
+    {
         Some(reference) => {
             for kind in kinds {
                 if !reference.kinds.contains(&kind) {
@@ -349,7 +352,12 @@ fn telemetry_resource_kinds(
     let kinds = OwnerTableRegistry::ALL
         .iter()
         .filter(|kind| kind.can_own_telemetry)
-        .filter_map(|kind| Some((kind.table_name, LabelJoin::of(find_table(kind.table_name)?)?)))
+        .filter_map(|kind| {
+            Some((
+                kind.table_name,
+                LabelJoin::of(find_table(kind.table_name)?)?,
+            ))
+        })
         .collect();
     Some((model.key, kinds))
 }
