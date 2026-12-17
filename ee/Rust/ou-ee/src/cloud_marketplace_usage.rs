@@ -291,6 +291,10 @@ fn purchase_of(row: &sqlx::postgres::PgRow) -> Option<MarketplacePurchase> {
     })
 }
 
+/// A report written down and not yet confirmed, as `resend_pending_reports` reads it: `_id`,
+/// `projectId`, `periodStart`, `periodEnd`, `quantity` and `attempts`.
+type PendingReportRow = (Uuid, Uuid, DateTime<Utc>, DateTime<Utc>, i32, i32);
+
 /// One `MarketplaceUsageReport`, as the reporter reads it back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct WrittenReport {
@@ -984,7 +988,7 @@ impl CloudMarketplaceBilling<'_> {
         purchase: &MarketplacePurchase,
         adapter: &dyn MarketplaceAdapter,
     ) -> Result<(), String> {
-        let pending: Vec<(Uuid, Uuid, DateTime<Utc>, DateTime<Utc>, i32, i32)> = sqlx::query_as(
+        let pending: Vec<PendingReportRow> = sqlx::query_as(
             r#"SELECT "_id", "projectId", "periodStart", "periodEnd", "quantity", "attempts"
                FROM "MarketplaceUsageReport"
                WHERE "marketplaceSubscriptionId" = $1 AND "status" = 'Pending' AND "deletedAt" IS NULL
