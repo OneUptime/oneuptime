@@ -14,6 +14,7 @@
 //!   `pauseRulesLeftWithoutSeverities`).
 
 use super::{columns, id_of, object, refuse, table, LIMIT_PER_PROJECT};
+use crate::policy_runs::severity_rule_backfill::{queue_backfill, SeverityKind};
 use async_trait::async_trait;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
@@ -189,8 +190,9 @@ impl ModelHooks for ListHooks {
     }
 
     /// The rows in a placed row's way step aside once it is saved
-    /// (`applyListOrderCreatePlan`), and a new incident/alert severity backfills existing
-    /// responders' notification rules onto it (`#14414` Finding 7).
+    /// (`applyListOrderCreatePlan`), and a new incident or alert severity queues
+    /// `OnCallDutyPolicy:BackfillNotificationRulesForNewSeverities`, which gives its
+    /// responders their rules on it (`IncidentSeverityService.onCreateSuccess`).
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
@@ -201,23 +203,9 @@ impl ModelHooks for ListHooks {
             let postgres = self.postgres.as_ref();
             state_order_guard::make_room(postgres, ctx.table.table_name, placement).await;
         }
-        if self.service.compliance.is_some() {
+        if SeverityKind::of_table(ctx.table.table_name).is_some() {
             if let Some(ref pool) = self.postgres {
-                let project_id = id_of(&created, "projectId");
-                if let Ok(proj_uuid) = Uuid::parse_str(&project_id) {
-                    if let Err(err) =
-                        crate::policy_runs::schedule_roster::backfill_notification_rules_for_project(
-                            pool, proj_uuid,
-                        )
-                        .await
-                    {
-                        tracing::error!(
-                            project_id = %proj_uuid,
-                            error = %err,
-                            "failed to backfill notification rules for new severity"
-                        );
-                    }
-                }
+                queue_backfill(pool, &id_of(&created, "_id")).await;
             }
         }
         Ok(created)

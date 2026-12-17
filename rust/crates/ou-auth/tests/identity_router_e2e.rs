@@ -1134,11 +1134,34 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
     assert!(exch.get("enableTwoFactorAuth").is_none(), "{exch}");
     assert!(exch_hdrs.get(header::SET_COOKIE).is_none());
 
-    // Security-key enrolment options (mobile hand-off) + /mobile-passkey-enrolment-options + /verify-security-key-enrolment
-    let (st, _, enrol_opts) = app
+    // The account has a passkey: no other is set up while signing in.
+    let (st, _, refused) = app
         .post_json(
             "/api/identity/security-key-enrolment-options",
             json!({"email":"pk@example.com","password":passphrase("Violet"),"mobileHandOff": true}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let set_up = "Two factor authentication is already set up for this account.";
+    assert_eq!(refused, json!({ "message": set_up }));
+
+    // One that must have a second step and has none sets its first up, from
+    // the phone: /security-key-enrolment-options (mobile hand-off), then
+    // /mobile-passkey-enrolment-options, then /verify-security-key-enrolment.
+    let mut required = app
+        .store
+        .find_user_by_email("pk@example.com")
+        .await?
+        .ok_or("pk user")?;
+    required.id = Uuid::new_v4().to_string();
+    required.email = "new-phone@example.com".to_string();
+    required.enable_two_factor_auth = true;
+    app.store.upsert_user(required).await?;
+    let (st, _, enrol_opts) = app
+        .post_json(
+            "/api/identity/security-key-enrolment-options",
+            json!({"email":"new-phone@example.com","password":passphrase("Violet"),"mobileHandOff": true}),
             &[],
         )
         .await?;
@@ -1166,9 +1189,8 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
         .post_json(
             "/api/identity/verify-security-key-enrolment",
             json!({
-                "email":"pk@example.com",
+                "email":"new-phone@example.com",
                 "password":passphrase("Violet"),
-                "name":"Second Passkey",
                 "credential": browser_registration(cred2, &reg2_cd, &reg2_ad, &["hybrid"]),
             }),
             &[],
@@ -3027,22 +3049,42 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         )
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST); // expired challenge
-    let (st, _, _) = app
+                                             // Two-factor authentication is not asked of root, so a password sets none
+                                             // up for it; an account that must have a second step, and has none, may.
+    let (st, _, refused) = app
         .post_json(
             "/api/identity/security-key-enrolment-options",
             json!({"email":"root@example.com","password": passphrase("Root")}),
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let not_required = "Two factor authentication is not required for this account.";
+    assert_eq!(refused, json!({ "message": not_required }));
+    let mut required = root_u.clone();
+    required.id = Uuid::new_v4().to_string();
+    required.email = "second-step@example.com".to_string();
+    required.is_master_admin = false;
+    required.enable_two_factor_auth = true;
+    app.store.upsert_user(required).await?;
     let (st, _, _) = app
         .post_json(
+            "/api/identity/security-key-enrolment-options",
+            json!({"email":"second-step@example.com","password": passphrase("Root")}),
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, refused) = app
+        .post_json(
             "/api/identity/verify-security-key-enrolment",
-            json!({"email":"root@example.com","password": passphrase("Root"),"credential":"bad"}),
+            json!({"email":"second-step@example.com","password": passphrase("Root"),"credential":"bad"}),
             &[],
         )
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+    let bad_credential = "Invalid registration credential.";
+    assert_eq!(refused, json!({ "message": bad_credential }));
 
     // Mobile passkey enrolment options expired & corrupted JSON
     let origin = ("origin", "https://oneuptime.example.com");

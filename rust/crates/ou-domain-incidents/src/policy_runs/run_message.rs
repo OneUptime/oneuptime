@@ -17,10 +17,10 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_crypto::decrypt_with_rotation;
 use ou_db_pg::workspace_messaging::{
-    ChannelMembersNotAdded, NotPortedWorkspaceMessaging, PlaybookApproval,
+    ChannelMembersNotAdded, NotPortedWorkspaceMessaging, PlaybookApproval, WorkspaceAccount,
     WorkspaceChannelNameSource, WorkspaceChannelsCreated, WorkspaceInviteReason, WorkspaceMessage,
     WorkspaceMessageOfMany, WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord,
-    WorkspaceRecordChannel,
+    WorkspaceRecordChannel, WorkspaceType,
 };
 use ou_notifications::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
 use ou_notifications::teams::build_adaptive_card_v15;
@@ -821,6 +821,21 @@ impl WorkspaceMessaging for OnCallWorkspaceMessaging {
 
     async fn post_messages_together(&self, messages: &[WorkspaceMessageOfMany]) {
         self.fallback.post_messages_together(messages).await;
+    }
+
+    async fn connected_workspaces(&self, project_id: &str) -> Vec<WorkspaceType> {
+        self.fallback.connected_workspaces(project_id).await
+    }
+
+    async fn account_in_workspace(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        workspace_type: WorkspaceType,
+    ) -> Option<WorkspaceAccount> {
+        self.fallback
+            .account_in_workspace(project_id, user_id, workspace_type)
+            .await
     }
 
     async fn invite_users(
