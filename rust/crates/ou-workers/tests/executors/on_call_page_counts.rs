@@ -112,8 +112,14 @@ async fn a_page_not_sent_is_no_failure_and_an_email_page_is_counted_once() -> Te
         false,
         "https://oneuptime.example.com",
     );
+    // A project that is not there: the SMS is refused before it is sent.
     let about = |timeline: Uuid| NotificationAbout {
         project_id: Some(Uuid::new_v4()),
+        user_on_call_log_timeline_id: Some(timeline),
+        ..NotificationAbout::default()
+    };
+    // No project: an email keeps no project's log, only the page's notification.
+    let about_email = |timeline: Uuid| NotificationAbout {
         user_on_call_log_timeline_id: Some(timeline),
         ..NotificationAbout::default()
     };
@@ -132,7 +138,7 @@ async fn a_page_not_sent_is_no_failure_and_an_email_page_is_counted_once() -> Te
         .send_email(
             "oncall@example.com",
             page_email(),
-            &about(failed_email),
+            &about_email(failed_email),
             None,
         )
         .await;
@@ -140,7 +146,12 @@ async fn a_page_not_sent_is_no_failure_and_an_email_page_is_counted_once() -> Te
     server_email(&pool).await?;
     let sent_email = sending_page(&pool, "userEmailId").await?;
     let out = dispatcher
-        .send_email("oncall@example.com", page_email(), &about(sent_email), None)
+        .send_email(
+            "oncall@example.com",
+            page_email(),
+            &about_email(sent_email),
+            None,
+        )
         .await;
     assert!(out.sent, "{out:?}");
     assert_eq!(mailbox.sent.lock().len(), 1);
