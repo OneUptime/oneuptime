@@ -286,9 +286,20 @@ async fn world() -> TestResult<Option<(ou_testkit::TestPgDatabase, World)>> {
         let sql = format!(
             r#"INSERT INTO "{kind}" ("_id", "projectId", "title", "description", "{lower}Number",
                    "{lower}NumberWithPrefix", "{lower}SeverityId", "current{kind}StateId",
-                   "postUpdatesToWorkspaceChannels", "createdAt", "updatedAt", "version")
-               VALUES ($1, $2, 'Checkout is down', '', 7, '{prefix}-7', $3, $4, $5, NOW(), NOW(), 1)"#,
+                   "postUpdatesToWorkspaceChannels", "createdAt", "updatedAt", "version"{slug})
+               VALUES ($1, $2, 'Checkout is down', '', 7, '{prefix}-7', $3, $4, $5, NOW(), NOW(), 1{own})"#,
             prefix = if kind == "Incident" { "INC" } else { "ALT" },
+            // Only an incident has a slug.
+            slug = if kind == "Incident" {
+                r#", "slug""#
+            } else {
+                ""
+            },
+            own = if kind == "Incident" {
+                ", 'checkout'"
+            } else {
+                ""
+            },
         );
         sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(record)
