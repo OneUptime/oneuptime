@@ -1333,6 +1333,69 @@ pub fn assert_device_template_url(url: &str) -> Result<DeviceUrlParts, DomainErr
     Ok(parts)
 }
 
+/// The refusal for a template with no steps (`DEVICE_TEMPLATE_HAS_NO_STEPS`).
+pub const DEVICE_TEMPLATE_HAS_NO_STEPS: &str = "This monitor template has no steps, so a monitor made from it would check nothing. Add a step to the template, then pick it again.";
+/// The refusal for a Port template with a step that names no port.
+pub const PORT_TEMPLATE_NEEDS_PORTS: &str = "Every step of a Port monitor template must name the port it checks. Add the port to the template, then pick it again.";
+
+/// The steps of a monitor, or of a template, as they are stored.
+fn steps_of(monitor_steps: Option<&Value>) -> &[Value] {
+    monitor_steps
+        .and_then(unwrap_step_container)
+        .and_then(|steps| steps.get("monitorStepsInstanceArray"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
+/// The port a step asks on, when it names one.
+fn read_step_port(step: &Value) -> Option<i64> {
+    let port = unwrap_step_container(step)?.get("monitorDestinationPort")?;
+    port.as_i64()
+        .or_else(|| port.get("value").and_then(Value::as_i64))
+        .filter(|port| *port > 0)
+}
+
+/// What a template must have before a rule may give each device a monitor from it, said when the
+/// rule is saved rather than by every monitor the rule then fails to make: a Network Device
+/// template's steps each read a device (`NetworkDeviceMonitorTemplateUtil.validateMonitorSteps`);
+/// any other's has a step to check each device with, in a Port template the port each step asks
+/// on, and in a Website, API or SSL Certificate template a URL in every step whose host each
+/// device's address can take (`DeviceMonitorTemplateUtil.assertDeviceTemplateSteps`).
+pub fn assert_device_template_steps(
+    monitor_type: &str,
+    monitor_steps: Option<&Value>,
+) -> Result<(), DomainError> {
+    let refuse = |message: &str| Err(DomainError::BadData(message.to_string()));
+    let steps = steps_of(monitor_steps);
+    if monitor_type == "Network Device" {
+        if steps.is_empty() {
+            return refuse("Monitor template monitor steps are required.");
+        }
+        let reads_a_device = |step: &Value| {
+            unwrap_step_container(step)
+                .and_then(|step| step.get("networkDeviceMonitor"))
+                .is_some_and(Value::is_object)
+        };
+        if !steps.iter().all(reads_a_device) {
+            return refuse("Monitor template contains a Network Device step without Network Device configuration.");
+        }
+        return Ok(());
+    }
+    if steps.is_empty() {
+        return refuse(DEVICE_TEMPLATE_HAS_NO_STEPS);
+    }
+    if monitor_type == "Port" && steps.iter().any(|step| read_step_port(step).is_none()) {
+        return refuse(PORT_TEMPLATE_NEEDS_PORTS);
+    }
+    if is_device_url_monitor_type(monitor_type) {
+        for step in steps {
+            assert_device_template_url(&read_step_url_text(step).unwrap_or_default())?;
+        }
+    }
+    Ok(())
+}
+
 /// Extracts the host portion of a device address (`DeviceWebUiUtil.getHost`).
 fn extract_device_host(address: &str) -> String {
     let host = address.trim();

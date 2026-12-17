@@ -756,13 +756,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Wrote monitor feed entries, posted to Slack and Teams, when owners were added or removed, and invited a new owner into the monitor's workspace channels.",
     },
     NotPortedHook {
-        table: "NetworkDeviceAutoImportRule",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Checked that a picked monitor template's steps make a device's monitor: a Network Device template's steps, a Port template's ports, and a web template's URL with a host a device's address can take.",
-    },
-    NotPortedHook {
         table: "OnCallDutyPolicyExecutionLogTimeline",
         when: &[When::Create, When::Update, When::Read],
         gap: Gap::Partial,
