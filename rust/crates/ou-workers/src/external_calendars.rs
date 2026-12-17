@@ -375,6 +375,9 @@ type DueCalendar = (Uuid, Option<DateTime<Utc>>);
 /// A calendar as Read now finds it: whether it is on, its next read and its last attempt.
 type AskedCalendar = (Option<bool>, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
 
+/// A calendar's row as a read takes it: its project, link, refresh interval and last digest.
+type CalendarRow = (Uuid, Option<String>, Option<i32>, Option<String>);
+
 /// A calendar being read.
 #[derive(Debug)]
 struct ReadCalendar {
@@ -384,15 +387,8 @@ struct ReadCalendar {
     content_digest: Option<String>,
 }
 
-impl From<(Uuid, Option<String>, Option<i32>, Option<String>)> for ReadCalendar {
-    fn from(
-        (project_id, link, refresh_interval, content_digest): (
-            Uuid,
-            Option<String>,
-            Option<i32>,
-            Option<String>,
-        ),
-    ) -> Self {
+impl From<CalendarRow> for ReadCalendar {
+    fn from((project_id, link, refresh_interval, content_digest): CalendarRow) -> Self {
         Self {
             project_id,
             link,
@@ -560,7 +556,7 @@ impl ExternalCalendarReader {
 
     /// Reads one claimed calendar and writes what happened.
     async fn read_calendar(&self, id: Uuid) -> Result<(), sqlx::Error> {
-        let calendar: Option<(Uuid, Option<String>, Option<i32>, Option<String>)> = sqlx::query_as(
+        let calendar: Option<CalendarRow> = sqlx::query_as(
             r#"SELECT "projectId", "calendarUrl", "refreshIntervalInMinutes", "contentDigest"
                FROM "ScheduledMaintenanceExternalCalendar"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
