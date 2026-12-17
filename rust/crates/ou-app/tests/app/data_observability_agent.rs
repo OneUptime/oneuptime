@@ -22,10 +22,12 @@ use crate::support::{compose, image, Services, TestResult, LIMIT};
 const ENCRYPTION_SECRET: &str = concat!("data-observability-agent-", "encryption-0123456789");
 const CLUSTER_KEY: &str = concat!("data-observability-agent-", "cluster-0123456789");
 
+/// Runs `statements` in one session, so the statistics its writes leave are that session's own.
 async fn run_on(pool: &PgPool, statements: &[&str]) -> TestResult {
+    let mut session = pool.acquire().await?;
     for statement in statements {
         sqlx::query(sqlx::AssertSqlSafe(*statement))
-            .execute(pool)
+            .execute(&mut *session)
             .await?;
     }
     Ok(())
@@ -163,6 +165,10 @@ async fn a_database_agent_reads_the_databases_of_its_server_and_the_server_recor
             "INSERT INTO orders (email, placed_at) VALUES
                ('a@example.com', '2026-01-01T00:00:00Z'), (NULL, '2026-01-02T00:00:00Z'),
                ('b@example.com', '2026-01-03T00:00:00Z'), (NULL, '2026-01-04T00:00:00Z')",
+            // PostgreSQL holds a session's row counts back for up to a second before it adds
+            // them to `pg_stat_user_tables`, and ANALYZE sets the count outright: counts added
+            // after it would count the four rows twice, so they are added first.
+            "SELECT pg_stat_force_next_flush()",
             "ANALYZE orders",
         ],
     )
