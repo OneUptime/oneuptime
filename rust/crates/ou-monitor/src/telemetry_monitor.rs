@@ -38,6 +38,8 @@ use crate::metric_formula::{
 };
 use crate::monitor_keys::{MonitorKeyColumn, MonitorKeys, PresentedKey};
 use crate::monitor_log::ClickHouseMonitorLogWriter;
+use crate::probe_behind::ProbeBehind;
+use crate::probe_store::{ACTIVE_SUBSCRIPTION_STATUSES, CONNECTED};
 use crate::records::criteria_of_steps;
 use crate::schedule::resolve_next_ping_at;
 use async_trait::async_trait;
@@ -3325,12 +3327,161 @@ pub fn step_lookback_seconds(mtype: &str, step: &Map<String, Value>) -> i64 {
     }
 }
 
-/// Evaluates `Probe Status` monitors by counting connected, disconnected, and
-/// behind probes in PostgreSQL `"Probe"` and passing the snapshot to [`PgMonitorEvaluator`].
+/// Evaluates Probe Status monitors as Node's `ProbeStatusMonitorEvaluator` does: each
+/// step on the probes it names, as its project may see them (its own probes and the
+/// global ones), from their Connection Status and whether they are behind
+/// ([`crate::probe_behind`]), handed to the pipeline every monitor goes through. A step
+/// that names no probe, or none the project can still see, is not judged: the monitor
+/// keeps the status it has rather than claim that probes nobody can see are connected.
 #[derive(Debug, Clone)]
 pub struct ProbeStatusMonitorEvaluator {
     pool: PgPool,
     evaluator: PgMonitorEvaluator,
+}
+
+/// Probe Status monitors read at a time (`WATCHER_PAGE_SIZE`).
+const PROBE_STATUS_MONITOR_PAGE_SIZE: i64 = 100;
+
+/// The Probe Status monitors that may be evaluated, after `$3` by id, of project `$2`
+/// when one is given: enabled (`MonitorService.getEnabledMonitorQuery`), in a project
+/// that is served (`ProjectService.getActiveProjectStatusQuery`).
+const PROBE_STATUS_MONITORS_SQL: &str = r#"SELECT m."_id", m."projectId", m."monitorSteps"
+   FROM "Monitor" m
+   JOIN "Project" p ON p."_id" = m."projectId"
+   WHERE m."monitorType" = $1
+     AND m."deletedAt" IS NULL
+     AND m."isArchived" = false
+     AND m."disableActiveMonitoring" = false
+     AND m."disableActiveMonitoringBecauseOfManualIncident" = false
+     AND m."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = false
+     AND p."deletedAt" IS NULL
+     AND p."isBlocked" = false
+     AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($5::text[]))
+     AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($5::text[]))
+     AND ($2::uuid IS NULL OR m."projectId" = $2::uuid)
+     AND ($3::uuid IS NULL OR m."_id" > $3::uuid)
+   ORDER BY m."_id" ASC
+   LIMIT $4"#;
+
+/// A Probe Status monitor as the evaluator reads it.
+#[derive(Debug, Clone)]
+struct ProbeStatusMonitor {
+    id: Uuid,
+    project_id: Uuid,
+    steps: Value,
+}
+
+/// A probe a step watches, as its project may see it.
+#[derive(Debug, Clone)]
+struct WatchableProbe {
+    id: Uuid,
+    name: Option<String>,
+    is_global_probe: bool,
+    connection_status: Option<String>,
+    last_alive: Option<DateTime<Utc>>,
+    behind: ProbeBehind,
+}
+
+/// Each probe once, in the order first given, compared without regard to case; anything
+/// that is not a non-empty string is left out (`MonitorStepProbeStatusMonitorUtil.normalizeProbeIds`).
+pub fn normalize_probe_ids(value: Option<&Value>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && seen.insert(id.to_ascii_lowercase()))
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// The steps of a monitor, in order, as stored
+/// (`monitorSteps.data.monitorStepsInstanceArray`, each step's value).
+fn monitor_step_list(steps: &Value) -> Vec<&Map<String, Value>> {
+    steps
+        .pointer("/value/monitorStepsInstanceArray")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|step| step.get("value").and_then(Value::as_object))
+        .collect()
+}
+
+/// The probes a step watches (`ProbeStatusMonitorEvaluator.getWatchedProbeIds`).
+fn watched_probe_ids(step: &Map<String, Value>) -> Vec<String> {
+    normalize_probe_ids(
+        step.get("probeStatusMonitor")
+            .and_then(|monitor| monitor.get("probeIds")),
+    )
+}
+
+/// What a step's criteria judge (`ProbeStatusMonitorUtil.buildResponse`): the step's
+/// probes in its order, each once, connected exactly when its Connection Status is
+/// Connected, and behind only while connected; a probe named but not seen is a missing
+/// probe, counted neither way.
+fn probe_status_response(
+    monitor: &ProbeStatusMonitor,
+    step_id: &str,
+    probe_ids: &[String],
+    probes: &[WatchableProbe],
+    checked_at: DateTime<Utc>,
+) -> Value {
+    let by_id: std::collections::HashMap<String, &WatchableProbe> = probes
+        .iter()
+        .map(|probe| (probe.id.to_string(), probe))
+        .collect();
+    let mut watched = Vec::new();
+    let mut missing = Vec::new();
+    let (mut connected, mut behind) = (0_u64, 0_u64);
+    for probe_id in probe_ids {
+        let Some(probe) = by_id.get(&probe_id.to_ascii_lowercase()) else {
+            missing.push(Value::String(probe_id.clone()));
+            continue;
+        };
+        let is_connected = probe.connection_status.as_deref() == Some(CONNECTED);
+        let mut entry = json!({
+            "probeId": probe.id.to_string(),
+            "probeName": probe
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .unwrap_or("Probe"),
+            "isGlobalProbe": probe.is_global_probe,
+            "isConnected": is_connected,
+        });
+        if let Some(last_alive) = probe.last_alive {
+            entry["lastAliveAt"] = json!(iso_ms(last_alive));
+        }
+        if let Some(since) = probe.behind.behind_since().filter(|_| is_connected) {
+            entry["isBehind"] = json!(true);
+            entry["behindSince"] = json!(iso_ms(since));
+            entry["behindOn"] = json!(probe.behind.behind_on());
+            behind += 1;
+        }
+        if is_connected {
+            connected += 1;
+        }
+        watched.push(entry);
+    }
+    let total = watched.len() as u64;
+    json!({
+        "projectId": monitor.project_id.to_string(),
+        "monitorId": monitor.id.to_string(),
+        "monitorStepId": step_id,
+        "probes": watched,
+        "connectedProbeCount": connected,
+        "disconnectedProbeCount": total - connected,
+        "behindProbeCount": behind,
+        "missingProbeIds": missing,
+        "checkedAt": iso_ms(checked_at),
+    })
+}
+
+fn iso_ms(time: DateTime<Utc>) -> String {
+    time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 impl ProbeStatusMonitorEvaluator {
@@ -3339,131 +3490,270 @@ impl ProbeStatusMonitorEvaluator {
         Self { pool, evaluator }
     }
 
-    /// Reads probe health counts for `monitor_id`'s project (scoped to `probeIds`
-    /// configured on the step if present) and evaluates the `Probe Status` monitor.
+    /// The probes, of those named, that `project_id` may watch: the global probes and
+    /// its own, not deleted (`findWatchableProbes`). A probe of another project is never
+    /// read, so naming one tells this project nothing about it.
+    async fn find_watchable_probes(
+        &self,
+        project_id: Uuid,
+        probe_ids: &[String],
+    ) -> Result<Vec<WatchableProbe>, sqlx::Error> {
+        let ids: Vec<Uuid> = probe_ids
+            .iter()
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query(
+            r#"SELECT "_id", "name", "isGlobalProbe", "connectionStatus", "lastAlive",
+                      "checksLateSince", "checksLastLateAt", "checksLastLateDueAt",
+                      "devicePollsLateSince", "devicePollsLastLateAt", "devicePollsLastLateDueAt"
+               FROM "Probe"
+               WHERE "_id" = ANY($1::uuid[])
+                 AND "deletedAt" IS NULL
+                 AND ("isGlobalProbe" = true OR "projectId" = $2)"#,
+        )
+        .bind(&ids)
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(WatchableProbe {
+                    id: row.try_get("_id")?,
+                    name: row.try_get("name")?,
+                    is_global_probe: row.try_get("isGlobalProbe")?,
+                    connection_status: row.try_get("connectionStatus")?,
+                    last_alive: row.try_get("lastAlive")?,
+                    behind: ProbeBehind::from_row(row)?,
+                })
+            })
+            .collect()
+    }
+
+    /// What each of the monitor's steps is judged on now (`buildResponses`): its step id
+    /// and the response its criteria read, for the steps that watch a probe the project
+    /// can see.
+    async fn build_responses(
+        &self,
+        monitor: &ProbeStatusMonitor,
+        checked_at: DateTime<Utc>,
+    ) -> Result<Vec<(String, Value)>, sqlx::Error> {
+        let mut responses = Vec::new();
+        for step in monitor_step_list(&monitor.steps) {
+            let probe_ids = watched_probe_ids(step);
+            let Some(step_id) = stored_id(step.get("id")) else {
+                continue;
+            };
+            if probe_ids.is_empty() {
+                continue;
+            }
+            let probes = self
+                .find_watchable_probes(monitor.project_id, &probe_ids)
+                .await?;
+            if probes.is_empty() {
+                tracing::debug!(
+                    monitor_id = %monitor.id,
+                    step_id = %step_id,
+                    "Probe Status monitor watches no probe it can still see in this step. Leaving its status as it is."
+                );
+                continue;
+            }
+            let response =
+                probe_status_response(monitor, &step_id, &probe_ids, &probes, checked_at);
+            responses.push((step_id, response));
+        }
+        Ok(responses)
+    }
+
+    /// Evaluates one monitor, step by step (`evaluateMonitor`): one evaluation for each
+    /// step judged.
+    async fn evaluate(
+        &self,
+        monitor: &ProbeStatusMonitor,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Evaluation>, EvaluationError> {
+        let mut evaluations = Vec::new();
+        for (step_id, response) in self.build_responses(monitor, now).await? {
+            evaluations.push(
+                self.evaluator
+                    .evaluate_probe_status_step(monitor.id, &step_id, &response, now)
+                    .await?,
+            );
+        }
+        Ok(evaluations)
+    }
+
+    /// Evaluates the Probe Status monitor `monitor_id` as it is stored now, one
+    /// evaluation for each step judged (`evaluateMonitorById`). A monitor of another type
+    /// is refused.
     pub async fn evaluate_monitor(
         &self,
         monitor_id: Uuid,
         now: DateTime<Utc>,
-    ) -> Result<Evaluation, EvaluationError> {
+    ) -> Result<Vec<Evaluation>, EvaluationError> {
         let row = sqlx::query(
-            r#"SELECT "projectId", "monitorSteps" FROM "Monitor"
+            r#"SELECT "projectId", "monitorType", "monitorSteps" FROM "Monitor"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(monitor_id)
         .fetch_optional(&self.pool)
         .await?
         .ok_or(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND))?;
-        let project_id: Uuid = row.try_get("projectId")?;
-        let steps: Value = row
-            .try_get::<Option<Value>, _>("monitorSteps")?
-            .unwrap_or(Value::Null);
-
-        let scoped_probe_ids: Vec<Uuid> = find_step_to_judge(&steps, None)
-            .and_then(|step| step.get("probeStatusMonitor"))
-            .and_then(|psm| psm.get("probeIds"))
-            .map(|v| string_list(Some(v)))
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|s| Uuid::parse_str(&s).ok())
-            .collect();
-
-        let probe_rows = if scoped_probe_ids.is_empty() {
-            sqlx::query(
-                r#"SELECT "connectionStatus", "checksLateSince", "devicePollsLateSince"
-                   FROM "Probe"
-                   WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(project_id)
-            .fetch_all(&self.pool)
-            .await?
-        } else {
-            sqlx::query(
-                r#"SELECT "connectionStatus", "checksLateSince", "devicePollsLateSince"
-                   FROM "Probe"
-                   WHERE "_id" = ANY($1::uuid[])
-                     AND ("projectId" = $2 OR "isGlobalProbe" = true)
-                     AND "deletedAt" IS NULL"#,
-            )
-            .bind(&scoped_probe_ids)
-            .bind(project_id)
-            .fetch_all(&self.pool)
-            .await?
-        };
-
-        let mut connected: u64 = 0;
-        let mut disconnected: u64 = 0;
-        let mut behind: u64 = 0;
-        for prow in probe_rows {
-            let status: Option<String> = prow.try_get("connectionStatus")?;
-            let checks_late: Option<DateTime<Utc>> = prow.try_get("checksLateSince")?;
-            let polls_late: Option<DateTime<Utc>> = prow.try_get("devicePollsLateSince")?;
-            if status
-                .as_deref()
-                .is_some_and(|s| s.eq_ignore_ascii_case("disconnected"))
-            {
-                disconnected += 1;
-            } else {
-                connected += 1;
-            }
-            if checks_late.is_some() || polls_late.is_some() {
-                behind += 1;
-            }
+        let monitor_type: Option<String> = row.try_get("monitorType")?;
+        if monitor_type.as_deref() != Some(monitor_type::PROBE_STATUS) {
+            return Err(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND));
         }
-
-        let response = json!({
-            "connectedProbesCount": connected,
-            "disconnectedProbesCount": disconnected,
-            "probesBehindCount": behind,
-            "evaluatedAt": now.to_rfc3339(),
-        });
-        self.evaluator
-            .evaluate_probe_status(monitor_id, &response, now)
-            .await
+        let monitor = ProbeStatusMonitor {
+            id: monitor_id,
+            project_id: row.try_get("projectId")?,
+            steps: row
+                .try_get::<Option<Value>, _>("monitorSteps")?
+                .unwrap_or(Value::Null),
+        };
+        self.evaluate(&monitor, now).await
     }
 
-    /// Evaluates up to `limit` active `Probe Status` monitors across active projects
-    /// (`ProbeStatusMonitor:CheckProbeStatus`).
+    /// A page of the Probe Status monitors that may be evaluated.
+    async fn monitor_page(
+        &self,
+        project_id: Option<Uuid>,
+        after: Option<Uuid>,
+    ) -> Result<Vec<ProbeStatusMonitor>, sqlx::Error> {
+        let rows = sqlx::query(PROBE_STATUS_MONITORS_SQL)
+            .bind(monitor_type::PROBE_STATUS)
+            .bind(project_id)
+            .bind(after)
+            .bind(PROBE_STATUS_MONITOR_PAGE_SIZE)
+            .bind(
+                ACTIVE_SUBSCRIPTION_STATUSES
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>(),
+            )
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(ProbeStatusMonitor {
+                    id: row.try_get("_id")?,
+                    project_id: row.try_get("projectId")?,
+                    steps: row
+                        .try_get::<Option<Value>, _>("monitorSteps")?
+                        .unwrap_or(Value::Null),
+                })
+            })
+            .collect()
+    }
+
+    /// Evaluates every Probe Status monitor that may be evaluated, a page at a time,
+    /// until none is left or `deadline` passes (`ProbeStatusMonitor:CheckProbeStatus`).
+    /// A monitor whose evaluation fails is logged, and the sweep comes back to it a
+    /// minute later; the monitors evaluated and those that failed are returned.
     pub async fn evaluate_due_monitors(
         &self,
         now: DateTime<Utc>,
-        limit: i64,
-    ) -> Result<usize, EvaluationError> {
-        let monitor_ids: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT m."_id"
-               FROM "Monitor" m
-               JOIN "Project" p ON p."_id" = m."projectId"
-               WHERE m."monitorType" = $1
-                 AND m."deletedAt" IS NULL
-                 AND m."isArchived" = false
-                 AND m."disableActiveMonitoring" = false
-                 AND m."disableActiveMonitoringBecauseOfManualIncident" = false
-                 AND m."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = false
-                 AND p."deletedAt" IS NULL
-                 AND p."isBlocked" = false
-               ORDER BY m."_id" ASC
-               LIMIT $2"#,
-        )
-        .bind(monitor_type::PROBE_STATUS)
-        .bind(limit.max(1))
-        .fetch_all(&self.pool)
-        .await?;
-
-        let mut evaluated = 0usize;
-        for monitor_id in monitor_ids {
-            match self.evaluate_monitor(monitor_id, now).await {
-                Ok(_) => evaluated += 1,
-                Err(EvaluationError::Refused(_) | EvaluationError::NotJudged(_)) => {}
-                Err(err) => {
-                    tracing::warn!(
-                        monitor_id = %monitor_id,
-                        error = %err,
-                        "ProbeStatusMonitor:CheckProbeStatus evaluation failed"
-                    );
+        deadline: &ou_workers::execution::JobDeadline,
+    ) -> Result<(u64, u64), EvaluationError> {
+        let (mut evaluated, mut failed) = (0_u64, 0_u64);
+        let mut after = None;
+        loop {
+            if deadline.has_passed() {
+                break;
+            }
+            let page = self.monitor_page(None, after).await?;
+            for monitor in &page {
+                if deadline.has_passed() {
+                    break;
+                }
+                match self.evaluate(monitor, now).await {
+                    Ok(_) => evaluated += 1,
+                    Err(EvaluationError::Refused(_) | EvaluationError::NotJudged(_)) => {}
+                    Err(error) => {
+                        failed += 1;
+                        tracing::warn!(
+                            monitor_id = %monitor.id,
+                            error = %error,
+                            "ProbeStatusMonitor:CheckProbeStatus evaluation failed"
+                        );
+                    }
                 }
             }
+            if page.len() < PROBE_STATUS_MONITOR_PAGE_SIZE as usize {
+                break;
+            }
+            after = page.last().map(|monitor| monitor.id);
         }
-        Ok(evaluated)
+        Ok((evaluated, failed))
+    }
+
+    /// The Probe Status monitors that watch `probe_id`: a project's own probe only from
+    /// its project, a global probe from any (`findMonitorsWatchingProbe`).
+    async fn monitors_watching_probe(
+        &self,
+        probe_id: Uuid,
+    ) -> Result<Vec<ProbeStatusMonitor>, sqlx::Error> {
+        let probe: Option<(Option<Uuid>, bool)> = sqlx::query_as(
+            r#"SELECT "projectId", "isGlobalProbe" FROM "Probe"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(probe_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((project_id, is_global_probe)) = probe else {
+            return Ok(Vec::new());
+        };
+        if !is_global_probe && project_id.is_none() {
+            return Ok(Vec::new());
+        }
+        let scope = if is_global_probe { None } else { project_id };
+        let key = probe_id.to_string();
+        let mut watchers = Vec::new();
+        let mut after = None;
+        loop {
+            let page = self.monitor_page(scope, after).await?;
+            let is_last = page.len() < PROBE_STATUS_MONITOR_PAGE_SIZE as usize;
+            after = page.last().map(|monitor| monitor.id);
+            watchers.extend(page.into_iter().filter(|monitor| {
+                monitor_step_list(&monitor.steps).iter().any(|step| {
+                    watched_probe_ids(step)
+                        .iter()
+                        .any(|id| id.eq_ignore_ascii_case(&key))
+                })
+            }));
+            if is_last || after.is_none() {
+                return Ok(watchers);
+            }
+        }
+    }
+
+    /// A probe's connection status flipped, or it fell behind or caught up: every monitor
+    /// watching it is evaluated now (`evaluateMonitorsWatchingProbe`). Never fails: the
+    /// minute sweep catches anything missed here.
+    pub async fn evaluate_monitors_watching_probe(&self, probe_id: Uuid, now: DateTime<Utc>) {
+        let monitors = match self.monitors_watching_probe(probe_id).await {
+            Ok(monitors) => monitors,
+            Err(error) => {
+                tracing::error!(
+                    probe_id = %probe_id,
+                    error = %error,
+                    "The Probe Status monitors watching a probe could not be read. The minute sweep evaluates them."
+                );
+                return;
+            }
+        };
+        for monitor in monitors {
+            match self.evaluate(&monitor, now).await {
+                Ok(_) | Err(EvaluationError::Refused(_) | EvaluationError::NotJudged(_)) => {}
+                Err(error) => tracing::error!(
+                    probe_id = %probe_id,
+                    monitor_id = %monitor.id,
+                    error = %error,
+                    "A Probe Status monitor watching a probe could not be evaluated. The minute sweep evaluates it."
+                ),
+            }
+        }
     }
 }
 
@@ -3486,17 +3776,19 @@ impl DomainJobExecutor for ProbeStatusMonitorSweepExecutor {
     async fn execute(
         &self,
         _spec: &'static JobSpec,
-        _ctx: &WorkerJobContext,
+        ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
-        let count = self
+        let (evaluated, failed) = self
             .evaluator
-            .evaluate_due_monitors(Utc::now(), 500)
+            .evaluate_due_monitors(Utc::now(), &ctx.deadline)
             .await
             .map_err(|err| HandlerError::Failed(err.to_string()))?;
+        // A monitor whose evaluation failed fails the run, once the rest were evaluated (#13052).
+        ctx.report.partial("monitors", failed, evaluated, None);
         Ok(JobExecutionResult {
-            records_processed: count as u64,
+            records_processed: evaluated,
             summary: format!(
-                "{PROBE_STATUS_MONITOR_CHECK_JOB}: evaluated {count} probe status monitors"
+                "{PROBE_STATUS_MONITOR_CHECK_JOB}: evaluated {evaluated} probe status monitors"
             ),
         })
     }

@@ -4,6 +4,8 @@
 //! list for a read that failed - and the query console runs PostgreSQL,
 //! ClickHouse and Valkey as `QueryConsole.tsx` reads its answer.
 
+#[path = "support/fake_valkey.rs"]
+mod fake_valkey;
 #[path = "support/identity.rs"]
 mod identity;
 
@@ -17,7 +19,8 @@ use axum::http::{header, Request, StatusCode};
 use axum::Router;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use fake_valkey::{Info, Later};
 use fred::interfaces::KeysInterface;
 use http_body_util::BodyExt;
 use identity::{Header, Identities};
@@ -329,6 +332,21 @@ async fn postgres_answers_its_cluster_health_or_says_it_is_unreachable() -> Test
     assert!(health["topTablesByDeadTuples"].is_array());
     assert!(health["databaseSizeInBytes"].is_number());
 
+    // Once the database's statistics are reset (this test's own database),
+    // its card says when.
+    let before = Utc::now() - ChronoDuration::minutes(1);
+    sqlx::query("SELECT pg_stat_reset()").execute(&pool).await?;
+    let reset = postgres_cluster_health(&pool).await;
+    let reset_at = reset["database"]["statsReset"]
+        .as_str()
+        .ok_or("statsReset")?;
+    assert!(reset_at.ends_with('Z'), "{reset_at}");
+    let reset_at = DateTime::parse_from_rfc3339(reset_at)?.with_timezone(&Utc);
+    assert!(
+        reset_at >= before && reset_at <= Utc::now() + ChronoDuration::minutes(1),
+        "{reset_at}"
+    );
+
     let closed = closed_pool().await;
     assert_eq!(
         postgres_stats(&closed).await,
@@ -365,6 +383,27 @@ async fn valkey_answers_its_memory_clients_and_persistence() -> TestResult {
         from_config
     );
     assert_eq!(valkey_stats(None).await["connected"], false);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_valkey_that_refuses_info_is_answered_as_not_connected() -> TestResult {
+    // Valkey's answer to an ACL user without `+info`, on a Valkey that took
+    // the server's own two connections.
+    let refusing =
+        ValkeyCacheBackend::connect(&fake_valkey::start(2, Info::Refused, Later::Full).await?)
+            .await?;
+    let snapshot = read_valkey_info_snapshot(&refusing).await;
+    assert!(
+        snapshot
+            .as_ref()
+            .is_err_and(|e| e.contains("no permissions to run the 'info' command")),
+        "{snapshot:?}"
+    );
+    assert_eq!(
+        valkey_stats(Some(&refusing)).await,
+        valkey_stats(None).await
+    );
     Ok(())
 }
 
@@ -624,6 +663,16 @@ async fn the_clickhouse_console_reads_under_readonly_and_writes_on_request() -> 
     );
     assert_eq!(typed["truncated"], false);
 
+    // A read that ends in a `--` comment, or in more than one semicolon, is
+    // answered as Node's client sent it: its rows, not ClickHouse's default
+    // format read as no rows at all.
+    let commented =
+        run_clickhouse_query(&clickhouse, "SELECT 42 AS answer -- the answer", true, 10).await?;
+    assert_eq!(commented["columns"], json!(["answer"]));
+    assert_eq!(commented["rows"], json!([{ "answer": 42 }]));
+    let semicolons = run_clickhouse_query(&clickhouse, "SELECT 1 AS one;;", true, 10).await?;
+    assert_eq!(semicolons["rows"], json!([{ "one": 1 }]));
+
     let limited =
         run_clickhouse_query(&clickhouse, "SELECT number FROM numbers(10)", true, 3).await?;
     assert_eq!(limited["rowsReturned"], 3);
@@ -661,6 +710,30 @@ async fn the_clickhouse_console_reads_under_readonly_and_writes_on_request() -> 
     let bad_write =
         run_clickhouse_query(&clickhouse, "DROP TABLE missing_table_xyz", false, 10).await;
     assert!(bad_write.is_err_and(|e| e.contains("missing_table_xyz")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_clickhouse_answer_that_is_not_json_is_an_error_not_an_empty_table() -> TestResult {
+    // What answers at ClickHouse's address is not ClickHouse: a proxy's page.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let page = Router::new().fallback(|| async { "<html><body>Sign in to continue</body></html>" });
+    tokio::spawn(async move { axum::serve(listener, page).await });
+    let proxied = ClickHouseClient::new(ClickHouseConfig::new(&url))?;
+
+    let read = run_clickhouse_query(&proxied, "SELECT 1", true, 10).await;
+    assert!(read.is_err(), "{read:?}");
+    let pool = closed_pool().await;
+    let targets = ConsoleTargets {
+        pool: &pool,
+        clickhouse: &proxied,
+        valkey: None,
+    };
+    let answered = run_console_query(&targets, "clickhouse", "SELECT 1", true, 10).await;
+    assert_eq!(answered["success"], false);
+    assert!(answered["error"].as_str().is_some_and(|e| !e.is_empty()));
+    assert!(answered.get("rows").is_none());
     Ok(())
 }
 
@@ -738,6 +811,38 @@ async fn the_valkey_console_runs_commands_on_a_connection_of_its_own() -> TestRe
     assert_eq!(timed_out["commandsRun"], 2);
     let left: Option<String> = valkey.client().get(&key).await?;
     assert_eq!(left, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_valkey_console_says_when_valkey_refuses_or_never_answers_its_connection() -> TestResult
+{
+    // A Valkey at `maxclients` once the server's own two connections are made
+    // refuses the console's.
+    let full =
+        ValkeyCacheBackend::connect(&fake_valkey::start(2, Info::Answered, Later::Full).await?)
+            .await?;
+    let refused = run_valkey_commands(Some(&full), "PING", true).await;
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.contains("max number of clients reached")),
+        "{refused:?}"
+    );
+
+    // One that never answers the console's connection is given up on within
+    // the console's timeout, not fred's own.
+    let silent =
+        ValkeyCacheBackend::connect(&fake_valkey::start(2, Info::Answered, Later::Silent).await?)
+            .await?;
+    let started = std::time::Instant::now();
+    let unanswered =
+        run_valkey_commands_within(Some(&silent), "PING", true, Duration::from_millis(300)).await;
+    assert_eq!(
+        unanswered,
+        Err("Valkey did not accept a connection for the query console in time.".to_string())
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
     Ok(())
 }
 

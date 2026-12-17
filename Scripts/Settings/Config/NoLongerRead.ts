@@ -71,7 +71,7 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
     },
     {
       name: "AVERAGE_SECURITY_EVENT_ROW_SIZE_IN_BYTES",
-      why: "OneUptime meters security event usage from each event's message length plus a fixed 512 bytes, not from an average row size (#14517).",
+      why: "OneUptime meters security event usage from ClickHouse's own size of each event, so there is no average to set.",
       lastShippedIn: "18.7.0",
     },
     {
@@ -168,11 +168,6 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
     {
       name: "INCOMING_REQUEST_INGEST_COALESCE_ENABLED",
       why: "OneUptime queues each request an Incoming Request monitor receives as a job of its own, and does not coalesce a monitor's requests yet (#14207).",
-      lastShippedIn: "18.7.0",
-    },
-    {
-      name: "INGEST_SNAPSHOT_THROTTLE_MS",
-      why: "OneUptime does not write resource snapshots from metrics yet, so there is nothing to throttle (#14440).",
       lastShippedIn: "18.7.0",
     },
     {
@@ -415,7 +410,7 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
     },
     {
       name: "TELEMETRY_USAGE_SKIP_BYTESIZE_SCAN",
-      why: "OneUptime meters each day's usage from fixed formulas over ClickHouse, with no byteSize(*) scan to skip, and does not count usage as telemetry arrives yet (#14517).",
+      why: "OneUptime always meters each day's usage from ClickHouse's own size of each row (byteSize), and has no switch to estimate it from row counts instead.",
       lastShippedIn: "18.7.0",
     },
     {
@@ -430,42 +425,42 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
     },
     {
       name: "AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES",
-      why: "OneUptime does not meter exception usage yet (#14517).",
+      why: "OneUptime meters exception usage from ClickHouse's own size of each exception, so there is no average to set.",
       lastShippedIn: "18.7.0",
       helm: ["billing.telemetry.averageExceptionRowSizeInBytes"],
       shipped: ["1024"],
     },
     {
       name: "AVERAGE_LOG_ROW_SIZE_IN_BYTES",
-      why: "OneUptime meters log usage from the length of each log's body, not from an average row size (#14517).",
+      why: "OneUptime meters log usage from ClickHouse's own size of each log, so there is no average to set.",
       lastShippedIn: "18.7.0",
       helm: ["billing.telemetry.averageLogRowSizeInBytes"],
       shipped: ["1024"],
     },
     {
       name: "AVERAGE_PROFILE_ROW_SIZE_IN_BYTES",
-      why: "OneUptime meters profile usage from each profile's samples alone, 512 bytes a sample, with no size for the profile row itself (#14517).",
+      why: "OneUptime meters profile usage from ClickHouse's own size of each profile and of its samples, so there is no average to set.",
       lastShippedIn: "18.7.0",
       helm: ["billing.telemetry.averageProfileRowSizeInBytes"],
       shipped: ["1024"],
     },
     {
       name: "AVERAGE_METRIC_ROW_SIZE_IN_BYTES",
-      why: "OneUptime meters metric usage as a fixed 256 bytes a data point, and does not read an average row size yet (#14517).",
+      why: "OneUptime meters metric usage from ClickHouse's own size of each data point, so there is no average to set.",
       lastShippedIn: "18.7.0",
       helm: ["billing.telemetry.averageMetricRowSizeInBytes"],
       shipped: ["1024"],
     },
     {
       name: "AVERAGE_PROFILE_SAMPLE_ROW_SIZE_IN_BYTES",
-      why: "OneUptime meters profile usage as a fixed 512 bytes a sample, at least one a profile, and does not read an average sample size yet (#14517).",
+      why: "OneUptime meters profile usage from ClickHouse's own size of each profile and of its samples, so there is no average to set.",
       lastShippedIn: "18.7.0",
       helm: ["billing.telemetry.averageProfileSampleRowSizeInBytes"],
       shipped: ["512"],
     },
     {
       name: "AVERAGE_SPAN_ROW_SIZE_IN_BYTES",
-      why: "OneUptime meters span usage as a fixed 1024 bytes a span, and does not read an average row size yet (#14517).",
+      why: "OneUptime meters span usage from ClickHouse's own size of each span, so there is no average to set.",
       lastShippedIn: "18.7.0",
       helm: ["billing.telemetry.averageSpanRowSizeInBytes"],
       shipped: ["1024"],
@@ -562,5 +557,28 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       name: "CLOUD_RESOURCE_AUTO_CREATE_BUDGET",
       why: "OneUptime does not create discovered cloud resources from the metrics it receives yet, the only rows this budget limited; the cloud environments it creates never counted (#14440).",
       lastShippedIn: "18.7.0",
+    },
+    {
+      name: "REDIS_IP_FAMILY",
+      why: "OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.",
+      lastShippedIn: "18.7.0",
+    },
+    {
+      name: "VALKEY_IP_FAMILY",
+      why: "OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.",
+      lastShippedIn: "18.7.0",
+      helm: ["externalValkey.ipFamily", "valkey.ipFamily"],
+    },
+    {
+      name: "GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_DISK_BYTES",
+      why: "Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.",
+      lastShippedIn: "18.7.0",
+      shipped: ["268435456"],
+    },
+    {
+      name: "GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES",
+      why: "Docker Compose's probe-2 has no browser runner, so it runs no browsers to cap.",
+      lastShippedIn: "18.7.0",
+      shipped: ["1610612736"],
     },
   ];

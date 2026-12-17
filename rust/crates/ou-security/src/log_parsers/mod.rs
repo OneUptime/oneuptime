@@ -16,11 +16,13 @@
 
 pub mod access_log_format;
 pub mod cef;
+pub mod cisco_asa;
 pub mod client_address_trust;
 pub mod cloud_audit_resources;
 pub mod cloudtrail;
 pub mod database_server;
 pub mod format;
+pub mod fortigate;
 pub mod haproxy;
 pub mod helpers;
 pub mod js;
@@ -29,6 +31,7 @@ pub mod kubernetes_audit;
 pub mod leef;
 pub mod log_line;
 pub mod ocsf;
+pub mod palo_alto;
 pub mod request_outcome;
 pub mod scrubbed;
 pub mod security_device;
@@ -55,10 +58,13 @@ type LogLineParser = fn(&SecurityLogLine) -> Vec<NormalizedEvent>;
 /// Kubernetes audit, CloudTrail, Google Cloud audit, Azure, OpenStack, Windows, CEF/LEEF, Palo
 /// Alto, FortiGate, Cisco ASA, SSH, sudo, web attacks; those not ported here are left out of
 /// it, never moved.
-const PARSERS: [LogLineParser; 6] = [
+const PARSERS: [LogLineParser; 9] = [
     kubernetes_audit::parse,
     cloudtrail::parse,
     security_device::parse,
+    palo_alto::parse,
+    fortigate::parse,
+    cisco_asa::parse,
     ssh::parse,
     sudo::parse,
     web_attack::parse,
@@ -75,6 +81,9 @@ pub fn ported_security_log_formats() -> &'static [SecurityLogFormat] {
         SecurityLogFormat::Cef,
         SecurityLogFormat::Leef,
         SecurityLogFormat::WebAttack,
+        SecurityLogFormat::PaloAlto,
+        SecurityLogFormat::FortiGate,
+        SecurityLogFormat::CiscoAsa,
     ]
 }
 
@@ -219,6 +228,20 @@ pub fn security_log_prefilter() -> SecurityLogPrefilter {
         groups.push(SecurityLogPrefilterGroup {
             requires: requires.to_owned(),
             any_of: security_device::security_device_prefilter_words(),
+            ..SecurityLogPrefilterGroup::default()
+        });
+    }
+
+    // A firewall's own syslog: a record of a type read, with the words that make it an event
+    // (Palo Alto Networks PAN-OS, Fortinet FortiGate, Cisco ASA and FTD).
+    for (requires, any_of) in palo_alto::palo_alto_prefilter_groups()
+        .into_iter()
+        .chain(fortigate::fortigate_prefilter_groups())
+        .chain(cisco_asa::cisco_asa_prefilter_groups())
+    {
+        groups.push(SecurityLogPrefilterGroup {
+            requires,
+            any_of,
             ..SecurityLogPrefilterGroup::default()
         });
     }

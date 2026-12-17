@@ -879,14 +879,14 @@ const MAX_SELECT_RETRIES: usize = 25;
 /// the key may not read ("You do not have permissions to select on - <field>"), asks again
 /// without it, up to [`MAX_SELECT_RETRIES`] times; then, or for a refusal of a field chosen
 /// with `--fields`, the refusal is the answer. Gives the answer and the fields left out.
-pub async fn read_with_auto_strip<F, Fut>(
+pub async fn read_with_auto_strip<F, Fut, T>(
     mut select: Value,
     explicit_fields: bool,
     mut f: F,
-) -> Result<(Value, Vec<String>), CliError>
+) -> Result<(T, Vec<String>), CliError>
 where
     F: FnMut(Value) -> Fut,
-    Fut: std::future::Future<Output = Result<Value, CliError>>,
+    Fut: std::future::Future<Output = Result<T, CliError>>,
 {
     let mut left_out = Vec::new();
     for attempt in 0.. {
@@ -3562,7 +3562,7 @@ mod tests {
 
         // Explicit --fields never auto-strips
         let explicit_err = read_with_auto_strip(json!({ "secretCol": true }), true, |_| async {
-            Err(CliError::api(
+            Err::<Value, _>(CliError::api(
                 422,
                 "API Key does not have permissions to select on - secretCol",
             ))
