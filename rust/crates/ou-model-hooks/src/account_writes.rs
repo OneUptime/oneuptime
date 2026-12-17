@@ -1,0 +1,848 @@
+//! Hooks for `User` (Node's `UserService`): what a write to an account is held to, and what it
+//! ends.
+//!
+//! - A CHANGE TO HOW SOMEONE SIGNS IN, OR TO WHO RUNS THE SERVER, WAITS UNTIL THE SESSION THAT
+//!   ASKS CONFIRMS IT'S ITS PERSON'S: a new password or email address, two-factor
+//!   authentication turned off, an account deleted, and a master admin made or unmade. A
+//!   session says who signed in, not who is asking now. The request that is refused goes
+//!   through once they have confirmed; an API key has no session and is refused.
+//! - Two-factor authentication is turned on or off by its owner alone, on only with something
+//!   set up for it to ask for, and stays on while the server requires it of master admins. A
+//!   password is one the rule for new ones takes, and neither is set while single sign-on
+//!   manages how its person signs in.
+//! - A new password ends what was given under the old one: every session, and the reset and
+//!   sign-in links already sent. A blocked person's sessions end, and so do a new master
+//!   admin's signed in without the second step the server requires of them. Every server hears
+//!   of an account blocked, made a master admin, or deleted, and reads it again.
+//! - An account in a project is not deleted.
+//!
+//! What OneUptime writes itself (root: a reset link, single sign-on, SCIM, the Admin
+//! Dashboard's own routes) is not asked to confirm, and ends the same sessions.
+
+use crate::deps::HookCache;
+use crate::js;
+use crate::resource_defaults::validate_new_password;
+use crate::user_totp_auth::{
+    assert_reauthenticated, count_verified_two_factor_methods, is_master_admin_two_factor_required,
+    ReauthenticationPurpose,
+};
+use async_trait::async_trait;
+use ou_db_pg::{
+    find_table, AccessChange, AccessChangeAnnouncer, AccessChangeRelay, CarryForward, CreateBy,
+    DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate,
+    PgRow, UpdateBy,
+};
+use ou_wire::LIMIT_MAX;
+use serde_json::{json, Map, Value};
+use std::collections::HashSet;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// The table these hooks are for.
+pub const USER_TABLE: &str = "User";
+
+/// `enableTwoFactorAuth` written as anything but true or false.
+pub const TWO_FACTOR_AUTH_NOT_BOOLEAN_MESSAGE: &str =
+    "Two-factor authentication is turned on or off with true or false (enableTwoFactorAuth).";
+
+/// Node's `TWO_FACTOR_AUTH_OWN_ACCOUNT_ON_MESSAGE`.
+pub const TWO_FACTOR_AUTH_OWN_ACCOUNT_ON_MESSAGE: &str =
+    "You can only turn on two factor authentication for your own account.";
+
+/// The same, turning it off.
+pub const TWO_FACTOR_AUTH_OWN_ACCOUNT_OFF_MESSAGE: &str =
+    "You can only turn off two factor authentication for your own account.";
+
+/// Node's `TWO_FACTOR_AUTH_NEEDS_A_METHOD_MESSAGE`.
+pub const TWO_FACTOR_AUTH_NEEDS_A_METHOD_MESSAGE: &str = "Set up an authenticator app, a security key or a passkey first, then turn on two factor authentication.";
+
+/// Node's `MASTER_ADMIN_TWO_FACTOR_STAYS_ON_MESSAGE`.
+pub const MASTER_ADMIN_TWO_FACTOR_STAYS_ON_MESSAGE: &str = "This server requires two-factor authentication of every master admin, so it stays on for your account. A master admin can stop requiring it in the Admin Dashboard, under Settings > Authentication.";
+
+/// Node's `SSO_MANAGED_SIGN_IN_MESSAGE`.
+pub const SSO_MANAGED_SIGN_IN_MESSAGE: &str = "Your organization signs you in with single sign-on (SSO), so your password, passkeys and two-factor authentication are managed by your identity provider, not by OneUptime.";
+
+/// Node's `ACCOUNT_IN_A_PROJECT_MESSAGE`.
+pub const ACCOUNT_IN_A_PROJECT_MESSAGE: &str = "You cannot delete your account because you are a member of one or more projects. Please leave all projects before deleting your account.";
+
+/// Node's `SOMEONES_ACCOUNT_IN_A_PROJECT_MESSAGE`.
+pub const SOMEONES_ACCOUNT_IN_A_PROJECT_MESSAGE: &str = "This account is a member of one or more projects, so it cannot be deleted. Remove it from each project on its Projects page first, then delete it.";
+
+/// Why a session ended, as `UserSession.revokedReason` keeps it
+/// (`SESSION_END_CAUSE_REVOKED_REASONS`).
+mod revoked_reason {
+    /// `SessionEndCause.PasswordChanged`.
+    pub(super) const PASSWORD_CHANGED: &str = "Password changed";
+    /// `SessionEndCause.AccountBlocked`.
+    pub(super) const ACCOUNT_BLOCKED: &str = "User blocked";
+    /// `SessionEndCause.TwoFactorRequired`.
+    pub(super) const TWO_FACTOR_REQUIRED: &str = "Two factor auth required by admin";
+}
+
+/// Where an account's wrong second-step codes are counted (`TwoFactorWrongCodes`).
+const WRONG_CODES_KEY_PREFIX: &str = "identity:two-factor-wrong-codes:";
+
+/// The kinds of second-step code, counted apart (`TwoFactorCodeKind`).
+const WRONG_CODE_KINDS: [&str; 2] = ["authenticator-code", "backup-code"];
+
+/// Model hooks for `User`.
+#[derive(Clone, Default)]
+pub struct AccountWriteHooks {
+    cache: Option<Arc<dyn HookCache>>,
+    access_changes: AccessChangeRelay,
+}
+
+impl std::fmt::Debug for AccountWriteHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccountWriteHooks")
+            .field("cache", &self.cache.is_some())
+            .finish()
+    }
+}
+
+impl AccountWriteHooks {
+    /// The hooks, reading confirmations in `cache` and announcing through `access_changes`.
+    pub fn new(cache: Option<Arc<dyn HookCache>>, access_changes: AccessChangeRelay) -> Self {
+        Self {
+            cache,
+            access_changes,
+        }
+    }
+
+    async fn confirmed(
+        &self,
+        props: &InteractionProps,
+        purpose: ReauthenticationPurpose,
+    ) -> Result<(), DbError> {
+        assert_reauthenticated(self.cache.as_deref(), props, purpose).await
+    }
+
+    /// Two-factor authentication turned on or off (`UserService.onBeforeUpdate`), by whoever is
+    /// not OneUptime: for their own account alone, on with something to ask for, off unless the
+    /// server requires it of the master admin they are, and then once they have confirmed.
+    async fn assert_two_factor_auth_may_change(
+        &self,
+        ctx: HookContext<'_>,
+        props: &InteractionProps,
+        rows: &[PgRow],
+        turns_on: bool,
+    ) -> Result<(), DbError> {
+        let caller = props.user_id.as_deref().unwrap_or_default();
+        if caller.is_empty() || rows.iter().any(|row| !is_row_of(row, caller)) {
+            return Err(DbError::BadData(
+                if turns_on {
+                    TWO_FACTOR_AUTH_OWN_ACCOUNT_ON_MESSAGE
+                } else {
+                    TWO_FACTOR_AUTH_OWN_ACCOUNT_OFF_MESSAGE
+                }
+                .to_string(),
+            ));
+        }
+        let Some(own) = rows.first() else {
+            return Ok(());
+        };
+        if turns_on {
+            assert_may_change_local_sign_in(ctx, caller).await?;
+            if count_verified_two_factor_methods(ctx, caller).await? < 1 {
+                return Err(DbError::BadData(
+                    TWO_FACTOR_AUTH_NEEDS_A_METHOD_MESSAGE.to_string(),
+                ));
+            }
+            return Ok(());
+        }
+        // The server's requirement covers a master admin with a password of their own.
+        if flag(own, "isMasterAdmin")
+            && !flag(own, "isPasswordGenerated")
+            && is_master_admin_two_factor_required(ctx).await?
+        {
+            return Err(DbError::BadData(
+                MASTER_ADMIN_TWO_FACTOR_STAYS_ON_MESSAGE.to_string(),
+            ));
+        }
+        if flag(own, "enableTwoFactorAuth") {
+            self.confirmed(props, ReauthenticationPurpose::OwnSignIn)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// A new password or address waits until the caller's session has confirmed it's theirs:
+    /// for their own account, and for anybody else's, which only a master admin writes
+    /// (`UserService.assertSignInChangeIsConfirmed`). Only a change asks: the address an account
+    /// has already, which every save of the profile's form sends, does not.
+    async fn assert_sign_in_change_is_confirmed(
+        &self,
+        props: &InteractionProps,
+        rows: &[PgRow],
+        changes_password: bool,
+        new_email: Option<&str>,
+    ) -> Result<(), DbError> {
+        let caller = match props.user_id.as_deref() {
+            Some(caller) if !props.is_root && !caller.is_empty() => caller,
+            _ => return Ok(()),
+        };
+        // Decided before the wait, so the future holds none of the iterator's closures.
+        let purpose = {
+            let mut changing = rows
+                .iter()
+                .filter(|row| changes_password || changes_email(row, new_email))
+                .peekable();
+            if changing.peek().is_none() {
+                return Ok(());
+            }
+            if changing.any(|row| !is_row_of(row, caller)) {
+                ReauthenticationPurpose::AdminChange
+            } else {
+                ReauthenticationPurpose::OwnSignIn
+            }
+        };
+        self.confirmed(props, purpose).await
+    }
+
+    /// Forgets the account's wrong second-step codes (`TwoFactorWrongCodes.forget`): whoever
+    /// entered them held the old password or a link, and neither signs anybody in now. Never
+    /// fails the write.
+    async fn forget_wrong_codes(&self, user_id: &str) {
+        let Some(cache) = self.cache.as_deref() else {
+            return;
+        };
+        let user_id = user_id.trim().to_ascii_lowercase();
+        for kind in WRONG_CODE_KINDS {
+            let key = format!("{WRONG_CODES_KEY_PREFIX}{{{user_id}}}:{kind}");
+            if let Err(err) = cache.delete(&key).await {
+                tracing::warn!(error = %err, "the wrong two-factor codes of an account could not be forgotten");
+            }
+        }
+    }
+
+    /// Every server reads these accounts again: who is blocked and who is a master admin
+    /// (`RealtimeAccessChangeKind.AccountChanged`).
+    async fn announce_account_changed(&self, user_ids: &[Uuid]) {
+        for user_id in user_ids {
+            self.access_changes
+                .announce(AccessChange::AccountChanged {
+                    user_id: user_id.to_string(),
+                })
+                .await;
+        }
+    }
+}
+
+/// `InteractionProps` of OneUptime itself, whose writes run the hooks of the table written.
+fn root() -> InteractionProps {
+    InteractionProps::root()
+}
+
+fn flag(row: &PgRow, column: &str) -> bool {
+    row.get(column).and_then(Value::as_bool) == Some(true)
+}
+
+fn id_of(row: &PgRow) -> Option<String> {
+    row.get("_id").and_then(ou_db_pg::relation_id::read)
+}
+
+fn is_row_of(row: &PgRow, user_id: &str) -> bool {
+    id_of(row).is_some_and(|id| id.eq_ignore_ascii_case(user_id.trim()))
+}
+
+/// Whether a query's `_id` names `user_id` and nobody else: by its id, or as a write held to
+/// the rows it may make names them.
+fn names_only(id: Option<&Value>, user_id: &str) -> bool {
+    let Some(id) = id else {
+        return false;
+    };
+    let is_theirs = |id: &Value| {
+        ou_db_pg::relation_id::read(id).is_some_and(|id| id.eq_ignore_ascii_case(user_id.trim()))
+    };
+    match id.get("value").and_then(Value::as_array) {
+        Some(ids) => !ids.is_empty() && ids.iter().all(is_theirs),
+        None => is_theirs(id),
+    }
+}
+
+/// A column's text, sent plain or as the typed value the clients send.
+fn text_of(value: Option<&Value>) -> Option<&str> {
+    match value? {
+        Value::String(text) => Some(text.as_str()),
+        Value::Object(typed) => typed.get("value").and_then(Value::as_str),
+        _ => None,
+    }
+}
+
+/// The address a write gives, as accounts keep one: trimmed, in lower case.
+fn written_email(data: &Map<String, Value>) -> Option<String> {
+    text_of(data.get("email"))
+        .map(|email| js::trim(email).to_lowercase())
+        .filter(|email| !email.is_empty())
+}
+
+/// Whether `row`'s address is another than `new_email`. An account without one counts as
+/// changed.
+fn changes_email(row: &PgRow, new_email: Option<&str>) -> bool {
+    new_email.is_some_and(|new| {
+        !text_of(row.get("email"))
+            .unwrap_or_default()
+            .trim()
+            .eq_ignore_ascii_case(new)
+    })
+}
+
+/// Whether a write gives an account a password: anything but none, or an empty one, which
+/// clears it.
+fn writes_password(data: &Map<String, Value>) -> bool {
+    match data.get("password") {
+        None | Some(Value::Null | Value::Bool(false)) => false,
+        Some(value @ (Value::String(_) | Value::Object(_))) => {
+            text_of(Some(value)).is_none_or(|text| !text.is_empty())
+        }
+        Some(_) => true,
+    }
+}
+
+/// Refuses a change to how someone signs in while single sign-on manages it
+/// (`SsoManagedSignIn.assertMayChangeLocalSignIn`): while the server requires it, or while every
+/// project they are in, an invitation not accepted yet included, requires it and manages
+/// sign-in with it. Never a master admin.
+async fn assert_may_change_local_sign_in(
+    ctx: HookContext<'_>,
+    user_id: &str,
+) -> Result<(), DbError> {
+    let Ok(id) = Uuid::parse_str(user_id.trim()) else {
+        return Ok(());
+    };
+    let select = Map::from_iter([
+        ("_id".to_string(), Value::Bool(true)),
+        ("isMasterAdmin".to_string(), Value::Bool(true)),
+    ]);
+    let user = ctx
+        .service
+        .find_one_by_id(table(USER_TABLE)?, id, Some(&select), &root())
+        .await?
+        .ok_or_else(|| DbError::NotFound("User not found.".to_string()))?;
+    if flag(&user, "isMasterAdmin") {
+        return Ok(());
+    }
+    let config = rows_of(
+        ctx,
+        "GlobalConfig",
+        json!({}),
+        json!({ "requireSsoForLogin": true }),
+        1,
+    );
+    if config
+        .await?
+        .first()
+        .is_some_and(|config| flag(config, "requireSsoForLogin"))
+    {
+        return Err(sso_managed());
+    }
+    let memberships = rows_of(
+        ctx,
+        "TeamMember",
+        json!({ "userId": user_id }),
+        json!({ "projectId": true }),
+        LIMIT_MAX,
+    )
+    .await?;
+    let projects: HashSet<String> = memberships
+        .iter()
+        .filter_map(|member| {
+            member
+                .get("projectId")
+                .and_then(ou_db_pg::relation_id::read)
+        })
+        .map(|id| id.to_ascii_lowercase())
+        .collect();
+    if projects.is_empty() {
+        return Ok(());
+    }
+    let projects = rows_of(
+        ctx,
+        "Project",
+        json!({ "_id": { "_type": "Includes", "value": projects } }),
+        json!({ "requireSsoForLogin": true, "manageSignInWithSso": true }),
+        LIMIT_MAX,
+    )
+    .await?;
+    let manages = |project: &PgRow| {
+        flag(project, "requireSsoForLogin") && flag(project, "manageSignInWithSso")
+    };
+    if !projects.is_empty() && projects.iter().all(manages) {
+        return Err(sso_managed());
+    }
+    Ok(())
+}
+
+fn sso_managed() -> DbError {
+    DbError::BadData(SSO_MANAGED_SIGN_IN_MESSAGE.to_string())
+}
+
+fn table(name: &str) -> Result<&'static ou_schema_ir::PgTableDescriptor, DbError> {
+    find_table(name).ok_or_else(|| DbError::Database(format!("No table is named {name}.")))
+}
+
+/// The rows of `table_name` matching `query`, read as OneUptime.
+async fn rows_of(
+    ctx: HookContext<'_>,
+    table_name: &str,
+    query: Value,
+    select: Value,
+    limit: u32,
+) -> Result<Vec<PgRow>, DbError> {
+    Ok(ctx
+        .service
+        .find_by(
+            table(table_name)?,
+            query.as_object().cloned().unwrap_or_default(),
+            select.as_object(),
+            None,
+            0,
+            limit,
+            &root(),
+            false,
+        )
+        .await?
+        .rows)
+}
+
+/// Ends every live session of `user_ids` but `except`'s, for `reason`
+/// (`UserSessionService.revokeAllSessionsByUserId`): a write of `UserSession`, whose own hooks
+/// tell every server.
+pub(crate) async fn revoke_sessions_of(
+    ctx: HookContext<'_>,
+    user_ids: &[String],
+    reason: &str,
+    except: Option<&str>,
+) -> Result<(), DbError> {
+    if user_ids.is_empty() {
+        return Ok(());
+    }
+    let mut query = Map::from_iter([
+        (
+            "userId".to_string(),
+            json!({ "_type": "Includes", "value": user_ids }),
+        ),
+        ("isRevoked".to_string(), Value::Bool(false)),
+    ]);
+    if let Some(except) = except {
+        query.insert(
+            "_id".to_string(),
+            json!({ "_type": "IncludesNone", "value": [except] }),
+        );
+    }
+    let data = Map::from_iter([
+        ("isRevoked".to_string(), Value::Bool(true)),
+        (
+            "revokedAt".to_string(),
+            Value::String(chrono::Utc::now().to_rfc3339()),
+        ),
+        (
+            "revokedReason".to_string(),
+            Value::String(reason.to_string()),
+        ),
+    ]);
+    ctx.service
+        .update_by(table("UserSession")?, UpdateBy::new(query, data, root()))
+        .await?;
+    Ok(())
+}
+
+/// Signs out the master admins among `among` (all of them without it) whose own two-factor
+/// authentication is off, but for session `except`
+/// (`MasterAdminTwoFactorRequirement.endSessionsOfMasterAdminsWithoutIt` and
+/// `endSessionsOfNewMasterAdminsWithoutIt`): while the server requires it of them, none stays
+/// signed in with a password alone.
+pub(crate) async fn end_sessions_of_master_admins_without_two_factor(
+    ctx: HookContext<'_>,
+    among: Option<&[Uuid]>,
+    except: Option<&str>,
+) -> Result<(), DbError> {
+    let mut query = json!({
+        "isMasterAdmin": true, "enableTwoFactorAuth": false, "isPasswordGenerated": false,
+    });
+    if let (Some(among), Some(query)) = (among, query.as_object_mut()) {
+        if among.is_empty() {
+            return Ok(());
+        }
+        query.insert(
+            "_id".to_string(),
+            json!({ "_type": "Includes", "value": among }),
+        );
+    }
+    let without: Vec<String> = rows_of(ctx, USER_TABLE, query, json!({ "_id": true }), LIMIT_MAX)
+        .await?
+        .iter()
+        .filter_map(id_of)
+        .collect();
+    revoke_sessions_of(ctx, &without, revoked_reason::TWO_FACTOR_REQUIRED, except).await
+}
+
+/// The accounts whose password a write gives, as they were before it.
+struct NewPasswords(Vec<String>);
+
+/// What a write of an account's password or address, or of its two-factor authentication, is
+/// checked with: the account's standing, and what it has now.
+fn account_select() -> Map<String, Value> {
+    [
+        "_id",
+        "email",
+        "isMasterAdmin",
+        "enableTwoFactorAuth",
+        "isPasswordGenerated",
+    ]
+    .into_iter()
+    .map(|column| (column.to_string(), Value::Bool(true)))
+    .collect()
+}
+
+#[async_trait]
+impl ModelHooks for AccountWriteHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let props = &create_by.props;
+        if !props.is_root
+            && props.is_master_admin
+            && create_by.data.get("isMasterAdmin") == Some(&Value::Bool(true))
+        {
+            self.confirmed(props, ReauthenticationPurpose::AdminChange)
+                .await?;
+        }
+        validate_new_password(create_by.data.get("password"))?;
+        Ok(OnCreate::new(create_by))
+    }
+
+    /// Once the caller's own columns have passed their check: the columns only OneUptime writes.
+    async fn on_create_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        let create_by = &mut on_create.create_by;
+        let has_phone = text_of(create_by.data.get("companyPhoneNumber"))
+            .is_some_and(|phone| !phone.trim().is_empty());
+        if has_phone && create_by.props.is_master_admin && !create_by.props.is_root {
+            create_by.data.insert(
+                "isCompanyPhoneNumberAddedByAdmin".to_string(),
+                Value::Bool(true),
+            );
+        }
+        Ok(())
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let props = update_by.props.clone();
+        let two_factor_auth = match update_by.data.get("enableTwoFactorAuth") {
+            None => None,
+            Some(Value::Bool(on)) => Some(*on),
+            Some(_) => {
+                return Err(DbError::BadData(
+                    TWO_FACTOR_AUTH_NOT_BOOLEAN_MESSAGE.to_string(),
+                ))
+            }
+        };
+        // Asked before anything below reads or writes.
+        if !props.is_root && props.is_master_admin && update_by.data.contains_key("isMasterAdmin") {
+            self.confirmed(&props, ReauthenticationPurpose::AdminChange)
+                .await?;
+        }
+        let changes_password = writes_password(&update_by.data);
+        let new_email = written_email(&update_by.data);
+        let switches_two_factor_auth = two_factor_auth.filter(|_| !props.is_root);
+        let rows = if changes_password || new_email.is_some() || switches_two_factor_auth.is_some()
+        {
+            ctx.service
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &account_select())
+                .await?
+        } else {
+            Vec::new()
+        };
+        if let Some(turns_on) = switches_two_factor_auth {
+            self.assert_two_factor_auth_may_change(ctx, &props, &rows, turns_on)
+                .await?;
+        }
+        // Before the rule for a new one, so somebody who cannot set one is not told to make it
+        // longer. It is the caller who is asked: a person writes their own account alone, and a
+        // master admin is exempt.
+        if let Some(caller) = props
+            .user_id
+            .as_deref()
+            .filter(|_| changes_password && !props.is_root)
+        {
+            assert_may_change_local_sign_in(ctx, caller).await?;
+        }
+        validate_new_password(update_by.data.get("password"))?;
+        self.assert_sign_in_change_is_confirmed(
+            &props,
+            &rows,
+            changes_password,
+            new_email.as_deref(),
+        )
+        .await?;
+
+        // A reset or sign-in link goes with the address it was sent to: whoever reads the old
+        // mailbox could otherwise take the account after it has moved. A person's own new
+        // address is not written yet, so theirs stay (`UserEmailChangeHooks`).
+        if new_email.is_some() && (props.is_root || props.is_master_admin) {
+            let moving: Vec<String> = rows
+                .iter()
+                .filter(|row| changes_email(row, new_email.as_deref()))
+                .filter_map(id_of)
+                .collect();
+            if !moving.is_empty() {
+                let mut unhooked = root();
+                unhooked.ignore_hooks = true;
+                let query = Map::from_iter([(
+                    "_id".to_string(),
+                    json!({ "_type": "Includes", "value": moving }),
+                )]);
+                ctx.service
+                    .update_by(ctx.table, UpdateBy::new(query, no_links(), unhooked))
+                    .await?;
+            }
+        }
+        if changes_password {
+            let accounts = NewPasswords(rows.iter().filter_map(id_of).collect());
+            return Ok(OnUpdate::with_carry_forward(
+                update_by,
+                CarryForward::new(accounts),
+            ));
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+
+    /// Once the caller's own columns have passed their check: the columns only OneUptime
+    /// writes, in the same write, so there is no moment at which a new password is stored and a
+    /// link sent under the old one works.
+    async fn on_update_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        if let Some(phone) = update_by.data.get("companyPhoneNumber") {
+            let is_cleared = text_of(Some(phone)).is_none_or(|phone| phone.trim().is_empty());
+            if is_cleared {
+                update_by.data.insert(
+                    "isCompanyPhoneNumberAddedByAdmin".to_string(),
+                    Value::Bool(false),
+                );
+            } else if !update_by.props.is_root {
+                let is_own = update_by
+                    .props
+                    .user_id
+                    .as_deref()
+                    .is_some_and(|caller| names_only(update_by.query.get("_id"), caller));
+                update_by.data.insert(
+                    "isCompanyPhoneNumberAddedByAdmin".to_string(),
+                    Value::Bool(update_by.props.is_master_admin && !is_own),
+                );
+            }
+        }
+        if update_by.data.contains_key("password") {
+            // Only a random password nobody was given is marked generated.
+            update_by
+                .data
+                .insert("isPasswordGenerated".to_string(), Value::Bool(false));
+        }
+        if writes_password(&update_by.data) {
+            update_by.data.extend(no_links());
+        }
+        Ok(())
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let data = on_update.update_by.data.clone();
+        if data.contains_key("isBlocked") || data.contains_key("isMasterAdmin") {
+            self.announce_account_changed(updated_ids).await;
+        }
+        // Unblocked, they sign in again: the sessions a block ended stay ended.
+        if data.get("isBlocked") == Some(&Value::Bool(true)) {
+            let blocked: Vec<String> = updated_ids.iter().map(Uuid::to_string).collect();
+            revoke_sessions_of(ctx, &blocked, revoked_reason::ACCOUNT_BLOCKED, None).await?;
+        }
+        if data.get("isMasterAdmin") == Some(&Value::Bool(true)) {
+            // Never fails the write, which is saved: they are asked at their next sign-in.
+            let ended = match is_master_admin_two_factor_required(ctx).await {
+                Ok(true) => {
+                    end_sessions_of_master_admins_without_two_factor(ctx, Some(updated_ids), None)
+                        .await
+                }
+                Ok(false) => Ok(()),
+                Err(err) => Err(err),
+            };
+            if let Err(err) = ended {
+                tracing::error!(error = %err, "accounts were made master admins, but the sessions of those without the two-factor authentication the server requires of them could not be ended");
+            }
+        }
+        if let Some(NewPasswords(accounts)) = on_update.carry_forward.take::<NewPasswords>() {
+            revoke_sessions_of(ctx, &accounts, revoked_reason::PASSWORD_CHANGED, None).await?;
+            for account in &accounts {
+                self.forget_wrong_codes(account).await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
+        let rows = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
+        let props = delete_by.props.clone();
+        let caller = props.user_id.as_deref().unwrap_or_default();
+        for user_id in rows.iter().filter_map(id_of) {
+            let memberships = rows_of(
+                ctx,
+                "TeamMember",
+                json!({ "userId": user_id }),
+                json!({ "_id": true }),
+                1,
+            )
+            .await?;
+            if !memberships.is_empty() {
+                return Err(DbError::BadData(
+                    if user_id.eq_ignore_ascii_case(caller) {
+                        ACCOUNT_IN_A_PROJECT_MESSAGE
+                    } else {
+                        SOMEONES_ACCOUNT_IN_A_PROJECT_MESSAGE
+                    }
+                    .to_string(),
+                ));
+            }
+        }
+        // After the rule that it is in no project, so nobody confirms for a delete that cannot
+        // happen.
+        if !props.is_root && !rows.is_empty() {
+            let purpose = if rows.iter().any(|row| is_row_of(row, caller)) {
+                ReauthenticationPurpose::DeleteAccount
+            } else {
+                ReauthenticationPurpose::AdminChange
+            };
+            self.confirmed(&props, purpose).await?;
+        }
+        Ok(OnDelete::new(delete_by))
+    }
+
+    /// A deleted account's live updates and requests end at once, on every server.
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.announce_account_changed(deleted_ids).await;
+        let props = &on_delete.delete_by.props;
+        for user_id in deleted_ids {
+            self.access_changes
+                .announce(AccessChange::SessionsEnded {
+                    user_id: Some(user_id.to_string()),
+                    session_ids: None,
+                })
+                .await;
+            // Recorded for whoever runs the server: an account in no project has no audit log
+            // to say it went. Its id and who deleted it, never an address.
+            let by = match props.user_id.as_deref().filter(|_| !props.is_root) {
+                None => "OneUptime".to_string(),
+                Some(caller) if caller.eq_ignore_ascii_case(&user_id.to_string()) => {
+                    "its owner".to_string()
+                }
+                Some(caller) if props.is_master_admin => format!("master admin {caller}"),
+                Some(caller) => format!("user {caller}"),
+            };
+            tracing::info!("Account of user {user_id} deleted by {by}.");
+        }
+        Ok(())
+    }
+}
+
+/// The columns of the links an account was sent, cleared.
+fn no_links() -> Map<String, Value> {
+    [
+        "resetPasswordToken",
+        "resetPasswordExpires",
+        "magicLinkToken",
+        "magicLinkExpires",
+    ]
+    .into_iter()
+    .map(|column| (column.to_string(), Value::Null))
+    .collect()
+}
+
+/// A write to the server's own sign-in providers waits until the master admin's session confirms
+/// it's theirs (Node's `GlobalSsoService` and `GlobalOidcService.assertChangeIsConfirmed`): such
+/// a provider signs anyone in by the address it names.
+#[derive(Clone, Default)]
+pub struct ConfirmedByMasterAdminHooks {
+    cache: Option<Arc<dyn HookCache>>,
+}
+
+impl std::fmt::Debug for ConfirmedByMasterAdminHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConfirmedByMasterAdminHooks")
+            .field("cache", &self.cache.is_some())
+            .finish()
+    }
+}
+
+impl ConfirmedByMasterAdminHooks {
+    /// The hooks, reading confirmations in `cache`.
+    pub fn new(cache: Option<Arc<dyn HookCache>>) -> Self {
+        Self { cache }
+    }
+
+    async fn confirmed(&self, props: &InteractionProps) -> Result<(), DbError> {
+        assert_reauthenticated(
+            self.cache.as_deref(),
+            props,
+            ReauthenticationPurpose::AdminChange,
+        )
+        .await
+    }
+}
+
+/// The server's own sign-in providers, changed only once a master admin confirmed.
+pub const CONFIRMED_BY_MASTER_ADMIN_TABLES: [&str; 2] = ["GlobalSSO", "GlobalOIDC"];
+
+#[async_trait]
+impl ModelHooks for ConfirmedByMasterAdminHooks {
+    async fn on_create_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        self.confirmed(&on_create.create_by.props).await
+    }
+
+    async fn on_update_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        self.confirmed(&update_by.props).await
+    }
+
+    async fn on_before_delete(
+        &self,
+        _ctx: HookContext<'_>,
+        delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        self.confirmed(&delete_by.props).await?;
+        Ok(OnDelete::new(delete_by))
+    }
+}

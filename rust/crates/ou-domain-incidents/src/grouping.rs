@@ -2995,9 +2995,11 @@ async fn announce_members(
     };
     enqueue_episode_members_added_post(
         Some(pool),
+        &project_id.to_string(),
         member_type,
         &episode_id.to_string(),
         &record_ids,
+        None,
     )
     .await;
 }

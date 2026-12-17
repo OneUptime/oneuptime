@@ -57,9 +57,6 @@ use ou_domain_platform::data_observability::pipeline_schedule_check::check_all_p
 use ou_domain_platform::data_observability::product_check::check_all_products;
 use ou_domain_platform::data_observability::reconciliation_compare::compare_all_reconciliations;
 use ou_domain_platform::video_call_oauth::{LiveVideoCallOAuthProvider, VideoCallOAuthTokenStore};
-use ou_frontend_host::acme::{
-    AcmeOrderOptions, EnsureCertificateOutcome, DEFAULT_RENEWAL_LEAD_DAYS,
-};
 use ou_frontend_host::spa::ProductBrandingProvider;
 use ou_jobs::EnqueueJob;
 use ou_monitor::edge::KnownKeys;
@@ -665,6 +662,12 @@ fn executor_deps_watching(
             ou_workers::update_check::HealthUpdates::new(
                 composition.datastores.postgres.clone(),
                 &composition.env,
+                crate::billing_enabled(&composition.env),
+            ),
+        )))
+        .with_license_source(Some(Arc::new(
+            crate::licensing::health::HealthLicense::new(
+                composition.database.licensing(),
                 crate::billing_enabled(&composition.env),
             ),
         ))),
@@ -2492,21 +2495,14 @@ fn register_wave4_executors(
     );
 
     // 3. Video call OAuth keepalive & incident transcript polling (#14449)
-    let video_call_executor: Arc<dyn DomainJobExecutor> = Arc::new(VideoCallJobExecutor {
-        pool: pool.clone(),
-        env: env.clone(),
-    });
+    let video_call_executor: Arc<dyn DomainJobExecutor> =
+        Arc::new(VideoCallJobExecutor { pool, env });
     for job_name in [
         "VideoCall:KeepVideoCallSignInsAlive",
         "VideoCall:GetIncidentCallTranscripts",
     ] {
         executors.register_job(job_name, Arc::clone(&video_call_executor));
     }
-
-    // 4. ACME SSL primary host (#14444); the custom domains' certificate jobs are
-    // `crate::custom_domain_certificates`' (#14509).
-    let acme_executor: Arc<dyn DomainJobExecutor> = Arc::new(AcmeSslJobExecutor { pool, env });
-    executors.register_job("CoreSSL:EnsurePrimaryHostCertificate", acme_executor);
 }
 
 struct WorkspaceMessagingJobExecutor {
@@ -2791,83 +2787,6 @@ impl DomainJobExecutor for VideoCallJobExecutor {
         Ok(JobExecutionResult {
             records_processed,
             summary: format!("{} processed {records_processed} items", spec.name),
-        })
-    }
-}
-
-#[derive(Debug, Clone)]
-struct AcmeSslJobExecutor {
-    pool: PgPool,
-    env: EnvSource,
-}
-
-impl AcmeSslJobExecutor {
-    async fn ensure_primary_host_certificate(&self) -> Result<u64, HandlerError> {
-        let provision_ssl = self
-            .env
-            .parse_bool("PROVISION_SSL", false, false, &mut Vec::new());
-        if !provision_ssl || self.env.get_non_empty("SSL_CERTIFICATE_FILE").is_some() {
-            return Ok(0);
-        }
-        let Some(host) = self
-            .env
-            .get_non_empty("HOST")
-            .map(|h| h.trim().to_ascii_lowercase())
-            .filter(|h| !h.is_empty() && h != "localhost" && h != "127.0.0.1")
-        else {
-            return Ok(0);
-        };
-        let executor =
-            core_domain::build_acme_executor(&self.env, true).map_err(HandlerError::Failed)?;
-        let storage = core_domain::acme_storage(self.pool.clone(), &self.env);
-        let options = AcmeOrderOptions {
-            is_primary_host: true,
-            ..AcmeOrderOptions::default()
-        };
-        let outcome = executor
-            .ensure_certificate_for_domain(
-                &host,
-                &storage,
-                ChronoDuration::days(DEFAULT_RENEWAL_LEAD_DAYS),
-                false,
-                Utc::now(),
-                &options,
-            )
-            .await
-            .map_err(|err| HandlerError::Failed(err.real_reason()))?;
-        Ok(match outcome {
-            EnsureCertificateOutcome::StillValid(_) => 0,
-            EnsureCertificateOutcome::Issued(_) | EnsureCertificateOutcome::Renewed(_) => 1,
-        })
-    }
-}
-
-#[async_trait]
-impl DomainJobExecutor for AcmeSslJobExecutor {
-    async fn execute(
-        &self,
-        spec: &'static JobSpec,
-        ctx: &WorkerJobContext,
-    ) -> Result<JobExecutionResult, HandlerError> {
-        if ctx.deadline.has_passed() {
-            return Ok(JobExecutionResult {
-                records_processed: 0,
-                summary: format!("{} skipped: deadline exceeded", spec.name),
-            });
-        }
-        let records_processed = match spec.name {
-            "CoreSSL:EnsurePrimaryHostCertificate" => {
-                self.ensure_primary_host_certificate().await?
-            }
-            other => {
-                return Err(HandlerError::Failed(format!(
-                    "Unexpected ACME SSL job '{other}'"
-                )));
-            }
-        };
-        Ok(JobExecutionResult {
-            records_processed,
-            summary: format!("{} processed {records_processed} certificates", spec.name),
         })
     }
 }
