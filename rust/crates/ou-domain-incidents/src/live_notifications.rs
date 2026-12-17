@@ -678,24 +678,15 @@ impl LiveNotificationDispatcher {
         self
     }
 
+    /// A value a column keeps encrypted at rest, as its readers see it; `None` when it is blank,
+    /// or cannot be read with this server's secrets.
     fn decrypt_secret(&self, stored: Option<String>) -> Option<String> {
-        stored.and_then(|value| {
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) {
-                ou_crypto::decrypt_with_rotation(
-                    trimmed,
-                    &self.encryption_secret,
-                    self.previous_encryption_secret.as_deref(),
-                )
-                .ok()
-                .filter(|s| !s.is_empty())
-            } else {
-                Some(trimmed.to_string())
-            }
-        })
+        ou_crypto::read_stored_value(
+            stored?.trim(),
+            &self.encryption_secret,
+            self.previous_encryption_secret.as_deref(),
+        )
+        .filter(|read| !read.trim().is_empty())
     }
 
     /// Loads eligible personal methods (plus enabled `pageEveryoneByDefault` custom channels)
@@ -1095,6 +1086,14 @@ impl LiveNotificationDispatcher {
         .await
         .map_err(db_unavailable)?;
         for (id, url, secret) in webhooks {
+            // The address is kept encrypted at rest, as the secret is.
+            let Some(url) = self.decrypt_secret(Some(url)) else {
+                tracing::error!(
+                    webhook_id = %id,
+                    "A webhook notification method cannot be paged: its address cannot be read with this server's ENCRYPTION_SECRET."
+                );
+                continue;
+            };
             out.push(DispatchTargetMethod {
                 channel: DispatchChannel::Webhook,
                 method_id: id,
@@ -1121,7 +1120,7 @@ impl LiveNotificationDispatcher {
         .await
         .map_err(db_unavailable)?;
         for (id, url, secret, pages_everyone) in custom_channels {
-            if let Some(url) = url.filter(|u| !u.trim().is_empty()) {
+            if let Some(url) = self.decrypt_secret(url) {
                 out.push(DispatchTargetMethod {
                     channel: DispatchChannel::CustomChannel,
                     method_id: id,

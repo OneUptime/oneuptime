@@ -142,7 +142,51 @@ pub fn is_test_domain(domain: &str) -> bool {
         .any(|reserved| d == *reserved || d.ends_with(&format!(".{reserved}")))
 }
 
-/// `Domain` hooks (`DomainService.onBeforeCreate`).
+/// What a create or a rename is told when its domain holds no name
+/// (`DOMAIN_NAME_REFUSAL_MESSAGE`).
+pub const DOMAIN_NAME_REFUSAL_MESSAGE: &str = "Domain must be a domain name such as example.com, sent as text or as {\"_type\": \"Domain\", \"value\": \"example.com\"}.";
+
+/// What a master admin who marks a domain verified by hand is told: the mark says that its TXT
+/// record was found (everybody else's write of it is refused before any hook).
+pub const DOMAIN_VERIFIED_BY_ITS_TXT_RECORD_MESSAGE: &str = "A domain is verified by its TXT record. Add the record, then choose Verify in Project Settings > Advanced > Domains.";
+
+/// A domain's name as it is saved and compared (`DomainService.normalizeName`).
+fn domain_name(value: Option<&Value>) -> Option<String> {
+    extract_str(value).map(|name| name.trim_end_matches('.').to_ascii_lowercase())
+}
+
+/// Whether `name` reads as a domain name (`Domain.isValidDomain`): at most 253 characters,
+/// labels of letters, digits and inner hyphens, and a last one of 2 to 63 letters.
+fn is_domain_name(name: &str) -> bool {
+    name.len() <= 253
+        && name.rsplit_once('.').is_some_and(|(labels, top)| {
+            is_valid_dns_subdomain(labels)
+                && (2..=63).contains(&top.len())
+                && top.bytes().all(|b| b.is_ascii_alphabetic())
+        })
+}
+
+/// The name a create or a rename stores (`DomainService.toStoredDomain`): a value that holds
+/// no name is refused, and so is a name no domain has.
+fn stored_domain(value: &Value) -> Result<String, DbError> {
+    let name = domain_name(Some(value))
+        .ok_or_else(|| DbError::BadData(DOMAIN_NAME_REFUSAL_MESSAGE.to_string()))?;
+    if !is_domain_name(&name) {
+        return Err(DbError::BadData(format!(
+            "Domain {} is not in valid format.",
+            js::refused_value(&name)
+        )));
+    }
+    Ok(name)
+}
+
+/// `Domain` hooks (`DomainService.onBeforeCreate`, `onBeforeUpdate`).
+///
+/// A domain is verified by its name. A verified one offers its project's single sign-on to
+/// every address on it, and lets the project serve status pages, dashboards and forms under it:
+/// renamed, it is a domain nobody has proved, so the rename takes its verification away and
+/// its TXT record is looked up again, under the new name. Saving the same name back changes
+/// nothing.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DomainHooks;
 
@@ -153,25 +197,22 @@ impl ModelHooks for DomainHooks {
         _ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        if let Some(raw_domain) = extract_str(create_by.data.get("domain")) {
-            let normalized = raw_domain.trim().trim_end_matches('.').to_ascii_lowercase();
-            create_by
-                .data
-                .insert("domain".to_string(), Value::String(normalized.clone()));
-            if !create_by.props.is_root
-                && create_by.data.get("isVerified") == Some(&Value::Bool(true))
-                && !is_test_domain(&normalized)
-            {
-                return Err(DbError::BadData(
-                    "Domain cannot be verified during creation. Please verify the domain after creation. Please set isVerified to false.".to_string(),
-                ));
-            }
-        } else if !create_by.props.is_root
+        let name = match create_by.data.get("domain") {
+            None | Some(Value::Null) => None,
+            Some(sent) => Some(stored_domain(sent)?),
+        };
+        if !create_by.props.is_root
             && create_by.data.get("isVerified") == Some(&Value::Bool(true))
+            && !name.as_deref().is_some_and(is_test_domain)
         {
             return Err(DbError::BadData(
                 "Domain cannot be verified during creation. Please verify the domain after creation. Please set isVerified to false.".to_string(),
             ));
+        }
+        if let Some(name) = name {
+            create_by
+                .data
+                .insert("domain".to_string(), Value::String(name));
         }
 
         let random_token = Uuid::new_v4().simple().to_string();
@@ -182,6 +223,69 @@ impl ModelHooks for DomainHooks {
         );
 
         Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if update_by.props.is_root {
+            return Ok(OnUpdate::new(update_by));
+        }
+        if let Some(sent) = update_by.data.get("domain") {
+            let name = stored_domain(sent)?;
+            update_by
+                .data
+                .insert("domain".to_string(), Value::String(name));
+        }
+        // Only a master admin's update gets here with it: the column is OneUptime's once the
+        // domain is made. A name reserved for tests has no TXT record to find.
+        if update_by.data.get("isVerified") == Some(&Value::Bool(true)) {
+            let select = Map::from_iter([("domain".to_string(), Value::Bool(true))]);
+            let rows = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                .await?;
+            let is_proved_by_hand = rows.iter().any(|row| {
+                !domain_name(row.get("domain")).is_some_and(|name| is_test_domain(&name))
+            });
+            if is_proved_by_hand {
+                return Err(DbError::BadData(
+                    DOMAIN_VERIFIED_BY_ITS_TXT_RECORD_MESSAGE.to_string(),
+                ));
+            }
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+
+    /// The verified mark is OneUptime's to write, so it is taken off once the caller's own
+    /// columns have passed their check.
+    async fn on_update_permitted(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        if update_by.props.is_root {
+            return Ok(());
+        }
+        let Some(name) = domain_name(update_by.data.get("domain")) else {
+            return Ok(());
+        };
+        let select = Map::from_iter([("domain".to_string(), Value::Bool(true))]);
+        let rows = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+            .await?;
+        if rows
+            .iter()
+            .any(|row| domain_name(row.get("domain")).as_deref() != Some(name.as_str()))
+        {
+            update_by
+                .data
+                .insert("isVerified".to_string(), Value::Bool(false));
+        }
+        Ok(())
     }
 }
 

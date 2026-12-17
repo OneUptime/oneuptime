@@ -1023,6 +1023,88 @@ async fn owners_a_caller_may_not_add_refuse_the_create() -> TestResult {
     Ok(())
 }
 
+/// The same, for a permission to add owners limited to labels: the record, not saved yet when its
+/// owners are asked about, carries the labels it is created with. So the owners of one that
+/// carries the label are added, and those of one that does not refuse its create.
+#[tokio::test]
+async fn owners_are_picked_by_the_labels_a_record_is_created_with() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    sqlx::query(
+        r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color") VALUES ($1::uuid, 1, $2::uuid, 'Search', 'search', '#00FF00')"#,
+    )
+    .bind(UNUSED_LABEL)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    let service = records(&pool)?;
+    let picked = json!({"ownerUsers": [USER_A], "ownerTeams": [TEAM]});
+    for (table_name, create, read, severity) in [
+        (
+            "Incident",
+            "CreateProjectIncident",
+            "ReadProjectIncident",
+            json!({"incidentSeverityId": SEVERITY}),
+        ),
+        (
+            "Alert",
+            "CreateAlert",
+            "ReadAlert",
+            json!({"alertSeverityId": ALERT_SEVERITY}),
+        ),
+    ] {
+        let labelled = |label: &str| {
+            let mut data = severity.clone();
+            data["title"] = json!("Checkout is down");
+            data["labels"] = json!([label]);
+            data
+        };
+        let declarer = || {
+            let add = |kind: &str| {
+                UserPermission::allow(format!("Create{table_name}Owner{kind}")).with_labels([LABEL])
+            };
+            let grants = vec![
+                UserPermission::allow(create),
+                UserPermission::allow(read),
+                add("User"),
+                add("Team"),
+            ];
+            // Not the person picked: the owners below are there because they were.
+            holding(Some(USER_B), grants)
+        };
+        let before = records_and_numbers(&pool).await?;
+        let other = labelled(UNUSED_LABEL);
+        assert_eq!(
+            create_with_misc(&service, table_name, other, picked.clone(), declarer())
+                .await
+                .map(|_| ()),
+            Err(DbError::NotAuthorized(format!(
+                "Your access lets you create {table_name} User Owners only for records with one of these labels: Shop."
+            ))),
+            "{table_name}"
+        );
+        assert_eq!(records_and_numbers(&pool).await?, before, "{table_name}");
+
+        let data = labelled(LABEL);
+        let created =
+            create_with_misc(&service, table_name, data, picked.clone(), declarer()).await?;
+        let record = id(&created);
+        for (kind, owner_column, owner) in [("User", "userId", USER_A), ("Team", "teamId", TEAM)] {
+            let owner_table = format!("{table_name}Owner{kind}");
+            let record_column = format!("{}Id", table_name.to_lowercase());
+            let sql = format!(
+                r#"SELECT "{owner_column}"::text FROM "{owner_table}" WHERE "{record_column}" = $1::uuid"#
+            );
+            let owners: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(&record)
+                .fetch_all(&pool)
+                .await?;
+            assert_eq!(owners, [owner.to_string()], "{owner_table}");
+        }
+    }
+    Ok(())
+}
+
 /// What a create of an incident or an alert is refused with: no database to number it from, no
 /// created state in its project, an episode written directly, no project at all.
 #[tokio::test]
