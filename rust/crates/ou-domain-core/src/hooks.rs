@@ -30,7 +30,9 @@ use ou_billing::{
 };
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
+use ou_db_pg::grant_ceiling::{self, PermissionHolder};
 use ou_db_pg::metadata::find_table;
+use ou_db_pg::relation_id;
 use ou_db_pg::{
     AccessChange, AccessChangeAnnouncer, AccessChangeRelay, CarryForward, CreateBy, DbError,
     DeleteBy, FindBy, HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate,
@@ -2189,6 +2191,106 @@ struct DeletedTeamMemberSnapshot {
     has_accepted_invitation: bool,
 }
 
+/// Taking someone out of a team lifts its blocks from them (Node's
+/// `TeamMemberService.assertRemoverMayLiftBlocks`): a block on one team wins over an allow on
+/// another, so once a person is out of a team that blocks a permission, what their other
+/// teams allow reaches what the block took away. Whoever removes an accepted membership - the
+/// person leaving included - could grant every block row of its team, or the removal is
+/// refused before anything is removed. Asked only where a block is lifted from someone who
+/// keeps another accepted membership of the project once these go; nothing is refused to
+/// whoever may hand on every permission (OneUptime's own removals, a master admin, a Project
+/// Owner).
+async fn assert_remover_may_lift_blocks(
+    ctx: &HookContext<'_>,
+    members: &[DeletedTeamMemberSnapshot],
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    if grant_ceiling::can_grant_every_permission(props) {
+        return Ok(());
+    }
+    let person = |member: &DeletedTeamMemberSnapshot| {
+        (
+            member.user_id.to_ascii_lowercase(),
+            member.project_id.to_ascii_lowercase(),
+        )
+    };
+    let mut removed_by_person: HashMap<(String, String), Vec<String>> = HashMap::new();
+    for member in members {
+        removed_by_person
+            .entry(person(member))
+            .or_default()
+            .push(member.id.clone());
+    }
+    let members_table = find_table("TeamMember").ok_or_else(|| {
+        DbError::Database("The TeamMember table is not in the schema.".to_string())
+    })?;
+    let mut keeps_membership: HashMap<(String, String), bool> = HashMap::new();
+    // The teams whose blocks are lifted from someone, by project and by whether that someone
+    // is the remover, leaving.
+    let mut lifted: BTreeMap<(String, bool), Vec<String>> = BTreeMap::new();
+    for member in members {
+        let Some(team_id) = member.team_id.as_deref() else {
+            continue;
+        };
+        if !member.has_accepted_invitation {
+            continue;
+        }
+        let key = person(member);
+        let keeps = match keeps_membership.get(&key) {
+            Some(keeps) => *keeps,
+            None => {
+                let removed = removed_by_person.get(&key).cloned().unwrap_or_default();
+                let query = json!({
+                    "userId": member.user_id, "projectId": member.project_id,
+                    "hasAcceptedInvitation": true,
+                    "_id": { "_type": "IncludesNone", "value": removed },
+                });
+                let kept = ctx
+                    .service
+                    .count_by(
+                        members_table,
+                        query.as_object().cloned().unwrap_or_default(),
+                        Some(1),
+                        &InteractionProps::root(),
+                        false,
+                    )
+                    .await?
+                    .count
+                    > 0;
+                keeps_membership.insert(key, kept);
+                kept
+            }
+        };
+        if !keeps {
+            continue;
+        }
+        let leaves = props
+            .user_id
+            .as_deref()
+            .is_some_and(|user| user.eq_ignore_ascii_case(&member.user_id));
+        let teams = lifted
+            .entry((member.project_id.clone(), leaves))
+            .or_default();
+        if !teams
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(team_id))
+        {
+            teams.push(team_id.to_string());
+        }
+    }
+    for ((project_id, leaves), team_ids) in lifted {
+        grant_ceiling::assert_can_lift_team_blocks(
+            ctx.service,
+            &team_ids,
+            &project_id,
+            props,
+            leaves,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 struct TeamMemberDeleteCarry(Vec<DeletedTeamMemberSnapshot>);
 
 fn extract_wrapped_text(val: Option<&Value>) -> Option<String> {
@@ -2268,6 +2370,41 @@ impl ModelHooks for TeamMemberHooks {
                     .get("team")
                     .and_then(ou_db_pg::relation_id::read)
             });
+
+        // Node's `TeamMemberService.onBeforeCreate`, before anything is read or written for the
+        // invitation: the membership is the request's project's, of a team of it, and the
+        // inviter could grant every row of that team - joining a team hands a person all of
+        // them (`TeamPermissionService.assertCanGrantTeamPermissions`).
+        if !create_by.props.is_root && !create_by.props.is_master_admin {
+            let project = project_id.clone().ok_or_else(|| {
+                DbError::BadData(
+                    "The request did not say which project to invite the member to.".to_string(),
+                )
+            })?;
+            let team = team_id.clone().ok_or_else(|| {
+                DbError::BadData(
+                    "The request did not say which team to invite the member to.".to_string(),
+                )
+            })?;
+            grant_ceiling::assert_project_is_tenant(
+                &project,
+                &create_by.props,
+                "Team members can only be managed inside the current project.",
+            )?;
+            if team_of_project(&ctx, &team, &project).await?.is_none() {
+                return Err(DbError::BadData(
+                    "This team no longer exists in this project. Reload the page and pick another team."
+                        .to_string(),
+                ));
+            }
+            grant_ceiling::assert_can_grant_team_permissions(
+                ctx.service,
+                &team,
+                &project,
+                &create_by.props,
+            )
+            .await?;
+        }
 
         let invited_email = extract_wrapped_text(create_by.misc_data_props.get("email"))
             .or_else(|| extract_wrapped_text(create_by.data.get("inviteeEmail")))
@@ -2950,6 +3087,8 @@ impl ModelHooks for TeamMemberHooks {
                     }
                 }
             }
+            // A removal lifts the team's blocks from whoever stays.
+            assert_remover_may_lift_blocks(&ctx, &snapshots, &delete_by.props).await?;
             assert_teams_keep_required_member(&ctx, &snapshots, &scim_cache).await?;
         }
 
@@ -3353,43 +3492,6 @@ impl ModelHooks for TeamOwnerBuiltInGuardHooks {
     }
 }
 
-/// Checks whether a team's `isPermissionsEditable` flag allows modifying its permissions.
-async fn assert_team_permissions_editable(
-    ctx: &HookContext<'_>,
-    team_id: &str,
-    message: &str,
-) -> Result<(), DbError> {
-    let Some(team_table) = find_table("Team") else {
-        return Ok(());
-    };
-    let mut tq = Map::new();
-    tq.insert("_id".to_string(), Value::String(team_id.to_string()));
-    let mut tsel = Map::new();
-    tsel.insert("isPermissionsEditable".to_string(), Value::Bool(true));
-    if let Some(team) = ctx
-        .service
-        .find_by(
-            team_table,
-            tq,
-            Some(&tsel),
-            None,
-            0,
-            1,
-            &InteractionProps::root(),
-            false,
-        )
-        .await?
-        .rows
-        .into_iter()
-        .next()
-    {
-        if team.get("isPermissionsEditable").and_then(Value::as_bool) == Some(false) {
-            return Err(DbError::BadData(message.to_string()));
-        }
-    }
-    Ok(())
-}
-
 /// `TeamPermission`'s hooks: enforces `Team.isPermissionsEditable` and invalidates cached
 /// project permission snapshots for members of any affected team whenever team permissions
 /// are added, updated, or deleted (`TeamPermissionService`).
@@ -3458,33 +3560,236 @@ impl TeamPermissionHooks {
     }
 }
 
+/// The ids of the labels a write sends, lower-cased.
+fn labels_written(labels: Option<&Value>) -> Vec<String> {
+    labels
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(relation_id::read)
+        .map(|id| id.trim().to_ascii_lowercase())
+        .filter(|id| !id.is_empty())
+        .collect()
+}
+
+/// The labels of a stored row, as a relation read returns them.
+fn stored_labels(row: &PgRow) -> Vec<String> {
+    labels_written(row.get("labels"))
+}
+
+fn is_block_row(row: &PgRow) -> bool {
+    row.get("isBlockPermission").and_then(Value::as_bool) == Some(true)
+}
+
+/// The team `team_id` of `project_id`, read as OneUptime: none when the id names a team of
+/// another project, or none.
+async fn team_of_project(
+    ctx: &HookContext<'_>,
+    team_id: &str,
+    project_id: &str,
+) -> Result<Option<PgRow>, DbError> {
+    let teams = find_table("Team")
+        .ok_or_else(|| DbError::Database("The Team table is not in the schema.".to_string()))?;
+    let mut query = Map::new();
+    query.insert("_id".to_string(), Value::String(team_id.to_string()));
+    query.insert(
+        "projectId".to_string(),
+        Value::String(project_id.to_string()),
+    );
+    let mut select = Map::new();
+    select.insert("_id".to_string(), Value::Bool(true));
+    select.insert("name".to_string(), Value::Bool(true));
+    select.insert("isPermissionsEditable".to_string(), Value::Bool(true));
+    Ok(ctx
+        .service
+        .find_by(
+            teams,
+            query,
+            Some(&select),
+            None,
+            0,
+            1,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?
+        .rows
+        .into_iter()
+        .next())
+}
+
+/// The team's own rows - not its custom roles' copies - of `permission`, of one kind.
+async fn own_team_rows(
+    ctx: &HookContext<'_>,
+    team_id: &str,
+    project_id: &str,
+    permission: &str,
+    is_block: bool,
+) -> Result<Vec<PgRow>, DbError> {
+    let permissions = find_table("TeamPermission").ok_or_else(|| {
+        DbError::Database("The TeamPermission table is not in the schema.".to_string())
+    })?;
+    let query = json!({
+        "teamId": team_id, "projectId": project_id, "permission": permission,
+        "isBlockPermission": is_block, "teamCustomRoleId": { "_type": "IsNull" },
+    });
+    let select = json!({ "_id": true, "isBlockPermission": true, "labels": { "_id": true } });
+    Ok(ctx
+        .service
+        .find_by(
+            permissions,
+            query.as_object().cloned().unwrap_or_default(),
+            select.as_object(),
+            None,
+            0,
+            1,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?
+        .rows)
+}
+
+/// A team's copy of a custom role's permission is the role's (Node's `assertNoRoleCopies`):
+/// changed and removed through the role, or by taking the role from the team, never on its
+/// own. Only OneUptime's own writes touch one.
+fn assert_no_team_role_copies(rows: &[PgRow], props: &InteractionProps) -> Result<(), DbError> {
+    if props.is_root {
+        return Ok(());
+    }
+    let copy = rows.iter().find(|row| {
+        row.get("teamCustomRoleId")
+            .and_then(relation_id::read)
+            .is_some()
+            || row
+                .get("customRoleId")
+                .and_then(relation_id::read)
+                .is_some()
+    });
+    match copy {
+        Some(copy) => Err(DbError::BadData(
+            grant_ceiling::team_role_copy_change_refused_message(
+                copy.get("customRole")
+                    .and_then(|role| role.get("name"))
+                    .and_then(Value::as_str),
+                copy.get("permission")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
 struct TeamPermissionTeamsCarry(Vec<(String, String)>);
 
 #[async_trait]
 impl ModelHooks for TeamPermissionHooks {
+    /// Node's `TeamPermissionService.onBeforeCreate`: the team, the project and the permission
+    /// are given; the permission is one the team's picker offers; the team is the request's
+    /// project's, its permissions can be changed, and the giver could give the row themselves
+    /// (the grant ceiling); a permission once per team and kind, and labels on one kind only.
     async fn on_before_create(
         &self,
         ctx: HookContext<'_>,
-        create_by: CreateBy,
+        mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        if !create_by.props.is_root {
-            let team_id = create_by
-                .data
-                .get("teamId")
-                .and_then(ou_db_pg::relation_id::read)
-                .or_else(|| {
-                    create_by
-                        .data
-                        .get("team")
-                        .and_then(ou_db_pg::relation_id::read)
-                });
-            if let Some(tid) = team_id {
-                assert_team_permissions_editable(
-                    &ctx,
-                    &tid,
-                    "You cannot create new permissions for this team because this team is not editable",
-                )
-                .await?;
+        let props = create_by.props.clone();
+        let team_id = relation_id::read_consistent(&create_by.data, &["teamId", "team"], "Team")?
+            .ok_or_else(|| {
+            DbError::BadData("Team Id is required to create permission".to_string())
+        })?;
+        let project_id =
+            relation_id::read_consistent(&create_by.data, &["projectId", "project"], "Project")?
+                .or_else(|| props.normalized_tenant_id())
+                .ok_or_else(|| {
+                    DbError::BadData("Project Id is required to create permission".to_string())
+                })?;
+        let permission = create_by
+            .data
+            .get("permission")
+            .cloned()
+            .unwrap_or(Value::Null);
+        let permission_text = match &permission {
+            Value::String(text) if !text.is_empty() => text.clone(),
+            Value::Null | Value::Bool(false) | Value::String(_) => {
+                return Err(DbError::BadData(
+                    "Permission is required to create permission".to_string(),
+                ))
+            }
+            _ => String::new(),
+        };
+        grant_ceiling::assert_project_is_tenant(
+            &project_id,
+            &props,
+            grant_ceiling::TEAM_PERMISSIONS_OUTSIDE_PROJECT_MESSAGE,
+        )?;
+        // Refused before anything is read: whatever the team, it may not hold it.
+        if !props.is_root {
+            if let Some(problem) =
+                grant_ceiling::tenant_permission_problem(&permission, PermissionHolder::Team)
+            {
+                return Err(DbError::BadData(problem));
+            }
+        }
+        relation_id::stamp(&mut create_by.data, &["teamId", "team"], Some(&team_id));
+        relation_id::stamp(
+            &mut create_by.data,
+            &["projectId", "project"],
+            Some(&project_id),
+        );
+
+        // The team and the project together: a team id of another project attaches nothing.
+        let team = team_of_project(&ctx, &team_id, &project_id)
+            .await?
+            .ok_or_else(|| DbError::BadData("Invalid Team ID".to_string()))?;
+        if !props.is_root
+            && team.get("isPermissionsEditable").and_then(Value::as_bool) == Some(false)
+        {
+            return Err(DbError::BadData(
+                "You cannot create new permissions for this team because this team is not editable"
+                    .to_string(),
+            ));
+        }
+        let labels = labels_written(create_by.data.get("labels"));
+        grant_ceiling::assert_can_grant_team_permission(
+            &props,
+            &permission_text,
+            grant_ceiling::scope_of(create_by.data.get("scope")),
+            &labels,
+            None,
+        )?;
+
+        let is_block = create_by
+            .data
+            .get("isBlockPermission")
+            .and_then(Value::as_bool)
+            == Some(true);
+        // Only the team's own rows count: a copy of a custom role's permission is the role's.
+        if !own_team_rows(&ctx, &team_id, &project_id, &permission_text, is_block)
+            .await?
+            .is_empty()
+        {
+            return Err(DbError::BadData(
+                "This permission is already assigned to this team.".to_string(),
+            ));
+        }
+        if !labels.is_empty() {
+            if let Some(other) =
+                own_team_rows(&ctx, &team_id, &project_id, &permission_text, !is_block)
+                    .await?
+                    .first()
+            {
+                if !stored_labels(other).is_empty() {
+                    let kind = if is_block_row(other) {
+                        "block"
+                    } else {
+                        "allow"
+                    };
+                    return Err(DbError::BadData(format!(
+                        "Restriction labels are already assigned to this permission in the {kind} permission list. To assign restriction labels to this permission, remove the restriction labels from the {kind} permission"
+                    )));
+                }
             }
         }
         Ok(OnCreate::new(create_by))
@@ -3507,40 +3812,151 @@ impl ModelHooks for TeamPermissionHooks {
         Ok(created)
     }
 
+    /// Node's `TeamPermissionService.onBeforeUpdate`: the rows the update writes, held to them,
+    /// read with their labels, scope and team; a custom role's copy is changed only through the
+    /// role; each row is the request's project's and its team's permissions can be changed; what
+    /// the row holds once written is one the picker offers and the giver could give - and a
+    /// block's old scope too, as changing a block can restore what it took away.
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         let mut select = Map::new();
-        select.insert("_id".to_string(), Value::Bool(true));
-        select.insert("projectId".to_string(), Value::Bool(true));
-        select.insert("teamId".to_string(), Value::Bool(true));
+        for column in [
+            "_id",
+            "projectId",
+            "teamId",
+            "permission",
+            "isBlockPermission",
+            "scope",
+            "teamCustomRoleId",
+            "customRoleId",
+        ] {
+            select.insert(column.to_string(), Value::Bool(true));
+        }
+        select.insert("labels".to_string(), json!({ "_id": true }));
+        select.insert("team".to_string(), json!({ "isPermissionsEditable": true }));
+        select.insert("customRole".to_string(), json!({ "name": true }));
         let rows = ctx
             .service
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
             .await?;
-        let teams: Vec<(String, String)> = rows
-            .into_iter()
-            .filter_map(|row| {
-                let pid = row.get("projectId").and_then(ou_db_pg::relation_id::read)?;
-                let tid = row.get("teamId").and_then(ou_db_pg::relation_id::read)?;
-                Some((pid, tid))
-            })
-            .collect();
-        if !update_by.props.is_root {
-            let mut checked = HashSet::new();
-            for (_, tid) in &teams {
-                if checked.insert(tid.to_ascii_lowercase()) {
-                    assert_team_permissions_editable(
-                        &ctx,
-                        tid,
-                        "Permissions for this team is not updateable. You can create a new team and add permissions to that team instead.",
-                    )
-                    .await?;
+        let props = update_by.props.clone();
+        assert_no_team_role_copies(&rows, &props)?;
+        let data = update_by.data.clone();
+        for row in &rows {
+            let project_id = row
+                .get("projectId")
+                .and_then(relation_id::read)
+                .unwrap_or_default();
+            grant_ceiling::assert_project_is_tenant(
+                &project_id,
+                &props,
+                grant_ceiling::TEAM_PERMISSIONS_OUTSIDE_PROJECT_MESSAGE,
+            )?;
+            if !props.is_root
+                && row
+                    .get("team")
+                    .and_then(|team| team.get("isPermissionsEditable"))
+                    .and_then(Value::as_bool)
+                    != Some(true)
+            {
+                return Err(DbError::BadData(
+                    "Permissions for this team is not updateable. You can create a new team and add permissions to that team instead.".to_string(),
+                ));
+            }
+            // What the row holds once the change is written, whatever it changes.
+            let requested = data
+                .get("permission")
+                .cloned()
+                .unwrap_or_else(|| row.get("permission").cloned().unwrap_or(Value::Null));
+            if !props.is_root {
+                if let Some(problem) =
+                    grant_ceiling::tenant_permission_problem(&requested, PermissionHolder::Team)
+                {
+                    return Err(DbError::BadData(problem));
+                }
+            }
+            let stored_permission = row
+                .get("permission")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let requested_permission = requested.as_str().unwrap_or(stored_permission);
+            let requested_labels = match data.get("labels") {
+                Some(Value::Null) => Vec::new(),
+                Some(labels @ Value::Array(_)) => labels_written(Some(labels)),
+                _ => stored_labels(row),
+            };
+            let requested_scope = match data.get("scope") {
+                Some(scope @ Value::String(_)) => grant_ceiling::scope_of(Some(scope)),
+                _ => grant_ceiling::scope_of(row.get("scope")),
+            };
+            // Retargeting or narrowing a block also removes its original restriction.
+            if is_block_row(row) {
+                grant_ceiling::assert_can_grant_team_permission(
+                    &props,
+                    stored_permission,
+                    grant_ceiling::scope_of(row.get("scope")),
+                    &stored_labels(row),
+                    None,
+                )?;
+            }
+            grant_ceiling::assert_can_grant_team_permission(
+                &props,
+                requested_permission,
+                requested_scope,
+                &requested_labels,
+                None,
+            )?;
+        }
+        if data
+            .get("labels")
+            .and_then(Value::as_array)
+            .is_some_and(|labels| !labels.is_empty())
+        {
+            for row in &rows {
+                let (Some(team_id), Some(project_id)) = (
+                    row.get("teamId").and_then(relation_id::read),
+                    row.get("projectId").and_then(relation_id::read),
+                ) else {
+                    continue;
+                };
+                let stored_permission = row
+                    .get("permission")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if let Some(other) = own_team_rows(
+                    &ctx,
+                    &team_id,
+                    &project_id,
+                    stored_permission,
+                    !is_block_row(row),
+                )
+                .await?
+                .first()
+                {
+                    if !stored_labels(other).is_empty() {
+                        let kind = if is_block_row(other) {
+                            "block"
+                        } else {
+                            "allow"
+                        };
+                        return Err(DbError::BadData(format!(
+                            "Restriction labels are already assigned to {stored_permission} in the {kind} permission list. To assign restriction labels to this permission, remove the restriction labels from the {kind} list."
+                        )));
+                    }
                 }
             }
         }
+        let teams: Vec<(String, String)> = rows
+            .into_iter()
+            .filter_map(|row| {
+                let pid = row.get("projectId").and_then(relation_id::read)?;
+                let tid = row.get("teamId").and_then(relation_id::read)?;
+                Some((pid, tid))
+            })
+            .collect();
         if !teams.is_empty() {
             return Ok(OnUpdate::with_carry_forward(
                 update_by,
@@ -3564,40 +3980,77 @@ impl ModelHooks for TeamPermissionHooks {
         Ok(())
     }
 
+    /// Node's `TeamPermissionService.onBeforeDelete`: the rows the delete removes, held to them;
+    /// a custom role's copy goes only through the role; each row is the request's project's and
+    /// its team's permissions can be changed; and deleting a block is giving what it blocked.
     async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,
         mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
         let mut select = Map::new();
-        select.insert("_id".to_string(), Value::Bool(true));
-        select.insert("projectId".to_string(), Value::Bool(true));
-        select.insert("teamId".to_string(), Value::Bool(true));
+        for column in [
+            "_id",
+            "projectId",
+            "teamId",
+            "permission",
+            "isBlockPermission",
+            "scope",
+            "teamCustomRoleId",
+            "customRoleId",
+        ] {
+            select.insert(column.to_string(), Value::Bool(true));
+        }
+        select.insert("labels".to_string(), json!({ "_id": true }));
+        select.insert("team".to_string(), json!({ "isPermissionsEditable": true }));
+        select.insert("customRole".to_string(), json!({ "name": true }));
         let rows = ctx
             .service
             .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
             .await?;
+        let props = delete_by.props.clone();
+        assert_no_team_role_copies(&rows, &props)?;
+        for row in &rows {
+            let project_id = row
+                .get("projectId")
+                .and_then(relation_id::read)
+                .unwrap_or_default();
+            grant_ceiling::assert_project_is_tenant(
+                &project_id,
+                &props,
+                grant_ceiling::TEAM_PERMISSIONS_OUTSIDE_PROJECT_MESSAGE,
+            )?;
+            if !props.is_root
+                && row
+                    .get("team")
+                    .and_then(|team| team.get("isPermissionsEditable"))
+                    .and_then(Value::as_bool)
+                    != Some(true)
+            {
+                return Err(DbError::BadData(
+                    "Permissions for this team is not deleteable. You can create a new team and add permissions to that team instead.".to_string(),
+                ));
+            }
+            if is_block_row(row) {
+                grant_ceiling::assert_can_grant_team_permission(
+                    &props,
+                    row.get("permission")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                    grant_ceiling::scope_of(row.get("scope")),
+                    &stored_labels(row),
+                    None,
+                )?;
+            }
+        }
         let teams: Vec<(String, String)> = rows
             .into_iter()
             .filter_map(|row| {
-                let pid = row.get("projectId").and_then(ou_db_pg::relation_id::read)?;
-                let tid = row.get("teamId").and_then(ou_db_pg::relation_id::read)?;
+                let pid = row.get("projectId").and_then(relation_id::read)?;
+                let tid = row.get("teamId").and_then(relation_id::read)?;
                 Some((pid, tid))
             })
             .collect();
-        if !delete_by.props.is_root {
-            let mut checked = HashSet::new();
-            for (_, tid) in &teams {
-                if checked.insert(tid.to_ascii_lowercase()) {
-                    assert_team_permissions_editable(
-                        &ctx,
-                        tid,
-                        "Permissions for this team is not deleteable. You can create a new team and add permissions to that team instead.",
-                    )
-                    .await?;
-                }
-            }
-        }
         if teams.is_empty() {
             Ok(OnDelete::new(delete_by))
         } else {

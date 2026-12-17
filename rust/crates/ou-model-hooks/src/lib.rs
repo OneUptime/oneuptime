@@ -26,6 +26,7 @@ pub mod cloud_resource;
 pub mod custom_role_sync;
 pub mod dashboard;
 pub mod data_alert;
+pub mod data_pipeline_owner_rules;
 pub mod deps;
 pub mod email_rollup;
 pub mod feed;
@@ -38,6 +39,7 @@ pub mod label_and_owner_rules;
 pub mod label_deletes;
 pub mod line_items;
 pub mod metric_type;
+pub mod monitor_owner_feeds;
 pub mod monitor_probe;
 pub mod monitor_steps_identity;
 pub mod notification_logs;
@@ -53,12 +55,15 @@ pub mod runbook;
 pub mod runbook_execution;
 pub mod runner;
 pub mod runner_job;
+pub mod security_playbook;
 pub mod service_references;
 pub mod settings;
 pub mod settings_changes;
+pub mod slo_owners;
 pub mod state_lists;
 pub mod state_order;
 pub mod state_order_guard;
+pub mod subscriber_templates;
 pub mod telemetry_exception;
 pub mod telemetry_exception_activity;
 pub mod telemetry_source_map;
@@ -315,6 +320,27 @@ pub fn register_model_hooks(
     for (table, hooks) in model_hooks(deps) {
         registry.register(table, hooks)?;
     }
+    registry.register(
+        "SecurityPlaybook",
+        Arc::new(security_playbook::SecurityPlaybookHooks),
+    )?;
+    registry.register(
+        subscriber_templates::TEMPLATE_TABLE,
+        Arc::new(subscriber_templates::SubscriberTemplateHooks),
+    )?;
+    registry.register(
+        subscriber_templates::TEMPLATE_STATUS_PAGE_TABLE,
+        Arc::new(subscriber_templates::SubscriberTemplateStatusPageHooks),
+    )?;
+    for kind in slo_owners::SLO_OWNER_TABLES {
+        registry.register(
+            kind.table(),
+            Arc::new(slo_owners::SloOwnerHooks::new(
+                kind,
+                deps.dashboard_url.clone(),
+            )),
+        )?;
+    }
     for (table, refusal) in email_rollup::EMAIL_ROLLUP_TABLES {
         registry.register(
             table,
@@ -338,6 +364,7 @@ pub fn register_model_hooks(
         "CloudResource",
         Arc::new(cloud_resource::CloudResourceHooks),
     )?;
+    data_pipeline_owner_rules::register_data_pipeline_hooks(registry)?;
     Ok(())
 }
 
@@ -418,6 +445,12 @@ mod tests {
             "WorkspaceNotificationLog",
         ];
         tables.extend(email_rollup::EMAIL_ROLLUP_TABLES.map(|(table, _)| table));
+        tables.extend([
+            "SecurityPlaybook",
+            subscriber_templates::TEMPLATE_TABLE,
+            subscriber_templates::TEMPLATE_STATUS_PAGE_TABLE,
+        ]);
+        tables.extend(slo_owners::SLO_OWNER_TABLES.map(|kind| kind.table()));
         tables.extend(notification_logs::NOTIFICATION_LOG_TABLES);
         tables.extend(label_and_owner_rules::LABEL_AND_OWNER_RULE_TABLES);
         tables.extend(
@@ -429,6 +462,7 @@ mod tests {
         tables.extend(resource_defaults::SUBSCRIBER_NOTIFICATION_HOOK_TABLES);
         tables.extend(owner_feeds::owner_hook_tables());
         tables.extend(resource_ai_access::hooks::resource_tables());
+        tables.extend(data_pipeline_owner_rules::DATA_PIPELINE_HOOK_TABLES);
         tables.sort_unstable();
         tables.dedup();
         assert_eq!(registry.table_names(), tables);

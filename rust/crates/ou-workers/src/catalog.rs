@@ -530,6 +530,8 @@ impl DomainJobExecutor for NoRustExecutor {
 /// custom domains' certificate jobs check CNAME records, order, re-order and renew
 /// certificates from the ACME server and tell the domains' owners
 /// (`ou_domain_core::custom_domain_certificates`, with the server's ACME client),
+/// its network jobs roll sites up, import and age out what discovery found and provision
+/// alert policies' monitors through the services' hooks,
 /// `ou_domain_incidents`' reminders follow the reminder rules it matches,
 /// `ou_domain_platform` evaluates SLOs, `ou_telemetry_jobs` meters telemetry usage, erases
 /// the session recordings people ask to have erased and publishes the session replay
@@ -560,6 +562,15 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "FormCerts:RenewCerts",
     "FormCerts:VerifyCnameWhoseCnameisNotVerified",
     "IncidentOwner:SendUnresolvedReminderNotification",
+    "NetworkAlertPolicy:ReconcilePolicies",
+    "NetworkDeviceDiscovery:AgeOutDiscoveredDevices",
+    "NetworkDeviceDiscovery:ProcessAutoImportRules",
+    "NetworkDeviceDiscovery:RequeueRecurringScans",
+    "NetworkDeviceDiscovery:RunDiscoveryImports",
+    "NetworkDeviceDiscovery:SweepDiscoveryImports",
+    "NetworkDeviceDiscovery:SyncDiscoveredDeviceInventory",
+    "NetworkSite:RecomputeDueRollups",
+    "NetworkSite:RecomputeStaleRollups",
     "Probe:UpdateBehind",
     "ProbeStatusMonitor:CheckProbeStatus",
     "Rum:ProcessSessionErasureRequests",

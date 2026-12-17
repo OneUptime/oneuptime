@@ -159,11 +159,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Reminds the owners and the alert's channels; moving a reminder on starts none of the workflows that watch it.",
     ),
     partial(
-        "AuditLogExport:ExportAuditLogs",
-        14512,
-        "Exports one batch per export per run, without the license check; Node sent up to 20 batches and emailed admins about failures and expiring entries.",
-    ),
-    partial(
         "AutoRemediation:SettleStrandedSuggestions",
         14507,
         "Settles stranded suggestions with a generic reason and posts no incident or alert feed item as Node did.",
@@ -384,16 +379,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Makes one call to Esper, Intune, Workspace ONE or SOTI and records a device count; Node read the fleet's devices, groups, apps and check-ins.",
     ),
     partial(
-        "EnterpriseLicense:SendCustomerLicenseEmails",
-        14512,
-        "Sends license-ready emails only; renewals are not told, and a failure is retried every minute without limit.",
-    ),
-    partial(
-        "EnterpriseLicense:SendLicenseNotificationEmails",
-        14512,
-        "Sends expiry reminders only; Node also sent weekly emails when the user limit was exceeded.",
-    ),
-    partial(
         "IncidentOwner:SendUnresolvedReminderNotification",
         14513,
         "Reminds the owners and the incident's channels as each rule asks; the card in the channels has no Join call, Add Note or View Incident buttons and names only the monitors among the resources affected, and moving a reminder on starts none of the workflows that watch it.",
@@ -423,10 +408,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14503,
         "Worked out each due cluster's compliance summary; the job here stamped it refreshed without working anything out.",
     ),
-    not_run(
+    partial(
         "Llm:EvaluateLlmCostBudgets",
         14466,
-        "Worked out each LLM cost budget's daily spend from the LLM telemetry in its scope and posted budget metrics; the job here counted OneUptime's own AI calls instead.",
+        "Evaluates the budgets that count the AI calls and usage metrics; a budget that counts the connected provider accounts is not evaluated, as no provider account is read here.",
     ),
     partial(
         "LlmObservability:PullConnection",
@@ -483,11 +468,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14514,
         "Re-queues waiting template changes, but fails running ones after 30 minutes where Node resumed them.",
     ),
-    partial(
-        "NetworkAlertPolicy:ReconcilePolicies",
-        14515,
-        "Creates, pauses and deletes device monitors, but without the plan's monitor limit, the unpaid check and the monitors' create hooks.",
-    ),
     not_run(
         "NetworkControllerConnection:AddDevices",
         14515,
@@ -501,27 +481,17 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "NetworkDeviceDiscovery:ProcessAutoImportRules",
         14515,
-        "Imports discovered hosts, but a rule with no conditions imports every host where Node imported none, and exclusions are wrongly limited to ping.",
-    ),
-    partial(
-        "NetworkDeviceDiscovery:RequeueRecurringScans",
-        14515,
-        "Requeues due recurring scans, but never rescues scans silent for two hours and does not say why pending scans were not taken.",
+        "Imports the hosts the rules take as Node did, but makes their devices and monitors past their create hooks and per-sweep caps, and neither renames devices nor records what the scan read about those at its addresses.",
     ),
     partial(
         "NetworkDeviceDiscovery:SweepDiscoveryImports",
         14515,
-        "Fails every import quiet for 30 minutes; Node resumed stalled imports up to a cap and said what was kept.",
+        "Picks up and fails stalled imports as Node did, but an import picked up again goes over its hosts from the first, and keeps no per-host results for the import dialog to list.",
     ),
-    not_run(
+    partial(
         "NetworkDeviceDiscovery:SyncDiscoveredDeviceInventory",
         14515,
-        "Copied vendor, model and inventory from discovered devices onto monitored devices; the job here copied nothing.",
-    ),
-    not_run(
-        "NetworkSite:RecomputeStaleRollups",
-        14515,
-        "Rolled up due and never-rolled-up sites: status, timeline and site alerts; the job here failed whenever a site was due.",
+        "Copies the list's maker and client name onto monitored devices' discovered details, but does not work each device's manufacturer out again from them, as Node did.",
     ),
     partial(
         "OnCallDutyPolicy:WeeklyReadinessDigest",
@@ -732,11 +702,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "TelemetryException:MergeBackExceptionsSplitByFailedLookups",
         14436,
         "Merged back exceptions that failed lookups had split, resuming where it stopped; the job here only marked the sweep done.",
-    ),
-    partial(
-        "TelemetryUsage:MeterTelemetryUsage",
-        14517,
-        "With billing on it stages every project's usage at its price for the billing report to charge; Node left that to the billing report, which staged only the projects that may pay as they go, from the day their billing starts.",
     ),
     partial(
         "TelemetryUsage:PublishTelemetryUsageMetrics",
