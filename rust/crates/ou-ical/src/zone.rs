@@ -1,0 +1,356 @@
+//! The time zones a calendar defines (VTIMEZONE), and the IANA zones it names.
+
+use crate::component::Component;
+use crate::recurrence::Rule;
+use crate::time::Time;
+use chrono::{DateTime, Duration as Span, LocalResult, NaiveDateTime, TimeZone, Utc};
+use ou_tz::{Tz, TZ_VARIANTS};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// The most changes of clocks worked out of a calendar's zones. A zone that has had two a year
+/// since 1601, as Exchange writes them, has under a thousand.
+const MAX_CHANGES: u64 = 500_000;
+
+/// A zone a calendar defines: when its clocks change, in order.
+#[derive(Debug)]
+pub(crate) struct Timezone {
+    changes: Vec<Change>,
+}
+
+/// A change of a zone's clocks, its offsets in seconds east of UTC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Change {
+    /// When, in seconds from the Unix epoch.
+    at: i64,
+    /// The offset from then on.
+    offset: i64,
+    /// The offset until then.
+    previous: i64,
+    is_daylight: bool,
+}
+
+impl Timezone {
+    /// The offset in force when the zone's clocks say `wall` (seconds, read as if UTC's). A time
+    /// the clocks repeat is the one in standard time, and one they skip is read as the clocks
+    /// after it are.
+    pub(crate) fn offset_at(&self, wall: i64) -> i64 {
+        let reached = self
+            .changes
+            .partition_point(|change| change.at + change.offset.min(change.previous) <= wall);
+        let before = |index: usize| {
+            index
+                .checked_sub(1)
+                .and_then(|index| self.changes.get(index))
+        };
+        let Some(change) = before(reached) else {
+            // Before the first change it tells of.
+            return self.changes.first().map_or(0, |first| first.previous);
+        };
+        let is_repeated = change.offset < change.previous && wall < change.at + change.previous;
+        if is_repeated && change.is_daylight {
+            if let Some(standard) = before(reached - 1).filter(|before| !before.is_daylight) {
+                return standard.offset;
+            }
+        }
+        change.offset
+    }
+
+    /// The zone `component` defines, its changes worked out up to `horizon`; `changes_left` is
+    /// what the calendar's zones may still take.
+    fn read(component: &Component, horizon: NaiveDateTime, changes_left: &Cell<u64>) -> Self {
+        let mut changes = Vec::new();
+        for observance in &component.components {
+            changes.extend(changes_of(observance, horizon, changes_left).unwrap_or_default());
+        }
+        changes.sort_unstable_by_key(|change| change.at);
+        Self { changes }
+    }
+}
+
+/// The changes to a zone's standard or daylight saving time: at its start, at each RDATE, and
+/// whenever its rule says. `None` for one that does not say from what to what, or when.
+fn changes_of(
+    observance: &Component,
+    horizon: NaiveDateTime,
+    changes_left: &Cell<u64>,
+) -> Option<Vec<Change>> {
+    let zones = Zones::default();
+    let time_of = |name: &str| {
+        let property = observance.first(name)?;
+        Time::parse(&property.value, property, &zones)
+    };
+    let start = time_of("dtstart")?.wall;
+    let offset = parse_offset(&observance.first("tzoffsetto")?.value)?;
+    let previous = parse_offset(&observance.first("tzoffsetfrom")?.value)?;
+    let is_daylight = observance.name == "daylight";
+    let at = |at: i64| Change {
+        at,
+        offset,
+        previous,
+        is_daylight,
+    };
+    // Its times are on the clock it is leaving.
+    let on_wall = |wall: NaiveDateTime| at(wall.and_utc().timestamp() - previous);
+
+    let mut changes = vec![on_wall(start)];
+    for property in observance.all("rdate") {
+        for value in property.value.split(',') {
+            let Some(time) = Time::parse(value, property, &zones) else {
+                continue;
+            };
+            changes.push(if time.is_date {
+                on_wall(time.wall.date().and_time(start.time()))
+            } else if time.is_zoned() {
+                at(time.instant())
+            } else {
+                on_wall(time.wall)
+            });
+        }
+    }
+    let rule = observance
+        .first("rrule")
+        .and_then(|property| Rule::parse(&property.value));
+    if let Some(rule) = rule {
+        let is_over = |change: &Change, wall: NaiveDateTime| {
+            rule.until.as_ref().is_some_and(|until| {
+                if until.is_zoned() {
+                    change.at > until.instant()
+                } else {
+                    wall > until.wall
+                }
+            })
+        };
+        for wall in rule.occurrences(start, false, horizon, changes_left) {
+            let change = on_wall(wall);
+            if is_over(&change, wall) {
+                break;
+            }
+            if !changes.contains(&change) {
+                changes.push(change);
+            }
+        }
+    }
+    Some(changes)
+}
+
+/// `+0200`, `-0330`, `+053000` (the seconds aside), in seconds.
+fn parse_offset(value: &str) -> Option<i64> {
+    let value = value.trim();
+    let (sign, digits) = match value.split_at_checked(1)? {
+        ("-", digits) => (-1, digits),
+        ("+", digits) => (1, digits),
+        _ => (1, value),
+    };
+    if digits.len() < 4 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let number = |from: usize, to: usize| digits.get(from..to)?.parse::<i64>().ok();
+    Some(sign * (number(0, 2)? * 3600 + number(2, 4)? * 60))
+}
+
+/// The zones a calendar defines, each worked out when it is first used.
+#[derive(Debug, Default)]
+pub(crate) struct Zones<'c> {
+    defined: HashMap<String, &'c Component>,
+    read: RefCell<HashMap<String, Arc<Timezone>>>,
+    horizon: NaiveDateTime,
+    changes_left: Cell<u64>,
+}
+
+impl<'c> Zones<'c> {
+    /// The zones `calendar` defines, for times up to `horizon`.
+    pub(crate) fn of(calendar: &'c Component, horizon: NaiveDateTime) -> Self {
+        let mut defined = HashMap::new();
+        for component in &calendar.components {
+            if component.name == "vtimezone" && component.has("tzid") {
+                defined.entry(component.text("tzid")).or_insert(component);
+            }
+        }
+        Self {
+            defined,
+            read: RefCell::default(),
+            // The zones' own rules are followed a year past the last time read by them.
+            horizon: horizon
+                .checked_add_signed(Span::days(366))
+                .unwrap_or(horizon),
+            changes_left: Cell::new(MAX_CHANGES),
+        }
+    }
+
+    /// The zone the calendar defines as `name`.
+    pub(crate) fn named(&self, name: &str) -> Option<Arc<Timezone>> {
+        let component = self.defined.get(name)?;
+        if let Some(zone) = self.read.borrow().get(name) {
+            return Some(Arc::clone(zone));
+        }
+        let zone = Arc::new(Timezone::read(component, self.horizon, &self.changes_left));
+        self.read
+            .borrow_mut()
+            .insert(name.to_string(), Arc::clone(&zone));
+        Some(zone)
+    }
+
+    /// Whether the calendar's zones took more to work out than they may.
+    pub(crate) fn took_too_much(&self) -> bool {
+        !self.defined.is_empty() && self.changes_left.get() == 0
+    }
+}
+
+/// The IANA zone a TZID names: `America/New_York` as it is, and the old Mozilla prefixes
+/// (`/mozilla.org/20050126_1/America/New_York`) cut off. Windows names (`W. Europe Standard
+/// Time`) come with a VTIMEZONE in every calendar that uses them.
+pub(crate) fn iana_zone(name: &str) -> Option<Tz> {
+    let name = name.trim();
+    zone_called(name).or_else(|| {
+        let parts: Vec<&str> = name.split('/').filter(|part| !part.is_empty()).collect();
+        (1..parts.len()).find_map(|from| zone_called(&parts.get(from..)?.join("/")))
+    })
+}
+
+/// The zone called `name`, however it is capitalized.
+fn zone_called(name: &str) -> Option<Tz> {
+    name.parse().ok().or_else(|| {
+        TZ_VARIANTS
+            .iter()
+            .find(|zone| zone.name().eq_ignore_ascii_case(name))
+            .copied()
+    })
+}
+
+/// The moment `zone`'s clocks say `wall`: the first of the two when they repeat it, and the time
+/// as long after the change when they skip it.
+pub(crate) fn instant_in(zone: Tz, wall: NaiveDateTime) -> Option<DateTime<Utc>> {
+    match zone.from_local_datetime(&wall) {
+        LocalResult::Single(at) | LocalResult::Ambiguous(at, _) => Some(at.with_timezone(&Utc)),
+        LocalResult::None => {
+            let before = wall.checked_sub_signed(Span::hours(24))?;
+            let before = zone.from_local_datetime(&before).earliest()?;
+            let since = wall.signed_duration_since(before.naive_local());
+            before.with_timezone(&Utc).checked_add_signed(since)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::component::parse;
+
+    /// Central European Time as Exchange writes it.
+    const W_EUROPE: &str = "BEGIN:VCALENDAR\nBEGIN:VTIMEZONE\nTZID:W. Europe Standard Time\nBEGIN:STANDARD\nDTSTART:16010101T030000\nTZOFFSETFROM:+0200\nTZOFFSETTO:+0100\nRRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=-1SU;BYMONTH=10\nEND:STANDARD\nBEGIN:DAYLIGHT\nDTSTART:16010101T020000\nTZOFFSETFROM:+0100\nTZOFFSETTO:+0200\nRRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=-1SU;BYMONTH=3\nEND:DAYLIGHT\nEND:VTIMEZONE\nEND:VCALENDAR";
+
+    fn wall(value: &str) -> Result<NaiveDateTime, chrono::ParseError> {
+        NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M")
+    }
+
+    /// The zone `name` of `text`, for times up to the end of 2030.
+    fn zone(text: &str, name: &str) -> Result<Arc<Timezone>, String> {
+        let lines: Vec<String> = text.lines().map(str::to_string).collect();
+        let calendars = parse(&lines).map_err(|_| "malformed")?;
+        let calendar = calendars.first().ok_or("no calendar")?;
+        let horizon = wall("2030-12-31 00:00").map_err(|error| error.to_string())?;
+        Zones::of(calendar, horizon)
+            .named(name)
+            .ok_or_else(|| "no zone".to_string())
+    }
+
+    fn offset(zone: &Timezone, at: &str) -> Result<i64, String> {
+        let at = wall(at).map_err(|error| error.to_string())?;
+        Ok(zone.offset_at(at.and_utc().timestamp()) / 60)
+    }
+
+    #[test]
+    fn a_zone_changes_its_clocks_when_its_rules_say() -> Result<(), String> {
+        let berlin = zone(W_EUROPE, "W. Europe Standard Time")?;
+        for (at, minutes) in [
+            ("2026-01-15 12:00", 60),
+            ("2026-03-29 01:59", 60),
+            // Skipped: 02:00 to 03:00.
+            ("2026-03-29 02:30", 120),
+            ("2026-03-29 03:00", 120),
+            ("2026-10-25 01:59", 120),
+            // Repeated: 02:00 to 03:00, read in standard time.
+            ("2026-10-25 02:30", 60),
+            ("2026-10-25 03:00", 60),
+            ("2030-07-01 00:00", 120),
+        ] {
+            assert_eq!(offset(&berlin, at)?, minutes, "{at}");
+        }
+        assert!(zone(W_EUROPE, "Europe/Berlin").is_err());
+        Ok(())
+    }
+
+    /// A zone that tells only of its latest changes, one of them by date and one in UTC.
+    #[test]
+    fn a_zone_may_list_its_changes() -> Result<(), String> {
+        let text = "BEGIN:VCALENDAR\nBEGIN:VTIMEZONE\nTZID:Here\nBEGIN:DAYLIGHT\nDTSTART:20260329T020000\nTZOFFSETFROM:+0100\nTZOFFSETTO:+0200\nRDATE;VALUE=DATE:20270328\nEND:DAYLIGHT\nBEGIN:STANDARD\nDTSTART:20261025T030000\nTZOFFSETFROM:+0200\nTZOFFSETTO:+0100\nRDATE:20271031T010000Z,nonsense\nEND:STANDARD\nBEGIN:STANDARD\nDTSTART:20250101T000000\nEND:STANDARD\nEND:VTIMEZONE\nEND:VCALENDAR";
+        let here = zone(text, "Here")?;
+        for (at, minutes) in [
+            // Before the first change it tells of: the offset that one leaves.
+            ("2026-01-15 12:00", 60),
+            ("2026-07-01 12:00", 120),
+            ("2026-12-01 12:00", 60),
+            ("2027-03-28 01:59", 60),
+            ("2027-03-28 03:00", 120),
+            ("2027-10-31 01:59", 120),
+            ("2027-10-31 02:00", 60),
+        ] {
+            assert_eq!(offset(&here, at)?, minutes, "{at}");
+        }
+        Ok(())
+    }
+
+    /// Its rule ends with UNTIL, in UTC or on its own clock.
+    #[test]
+    fn a_zones_rule_may_end() -> Result<(), String> {
+        for until in ["20260329T010000Z", "20260329T020000"] {
+            let text = format!("BEGIN:VCALENDAR\nBEGIN:VTIMEZONE\nTZID:Here\nBEGIN:DAYLIGHT\nDTSTART:20250330T020000\nTZOFFSETFROM:+0100\nTZOFFSETTO:+0200\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU;UNTIL={until}\nEND:DAYLIGHT\nBEGIN:STANDARD\nDTSTART:20251026T030000\nTZOFFSETFROM:+0200\nTZOFFSETTO:+0100\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\nEND:STANDARD\nEND:VTIMEZONE\nEND:VCALENDAR");
+            let here = zone(&text, "Here")?;
+            assert_eq!(offset(&here, "2026-07-01 12:00")?, 120, "{until}");
+            assert_eq!(offset(&here, "2027-07-01 12:00")?, 60, "{until}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn offsets_are_read_as_written() {
+        assert_eq!(parse_offset("+0200"), Some(7_200));
+        assert_eq!(parse_offset("-0330"), Some(-12_600));
+        assert_eq!(parse_offset(" 0100"), Some(3_600));
+        assert_eq!(parse_offset("+013045"), Some(5_400));
+        for value in ["", "+", "+1", "+02:00", "two hours"] {
+            assert_eq!(parse_offset(value), None, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_tzid_names_an_iana_zone_however_it_is_dressed() {
+        let named = |name: &str| iana_zone(name).map(Tz::name);
+        assert_eq!(named("Europe/Berlin"), Some("Europe/Berlin"));
+        assert_eq!(named(" europe/berlin "), Some("Europe/Berlin"));
+        assert_eq!(
+            named("/mozilla.org/20070129_1/Europe/Berlin"),
+            Some("Europe/Berlin")
+        );
+        assert_eq!(named("W. Europe Standard Time"), None);
+        assert_eq!(named("Mars/Olympus_Mons"), None);
+        assert_eq!(named(""), None);
+    }
+
+    #[test]
+    fn a_time_the_clocks_skip_or_repeat_is_one_moment() -> Result<(), String> {
+        let berlin = iana_zone("Europe/Berlin").ok_or("no zone")?;
+        let at = |value: &str| -> Result<String, String> {
+            let wall = wall(value).map_err(|error| error.to_string())?;
+            let at = instant_in(berlin, wall).ok_or("no moment")?;
+            Ok(at.format("%Y-%m-%d %H:%M").to_string())
+        };
+        // 02:30 on 29 March 2026 does not exist: the clocks go from 02:00 to 03:00.
+        assert_eq!(at("2026-03-29 02:30")?, "2026-03-29 01:30");
+        assert_eq!(at("2026-10-25 02:30")?, "2026-10-25 00:30");
+        assert_eq!(at("2026-07-01 12:00")?, "2026-07-01 10:00");
+        Ok(())
+    }
+}
