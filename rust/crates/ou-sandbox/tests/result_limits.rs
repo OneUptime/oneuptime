@@ -10,7 +10,7 @@
 use async_trait::async_trait;
 use ou_sandbox::{
     HttpBridge, HttpBridgeRequest, HttpBridgeResponse, SandboxError, SandboxOptions, SandboxResult,
-    SandboxRunner, DEFAULT_MEMORY_LIMIT_BYTES, MIN_MEMORY_LIMIT_BYTES,
+    SandboxRunner, DEFAULT_MEMORY_LIMIT_BYTES,
 };
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -222,15 +222,14 @@ async fn an_array_held_in_many_places_is_walked_once_and_its_copy_held_to_memory
     assert_eq!(bridge.sent.load(Ordering::SeqCst), 0);
 
     // So do its texts, and the return value's copy.
-    // (The texts are written leaf by leaf until they reach the limit: the
-    // smallest one a run may have keeps that short.)
+    // (The texts are written leaf by leaf until they reach the limit: a small
+    // limit keeps that short.)
     for code in [
         "return JSON.stringify(a).length;",
         "return String(a).length;",
         "return a;",
     ] {
-        let (result, _) =
-            run_within(&format!("{SHARED} {code}"), None, MIN_MEMORY_LIMIT_BYTES).await;
+        let (result, _) = run_within(&format!("{SHARED} {code}"), None, 4 * 1024 * 1024).await;
         assert!(
             ran_out_of_memory(&result),
             "{code}: {:?}",

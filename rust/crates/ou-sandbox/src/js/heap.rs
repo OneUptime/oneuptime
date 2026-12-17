@@ -172,6 +172,16 @@ pub fn charge(bytes: usize) {
     });
 }
 
+/// Notes on this thread's tracker, if it has one, that a step needed `bytes`
+/// more than the run has room for ([`MemoryTracker::exceed`]).
+pub fn exceed(bytes: usize) {
+    TRACKER.with(|slot| {
+        if let Some(tracker) = slot.borrow().as_ref() {
+            tracker.exceed(bytes);
+        }
+    });
+}
+
 /// Bytes this thread's tracker has room for before its limit (`usize::MAX`
 /// on a thread without one).
 pub fn room() -> usize {

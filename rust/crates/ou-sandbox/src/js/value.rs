@@ -1619,14 +1619,14 @@ impl JsValue {
     /// The text of an array (or of a byte array) is a new string, made in one
     /// buffer held to the memory the run has left: an array holding one large
     /// string many times is small, but its text is not. Past that room the run
-    /// is charged for the text, so its next step fails for memory as V8's
-    /// isolate would, and the text is only as long as it fit.
+    /// is out of memory from then on ([`heap::exceed`]), so its next step
+    /// fails as V8's isolate would, and the text is only as long as it fit.
     pub fn to_js_string(&self) -> String {
         match self {
             Self::Array(_) | Self::Bytes(_) => {
                 let mut out = String::new();
                 if let Err(needed) = self.write_js_string(&mut out, heap::room()) {
-                    heap::charge(needed);
+                    heap::exceed(needed);
                 }
                 out
             }
