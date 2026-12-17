@@ -61,11 +61,6 @@ const INGRESS: &str = include_str!("../../../../../packages/Nginx/default.conf.t
 #[rustfmt::skip]
 const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     // #14411: routes no handler takes yet (sections 1 and 5 of the issue).
-    ("POST", "/api/notification/whatsapp/connect", "#14411"),
-    ("POST", "/api/notification/whatsapp/generate-webhook-token", "#14411"),
-    ("POST", "/api/notification/whatsapp/templates-status", "#14411"),
-    ("POST", "/api/notification/whatsapp/test", "#14411"),
-    ("POST", "/api/notification/whatsapp/verify-connection", "#14411"),
     ("POST", "/api/product-feedback", "#14411"),
     ("DELETE", "/api/product-feedback/admin/answer/{}", "#14411"),
     ("ANY", "/api/product-feedback/admin/list", "#14411"),
