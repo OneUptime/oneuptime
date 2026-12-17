@@ -453,11 +453,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14466,
         "Reads no LLM provider: each due connection records a failed read saying the provider cannot be read here, where Node pulled its usage.",
     ),
-    not_run(
-        "Marketplace:VercelBilling",
-        14512,
-        "Billed Vercel installations through Vercel's billing API; nothing here calls Vercel.",
-    ),
     partial(
         "Measurement:Backfill",
         14513,

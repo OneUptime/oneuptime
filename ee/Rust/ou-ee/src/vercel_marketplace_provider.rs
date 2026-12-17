@@ -1,0 +1,1356 @@
+//! The provider API OneUptime Cloud hosts for Vercel Marketplace, and the webhooks Vercel sends
+//! (`/api/marketplace/vercel/...`; Node's `VercelMarketplaceProviderAPI.ts`,
+//! `VercelMarketplaceProvider.ts`, `VercelMarketplaceAuth.ts`, `VercelResource.ts`,
+//! `VercelMarketplaceResources.ts` and `VercelMarketplaceWebhooks.ts`): what Vercel calls when a
+//! team installs OneUptime, adds, changes or deletes a OneUptime resource, or uninstalls
+//! (<https://vercel.com/docs/integrations/create-integration/marketplace-api/reference/partner>).
+//!
+//! Every call carries a token Vercel signed for this integration. It names the installation the
+//! call is for, and the person it is made for, with their role in the team; a call Vercel makes
+//! on its own names nobody. Each resource is a OneUptime project of its own, owned by the person
+//! who added it, on the plan they chose and billed through Vercel
+//! ([`crate::vercel_marketplace_billing`]). Its secrets are the environment variables Vercel gives
+//! every project connected to it: the OpenTelemetry settings that send its telemetry here.
+//!
+//! A server that does not sell through Vercel - not OneUptime Cloud, or without the
+//! integration's credentials - answers 404.
+
+use crate::cloud_marketplace_adapters::{
+    CloudMarketplaceAdapters, CloudMarketplaceSettings, MarketplacePurchase,
+    MarketplacePurchaseFacts, PurchaseStatus,
+};
+use crate::cloud_marketplace_usage::CloudMarketplaceBilling;
+use crate::marketplace::verify_vercel_webhook_signature;
+use crate::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
+use crate::marketplace_clients::{
+    OidcJwtVerifier, VERCEL_MARKETPLACE_ISSUER, VERCEL_MARKETPLACE_JWKS_URL,
+};
+use crate::pg_marketplace::{insert_marketplace_project, MarketplaceProject};
+use crate::server::is_billing_enabled;
+use crate::vercel_marketplace_api::VercelMarketplaceApi;
+use crate::vercel_marketplace_billing::{
+    find_vercel_plan, sellable_plans, vercel_plan_id, VercelBilling, VercelInstallation,
+    INSTALLATION_ACTIVE,
+};
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Json, Response};
+use axum::routing::{get, post, put};
+use axum::Router;
+use chrono::{Duration as ChronoDuration, Utc};
+use ou_auth::default_notification_settings::seed_default_notification_settings_for_user;
+use ou_auth::password::PasswordHash;
+use ou_billing::{SubscriptionPlan, SubscriptionPlans};
+use ou_cache::redis_semaphore::Semaphore;
+use ou_cache::CacheBackend;
+use ou_config::EnvSource;
+use ou_notifications::email_address::is_valid_email_address;
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use sqlx::{PgPool, Postgres, Transaction};
+use std::fmt;
+use std::sync::Arc;
+use uuid::Uuid;
+
+const MAX_RESOURCE_NAME_LENGTH: usize = 100;
+const MAX_IDEMPOTENCY_KEY_LENGTH: usize = 200;
+/// The longest a rotated key keeps working: 30 days.
+const MAX_OLD_KEY_HOURS: f64 = 720.0;
+/// The resource's settings (`VERCEL_METADATA_KEYS`): on unless they were turned off.
+const METADATA_KEYS: [&str; 2] = ["monitorProductionDomains", "createStatusPage"];
+const UNINSTALLED: &str =
+    "OneUptime was uninstalled from this team. Install it again from the Vercel Marketplace.";
+
+// ============================================================================
+// Refusals (`VercelProviderError`)
+// ============================================================================
+
+/// A request OneUptime will not act on, in Vercel's error shape; its user message is shown to
+/// the person in Vercel's dashboard.
+#[derive(Debug)]
+pub struct VercelRefusal {
+    status: StatusCode,
+    error: Map<String, Value>,
+}
+
+impl VercelRefusal {
+    fn new(status: StatusCode, code: &str, message: impl Into<String>) -> Self {
+        let mut error = Map::new();
+        error.insert("code".to_string(), json!(code));
+        error.insert("message".to_string(), json!(message.into()));
+        Self { status, error }
+    }
+
+    fn forbidden(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::FORBIDDEN, "forbidden", message)
+    }
+
+    fn not_found(message: &str) -> Self {
+        Self::new(StatusCode::NOT_FOUND, "not_found", message)
+    }
+
+    fn conflict(message: &str) -> Self {
+        Self::new(StatusCode::CONFLICT, "conflict", message)
+    }
+
+    /// What was sent is not valid, field by field.
+    fn invalid(message: &str, fields: Vec<(&str, String)>) -> Self {
+        let mut refusal = Self::new(StatusCode::BAD_REQUEST, "validation_error", message);
+        let fields: Vec<Value> = fields
+            .into_iter()
+            .map(|(key, message)| json!({ "key": key, "message": message }))
+            .collect();
+        refusal.error.insert("fields".to_string(), json!(fields));
+        refusal
+    }
+
+    fn saying(mut self, words: &str) -> Self {
+        let user = json!({ "message": words });
+        self.error.insert("user".to_string(), user);
+        self
+    }
+}
+
+impl IntoResponse for VercelRefusal {
+    fn into_response(self) -> Response {
+        (self.status, Json(json!({ "error": self.error }))).into_response()
+    }
+}
+
+/// What failed here: Vercel sends the call again.
+impl From<String> for VercelRefusal {
+    fn from(err: String) -> Self {
+        tracing::error!("A Vercel Marketplace call failed: {err}");
+        Self::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "OneUptime could not complete the request. Please retry.",
+        )
+        .saying("OneUptime could not complete this right now. Please try again in a minute.")
+    }
+}
+
+impl From<sqlx::Error> for VercelRefusal {
+    fn from(err: sqlx::Error) -> Self {
+        Self::from(err.to_string())
+    }
+}
+
+// ============================================================================
+// Who is calling (`VercelMarketplaceAuth`)
+// ============================================================================
+
+/// The person a call is made for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VercelPerson {
+    /// Vercel's ID for them.
+    pub id: String,
+    /// Whether they may install integrations and manage resources; Vercel's read-only roles
+    /// (Billing, Viewer) may not.
+    pub is_admin: bool,
+    /// Their email address, lowercased.
+    pub email: Option<String>,
+    /// Whether Vercel vouches for it.
+    pub is_email_verified: bool,
+    /// Their name.
+    pub name: Option<String>,
+}
+
+/// The caller a token names (`VercelMarketplaceCaller`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VercelCaller {
+    /// The team. `None` only for something no team has yet.
+    pub account_id: Option<String>,
+    /// The installation the token is for.
+    pub installation_id: Option<String>,
+    /// The person; `None` for a call Vercel makes on its own.
+    pub person: Option<VercelPerson>,
+}
+
+/// Whether a token's subject names a person: `account:<hex>:user:<hex>`.
+fn names_a_person(subject: &str) -> bool {
+    let is_id = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_hexdigit());
+    subject
+        .strip_prefix("account:")
+        .and_then(|rest| rest.split_once(":user:"))
+        .is_some_and(|(account, user)| is_id(account) && is_id(user))
+}
+
+/// The caller an access token's claims name (`readCaller`). A token that names a person but no
+/// role is refused, not read as one Vercel sends on its own, which may do more.
+pub fn read_vercel_caller(claims: &Value) -> Result<VercelCaller, String> {
+    let text = |key: &str| {
+        let value = claims[key].as_str().map(str::trim);
+        value.filter(|value| !value.is_empty()).map(str::to_string)
+    };
+    // An ID token is what a sign-in is exchanged for: never a call.
+    match &claims["type"] {
+        Value::Null => {}
+        Value::String(kind) if kind == "access_token" => {}
+        other => return Err(format!("The token is {other}, not access_token.")),
+    }
+    let mut caller = VercelCaller {
+        account_id: text("account_id"),
+        installation_id: text("installation_id"),
+        person: None,
+    };
+    let id = text("user_id");
+    if id.is_none() && !text("sub").is_some_and(|subject| names_a_person(&subject)) {
+        return Ok(caller);
+    }
+    let id = id.ok_or("The token names no Vercel user.")?;
+    if caller.account_id.is_none() {
+        return Err("The token names no Vercel account.".to_string());
+    }
+    let is_admin = match text("user_role").as_deref() {
+        Some("ADMIN") => true,
+        Some("USER") => false,
+        _ => return Err("The token names no role for its user.".to_string()),
+    };
+    let verified = match &claims["user_email_verified"] {
+        Value::Null => &claims["email_verified"],
+        verified => verified,
+    };
+    caller.person = Some(VercelPerson {
+        id,
+        is_admin,
+        email: text("user_email").map(|email| email.to_lowercase()),
+        is_email_verified: *verified == json!(true),
+        name: text("user_name"),
+    });
+    Ok(caller)
+}
+
+impl VercelCaller {
+    /// Adding, changing and deleting a resource takes an admin of the team, or Vercel itself
+    /// (`assertAdminOrSystem`).
+    fn assert_admin_or_vercel(&self) -> Result<(), VercelRefusal> {
+        match &self.person {
+            Some(person) if !person.is_admin => {
+                Err(VercelRefusal::forbidden("Only a team admin may do this.")
+                    .saying("Only an owner or member of the Vercel team can do this."))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The admin a call is made for (`assertAdminUser`).
+    fn admin(&self) -> Result<&VercelPerson, VercelRefusal> {
+        self.assert_admin_or_vercel()?;
+        self.person
+            .as_ref()
+            .ok_or_else(|| VercelRefusal::forbidden("This call needs a user token."))
+    }
+}
+
+// ============================================================================
+// A resource, as Vercel sees it (`VercelResource`)
+// ============================================================================
+
+/// What Vercel shows of a resource, and the OneUptime records it was given
+/// (`VercelResourceDetails`): the purchase's `details`.
+#[derive(Debug, Clone, PartialEq)]
+struct ResourceDetails {
+    name: String,
+    product_id: String,
+    metadata: Map<String, Value>,
+    telemetry_ingestion_key_id: Option<String>,
+    status_page_id: Option<String>,
+    provisioned_by_vercel_user_id: Option<String>,
+    /// The call that made it, for one Vercel sends again.
+    idempotency_key: Option<String>,
+}
+
+impl ResourceDetails {
+    fn read(purchase: &MarketplacePurchase) -> Self {
+        let details = purchase.details.clone().unwrap_or_default();
+        let text = |key: &str| {
+            let value = details[key].as_str().filter(|value| !value.is_empty());
+            value.map(str::to_string)
+        };
+        Self {
+            name: text("name").unwrap_or_else(|| "OneUptime".to_string()),
+            product_id: text("productId")
+                .or_else(|| purchase.external_offer_id.clone())
+                .unwrap_or_default(),
+            metadata: details["metadata"].as_object().cloned().unwrap_or_default(),
+            telemetry_ingestion_key_id: text("telemetryIngestionKeyId"),
+            status_page_id: text("statusPageId"),
+            provisioned_by_vercel_user_id: text("provisionedByVercelUserId"),
+            idempotency_key: text("idempotencyKey"),
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        let mut json = Map::new();
+        json.insert("name".to_string(), json!(self.name));
+        json.insert("productId".to_string(), json!(self.product_id));
+        json.insert("metadata".to_string(), json!(self.metadata));
+        for (key, value) in [
+            ("telemetryIngestionKeyId", &self.telemetry_ingestion_key_id),
+            ("statusPageId", &self.status_page_id),
+            (
+                "provisionedByVercelUserId",
+                &self.provisioned_by_vercel_user_id,
+            ),
+            ("idempotencyKey", &self.idempotency_key),
+        ] {
+            if let Some(value) = value {
+                json.insert(key.to_string(), json!(value));
+            }
+        }
+        Value::Object(json)
+    }
+}
+
+/// Only the settings OneUptime knows, and only as booleans: whoever adds the resource writes
+/// them, and is shown them (`readMetadata`).
+fn read_metadata(value: &Value) -> Map<String, Value> {
+    METADATA_KEYS
+        .iter()
+        .filter_map(|key| {
+            let setting = match &value[*key] {
+                Value::Bool(on) => *on,
+                Value::String(text) => text.parse().ok()?,
+                _ => return None,
+            };
+            Some((key.to_string(), json!(setting)))
+        })
+        .collect()
+}
+
+/// A resource's state on Vercel (`toVercelStatus`).
+fn vercel_status(status: Option<PurchaseStatus>) -> &'static str {
+    match status {
+        Some(PurchaseStatus::Active) => "ready",
+        Some(PurchaseStatus::Suspended) => "suspended",
+        Some(PurchaseStatus::Cancelled) => "uninstalled",
+        _ => "pending",
+    }
+}
+
+/// A price as the pricing page writes it: `$1`, not `$1.00`.
+fn dollars(amount: i64) -> String {
+    format!("${amount}")
+}
+
+/// A plan as Vercel lists it (`toVercelPlan`): its per-user price is charged for the people in
+/// the resource's project, and on every plan active monitors and telemetry as they are used - so
+/// every plan needs a payment method, the Free one too.
+fn vercel_plan(plan: &SubscriptionPlan) -> Value {
+    let name = plan.name();
+    let price = plan
+        .monthly_subscription_amount_in_usd()
+        .filter(|price| *price > 0);
+    let per_user = price.map(dollars);
+    let mut details = vec![
+        json!({
+            "label": "Users",
+            "value": per_user.as_ref().map_or_else(
+                || "No per-user price".to_string(),
+                |price| format!("{price} per user per month"),
+            ),
+        }),
+        json!({ "label": "Active monitors", "value": "$1 per monitor per month" }),
+        json!({ "label": "Logs, traces and metrics", "value": "$0.10 per GB, kept 15 days" }),
+        json!({ "label": "Session replay", "value": "$2 per GB" }),
+    ];
+    if let Some(days) = plan.trial_period().filter(|days| *days > 0) {
+        details.push(json!({
+            "label": "Free trial",
+            "value": format!("{days} days of the plan and its usage"),
+        }));
+    }
+    json!({
+        "id": vercel_plan_id(plan),
+        "type": "subscription",
+        "scope": "resource",
+        "name": name,
+        "description": match &per_user {
+            Some(price) => format!("OneUptime's {name} plan: {price} per user per month, plus monitors and telemetry as you use them."),
+            None => format!("OneUptime's {name} plan: no per-user price. Pay only for monitors and telemetry as you use them."),
+        },
+        "paymentMethodRequired": true,
+        "cost": per_user.map_or_else(
+            || "Usage only".to_string(),
+            |price| format!("{price}/user/month + usage"),
+        ),
+        "details": details,
+    })
+}
+
+/// A text of the request, trimmed and cut to `longest` characters (`clip`).
+fn clipped(value: &Value, longest: usize) -> Option<String> {
+    let text = value.as_str()?.trim();
+    (!text.is_empty()).then(|| text.chars().take(longest).collect())
+}
+
+fn read_email(value: &Value) -> Option<String> {
+    let email = value.as_str()?.trim().to_lowercase();
+    (email.len() <= 100 && is_valid_email_address(&email)).then_some(email)
+}
+
+/// The request's JSON object; anything else is one without fields.
+fn read_body(bytes: &Bytes) -> Value {
+    let body: Option<Value> = serde_json::from_slice(bytes).ok();
+    body.filter(Value::is_object).unwrap_or_default()
+}
+
+// ============================================================================
+// The provider
+// ============================================================================
+
+/// The integration's credentials on Vercel.
+pub struct VercelClient {
+    /// The audience of the tokens Vercel signs for it.
+    id: String,
+    /// What Vercel signs its webhooks with.
+    secret: String,
+}
+
+/// Never prints the secret.
+impl fmt::Debug for VercelClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VercelClient")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl VercelClient {
+    /// OneUptime Cloud's, once its settings name them (`MarketplaceConfig.isVercelConfigured`).
+    pub fn from_env(env: &EnvSource) -> Option<Self> {
+        let id = env.get_non_empty("VERCEL_MARKETPLACE_CLIENT_ID");
+        let secret = env.get_non_empty("VERCEL_MARKETPLACE_CLIENT_SECRET");
+        id.zip(secret)
+            .filter(|_| is_billing_enabled(env))
+            .map(|(id, secret)| Self { id, secret })
+    }
+}
+
+/// What Vercel's calls are answered with.
+pub struct VercelProvider {
+    pool: PgPool,
+    /// `None` on a server that does not sell through Vercel.
+    client: Option<VercelClient>,
+    verifier: Arc<OidcJwtVerifier>,
+    jwks_url: String,
+    api: VercelMarketplaceApi,
+    adapters: CloudMarketplaceAdapters,
+    plans: SubscriptionPlans,
+    semaphore: Arc<Semaphore>,
+    cache: Arc<dyn CacheBackend>,
+    encryption_secret: String,
+    previous_encryption_secret: Option<String>,
+    public_origin: String,
+}
+
+/// Never prints a secret.
+impl fmt::Debug for VercelProvider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VercelProvider")
+            .field("client", &self.client)
+            .finish_non_exhaustive()
+    }
+}
+
+impl VercelProvider {
+    /// The provider over `pool`, with the settings of `env`.
+    pub fn from_env(
+        pool: PgPool,
+        env: &EnvSource,
+        semaphore: Arc<Semaphore>,
+        cache: Arc<dyn CacheBackend>,
+    ) -> Self {
+        let host = env
+            .get_non_empty("HOST")
+            .unwrap_or_else(|| "localhost".to_string());
+        let protocol = env
+            .get_non_empty("HTTP_PROTOCOL")
+            .unwrap_or_else(|| "https".to_string());
+        Self {
+            pool,
+            client: VercelClient::from_env(env),
+            verifier: Arc::new(OidcJwtVerifier::new()),
+            jwks_url: VERCEL_MARKETPLACE_JWKS_URL.to_string(),
+            api: VercelMarketplaceApi::new(marketplace_http_client(MARKETPLACE_HTTP_TIMEOUT)),
+            adapters: CloudMarketplaceAdapters::from_settings(&CloudMarketplaceSettings::from_env(
+                env,
+            )),
+            plans: crate::pg_billing::subscription_plans_from_env(env),
+            semaphore,
+            cache,
+            encryption_secret: env
+                .encryption_secret()
+                .unwrap_or_else(|| "secret".to_string()),
+            previous_encryption_secret: env.previous_encryption_secret(),
+            public_origin: format!("{protocol}://{host}"),
+        }
+    }
+
+    /// The same, with Vercel's keys read from `jwks_url` and its API at `api_url` (tests).
+    #[must_use]
+    pub fn with_vercel_at(mut self, jwks_url: &str, api_url: &str) -> Self {
+        self.jwks_url = jwks_url.to_string();
+        self.api = self.api.with_base_url(api_url);
+        self
+    }
+
+    /// What bills this server's Vercel installations.
+    fn billing(&self) -> VercelBilling<'_> {
+        VercelBilling {
+            marketplace: CloudMarketplaceBilling {
+                pool: &self.pool,
+                adapters: &self.adapters,
+                plans: &self.plans,
+                semaphore: &self.semaphore,
+                cache: self.cache.as_ref(),
+            },
+            api: &self.api,
+            encryption_secret: &self.encryption_secret,
+            previous_encryption_secret: self.previous_encryption_secret.as_deref(),
+        }
+    }
+
+    /// Who is calling, once the token is known to be Vercel's and for this integration
+    /// (`verifyAuthorizationHeader`).
+    async fn caller(&self, headers: &HeaderMap) -> Result<VercelCaller, VercelRefusal> {
+        let Some(client) = &self.client else {
+            return Err(VercelRefusal::not_found(
+                "Vercel Marketplace is not available on this server.",
+            ));
+        };
+        let authorization = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        let token = authorization
+            .split_once(' ')
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+            .map(|(_, token)| token.trim())
+            .ok_or_else(|| VercelRefusal::forbidden("The request carries no Vercel token."))?;
+        let claims = self
+            .verifier
+            .verify_rs256(
+                token,
+                &self.jwks_url,
+                &[VERCEL_MARKETPLACE_ISSUER.to_string()],
+                std::slice::from_ref(&client.id),
+                Utc::now(),
+            )
+            .await
+            .map_err(|err| {
+                tracing::warn!("Refused a Vercel Marketplace call: {err}");
+                VercelRefusal::forbidden("The request could not be authenticated.")
+            })?;
+        read_vercel_caller(&Value::Object(claims)).map_err(VercelRefusal::forbidden)
+    }
+
+    /// The caller of a route about `installation`: a token for one installation is never used
+    /// for another (`assertCallerOf`).
+    async fn caller_of(
+        &self,
+        headers: &HeaderMap,
+        installation: &str,
+    ) -> Result<VercelCaller, VercelRefusal> {
+        let caller = self.caller(headers).await?;
+        if caller.installation_id.as_deref() != Some(installation) {
+            return Err(VercelRefusal::forbidden(
+                "The token is not for this installation.",
+            ));
+        }
+        Ok(caller)
+    }
+
+    async fn installation(&self, id: &str) -> Result<VercelInstallation, VercelRefusal> {
+        let found = self.billing().find_installation(id).await?;
+        found.ok_or_else(|| VercelRefusal::not_found("Installation not found."))
+    }
+
+    /// A resource, reached through its own installation only.
+    async fn resource(
+        &self,
+        installation: &str,
+        resource: &str,
+    ) -> Result<MarketplacePurchase, VercelRefusal> {
+        let found = self.billing().find_resource(installation, resource).await?;
+        found.ok_or_else(|| VercelRefusal::not_found("Resource not found."))
+    }
+
+    /// `PUT /v1/installations/{id}` (`upsertInstallation`): the team installed OneUptime, or
+    /// Vercel brings the installation up to date - a new token, new scopes, a new contact. The
+    /// token is kept, encrypted: it never expires, and every call OneUptime makes to Vercel for
+    /// this team is made with it. What Vercel leaves out is cleared, not kept from before.
+    async fn upsert_installation(
+        &self,
+        caller: &VercelCaller,
+        installation_id: &str,
+        body: &Value,
+    ) -> Result<(), VercelRefusal> {
+        let credentials = &body["credentials"];
+        let text = |value: &Value| {
+            let text = value.as_str().filter(|text| !text.is_empty());
+            text.map(str::to_string)
+        };
+        let Some(access_token) = text(&credentials["access_token"]) else {
+            return Err(VercelRefusal::invalid(
+                "credentials.access_token is required.",
+                vec![("credentials", "An access token is required.".to_string())],
+            ));
+        };
+        let account = &body["account"];
+        let scopes: Vec<String> = body["scopes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(text)
+            .collect();
+        let account_name = clipped(&account["name"], 500);
+        let kept: Option<(bool,)> = sqlx::query_as(
+            r#"INSERT INTO "VercelMarketplaceInstallation" AS installation (version,
+                   "installationId", "vercelAccountId", "accessToken", "tokenType", scopes,
+                   "acceptedPolicies", "accountName", "accountUrl", "contactEmail", "contactName",
+                   status)
+               VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+               ON CONFLICT ("installationId") DO UPDATE
+               SET "vercelAccountId" = EXCLUDED."vercelAccountId",
+                   "accessToken" = EXCLUDED."accessToken", "tokenType" = EXCLUDED."tokenType",
+                   scopes = EXCLUDED.scopes, "acceptedPolicies" = EXCLUDED."acceptedPolicies",
+                   "accountName" = EXCLUDED."accountName", "accountUrl" = EXCLUDED."accountUrl",
+                   "contactEmail" = EXCLUDED."contactEmail",
+                   "contactName" = EXCLUDED."contactName", "updatedAt" = NOW(),
+                   version = installation.version + 1
+               WHERE installation.status = $11 AND installation."deletedAt" IS NULL
+               RETURNING (xmax = 0)"#,
+        )
+        .bind(installation_id)
+        .bind(&caller.account_id)
+        .bind(ou_crypto::encrypt(&access_token, &self.encryption_secret))
+        .bind(text(&credentials["token_type"]).unwrap_or_else(|| "Bearer".to_string()))
+        .bind(json!(scopes))
+        .bind(json!(body["acceptedPolicies"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default()))
+        .bind(&account_name)
+        .bind(clipped(&account["url"], 500))
+        .bind(read_email(&account["contact"]["email"]))
+        .bind(clipped(&account["contact"]["name"], 500))
+        .bind(INSTALLATION_ACTIVE)
+        .fetch_optional(&self.pool)
+        .await?;
+        let (is_new,) = kept.ok_or_else(|| {
+            VercelRefusal::conflict("This installation was uninstalled.").saying(UNINSTALLED)
+        })?;
+        if is_new {
+            let team = account_name.or_else(|| caller.account_id.clone());
+            tracing::info!(
+                "Vercel installation {installation_id} ({}) installed OneUptime.",
+                team.unwrap_or_default()
+            );
+        }
+        Ok(())
+    }
+
+    /// `POST /v1/installations/{id}/resources` (`provisionResource`): the team adds a OneUptime
+    /// resource. It becomes a project of its own, owned by the person who added it, on the plan
+    /// they chose and billed through Vercel, with an ingestion key whose value is returned in the
+    /// resource's secrets. All of it is made, or none: a call Vercel sends again with the same
+    /// `Idempotency-Key`, as it got no answer, is answered with what the first one made.
+    async fn provision_resource(
+        &self,
+        caller: &VercelCaller,
+        installation_id: &str,
+        body: &Value,
+        idempotency_key: Option<String>,
+    ) -> Result<Value, VercelRefusal> {
+        let person = caller.admin()?;
+        let installation = self.installation(installation_id).await?;
+        if installation.status != INSTALLATION_ACTIVE {
+            return Err(
+                VercelRefusal::conflict("This installation was uninstalled.").saying(UNINSTALLED),
+            );
+        }
+        let name = body["name"].as_str().unwrap_or_default().trim();
+        let product = body["productId"].as_str().unwrap_or_default();
+        let plan = body["billingPlanId"]
+            .as_str()
+            .and_then(|plan| find_vercel_plan(&self.plans, plan));
+        let mut fields = Vec::new();
+        if name.is_empty() {
+            fields.push(("name", "Enter a name for the resource.".to_string()));
+        } else if name.chars().count() > MAX_RESOURCE_NAME_LENGTH {
+            fields.push((
+                "name",
+                format!("A name can be at most {MAX_RESOURCE_NAME_LENGTH} characters."),
+            ));
+        }
+        if plan.is_none() {
+            let choose = "Choose one of OneUptime's plans.".to_string();
+            fields.push(("billingPlanId", choose));
+        }
+        if product.is_empty() {
+            fields.push(("productId", "The product is required.".to_string()));
+        }
+        let (Some(plan), true) = (plan, fields.is_empty()) else {
+            return Err(VercelRefusal::invalid(
+                "The resource cannot be provisioned as asked.",
+                fields,
+            ));
+        };
+
+        let mut tx = self.pool.begin().await?;
+        // One at a time for each installation.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("vercel-marketplace-provision:{installation_id}"))
+            .execute(&mut *tx)
+            .await?;
+        let earlier: Option<String> = sqlx::query_scalar(
+            r#"SELECT "externalSubscriptionId" FROM "MarketplaceSubscription"
+               WHERE "marketplace" = 'Vercel' AND "externalCustomerId" = $1
+                 AND "details" ->> 'idempotencyKey' = $2 AND "deletedAt" IS NULL
+                 AND "createdAt" > NOW() - INTERVAL '24 hours'"#,
+        )
+        .bind(installation_id)
+        .bind(&idempotency_key)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let resource_id = match earlier {
+            Some(resource_id) => resource_id,
+            None => {
+                let (owner, email) = self.owner(&mut tx, person).await?;
+                let resource_id = Uuid::new_v4().to_string();
+                let project_id = Uuid::new_v4();
+                let trial = plan.trial_period().filter(|days| *days > 0);
+                let project = MarketplaceProject {
+                    name,
+                    marketplace: "Vercel",
+                    plan_id: plan.monthly_plan_id(),
+                    plan_name: Some(plan.name()),
+                    trial_ends_at: trial.map(|days| Utc::now() + ChronoDuration::days(days)),
+                };
+                insert_marketplace_project(&mut tx, project_id, owner, project).await?;
+                let key = self
+                    .insert_ingestion_key(&mut *tx, project_id, name, Some(owner))
+                    .await?;
+                let details = ResourceDetails {
+                    name: name.to_string(),
+                    product_id: product.to_string(),
+                    metadata: read_metadata(&body["metadata"]),
+                    telemetry_ingestion_key_id: Some(key.to_string()),
+                    status_page_id: None,
+                    provisioned_by_vercel_user_id: Some(person.id.clone()),
+                    idempotency_key,
+                };
+                sqlx::query(
+                    r#"INSERT INTO "MarketplaceSubscription" (version, "marketplace",
+                           "externalSubscriptionId", "externalCustomerId", "externalOfferId",
+                           "externalPlanId", "purchaserEmail", details, status, "projectId",
+                           "linkedByUserId", "linkedAt", "lastSyncedAt", "usageReportedUntil",
+                           "unreportedUsageInUSD")
+                       VALUES (1, 'Vercel', $1, $2, $3, $4, $5, $6, 'Active', $7, $8, NOW(), NOW(),
+                               NOW(), 0)"#,
+                )
+                .bind(&resource_id)
+                .bind(installation_id)
+                .bind(product)
+                .bind(vercel_plan_id(plan))
+                .bind(email)
+                .bind(details.to_json())
+                .bind(project_id)
+                .bind(owner)
+                .execute(&mut *tx)
+                .await?;
+                tx.commit().await?;
+                // As for anyone who joins a project; one who has none is told by default.
+                let _ = seed_default_notification_settings_for_user(&self.pool, project_id, owner)
+                    .await;
+                tracing::info!("Vercel installation {installation_id} provisioned resource {resource_id} as project {project_id}.");
+                resource_id
+            }
+        };
+        let purchase = self.resource(installation_id, &resource_id).await?;
+        let mut answer = self.describe(&purchase);
+        answer["secrets"] = self.secrets(&purchase).await?;
+        Ok(answer)
+    }
+
+    /// The OneUptime user who owns the new resource's project (`findOrCreateOwner`): the one with
+    /// the email address Vercel vouches for, or a new one with it. Nobody signs in here.
+    async fn owner(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        person: &VercelPerson,
+    ) -> Result<(Uuid, String), VercelRefusal> {
+        let Some(email) = person.email.clone().filter(|_| person.is_email_verified) else {
+            return Err(VercelRefusal::forbidden("The user's email address is not verified.")
+                .saying("OneUptime needs your verified email address. Verify the email address of your Vercel account, then add OneUptime again."));
+        };
+        if !is_valid_email_address(&email) {
+            return Err(VercelRefusal::new(
+                StatusCode::BAD_REQUEST,
+                "validation_error",
+                "The user's email address is not valid.",
+            ));
+        }
+        let existing: Option<(Uuid, bool, bool)> = sqlx::query_as(
+            r#"SELECT _id, COALESCE("isBlocked", false), COALESCE("isEmailVerified", false)
+               FROM "User" WHERE email = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(&email)
+        .fetch_optional(&mut **tx)
+        .await?;
+        match existing {
+            Some((_, true, _)) => {
+                return Err(VercelRefusal::forbidden("The OneUptime account is blocked.").saying(
+                    "The OneUptime account with your email address is blocked. Contact OneUptime support.",
+                ))
+            }
+            // Someone other than the address's owner may have registered it: the project is
+            // theirs once they have proved the mailbox.
+            Some((_, _, false)) => {
+                return Err(VercelRefusal::forbidden("The OneUptime account's email address is not verified.")
+                    .saying("A OneUptime account with your email address exists, but its email address is not verified. Sign in at oneuptime.com and verify it, then add OneUptime again."))
+            }
+            Some((id, _, _)) => return Ok((id, email)),
+            None => {}
+        }
+        let is_sign_up_off: Option<bool> = sqlx::query_scalar(
+            r#"SELECT "disableSignup" FROM "GlobalConfig" WHERE "deletedAt" IS NULL LIMIT 1"#,
+        )
+        .fetch_optional(&mut **tx)
+        .await?
+        .flatten();
+        if is_sign_up_off == Some(true) {
+            return Err(VercelRefusal::forbidden("Sign up is disabled.")
+                .saying("OneUptime is not taking new accounts right now."));
+        }
+        let id = Uuid::new_v4();
+        let salt = PasswordHash::generate_salt();
+        // One nobody knows: they sign in from Vercel, or reset it.
+        let password =
+            PasswordHash::hash(&Uuid::new_v4().to_string(), &salt, &self.encryption_secret)
+                .map_err(|err| err.to_string())?;
+        sqlx::query(
+            r#"INSERT INTO "User" (_id, version, name, email, slug, password, "passwordSalt",
+                                   "isPasswordGenerated", "isEmailVerified")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, true, true)"#,
+        )
+        .bind(id)
+        .bind(
+            person
+                .name
+                .as_deref()
+                .map(|name| name.chars().take(50).collect::<String>()),
+        )
+        .bind(&email)
+        .bind(format!("user-{}", id.simple()))
+        .bind(password)
+        .bind(salt)
+        .execute(&mut **tx)
+        .await?;
+        Ok((id, email))
+    }
+
+    /// A new ingestion key for the resource (`createKey`).
+    async fn insert_ingestion_key(
+        &self,
+        database: impl sqlx::PgExecutor<'_>,
+        project_id: Uuid,
+        resource_name: &str,
+        created_by: Option<Uuid>,
+    ) -> Result<Uuid, sqlx::Error> {
+        let id = Uuid::new_v4();
+        let secret = Uuid::new_v4().to_string();
+        sqlx::query(
+            r#"INSERT INTO "TelemetryIngestionKey" (_id, version, "projectId", name, description,
+                   "createdByUserId", "secretKey", "secretKeyHash", "keyType")
+               VALUES ($1, 1, $2, 'Vercel', $3, $4, $5, $6, 'Server')"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(format!("Made for the Vercel resource {resource_name}. The Vercel projects connected to it send their traces with it (OTEL_EXPORTER_OTLP_HEADERS), and their log and trace drains too."))
+        .bind(created_by)
+        .bind(ou_crypto::encrypt(&secret, &self.encryption_secret))
+        .bind(hex::encode(Sha256::digest(secret.as_bytes())))
+        .execute(database)
+        .await?;
+        Ok(id)
+    }
+
+    /// The environment variables of the Vercel projects connected to the resource
+    /// (`getSecrets`), from its current ingestion key.
+    async fn secrets(&self, purchase: &MarketplacePurchase) -> Result<Value, VercelRefusal> {
+        let key = ResourceDetails::read(purchase).telemetry_ingestion_key_id;
+        let stored: Option<String> = sqlx::query_scalar(
+            r#"SELECT "secretKey" FROM "TelemetryIngestionKey" WHERE _id::text = $1"#,
+        )
+        .bind(key)
+        .fetch_optional(&self.pool)
+        .await?;
+        let key = ou_crypto::decrypt_with_rotation(
+            &stored.unwrap_or_default(),
+            &self.encryption_secret,
+            self.previous_encryption_secret.as_deref(),
+        );
+        let key = key.map_err(|err| format!("the resource's ingestion key: {err}"))?;
+        Ok(json!([
+            { "name": "OTEL_EXPORTER_OTLP_ENDPOINT", "value": format!("{}/otlp", self.public_origin) },
+            { "name": "OTEL_EXPORTER_OTLP_HEADERS", "value": format!("x-oneuptime-token={key}") },
+            { "name": "OTEL_EXPORTER_OTLP_PROTOCOL", "value": "http/protobuf" },
+            { "name": "ONEUPTIME_TELEMETRY_INGESTION_KEY", "value": key },
+        ]))
+    }
+
+    /// The resource as Vercel's Get Resource and Update Resource describe it (`toResponse`).
+    fn describe(&self, purchase: &MarketplacePurchase) -> Value {
+        let details = ResourceDetails::read(purchase);
+        let mut answer = json!({
+            "id": purchase.external_subscription_id,
+            "productId": details.product_id,
+            "name": details.name,
+            "metadata": details.metadata,
+            "status": vercel_status(purchase.status),
+        });
+        let plan = purchase.external_plan_id.as_deref();
+        if let Some(plan) = plan.and_then(|plan| find_vercel_plan(&self.plans, plan)) {
+            answer["billingPlan"] = vercel_plan(plan);
+        }
+        answer
+    }
+
+    async fn save(
+        &self,
+        purchase: &MarketplacePurchase,
+        details: &ResourceDetails,
+        plan: Option<String>,
+    ) -> Result<(), VercelRefusal> {
+        let facts = MarketplacePurchaseFacts {
+            details: Some(details.to_json()),
+            external_plan_id: plan,
+            ..MarketplacePurchaseFacts::default()
+        };
+        let marketplace = self.billing().marketplace;
+        Ok(marketplace.update_purchase(purchase, &facts, None).await?)
+    }
+
+    /// `PATCH /v1/installations/{id}/resources/{resourceId}` (`updateResource`): the team renamed
+    /// the resource, changed its settings or its plan in Vercel, and its project with it.
+    async fn update_resource(
+        &self,
+        caller: &VercelCaller,
+        installation: &str,
+        resource: &str,
+        body: &Value,
+    ) -> Result<Value, VercelRefusal> {
+        caller.admin()?;
+        let purchase = self.resource(installation, resource).await?;
+        let Some(project_id) = purchase
+            .project_id
+            .filter(|_| purchase.status != Some(PurchaseStatus::Cancelled))
+        else {
+            return Err(VercelRefusal::conflict("This resource was deleted."));
+        };
+        let mut details = ResourceDetails::read(&purchase);
+        if !body["name"].is_null() {
+            let name = body["name"].as_str().unwrap_or_default().trim();
+            if name.is_empty() || name.chars().count() > MAX_RESOURCE_NAME_LENGTH {
+                let says = format!("Enter a name of 1 to {MAX_RESOURCE_NAME_LENGTH} characters.");
+                return Err(VercelRefusal::invalid(
+                    "The name is not valid.",
+                    vec![("name", says)],
+                ));
+            }
+            details.name = name.to_string();
+        }
+        let plan = match body["billingPlanId"].as_str() {
+            Some(plan) => Some(find_vercel_plan(&self.plans, plan).ok_or_else(|| {
+                let choose = "Choose one of OneUptime's plans.".to_string();
+                VercelRefusal::invalid(
+                    "The plan is not one of OneUptime's.",
+                    vec![("billingPlanId", choose)],
+                )
+            })?),
+            None => None,
+        };
+        details.metadata.extend(read_metadata(&body["metadata"]));
+        sqlx::query(
+            r#"UPDATE "Project"
+               SET name = $2, "paymentProviderPlanId" = COALESCE($3, "paymentProviderPlanId"),
+                   "planName" = COALESCE($4, "planName"), "updatedAt" = NOW(),
+                   version = version + 1
+               WHERE _id = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(&details.name)
+        .bind(plan.and_then(SubscriptionPlan::monthly_plan_id))
+        .bind(plan.map(SubscriptionPlan::name))
+        .execute(&self.pool)
+        .await?;
+        self.save(&purchase, &details, plan.map(vercel_plan_id))
+            .await?;
+        Ok(self.describe(&self.resource(installation, resource).await?))
+    }
+
+    /// `POST .../resources/{resourceId}/secrets/rotate` (`rotateSecrets`): new secrets at once.
+    /// The old key keeps working for as many hours as Vercel asks, so deployments built with it
+    /// keep sending until they are deployed again.
+    async fn rotate_secrets(
+        &self,
+        caller: &VercelCaller,
+        installation: &str,
+        resource: &str,
+        body: &Value,
+    ) -> Result<Value, VercelRefusal> {
+        caller.assert_admin_or_vercel()?;
+        let purchase = self.resource(installation, resource).await?;
+        let Some(project_id) = purchase
+            .project_id
+            .filter(|_| purchase.status != Some(PurchaseStatus::Cancelled))
+        else {
+            return Err(VercelRefusal::conflict("This resource was deleted."));
+        };
+        let mut details = ResourceDetails::read(&purchase);
+        let key = self
+            .insert_ingestion_key(&self.pool, project_id, &details.name, None)
+            .await?;
+        let old = details.telemetry_ingestion_key_id.replace(key.to_string());
+        self.save(&purchase, &details, None).await?;
+        let hours = body["delayOldSecretsExpirationHours"]
+            .as_f64()
+            .unwrap_or_default()
+            .clamp(0.0, MAX_OLD_KEY_HOURS);
+        let expires_at = (hours > 0.0)
+            .then(|| Utc::now() + ChronoDuration::seconds((hours * 3600.0).round() as i64));
+        sqlx::query(
+            r#"UPDATE "TelemetryIngestionKey"
+               SET "expiresAt" = COALESCE($2, "expiresAt"),
+                   "isEnabled" = "isEnabled" AND $2::timestamptz IS NOT NULL,
+                   "updatedAt" = NOW(), version = version + 1
+               WHERE _id::text = $1"#,
+        )
+        .bind(old)
+        .bind(expires_at)
+        .execute(&self.pool)
+        .await?;
+        let rotated = self.resource(installation, resource).await?;
+        Ok(json!({ "sync": true, "secrets": self.secrets(&rotated).await? }))
+    }
+}
+
+// ============================================================================
+// The routes
+// ============================================================================
+
+type Provider = State<Arc<VercelProvider>>;
+type Answer = Result<Json<Value>, VercelRefusal>;
+
+/// The routes Vercel calls (`/marketplace/vercel/...`): the integration's Base URL, and its
+/// Webhook URL.
+pub fn build_vercel_marketplace_router(provider: Arc<VercelProvider>) -> Router {
+    Router::new()
+        .route(
+            "/marketplace/vercel/v1/installations/{installation_id}",
+            // Plans are per resource: an installation has none to change.
+            put(upsert_installation)
+                .get(get_installation)
+                .patch(get_installation)
+                .delete(delete_installation),
+        )
+        .route(
+            "/marketplace/vercel/v1/installations/{installation_id}/plans",
+            get(installation_plans),
+        )
+        .route(
+            "/marketplace/vercel/v1/products/{product_slug}/plans",
+            get(product_plans),
+        )
+        .route(
+            "/marketplace/vercel/v1/installations/{installation_id}/resources",
+            post(provision_resource),
+        )
+        .route(
+            "/marketplace/vercel/v1/installations/{installation_id}/resources/{resource_id}",
+            get(get_resource)
+                .patch(update_resource)
+                .delete(delete_resource),
+        )
+        .route(
+            "/marketplace/vercel/v1/installations/{installation_id}/resources/{resource_id}/plans",
+            get(resource_plans),
+        )
+        .route(
+            "/marketplace/vercel/v1/installations/{installation_id}/resources/{resource_id}/secrets/rotate",
+            post(rotate_secrets),
+        )
+        .route("/marketplace/vercel/webhook", post(webhook))
+        .with_state(provider)
+}
+
+async fn upsert_installation(
+    State(provider): Provider,
+    Path(installation): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<StatusCode, VercelRefusal> {
+    let caller = provider.caller_of(&headers, &installation).await?;
+    provider
+        .upsert_installation(&caller, &installation, &read_body(&body))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Nothing is billed at installation level.
+async fn get_installation(
+    State(provider): Provider,
+    Path(installation): Path<String>,
+    headers: HeaderMap,
+) -> Answer {
+    provider.caller_of(&headers, &installation).await?;
+    provider.installation(&installation).await?;
+    Ok(Json(json!({})))
+}
+
+/// `deleteInstallation`: the team uninstalled OneUptime. Its resources' telemetry stops now; the
+/// rest - their projects, each billed first for what it used, the final invoice, and telling
+/// Vercel billing is finalized - is done in the background, and by the hourly billing job until
+/// it is done. Until then the installation is not `finalized`.
+async fn delete_installation(
+    State(provider): Provider,
+    Path(installation): Path<String>,
+    headers: HeaderMap,
+) -> Answer {
+    let caller = provider.caller_of(&headers, &installation).await?;
+    caller.assert_admin_or_vercel()?;
+    let finalized = uninstall(&provider, &installation).await?;
+    Ok(Json(json!({ "finalized": finalized })))
+}
+
+/// `requestDeletion`, for the route and the webhook: either one does it.
+async fn uninstall(provider: &Arc<VercelProvider>, installation: &str) -> Result<bool, String> {
+    let billing = provider.billing();
+    let Some(found) = billing.find_installation(installation).await? else {
+        return Ok(true);
+    };
+    let is_done = billing.request_deletion(&found).await?;
+    if !is_done {
+        let provider = Arc::clone(provider);
+        // Vercel is answered now.
+        tokio::spawn(async move { provider.billing().finish_deletion_now(&found).await });
+    }
+    Ok(is_done)
+}
+
+async fn installation_plans(
+    State(provider): Provider,
+    Path(installation): Path<String>,
+    headers: HeaderMap,
+) -> Answer {
+    provider.caller_of(&headers, &installation).await?;
+    Ok(Json(json!({ "plans": [] })))
+}
+
+fn plans(provider: &VercelProvider) -> Json<Value> {
+    let plans: Vec<Value> = sellable_plans(&provider.plans).map(vercel_plan).collect();
+    Json(json!({ "plans": plans }))
+}
+
+/// Asked before anything is installed, too: the token then names no installation.
+async fn product_plans(State(provider): Provider, headers: HeaderMap) -> Answer {
+    provider.caller(&headers).await?;
+    Ok(plans(&provider))
+}
+
+async fn provision_resource(
+    State(provider): Provider,
+    Path(installation): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Answer {
+    let caller = provider.caller_of(&headers, &installation).await?;
+    let idempotency_key = headers
+        .get("idempotency-key")
+        .and_then(|key| key.to_str().ok())
+        .map(str::trim)
+        .filter(|key| !key.is_empty() && key.len() <= MAX_IDEMPOTENCY_KEY_LENGTH)
+        .map(str::to_string);
+    let provisioned =
+        provider.provision_resource(&caller, &installation, &read_body(&body), idempotency_key);
+    Ok(Json(provisioned.await?))
+}
+
+async fn get_resource(
+    State(provider): Provider,
+    Path((installation, resource)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Answer {
+    provider.caller_of(&headers, &installation).await?;
+    let purchase = provider.resource(&installation, &resource).await?;
+    Ok(Json(provider.describe(&purchase)))
+}
+
+async fn update_resource(
+    State(provider): Provider,
+    Path((installation, resource)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Answer {
+    let caller = provider.caller_of(&headers, &installation).await?;
+    let updated = provider.update_resource(&caller, &installation, &resource, &read_body(&body));
+    Ok(Json(updated.await?))
+}
+
+/// The team deleted the resource: its project goes once its final usage is billed.
+async fn delete_resource(
+    State(provider): Provider,
+    Path((installation, resource)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<StatusCode, VercelRefusal> {
+    let caller = provider.caller_of(&headers, &installation).await?;
+    caller.assert_admin_or_vercel()?;
+    let billing = provider.billing();
+    if let Some(purchase) = billing.find_resource(&installation, &resource).await? {
+        billing.deprovision(&purchase).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn resource_plans(
+    State(provider): Provider,
+    Path((installation, resource)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Answer {
+    provider.caller_of(&headers, &installation).await?;
+    provider.resource(&installation, &resource).await?;
+    Ok(plans(&provider))
+}
+
+async fn rotate_secrets(
+    State(provider): Provider,
+    Path((installation, resource)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Answer {
+    let caller = provider.caller_of(&headers, &installation).await?;
+    let rotated = provider.rotate_secrets(&caller, &installation, &resource, &read_body(&body));
+    Ok(Json(rotated.await?))
+}
+
+// ============================================================================
+// The webhooks (`VercelMarketplaceWebhooks`)
+// ============================================================================
+
+/// What Vercel tells the integration, signed with its client secret: an invoice unpaid at the end
+/// of Vercel's 15 days of retries suspends the team's resources - their projects keep their data
+/// and stop being served, as a card customer's do - and paying it brings them back; the team
+/// uninstalled OneUptime; someone left the team. Anything else is acknowledged and ignored.
+/// Answered 200 once done with, and 503 to have it delivered again.
+async fn webhook(State(provider): Provider, headers: HeaderMap, body: Bytes) -> Response {
+    let answer = |status: StatusCode, body: Value| (status, Json(body)).into_response();
+    let Some(client) = &provider.client else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let signature = headers
+        .get("x-vercel-signature")
+        .and_then(|signature| signature.to_str().ok())
+        .unwrap_or_default();
+    if !verify_vercel_webhook_signature(&body, signature, &client.secret) {
+        tracing::warn!("Refused a Vercel webhook: its signature is not valid.");
+        let message = json!({ "message": "Not authorized." });
+        return answer(StatusCode::UNAUTHORIZED, message);
+    }
+    let event = read_body(&body);
+    let Some(kind) = event["type"].as_str().filter(|kind| !kind.is_empty()) else {
+        let message = json!({ "message": "Not a Vercel webhook." });
+        return answer(StatusCode::BAD_REQUEST, message);
+    };
+    match act_on(&provider, kind, &event["payload"]).await {
+        Ok(()) => answer(StatusCode::OK, json!({ "received": true })),
+        Err(err) => {
+            tracing::error!("Vercel webhook {kind} failed: {err}");
+            let message = json!({ "message": "Please retry." });
+            answer(StatusCode::SERVICE_UNAVAILABLE, message)
+        }
+    }
+}
+
+async fn act_on(provider: &Arc<VercelProvider>, kind: &str, payload: &Value) -> Result<(), String> {
+    let text = |value: &Value| {
+        let text = value.as_str().map(str::trim);
+        text.filter(|text| !text.is_empty()).map(str::to_string)
+    };
+    // The installation an event is about, or the configuration's ID.
+    let installation =
+        text(&payload["installationId"]).or_else(|| text(&payload["configuration"]["id"]));
+    let Some(installation) = installation else {
+        return Ok(());
+    };
+    let change = match kind {
+        "marketplace.invoice.overdue" => Some((
+            PurchaseStatus::Active,
+            PurchaseStatus::Suspended,
+            "invoice-overdue",
+        )),
+        "marketplace.invoice.paid" => Some((
+            PurchaseStatus::Suspended,
+            PurchaseStatus::Active,
+            "invoice-paid",
+        )),
+        _ => None,
+    };
+    if let Some((from, to, state)) = change {
+        let billing = provider.billing();
+        return billing
+            .set_status_of_installation(&installation, from, to, state)
+            .await;
+    }
+    match kind {
+        "integration-configuration.removed" => uninstall(provider, &installation).await.map(|_| ()),
+        "marketplace.member.changed" if payload["role"] == json!("NONE") => {
+            match read_email(&payload["userEmail"]) {
+                Some(email) => remove_member(&provider.pool, &installation, &email)
+                    .await
+                    .map_err(|err| err.to_string()),
+                None => Ok(()),
+            }
+        }
+        "marketplace.invoice.notpaid" => {
+            tracing::warn!("Vercel could not charge invoice {} of installation {installation}; it retries for 15 days before the invoice is overdue.", payload["invoiceId"]);
+            Ok(())
+        }
+        "marketplace.invoice.refunded" => {
+            tracing::info!(
+                "Vercel refunded {} USD of invoice {} (installation {installation}): {}",
+                payload["amount"],
+                payload["invoiceId"],
+                payload["reason"]
+            );
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Someone left the Vercel team: they leave its OneUptime projects (`removeMember`). A team that
+/// needs somebody - the owners' - keeps its last member.
+async fn remove_member(pool: &PgPool, installation: &str, email: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"UPDATE "TeamMember" AS member SET "deletedAt" = NOW(), "updatedAt" = NOW()
+           FROM "User" AS person, "MarketplaceSubscription" AS purchase, "Team" AS team
+           WHERE person.email = $2 AND person."deletedAt" IS NULL
+             AND purchase."marketplace" = 'Vercel' AND purchase."externalCustomerId" = $1
+             AND purchase."deletedAt" IS NULL
+             AND member."userId" = person._id AND member."projectId" = purchase."projectId"
+             AND member."deletedAt" IS NULL AND team._id = member."teamId"
+             AND (NOT COALESCE(team."shouldHaveAtLeastOneMember", false)
+                  OR EXISTS (SELECT 1 FROM "TeamMember" AS other
+                             WHERE other."teamId" = team._id AND other."userId" <> person._id
+                               AND other."deletedAt" IS NULL))"#,
+    )
+    .bind(installation)
+    .bind(email)
+    .execute(pool)
+    .await
+    .map(|_| ())
+}

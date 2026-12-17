@@ -15,6 +15,7 @@ use crate::license::{EnterpriseFeature, LicenseProvider};
 use crate::marketplace::{
     run_self_hosted_usage_job, SelfHostedMarketplaceConfig, SelfHostedUsageTransport,
 };
+use crate::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
 use crate::marketplace_clients::HttpSelfHostedUsageTransport;
 use crate::pg_billing::{
     billing_settings_from_env, subscription_plans_from_env, BillingMailer, PgBillingStore,
@@ -25,6 +26,9 @@ use crate::pg_license::{run_report_user_count, PgLicenseStore};
 use crate::pg_marketplace::PgMarketplaceStore;
 use crate::server::is_billing_enabled;
 use crate::session_length::SessionLengthProvider;
+use crate::vercel_marketplace_api::VercelMarketplaceApi;
+use crate::vercel_marketplace_billing::VercelBilling;
+use crate::vercel_marketplace_provider::VercelClient;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_auth::session_length::SessionLengthSource;
@@ -75,6 +79,8 @@ pub struct EnterpriseJobContext {
     /// The cloud marketplaces OneUptime Cloud sells through, made once from its
     /// settings (`MarketplaceAdapters`): each holds a client that caches its token.
     cloud_marketplace_adapters: OnceLock<Arc<CloudMarketplaceAdapters>>,
+    /// Vercel's API, which its teams are billed through.
+    vercel_marketplace_api: VercelMarketplaceApi,
     /// Optional shared cache backend (Valkey or local) for pass cursors and PAYG cache.
     pub cache: Option<Arc<dyn CacheBackend>>,
     /// Semaphore mutex backend for distributed billing locks.
@@ -127,6 +133,9 @@ impl EnterpriseJobContext {
             self_hosted_transport: None,
             self_hosted_reporter: Mutex::new(None),
             cloud_marketplace_adapters: OnceLock::new(),
+            vercel_marketplace_api: VercelMarketplaceApi::new(marketplace_http_client(
+                MARKETPLACE_HTTP_TIMEOUT,
+            )),
             cache: None,
             semaphore,
             billing_mailer: None,
@@ -172,6 +181,12 @@ impl EnterpriseJobContext {
     /// Replaces the cloud marketplaces' adapters (their APIs on other origins).
     pub fn with_cloud_marketplace_adapters(self, adapters: CloudMarketplaceAdapters) -> Self {
         let _ = self.cloud_marketplace_adapters.set(Arc::new(adapters));
+        self
+    }
+
+    /// Replaces Vercel's API (one on another origin).
+    pub fn with_vercel_marketplace_api(mut self, api: VercelMarketplaceApi) -> Self {
+        self.vercel_marketplace_api = api;
         self
     }
 
@@ -470,11 +485,50 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                 }
             }
             "Marketplace:VercelBilling" => {
-                let count = marketplace_store
-                    .bill_vercel_installations()
-                    .await
-                    .map_err(job_err)?;
-                (count, format!("billed {count} Vercel installation(s)"))
+                // Only OneUptime Cloud, with the integration's credentials, sells through Vercel.
+                if VercelClient::from_env(&self.ctx.env).is_none() {
+                    tracing::debug!(
+                        "{} Vercel Marketplace is not set up. Skipping job.",
+                        spec.name
+                    );
+                    return Ok(JobExecutionResult {
+                        records_processed: 0,
+                        summary:
+                            "Vercel Marketplace is not set up: no team is billed through it here"
+                                .to_string(),
+                    });
+                }
+                let adapters = self.ctx.cloud_marketplace_adapters();
+                let local_cache = LocalCacheBackend::new(64);
+                let secret = self.ctx.env.encryption_secret();
+                let previous = self.ctx.env.previous_encryption_secret();
+                let billing = VercelBilling {
+                    marketplace: CloudMarketplaceBilling {
+                        pool: &self.ctx.pool,
+                        adapters: &adapters,
+                        plans: &plans,
+                        semaphore: &self.ctx.semaphore,
+                        cache: self.ctx.cache.as_deref().unwrap_or(&local_cache),
+                    },
+                    api: &self.ctx.vercel_marketplace_api,
+                    encryption_secret: secret.as_deref().unwrap_or("secret"),
+                    previous_encryption_secret: previous.as_deref(),
+                };
+                let run = billing.run_all(spec.name, &ctx.deadline).await;
+                let run = run.map_err(job_err)?;
+                let done = run.started - run.failed;
+                // An installation whose billing failed fails the run once the others are billed
+                // (#13242).
+                ctx.report.partial(
+                    "Vercel installations",
+                    run.failed,
+                    done,
+                    run.first_error.clone(),
+                );
+                (
+                    done,
+                    format!("billed {done} of {} Vercel installation(s)", run.started),
+                )
             }
             "MeteredPlan:ReportTelemetryMeteredPlan" => {
                 let count = billing_store
