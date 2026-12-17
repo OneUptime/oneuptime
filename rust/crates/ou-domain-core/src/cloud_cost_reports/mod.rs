@@ -15,9 +15,8 @@
 //! - [`job`]: the job that sends the reports due.
 //! - [`routes`]: the preview and the copy a person sends themselves.
 //!
-//! A report of a cost view or of a cost group reads the view's allocation,
-//! which this server does not work out yet, and posting in a Microsoft
-//! Teams channel is not served yet: both say so where they are asked for.
+//! Posting in a Microsoft Teams channel is not served yet: a report that
+//! names one says so in what its send did.
 
 pub mod channels;
 pub mod content;

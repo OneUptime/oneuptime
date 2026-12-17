@@ -22,7 +22,8 @@ use axum::routing::get;
 use axum::Router;
 use http::{HeaderMap, Method, StatusCode};
 use ou_http_kit::{
-    send_pinned_request, send_pinned_request_direct, AllowlistEntry, RetryConfig, SsrfPolicy,
+    send_pinned_request, send_pinned_request_direct, AllowlistEntry, CertificateCheck,
+    PinnedRequest, RetryConfig, SsrfPolicy, TlsOptions,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -94,6 +95,32 @@ async fn a_pinned_request_goes_through_the_proxy_the_environment_names_as_nodes_
     Ok(())
 }
 
+#[tokio::test]
+async fn a_pinned_request_finds_the_proxy_the_environment_names_by_its_host_name() -> TestResult {
+    if let Some(port) = child_target_port()? {
+        let request = PinnedRequest {
+            method: Method::GET,
+            url: &format!("http://pinned.test:{port}/"),
+            resolved_ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            headers: HeaderMap::new(),
+            body: None,
+            certificate_check: CertificateCheck::Required,
+            tls_options: TlsOptions::default(),
+        };
+        let answer = request.send(&policy(), &retry()).await?;
+        assert_eq!(answer.status, StatusCode::BAD_GATEWAY);
+        return Ok(());
+    }
+    let reached = in_a_child_with_a_proxy_at(
+        "a_pinned_request_finds_the_proxy_the_environment_names_by_its_host_name",
+        "localhost",
+    )
+    .await?;
+    assert!(reached.proxy >= 1, "the proxy was not asked");
+    assert_eq!(reached.target, 0, "the target was dialled past the proxy");
+    Ok(())
+}
+
 fn child_target_port() -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
     match std::env::var_os(CHILD_TARGET_PORT) {
         None => Ok(None),
@@ -129,6 +156,14 @@ struct Reached {
 async fn in_a_child_with_a_proxy(
     test: &str,
 ) -> Result<Reached, Box<dyn std::error::Error + Send + Sync>> {
+    in_a_child_with_a_proxy_at(test, "127.0.0.1").await
+}
+
+/// The same, the proxy named by `proxy_host`.
+async fn in_a_child_with_a_proxy_at(
+    test: &str,
+    proxy_host: &str,
+) -> Result<Reached, Box<dyn std::error::Error + Send + Sync>> {
     let target_hits = Arc::new(AtomicUsize::new(0));
     let hits = Arc::clone(&target_hits);
     let app = Router::new().route(
@@ -147,7 +182,7 @@ async fn in_a_child_with_a_proxy(
 
     // A proxy that counts who connects and refuses them all.
     let proxy = TcpListener::bind("127.0.0.1:0").await?;
-    let proxy_url = format!("http://{}", proxy.local_addr()?);
+    let proxy_url = format!("http://{proxy_host}:{}", proxy.local_addr()?.port());
     let proxy_hits = Arc::new(AtomicUsize::new(0));
     let connections = Arc::clone(&proxy_hits);
     let proxy_task = tokio::spawn(async move {
