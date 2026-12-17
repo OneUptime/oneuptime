@@ -26,15 +26,18 @@ use axum::Router;
 use ou_ai::AiService;
 use ou_base_api::AuthResolver;
 use ou_db_pg::server_products::ServerProducts;
+use ou_domain_incidents::paging_feed::PagingFeed;
 use ou_domain_incidents::pg::{
     PgIncidentsStore, PgOnCallStore, PgTwilioAccounts, ServerTwilioEnvironment,
 };
+use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
 use ou_domain_incidents::setup_health::SetupHealthSettings;
 use ou_domain_incidents::state::{
     DomainError, IncidentsDomainState, IncidentsSharedParts, SystemClock,
 };
 use ou_domain_incidents::{LiveAiDraftProvider, LiveNotificationDispatcher, PgTranscriptProvider};
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
+use ou_model_hooks::DashboardUrl;
 use ou_notifications::messaging_push::ExpoPushClient;
 
 use crate::features::{Context, WiredParts};
@@ -89,6 +92,19 @@ pub fn router(
             Some(token),
         ));
     }
+    // What the pages these routes send tell beyond their own rows: the record's feed, each
+    // step's channel list, the run's chat message (`ou_domain_incidents::paging_feed`).
+    let paging_feed = PagingFeed::new(
+        pool.clone(),
+        context.database.service(),
+        DashboardUrl::from_env(context.env),
+    )
+    .with_run_messages(RunMessageConfig {
+        encryption_secret: secret.clone(),
+        previous_encryption_secret: previous.clone(),
+        ..RunMessageConfig::default()
+    });
+    let dispatcher = dispatcher.with_paging_feed(paging_feed.clone());
     let ai_drafts = Arc::new(
         LiveAiDraftProvider::from_ai_service(ai_service, pool.clone())
             .with_encryption_secret(secret.clone()),
@@ -101,7 +117,7 @@ pub fn router(
     let state = IncidentsDomainState::new(
         auth,
         Arc::new(PgIncidentsStore::new(pool.clone())),
-        Arc::new(PgOnCallStore::new(pool, secret.clone(), previous)),
+        Arc::new(PgOnCallStore::new(pool, secret.clone(), previous).with_paging_feed(paging_feed)),
         ai_drafts,
         transcripts,
         Arc::new(dispatcher),

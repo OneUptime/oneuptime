@@ -7,6 +7,7 @@ use crate::custom_domains::{
 };
 use crate::github;
 use crate::reauthentication;
+use crate::sign_in_clearing;
 use crate::state::{
     CoreDomainState, CustomDomainKind, CustomDomainRecord, GitHubConnectStateRecord,
     ServerAlertDestination, StoredFileRecord, UserRecord,
@@ -49,8 +50,15 @@ use ou_notifications::voice_sms::{
     CallAndSmsGatewayClient, CallAndSmsGatewayEvent, GatewayPayloadInput, TelephonyProviderKind,
 };
 use ou_wire::{deserialize_value, ObjectType, WireValue, HEADER_TENANT_ID};
-use ou_workers::executors::server_alert_destinations::{mask_address, read_destinations};
+use ou_workers::executors::server_alert_card::{
+    destination_from_input, destination_problem, destination_server_problem, destination_to_stored,
+    is_full, is_valid_uuid, problems,
+};
+use ou_workers::executors::server_alert_destinations::{
+    mask_address, read_destinations, DestinationKind,
+};
 use ou_workers::executors::server_alert_test::test_answer;
+use ou_workers::executors::sign_in_settings_cleared::SignInSettingsClearedBy;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -1228,22 +1236,26 @@ async fn global_config_clear_saved_sign_in_settings(
     }
     let users = state.store.list_users().await?;
     let mut cleared = 0usize;
+    let mut emails = Vec::new();
     for mut u in users {
         if !u.is_master_admin && user_has_saved_local_sign_in(&u) {
-            u.has_local_sign_in = false;
-            u.password_hash = None;
-            u.password_salt = None;
-            u.reset_password_token_hash = None;
-            u.reset_password_expires_at_ms = None;
-            u.enable_two_factor_auth = false;
-            u.totp_authenticators.clear();
-            u.backup_code_hashes.clear();
-            u.webauthn_credentials.clear();
-            u.sessions_without_sso = 0;
+            let settings = sign_in_clearing::saved_settings_of(&u, state.now_ms());
+            let user_id = u.id.clone();
+            sign_in_clearing::clear_saved_settings(&mut u);
             state.store.upsert_user(u).await?;
             cleared += 1;
+            // Each of them is told what was removed (#9818), and only them.
+            if settings.has_any() {
+                emails.extend(sign_in_clearing::cleared_email(
+                    &state,
+                    &user_id,
+                    settings,
+                    SignInSettingsClearedBy::ServerAdmin,
+                ));
+            }
         }
     }
+    sign_in_clearing::email_the_cleared(&state, &emails).await;
     Ok(Json(json!({ "peopleCleared": cleared })))
 }
 
@@ -1887,11 +1899,10 @@ async fn global_config_server_alerts(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
-    let cfg = state.store.get_global_config().await?;
-    Ok(Json(json!({
-        "destinationCount": cfg.server_alert_destinations.len(),
-        "enabled": !cfg.server_alert_destinations.is_empty(),
-    })))
+    // Whom outage notifications reach now, and what each subject last told
+    // (Node's `ServerAlertReachReader` and `ServerAlertToldReader`): each
+    // `null` when it could not be read.
+    Ok(Json(state.server_alert_tests.read_answer().await))
 }
 
 /// The Outage Notifications card's Send Test (Node's `ServerAlertTest.send`):
@@ -1968,14 +1979,39 @@ async fn global_config_list_alert_destinations(
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
     let cfg = state.store.get_global_config().await?;
-    let rows: Vec<Value> = cfg
-        .server_alert_destinations
-        .iter()
-        .map(destination_row)
-        .collect();
+    let rows = destination_rows(&state, &cfg.server_alert_destinations).await;
     Ok(Json(json!({ "destinations": rows })))
 }
 
+/// The destinations as the card is shown them (Node's
+/// `ServerAlertDestinationStore.toRows`): a project on this server by its
+/// name, where it can be read.
+async fn destination_rows(
+    state: &CoreDomainState,
+    destinations: &[ServerAlertDestination],
+) -> Vec<Value> {
+    let mut rows = Vec::with_capacity(destinations.len());
+    for destination in destinations {
+        let mut row = destination_row(destination);
+        if destination.kind == DestinationKind::ProjectOnThisServer.name()
+            && is_valid_uuid(&destination.target)
+        {
+            if let Ok(Some(project)) = state.store.get_project(&destination.target).await {
+                if !project.name.is_empty() {
+                    row["target"] = Value::String(project.name);
+                }
+            }
+        }
+        rows.push(row);
+    }
+    rows
+}
+
+/// Adds what a master admin sent once it is checked, and answers the
+/// destinations (Node's `ServerAlertDestinationStore.add`): the card's
+/// `{ destination }`, refused with why in the card's words - a name, an
+/// address that is a URL, a secret's length, Slack's and Teams' hosts, a
+/// project that is one of this server's.
 async fn global_config_add_alert_destination(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -1985,85 +2021,48 @@ async fn global_config_add_alert_destination(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     assert_master_admin(&props)?;
-    let input = payload
-        .get("destination")
-        .and_then(Value::as_object)
-        .unwrap_or(&payload);
-    let kind = input
-        .get("kind")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| DomainError::BadData("kind is required.".to_string()))?;
-    let target = input
-        .get("target")
-        .or_else(|| match kind {
-            "projectOnThisServer" => input.get("projectId"),
-            "pagerDuty" | "opsgenie" => input.get("key"),
-            _ => input.get("url"),
-        })
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| DomainError::BadData("target is required.".to_string()))?;
-    let name = input
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or_default()
-        .to_string();
-    let secret = input
-        .get("secret")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let key = input
-        .get("key")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let region = input
-        .get("region")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| matches!(*s, "us" | "eu"))
-        .map(str::to_string);
-    let on_call_policy_id = input
-        .get("onCallPolicyId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let dest = ServerAlertDestination {
-        id: Uuid::new_v4().to_string(),
-        kind: kind.to_string(),
-        target: target.to_string(),
-        name,
-        secret,
-        key,
-        region,
-        on_call_policy_id,
-        added_at: iso_millis(state.now_ms()),
-    };
     let mut cfg = state.store.get_global_config().await?;
-    if cfg.server_alert_destinations.len() >= 10 {
-        return Err(DomainError::BadData(
-            "This server has 10 alert destinations already. Remove one to add another.".to_string(),
-        ));
+    if is_full(cfg.server_alert_destinations.len()) {
+        return Err(DomainError::BadData(problems::TOO_MANY.to_string()));
     }
-    cfg.server_alert_destinations.push(dest.clone());
-    let rows: Vec<Value> = cfg
-        .server_alert_destinations
-        .iter()
-        .map(destination_row)
-        .collect();
+    let added_at = chrono::DateTime::from_timestamp_millis(state.now_ms()).unwrap_or_else(Utc::now);
+    let destination = destination_from_input(
+        payload.get("destination"),
+        &Uuid::new_v4().to_string(),
+        added_at,
+    );
+    let problem = match destination.as_ref() {
+        None => Some(problems::KIND),
+        Some(destination) => match destination_problem(Some(destination))
+            .or_else(|| destination_server_problem(destination))
+        {
+            Some(problem) => Some(problem),
+            // A project that is one of this server's.
+            None if destination.kind == DestinationKind::ProjectOnThisServer => state
+                .store
+                .get_project(&destination.project_id)
+                .await?
+                .is_none()
+                .then_some(problems::PROJECT),
+            None => None,
+        },
+    };
+    let destination = match (problem, destination) {
+        (None, Some(destination)) => destination,
+        (problem, _) => {
+            return Err(DomainError::BadData(
+                problem.unwrap_or(problems::KIND).to_string(),
+            ))
+        }
+    };
+    // Kept as Node keeps it (`toStored`).
+    let stored = Value::Array(vec![destination_to_stored(&destination)]).to_string();
+    cfg.server_alert_destinations
+        .extend(crate::pg_store::parse_alert_destinations_json(&stored));
+    let kept = cfg.server_alert_destinations.clone();
     state.store.set_global_config(cfg).await?;
-    Ok(Json(json!({
-        "destination": destination_row(&dest),
-        "destinations": rows,
-    })))
+    let rows = destination_rows(&state, &kept).await;
+    Ok(Json(json!({ "destinations": rows })))
 }
 
 async fn global_config_remove_alert_destination(
@@ -2080,12 +2079,9 @@ async fn global_config_remove_alert_destination(
     let before = cfg.server_alert_destinations.len();
     cfg.server_alert_destinations.retain(|d| d.id != id);
     let removed = before != cfg.server_alert_destinations.len();
-    let rows: Vec<Value> = cfg
-        .server_alert_destinations
-        .iter()
-        .map(destination_row)
-        .collect();
+    let kept = cfg.server_alert_destinations.clone();
     state.store.set_global_config(cfg).await?;
+    let rows = destination_rows(&state, &kept).await;
     Ok(Json(json!({
         "removed": removed,
         "id": id,

@@ -31,13 +31,13 @@ pub(crate) mod brief;
 pub(crate) mod context;
 mod filter;
 mod fix_runs;
-mod gate;
+pub(crate) mod gate;
 mod present;
 pub(crate) mod pull_requests;
 pub mod readiness;
 mod reads;
 mod routes;
-mod runner;
+pub(crate) mod runner;
 mod runners;
 mod writes;
 

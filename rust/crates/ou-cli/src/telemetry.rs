@@ -248,22 +248,18 @@ fn http_utc_date(year: i32, month: &str, day: u32, time: &str) -> Option<DateTim
 
 /// Parses `key=value` attributes for `oneuptime deploy --attribute`, in the order given.
 pub fn parse_key_value_attributes(raw: &[String]) -> Result<Vec<(String, String)>, CliError> {
-    let mut out = Vec::new();
-    for entry in raw {
-        let Some((k, v)) = entry.split_once('=') else {
-            return Err(CliError::new(format!(
-                "Invalid --attribute \"{entry}\". Expected key=value."
-            )));
-        };
-        let key = k.trim();
-        if key.is_empty() {
-            return Err(CliError::new(format!(
-                "Invalid --attribute \"{entry}\". Attribute key cannot be empty."
-            )));
-        }
-        out.push((key.to_string(), v.to_string()));
-    }
-    Ok(out)
+    raw.iter()
+        .map(|pair| match pair.split_once('=') {
+            // `parseAttribute`: refused with no `=` or nothing before it; the key is trimmed,
+            // so a blank one is taken, as `""` (#14783).
+            Some((key, value)) if !key.is_empty() => {
+                Ok((ou_config::js::trim(key).to_string(), value.to_string()))
+            }
+            _ => Err(CliError::new(format!(
+                "--attribute takes key=value, and \"{pair}\" is not one."
+            ))),
+        })
+        .collect()
 }
 
 /// What `trimDbtManifest` keeps of each node and source (`DBT_NODE_KEYS` in `DbtArtifact.ts`).
@@ -1030,8 +1026,23 @@ mod tests {
                 ("a".to_string(), "b=c".to_string())
             ]
         );
-        assert!(parse_key_value_attributes(&["noequals".into()]).is_err());
-        assert!(parse_key_value_attributes(&["=val".into()]).is_err());
+        // Refused in `parseAttribute`'s words: no `=`, or nothing before it (#14783).
+        for pair in ["team", "=payments", ""] {
+            assert_eq!(
+                parse_key_value_attributes(&[pair.into()]).map_err(|error| error.message),
+                Err(format!(
+                    "--attribute takes key=value, and \"{pair}\" is not one."
+                ))
+            );
+        }
+        // A key that is blank once trimmed is taken, as `""`; the value is kept as given.
+        assert_eq!(
+            parse_key_value_attributes(&[" =payments".into(), " team = a b ".into()])?,
+            [
+                (String::new(), "payments".to_string()),
+                ("team".to_string(), " a b ".to_string())
+            ]
+        );
 
         let ev = build_change_event(
             "deployment",
