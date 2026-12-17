@@ -93,7 +93,7 @@ async fn a_master_admins_save_names_the_settings_it_changed_and_who_saved_them()
     let created = service
         .create(
             tbl,
-            row(json!({ "disableSignup": false, "smtpFromName": "Old name" })),
+            row(json!({ "disableSignup": false, "metaWhatsAppBusinessAccountId": "Old name" })),
             &root,
             vec![],
         )
@@ -112,7 +112,7 @@ async fn a_master_admins_save_names_the_settings_it_changed_and_who_saved_them()
             tbl,
             UpdateBy::by_id(
                 id,
-                row(json!({ "disableSignup": true, "smtpFromName": "Old name" })),
+                row(json!({ "disableSignup": true, "metaWhatsAppBusinessAccountId": "Old name" })),
                 admin.clone(),
             ),
         )
@@ -134,7 +134,7 @@ async fn a_master_admins_save_names_the_settings_it_changed_and_who_saved_them()
             tbl,
             UpdateBy::by_id(
                 id,
-                row(json!({ "disableSignup": true, "smtpFromName": "Old name" })),
+                row(json!({ "disableSignup": true, "metaWhatsAppBusinessAccountId": "Old name" })),
                 admin.clone(),
             ),
         )
@@ -144,7 +144,7 @@ async fn a_master_admins_save_names_the_settings_it_changed_and_who_saved_them()
             tbl,
             UpdateBy::by_id(
                 id,
-                row(json!({ "smtpFromName": "Set by the server" })),
+                row(json!({ "metaWhatsAppBusinessAccountId": "Set by the server" })),
                 root,
             ),
         )
@@ -159,7 +159,7 @@ async fn a_master_admins_save_names_the_settings_it_changed_and_who_saved_them()
             tbl,
             UpdateBy::by_id(
                 id,
-                row(json!({ "smtpFromName": "Acme Alerts", "disableSignup": false })),
+                row(json!({ "metaWhatsAppBusinessAccountId": "Acme Alerts", "disableSignup": false })),
                 by_key,
             ),
         )
@@ -168,14 +168,14 @@ async fn a_master_admins_save_names_the_settings_it_changed_and_who_saved_them()
     assert_eq!(logged.len(), 2, "{logged:?}");
     assert_eq!(
         logged[1]["summary"],
-        "Server settings saved: disableSignup, smtpFromName."
+        "Server settings saved: disableSignup, metaWhatsAppBusinessAccountId."
     );
     assert_eq!(logged[1]["metadata"]["credential"], "Terraform");
     assert_eq!(
         logged[1]["metadata"]["fields"],
         json!([
             { "name": "disableSignup", "title": title_of("disableSignup")? },
-            { "name": "smtpFromName", "title": title_of("smtpFromName")? },
+            { "name": "metaWhatsAppBusinessAccountId", "title": title_of("metaWhatsAppBusinessAccountId")? },
         ])
     );
     // Never a value.

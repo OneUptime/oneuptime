@@ -319,7 +319,13 @@ async fn assert_may_change_local_sign_in(
     if flag(&user, "isMasterAdmin") {
         return Ok(());
     }
-    let config = rows_of(ctx, "GlobalConfig", json!({}), json!({ "requireSsoForLogin": true }), 1);
+    let config = rows_of(
+        ctx,
+        "GlobalConfig",
+        json!({}),
+        json!({ "requireSsoForLogin": true }),
+        1,
+    );
     if config
         .await?
         .first()
@@ -337,7 +343,11 @@ async fn assert_may_change_local_sign_in(
     .await?;
     let projects: HashSet<String> = memberships
         .iter()
-        .filter_map(|member| member.get("projectId").and_then(ou_db_pg::relation_id::read))
+        .filter_map(|member| {
+            member
+                .get("projectId")
+                .and_then(ou_db_pg::relation_id::read)
+        })
         .map(|id| id.to_ascii_lowercase())
         .collect();
     if projects.is_empty() {
@@ -351,8 +361,9 @@ async fn assert_may_change_local_sign_in(
         LIMIT_MAX,
     )
     .await?;
-    let manages =
-        |project: &PgRow| flag(project, "requireSsoForLogin") && flag(project, "manageSignInWithSso");
+    let manages = |project: &PgRow| {
+        flag(project, "requireSsoForLogin") && flag(project, "manageSignInWithSso")
+    };
     if !projects.is_empty() && projects.iter().all(manages) {
         return Err(sso_managed());
     }
@@ -422,7 +433,10 @@ pub(crate) async fn revoke_sessions_of(
             "revokedAt".to_string(),
             Value::String(chrono::Utc::now().to_rfc3339()),
         ),
-        ("revokedReason".to_string(), Value::String(reason.to_string())),
+        (
+            "revokedReason".to_string(),
+            Value::String(reason.to_string()),
+        ),
     ]);
     ctx.service
         .update_by(table("UserSession")?, UpdateBy::new(query, data, root()))

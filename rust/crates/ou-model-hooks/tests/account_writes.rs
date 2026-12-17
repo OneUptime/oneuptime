@@ -276,7 +276,9 @@ async fn a_password_waits_for_a_confirmation_and_ends_what_was_given_under_the_o
     let person = world.person(false).await?;
     world.session_of(&person.id, false).await?;
     let new_password = json!({ "password": NEW_PASSWORD });
-    let asked = world.change(&person, &person.id, new_password.clone()).await?;
+    let asked = world
+        .change(&person, &person.id, new_password.clone())
+        .await?;
     assert!(asked.asks_to_confirm("OwnSignIn"), "{asked:?}");
     assert_eq!(world.password_and_links(&person.id).await?, (true, 2));
     assert_eq!(world.ends(&person.id).await?, [None, None]);
@@ -320,7 +322,9 @@ async fn a_new_address_waits_for_a_confirmation_but_a_saved_profile_does_not(
         .await?;
     assert_eq!(saved.status, StatusCode::OK, "{saved:?}");
     let new_address = json!({ "email": format!("new-{}@example.com", person.id) });
-    let asked = world.change(&person, &person.id, new_address.clone()).await?;
+    let asked = world
+        .change(&person, &person.id, new_address.clone())
+        .await?;
     assert!(asked.asks_to_confirm("OwnSignIn"), "{asked:?}");
     world.confirms(&person).await?;
     let changed = world.change(&person, &person.id, new_address).await?;
@@ -458,9 +462,7 @@ async fn an_account_is_deleted_once_it_is_in_no_project_and_its_person_confirmed
     .execute(&world.pool)
     .await?;
     let path = format!("user/{}", person.id);
-    let in_a_project = world
-        .ask(&person, Method::DELETE, &path, json!({}))
-        .await?;
+    let in_a_project = world.ask(&person, Method::DELETE, &path, json!({})).await?;
     assert_eq!(
         (in_a_project.status, in_a_project.message()),
         (
@@ -473,14 +475,10 @@ async fn an_account_is_deleted_once_it_is_in_no_project_and_its_person_confirmed
         .bind(&person.id)
         .execute(&world.pool)
         .await?;
-    let asked = world
-        .ask(&person, Method::DELETE, &path, json!({}))
-        .await?;
+    let asked = world.ask(&person, Method::DELETE, &path, json!({})).await?;
     assert!(asked.asks_to_confirm("DeleteAccount"), "{asked:?}");
     world.confirms(&person).await?;
-    let deleted = world
-        .ask(&person, Method::DELETE, &path, json!({}))
-        .await?;
+    let deleted = world.ask(&person, Method::DELETE, &path, json!({})).await?;
     assert_eq!(deleted.status, StatusCode::OK, "{deleted:?}");
     assert!(world.heard.heard_account_changed(&person.id));
     let again = world
@@ -540,7 +538,9 @@ async fn the_servers_sign_in_settings_wait_for_a_master_admins_confirmation(
             .await?;
         assert_eq!(saved.status, StatusCode::OK, "{data} {saved:?}");
     }
-    let created = world.ask(&admin, Method::POST, "global-sso", provider).await?;
+    let created = world
+        .ask(&admin, Method::POST, "global-sso", provider)
+        .await?;
     assert_eq!(created.status, StatusCode::OK, "{created:?}");
     Ok(())
 }

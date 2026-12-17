@@ -462,10 +462,7 @@ impl GlobalConfigHooks {
 /// whose own is off is signed out but in the session that saved it, so none stays signed in with
 /// a password alone. Never fails the write, which is saved: while it is required, each of them
 /// is asked at their next sign-in.
-async fn apply_master_admin_two_factor_requirement(
-    ctx: HookContext<'_>,
-    props: &InteractionProps,
-) {
+async fn apply_master_admin_two_factor_requirement(ctx: HookContext<'_>, props: &InteractionProps) {
     let ended = match is_master_admin_two_factor_required(ctx).await {
         Ok(true) => {
             let here = props.session_id.as_deref();
