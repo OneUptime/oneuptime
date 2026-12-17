@@ -946,11 +946,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Checks the Twilio, Telegram and WhatsApp credentials only, every run; Node also checked each email provider, when due, and kept the results apart from sends.",
     ),
     not_run(
-        "ShownImages:RecordMissedDuringUpgrade",
-        14508,
-        "Recorded the images shown by every record updated during the upgrade, page by page; the job here read 500 rows per table and then marked the work done.",
-    ),
-    not_run(
         "SignInSettingsCleared:SendEmail",
         14508,
         "Emailed each person when their sign-in settings were cleared; nothing here queues it, and its email is not Node's.",

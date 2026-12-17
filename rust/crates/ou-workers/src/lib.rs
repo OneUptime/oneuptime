@@ -54,6 +54,7 @@ pub mod executors {
     pub mod server_alert_subjects;
     pub mod server_alert_test;
     pub mod server_sending_states;
+    pub mod shown_images;
     pub mod status_page_subscribers;
     pub mod status_pages;
     pub mod stored_checks;
