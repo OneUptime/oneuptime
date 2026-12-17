@@ -526,10 +526,10 @@ impl DomainJobExecutor for NoRustExecutor {
 /// each reader's costs from ClickHouse, its cloud savings make changes in customers' clouds
 /// (stops, resizes, clean-ups), `ou_domain_incidents`' reminders follow the reminder rules
 /// it matches, `ou_domain_platform` evaluates SLOs, `ou_telemetry_jobs` meters telemetry
-/// usage and erases the session recordings people ask to have erased, and `ou_monitor` judges
-/// Probe Status monitors and keeps how far behind each probe is. The domain's executor here
-/// refuses them, and a registry without the domain crate's executors neither schedules nor
-/// takes them.
+/// usage, erases the session recordings people ask to have erased and works out the values of
+/// the measurements projects define, and `ou_monitor` judges Probe Status monitors and keeps
+/// how far behind each probe is. The domain's executor here refuses them, and a registry
+/// without the domain crate's executors neither schedules nor takes them.
 pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AIAgent:ReportGitHubRunOutcomes",
     "AIAgent:RevokeMintedRepositoryTokens",
@@ -541,6 +541,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "CloudSavings:RunOffHoursSchedules",
     "CloudSavings:StepActions",
     "IncidentOwner:SendUnresolvedReminderNotification",
+    "Measurement:Backfill",
     "Probe:UpdateBehind",
     "ProbeStatusMonitor:CheckProbeStatus",
     "Rum:ProcessSessionErasureRequests",
