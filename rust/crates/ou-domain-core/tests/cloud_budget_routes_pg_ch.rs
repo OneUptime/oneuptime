@@ -4,8 +4,8 @@
 //!   days, the full months before it, its forecast and what cost the most, read from the costs
 //!   kept in `CloudCostV1` on the budget's basis - and never another project's;
 //! - `POST /cloud-budget/forecast` answers a scope's forecast and a what-if;
-//! - a cost group's figures are refused honestly (#14581), and so is a person who may not read
-//!   costs.
+//! - a cost group's are what the group is charged, as its page says it (#14581);
+//! - a person who may not read costs is refused.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -19,9 +19,7 @@ use ou_db_pg::{
     testing::fresh_pool, PermissionScope, PgService, PgServiceConfig, SqlxPgExecutor,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
-use ou_domain_core::cloud_budgets::routes::{
-    routes, BudgetRoutesState, COST_GROUP_FIGURES_NOT_SERVED,
-};
+use ou_domain_core::cloud_budgets::routes::{routes, BudgetRoutesState};
 use ou_testkit::or_skip;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -184,7 +182,7 @@ async fn seed_budget(
     Ok(id)
 }
 
-/// A cost view of the project's with one group in it, and the group's id.
+/// A cost view of the project's whose one group takes EC2, and the group's id.
 async fn seed_cost_group(pool: &PgPool, project_id: Uuid) -> Result<Uuid, AnyError> {
     let view = Uuid::new_v4();
     sqlx::query(r#"INSERT INTO "CloudCostView" ("_id", "version", "projectId", "name") VALUES ($1, 1, $2, 'Teams')"#)
@@ -194,12 +192,15 @@ async fn seed_cost_group(pool: &PgPool, project_id: Uuid) -> Result<Uuid, AnyErr
         .await?;
     let group = Uuid::new_v4();
     sqlx::query(
-        r#"INSERT INTO "CloudCostGroup" ("_id", "version", "projectId", "cloudCostViewId", "name", "order")
-           VALUES ($1, 1, $2, $3, 'Payments', 1)"#,
+        r#"INSERT INTO "CloudCostGroup" ("_id", "version", "projectId", "cloudCostViewId", "name", "order", "rules")
+           VALUES ($1, 1, $2, $3, 'Payments', 1, $4)"#,
     )
     .bind(group)
     .bind(project_id)
     .bind(view)
+    .bind(json!([{"conditions": [
+        {"field": "service", "operator": "contains", "values": ["ec2"]}
+    ]}]))
     .execute(pool)
     .await?;
     Ok(group)
@@ -373,16 +374,27 @@ async fn a_budgets_page_and_a_forecast_read_the_costs_kept() -> TestResult {
     .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
 
-    // A cost group's figures need the allocation, which is not ported: refused, saying so.
+    // A cost group's budget and forecast: what the group is charged, its rule's EC2 alone.
     let group_spend = format!("/cloud-budget/{group_budget}/spend");
-    let (status, refused) = post(&router, &group_spend, &viewer, project, json!({})).await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
-    let message = refused["message"].as_str().unwrap_or_default();
-    assert!(
-        message.starts_with(COST_GROUP_FIGURES_NOT_SERVED),
-        "{message}"
-    );
-    assert!(message.contains("#14581"), "{message}");
+    let (status, page) = post(&router, &group_spend, &viewer, project, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(close(&page["spentThisMonth"], 8.0 * days_so_far), "{page}");
+    assert_eq!(page["history"].as_array().map(Vec::len), Some(4), "{page}");
+    assert_eq!(page["topServices"].as_array().map(Vec::len), Some(1));
+    assert_eq!(page["topServices"][0]["service"], "Amazon EC2");
+    let (status, forecast) = post(
+        &router,
+        "/cloud-budget/forecast",
+        &viewer,
+        project,
+        json!({"scope": "costGroup", "cloudCostGroupId": group.to_string(), "basis": "billed",
+            "monthsAhead": 3}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{forecast}");
+    assert_eq!(forecast["scope"], "costGroup");
+    assert_eq!(forecast["forecast"]["method"], "trend");
+    // A group that is not the project's is no one's here.
     let (status, refused) = post(
         &router,
         "/cloud-budget/forecast",
@@ -391,10 +403,7 @@ async fn a_budgets_page_and_a_forecast_read_the_costs_kept() -> TestResult {
         json!({"scope": "costGroup", "cloudCostGroupId": Uuid::new_v4().to_string()}),
     )
     .await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
-    assert!(refused["message"]
-        .as_str()
-        .is_some_and(|message| message.starts_with(COST_GROUP_FIGURES_NOT_SERVED)));
+    assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
 
     // Someone who may not read costs is refused, and reads nothing.
     let (status, refused) = post(

@@ -46,6 +46,11 @@ impl Basis {
         }
     }
 
+    /// The basis a stored text names, when it names one.
+    pub fn read(value: Option<&str>) -> Option<Self> {
+        value.and_then(Self::parse)
+    }
+
     /// The basis as a value: billed, amortized or net.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -258,17 +263,6 @@ impl<'a> CloudCostReader<'a> {
         statement.push_sql(" AND day <= ");
         statement.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
         Ok(statement)
-    }
-
-    /// What the caller may read of `CloudCostV1` and nothing else (`getScopedWhere`): the
-    /// ` AND ...` conditions their grants narrow it to, for a statement of its own - a budget's
-    /// read of its scope - to append. `columns` are the ones that statement reads.
-    pub fn caller_where(&self, columns: &[String]) -> Result<Statement, AnalyticsApiError> {
-        let table = cloud_cost_table()?;
-        let mut query = Map::new();
-        authorize_and_scope_query(self.caller, table, OperationKind::Read, &mut query, columns)?;
-        Ok(StatementGenerator::new(table, self.client.database())
-            .to_where_statement(&query, None)?)
     }
 
     /// The ClickHouse client the reads go to.

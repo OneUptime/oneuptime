@@ -40,7 +40,8 @@ pub mod notices;
 pub mod page;
 pub mod rotation;
 pub mod routes;
-pub mod rules;
+/// The rules a filter budget and a cost group sort costs by.
+pub use ou_analytics_api::cloud_cost::rules;
 pub mod spend_reader;
 pub mod summaries;
 pub mod words;

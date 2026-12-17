@@ -19,99 +19,26 @@ pub const CLOUD_COST_PACE_DAYS: usize = 7;
 /// The days of costs ClickHouse keeps (`CLOUD_COST_HISTORY_DAYS`).
 pub const CLOUD_COST_HISTORY_DAYS: i64 = 400;
 
-/// The currency every cloud's billing converts costs to.
-pub const CLOUD_COST_USD: &str = "USD";
+/// A cost's basis: what a charge counts as.
+pub use ou_analytics_api::cloud_cost::reader::Basis as CostBasis;
 
-/// A cost's basis (`CloudCostBasis`): what a charge counts as.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CostBasis {
-    /// Each charge on the day it was billed.
-    Billed,
-    /// Commitment fees spread over the days and resources they cover.
-    Amortized,
-    /// Amortized, less credits, refunds and discounts.
-    Net,
-}
+/// The basis a budget that names none reads.
+pub use ou_analytics_api::cloud_cost::reader::CLOUD_COST_DEFAULT_BASIS as DEFAULT_COST_BASIS;
 
-impl CostBasis {
-    /// The basis a stored text names, when it names one.
-    pub fn read(value: Option<&str>) -> Option<Self> {
-        match value {
-            Some("billed") => Some(Self::Billed),
-            Some("amortized") => Some(Self::Amortized),
-            Some("net") => Some(Self::Net),
-            _ => None,
-        }
-    }
+/// US dollars, which every cloud's billing converts costs to, and whether a currency is them.
+pub use ou_analytics_api::cloud_cost::summary::{
+    is_usd, CLOUD_COST_DEFAULT_CURRENCY as CLOUD_COST_USD,
+};
 
-    /// How the basis is stored: "billed", "amortized", "net".
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Billed => "billed",
-            Self::Amortized => "amortized",
-            Self::Net => "net",
-        }
-    }
-
-    /// The column a cost in the budget's own currency is read from.
-    pub const fn column(self) -> &'static str {
-        match self {
-            Self::Billed => "cost",
-            Self::Amortized => "amortizedCost",
-            Self::Net => "netCost",
-        }
-    }
-
-    /// The column a cost converted to US dollars is read from.
-    pub const fn usd_column(self) -> &'static str {
-        match self {
-            Self::Billed => "costInUsd",
-            Self::Amortized => "amortizedCostInUsd",
-            Self::Net => "netCostInUsd",
-        }
-    }
-
-    /// `getCloudCostColumn`: the column a budget in `currency` reads.
-    pub fn column_for(self, currency: &str) -> &'static str {
-        if is_usd(currency) {
-            self.usd_column()
-        } else {
-            self.column()
-        }
-    }
-}
-
-/// The basis a budget that names none reads (`CLOUD_COST_DEFAULT_BASIS`).
-pub const DEFAULT_COST_BASIS: CostBasis = CostBasis::Amortized;
-
-/// `isCloudCostUsd`.
-pub fn is_usd(currency: &str) -> bool {
-    currency.trim().eq_ignore_ascii_case(CLOUD_COST_USD)
-}
-
-/// The first day of `date`'s month.
-pub fn start_of_month(date: NaiveDate) -> NaiveDate {
-    date.with_day(1).unwrap_or(date)
-}
-
-/// The first day of the month `months` after `date`'s (`addUtcMonths`).
-pub fn add_months(date: NaiveDate, months: i32) -> NaiveDate {
-    let index = date.year() * 12 + i32::try_from(date.month0()).unwrap_or(0) + months;
-    let year = index.div_euclid(12);
-    let month = u32::try_from(index.rem_euclid(12)).unwrap_or(0) + 1;
-    NaiveDate::from_ymd_opt(year, month, 1).unwrap_or(date)
-}
+/// The calendar a cost read covers: a month's first day and length, and the months after one.
+pub use ou_analytics_api::cloud_cost::days::{
+    add_months, days_in_month, month_start as start_of_month,
+};
 
 /// `addUtcDays`.
 pub fn add_days(date: NaiveDate, days: i64) -> NaiveDate {
     date.checked_add_signed(Duration::days(days))
         .unwrap_or(date)
-}
-
-/// The days of `date`'s month.
-pub fn days_in_month(date: NaiveDate) -> u32 {
-    let next = add_months(start_of_month(date), 1);
-    add_days(next, -1).day()
 }
 
 /// The days of a "2026-11" month.
@@ -641,7 +568,7 @@ mod tests {
         assert_eq!(add_month_text("2026-12", 1), "2027-01");
         assert_eq!(add_month_text("2026-01", -1), "2025-12");
         assert_eq!(days_in_month_text("2028-02"), 29);
-        assert!(CostBasis::Net.column_for("usd") == "netCostInUsd");
-        assert!(CostBasis::Billed.column_for("EUR") == "cost");
+        assert!(CostBasis::Net.column("usd") == "netCostInUsd");
+        assert!(CostBasis::Billed.column("EUR") == "cost");
     }
 }

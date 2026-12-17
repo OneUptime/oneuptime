@@ -5,13 +5,12 @@
 //!   cost or is on course to cost, against its share of a split year - this month's days, the
 //!   full months before them, the forecast of the months ahead and what cost the most
 //!   (`CloudBudgetPageResult`). A budget's page reads it.
-//! - `POST /cloud-budget/forecast`: a scope's forecast - every account, one account or a filter
-//!   of services, Regions and tags - this month and up to 24 months ahead, how it was made, and
+//! - `POST /cloud-budget/forecast`: a scope's forecast - every account, one account, a cost
+//!   group or a filter of services, Regions and tags - this month and up to 24 months ahead, how it was made, and
 //!   a what-if (`CloudCostForecastResult`). The Forecast page reads it.
 //!
-//! A cost group's figures need the cost groups' allocation, which this server does not port
-//! yet (#14581): both routes refuse a cost group, saying so, before any cost is read. Someone
-//! who may not read costs is refused by the costs' own read scope, in its words.
+//! Either may be a cost group's: what it is charged, its share of shared costs included.
+//! Someone who may not read costs is refused by the costs' own read scope, in its words.
 
 use super::budget::{
     check_window, project_window, read_fiscal_year_start_month, BudgetPeriod, BudgetScope,
@@ -19,14 +18,15 @@ use super::budget::{
 };
 use super::costs::{
     add_days, project_month_cost, start_of_month, CostBasis, DailyTotals, MonthProjection,
-    CLOUD_COST_HISTORY_DAYS, DEFAULT_COST_BASIS,
+    CLOUD_COST_HISTORY_DAYS,
 };
-use super::evaluator::{days_window, read_app_facts, BudgetFailure};
+use super::evaluator::{checked_days, days_window};
 use super::forecast::{apply_growth, forecast, Current, Forecast, MONTHS_AHEAD};
 use super::page::{page_days, page_months, planned_to_date, read_forecast_request, scope_text};
-use super::rules::{load_facts, read_rules, rule_fields, Facts, Field, Rule};
-use super::spend_reader::{history_window, CostReadError, ScopeRead};
+use super::rules::{read_rules, Facts};
+use super::spend_reader::{history_window, ScopeRead};
 use super::words::{to_day, to_month};
+use crate::cloud_cost_reports::routes::domain_error;
 use crate::{
     assert_authenticated_project_principal, assert_tenant_scoped, parse_json_object, DomainError,
 };
@@ -36,8 +36,8 @@ use axum::routing::post;
 use axum::{Json, Router};
 use bytes::Bytes;
 use chrono::{NaiveDate, SecondsFormat, Utc};
-use ou_analytics_api::cloud_cost::reader::{caller_reading_as, CloudCostReader};
-use ou_analytics_api::cloud_cost::summary::{read_summary_currency, totals_currency};
+use ou_analytics_api::cloud_cost::allocation::AllocationReader;
+use ou_analytics_api::cloud_cost::reader::project_cost_basis;
 use ou_base_api::{authenticate_request, AuthRequestInput, AuthResolver};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
@@ -48,10 +48,6 @@ use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use uuid::Uuid;
-
-/// What a cost group's figures answer until the allocation is ported (#14581).
-pub const COST_GROUP_FIGURES_NOT_SERVED: &str =
-    "The figures of a cost group are not served by this OneUptime server yet.";
 
 /// What a budget the caller cannot find is answered.
 pub const BUDGET_NOT_FOUND: &str =
@@ -80,24 +76,6 @@ const SPEND_SELECT: [&str; 13] = [
     "fiscalYearStartMonth",
     "planSplit",
     "monthlyPlan",
-];
-
-/// The columns of `CloudCostV1` a scope's read reads.
-const COST_COLUMNS: [&str; 14] = [
-    "projectId",
-    "day",
-    "currency",
-    "cloudAccountId",
-    "accountId",
-    "provider",
-    "service",
-    "region",
-    "resourceId",
-    "tags",
-    "cost",
-    "amortizedCost",
-    "netCost",
-    "costInUsd",
 ];
 
 /// What the budget routes read with.
@@ -132,14 +110,6 @@ fn iso_now() -> String {
 }
 
 fn internal(error: impl std::fmt::Display) -> DomainError {
-    DomainError::Internal(error.to_string())
-}
-
-fn cost_read_failed(error: CostReadError) -> DomainError {
-    DomainError::Internal(error.to_string())
-}
-
-fn budget_failed(error: BudgetFailure) -> DomainError {
     DomainError::Internal(error.to_string())
 }
 
@@ -180,84 +150,6 @@ fn project_uuid(project_id: &str) -> Result<Uuid, DomainError> {
         .map_err(|_| DomainError::BadData("The project's ID is not valid.".to_string()))
 }
 
-/// `getCostBasisOfProject`: the project's basis, or the default (amortized).
-async fn project_basis(pool: &PgPool, project_id: Uuid) -> Result<CostBasis, DomainError> {
-    let stored: Option<String> = sqlx::query_scalar(
-        r#"SELECT "costBasis" FROM "CloudCostSetting"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(internal)?
-    .flatten();
-    Ok(CostBasis::read(stored.as_deref()).unwrap_or(DEFAULT_COST_BASIS))
-}
-
-/// `getProjectCurrency`: the currency the project's costs are in, by its accounts' summaries
-/// (`getCloudCostTotalsCurrency`).
-async fn project_currency(pool: &PgPool, project_id: Uuid) -> Result<String, DomainError> {
-    let summaries: Vec<Option<Value>> = sqlx::query_scalar(
-        r#"SELECT "costSummary" FROM "CloudAccount"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC LIMIT 1000"#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .map_err(internal)?;
-    let currencies: Vec<_> = summaries
-        .iter()
-        .filter_map(|summary| read_summary_currency(summary.as_ref()))
-        .collect();
-    Ok(totals_currency(currencies.iter()).to_uppercase())
-}
-
-/// A scope's read as the person asking may read it - narrowed to what their grants reach of
-/// the costs - with what its filter's rules read beyond a cost's own columns.
-#[allow(clippy::too_many_arguments)]
-async fn scope_read(
-    state: &BudgetRoutesState,
-    client: &ClickHouseClient,
-    props: &InteractionProps,
-    project_id: Uuid,
-    scope: BudgetScope,
-    cloud_account_id: Option<Uuid>,
-    rules: Vec<Rule>,
-    currency: String,
-    basis: CostBasis,
-) -> Result<ScopeRead, DomainError> {
-    let caller = caller_reading_as(props, &state.pool)
-        .await
-        .map_err(crate::cloud_cost_reports::routes::domain_error)?;
-    let columns: Vec<String> = COST_COLUMNS.iter().map(ToString::to_string).collect();
-    let narrowed = CloudCostReader::new(client, &caller)
-        .caller_where(&columns)
-        .map_err(crate::cloud_cost_reports::routes::domain_error)?;
-    let facts = if scope == BudgetScope::Filter && !rules.is_empty() {
-        load_facts(&state.pool, project_id, &rules)
-            .await
-            .map_err(internal)?
-    } else {
-        Facts::default()
-    };
-    Ok(ScopeRead {
-        project_id,
-        scope,
-        cloud_account_id: if scope == BudgetScope::Account {
-            cloud_account_id
-        } else {
-            None
-        },
-        rules,
-        facts,
-        currency,
-        basis,
-        caller: Some(narrowed),
-    })
-}
-
 /// What a page reads of a scope's costs (`CloudBudgetFiguresRead`).
 #[derive(Debug, Clone)]
 struct PageFigures {
@@ -271,7 +163,7 @@ struct PageFigures {
 /// months kept - from the oldest kept in full (or `start`, when earlier) to the end of last
 /// month.
 async fn read_history(
-    client: &ClickHouseClient,
+    reader: &AllocationReader<'_>,
     read: &ScopeRead,
     today: NaiveDate,
     start: Option<NaiveDate>,
@@ -285,14 +177,14 @@ async fn read_history(
         }
     }
     let daily_totals = read
-        .read_days(client, days_start, days_last)
+        .read_days(reader, days_start, days_last)
         .await
-        .map_err(cost_read_failed)?;
+        .map_err(domain_error)?;
     let past_months = match first {
         Some(first) if first <= last_month_end => read
-            .read_months(client, first, last_month_end)
+            .read_months(reader, first, last_month_end)
             .await
-            .map_err(cost_read_failed)?,
+            .map_err(domain_error)?,
         _ => BTreeMap::new(),
     };
     Ok((daily_totals, past_months))
@@ -412,20 +304,21 @@ async fn spend_route(
     let row = find_budget(&state, &props, &project_id, &budget_id).await?;
     let account_id = id_of(&row, "cloudAccountId");
     let scope = BudgetScope::read(text(&row, "scope"), account_id.is_some());
-    if scope == BudgetScope::CostGroup {
-        if id_of(&row, "cloudCostGroupId").is_none() {
-            return Err(DomainError::NotFound(COST_GROUP_GONE.to_string()));
-        }
-        return Err(DomainError::BadData(format!(
-            "{COST_GROUP_FIGURES_NOT_SERVED} The cost groups' allocation (shared costs and their splits) is not ported ({}).",
-            super::evaluator::COST_GROUP_ISSUE
-        )));
+    let cost_group_id = id_of(&row, "cloudCostGroupId");
+    if scope == BudgetScope::CostGroup && cost_group_id.is_none() {
+        return Err(DomainError::NotFound(COST_GROUP_GONE.to_string()));
     }
-    let project = project_uuid(&project_id)?;
-    let client = clickhouse(&state)?;
+    let reader = AllocationReader::new(
+        clickhouse(&state)?,
+        &state.pool,
+        &props,
+        project_uuid(&project_id)?,
+    );
     let basis = match CostBasis::read(text(&row, "costBasis")) {
         Some(basis) => basis,
-        None => project_basis(&state.pool, project).await?,
+        None => project_cost_basis(&state.pool, &project_id)
+            .await
+            .map_err(domain_error)?,
     };
     let currency = text(&row, "currency").unwrap_or("USD").to_uppercase();
     let today = Utc::now().date_naive();
@@ -444,25 +337,21 @@ async fn spend_route(
     } else {
         Vec::new()
     };
-    let mut read = scope_read(
-        &state,
-        client,
-        &props,
-        project,
+    let read = ScopeRead {
         scope,
-        account_id,
+        cloud_account_id: account_id,
+        cloud_cost_group_id: cost_group_id,
         rules,
-        currency.clone(),
+        facts: Facts::default(),
+        currency: currency.clone(),
         basis,
-    )
-    .await?;
-    if rule_fields(&read.rules).contains(&Field::App) {
-        read.facts.apps = read_app_facts(&state.pool, client, &read, &window, today)
-            .await
-            .map_err(budget_failed)?;
+        today,
     }
+    .with_facts(&reader, checked_days(&window, today))
+    .await
+    .map_err(domain_error)?;
     let (daily_totals, past_months) =
-        read_history(client, &read, today, Some(window.period.window.start)).await?;
+        read_history(&reader, &read, today, Some(window.period.window.start)).await?;
     let (month, forecast) = to_forecast(&daily_totals, &past_months, today, MONTHS_AHEAD);
     let figures = PageFigures {
         daily_totals,
@@ -490,9 +379,9 @@ async fn spend_route(
         period.clone()
     };
     let top_services = read
-        .read_top_services(client, window.period.window.start, today, TOP_SERVICES)
+        .read_top_services(&reader, window.period.window.start, today, TOP_SERVICES)
         .await
-        .map_err(cost_read_failed)?;
+        .map_err(domain_error)?;
     let (spent_this_period, projected_this_period) = window_json(&period);
     let latest_day = figures.month.latest_day.clone();
     let mut result = Map::new();
@@ -591,43 +480,35 @@ async fn forecast_route(
         .await?;
     let (props, project_id, payload) = caller(&state, &headers, query, &body).await?;
     let request = read_forecast_request(&payload)?;
-    if request.scope == BudgetScope::CostGroup {
-        return Err(DomainError::BadData(format!(
-            "{COST_GROUP_FIGURES_NOT_SERVED} The cost groups' allocation (shared costs and their splits) is not ported ({}).",
-            super::evaluator::COST_GROUP_ISSUE
-        )));
-    }
     let project = project_uuid(&project_id)?;
-    let client = clickhouse(&state)?;
+    let reader = AllocationReader::new(clickhouse(&state)?, &state.pool, &props, project);
     let currency = match request.currency.clone() {
         Some(currency) => currency,
-        None => project_currency(&state.pool, project).await?,
+        None => reader.project_currency().await.map_err(domain_error)?,
     };
     let basis = match request.basis {
         Some(basis) => basis,
-        None => project_basis(&state.pool, project).await?,
+        None => project_cost_basis(&state.pool, &project_id)
+            .await
+            .map_err(domain_error)?,
     };
     let today = Utc::now().date_naive();
-    let mut read = scope_read(
-        &state,
-        client,
-        &props,
-        project,
-        request.scope,
-        request.cloud_account_id,
-        request.filter_rules.clone().unwrap_or_default(),
-        currency.clone(),
+    // The days an app's billed resources are found in: the history's.
+    let window = check_window(BudgetPeriod::Month, 1, 0.0, PlanSplit::None, None, today);
+    let read = ScopeRead {
+        scope: request.scope,
+        cloud_account_id: request.cloud_account_id,
+        cloud_cost_group_id: request.cloud_cost_group_id,
+        rules: request.filter_rules.clone().unwrap_or_default(),
+        facts: Facts::default(),
+        currency: currency.clone(),
         basis,
-    )
-    .await?;
-    if rule_fields(&read.rules).contains(&Field::App) {
-        // The days an app's billed resources are read over: the history's.
-        let window = check_window(BudgetPeriod::Month, 1, 0.0, PlanSplit::None, None, today);
-        read.facts.apps = read_app_facts(&state.pool, client, &read, &window, today)
-            .await
-            .map_err(budget_failed)?;
+        today,
     }
-    let (daily_totals, past_months) = read_history(client, &read, today, None).await?;
+    .with_facts(&reader, checked_days(&window, today))
+    .await
+    .map_err(domain_error)?;
+    let (daily_totals, past_months) = read_history(&reader, &read, today, None).await?;
     let (month, made) = to_forecast(&daily_totals, &past_months, today, request.months_ahead);
     let forecast = apply_growth(made, request.growth.clone());
     let mut result = Map::new();

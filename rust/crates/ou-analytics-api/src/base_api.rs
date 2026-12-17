@@ -168,6 +168,14 @@ pub fn build_base_analytics_router(state: Arc<AnalyticsApiState>) -> Router {
             "/cloud-cost/export",
             post(crate::cloud_cost::routes::handle_cloud_cost_export),
         )
+        .route(
+            "/cloud-cost-view/{id}/allocation",
+            post(crate::cloud_cost::view_routes::handle_allocation),
+        )
+        .route(
+            "/cloud-cost-group/{id}/spend",
+            post(crate::cloud_cost::view_routes::handle_group_spend),
+        )
         .with_state(state)
         .layer(axum::middleware::from_fn(crate::attach_request_id))
 }
