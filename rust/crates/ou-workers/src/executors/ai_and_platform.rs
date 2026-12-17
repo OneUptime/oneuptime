@@ -221,7 +221,10 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 platform_jobs::check_server_sending_credentials(&self.deps, &ctx.deadline).await?
             }
             "SignInSettingsCleared:SendEmail" => {
-                platform_jobs::send_sign_in_settings_cleared_email(&self.deps, ctx).await?
+                super::sign_in_settings_cleared::send_sign_in_settings_cleared_email(
+                    &self.deps, ctx,
+                )
+                .await?
             }
             // Workflow / Runbook / Runner
             "Workflow:TimeoutJobs" => timeout_workflow_jobs(&self.deps, &ctx.deadline).await?,
