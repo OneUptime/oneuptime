@@ -486,6 +486,74 @@ async fn a_batch_is_remembered_as_long_as_the_instance_says() -> TestResult {
     shop.forget(&[shop.claim_of('d')]).await
 }
 
+/// The country of a batch's events is the one the trusted proxy's header
+/// (`SESSION_REPLAY_TRUSTED_GEO_HEADER`) says, for an application that
+/// captures it, and never the one the page sends.
+#[tokio::test]
+async fn a_batch_s_country_is_the_trusted_proxy_s_where_its_application_captures_it() -> TestResult
+{
+    /// The countries the shop's application's events were stored with.
+    async fn countries(shop: &Shop) -> Result<Vec<Value>, AnyError> {
+        Ok(shop
+            .ch
+            .query_json_rows(&format!(
+                "SELECT countryCode FROM RumProductAnalyticsEventV1 WHERE projectId = '{}' AND rumApplicationId = '{}'",
+                shop.project, shop.application
+            ))
+            .await?)
+    }
+    let geo = SessionReplaySettings {
+        trusted_geo_header: Some("cf-ipcountry".to_string()),
+        ..shop_settings()
+    };
+    // The page claims France, the proxy says Germany.
+    let mut forged = batch('e');
+    forged["countryCode"] = json!("FR");
+    forged["events"] = json!([{
+        "kind": "custom", "name": "checkout", "at": Utc::now().timestamp_millis(),
+        "countryCode": "FR",
+    }]);
+    let cases = [
+        // Captured: the proxy's, whatever the page says.
+        (
+            json!({ "sessionReplayCaptureGeo": true }),
+            geo.clone(),
+            " de ",
+            "DE",
+        ),
+        // Cloudflare's unknown is no country.
+        (
+            json!({ "sessionReplayCaptureGeo": true }),
+            geo.clone(),
+            "XX",
+            "",
+        ),
+        // An application that does not capture it records none.
+        (json!({ "sessionReplayCaptureGeo": false }), geo, "DE", ""),
+        // Nor does an instance that trusts no header.
+        (
+            json!({ "sessionReplayCaptureGeo": true }),
+            shop_settings(),
+            "DE",
+            "",
+        ),
+    ];
+    for (columns, settings, header, stored) in cases {
+        let shop = ou_testkit::or_skip!(Shop::open_with(columns.clone(), settings).await?);
+        assert_eq!(
+            shop.send(&[("cf-ipcountry", header)], &forged).await?,
+            (StatusCode::ACCEPTED, "accepted".to_string())
+        );
+        assert_eq!(
+            countries(&shop).await?,
+            [json!({ "countryCode": stored })],
+            "{columns} {header:?}"
+        );
+        shop.forget(&[shop.claim_of('e')]).await?;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn who_the_user_is_is_kept_only_where_the_application_captures_it() -> TestResult {
     let shop = ou_testkit::or_skip!(

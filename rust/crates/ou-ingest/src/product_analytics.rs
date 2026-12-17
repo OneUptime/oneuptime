@@ -19,7 +19,8 @@ use crate::rum_metrics::{
 };
 use crate::session_replay::{
     admit_recorder, derive_identified_user_key, hash_route, is_valid_visitor_id,
-    read_replay_headers, scrub_hash_route, scrub_path, scrub_replay_url, SessionReplayState,
+    read_replay_headers, scrub_hash_route, scrub_path, scrub_replay_url, trusted_country_code,
+    SessionReplayState,
 };
 use axum::body::Body;
 use axum::extract::State;
@@ -697,7 +698,16 @@ async fn file_batch(
             return Err(Refusal::unavailable("claim-unavailable"));
         }
     }
-    if let Err(error) = store_batch(state, valkey, &policy, &batch, "", received_at).await {
+    // The trusted proxy's country, for an application that captures it, and
+    // never what the page says (`captureGeo ? readCountryCode(req) : ""`).
+    let country_code = if policy.capture_geo {
+        trusted_country_code(headers, state.settings.trusted_geo_header.as_deref())
+    } else {
+        String::new()
+    };
+    if let Err(error) =
+        store_batch(state, valkey, &policy, &batch, &country_code, received_at).await
+    {
         tracing::error!(%error, "could not store a product analytics batch of project {}", policy.project_id);
         // Given back, so the batch lands when its recorder sends it again.
         if let Err(error) = valkey.delete(&claim).await {
