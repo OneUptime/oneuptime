@@ -12,7 +12,7 @@ use crate::cron::HandlerError;
 use async_trait::async_trait;
 use ou_admin::health_findings::PgInstallationHealthFindings;
 use ou_admin::health_history::HealthCheck;
-use ou_cache::{CacheBackend, PubSubBackend, ValkeyCacheBackend};
+use ou_cache::{AtomicCacheBackend, CacheBackend, PubSubBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessaging};
@@ -143,6 +143,9 @@ pub struct ExecutorDeps {
     /// keeps the tokens it reads between runs; one made from these stores for each run where
     /// none is set.
     pub workspace_bot_posts: Option<WorkspaceBotPosts>,
+    /// Where a job claims what only one server may do, once: the cache every server shares.
+    /// Where none is set, the process's own.
+    pub claims: Option<Arc<dyn AtomicCacheBackend>>,
     /// What the jobs that queue an automatic investigation ask first: whether today's AI
     /// budget lets one be queued. `None` where the server set none, and nothing is skipped.
     pub investigation_admission: Option<Arc<dyn InvestigationAdmission>>,
@@ -174,6 +177,7 @@ impl fmt::Debug for ExecutorDeps {
             .field("branding", &self.branding)
             .field("billing_enabled", &self.billing_enabled)
             .field("is_enterprise_edition", &self.is_enterprise_edition)
+            .field("has_claims", &self.claims.is_some())
             .field(
                 "has_investigation_admission",
                 &self.investigation_admission.is_some(),
@@ -204,6 +208,7 @@ impl ExecutorDeps {
             workspace_messaging: Arc::new(NotPortedWorkspaceMessaging),
             workspace_user_groups: None,
             workspace_bot_posts: None,
+            claims: None,
             investigation_admission: None,
         }
     }
@@ -306,6 +311,13 @@ impl ExecutorDeps {
     #[must_use]
     pub fn with_workspace_bot_posts(mut self, workspace_bot_posts: WorkspaceBotPosts) -> Self {
         self.workspace_bot_posts = Some(workspace_bot_posts);
+        self
+    }
+
+    /// The same stores, claiming what only one server may do in `claims`.
+    #[must_use]
+    pub fn with_claims(mut self, claims: Arc<dyn AtomicCacheBackend>) -> Self {
+        self.claims = Some(claims);
         self
     }
 

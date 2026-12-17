@@ -621,11 +621,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Archives quiet queues without Node's guards for untouched and restored rows or its 500-row cap.",
     ),
     partial(
-        "MicrosoftTeams:SyncReactionNotes",
-        14510,
-        "Saves reactions on the 50 latest incidents' top-level messages as unsigned internal notes; Node covered alerts, episodes, maintenance, replies and public notes by the linked user.",
-    ),
-    partial(
         "Monitor:KeepCurrentStateConsistent",
         14514,
         "Syncs each monitor's current status with its latest timeline row only; Node also closed stale open timeline rows and restored missing timelines.",

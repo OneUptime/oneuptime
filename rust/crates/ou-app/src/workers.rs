@@ -37,7 +37,6 @@ use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_db_pg::server_products::ServerProducts;
-use ou_db_pg::PgService;
 use ou_domain_core::network_parity::{
     process_auto_import_rules, process_queued_discovery_imports,
     recompute_due_network_site_rollups, reconcile_network_alert_policies,
@@ -80,11 +79,9 @@ use ou_monitor::telemetry_monitor::{
     CheckServerOnlineStatusExecutor, IncomingEmailIngestJob, ProbeStatusMonitorEvaluator,
     ServerMonitorIngestJob, TelemetryMonitorEvaluator, TelemetryMonitorSweepExecutor,
 };
-use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::video_calls::{
     fetch_google_meet_transcript_text, VideoCallProviderEndpoints,
 };
-use ou_notifications::workspace_messaging::sync_microsoft_teams_reaction_notes;
 use ou_runbook::{PgRunbookServerState, PgRunbookStore, RunbookJobExecutor, ServerSecurityConfig};
 use ou_runtime::StartupGate;
 use ou_security::{CacheRateLimitStore, RateLimitStore};
@@ -373,7 +370,6 @@ pub async fn start_with_auth(
     register_wave4_executors(
         &mut executors,
         pool.clone(),
-        composition.database.service(),
         env.clone(),
     );
     executors.register_job(
@@ -595,7 +591,8 @@ pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps
         ou_workers::executors::workspace_summaries::workspace_bot_posts_of(&deps);
     deps = deps
         .with_workspace_user_groups(Arc::new(workspace_user_groups))
-        .with_workspace_bot_posts(workspace_bot_posts);
+        .with_workspace_bot_posts(workspace_bot_posts)
+        .with_claims(composition.datastores.atomic_cache());
     if announces {
         deps.with_pubsub(composition.datastores.pubsub_backend())
     } else {
@@ -2208,7 +2205,6 @@ pub async fn requeue_waiting_workflows_on_boot(
 fn register_wave4_executors(
     executors: &mut DomainExecutorRegistry,
     pool: PgPool,
-    service: Arc<PgService>,
     env: EnvSource,
 ) {
     // 1. Network parity jobs (#14429)
@@ -2223,21 +2219,6 @@ fn register_wave4_executors(
     ] {
         executors.register_job(job_name, Arc::clone(&network_executor));
     }
-
-    // 2. Teams reaction notes (#14450). Workspace summaries and on-call user groups
-    // are ou-workers' own executors'.
-    let teams_cloud =
-        MicrosoftTeamsCloud::parse(env.get_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref())
-            .unwrap_or(MicrosoftTeamsCloud::Commercial);
-    let workspace_executor: Arc<dyn DomainJobExecutor> = Arc::new(WorkspaceMessagingJobExecutor {
-        pool: pool.clone(),
-        service,
-        teams: MicrosoftTeamsClient::new(teams_cloud, true),
-    });
-    executors.register_job(
-        "MicrosoftTeams:SyncReactionNotes",
-        Arc::clone(&workspace_executor),
-    );
 
     // 3. Video call OAuth keepalive & incident transcript polling (#14449)
     let video_call_executor: Arc<dyn DomainJobExecutor> = Arc::new(VideoCallJobExecutor {
@@ -2309,50 +2290,6 @@ impl DomainJobExecutor for NetworkParityJobExecutor {
             other => {
                 return Err(HandlerError::Failed(format!(
                     "Unexpected network parity job '{other}'"
-                )));
-            }
-        };
-        Ok(JobExecutionResult {
-            records_processed,
-            summary: format!("{} processed {records_processed} items", spec.name),
-        })
-    }
-}
-
-struct WorkspaceMessagingJobExecutor {
-    pool: PgPool,
-    service: Arc<PgService>,
-    teams: MicrosoftTeamsClient,
-}
-
-impl std::fmt::Debug for WorkspaceMessagingJobExecutor {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WorkspaceMessagingJobExecutor")
-            .finish_non_exhaustive()
-    }
-}
-
-#[async_trait]
-impl DomainJobExecutor for WorkspaceMessagingJobExecutor {
-    async fn execute(
-        &self,
-        spec: &'static JobSpec,
-        ctx: &WorkerJobContext,
-    ) -> Result<JobExecutionResult, HandlerError> {
-        if ctx.deadline.has_passed() {
-            return Ok(JobExecutionResult {
-                records_processed: 0,
-                summary: format!("{} skipped: deadline exceeded", spec.name),
-            });
-        }
-        let records_processed = match spec.name {
-            "MicrosoftTeams:SyncReactionNotes" => {
-                sync_microsoft_teams_reaction_notes(&self.pool, &self.service, &self.teams).await
-                    as u64
-            }
-            other => {
-                return Err(HandlerError::Failed(format!(
-                    "Unexpected workspace messaging job '{other}'"
                 )));
             }
         };
