@@ -287,7 +287,7 @@ impl Operation {
         let of_cloud = || self.kinds.iter().filter(|spec| spec.provider == provider);
         of_cloud()
             .find(|spec| Some(spec.kind.as_str()) == kind)
-            .or_else(|| of_cloud().filter(|spec| spec.kind == "*").last())
+            .or_else(|| of_cloud().rfind(|spec| spec.kind == "*"))
     }
 
     /// The kinds of `provider` it names, as sentences name them.
