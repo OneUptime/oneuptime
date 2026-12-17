@@ -673,11 +673,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14511,
         "Stamps when a case was blocked only; Node also marked the action rows, wrote a case line and failed blocks not applied within 30 minutes.",
     ),
-    not_run(
-        "SecurityBlocklist:CheckFeedsAreRead",
-        14511,
-        "Emailed project owners when a firewall stopped reading its blocklist feed; the job here marked them told without sending anything.",
-    ),
     partial(
         "SecurityBlocklist:ReconcileProject",
         14511,
@@ -697,11 +692,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "SecurityCases:CheckResponseStepsNow",
         14511,
         "Checked one case's response steps right away; nothing here checks a step.",
-    ),
-    partial(
-        "SecurityCases:CheckResponseTargets",
-        14511,
-        "Stamps warned and missed response targets, but alerts nobody, and its case lines are not Node's event types.",
     ),
     not_run(
         "SecurityCases:CloseSourceAlerts",
@@ -723,10 +713,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14511,
         "Emailed each project a weekly digest of the AI's case work; nothing here sends it.",
     ),
-    not_run(
+    partial(
         "SecurityCases:SendNotification",
         14511,
-        "Sent a queued case notification, such as an AI hold ending, to the security team; nothing here sends it.",
+        "Tells people of a case at their priority, an assignment, a response target about to be missed or missed, a task and an AI hand-off, but not of a playbook step awaiting approval, a Response Plan step that stopped holding or the end of OneUptime AI's hold, and its browser pushes neither stay on screen for a critical case nor replace the case's earlier one.",
     ),
     not_run(
         "SecurityCases:WorkCasesWithAi",
