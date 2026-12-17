@@ -24,6 +24,7 @@ pub mod network_inventory;
 pub mod network_parity;
 pub mod network_rules;
 pub mod not_served;
+pub mod openstack_notices;
 pub mod pg_store;
 pub mod probe_valkey;
 pub mod project_defaults;
