@@ -664,11 +664,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Stores the raw transcript only; Node started the AI summary and feed post, stopped after 72 hours or final errors and drafted waiting postmortems.",
     ),
     partial(
-        "WorkspaceNotificationSummary:SendSummary",
-        14510,
-        "Posts a count of incidents and alerts; Node built the summary its type, items and filters asked for, on its schedule, to Slack and Teams channels.",
-    ),
-    partial(
         "XcpNg:WarnExpiringApiTokens",
         14440,
         "Warns on the pool feed and by email only, ignoring opt-outs; Node also sent SMS, calls and push under the person's settings.",
