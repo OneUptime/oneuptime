@@ -263,8 +263,6 @@ Klicken Sie auf eine Adresse oder suchen Sie sie, und die Seite beschränkt sich
 
 ### DNS-Namen von der Sonde
 
-Die Sonde dieses Releases schlägt Adressen noch nicht im DNS nach: Bis sie es tut, kommen die Flows ohne DNS-Namen an, eine Adresse, die nichts anderes benennt, zeigt keinen Namen, und die Variablen unten haben keine Wirkung.
-
 DNS-Namen schlägt die Sonde nach, die die Flows empfangen hat, über den Resolver, den ihr Host verwendet: innerhalb Ihres Netzwerks, wo private Adressen Namen haben. Die Sonde behält einen Namen nur, wenn die eigenen A- oder AAAA-Einträge des Namens auf die Adresse zurückzeigen; ein veralteter oder gefälschter Reverse-Eintrag benennt also nichts, und ein Name aus der hosts-Datei des Sonden-Hosts wird so verwendet, wie er ist. Sie sendet die Namen mit den Flows, und sie werden mit ihnen aufbewahrt: Ein Zeitraum zeigt die Namen, die seine Adressen damals hatten.
 
 Das Nachschlagen hält die Flows nie auf. Die aktivsten Adressen werden zuerst nachgeschlagen, höchstens 300 pro Minute und acht gleichzeitig; ein Name wird eine Stunde lang behalten, eine Adresse ohne Namen 30 Minuten, und ein fehlgeschlagenes Nachschlagen wird nach 5 Minuten wiederholt. Loopback-, Link-Local-, Multicast- und Broadcast-Adressen werden nie nachgeschlagen. Die globalen Sonden eines gehosteten OneUptime, die sich alle Konten teilen, schlagen nur öffentliche Adressen nach; Ihre eigenen Sonden und die Sonden Ihrer eigenen OneUptime-Installation schlagen auch private Adressen nach.
@@ -305,7 +303,8 @@ Wenn die Datenverkehr-Seite noch ihre Einrichtungsschritte zeigt:
 Wenn eine Adresse keinen Namen zeigt:
 
 - **Geben Sie ihr einen.** Klicken Sie auf sie und dann auf der Karte über den Zahlen auf **Adresse benennen**.
-- **DNS-Namen.** Die Sonde dieses Releases schlägt Adressen noch nicht im DNS nach, daher benennt weder ein DNS-Eintrag noch `PROBE_FLOW_NAME_DNS_SERVERS` eine Adresse: Geben Sie ihr wie oben einen Namen.
+- **Ihre DNS-Namen.** Der eigene A- oder AAAA-Eintrag des Namens muss auf die Adresse zurückzeigen; ein Reverse-Eintrag allein genügt nicht. Ein Name, der im DNS hinzukommt, benennt die Flows, die danach eintreffen.
+- **Der Resolver der Sonde.** Wenn der Host der Sonde Ihr internes DNS nicht sieht, setzen Sie `PROBE_FLOW_NAME_DNS_SERVERS` auf einen DNS-Server, der Ihre Reverse-Zonen hält.
 
 Wenn eine Meraki-Verbindung meldet, dass sie nicht lesen kann:
 

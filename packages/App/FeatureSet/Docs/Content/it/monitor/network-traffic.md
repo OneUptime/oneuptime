@@ -263,8 +263,6 @@ Fai clic su un indirizzo, o trovalo, e la pagina si restringe a esso, con una sc
 
 ### Nomi DNS dalla sonda
 
-La sonda di questa release non cerca ancora gli indirizzi nel DNS: finché non lo fa, i flussi arrivano senza nomi DNS, un indirizzo che nient'altro nomina non ne mostra nessuno e le variabili qui sotto non hanno effetto.
-
 I nomi DNS li risolve la sonda che ha ricevuto i flussi, con il resolver che usa il suo host: dentro la tua rete, dove gli indirizzi privati hanno un nome. La sonda tiene un nome solo quando i record A o AAAA del nome puntano all'indirizzo, quindi un record inverso vecchio o falsificato non nomina niente, e un nome nel file hosts dell'host della sonda è usato così com'è. Invia i nomi con i flussi, e sono conservati con essi: un intervallo mostra i nomi che i suoi indirizzi avevano allora.
 
 Le risoluzioni non trattengono mai i flussi. Gli indirizzi più attivi sono risolti per primi, al massimo 300 al minuto e otto alla volta; un nome è tenuto per un'ora, un indirizzo senza nome per 30 minuti, e una risoluzione fallita è ritentata dopo 5 minuti. Gli indirizzi di loopback, link-local, multicast e broadcast non sono mai risolti. Le sonde globali di un OneUptime ospitato, condivise da tutti gli account, risolvono solo indirizzi pubblici; le tue sonde, e quelle della tua installazione di OneUptime, risolvono anche gli indirizzi privati.
@@ -305,7 +303,8 @@ Se la pagina Traffico mostra ancora i passaggi di configurazione:
 Se un indirizzo non mostra alcun nome:
 
 - **Dagliene uno.** Fai clic sull'indirizzo, poi su **Dai un nome a questo indirizzo** nella scheda sopra i numeri.
-- **Nomi DNS.** La sonda di questa release non cerca ancora gli indirizzi nel DNS, quindi né un record DNS né `PROBE_FLOW_NAME_DNS_SERVERS` danno un nome a un indirizzo: dagli un nome come sopra.
+- **I suoi nomi DNS.** Il record A o AAAA del nome deve puntare all'indirizzo; un record inverso da solo non basta. Un nome aggiunto al DNS dà il nome ai flussi che arrivano dopo.
+- **Il resolver della sonda.** Se l'host della sonda non vede il tuo DNS interno, imposta `PROBE_FLOW_NAME_DNS_SERVERS` su un server DNS che contiene le tue zone inverse.
 
 Se una connessione Meraki dice che non riesce a leggere:
 
