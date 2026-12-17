@@ -455,8 +455,9 @@ pub fn check_table_level_block_permissions(
 /// delete (`PermissionRefusalUtil.getReadForWriteRefusal`): a write reaches
 /// only records the caller may read, so a caller whose read of the table a
 /// block takes away, or who holds none of its read permissions (nor its read
-/// wildcard), may change and delete none of them.
-fn check_table_level_read_for_write(
+/// wildcard), may change and delete none of them. Node's record access asks
+/// it of a create as well (`RecordAccessBuilder.isRefusedOnEveryRecord`).
+pub fn check_table_level_read_for_write(
     model: &ModelPermissions,
     props: &InteractionProps,
     op: DatabaseRequestType,
@@ -544,7 +545,7 @@ pub fn assert_can_operate_on_table(
 /// its wildcard while the wildcard is what grants - allowed, not blocked
 /// outright, and none of the model's own permissions reaching the whole
 /// project.
-fn label_blocking_permissions(
+pub fn label_blocking_permissions(
     held: &HeldPermissions,
     names: &[&'static str],
     wildcard: Option<&'static str>,

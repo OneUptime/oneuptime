@@ -37,14 +37,14 @@ use ou_ee::marketplace::{
     marketplace_kind_str, parse_marketplace_kind, sign_vercel_webhook_payload,
     CloudMarketplaceKind, MarketplacePurchaseResolver, MarketplaceTokenRefusal,
     PgCloudMarketplaceState, PgMarketplaceStore, ResolvedMarketplacePurchase,
-    SelfHostedReportOutcome, SelfHostedUsageState, SelfHostedUsageStore, SelfHostedUsageTransport,
-    AWS_EVENTS_SECRET_HEADER, MARKETPLACE_CLAIM_COOKIE,
+    SelfHostedUsageOutcome, SelfHostedUsageReport, SelfHostedUsageState, SelfHostedUsageStore,
+    SelfHostedUsageTransport, AWS_EVENTS_SECRET_HEADER, MARKETPLACE_CLAIM_COOKIE,
 };
 use ou_ee::server::OneUptimeEnterprise;
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
 use ou_ee::workers::{
     enterprise_job_catalog, register_enterprise_worker_jobs, EnterpriseJobContext,
-    EnterpriseJobExecutor, UnconfiguredSelfHostedTransport,
+    EnterpriseJobExecutor,
 };
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobKind, JobSpec};
 use ou_workers::cron::WorkerJobContext;
@@ -79,12 +79,19 @@ struct AcceptingSelfHostedTransport;
 
 #[async_trait]
 impl SelfHostedUsageTransport for AcceptingSelfHostedTransport {
-    async fn report_usage(
-        &self,
-        _hour: DateTime<Utc>,
-        _user_count: u64,
-    ) -> SelfHostedReportOutcome {
-        SelfHostedReportOutcome::Accepted
+    fn marketplace(&self) -> CloudMarketplaceKind {
+        CloudMarketplaceKind::Aws
+    }
+    fn max_report_age(&self) -> ChronoDuration {
+        ChronoDuration::hours(5)
+    }
+    fn accepts_zero_quantity(&self) -> bool {
+        true
+    }
+    async fn report(&self, report: &SelfHostedUsageReport) -> SelfHostedUsageOutcome {
+        SelfHostedUsageOutcome::Accepted {
+            report_id: report.idempotency_key.clone(),
+        }
     }
 }
 
@@ -151,20 +158,23 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
     }
     assert_eq!(parse_marketplace_kind("unknown"), None);
 
-    // SelfHostedUsageStore on GlobalConfig.enterpriseMarketplaceBilling.
-    let initial = store.load().await?;
-    assert_eq!(initial.observed_users, 0);
-    let now = Utc::now();
+    // SelfHostedUsageStore on GlobalConfig.enterpriseMarketplaceBilling: the row the
+    // data migration makes, with nothing billed yet, then what was saved, as Node stores it.
+    let stored = store.load().await?.ok_or("the row")?;
+    assert_eq!(stored.state, None);
+    assert!(stored.instance_id.is_some());
+    let verified = DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).ok_or("now")?;
     let updated_state = SelfHostedUsageState {
-        observed_users: 12,
-        claimed_hour: Some(now),
-        last_reported_hour: Some(now),
-        verified_at: Some(now),
-        refused_at: None,
-        ..SelfHostedUsageState::default()
+        verified_at: Some(verified),
+        ..SelfHostedUsageState::empty(CloudMarketplaceKind::Aws)
     };
     store.save(&updated_state).await?;
-    assert_eq!(store.load().await?.observed_users, 12);
+    assert_eq!(
+        store.load().await?.and_then(|stored| stored.state),
+        Some(updated_state)
+    );
+    assert_eq!(store.count_users().await?, 0);
+    let now = Utc::now();
 
     // Project + identities for claim/usage routes.
     let project_id = Uuid::new_v4();
@@ -1408,11 +1418,14 @@ async fn execute_all_21_enterprise_worker_jobs_and_product_branding() -> TestRes
         ("AWS_REGION", "us-east-1"),
     ]);
     assert_eq!(
-        UnconfiguredSelfHostedTransport
-            .report_usage(Utc::now(), 1)
-            .await,
-        SelfHostedReportOutcome::TransientError
+        AcceptingSelfHostedTransport.marketplace(),
+        CloudMarketplaceKind::Aws
     );
+    assert_eq!(
+        AcceptingSelfHostedTransport.max_report_age(),
+        ChronoDuration::hours(5)
+    );
+    assert!(AcceptingSelfHostedTransport.accepts_zero_quantity());
     let mp_ctx = Arc::new(
         EnterpriseJobContext::new(
             pool.clone(),
@@ -1429,7 +1442,8 @@ async fn execute_all_21_enterprise_worker_jobs_and_product_branding() -> TestRes
     let mp_exec = EnterpriseJobExecutor::new(mp_ctx.clone());
     let wctx_mp = mk_ctx(mp_spec.name, mp_spec.queue, json!({}));
     let mp_res = mp_exec.execute(mp_spec, &wctx_mp).await?;
-    assert_eq!(mp_res.records_processed, 1);
+    // A first run starts watching the hour: nothing has ended to be billed yet.
+    assert_eq!(mp_res.records_processed, 0);
 
     // 3. Test unknown job name guard and job_err on closed pool.
     static UNKNOWN_SPEC: JobSpec = JobSpec {
