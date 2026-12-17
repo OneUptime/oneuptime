@@ -18,7 +18,7 @@ use ou_db_pg::workspace_messaging::{
     WorkspaceAccount, WorkspaceMessaging, WorkspaceType, WorkspaceUpdateKind,
 };
 use ou_db_pg::{
-    PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
+    relation_id, PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_incidents::hooks::{
@@ -317,8 +317,9 @@ impl World {
     }
 }
 
+/// What a refusal says.
 fn message(body: &Value) -> &str {
-    body["message"].as_str().unwrap_or_default()
+    body["error"].as_str().unwrap_or_default()
 }
 
 /// From `from` to `to` hours after the start of the test's hour: one moment for every override
@@ -633,10 +634,7 @@ async fn an_override_is_told_and_puts_its_cover_on_call_the_moment_it_is_saved()
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    let id = answer["_id"]
-        .as_str()
-        .ok_or("the override's id")?
-        .to_string();
+    let id = relation_id::read(&answer["_id"]).ok_or("the override's id")?;
     assert_eq!(on_call().await?, (Some(bo), Some(1)));
     let events =
         |feed: Vec<(String, String)>| feed.into_iter().map(|(event, _)| event).collect::<Vec<_>>();
