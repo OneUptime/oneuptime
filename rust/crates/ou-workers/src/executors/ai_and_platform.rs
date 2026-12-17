@@ -128,8 +128,14 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             "AIAgent:UpdateConnectionStatus" => {
                 update_ai_agent_connection_status(&self.deps, &ctx.deadline).await?
             }
+            // Revoking a token asks GitLab, through the repository's connection: it is
+            // `ou_ai`'s (the minted tokens of `ou_code_host`), which the server registers over
+            // this one. Marking a token revoked without asking GitLab would leave it good.
             "AIAgent:RevokeMintedRepositoryTokens" => {
-                revoke_minted_repository_tokens(&self.deps, &ctx.deadline).await?
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the minted token executor (ou_code_host::minted_tokens), which this process did not register.",
+                    spec.name
+                )));
             }
             // It reads each pull request from its code host: it is
             // `ou_ai::code_fix::pull_request_sync`'s, which the server registers over this one.
@@ -209,7 +215,7 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 protect_presented_keys_at_rest(&self.deps, &ctx.deadline).await?
             }
             "ShownImages:RecordMissedDuringUpgrade" => {
-                platform_jobs::record_missed_shown_images(&self.deps, &ctx.deadline).await?
+                super::shown_images::record_missed_shown_images(&self.deps, &ctx.deadline).await?
             }
             "InstanceUpdate:CheckForNewVersion" => {
                 crate::update_check::check_for_updates(&self.deps, &ctx.deadline).await?
@@ -221,7 +227,10 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 platform_jobs::check_server_sending_credentials(&self.deps, &ctx.deadline).await?
             }
             "SignInSettingsCleared:SendEmail" => {
-                platform_jobs::send_sign_in_settings_cleared_email(&self.deps, ctx).await?
+                super::sign_in_settings_cleared::send_sign_in_settings_cleared_email(
+                    &self.deps, ctx,
+                )
+                .await?
             }
             // Workflow / Runbook / Runner
             "Workflow:TimeoutJobs" => timeout_workflow_jobs(&self.deps, &ctx.deadline).await?,
@@ -1413,50 +1422,6 @@ async fn update_ai_agent_connection_status(
         .rows_affected()
         .saturating_add(online_res.rows_affected())
         .saturating_add(bridge_res))
-}
-
-/// `AIAgent:RevokeMintedRepositoryTokens`: revokes unrevoked `CodeRepositoryMintedToken` rows
-/// whose `expiresAt` elapsed or whose linked `AIRun` has ended (`Completed`, `NoFixFound`,
-/// `Error`, `Cancelled`, `Stale`, or deleted) (`#14407`).
-async fn revoke_minted_repository_tokens(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "CodeRepositoryMintedToken"
-           SET "revokedAt" = $1,
-               "revocationAttemptedAt" = $1,
-               "revocationError" = NULL,
-               "updatedAt" = $1,
-               "version" = "version" + 1
-           WHERE "_id" IN (
-               SELECT t."_id"
-               FROM "CodeRepositoryMintedToken" t
-               LEFT JOIN "AIRun" r
-                 ON r."_id" = t."aiRunId" AND r."deletedAt" IS NULL
-               WHERE t."deletedAt" IS NULL
-                 AND t."revokedAt" IS NULL
-                 AND (
-                     t."expiresAt" <= $1
-                     OR (t."aiRunId" IS NOT NULL AND (
-                         r."_id" IS NULL
-                         OR r."status" IN ('Completed', 'NoFixFound', 'Error', 'Cancelled', 'Stale')
-                     ))
-                 )
-               ORDER BY t."expiresAt" ASC, t."_id" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
 }
 
 /// `AIAgent:FindPullRequestsToReviewInProduction`: inspects open PRs awaiting review scheduling.
@@ -4406,7 +4371,8 @@ mod tests {
         let now = Utc::now();
         let project_id = insert_project(&pool, "OpsParity", true, true).await?;
 
-        // 1. RevokeMintedRepositoryTokens revokes expired tokens and spares active ones.
+        // 1. RevokeMintedRepositoryTokens is refused here, and marks no token revoked: only
+        //    GitLab revokes one (`ou_code_host::minted_tokens`, registered by the server).
         let expired_tok: Uuid = sqlx::query_scalar(
             r#"INSERT INTO "CodeRepositoryMintedToken" (
                    version, "projectId", "workerId", provider, "hostProjectId", "hostTokenId", "expiresAt"
@@ -4429,7 +4395,11 @@ mod tests {
         .bind(now + ChronoDuration::hours(2))
         .fetch_one(&pool)
         .await?;
-        run_spec(&deps, "AIAgent:RevokeMintedRepositoryTokens").await?;
+        let refused = run_spec(&deps, "AIAgent:RevokeMintedRepositoryTokens").await;
+        assert!(
+            matches!(&refused, Err(HandlerError::Failed(message)) if message.contains("minted token executor")),
+            "{refused:?}"
+        );
         let expired_revoked: bool = sqlx::query_scalar(
             r#"SELECT "revokedAt" IS NOT NULL FROM "CodeRepositoryMintedToken" WHERE "_id" = $1"#,
         )
@@ -4442,7 +4412,10 @@ mod tests {
         .bind(active_tok)
         .fetch_one(&pool)
         .await?;
-        assert!(expired_revoked);
+        assert!(
+            !expired_revoked,
+            "no token is marked revoked without GitLab"
+        );
         assert!(!active_revoked);
 
         // 2. SweepStaleToolImports clears apiKey on Failed and expires old ReadyToReview.
