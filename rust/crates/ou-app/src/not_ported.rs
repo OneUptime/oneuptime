@@ -98,21 +98,6 @@ pub struct NotPortedHook {
 /// answer; each entry's routes sorted.
 pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
     NotPortedRoute {
-        answer: "A breakdown by cost group is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/cloud-cost/breakdown",
-        ],
-        issue: 14597,
-    },
-    NotPortedRoute {
-        answer: "A report of a cost view or a cost group is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/cloud-cost-report/:id/preview",
-            "POST /api/cloud-cost-report/:id/send-copy",
-        ],
-        issue: 14597,
-    },
-    NotPortedRoute {
         answer: "Adding people to a record's channels is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/workspace-channel-members/:recordType/:recordId/add",
@@ -630,20 +615,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked the account's AI settings and who may widen them, wrote its feed, and on delete settled running AI fixes and removed its AI agent.",
     },
     NotPortedHook {
-        table: "CloudBudget",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Checked and tidied budgets (positive amount, currency, thresholds, scope, period, monthly plan summing to the amount) and measured spend against each right after saving.",
-    },
-    NotPortedHook {
-        table: "CloudCostGroup",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Checked the rules, the shared-cost split (Proportional by default), that percentages name groups of the same view and a per-view group limit, and kept people from changing automatic groups.",
-    },
-    NotPortedHook {
         table: "DashboardOIDC",
         when: &[When::Create, When::Update],
         gap: Gap::NotRun,
@@ -670,13 +641,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14524,
         missing: "Recorded in the audit log the labels the project's label rules attached to a newly found table.",
-    },
-    NotPortedHook {
-        table: "DataPipeline",
-        when: &[When::Create],
-        gap: Gap::NotRun,
-        issue: 14522,
-        missing: "Assigned a new pipeline's owners from the project's data pipeline owner rules.",
     },
     NotPortedHook {
         table: "DataSecurityIssuePullRequest",
@@ -733,13 +697,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14853,
         missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the episode's notification rules ask for, posted its Created card, state changes, incidents added and removed, notes and owners there, invited its owners, roles and the people paged, and archived them once it was resolved.",
-    },
-    NotPortedHook {
-        table: "IncidentEpisodeRoleMember",
-        when: &[When::Create, When::Update, When::Delete, When::Read],
-        gap: Gap::Partial,
-        issue: 14522,
-        missing: "Copied role assignments onto the episode's incidents, refused duplicates on reassign, and invited members to the episode's chat channels.",
     },
     NotPortedHook {
         table: "IncomingCallLogItem",
@@ -803,20 +760,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14853,
         missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the monitor's notification rules ask for, and posted there when it was created, changed or moved to another status.",
-    },
-    NotPortedHook {
-        table: "MonitorOwnerTeam",
-        when: &[When::Create, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14522,
-        missing: "Wrote monitor feed entries when a team was added to or removed from its owners, and invited the team to the monitor's chat channels.",
-    },
-    NotPortedHook {
-        table: "MonitorOwnerUser",
-        when: &[When::Create, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14522,
-        missing: "Wrote monitor feed entries, posted to Slack and Teams, when owners were added or removed, and invited a new owner into the monitor's workspace channels.",
     },
     NotPortedHook {
         table: "NetworkAddressName",
@@ -952,13 +895,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked evidence (files the project's uploads with size and checksum, links http or https only) and noted additions and removals on the case timeline.",
     },
     NotPortedHook {
-        table: "SecurityCaseNote",
-        when: &[When::Create],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Added a note-added entry to the security case's timeline, credited to the note's author.",
-    },
-    NotPortedHook {
         table: "SecurityCasePullRequest",
         when: &[When::Create, When::Delete],
         gap: Gap::NotRun,
@@ -989,9 +925,9 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
     NotPortedHook {
         table: "SecurityPlaybook",
         when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
+        gap: Gap::Partial,
         issue: 14521,
-        missing: "Made containment steps need approval unless a Security Admin turned it off, and required step connections, priorities and statuses to match the product and project.",
+        missing: "Read a playbook's steps into their clean shape (each action's settings, the steps a step waits on, blocks that expire, a webhook's CA certificate) and refused a name, trigger or detection source Node refused.",
     },
     NotPortedHook {
         table: "SecurityProtectedEntity",
@@ -999,13 +935,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::NotRun,
         issue: 14524,
         missing: "Accepted only users, hosts, containers, addresses, domains and file hashes, normalized each value and refused a value already protected.",
-    },
-    NotPortedHook {
-        table: "SecurityTelemetrySource",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14524,
-        missing: "Required a valid kind, refused a second source of that kind per project, and read from now on create and on re-enable, clearing the last error.",
     },
     NotPortedHook {
         table: "ServiceAINote",
@@ -1034,20 +963,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::NotRun,
         issue: 14525,
         missing: "Refused SLO name and description patterns that are neither a valid regular expression nor a wildcard.",
-    },
-    NotPortedHook {
-        table: "ServiceLevelObjectiveOwnerTeam",
-        when: &[When::Create, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Refused an SLO or team from another project, and wrote team-added and team-removed entries on the SLO's timeline.",
-    },
-    NotPortedHook {
-        table: "ServiceLevelObjectiveOwnerUser",
-        when: &[When::Create, When::Delete],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Checked the SLO is the project's and the user a project member, and wrote SLO feed entries when owners were added or removed.",
     },
     NotPortedHook {
         table: "StatusPageHeaderLink",
@@ -1083,20 +998,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::NotRun,
         issue: 14521,
         missing: "Recorded each revoked status page reader session's end, with reason and address, in the project's audit log.",
-    },
-    NotPortedHook {
-        table: "StatusPageSubscriberNotificationTemplate",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Refused templates that place incident labels or custom fields unless the writer may read them for every incident.",
-    },
-    NotPortedHook {
-        table: "StatusPageSubscriberNotificationTemplateStatusPage",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Applied the same incident-record check when a template was linked to a status page or a link was moved.",
     },
     NotPortedHook {
         table: "StorageArrayConnection",

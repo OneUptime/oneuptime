@@ -9,8 +9,12 @@
 //!   environment via a temporary `0700` `GIT_ASKPASS` script (which contains no
 //!   secret itself) AND `GIT_CONFIG_COUNT` / `http.<origin>/.extraHeader` Basic
 //!   authentication scoped strictly to the remote's origin.
-//! - Push commands run with `-c core.hooksPath=/dev/null` so repository hooks
-//!   cannot execute with git credentials.
+//! - Commits and pushes run with `-c core.hooksPath=/dev/null` so repository hooks
+//!   cannot execute with git credentials, nor rewrite or refuse the commit.
+//! - A repository that is not on GitHub is cloned from and pushed to only where this
+//!   Runner may go, pinned to the addresses that were checked ([`GitHostGuard`]).
+//! - Only the change is committed: the files the agent wrote, and what its repairs did,
+//!   never what the repository's own build and tests left behind ([`add_paths`]).
 //! - Every command runs with a bounded wall-clock timeout, without
 //!   `ONEUPTIME_RUNNER_*` environment variables, and with all output/errors
 //!   scrubbed through [`SecretRedactor`].
@@ -30,6 +34,8 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::code_agent::{without_runner_own_environment, CodeAgentError};
+use crate::git_command_error::{describe_remote_failure, GitCommandError, RemoteAction};
+use crate::git_host_guard::GitHostGuard;
 use crate::governance::SecretRedactor;
 
 /// Default username for GitHub App installation tokens (`GITHUB_TOKEN_USERNAME`).
@@ -42,10 +48,11 @@ pub const SUPPORTED_CODE_HOSTS: &[&str] = &["GitHub", "GitLab", "Forgejo", "Git"
 pub const NO_HOOKS_OPTION: &str = "core.hooksPath=/dev/null";
 
 /// Default author name for AI code-fix commits.
-pub const AI_COMMIT_AUTHOR_NAME: &str = "OneUptime AI";
+pub const AI_COMMIT_AUTHOR_NAME: &str = "OneUptime AI Agent";
 
-/// Default author email for AI code-fix commits.
-pub const AI_COMMIT_AUTHOR_EMAIL: &str = "ai@oneuptime.com";
+/// Author email of AI code-fix commits (Node's `setGitConfig`): how OneUptime tells its own
+/// commits on a branch from a person's (`CodeRepositoryLessonExtractor`).
+pub const AI_COMMIT_AUTHOR_EMAIL: &str = "ai-agent@oneuptime.com";
 
 /// Per-operation wall-clock timeouts matching legacy `RepositoryManager.ts`.
 pub const GIT_CLONE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -207,6 +214,8 @@ pub struct ClonedRepository {
     pub base_branch: String,
     /// Clean (unauthenticated) remote URL used for cloning.
     pub remote_url: String,
+    /// Why the default branch was cloned, when the branch asked for was not.
+    pub fallback: Option<String>,
 }
 
 /// Ephemeral `GIT_ASKPASS` + environment-scoped HTTP Basic auth handle.
@@ -236,13 +245,18 @@ impl Drop for GitCredentialHandle {
 
 impl GitCredentialHandle {
     /// Creates an ephemeral credential handle under `parent_temp_dir` for one
-    /// git command (`clone` or `push`).
+    /// git command (`clone` or `push`). `redactor` learns what git is sent: the token, and
+    /// the header that carries it.
     pub fn create(
         parent_temp_dir: &Path,
         token: &str,
         username: &str,
         remote_url: &str,
+        redactor: &SecretRedactor,
     ) -> Result<Self, CodeAgentError> {
+        if !token.is_empty() {
+            redactor.register(token, "repository-token");
+        }
         let temp_dir = parent_temp_dir.join(format!("oneuptime-git-cred-{}", Uuid::new_v4()));
         fs::create_dir_all(&temp_dir)
             .map_err(|e| CodeAgentError::Io(format!("create git credential dir: {e}")))?;
@@ -270,10 +284,14 @@ impl GitCredentialHandle {
             askpass_path.to_string_lossy().into_owned(),
         );
         env.insert(TOKEN_ENV_NAME.to_string(), token.to_string());
+        // Never let a system credential helper cache or answer for these repositories: a
+        // Runner is long-lived and shared across projects.
+        env.insert("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string());
 
         // For http(s) remotes, supply an origin-scoped HTTP Basic header via
         // GIT_CONFIG_* environment variables (git 2.31+) so credentials go up
-        // front without entering argv or `.git/config`.
+        // front without entering argv or `.git/config`. It goes after any entries the
+        // Runner was started with: an operator's proxy or CA settings stay as they are.
         if let Ok(parsed) = Url::parse(remote_url) {
             if matches!(parsed.scheme(), "http" | "https") && parsed.origin().is_tuple() {
                 let origin = parsed.origin().ascii_serialization();
@@ -283,13 +301,15 @@ impl GitCredentialHandle {
                     username.trim()
                 };
                 let basic = BASE64_STANDARD.encode(format!("{effective_user}:{token}"));
-                env.insert("GIT_CONFIG_COUNT".to_string(), "1".to_string());
+                redactor.register(&basic, "repository-token");
+                let index = inherited_config_count(std::env::var("GIT_CONFIG_COUNT").ok());
+                env.insert("GIT_CONFIG_COUNT".to_string(), (index + 1).to_string());
                 env.insert(
-                    "GIT_CONFIG_KEY_0".to_string(),
+                    format!("GIT_CONFIG_KEY_{index}"),
                     format!("http.{origin}/.extraHeader"),
                 );
                 env.insert(
-                    "GIT_CONFIG_VALUE_0".to_string(),
+                    format!("GIT_CONFIG_VALUE_{index}"),
                     format!("Authorization: Basic {basic}"),
                 );
             }
@@ -302,6 +322,16 @@ impl GitCredentialHandle {
     pub fn env(&self) -> &BTreeMap<String, String> {
         &self.env
     }
+}
+
+/// How many configuration entries the Runner's own environment already gives git
+/// (`readInheritedConfigCount`); a count git could not read either is read as none.
+fn inherited_config_count(raw: Option<String>) -> usize {
+    raw.as_deref()
+        .map(str::trim)
+        .filter(|raw| !raw.is_empty() && raw.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|raw| raw.parse().ok())
+        .unwrap_or(0)
 }
 
 fn non_empty_str(val: Option<&Value>) -> Option<String> {
@@ -460,13 +490,16 @@ fn host_env_without_runner() -> BTreeMap<String, String> {
     without_runner_own_environment(&base)
 }
 
+/// Runs one git command in `cwd`, for at most `timeout`, with none of the Runner's own
+/// settings in its environment: the repository's commands, and the code agent's, have run in
+/// this tree, and a filter or an fsmonitor they set up runs inside git.
 async fn run_git(
     cwd: &Path,
     args: &[&str],
     extra_env: Option<&BTreeMap<String, String>>,
     timeout: Duration,
     redactor: &SecretRedactor,
-) -> Result<String, CodeAgentError> {
+) -> Result<String, GitCommandError> {
     let mut cmd = Command::new("git");
     cmd.current_dir(cwd)
         .args(args)
@@ -485,58 +518,68 @@ async fn run_git(
     }
     cmd.envs(env);
 
-    let output = tokio::time::timeout(timeout, cmd.output())
-        .await
-        .map_err(|_| {
-            CodeAgentError::Io(format!(
-                "git command timed out after {}s",
-                timeout.as_secs()
+    let output = match tokio::time::timeout(timeout, cmd.output()).await {
+        Err(_) => return Err(GitCommandError::new(args, "", true, redactor)),
+        Ok(Err(error)) => {
+            return Err(GitCommandError::new(
+                args,
+                &format!("could not start git: {error}"),
+                false,
+                redactor,
             ))
-        })?
-        .map_err(|e| CodeAgentError::Io(format!("failed to spawn git: {e}")))?;
-
+        }
+        Ok(Ok(output)) => output,
+    };
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     if !output.status.success() {
-        let combined = format!("{stderr}\n{stdout}").trim().to_string();
-        let redacted = redactor.redact(&combined, &[]);
-        return Err(CodeAgentError::Io(format!(
-            "git {} failed (status {}): {redacted}",
-            args.first().copied().unwrap_or("command"),
-            output
-                .status
-                .code()
-                .map_or_else(|| "signal".to_string(), |c| c.to_string())
-        )));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(GitCommandError::new(
+            args,
+            &format!("{stderr}\n{stdout}"),
+            false,
+            redactor,
+        ));
     }
     Ok(stdout)
 }
 
-fn may_be_missing_remote_branch(err_msg: &str) -> bool {
-    let lower = err_msg.to_ascii_lowercase();
-    lower.contains("remote branch")
-        && (lower.contains("not found") || lower.contains("does not exist"))
-        || lower.contains("could not find remote branch")
+/// A repository's name as a person reads it, as its token names it.
+fn repository_label(spec: &CodeFixRepositorySpec, token_info: &CodeFixRepositoryToken) -> String {
+    let named = |token: &Option<String>, spec: &str| {
+        token
+            .clone()
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| spec.to_string())
+    };
+    format!(
+        "{}/{}",
+        named(&token_info.organization_name, &spec.organization_name),
+        named(&token_info.repository_name, &spec.repository_name)
+    )
 }
 
 /// Clones `spec` into `work_dir` using ephemeral `GIT_ASKPASS` + origin-scoped
 /// Basic auth, falling back to the remote's default branch if `base_branch`
-/// does not exist on the remote.
+/// does not exist on the remote (`cloneRepository`). A repository that is not on GitHub is
+/// dialled only where `guard` lets this Runner go.
+#[allow(clippy::too_many_arguments)]
 pub async fn clone_repository(
     spec: &CodeFixRepositorySpec,
     token_info: &CodeFixRepositoryToken,
     work_dir: &Path,
     cred_parent_dir: &Path,
     base_branch: Option<&str>,
+    guard: &GitHostGuard,
     redactor: &SecretRedactor,
 ) -> Result<ClonedRepository, CodeAgentError> {
-    if !token_info.token.is_empty() {
-        redactor.register(&token_info.token, "repository-token");
-    }
-
     let remote_url = resolve_clean_remote_url(spec, token_info)?;
+    let host_options = guard
+        .git_options(&remote_url, token_info.code_host.as_ref())
+        .await
+        .map_err(CodeAgentError::Git)?;
+    // Organization-qualified: two repositories of a run can share a name.
     let dir_name = format!(
-        "{}-{}",
+        "{}__{}",
         sanitize_dir_component(&spec.organization_name),
         sanitize_dir_component(&spec.repository_name)
     );
@@ -548,64 +591,55 @@ pub async fn clone_repository(
         &token_info.token,
         &token_info.username,
         &remote_url,
+        redactor,
     )?;
 
     let requested_branch = base_branch
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.starts_with('-'));
-
-    let clone_result = if let Some(branch) = requested_branch {
-        let args = [
-            "clone",
-            "--single-branch",
-            "--branch",
-            branch,
-            "--",
-            remote_url.as_str(),
-            repo_path_str.as_str(),
-        ];
-        match run_git(
-            work_dir,
-            &args,
-            Some(creds.env()),
-            GIT_CLONE_TIMEOUT,
-            redactor,
-        )
-        .await
-        {
-            Ok(_) => Ok(()),
-            Err(err) if may_be_missing_remote_branch(&err.to_string()) => {
-                let _ = fs::remove_dir_all(&repo_path);
-                let fallback_args = ["clone", "--", remote_url.as_str(), repo_path_str.as_str()];
-                run_git(
-                    work_dir,
-                    &fallback_args,
-                    Some(creds.env()),
-                    GIT_CLONE_TIMEOUT,
-                    redactor,
-                )
-                .await
-                .map(|_| ())
-            }
-            Err(err) => Err(err),
+    let clone = |branch: Option<String>| {
+        let mut args = host_options.clone();
+        args.push("clone".to_string());
+        if let Some(branch) = branch {
+            args.extend([
+                "--single-branch".to_string(),
+                "--branch".to_string(),
+                branch,
+            ]);
         }
-    } else {
-        let args = ["clone", "--", remote_url.as_str(), repo_path_str.as_str()];
-        run_git(
-            work_dir,
-            &args,
-            Some(creds.env()),
-            GIT_CLONE_TIMEOUT,
-            redactor,
-        )
-        .await
-        .map(|_| ())
+        args.extend(["--".to_string(), remote_url.clone(), repo_path_str.clone()]);
+        let env = creds.env();
+        async move {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            run_git(work_dir, &args, Some(env), GIT_CLONE_TIMEOUT, redactor).await
+        }
     };
 
+    let mut fallback = None;
+    let mut cloned = clone(requested_branch.map(str::to_string)).await;
+    if let (Some(branch), Err(error)) = (requested_branch, &cloned) {
+        if error.may_be_missing_branch() {
+            fallback = Some(if error.is_missing_remote_branch() {
+                format!("Branch \"{branch}\" was not found on the remote — cloning the repository's default branch instead.")
+            } else {
+                format!("Branch \"{branch}\" could not be cloned — cloning the repository's default branch instead.")
+            });
+            let _ = fs::remove_dir_all(&repo_path);
+            cloned = clone(None).await;
+        }
+    }
     // Drop ephemeral credentials immediately after clone so the code agent never
     // shares the disk lifetime of the askpass helper.
     drop(creds);
-    clone_result?;
+    if let Err(error) = cloned {
+        return Err(CodeAgentError::Git(describe_remote_failure(
+            RemoteAction::Clone,
+            &repository_label(spec, token_info),
+            &remote_url,
+            token_info.code_host.is_some(),
+            &error,
+        )));
+    }
 
     let checked_out_branch = run_git(
         &repo_path,
@@ -628,6 +662,7 @@ pub async fn clone_repository(
         repo_path,
         base_branch: resolved_base,
         remote_url,
+        fallback,
     })
 }
 
@@ -653,131 +688,250 @@ pub async fn checkout_new_branch(
     Ok(())
 }
 
-/// Returns the list of modified / untracked file paths reported by `git status --porcelain`.
+/// Every path of `git status --porcelain -uall -z` (`GitPorcelain.dirtyPaths`), each once:
+/// a renamed or copied file's path now, and the one it came from, whose deletion is staged
+/// by naming it. Asked for with `-uall`, a new folder is listed by its files; with `-z`, a
+/// name is never quoted.
+fn parse_dirty_paths(status: &str) -> Vec<String> {
+    let mut paths: Vec<String> = Vec::new();
+    let mut add = |path: &str| {
+        if !paths.iter().any(|known| known == path) {
+            paths.push(path.to_string());
+        }
+    };
+    let mut records = status.split('\0');
+    while let Some(record) = records.next() {
+        // A record is "XY ", then its path.
+        let (Some(states), Some(path)) = (record.get(..2), record.get(3..)) else {
+            continue;
+        };
+        if path.is_empty() {
+            continue;
+        }
+        add(path);
+        if states.contains(['R', 'C']) {
+            if let Some(original) = records.next().filter(|original| !original.is_empty()) {
+                add(original);
+            }
+        }
+    }
+    paths
+}
+
+/// Every changed or new path of the working tree (`getChangedFiles`), in git's order.
 pub async fn git_changed_files(
     repo_path: &Path,
     redactor: &SecretRedactor,
 ) -> Result<Vec<String>, CodeAgentError> {
-    let stdout = run_git(
+    let status = run_git(
         repo_path,
-        &["status", "--porcelain"],
+        &["status", "--porcelain", "-uall", "-z"],
         None,
         GIT_DEFAULT_TIMEOUT,
         redactor,
     )
     .await?;
-    let mut files = Vec::new();
-    for line in stdout.lines() {
-        if line.len() < 4 {
-            continue;
-        }
-        let path_part = line[3..].trim();
-        // Handle renames formatted as `old -> new`.
-        let final_path = path_part
-            .rsplit_once(" -> ")
-            .map_or(path_part, |(_, new_path)| new_path)
-            .trim_matches('"');
-        if !final_path.is_empty() {
-            files.push(final_path.to_string());
-        }
-    }
-    files.sort();
-    files.dedup();
-    Ok(files)
+    Ok(parse_dirty_paths(&status))
 }
 
-/// Stages all workspace changes, commits them as `OneUptime AI`, and pushes
-/// `HEAD` to `refs/heads/<head_branch>` on `origin` with hooks disabled and
-/// ephemeral credentials dropped immediately after push.
-#[allow(clippy::too_many_arguments)]
-pub async fn commit_and_push_changes(
+/// Stages `paths` and nothing else (`addPaths`): the repository's own build and tests may
+/// have run in this tree, and what they left behind is not part of the change. A path that is
+/// gone and was never tracked is passed over - a build step may have deleted it since - and
+/// one that is gone but tracked stages its deletion. Each is taken as written, never as a
+/// pattern (`app/[id]/page.tsx`). How many there were to stage.
+pub async fn add_paths(
     repo_path: &Path,
-    head_branch: &str,
-    commit_message: &str,
-    token_info: &CodeFixRepositoryToken,
-    remote_url: &str,
-    cred_parent_dir: &Path,
+    paths: &[String],
     redactor: &SecretRedactor,
-) -> Result<String, CodeAgentError> {
+) -> Result<usize, CodeAgentError> {
+    let (mut stageable, missing): (Vec<String>, Vec<String>) = paths
+        .iter()
+        .filter(|path| !path.trim().is_empty())
+        .cloned()
+        .partition(|path| fs::symlink_metadata(repo_path.join(path)).is_ok());
+    if !missing.is_empty() {
+        let mut args = vec!["--literal-pathspecs", "ls-files", "-z", "--"];
+        args.extend(missing.iter().map(String::as_str));
+        match run_git(repo_path, &args, None, GIT_DEFAULT_TIMEOUT, redactor).await {
+            Ok(tracked) => stageable.extend(
+                tracked
+                    .split('\0')
+                    .filter(|path| !path.is_empty())
+                    .map(str::to_string),
+            ),
+            Err(error) => {
+                tracing::warn!("Could not resolve tracked state for missing paths: {error}");
+            }
+        }
+    }
+    if stageable.is_empty() {
+        return Ok(0);
+    }
+    let mut args = vec!["--literal-pathspecs", "add", "--all", "--"];
+    args.extend(stageable.iter().map(String::as_str));
+    run_git(repo_path, &args, None, GIT_DEFAULT_TIMEOUT, redactor).await?;
+    Ok(stageable.len())
+}
+
+/// Commits what is staged as OneUptime's AI agent, with no hook of the repository's run
+/// (`commitChanges`): a setup command like `npm ci` installs husky, whose hooks would
+/// rewrite or refuse the commit. They are for the repository's own CI to run.
+pub async fn commit_changes(
+    repo_path: &Path,
+    commit_message: &str,
+    redactor: &SecretRedactor,
+) -> Result<(), CodeAgentError> {
+    let clean = redactor.redact(commit_message.trim(), &[]);
+    let message = if clean.is_empty() {
+        "fix: automated AI code fix by OneUptime".to_string()
+    } else {
+        clean
+    };
+    let name = format!("user.name={AI_COMMIT_AUTHOR_NAME}");
+    let email = format!("user.email={AI_COMMIT_AUTHOR_EMAIL}");
+    run_git(
+        repo_path,
+        &[
+            "-c",
+            &name,
+            "-c",
+            &email,
+            "-c",
+            NO_HOOKS_OPTION,
+            "commit",
+            "--no-verify",
+            "-m",
+            &message,
+        ],
+        None,
+        GIT_DEFAULT_TIMEOUT,
+        redactor,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Pushes the last commit to `head_branch` of the repository `cloned` came from
+/// (`pushBranch`): to the address OneUptime sent, whatever the tree's own settings say by
+/// now, with no hook of the repository's run and the credentials gone right after. A push
+/// the branch has moved past is refused, never forced.
+pub async fn push_branch(
+    spec: &CodeFixRepositorySpec,
+    token_info: &CodeFixRepositoryToken,
+    cloned: &ClonedRepository,
+    head_branch: &str,
+    cred_parent_dir: &Path,
+    guard: &GitHostGuard,
+    redactor: &SecretRedactor,
+) -> Result<(), CodeAgentError> {
     if head_branch.trim().is_empty() || head_branch.starts_with('-') {
         return Err(CodeAgentError::WorkspaceRefused(format!(
             "invalid push branch name `{head_branch}`"
         )));
     }
-    if !token_info.token.is_empty() {
-        redactor.register(&token_info.token, "repository-token");
-    }
-
+    let (repo_path, remote_url) = (&cloned.repo_path, cloned.remote_url.as_str());
+    let host_options = guard
+        .git_options(remote_url, token_info.code_host.as_ref())
+        .await
+        .map_err(CodeAgentError::Git)?;
     run_git(
         repo_path,
-        &["add", "-A"],
+        &["remote", "set-url", "origin", remote_url],
         None,
         GIT_DEFAULT_TIMEOUT,
         redactor,
     )
     .await?;
-
-    let clean_msg = redactor.redact(commit_message.trim(), &[]);
-    let final_msg = if clean_msg.is_empty() {
-        "fix: automated AI code fix by OneUptime".to_string()
-    } else {
-        clean_msg
-    };
-
-    run_git(
-        repo_path,
-        &[
-            "-c",
-            &format!("user.name={AI_COMMIT_AUTHOR_NAME}"),
-            "-c",
-            &format!("user.email={AI_COMMIT_AUTHOR_EMAIL}"),
-            "-c",
-            NO_HOOKS_OPTION,
-            "commit",
-            "-m",
-            &final_msg,
-        ],
-        None,
-        GIT_DEFAULT_TIMEOUT,
-        redactor,
-    )
-    .await?;
-
-    let commit_sha = run_git(
-        repo_path,
-        &["rev-parse", "HEAD"],
-        None,
-        GIT_DEFAULT_TIMEOUT,
-        redactor,
-    )
-    .await?
-    .trim()
-    .to_string();
-
     let creds = GitCredentialHandle::create(
         cred_parent_dir,
         &token_info.token,
         &token_info.username,
         remote_url,
+        redactor,
     )?;
     let refspec = format!("HEAD:refs/heads/{head_branch}");
-    let push_res = run_git(
+    let mut args: Vec<&str> = host_options.iter().map(String::as_str).collect();
+    args.extend([
+        "-c",
+        NO_HOOKS_OPTION,
+        "push",
+        "--set-upstream",
+        "origin",
+        &refspec,
+    ]);
+    let pushed = run_git(
         repo_path,
-        &[
-            "-c",
-            NO_HOOKS_OPTION,
-            "push",
-            "--set-upstream",
-            "origin",
-            &refspec,
-        ],
+        &args,
         Some(creds.env()),
         GIT_PUSH_TIMEOUT,
         redactor,
     )
     .await;
     drop(creds);
-    push_res?;
+    pushed.map_err(|error| {
+        CodeAgentError::Git(describe_remote_failure(
+            RemoteAction::Push(head_branch),
+            &repository_label(spec, token_info),
+            remote_url,
+            token_info.code_host.is_some(),
+            &error,
+        ))
+    })?;
+    Ok(())
+}
 
-    Ok(commit_sha)
+/// `git show` of the last commit with `options` - of `paths` alone, taken as written, when
+/// there are any - without its message. Nothing the tree configured reads the diff for git
+/// (an external diff, a text filter).
+pub(crate) async fn show_last_commit(
+    repo_path: &Path,
+    options: &[&str],
+    paths: &[&str],
+    redactor: &SecretRedactor,
+) -> Result<String, CodeAgentError> {
+    let mut args = vec![
+        "--literal-pathspecs",
+        "show",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+    ];
+    args.extend(options);
+    args.extend(["--format=", "HEAD"]);
+    if !paths.is_empty() {
+        args.push("--");
+        args.extend(paths);
+    }
+    Ok(run_git(repo_path, &args, None, GIT_DEFAULT_TIMEOUT, redactor).await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dirty_paths_are_read_as_git_lists_them() {
+        assert_eq!(
+            parse_dirty_paths(
+                " M src/lib.rs\0R  src/new name.rs\0src/old.rs\0?? app/[id]/page.tsx\0 D gone.rs\0 M src/lib.rs\0?? \u{e9}t\u{e9}.txt\0"
+            ),
+            vec![
+                "src/lib.rs",
+                "src/new name.rs",
+                "src/old.rs",
+                "app/[id]/page.tsx",
+                "gone.rs",
+                "\u{e9}t\u{e9}.txt",
+            ]
+        );
+        assert!(parse_dirty_paths("").is_empty());
+    }
+
+    #[test]
+    fn the_header_goes_after_the_settings_the_runner_was_started_with() {
+        assert_eq!(inherited_config_count(None), 0);
+        assert_eq!(inherited_config_count(Some(" 2 ".to_string())), 2);
+        assert_eq!(inherited_config_count(Some("-1".to_string())), 0);
+        assert_eq!(inherited_config_count(Some("two".to_string())), 0);
+    }
 }

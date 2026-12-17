@@ -486,7 +486,7 @@ pub(crate) static CORE_JOBS: [JobSpec; 351] = [
             run_on_startup: false,
         },
         queue: QueueName::Worker,
-        timeout_ms: 300000,
+        timeout_ms: 600000,
         allow_overlap: false,
         is_enterprise: false,
     },
@@ -2778,7 +2778,8 @@ pub(crate) static CORE_JOBS: [JobSpec; 351] = [
             run_on_startup: false,
         },
         queue: QueueName::Worker,
-        timeout_ms: 300000,
+        // Four minutes (`JOB_TIMEOUT_MS`).
+        timeout_ms: 240_000,
         allow_overlap: false,
         is_enterprise: false,
     },
@@ -3821,7 +3822,8 @@ pub(crate) static CORE_JOBS: [JobSpec; 351] = [
             run_on_startup: false,
         },
         queue: QueueName::Worker,
-        timeout_ms: 300000,
+        // Four minutes (`JOB_TIMEOUT_MS`).
+        timeout_ms: 240_000,
         allow_overlap: false,
         is_enterprise: false,
     },
