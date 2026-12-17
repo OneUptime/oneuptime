@@ -35,6 +35,7 @@ pub mod teams;
 pub mod telegram_polling;
 pub mod telegram_updates;
 pub mod telephony_config;
+pub mod twilio_numbers;
 pub mod tzif;
 pub mod user_notification_rule_defaults;
 pub mod video_calls;

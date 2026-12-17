@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService, UpdateBy};
+use ou_db_pg::{
+    find_table, DatabaseRequestType, DbError, InteractionProps, PgRow, PgService, UpdateBy,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
@@ -32,6 +34,7 @@ use crate::telegram_updates::{
     mint_unusable_verification_value, TelegramVerificationOutcome,
 };
 use crate::telephony_config::{load_server_telephony_config_via_service, ServerTelephonyConfig};
+use crate::twilio_numbers::{listed_numbers, TwilioNumbers, TwilioUse};
 use crate::user_notification_rule_defaults::{
     add_default_notification_rules_for_verified_method, VerifiedNotificationMethod,
 };
@@ -48,6 +51,13 @@ pub struct ProjectCallSmsConfigRecord {
     pub twilio_call_voice: Option<String>,
     pub provider_config: Option<Value>,
     pub provider_secrets: Option<String>,
+}
+
+/// A project's call and SMS configuration being tested, with the numbers a test may go out from.
+#[derive(Debug, Clone)]
+pub struct TestedCallSmsConfig {
+    pub record: ProjectCallSmsConfigRecord,
+    pub numbers: TwilioNumbers,
 }
 
 /// Fields written to `SmsLog` when an SMS is sent through `/sms/send`.
@@ -289,6 +299,31 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         &self,
         project_id: &str,
     ) -> Result<Vec<String>, DbError>;
+
+    /// Refuses a caller whose project is not on the plan configurations of its own are sold on,
+    /// as adding one would (`BillingPermissions.checkFeatureIsOnPlan`).
+    async fn check_call_sms_config_plan(&self, _props: &InteractionProps) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// The configuration `config_id`, if `props` may read it in their project.
+    async fn call_sms_config_to_test(
+        &self,
+        _config_id: &str,
+        _props: &InteractionProps,
+    ) -> Result<Option<TestedCallSmsConfig>, DbError> {
+        Ok(None)
+    }
+
+    /// Whether a project has calls, or else SMS, turned on
+    /// (`Project Settings > Notifications > Notification Channels`).
+    async fn project_channel_is_on(
+        &self,
+        _project_id: &str,
+        _calls: bool,
+    ) -> Result<bool, DbError> {
+        Ok(false)
+    }
 
     async fn create_sms_log(&self, record: &NewSmsLog) -> Result<String, DbError>;
 
@@ -614,6 +649,11 @@ impl PgNotificationDataStore {
     }
 }
 
+/// The table of the projects' own call and SMS configurations is not in the schema.
+fn no_call_sms_config_table() -> DbError {
+    DbError::Database("ProjectCallSMSConfig table missing".to_owned())
+}
+
 fn pg_string_field(row: &PgRow, key: &str) -> Option<String> {
     let val = row.get(key)?;
     if val.is_null() {
@@ -719,6 +759,77 @@ impl NotificationDataStore for PgNotificationDataStore {
             }
         }
         Ok(tokens)
+    }
+
+    async fn check_call_sms_config_plan(&self, props: &InteractionProps) -> Result<(), DbError> {
+        let table = find_table("ProjectCallSMSConfig").ok_or_else(no_call_sms_config_table)?;
+        let create = DatabaseRequestType::Create;
+        let rbac = self.service.rbac();
+        rbac.check_billing_permissions(table, props, create, None)
+    }
+
+    async fn call_sms_config_to_test(
+        &self,
+        config_id: &str,
+        props: &InteractionProps,
+    ) -> Result<Option<TestedCallSmsConfig>, DbError> {
+        let Ok(id) = parse_uuid(config_id) else {
+            return Ok(None);
+        };
+        let table = find_table("ProjectCallSMSConfig").ok_or_else(no_call_sms_config_table)?;
+        let mut select = Map::new();
+        select.insert("_id".to_owned(), Value::Bool(true));
+        let is_readable = self
+            .service
+            .find_one_by_id(table, id, Some(&select), props)
+            .await?
+            .is_some();
+        if !is_readable {
+            return Ok(None);
+        }
+        // Read as OneUptime only now, for the credentials the send needs.
+        let Some(record) = self.find_call_sms_config(config_id).await? else {
+            return Ok(None);
+        };
+        let select: Map<String, Value> = [
+            "usedFor",
+            "twilioPrimaryPhoneNumber",
+            "twilioSecondaryPhoneNumbers",
+            "twilioSmsPhoneNumbers",
+        ]
+        .into_iter()
+        .map(|column| (column.to_owned(), Value::Bool(true)))
+        .collect();
+        let root = InteractionProps::root();
+        let row = self
+            .service
+            .find_one_by_id(table, id, Some(&select), &root)
+            .await?
+            .unwrap_or_default();
+        let field = |column: &str| pg_string_field(&row, column);
+        let numbers = TwilioNumbers {
+            used_for: TwilioUse::read(field("usedFor").as_deref()),
+            primary: field("twilioPrimaryPhoneNumber"),
+            secondary: listed_numbers(field("twilioSecondaryPhoneNumbers").as_deref()),
+            sms: listed_numbers(field("twilioSmsPhoneNumbers").as_deref()),
+        };
+        Ok(Some(TestedCallSmsConfig { record, numbers }))
+    }
+
+    async fn project_channel_is_on(&self, project_id: &str, calls: bool) -> Result<bool, DbError> {
+        let Ok(id) = parse_uuid(project_id) else {
+            return Ok(false);
+        };
+        let is_on: Option<Option<bool>> = sqlx::query_scalar(
+            r#"SELECT CASE WHEN $2 THEN "enableCallNotifications" ELSE "enableSmsNotifications" END
+               FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .bind(calls)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(is_on.flatten().unwrap_or(false))
     }
 
     async fn create_sms_log(&self, record: &NewSmsLog) -> Result<String, DbError> {
