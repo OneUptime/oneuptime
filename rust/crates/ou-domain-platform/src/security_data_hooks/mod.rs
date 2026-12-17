@@ -27,7 +27,7 @@
 //! - `DataProduct`, `DataIssueReport`, `DataStoreFinding`: [`data_product`],
 //!   [`data_issue_report`], [`data_store_finding`].
 //! - `DataSecurityCustomDataType`: [`data_security_custom_data_type`], its pattern held to what
-//!   the linear matcher runs ([`linear_pattern`]).
+//!   the linear matcher runs ([`ou_model_hooks::linear_pattern`]).
 //! - `DataSecurityComplianceSetting`: [`data_security_compliance_setting`], against the
 //!   frameworks' catalog ([`compliance_catalog`]).
 //! - `DataAsset` and `DataStore`: [`data_asset`], [`data_store`], their labels and owners given
@@ -60,7 +60,6 @@ pub mod data_store;
 pub mod data_store_finding;
 pub mod detection_rule_exception;
 pub mod label_owner_rules;
-pub mod linear_pattern;
 pub mod network_address_block;
 pub mod probe_stores;
 pub mod rule_criteria;

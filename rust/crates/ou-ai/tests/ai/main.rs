@@ -9,6 +9,7 @@ mod daily_usage;
 mod external_mcp_client;
 mod external_mcp_runner;
 mod external_mcp_server;
+mod external_mcp_toolkit;
 mod hooks;
 mod logged;
 mod mcp_tool_marks;

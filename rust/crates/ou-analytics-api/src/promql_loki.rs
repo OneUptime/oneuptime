@@ -370,6 +370,13 @@ pub fn parse_promql(input: &str) -> Result<PromExpr, String> {
 /// comes near it.
 const MAX_PROMQL_DEPTH: usize = 128;
 
+/// What follows `keyword`, in any case, at the start of `text`: `None` when `text` starts with
+/// anything else, letters of more than one byte among it.
+fn after_keyword<'a>(text: &'a str, keyword: &str) -> Option<&'a str> {
+    let (head, after) = text.split_at_checked(keyword.len())?;
+    head.eq_ignore_ascii_case(keyword).then_some(after)
+}
+
 /// The refusal of an expression nested deeper than [`MAX_PROMQL_DEPTH`].
 const PROMQL_TOO_DEEP: &str = "PromQL expression is nested too deeply";
 
@@ -446,17 +453,11 @@ impl<'a> PromParser<'a> {
 
     fn consume_keyword(&mut self, kw: &str) -> bool {
         self.skip_ws();
-        let rest = self.rest();
-        if rest.len() < kw.len() {
+        let Some(after) = after_keyword(self.rest(), kw) else {
             return false;
-        }
-        if !rest[..kw.len()].eq_ignore_ascii_case(kw) {
+        };
+        if after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
             return false;
-        }
-        if let Some(next_ch) = rest[kw.len()..].chars().next() {
-            if next_ch.is_ascii_alphanumeric() || next_ch == '_' {
-                return false;
-            }
         }
         self.pos += kw.len();
         true
@@ -558,12 +559,9 @@ impl<'a> PromParser<'a> {
             return Some((BinaryOp::Pow, 6, true, 1));
         }
         let is_kw = |kw: &str| {
-            rest.len() >= kw.len()
-                && rest[..kw.len()].eq_ignore_ascii_case(kw)
-                && !rest[kw.len()..]
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            after_keyword(rest, kw).is_some_and(|after| {
+                !after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            })
         };
         if is_kw("or") {
             return Some((BinaryOp::Or, 1, false, 2));

@@ -4,7 +4,7 @@
 //! words and kept on the server's row.
 
 use std::collections::BTreeMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chrono::{SecondsFormat, Utc};
 use ou_config::{ConfigWarning, EnvSource};
@@ -17,6 +17,7 @@ use super::client::{
 };
 use super::egress::McpEgress;
 use super::error::{FailureKind, McpError};
+use super::js_json::JsJson;
 use super::limits::{McpTimeouts, MAX_EXTERNAL_MCP_RESPONSE_BYTES};
 use super::runner_proxy::{
     extract_runner_proxy_config, ExtractedProxyConfig, ProxyClient, ProxyTransportMode,
@@ -229,6 +230,22 @@ impl Client<'_> {
         }
     }
 
+    async fn call_tool(
+        &mut self,
+        name: &str,
+        arguments: JsJson,
+        timeout_ms: u64,
+    ) -> Result<JsJson, McpError> {
+        match self {
+            Self::Direct(client) => {
+                client
+                    .call_tool(name, arguments, Duration::from_millis(timeout_ms))
+                    .await
+            }
+            Self::Proxy(client) => client.call_tool(name, arguments, timeout_ms).await,
+        }
+    }
+
     async fn close(&mut self) {
         match self {
             Self::Direct(client) => client.close().await,
@@ -335,12 +352,139 @@ impl Connection<'_> {
         }
     }
 
-    /// `redact`.
-    fn redact(&self, text: &str) -> String {
-        match &self.client {
-            Client::Direct(_) => redact_with(text, &self.parts.sign_in.secret_values(), 1000),
-            Client::Proxy(client) => client.redact(text, 1000),
+    async fn call_tool(
+        &mut self,
+        name: &str,
+        arguments: &JsJson,
+        timeout_ms: u64,
+    ) -> Result<JsJson, McpError> {
+        match self
+            .client
+            .call_tool(name, arguments.clone(), timeout_ms)
+            .await
+        {
+            Err(error) if self.asks_for_new_token(&error) => {
+                self.start_again().await?;
+                self.client
+                    .call_tool(name, arguments.clone(), timeout_ms)
+                    .await
+            }
+            outcome => outcome,
         }
+    }
+
+    /// `redact`, of at most `max_chars`.
+    fn redact(&self, text: &str, max_chars: usize) -> String {
+        match &self.client {
+            Client::Direct(_) => redact_with(text, &self.parts.sign_in.secret_values(), max_chars),
+            Client::Proxy(client) => client.redact(text, max_chars),
+        }
+    }
+}
+
+/// How much of a failure's words are kept.
+const MAX_FAILURE_CHARS: usize = 1_000;
+
+/// What a session is opened for.
+enum Work<'w> {
+    Tools,
+    Call {
+        name: &'w str,
+        arguments: &'w JsJson,
+        timeout_ms: u64,
+    },
+}
+
+/// What a session came to.
+enum Outcome {
+    Tools(McpToolList),
+    Called {
+        result: JsJson,
+        secrets: Vec<String>,
+    },
+}
+
+/// One session with `server`, for one piece of work, closed whatever came of it; a failure in
+/// words without the server's secrets.
+async fn session(
+    store: &dyn ExternalMcpServerStore,
+    server: &StoredMcpServer,
+    settings: &ExternalMcpSettings,
+    work: Work<'_>,
+) -> Result<Outcome, String> {
+    let proxy = match extract_runner_proxy_config(server.headers.as_ref()) {
+        ExtractedProxyConfig::None => None,
+        ExtractedProxyConfig::Valid(config) => Some(config),
+        ExtractedProxyConfig::Invalid(error) => {
+            return Err(format!(
+                "Invalid Runner proxy configuration on MCP server: {error}"
+            ))
+        }
+    };
+    let sign_in_settings = sign_in_settings(server);
+    let cache_key = token_cache_key(&server.id.to_string(), sign_in_settings.oauth.as_ref());
+    let sign_in = SignIn::new(sign_in_settings, cache_key, settings.timeouts.connect());
+    let parts = Parts {
+        store,
+        egress: &settings.egress,
+        sign_in: &sign_in,
+        server,
+        proxy,
+        client_info: settings.client_info(),
+        user_agent: settings.user_agent(),
+        timeouts: settings.timeouts,
+    };
+    let client = parts.create_client().map_err(|error| error.message)?;
+    let mut connection = Connection { parts, client };
+    let outcome = match work {
+        Work::Tools => connection.list_tools().await.map(Outcome::Tools),
+        Work::Call {
+            name,
+            arguments,
+            timeout_ms,
+        } => connection
+            .call_tool(name, arguments, timeout_ms)
+            .await
+            .map(|result| Outcome::Called {
+                result,
+                secrets: sign_in.secret_values(),
+            }),
+    };
+    let outcome = outcome.map_err(|failure| connection.redact(&failure.message, MAX_FAILURE_CHARS));
+    connection.client.close().await;
+    outcome
+}
+
+/// The tools `server` offers now.
+pub(crate) async fn read_tools(
+    store: &dyn ExternalMcpServerStore,
+    server: &StoredMcpServer,
+    settings: &ExternalMcpSettings,
+) -> Result<McpToolList, String> {
+    match session(store, server, settings, Work::Tools).await? {
+        Outcome::Tools(tools) => Ok(tools),
+        Outcome::Called { .. } => Err("The server was asked for its tools.".to_string()),
+    }
+}
+
+/// What `server` answers to a call of its tool `name`, and the values of its sign-in that are
+/// to be kept out of it.
+pub(crate) async fn call_tool(
+    store: &dyn ExternalMcpServerStore,
+    server: &StoredMcpServer,
+    settings: &ExternalMcpSettings,
+    name: &str,
+    arguments: &JsJson,
+    timeout_ms: u64,
+) -> Result<(JsJson, Vec<String>), String> {
+    let work = Work::Call {
+        name,
+        arguments,
+        timeout_ms,
+    };
+    match session(store, server, settings, work).await? {
+        Outcome::Called { result, secrets } => Ok((result, secrets)),
+        Outcome::Tools(_) => Err("The server was asked to run a tool.".to_string()),
     }
 }
 
@@ -425,7 +569,7 @@ pub async fn run_connection_check(
         }
         Err(failure) => ExternalMcpServerConnectionCheck {
             is_connected: false,
-            message: connection.redact(&failure.message),
+            message: connection.redact(&failure.message, MAX_FAILURE_CHARS),
             failure_kind: Some(failure.kind),
             transport: None,
             server_name: None,
