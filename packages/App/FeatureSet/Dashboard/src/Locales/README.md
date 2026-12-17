@@ -632,7 +632,9 @@ npm run i18n:unspelled -- --remove   # take out the ones the code no longer uses
 ```
 
 A sentence is spelled when the extractor finds it, or when any script in
-`packages` or `ee` spells it whole as a string. Tests and mocks do not count.
+`packages`, `ee` or `rust` spells it whole as a string. Rust is read as Rust
+reads it: a string may run over lines, and a quote may open a lifetime
+(`&'static str`), not a string. Tests and mocks do not count.
 A sentence a page makes of a name while it runs is spelled too, since no
 code spells it:
 
