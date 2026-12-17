@@ -27,7 +27,7 @@ Varje resurs i OneUptimes API är ett kommando, 450 och fler, från `incident` o
 ## Innan du börjar
 
 - **Node.js och npm**, i en aktuell LTS-version, för att installera CLI:n.
-- **En dator som CLI:n är byggd för**: Linux på x64 eller arm64 med glibc 2.38 eller senare (som Ubuntu 24.04, Debian 13, Fedora 39 eller RHEL 10 och senare), macOS på Intel eller Apple silicon, eller Windows på x64. Alpine Linux och andra Linux-system utan glibc stöds inte ännu.
+- **En dator som CLI:n är byggd för**: Linux på x64 eller arm64, oavsett distribution (även Alpine, Debian 12 och Ubuntu 22.04), macOS på Intel eller Apple silicon, eller Windows på x64 eller arm64.
 - **En API-nyckel till ditt projekt.** Skapa en under **Projektinställningar → Avancerad → API-nycklar** med **Skapa API-nyckel**: se [Skapa en API-nyckel](/docs/api-reference/api-reference#skapa-en-api-nyckel).
 - **På OneUptime Cloud planen Growth eller högre.** Ett projekts API-nycklar fungerar bara på den: se [API-nycklar och SCIM under sin plan](/docs/api-reference/api-reference#api-nycklar-och-scim-under-sin-plan).
 

@@ -3,7 +3,8 @@
 //! props OneUptime reads and writes beside the caller with.
 
 use super::common::id_of;
-use ou_db_pg::{InteractionProps, PgRow};
+use ou_db_pg::{CreateBy, DbError, InteractionProps, PgRow};
+use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -25,6 +26,26 @@ pub(crate) fn rows_deleted<'a>(rows: &'a [PgRow], deleted_ids: &[Uuid]) -> Vec<&
             id_of(row, "_id").is_some_and(|id| deleted.contains(&id.to_ascii_lowercase()))
         })
         .collect()
+}
+
+/// Node's `ColumnPermissions` refusal of a create that writes a column no permission lets a
+/// caller write - one only OneUptime sets: refused for anyone but OneUptime and a master
+/// admin, in Node's words (`ColumnRefusalMessage.getWriteRefusal`).
+pub(crate) fn refuse_server_set_columns(
+    create_by: &CreateBy,
+    table: &PgTableDescriptor,
+    columns: &[&str],
+) -> Result<(), DbError> {
+    if create_by.props.is_root || create_by.props.is_master_admin {
+        return Ok(());
+    }
+    match columns.iter().find(|column| create_by.data.contains_key(**column)) {
+        Some(column) => Err(DbError::BadData(format!(
+            "User is not allowed to create on {column} column of {}. No permission allows it: the column is set by the server, not by a request.",
+            table.singular_name
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// OneUptime itself, reading or writing beside the caller (Node's `{ isRoot: true }`).

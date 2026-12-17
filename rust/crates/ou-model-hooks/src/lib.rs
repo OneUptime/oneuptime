@@ -14,6 +14,7 @@
 pub mod alert_episode_feed;
 pub mod alert_feed;
 pub mod api_key;
+pub mod api_key_permission;
 pub mod archivable_value_guard;
 pub mod archivable_values;
 pub mod backup_setting;
@@ -104,6 +105,12 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         (
             "ApiKey",
             Arc::new(api_key::ApiKeyHooks::new(deps.cache.clone())),
+        ),
+        (
+            "ApiKeyPermission",
+            Arc::new(api_key_permission::ApiKeyPermissionHooks::new(
+                deps.cache.clone(),
+            )),
         ),
         (
             "GlobalConfig",
@@ -335,6 +342,7 @@ mod tests {
             "RecommendationDismissal",
             // Core hooks
             "ApiKey",
+            "ApiKeyPermission",
             "GlobalConfig",
             "Runner",
             "Workflow",

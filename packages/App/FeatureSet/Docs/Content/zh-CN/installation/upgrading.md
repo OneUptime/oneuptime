@@ -163,7 +163,7 @@ npm run upgrade
 | `DATABASE_BACKUP_DIRECTORY`、`DATABASE_RESTORE_DIRECTORY` | `/Backups`，直到 18.0.0 | `./Backups` | `./Backups` 是 `config.env` 旁边的 `Backups` 文件夹；除非服务器根目录下存在 `/Backups` 文件夹，否则 `/Backups` 指的也是它。 | 说明这一点，并保留它们 |
 | `DATABASE_RESTORE_FILENAME` | `db-31.backup`，直到 18.4.0 | 空 | 为空时，`npm run restore` 会恢复最新的备份，并在询问之前显示它的创建时间。 | 设置新的默认值 |
 | `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY`、`GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` 和 `1610612736`，直到 18.4.0 | 空 | `probe-1` 会按照它的内存上限调整其合成检查；在内存少于 16 GB 的服务器上，当这两项都为空时，`npm start` 会为它设置该上限。 | 说明这一点，并保留它们 |
-| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY`、`GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` 和 `1610612736`，直到 18.4.0 | 空 | `probe-2` 会按照你为它设置的内存上限调整其合成检查，没有设置上限时则像以前一样运行。 | 设置新的默认值 |
+| `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY` | `4`，直到 18.4.0 | 空 | `probe-2` 会按照你为它设置的内存上限调整其合成检查，没有设置上限时则像以前一样运行。 | 设置新的默认值 |
 | `DATABASE_SSL_REJECT_UNAUTHORIZED` | `false`，直到 18.4.0 | `true` | 通过 TLS 连接时，OneUptime 只接受由 `DATABASE_SSL_CA` 中的 CA 或公共 CA 为 `DATABASE_HOST` 签发的证书。 | 设置新的默认值；但如果 `config.env` 开启了到 PostgreSQL 的 TLS，则说明这一点，并保留它 |
 | `VALKEY_HOST` | `valkey`, up to 18.8.0 | empty | Empty runs single-node in-process cache and pub/sub without a Valkey container; set `COMPOSE_PROFILES=ha` and `VALKEY_HOST=valkey` for multi-replica HA. | Sets the new default, unless `config.env` runs a Compose HA or scale profile that starts Valkey: then says so, and leaves it |
 
