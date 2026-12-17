@@ -1,0 +1,738 @@
+//! What a team may be given, and who may hand it on, asked as the Dashboard asks it -
+//! `POST /api/team-permission`, `POST` and `DELETE /api/team-member`, `POST
+//! /api/team-custom-role`, `POST /api/custom-role-permission` - of the CRUD routes over the
+//! server's hooks, with who is who read by `PgAuthResolver` from rows written as Node writes
+//! them. The cases are Node's (`TeamPermissionService`, `TeamMemberService`,
+//! `TeamCustomRoleService` and `CustomRolePermissionService` tests): someone hands a team -
+//! or a person, by adding them to one - only what they hold themselves.
+
+use axum::body::Body;
+use axum::Router;
+use http::{Method, Request, StatusCode};
+use http_body_util::BodyExt as _;
+use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
+use ou_base_api::{BaseApiConfig, BaseApiRouter, PgAuthResolver, PgAuthSettings};
+use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_db_pg::{PgHookRegistry, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_core::hooks::register_model_hooks as register_domain_hooks;
+use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps};
+use ou_testkit::TestPgDatabase;
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+use tower::ServiceExt as _;
+use uuid::Uuid;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+const SECRET: &str = concat!("team-", "grant-", "ceiling-", "secret");
+
+/// One database for every scene, and the API over it: making a database waits on a checkpoint
+/// of the whole test server, so the scenes share one, each in projects of its own.
+struct Shared {
+    _db: TestPgDatabase,
+    pool: PgPool,
+    app: Router,
+}
+
+/// A scene: a project and two labels of it, over the shared database.
+struct World {
+    pool: PgPool,
+    app: Router,
+    project: String,
+    l1: String,
+    l2: String,
+}
+
+/// A permission row a team gives its members: the permission, block or allow, its scope and
+/// its labels.
+#[derive(Clone)]
+struct Row {
+    permission: &'static str,
+    block: bool,
+    scope: &'static str,
+    labels: Vec<String>,
+}
+
+fn allow(permission: &'static str) -> Row {
+    Row {
+        permission,
+        block: false,
+        scope: "All",
+        labels: Vec::new(),
+    }
+}
+
+fn block(permission: &'static str) -> Row {
+    Row {
+        block: true,
+        ..allow(permission)
+    }
+}
+
+fn on_labels(permission: &'static str, labels: &[&String]) -> Row {
+    Row {
+        scope: "Labels",
+        labels: labels.iter().map(|label| (*label).clone()).collect(),
+        ..allow(permission)
+    }
+}
+
+async fn insert_project(pool: &PgPool, id: &str) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1::uuid, 1, $1, $1)"#,
+    )
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn insert_label(pool: &PgPool, project: &str) -> TestResult<String> {
+    let id = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+        VALUES ($1::uuid, 1, $2::uuid, $1, $1, '#000000')"#,
+    )
+    .bind(&id)
+    .bind(project)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn shared() -> TestResult<Option<Shared>> {
+    let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(None);
+    };
+
+    // One shared cache, as every server shares Valkey: the hooks bump the generations of the
+    // keys' permissions in it, and the resolver reads them from it.
+    let cache = Arc::new(LocalCacheBackend::new(10_000));
+    let hook_cache: Arc<dyn HookCache> = cache.clone();
+    let auth_cache: Arc<dyn CacheBackend> = cache;
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(
+        &mut hooks,
+        &ModelHookDeps::new()
+            .with_postgres(pool.clone())
+            .with_cache(hook_cache),
+    )?;
+    register_domain_hooks(&mut hooks)?;
+    let resolver = PgAuthResolver::with_signing_key(
+        pool.clone(),
+        PgAuthSettings {
+            encryption_secret: Some(SECRET.to_string()),
+            previous_encryption_secret: None,
+            billing_enabled: false,
+            subscription_plans: Vec::new(),
+            mcp_oauth_enabled: false,
+            // Custom roles are the Enterprise Edition's.
+            enterprise_edition: true,
+        },
+        SECRET.to_string(),
+    )
+    .with_shared_cache(auth_cache);
+    let app = BaseApiRouter::build(BaseApiConfig {
+        executor: Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        auth_resolver: Arc::new(resolver),
+        service_config: PgServiceConfig {
+            encryption_secret: SECRET.to_string(),
+            hooks,
+            ..PgServiceConfig::default()
+        },
+        hooks: HashMap::new(),
+        markdown_files_resolver: None,
+        mount_prefix: "/api".to_string(),
+    });
+    Ok(Some(Shared { _db: db, pool, app }))
+}
+
+async fn scene(shared: &Shared) -> TestResult<World> {
+    let pool = shared.pool.clone();
+    let project = Uuid::new_v4().to_string();
+    insert_project(&pool, &project).await?;
+    let l1 = insert_label(&pool, &project).await?;
+    let l2 = insert_label(&pool, &project).await?;
+    Ok(World {
+        pool,
+        app: shared.app.clone(),
+        project,
+        l1,
+        l2,
+    })
+}
+
+/// Someone signed in: a member of a team of the project of their own that gives them `rows`.
+/// Their session's token.
+async fn person(world: &World, rows: &[Row]) -> TestResult<String> {
+    Ok(person_with_id(world, rows).await?.0)
+}
+
+/// `person`, and their user id.
+async fn person_with_id(world: &World, rows: &[Row]) -> TestResult<(String, String)> {
+    let user = Uuid::new_v4().to_string();
+    let team = Uuid::new_v4().to_string();
+    let pool = &world.pool;
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug", "isMasterAdmin", "isBlocked")
+        VALUES ($1::uuid, 1, 'Someone', $1 || '@example.com', $1, false, false)"#,
+    )
+    .bind(&user)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug") VALUES ($1::uuid, 1, $2::uuid, $1, $1)"#,
+    )
+    .bind(&team)
+    .bind(&world.project)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+        VALUES ($1::uuid, 1, $2::uuid, $3::uuid, $4::uuid, true)"#,
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&world.project)
+    .bind(&team)
+    .bind(&user)
+    .execute(pool)
+    .await?;
+    for row in rows {
+        let id = Uuid::new_v4().to_string();
+        sqlx::query(
+            r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "isBlockPermission", "scope")
+            VALUES ($1::uuid, 1, $2::uuid, $3::uuid, $4, $5, $6)"#,
+        )
+        .bind(&id)
+        .bind(&world.project)
+        .bind(&team)
+        .bind(row.permission)
+        .bind(row.block)
+        .bind(row.scope)
+        .execute(pool)
+        .await?;
+        for label in &row.labels {
+            sqlx::query(
+                r#"INSERT INTO "TeamPermissionLabel" ("teamPermissionId", "labelId") VALUES ($1::uuid, $2::uuid)"#,
+            )
+            .bind(&id)
+            .bind(label)
+            .execute(pool)
+            .await?;
+        }
+    }
+    let session = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "UserSession" ("_id", "version", "userId", "refreshToken", "refreshTokenExpiresAt", "isRevoked")
+        VALUES ($1::uuid, 1, $2::uuid, $1, now() + interval '1 day', false)"#,
+    )
+    .bind(&session)
+    .bind(&user)
+    .execute(pool)
+    .await?;
+    let token = sign_session_token(
+        SECRET,
+        &SessionTokenFields {
+            user_id: user.clone(),
+            email: format!("{user}@example.com"),
+            name: "Someone".to_string(),
+            timezone: None,
+            is_master_admin: false,
+            is_global_login: true,
+            session_id: session,
+            signed_in_at_ms: None,
+            last_active_at_ms: None,
+        },
+        chrono::Utc::now().timestamp() - 1,
+        900,
+    );
+    Ok((token, user))
+}
+
+/// An answer: its status and its body.
+struct Answer {
+    status: StatusCode,
+    body: Value,
+}
+
+impl Answer {
+    /// The refusal, as the CRUD routes answer it (`error`).
+    fn message(&self) -> &str {
+        self.body["error"]
+            .as_str()
+            .or_else(|| self.body["message"].as_str())
+            .unwrap_or_default()
+    }
+}
+
+async fn ask(
+    world: &World,
+    method: Method,
+    uri: &str,
+    credential: (&str, &str),
+    body: Value,
+) -> TestResult<Answer> {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .header(credential.0, credential.1);
+    if credential.0 == "authorization" {
+        request = request.header("tenantid", world.project.as_str());
+    }
+    let response = tokio::time::timeout(
+        Duration::from_secs(60),
+        world
+            .app
+            .clone()
+            .oneshot(request.body(Body::from(serde_json::to_vec(&body)?))?),
+    )
+    .await??;
+    let status = response.status();
+    let bytes = response.into_body().collect().await?.to_bytes();
+    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Ok(Answer { status, body })
+}
+
+fn signed_in(token: &str) -> (&'static str, String) {
+    ("authorization", format!("Bearer {token}"))
+}
+
+/// `POST /api/<path>` of `data`, as `token`'s person.
+async fn create(world: &World, token: &str, path: &str, data: Value) -> TestResult<Answer> {
+    let (name, value) = signed_in(token);
+    ask(
+        world,
+        Method::POST,
+        &format!("/api/{path}"),
+        (name, &value),
+        json!({ "data": data }),
+    )
+    .await
+}
+
+fn labels(ids: &[&String]) -> Value {
+    Value::Array(ids.iter().map(|id| json!({ "_id": id })).collect())
+}
+
+fn assert_refused(answer: &Answer, status: StatusCode, message: &str) {
+    assert_eq!(
+        (answer.status, answer.message()),
+        (status, message),
+        "{}",
+        answer.body
+    );
+}
+
+/// A team of the scene's project giving `rows`, its permissions editable or not: its id.
+async fn team(world: &World, name: &str, editable: bool, rows: &[Row]) -> TestResult<String> {
+    let id = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug", "isPermissionsEditable")
+        VALUES ($1::uuid, 1, $2::uuid, $3, $1, $4)"#,
+    )
+    .bind(&id)
+    .bind(&world.project)
+    .bind(name)
+    .bind(editable)
+    .execute(&world.pool)
+    .await?;
+    for row in rows {
+        let row_id = Uuid::new_v4().to_string();
+        sqlx::query(
+            r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "isBlockPermission", "scope")
+            VALUES ($1::uuid, 1, $2::uuid, $3::uuid, $4, $5, $6)"#,
+        )
+        .bind(&row_id)
+        .bind(&world.project)
+        .bind(&id)
+        .bind(row.permission)
+        .bind(row.block)
+        .bind(row.scope)
+        .execute(&world.pool)
+        .await?;
+        for label in &row.labels {
+            sqlx::query(
+                r#"INSERT INTO "TeamPermissionLabel" ("teamPermissionId", "labelId") VALUES ($1::uuid, $2::uuid)"#,
+            )
+            .bind(&row_id)
+            .bind(label)
+            .execute(&world.pool)
+            .await?;
+        }
+    }
+    Ok(id)
+}
+
+/// `user` in `team`, accepted: the membership's id.
+async fn join(world: &World, user: &str, team: &str) -> TestResult<String> {
+    let id = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+        VALUES ($1::uuid, 1, $2::uuid, $3::uuid, $4::uuid, true)"#,
+    )
+    .bind(&id)
+    .bind(&world.project)
+    .bind(team)
+    .bind(user)
+    .execute(&world.pool)
+    .await?;
+    Ok(id)
+}
+
+/// A custom role of the scene's project holding `rows`: its id.
+async fn role(world: &World, name: &str, rows: &[Row]) -> TestResult<String> {
+    let id = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "CustomRole" ("_id", "version", "projectId", "name", "slug") VALUES ($1::uuid, 1, $2::uuid, $3, $1)"#,
+    )
+    .bind(&id)
+    .bind(&world.project)
+    .bind(name)
+    .execute(&world.pool)
+    .await?;
+    for row in rows {
+        let row_id = Uuid::new_v4().to_string();
+        sqlx::query(
+            r#"INSERT INTO "CustomRolePermission" ("_id", "version", "projectId", "customRoleId", "permission", "scope")
+            VALUES ($1::uuid, 1, $2::uuid, $3::uuid, $4, $5)"#,
+        )
+        .bind(&row_id)
+        .bind(&world.project)
+        .bind(&id)
+        .bind(row.permission)
+        .bind(row.scope)
+        .execute(&world.pool)
+        .await?;
+        for label in &row.labels {
+            sqlx::query(
+                r#"INSERT INTO "CustomRolePermissionLabel" ("customRolePermissionId", "labelId") VALUES ($1::uuid, $2::uuid)"#,
+            )
+            .bind(&row_id)
+            .bind(label)
+            .execute(&world.pool)
+            .await?;
+        }
+    }
+    Ok(id)
+}
+
+fn grant_refused(title: &str) -> String {
+    format!(
+        "You cannot grant {title} because your own access does not include that permission at an equal or broader scope."
+    )
+}
+
+async fn a_team_is_given_only_what_its_giver_holds(world: &World) -> TestResult {
+    let (l1, l2) = (&world.l1, &world.l2);
+    let target = team(world, "Responders", true, &[]).await?;
+    let owners = team(world, "Owners", false, &[allow("ProjectOwner")]).await?;
+    let admin = person(world, &[allow("ProjectAdmin")]).await?;
+    let give = |token: &str, data: Value| {
+        let token = token.to_string();
+        async move { create(world, &token, "team-permission", data).await }
+    };
+
+    // A Project Admin hands on the Project Admin it holds, never Project Owner.
+    let refused = give(
+        &admin,
+        json!({"teamId": target, "permission": "ProjectOwner"}),
+    )
+    .await?;
+    assert_refused(
+        &refused,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &grant_refused("Project Owner"),
+    );
+    let refused = give(
+        &admin,
+        json!({"teamId": target, "permission": "DeleteProject"}),
+    )
+    .await?;
+    assert_refused(
+        &refused,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &grant_refused("Delete Project"),
+    );
+    let given = give(
+        &admin,
+        json!({"teamId": target, "permission": "ProjectAdmin"}),
+    )
+    .await?;
+    assert_eq!(given.status, StatusCode::OK, "{}", given.body);
+
+    // A grant limited to labels is handed on for those labels only.
+    let editor = person(
+        world,
+        &[
+            allow("EditProjectTeamPermissions"),
+            on_labels("MonitorViewer", &[l1]),
+        ],
+    )
+    .await?;
+    for wider in [
+        json!({"teamId": target, "permission": "MonitorViewer", "scope": "All"}),
+        json!({"teamId": target, "permission": "MonitorViewer", "scope": "Labels", "labels": labels(&[l1, l2])}),
+    ] {
+        let refused = give(&editor, wider).await?;
+        assert_refused(
+            &refused,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &grant_refused("Monitor Viewer"),
+        );
+    }
+    let within = give(
+        &editor,
+        json!({"teamId": target, "permission": "MonitorViewer", "scope": "Labels", "labels": labels(&[l1])}),
+    )
+    .await?;
+    assert_eq!(within.status, StatusCode::OK, "{}", within.body);
+
+    // What no picker offers, or a team whose permissions can't change, a Project Owner may not
+    // give either; and a permission is given once.
+    let owner = person(world, &[allow("ProjectOwner")]).await?;
+    let support = give(
+        &owner,
+        json!({"teamId": target, "permission": "CustomerSupport"}),
+    )
+    .await?;
+    assert_refused(
+        &support,
+        StatusCode::BAD_REQUEST,
+        "Customer Support can't be given to a team. Pick one of the permissions Add Permission lists on the team's page.",
+    );
+    let locked = give(&owner, json!({"teamId": owners, "permission": "ReadAlert"})).await?;
+    assert_refused(
+        &locked,
+        StatusCode::BAD_REQUEST,
+        "You cannot create new permissions for this team because this team is not editable",
+    );
+    let again = give(
+        &owner,
+        json!({"teamId": target, "permission": "ProjectAdmin"}),
+    )
+    .await?;
+    assert_refused(
+        &again,
+        StatusCode::BAD_REQUEST,
+        "This permission is already assigned to this team.",
+    );
+    let deletes = give(
+        &owner,
+        json!({"teamId": target, "permission": "DeleteProject"}),
+    )
+    .await?;
+    assert_eq!(deletes.status, StatusCode::OK, "{}", deletes.body);
+    Ok(())
+}
+
+async fn someone_joins_a_team_only_through_who_could_grant_its_rows(world: &World) -> TestResult {
+    let owners = team(world, "Owners", false, &[allow("ProjectOwner")]).await?;
+    let responders = team(world, "Responders", true, &[allow("ProjectAdmin")]).await?;
+    let admin = person(world, &[allow("ProjectAdmin")]).await?;
+    let (_, newcomer) = person_with_id(world, &[]).await?;
+    let invite = |token: &str, team: &str| {
+        let (token, team, newcomer) = (token.to_string(), team.to_string(), newcomer.clone());
+        async move {
+            create(
+                world,
+                &token,
+                "team-member",
+                json!({"teamId": team, "userId": newcomer}),
+            )
+            .await
+        }
+    };
+    // A Project Admin may not bring anyone into the Owners team: it hands on Project Owner.
+    let refused = invite(&admin, &owners).await?;
+    assert_refused(
+        &refused,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &grant_refused("Project Owner"),
+    );
+    let in_owners: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "TeamMember" WHERE "teamId" = $1::uuid AND "userId" = $2::uuid"#,
+    )
+    .bind(&owners)
+    .bind(&newcomer)
+    .fetch_one(&world.pool)
+    .await?;
+    assert_eq!(in_owners, 0);
+    // Into a team of what they hold, they may; a Project Owner into any.
+    let joined = invite(&admin, &responders).await?;
+    assert_eq!(joined.status, StatusCode::OK, "{}", joined.body);
+    let owner = person(world, &[allow("ProjectOwner")]).await?;
+    let joined = invite(&owner, &owners).await?;
+    assert_eq!(joined.status, StatusCode::OK, "{}", joined.body);
+    Ok(())
+}
+
+async fn taking_someone_out_of_a_team_lifts_its_blocks_only_for_who_could_grant_them(
+    world: &World,
+) -> TestResult {
+    let readers = team(world, "Readers", true, &[allow("ReadProjectIncident")]).await?;
+    let quiet = team(world, "Quiet", true, &[block("ReadProjectIncident")]).await?;
+    let (_, member) = person_with_id(world, &[]).await?;
+    join(world, &member, &readers).await?;
+    let blocked = join(world, &member, &quiet).await?;
+    let admin = person(world, &[allow("ProjectAdmin")]).await?;
+    let (name, value) = signed_in(&admin);
+    let removal = format!("/api/team-member/{blocked}");
+    let refused = ask(world, Method::DELETE, &removal, (name, &value), json!({})).await?;
+    assert_refused(
+        &refused,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "You cannot remove this member from the Quiet team: it blocks Read Incident for them, and your own access does not include that permission at an equal or broader scope, so you cannot lift that block.",
+    );
+    let owner = person(world, &[allow("ProjectOwner")]).await?;
+    let (name, value) = signed_in(&owner);
+    let removed = ask(world, Method::DELETE, &removal, (name, &value), json!({})).await?;
+    assert_eq!(removed.status, StatusCode::OK, "{}", removed.body);
+    Ok(())
+}
+
+async fn a_custom_role_goes_to_a_team_only_from_who_could_give_it_each_permission(
+    world: &World,
+) -> TestResult {
+    let target = team(world, "Responders", true, &[]).await?;
+    let owners = team(world, "Owners", false, &[allow("ProjectOwner")]).await?;
+    let deleters = role(world, "Deleters", &[allow("DeleteProject")]).await?;
+    let admin = person(world, &[allow("ProjectAdmin")]).await?;
+    let refused = create(
+        world,
+        &admin,
+        "team-custom-role",
+        json!({"teamId": target, "customRoleId": deleters}),
+    )
+    .await?;
+    assert_refused(
+        &refused,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "You can't give Deleters: it has Delete Project, and your own access doesn't include that permission at the same or a broader scope.",
+    );
+    let owner = person(world, &[allow("ProjectOwner")]).await?;
+    let locked = create(
+        world,
+        &owner,
+        "team-custom-role",
+        json!({"teamId": owners, "customRoleId": deleters}),
+    )
+    .await?;
+    assert_refused(
+        &locked,
+        StatusCode::BAD_REQUEST,
+        "This team's permissions can't be changed, so it can't be given a custom role. Create a team of your own and give the role to it.",
+    );
+    let given = create(
+        world,
+        &owner,
+        "team-custom-role",
+        json!({"teamId": target, "customRoleId": deleters}),
+    )
+    .await?;
+    assert_eq!(given.status, StatusCode::OK, "{}", given.body);
+    let copies: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "permission" FROM "TeamPermission" WHERE "teamId" = $1::uuid AND "customRoleId" = $2::uuid"#,
+    )
+    .bind(&target)
+    .bind(&deleters)
+    .fetch_all(&world.pool)
+    .await?;
+    assert_eq!(copies, ["DeleteProject"]);
+    let again = create(
+        world,
+        &owner,
+        "team-custom-role",
+        json!({"teamId": target, "customRoleId": deleters}),
+    )
+    .await?;
+    assert_refused(
+        &again,
+        StatusCode::BAD_REQUEST,
+        "This team already has this role.",
+    );
+    assert_eq!(again.body["refusalCode"], "value_taken", "{}", again.body);
+    Ok(())
+}
+
+async fn a_permission_goes_into_a_role_only_from_who_could_give_it_to_a_team(
+    world: &World,
+) -> TestResult {
+    let reporters = role(world, "Reporters", &[]).await?;
+    let admin = person(world, &[allow("ProjectAdmin")]).await?;
+    let owner = person(world, &[allow("ProjectOwner")]).await?;
+    let add = |token: &str, data: Value| {
+        let token = token.to_string();
+        async move { create(world, &token, "custom-role-permission", data).await }
+    };
+    let refused = add(
+        &admin,
+        json!({"customRoleId": reporters, "permission": "DeleteProject", "scope": "All"}),
+    )
+    .await?;
+    assert_refused(
+        &refused,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &grant_refused("Delete Project"),
+    );
+    let owner_role = add(
+        &owner,
+        json!({"customRoleId": reporters, "permission": "ProjectOwner", "scope": "All"}),
+    )
+    .await?;
+    assert_refused(
+        &owner_role,
+        StatusCode::BAD_REQUEST,
+        "Project Owner can't be part of a custom role. Add people to the Owners team to make them Project Owners.",
+    );
+    let unscoped_labels = add(
+        &owner,
+        json!({"customRoleId": reporters, "permission": "IncidentMember", "scope": "All", "labels": labels(&[&world.l1])}),
+    )
+    .await?;
+    assert_refused(
+        &unscoped_labels,
+        StatusCode::BAD_REQUEST,
+        "Labels limit a permission only with the scope Labels. Pick the scope Labels, or leave the labels out.",
+    );
+    let added = add(
+        &owner,
+        json!({"customRoleId": reporters, "permission": "IncidentMember", "scope": "All"}),
+    )
+    .await?;
+    assert_eq!(added.status, StatusCode::OK, "{}", added.body);
+    let again = add(
+        &owner,
+        json!({"customRoleId": reporters, "permission": "IncidentMember", "scope": "All"}),
+    )
+    .await?;
+    assert_refused(
+        &again,
+        StatusCode::BAD_REQUEST,
+        "Reporters already has Incident Member.",
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_team_and_its_members_are_handed_only_what_the_giver_holds_as_the_dashboard_asks_it(
+) -> TestResult {
+    let Some(shared) = shared().await? else {
+        return Ok(());
+    };
+    a_team_is_given_only_what_its_giver_holds(&scene(&shared).await?).await?;
+    someone_joins_a_team_only_through_who_could_grant_its_rows(&scene(&shared).await?).await?;
+    taking_someone_out_of_a_team_lifts_its_blocks_only_for_who_could_grant_them(
+        &scene(&shared).await?,
+    )
+    .await?;
+    a_custom_role_goes_to_a_team_only_from_who_could_give_it_each_permission(
+        &scene(&shared).await?,
+    )
+    .await?;
+    a_permission_goes_into_a_role_only_from_who_could_give_it_to_a_team(&scene(&shared).await?)
+        .await
+}
