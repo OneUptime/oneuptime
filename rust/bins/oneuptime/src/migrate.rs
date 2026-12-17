@@ -733,67 +733,150 @@ fn describe_pending_names(names: &[&str]) -> String {
     }
 }
 
+/// What the database still lacks of this release's schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SchemaPending {
+    /// All of it: why.
+    Schema(String),
+    /// These schema migrations: how many, and their names as a line says them.
+    Migrations { count: usize, names: String },
+    /// Something else, or it could not be read: what.
+    Other(String),
+}
+
+impl SchemaPending {
+    fn reason(&self) -> String {
+        match self {
+            Self::Schema(why) | Self::Other(why) => why.clone(),
+            Self::Migrations { count, names } => {
+                format!("{count} schema migration(s) pending: {names}")
+            }
+        }
+    }
+
+    /// The first line of the wait, in the words of Node's `SchemaMigrationWait`:
+    /// diagnose.sh (`SCHEMA_WAIT_WORDS`) quotes it, and the two below, for a
+    /// rollout that has stalled.
+    fn waiting_line(&self, timeout: Duration) -> String {
+        let waits_for = match self {
+            Self::Schema(why) => {
+                format!("the database schema to be created before starting: {why}")
+            }
+            Self::Migrations { count, names } => {
+                format!("{count} schema migration(s) to be applied before starting: {names}")
+            }
+            Self::Other(what) => format!("the database schema before starting: {what}"),
+        };
+        format!(
+            "Waiting for {waits_for}. This process does not apply the schema migrations itself \
+             (RUN_DATABASE_MIGRATIONS_ON_BOOT=false; in the Helm chart the migrate Job does), and its code needs them. \
+             Waiting up to {} s (DATABASE_MIGRATION_WAIT_TIMEOUT_MS).",
+            timeout.as_secs()
+        )
+    }
+
+    fn still_waiting_line(&self, waited: Duration) -> String {
+        let waits_for = match self {
+            Self::Schema(why) => format!("the database schema to be created: {why}"),
+            Self::Migrations { count, names } => format!("{count} schema migration(s): {names}"),
+            Self::Other(what) => format!("the database schema: {what}"),
+        };
+        format!(
+            "Still waiting, after {} s, for {waits_for}.",
+            waited.as_secs()
+        )
+    }
+
+    fn gave_up_line(&self, waited: Duration) -> String {
+        let waited_for = match self {
+            Self::Migrations { count, names } => {
+                format!("{count} schema migration(s) to be applied: {names}")
+            }
+            Self::Schema(why) | Self::Other(why) => {
+                format!("the schema migrations to be applied: {why}")
+            }
+        };
+        format!(
+            "Gave up after {} s waiting for {waited_for}. \
+             This process does not apply schema migrations (RUN_DATABASE_MIGRATIONS_ON_BOOT=false), \
+             and it does not start on a schema older than its code. Whatever applies them - in the \
+             Helm chart, the migrate Job - has not finished: check its log. \
+             DATABASE_MIGRATION_WAIT_TIMEOUT_MS sets how long this waits (0: start without waiting).",
+            waited.as_secs()
+        )
+    }
+}
+
 async fn check_schema_readiness_once(
     pool: &PgPool,
     baseline: &Baseline,
     rust_migrations: &[SqlMigration],
-) -> Result<(), String> {
+) -> Result<(), SchemaPending> {
+    let unread = |err: PgError| SchemaPending::Other(say(err));
     let mut conn = pool
         .acquire()
         .await
-        .map_err(|err| format!("could not connect to PostgreSQL: {err}"))?;
-    let state = inspect_database(&mut conn).await.map_err(say)?;
+        .map_err(|err| SchemaPending::Other(format!("could not connect to PostgreSQL: {err}")))?;
+    let state = inspect_database(&mut conn).await.map_err(unread)?;
     match &state {
         DatabaseState::Empty => {
-            return Err("database is empty (schema baseline has not been applied yet)".to_string());
+            return Err(SchemaPending::Schema(
+                "database is empty (schema baseline has not been applied yet)".to_string(),
+            ));
         }
         DatabaseState::Interrupted { next_statement, .. } => {
-            return Err(format!(
+            return Err(SchemaPending::Schema(format!(
                 "schema baseline application is still in progress (at statement {next_statement})"
-            ));
+            )));
         }
         DatabaseState::Foreign { relations } => {
-            return Err(format!(
+            return Err(SchemaPending::Other(format!(
                 "database is not a OneUptime database (tables: {relations:?})"
-            ));
+            )));
         }
         DatabaseState::Migrated { .. } => {}
     }
     match decide(&state, baseline) {
         Ok(BaselineStep::AlreadyApplied { .. }) => {}
         Ok(BaselineStep::Apply { .. }) => {
-            return Err("schema baseline has not been applied yet".to_string());
+            return Err(SchemaPending::Schema(
+                "schema baseline has not been applied yet".to_string(),
+            ));
         }
         Err(PgError::BehindBaseline {
             missing,
             first_missing,
         }) => {
-            return Err(format!(
-                "{missing} baseline schema migration(s) pending, first {first_missing}"
-            ));
+            let names = match missing.saturating_sub(1) {
+                0 => first_missing,
+                more => format!("{first_missing} (and {more} more)"),
+            };
+            return Err(SchemaPending::Migrations {
+                count: missing,
+                names,
+            });
         }
         Err(PgError::DataMigrationsBehind { missing }) => {
-            return Err(format!(
+            return Err(SchemaPending::Other(format!(
                 "{} baseline data migration(s) pending, first {}",
                 missing.len(),
                 missing.first().map_or("unknown", String::as_str)
-            ));
+            )));
         }
-        Err(err) => return Err(err.to_string()),
+        Err(err) => return Err(unread(err)),
     }
     if !rust_migrations.is_empty() {
-        let applied = applied_rust_migrations(&mut conn).await.map_err(say)?;
+        let applied = applied_rust_migrations(&mut conn).await.map_err(unread)?;
         let pending: Vec<&str> = rust_migrations
             .iter()
             .filter(|migration| !applied.contains(&migration.name))
             .map(|migration| migration.name.as_str())
             .collect();
         if !pending.is_empty() {
-            return Err(format!(
-                "{} schema migration(s) pending: {}",
-                pending.len(),
-                describe_pending_names(&pending)
-            ));
+            return Err(SchemaPending::Migrations {
+                count: pending.len(),
+                names: describe_pending_names(&pending),
+            });
         }
     }
     Ok(())
@@ -845,7 +928,8 @@ pub async fn wait_for_schema_readiness_with(
     if policy.timeout.is_zero() {
         return match check_schema_readiness_once(pool, baseline, rust_migrations).await {
             Ok(()) => Ok("database schema is current".to_string()),
-            Err(reason) => {
+            Err(pending) => {
+                let reason = pending.reason();
                 tracing::warn!(
                     "{reason}. DATABASE_MIGRATION_WAIT_TIMEOUT_MS is 0, so this process starts anyway, on the schema it found; what needs a missing migration fails until it is applied."
                 );
@@ -871,27 +955,20 @@ pub async fn wait_for_schema_readiness_with(
                 }
                 return Ok("database schema is current".to_string());
             }
-            Err(reason) => {
+            Err(pending) => {
                 let waited = started.elapsed();
                 if waited >= policy.timeout {
-                    let message = format!(
-                        "Gave up after {} s waiting for database schema migrations to be applied: {reason}. \
-                         This process does not apply schema migrations (RUN_DATABASE_MIGRATIONS_ON_BOOT=false), \
-                         and it does not start on a schema older than its code. Whatever applies them - in the \
-                         Helm chart, the migrate Job - has not finished: check its log. \
-                         DATABASE_MIGRATION_WAIT_TIMEOUT_MS sets how long this waits (0: start without waiting).",
-                        waited.as_secs()
-                    );
+                    let message = pending.gave_up_line(waited);
                     tracing::error!("{message}");
                     return Err(SchemaWaitError::TimedOut(message));
                 }
                 if logged_at.is_none_or(|at| at.elapsed() >= policy.log_interval) {
-                    tracing::info!(
-                        waited_s = waited.as_secs(),
-                        timeout_s = policy.timeout.as_secs(),
-                        reason = %reason,
-                        "Waiting for database schema migrations to be applied before marking ready (RUN_DATABASE_MIGRATIONS_ON_BOOT=false)."
-                    );
+                    let line = match logged_at {
+                        None => pending.waiting_line(policy.timeout),
+                        Some(_) => pending.still_waiting_line(waited),
+                    };
+                    // Said at every LOG_LEVEL but OFF, as a migration's own lines are.
+                    tracing::info!(operator_notice = true, "{line}");
                     logged_at = Some(tokio::time::Instant::now());
                 }
                 let sleep_for = poll.min(policy.timeout.saturating_sub(waited));
@@ -2259,6 +2336,30 @@ mod tests {
         assert_eq!(again["postgres"]["applied"], json!([]));
         pool.close().await;
         Ok(())
+    }
+
+    /// diagnose.sh (`SCHEMA_WAIT_WORDS`) finds a pod's wait by these words, and
+    /// Tests/Ops/DiagnoseRollout.test.js feeds it Node's.
+    #[test]
+    fn a_wait_for_the_schema_is_said_in_the_words_diagnose_reads() {
+        let migrations = SchemaPending::Migrations {
+            count: 2,
+            names: "AddFoo1809230000000, AddBar1809230000001".to_string(),
+        };
+        assert!(migrations.waiting_line(Duration::from_secs(900)).starts_with(
+            "Waiting for 2 schema migration(s) to be applied before starting: AddFoo1809230000000, AddBar1809230000001. This process does not"
+        ));
+        assert_eq!(
+            migrations.still_waiting_line(Duration::from_secs(60)),
+            "Still waiting, after 60 s, for 2 schema migration(s): AddFoo1809230000000, AddBar1809230000001."
+        );
+        assert!(migrations.gave_up_line(Duration::from_secs(900)).starts_with(
+            "Gave up after 900 s waiting for 2 schema migration(s) to be applied: AddFoo1809230000000"
+        ));
+        let empty = SchemaPending::Schema("database is empty".to_string());
+        assert!(empty.waiting_line(Duration::from_secs(900)).starts_with(
+            "Waiting for the database schema to be created before starting: database is empty. "
+        ));
     }
 
     #[tokio::test]

@@ -83,6 +83,20 @@ pub struct CoreDomainConfig {
     pub update_channel: ou_workers::update_check::ReleaseChannel,
 }
 
+impl CoreDomainConfig {
+    /// A value a column keeps encrypted at rest, as its readers see it: decrypted, or as it is
+    /// where it was stored before its column was kept encrypted. `None` when it is blank, or
+    /// cannot be read with this server's secrets.
+    pub fn read_stored_value(&self, stored: &str) -> Option<String> {
+        ou_crypto::read_stored_value(
+            stored.trim(),
+            &self.encryption_secret,
+            self.previous_encryption_secret.as_deref(),
+        )
+        .filter(|read| !read.trim().is_empty())
+    }
+}
+
 impl std::fmt::Debug for CoreDomainConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         const REDACTED: &str = "<redacted>";
