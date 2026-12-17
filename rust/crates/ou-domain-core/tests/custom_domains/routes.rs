@@ -849,7 +849,7 @@ async fn changing_a_domain_takes_what_editing_it_takes() -> TestResult {
     let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let site = Site::new(pool).await?;
     let world = &site.world;
-    let allow = UserPermission::allow;
+    let allow = |permission: &str| UserPermission::allow(permission);
     for (index, (kind, may, may_not)) in [
         (
             CustomDomainKind::StatusPage,

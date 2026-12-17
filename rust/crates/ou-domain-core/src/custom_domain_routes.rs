@@ -21,6 +21,7 @@ use crate::custom_domains::{
     DnsRecordCheck,
 };
 use crate::files_settings::{CUSTOM_DOMAINS_NOT_ENABLED_MESSAGE, DOMAIN_NOT_CHANGEABLE_MESSAGE};
+use crate::pg_store::STORE_UNAVAILABLE_MESSAGE;
 use crate::shown_image_access::{enrich_props_for_project, extract_row_uuid};
 use crate::state::{CoreDomainState, CustomDomainKind};
 use crate::{assert_credentials_present, authenticate, parse_uuid, DomainError};
@@ -142,8 +143,10 @@ fn table_of(kind: CustomDomainKind) -> Result<&'static PgTableDescriptor, Domain
     })
 }
 
+/// The database did not answer: logged, and said in the store's words.
 fn unavailable(err: String) -> DomainError {
-    DomainError::Internal(err)
+    tracing::error!("Could not read the custom domains: {err}");
+    DomainError::ServiceUnavailable(STORE_UNAVAILABLE_MESSAGE.to_string())
 }
 
 fn id_only() -> Map<String, Value> {

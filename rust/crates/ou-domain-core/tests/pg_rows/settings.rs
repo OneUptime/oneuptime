@@ -1,17 +1,14 @@
-//! Stored files, custom fields, custom domains, a project's domains, ACME
-//! challenges and GitHub's calls: rows `FileService`, the custom field
-//! definition and record services, the custom domain and `DomainService`s,
-//! the certificate orderer and `GitHubAPI` write, read by `PgCoreStore`, and
-//! what it writes, as they write it.
+//! Stored files, custom fields, a project's domains, ACME challenges and
+//! GitHub's calls: rows `FileService`, the custom field definition and record
+//! services, `DomainService`, the certificate orderer and `GitHubAPI` write,
+//! read by `PgCoreStore`, and what it writes, as they write it.
 
 use super::{node_project, node_user, pool, TestResult, PROJECT, USER};
 use chrono::{DateTime, Utc};
-use ou_domain_core::pg_store::{
-    PgCoreStore, NOT_A_UUID_MESSAGE, REFERS_TO_NOTHING_MESSAGE, STORE_UNAVAILABLE_MESSAGE,
-};
+use ou_domain_core::pg_store::{PgCoreStore, REFERS_TO_NOTHING_MESSAGE, STORE_UNAVAILABLE_MESSAGE};
 use ou_domain_core::{
-    CustomDomainKind, CustomDomainRecord, CustomFieldCopier, CustomFieldOptionCount, DomainError,
-    DomainRecord, GitHubConnectStateRecord, SettingsStore,
+    CustomFieldCopier, CustomFieldOptionCount, DomainError, DomainRecord, GitHubConnectStateRecord,
+    SettingsStore,
 };
 use ou_testkit::or_skip;
 use serde_json::{json, Value};
@@ -31,11 +28,7 @@ const NOTES: &str = "cf000000-0000-4000-8000-000000000002";
 const SIZE: &str = "cf000000-0000-4000-8000-000000000003";
 const GONE: &str = "cf000000-0000-4000-8000-000000000004";
 const NAMELESS: &str = "cf000000-0000-4000-8000-000000000005";
-const STATUS_PAGE: &str = "5a000000-0000-4000-8000-000000000001";
 const APEX: &str = "d0000000-0000-4000-8000-000000000001";
-const STATUS_DOMAIN: &str = "d0000000-0000-4000-8000-000000000011";
-const NEWER_STATUS_DOMAIN: &str = "d0000000-0000-4000-8000-000000000012";
-const DELETED_STATUS_DOMAIN: &str = "d0000000-0000-4000-8000-000000000013";
 const MISSING: &str = "99999999-9999-4999-8999-999999999999";
 
 fn id(raw: &str) -> Result<Uuid, uuid::Error> {
@@ -47,10 +40,8 @@ fn time(raw: &str) -> Result<DateTime<Utc>, chrono::ParseError> {
 }
 
 /// Every table these scenarios write, rows that refer to others first.
-const WRITTEN_TABLES: [&str; 17] = [
-    "StatusPageDomain",
+const WRITTEN_TABLES: [&str; 15] = [
     "Domain",
-    "StatusPage",
     "Incident",
     "IncidentState",
     "IncidentSeverity",
@@ -113,9 +104,6 @@ async fn settings_rows_are_the_rows_both_releases_read_and_write() -> TestResult
     clear(&pool).await?;
     projects(&pool).await?;
     a_dropdowns_options_are_counted_and_its_copiers_named(&pool).await?;
-    clear(&pool).await?;
-    projects(&pool).await?;
-    custom_domains_are_nodes_rows(&pool).await?;
     clear(&pool).await?;
     projects(&pool).await?;
     a_projects_domains_and_acme_challenges_are_nodes_rows(&pool).await?;
@@ -571,178 +559,6 @@ async fn a_dropdowns_options_are_counted_and_its_copiers_named(pool: &PgPool) ->
     Ok(())
 }
 
-/// A custom domain of `PROJECT`'s status page, under its domain.
-async fn node_status_domain(
-    pool: &PgPool,
-    domain: &str,
-    full_domain: &str,
-    created: &str,
-    deleted: bool,
-) -> TestResult {
-    sqlx::query(
-        r#"INSERT INTO "StatusPageDomain" ("_id", "projectId", "domainId", "statusPageId",
-           "subdomain", "fullDomain", "cnameVerificationToken", "isCnameVerified",
-           "isSslOrdered", "isSslProvisioned", "isCustomCertificate", "version", "createdAt",
-           "deletedAt")
-           VALUES ($1, $2, $3, $4, 'status', $5, 'cname-token', true, true, false, false, 2, $6,
-           CASE WHEN $7 THEN now() END)"#,
-    )
-    .bind(id(domain)?)
-    .bind(id(PROJECT)?)
-    .bind(id(APEX)?)
-    .bind(id(STATUS_PAGE)?)
-    .bind(full_domain)
-    .bind(time(created)?)
-    .bind(deleted)
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
-async fn status_domain_row(pool: &PgPool) -> Result<(bool, bool, i32), Box<dyn std::error::Error>> {
-    Ok(sqlx::query_as(
-        r#"SELECT "isCnameVerified", "isSslProvisioned", "version" FROM "StatusPageDomain"
-           WHERE "_id" = $1"#,
-    )
-    .bind(id(STATUS_DOMAIN)?)
-    .fetch_one(pool)
-    .await?)
-}
-
-/// A status page's, a dashboard's or a form's custom domain is read from
-/// its own table; one is changed where its CRUD API made it, a version
-/// counted for a change and none for a write of nothing new.
-async fn custom_domains_are_nodes_rows(pool: &PgPool) -> TestResult {
-    sqlx::query(
-        r#"INSERT INTO "Domain" ("_id", "projectId", "domain", "domainVerificationText",
-           "isVerified", "slug", "version") VALUES ($1, $2, 'acme.test', 'verify-acme', true,
-           'acme-test-1234567890', 1)"#,
-    )
-    .bind(id(APEX)?)
-    .bind(id(PROJECT)?)
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "StatusPage" ("_id", "projectId", "name", "slug", "version")
-           VALUES ($1, $2, 'Acme status', 'acme-status-1234567890', 1)"#,
-    )
-    .bind(id(STATUS_PAGE)?)
-    .bind(id(PROJECT)?)
-    .execute(pool)
-    .await?;
-    node_status_domain(
-        pool,
-        STATUS_DOMAIN,
-        "status.acme.test",
-        "2026-01-01T00:00:00Z",
-        false,
-    )
-    .await?;
-    node_status_domain(
-        pool,
-        NEWER_STATUS_DOMAIN,
-        "status2.acme.test",
-        "2026-01-02T00:00:00Z",
-        false,
-    )
-    .await?;
-    node_status_domain(
-        pool,
-        DELETED_STATUS_DOMAIN,
-        "old.acme.test",
-        "2026-01-03T00:00:00Z",
-        true,
-    )
-    .await?;
-    let store = store(pool);
-    let kind = CustomDomainKind::StatusPage;
-
-    let domain = store
-        .get_custom_domain(kind, STATUS_DOMAIN)
-        .await?
-        .ok_or("the domain is not read")?;
-    assert_eq!(
-        (
-            domain.kind,
-            domain.project_id.as_str(),
-            domain.parent_id.as_str(),
-            domain.full_domain.as_str(),
-            domain.cname_verification_token.as_str(),
-            domain.is_cname_verified,
-            domain.is_ssl_provisioned,
-            domain.is_custom_certificate,
-            domain.label_ids.is_empty(),
-            domain.certificate_status.as_str(),
-        ),
-        (
-            kind,
-            PROJECT,
-            STATUS_PAGE,
-            "status.acme.test",
-            "cname-token",
-            true,
-            false,
-            false,
-            true,
-            ""
-        )
-    );
-    let listed: Vec<String> = store
-        .list_custom_domains_for_parent(kind, STATUS_PAGE)
-        .await?
-        .into_iter()
-        .map(|d| d.id)
-        .collect();
-    assert_eq!(listed, [NEWER_STATUS_DOMAIN, STATUS_DOMAIN]);
-    for missing in [DELETED_STATUS_DOMAIN, MISSING, "not-a-uuid"] {
-        assert!(store.get_custom_domain(kind, missing).await?.is_none());
-    }
-    assert!(store
-        .get_custom_domain(CustomDomainKind::Dashboard, STATUS_DOMAIN)
-        .await?
-        .is_none());
-    for kind in [CustomDomainKind::Dashboard, CustomDomainKind::Form] {
-        assert!(store
-            .list_custom_domains_for_parent(kind, STATUS_PAGE)
-            .await?
-            .is_empty());
-    }
-    assert!(store
-        .list_custom_domains_for_parent(kind, "not-a-uuid")
-        .await?
-        .is_empty());
-
-    let provisioned = CustomDomainRecord {
-        is_ssl_provisioned: true,
-        certificate_status: "Active".to_string(),
-        ..domain.clone()
-    };
-    store.upsert_custom_domain(provisioned.clone()).await?;
-    assert_eq!(status_domain_row(pool).await?, (true, true, 3));
-    store.upsert_custom_domain(provisioned.clone()).await?;
-    assert_eq!(status_domain_row(pool).await?, (true, true, 3));
-    for (missing, refusal) in [
-        (MISSING, "Custom domain not found."),
-        (DELETED_STATUS_DOMAIN, "Custom domain not found."),
-    ] {
-        let result = store
-            .upsert_custom_domain(CustomDomainRecord {
-                id: missing.to_string(),
-                ..provisioned.clone()
-            })
-            .await;
-        assert!(matches!(result, Err(DomainError::NotFound(m)) if m == refusal));
-    }
-    let result = store
-        .upsert_custom_domain(CustomDomainRecord {
-            id: "not-a-uuid".to_string(),
-            ..provisioned
-        })
-        .await;
-    assert!(matches!(result, Err(DomainError::BadData(m)) if m == NOT_A_UUID_MESSAGE));
-    Ok(())
-}
-
 async fn domain_row(
     pool: &PgPool,
 ) -> Result<(String, bool, String, i32), Box<dyn std::error::Error>> {
@@ -970,7 +786,6 @@ async fn a_database_that_cannot_be_reached_is_said_so(pool: &PgPool) -> TestResu
     let store = store(pool);
     pool.close().await;
     let unavailable = |result: Result<(), DomainError>| matches!(result, Err(DomainError::ServiceUnavailable(m)) if m == STORE_UNAVAILABLE_MESSAGE);
-    let kind = CustomDomainKind::Form;
     assert!(unavailable(store.get_file_by_id(IMAGE).await.map(|_| ())));
     assert!(unavailable(
         store.get_file_by_access_token("token").await.map(|_| ())
@@ -986,35 +801,6 @@ async fn a_database_that_cannot_be_reached_is_said_so(pool: &PgPool) -> TestResu
             .get_custom_field_definition("/team-custom-field", SIZE)
             .await
             .map(|_| ())
-    ));
-    assert!(unavailable(
-        store
-            .get_custom_domain(kind, STATUS_DOMAIN)
-            .await
-            .map(|_| ())
-    ));
-    assert!(unavailable(
-        store
-            .list_custom_domains_for_parent(kind, STATUS_PAGE)
-            .await
-            .map(|_| ())
-    ));
-    assert!(unavailable(
-        store
-            .upsert_custom_domain(CustomDomainRecord {
-                id: STATUS_DOMAIN.to_string(),
-                kind,
-                project_id: PROJECT.to_string(),
-                parent_id: STATUS_PAGE.to_string(),
-                full_domain: "forms.acme.test".to_string(),
-                cname_verification_token: "cname-token".to_string(),
-                is_cname_verified: true,
-                is_ssl_provisioned: true,
-                is_custom_certificate: false,
-                label_ids: Vec::new(),
-                certificate_status: String::new(),
-            })
-            .await
     ));
     assert!(unavailable(store.get_domain(APEX).await.map(|_| ())));
     assert!(unavailable(

@@ -27,12 +27,11 @@ use crate::state::{
 };
 use crate::DomainError;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use ou_db_pg::{list_order_spec, InteractionProps};
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::Row;
-use std::collections::HashMap;
 use std::time::Duration;
 use uuid::Uuid;
 

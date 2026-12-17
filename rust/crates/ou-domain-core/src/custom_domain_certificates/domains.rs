@@ -46,8 +46,8 @@ pub const DOMAIN_CHECK_CONCURRENCY: usize = 10;
 pub const KEYSET_BATCH_SIZE: i64 = 1_000;
 /// How often the sweeps run (their crons' `EVERY_FIFTEEN_MINUTE`).
 pub const CNAME_CHECK_RUN_INTERVAL_IN_MINUTES: u32 = 15;
-/// A renewal run renews at most this many certificates (`RENEW_MAX_PER_RUN`), a dashboards' or
-/// a forms' one fewer ([`renew_max_per_run`])...
+/// A run renews at most this many of the status pages' certificates (`RENEW_MAX_PER_RUN`), and
+/// fewer of the dashboards' and the forms' ([`renew_max_per_run`])...
 pub const RENEW_MAX_PER_RUN: usize = 10;
 /// ...at most this many at a time (`RENEW_CONCURRENCY`).
 pub const RENEW_CONCURRENCY: usize = 5;
