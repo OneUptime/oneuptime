@@ -410,6 +410,9 @@ mod tests {
         tables.extend(wave4_defaults_and_checks::WAVE4_HOOK_TABLES);
         tables.extend(resource_defaults::SUBSCRIBER_NOTIFICATION_HOOK_TABLES);
         tables.extend(owner_feeds::owner_hook_tables());
+        for kind in &team_owned_rules::TEAM_OWNED_RULE_KINDS {
+            tables.extend([kind.table, kind.owning_team_table]);
+        }
         tables.sort_unstable();
         tables.dedup();
         assert_eq!(registry.table_names(), tables);
