@@ -25,14 +25,15 @@ use ou_admin::status_health::InstallationHealthLevel;
 use ou_config::EnvSource;
 use ou_db_pg::{CreateBy, DbError, InteractionProps, PgRow, PgService};
 use ou_http_kit::{
-    classify_ip, is_forbidden_hostname, parse_retry_after, sign_oneuptime_webhook,
-    trusting_process_roots, AddressTier, PinnedDnsResolver, SsrfError, SsrfPolicy,
-    WEBHOOK_PRIVATE_NETWORK_HINT,
+    classify_ip, is_forbidden_hostname, is_private_hostname, parse_retry_after,
+    sign_oneuptime_webhook, trusting_process_roots, AddressTier, PinnedDnsResolver, SsrfError,
+    SsrfPolicy, WEBHOOK_PRIVATE_NETWORK_HINT,
 };
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_notifications::custom_channel::ssrf_policy_from_webhook_env;
 use ou_notifications::slack::{markdown_to_slack_mrkdwn, SlackClient, SlackError};
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsError};
+use ou_notifications::webhook_address::{mask_webhook_address, mask_webhook_address_in};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{redirect, Client};
 use serde_json::{json, Map, Value};
@@ -240,7 +241,7 @@ impl fmt::Debug for ServerAlertDestination {
             .field("id", &self.id)
             .field("kind", &self.kind)
             .field("name", &self.name)
-            .field("url", &mask_address(&self.url))
+            .field("url", &mask_webhook_address(&self.url))
             .finish_non_exhaustive()
     }
 }
@@ -351,10 +352,6 @@ pub fn read_destinations(value: Option<&Value>) -> Vec<ServerAlertDestination> {
     destinations
 }
 
-/// The key a server with no `ENCRYPTION_SECRET` encrypts with (Node's
-/// `EncryptionSecret`).
-const DEFAULT_ENCRYPTION_SECRET: &str = "secret";
-
 /// The destinations `GlobalConfig."serverAlertDestinations"` keeps: the
 /// column is encrypted with the server's encryption secret (or the one it
 /// had before); a list written before it was is read as it is.
@@ -365,9 +362,7 @@ pub fn read_stored_destinations(raw: Option<&str>, env: &EnvSource) -> Vec<Serve
     if raw.starts_with('[') {
         return read_destinations(Some(&Value::String(raw.to_string())));
     }
-    let secret = env
-        .encryption_secret()
-        .unwrap_or_else(|| DEFAULT_ENCRYPTION_SECRET.to_string());
+    let secret = env.encryption_secret_or_default();
     let previous = env.previous_encryption_secret();
     match ou_crypto::decrypt_with_rotation(raw, &secret, previous.as_deref()) {
         Ok(plain) => read_destinations(Some(&Value::String(plain))),
@@ -975,74 +970,6 @@ pub fn chat_markdown(title: &str, events: &[DestinationEvent], health_url: &str)
 // Posting to a destination
 // ============================================================================
 
-/// An address as a log keeps it (`WebhookAddressMask.mask`): its scheme,
-/// host and port, and "/•••" when anything else was left out - a user and
-/// password, a path, a query or a fragment, where a webhook's address
-/// carries its secret. Anything else is the mask alone; nothing is nothing.
-pub fn mask_address(address: &str) -> String {
-    const MASK: &str = "•••";
-    let text = address.trim();
-    if text.is_empty() {
-        return String::new();
-    }
-    let Some((scheme, rest)) = text.split_once(':') else {
-        return MASK.to_string();
-    };
-    let scheme = scheme.to_ascii_lowercase();
-    let default_port: u16 = match scheme.as_str() {
-        "http" => 80,
-        "https" => 443,
-        _ => return MASK.to_string(),
-    };
-    // The authority follows any slashes, and ends where the path, the query
-    // or the fragment starts.
-    let rest = rest.trim_start_matches(['/', '\\']);
-    let (authority, tail) = rest.split_at(rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len()));
-    let (user_info, host_and_port) = authority.rsplit_once('@').unwrap_or(("", authority));
-    let (host, port) = host_and_port.split_once(':').unwrap_or((host_and_port, ""));
-    let port = if port.is_empty() {
-        Some(default_port)
-    } else if port.bytes().all(|b| b.is_ascii_digit()) {
-        port.parse::<u16>().ok()
-    } else {
-        None
-    };
-    let is_readable_host = !host.is_empty()
-        && host
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=".contains(&b));
-    let (true, Some(port)) = (is_readable_host, port) else {
-        return MASK.to_string();
-    };
-    let host = host.to_ascii_lowercase();
-    let origin = if port == default_port {
-        format!("{scheme}://{host}")
-    } else {
-        format!("{scheme}://{host}:{port}")
-    };
-    let (path, after_path) = tail.split_at(tail.find(['?', '#']).unwrap_or(tail.len()));
-    let (before_fragment, fragment) = after_path.split_once('#').unwrap_or((after_path, ""));
-    let query = before_fragment.strip_prefix('?').unwrap_or(before_fragment);
-    let has_more = !user_info.is_empty()
-        || !matches!(path, "" | "/" | "\\")
-        || !query.is_empty()
-        || !fragment.is_empty();
-    if has_more {
-        format!("{origin}/{MASK}")
-    } else {
-        origin
-    }
-}
-
-/// `text` with the address masked wherever it says it (`WebhookAddressMask.maskIn`).
-fn mask_in(text: &str, address: &str) -> String {
-    let raw = address.trim();
-    if text.is_empty() || raw.is_empty() {
-        return text.to_string();
-    }
-    text.replace(raw, &mask_address(raw))
-}
-
 /// What a post came to (`ServerAlertDestinationPostResult`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PostResult {
@@ -1061,7 +988,12 @@ impl PostResult {
         Self {
             took: false,
             status_code,
-            said: Some(mask_in(said, url).chars().take(SAID_MAX_LENGTH).collect()),
+            said: Some(
+                mask_webhook_address_in(said, url)
+                    .chars()
+                    .take(SAID_MAX_LENGTH)
+                    .collect(),
+            ),
             data: None,
         }
     }
@@ -1179,6 +1111,13 @@ impl DestinationPoster {
             Some(Host::Domain(domain)) if is_forbidden_hostname(domain) => {
                 (Some(AddressTier::Forbidden), Vec::new())
             }
+            Some(Host::Domain(domain))
+                if !self.policy.allow_private_networks
+                    && !self.policy.allowlist.iter().any(|e| e.matches_host(domain))
+                    && is_private_hostname(domain) =>
+            {
+                (Some(AddressTier::Private), Vec::new())
+            }
             Some(Host::Domain(domain)) => {
                 let mut ips: Vec<IpAddr> = Vec::new();
                 if let Ok(addresses) = tokio::net::lookup_host((domain, port)).await {
@@ -1295,7 +1234,7 @@ impl DestinationPoster {
                     }
                     tracing::warn!(
                         "An alert destination at {} could not be reached.",
-                        mask_address(url)
+                        mask_webhook_address(url)
                     );
                     return PostResult::not_taken(&request_error(&err), url, 0);
                 }
@@ -1328,7 +1267,7 @@ impl DestinationPoster {
             }
             tracing::warn!(
                 "An alert destination at {} answered {status_code}.",
-                mask_address(url)
+                mask_webhook_address(url)
             );
             let message = read_answer(response)
                 .await
@@ -1680,7 +1619,9 @@ impl ServerAlertDestinationSender {
         // A channel's address is its credential: never said back.
         Taken {
             took: taken.took,
-            said: taken.said.map(|said| mask_in(&said, &destination.url)),
+            said: taken
+                .said
+                .map(|said| mask_webhook_address_in(&said, &destination.url)),
         }
     }
 
@@ -2590,27 +2531,6 @@ mod tests {
             "{description}"
         );
         Ok(())
-    }
-
-    #[test]
-    fn an_address_is_masked_to_its_origin() {
-        assert_eq!(mask_address(""), "");
-        assert_eq!(
-            mask_address("https://hooks.example.com"),
-            "https://hooks.example.com"
-        );
-        assert_eq!(
-            mask_address("https://hooks.example.com/secret?x=1"),
-            "https://hooks.example.com/•••"
-        );
-        assert_eq!(mask_address("ftp://x"), "•••");
-        assert_eq!(
-            mask_in(
-                "Could not reach https://hooks.example.com/secret now",
-                "https://hooks.example.com/secret"
-            ),
-            "Could not reach https://hooks.example.com/••• now"
-        );
     }
 
     #[test]

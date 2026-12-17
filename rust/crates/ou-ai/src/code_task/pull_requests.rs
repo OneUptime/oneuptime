@@ -45,7 +45,11 @@ pub(crate) async fn outcome_stats(
     answer(result, &props)
 }
 
-async fn stats(state: &CodeTaskApiState, props: &InteractionProps) -> Result<Value, DbError> {
+/// The figures of `getOutcomeStats` for the caller's project, as the caller may read them.
+pub(crate) async fn stats(
+    state: &CodeTaskApiState,
+    props: &InteractionProps,
+) -> Result<Value, DbError> {
     let project_id = props
         .normalized_tenant_id()
         .and_then(|tenant| Uuid::parse_str(&tenant).ok())

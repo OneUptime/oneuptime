@@ -13,8 +13,8 @@ use uuid::Uuid;
 
 use crate::llm::LLMProviderConfig;
 use crate::pipelines::{
-    CodeFixTaskRecord, ExternalMcpServerEntry, GlobalLlmEntry, InvestigationRecord,
-    RemediationHandoff, SecurityCaseAiRecord,
+    CodeFixTaskRecord, GlobalLlmEntry, InvestigationRecord, RemediationHandoff,
+    SecurityCaseAiRecord,
 };
 use crate::store::pipelines::{
     truncate_chars, AiAgentRecord, AiInsightAction, AiInsightHighlightRow, AiInsightRecord,
@@ -22,9 +22,9 @@ use crate::store::pipelines::{
     ApprovalDecisionInput, ApprovalDecisionRecord, AutoRemediationDecisionRecord,
     AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate, BeginInvestigationInput,
     CodeFixAgentSource, CodeFixClaimer, CodeFixExceptionDetails, CodeFixRepositoryRecord,
-    CompleteInvestigationInput, ConversationMessageRecord, ConversationRecord,
+    CodeFixRunEnd, CompleteInvestigationInput, ConversationMessageRecord, ConversationRecord,
     CreateConversationMessageInput, PullRequestRecord, SecurityCaseAiActionRecord,
-    SecurityCaseEvidenceRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
+    SecurityCaseEvidenceRecord, UpsertConversationInput,
 };
 
 #[derive(Debug, Default)]
@@ -54,7 +54,6 @@ struct MemoryPipelineTables {
     security_case_evidence: HashMap<String, Vec<SecurityCaseEvidenceRecord>>,
     security_case_actions: HashMap<String, SecurityCaseAiActionRecord>,
     global_llms: Vec<GlobalLlmEntry>,
-    external_mcp_servers: HashMap<String, (Option<String>, ExternalMcpServerEntry)>,
 }
 
 /// In-memory persistence backend for `ou_ai::pipelines` (default for tests).
@@ -1233,77 +1232,53 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
         Ok(claimed)
     }
 
-    async fn update_code_fix_task_status(
+    async fn finish_code_fix_run(
         &self,
-        task_id: &str,
-        status: &str,
-    ) -> Result<Option<CodeFixTaskRecord>, DbError> {
-        self.update_code_fix_task_outcome(task_id, status, None, &[])
-            .await
-    }
-
-    async fn update_code_fix_task_outcome(
-        &self,
-        task_id: &str,
-        status: &str,
-        status_message: Option<&str>,
-        pull_request_urls: &[String],
-    ) -> Result<Option<CodeFixTaskRecord>, DbError> {
+        run_id: &str,
+        end: &CodeFixRunEnd,
+    ) -> Result<bool, DbError> {
         let mut tables = self.tables.write();
-        let Some(task) = tables.code_fix_tasks.get_mut(task_id) else {
-            return Ok(None);
+        let Some(run) = tables
+            .runs
+            .get_mut(run_id)
+            .filter(|run| run.status == "Running")
+        else {
+            return Ok(false);
         };
-        let effective_run_status = if status.eq_ignore_ascii_case("InProgress") {
-            "Running"
-        } else {
-            status
-        };
-        task.status = status.to_string();
-        if let Some(first_url) = pull_request_urls.first() {
-            task.pull_request_url = Some(first_url.clone());
+        let now = Utc::now();
+        run.status = end.status.clone();
+        run.completed_at = Some(now);
+        run.last_heartbeat_at = Some(now);
+        run.updated_at = now;
+        if let Some(message) = &end.error_message {
+            run.error_message = Some(truncate_chars(message, 500));
         }
-        let cloned = task.clone();
-        if let Some(run) = tables.runs.get_mut(task_id) {
-            run.status = effective_run_status.to_string();
-            let now = Utc::now();
-            run.last_heartbeat_at = Some(now);
-            if matches!(
-                effective_run_status,
-                "Completed" | "NoFixFound" | "Error" | "Failed" | "Cancelled"
-            ) {
-                run.completed_at = Some(now);
-            }
-            if let Some(msg) = status_message.filter(|m| !m.trim().is_empty()) {
-                if matches!(effective_run_status, "Error" | "Failed") {
-                    run.error_message = Some(truncate_chars(msg, 500));
-                }
-                let mut outcome = run
-                    .task_outcome
-                    .clone()
-                    .and_then(|v| v.as_object().cloned())
-                    .unwrap_or_default();
-                outcome.insert("statusMessage".to_string(), json!(msg));
-                if !pull_request_urls.is_empty() {
-                    outcome.insert("pullRequestUrls".to_string(), json!(pull_request_urls));
-                }
-                run.task_outcome = Some(Value::Object(outcome));
-            } else if !pull_request_urls.is_empty() {
-                let mut outcome = run
-                    .task_outcome
-                    .clone()
-                    .and_then(|v| v.as_object().cloned())
-                    .unwrap_or_default();
-                outcome.insert("pullRequestUrls".to_string(), json!(pull_request_urls));
-                run.task_outcome = Some(Value::Object(outcome));
-            }
-            run.updated_at = now;
+        if let Some(context) = &end.task_context {
+            run.task_context = Some(context.clone());
         }
-        Ok(Some(cloned))
+        if let Some(read) = &end.outcome {
+            let mut outcome = run
+                .task_outcome
+                .take()
+                .and_then(|stored| stored.as_object().cloned())
+                .unwrap_or_default();
+            outcome.extend(read.outcome.as_object().cloned().unwrap_or_default());
+            run.task_outcome = Some(Value::Object(outcome));
+            run.needs_user_input = read.needs_input && end.status == "Completed";
+        }
+        if let Some(task) = tables.code_fix_tasks.get_mut(run_id) {
+            task.status = end.status.clone();
+        }
+        Ok(true)
     }
 
     async fn touch_run_heartbeat(&self, run_id: &str, at: DateTime<Utc>) -> Result<bool, DbError> {
         let mut tables = self.tables.write();
-        if let Some(run) = tables.runs.get_mut(run_id) {
+        if let Some(run) = tables
+            .runs
+            .get_mut(run_id)
+            .filter(|run| run.status == "Running")
+        {
             run.last_heartbeat_at = Some(at);
             run.updated_at = at;
             return Ok(true);
@@ -1817,73 +1792,6 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
         _project_id: Option<&str>,
     ) -> Result<Vec<GlobalLlmEntry>, DbError> {
         Ok(self.tables.read().global_llms.clone())
-    }
-
-    async fn upsert_external_mcp_server(
-        &self,
-        input: UpsertExternalMcpServerInput,
-    ) -> Result<ExternalMcpServerEntry, DbError> {
-        let project_id = input
-            .project_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                DbError::BadData("projectId is required to upsert an ExternalMcpServer".to_string())
-            })?
-            .to_string();
-        let mut tables = self.tables.write();
-        let id = if let Some(existing_id) = input.id {
-            if let Some((owner_pid, _)) = tables.external_mcp_servers.get(&existing_id) {
-                let owns = owner_pid
-                    .as_deref()
-                    .is_some_and(|pid| pid.eq_ignore_ascii_case(&project_id));
-                if !owns {
-                    return Err(DbError::Forbidden(
-                        "You are not authorized to modify this ExternalMcpServer.".to_string(),
-                    ));
-                }
-            }
-            existing_id
-        } else {
-            Uuid::new_v4().to_string()
-        };
-        let entry = ExternalMcpServerEntry {
-            id: id.clone(),
-            name: truncate_chars(&input.name, 100),
-            url: input.url,
-            discovered_tools: input.discovered_tools,
-        };
-        tables
-            .external_mcp_servers
-            .insert(id, (Some(project_id), entry.clone()));
-        Ok(entry)
-    }
-
-    async fn get_external_mcp_server(
-        &self,
-        server_id: &str,
-    ) -> Result<Option<ExternalMcpServerEntry>, DbError> {
-        Ok(self
-            .tables
-            .read()
-            .external_mcp_servers
-            .get(server_id)
-            .map(|(_, entry)| entry.clone()))
-    }
-
-    async fn list_external_mcp_servers(
-        &self,
-        project_id: &str,
-    ) -> Result<Vec<ExternalMcpServerEntry>, DbError> {
-        Ok(self
-            .tables
-            .read()
-            .external_mcp_servers
-            .values()
-            .filter(|(pid, _)| pid.as_deref() == Some(project_id))
-            .map(|(_, entry)| entry.clone())
-            .collect())
     }
 }
 

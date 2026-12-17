@@ -7,10 +7,10 @@
 //! for it named in its finding rather than as failures of their own.
 //!
 //! What a bundled probe's log says of a receiver port another program holds
-//! (ProbeReceiverPorts.js) is said in the fix. The Node app's datastore-wait
-//! and migration-progress lines (DatastoreWaitLine.js, MigrationProgress.js)
-//! and its heap limit (`heapOutOfMemoryHint`) are not read: the Rust services
-//! print none of them.
+//! (ProbeReceiverPorts.js) is said in the fix. The app's datastore-wait and
+//! migration-progress lines (DatastoreWaitLine.js, MigrationProgress.js) are
+//! not read yet, though the server prints both (#14924); nor is its heap limit
+//! (`heapOutOfMemoryHint`), which the Rust services do not print.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;

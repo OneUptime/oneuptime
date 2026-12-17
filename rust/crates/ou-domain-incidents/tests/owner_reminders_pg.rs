@@ -7,12 +7,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
-use ou_db_pg::workspace_messaging::{
-    ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelsCreated,
-    WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageOfMany,
-    WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
-    WorkspaceUpdateKind,
-};
+use ou_db_pg::testing::RecordedChannels;
+use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceMessaging, WorkspaceUpdateKind};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -83,76 +79,7 @@ impl MailTransports for ToMailbox {
     }
 }
 
-/// The messages posted to records' channels.
-#[derive(Debug, Default)]
-struct Channels {
-    posted: Mutex<Vec<WorkspaceMessage>>,
-}
-
-impl Channels {
-    fn posted(&self) -> Vec<WorkspaceMessage> {
-        self.posted.lock().clone()
-    }
-}
-
-#[async_trait]
-impl WorkspaceMessaging for Channels {
-    async fn open_record_channels(
-        &self,
-        _record: &WorkspaceRecord,
-        _name: &WorkspaceChannelNameSource,
-        _is_private: bool,
-    ) -> WorkspaceChannelsCreated {
-        WorkspaceChannelsCreated::default()
-    }
-
-    async fn open_channels_for_rules_that_now_match(
-        &self,
-        _record: &WorkspaceRecord,
-    ) -> Vec<WorkspaceRecordChannel> {
-        Vec::new()
-    }
-
-    async fn note_members_not_added(
-        &self,
-        _record: &WorkspaceRecord,
-        _members: &[ChannelMembersNotAdded],
-    ) {
-    }
-
-    async fn post_message(&self, message: &WorkspaceMessage) -> Vec<WorkspacePostedMessage> {
-        self.posted.lock().push(message.clone());
-        Vec::new()
-    }
-
-    async fn post_messages_together(&self, _messages: &[WorkspaceMessageOfMany]) {}
-
-    async fn invite_users(
-        &self,
-        _record: &WorkspaceRecord,
-        _user_ids: &[String],
-        _reason: WorkspaceInviteReason,
-    ) {
-    }
-
-    async fn invite_teams(&self, _record: &WorkspaceRecord, _team_ids: &[String]) {}
-
-    async fn archive_record_channels(&self, _record: &WorkspaceRecord, _markdown: &str) {}
-
-    async fn refresh_channel_topic(&self, _record: &WorkspaceRecord) {}
-
-    async fn refresh_announcement_card(&self, _record: &WorkspaceRecord) {}
-
-    fn refresh_on_call_policy_run_message(&self, _execution_log_id: &str) {}
-
-    async fn post_playbook_approval(&self, _approval: &PlaybookApproval) -> usize {
-        0
-    }
-
-    async fn refresh_playbook_approvals(&self, _project_id: &str, _run_id: &str) {}
-}
-
-fn deps(pool: &PgPool, mailbox: &Arc<Mailbox>, channels: &Arc<Channels>) -> ExecutorDeps {
+fn deps(pool: &PgPool, mailbox: &Arc<Mailbox>, channels: &Arc<RecordedChannels>) -> ExecutorDeps {
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig::default(),
@@ -522,7 +449,7 @@ async fn an_incident_reminder_tells_its_owner_writes_its_card_and_posts_it_as_th
     .await?;
 
     let mailbox = Arc::new(Mailbox::default());
-    let channels = Arc::new(Channels::default());
+    let channels = Arc::new(RecordedChannels::default());
     let deps = deps(&pool, &mailbox, &channels);
     let link = format!("https://app.example.com/dashboard/{project_id}/incidents/{incident}");
 
@@ -744,7 +671,7 @@ async fn alert_and_maintenance_reminders_tell_their_owners_and_post_their_cards(
     .execute(&pool)
     .await?;
     let mailbox = Arc::new(Mailbox::default());
-    let channels = Arc::new(Channels::default());
+    let channels = Arc::new(RecordedChannels::default());
     let deps = deps(&pool, &mailbox, &channels);
 
     // An alert, owned by Ana.

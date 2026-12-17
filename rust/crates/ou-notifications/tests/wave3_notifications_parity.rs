@@ -27,7 +27,8 @@ use hmac::{Hmac, Mac};
 use md5::{Digest as _, Md5};
 use ou_cache::{CacheBackend, CacheError, LocalCacheBackend};
 use ou_db_pg::{
-    InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
+    DbError, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
@@ -826,16 +827,41 @@ async fn wave3_model_hooks_validate_hotline_workspace_and_incoming_call_numbers(
     let props = InteractionProps::root();
 
     // 1. UserIncomingCallNumberHooks forces isVerified = false and generates 6-digit code for non-root callers
-    let member_props = InteractionProps {
-        user_id: Some(user_id.to_string()),
-        tenant_id: Some(project_id.to_string()),
-        ..InteractionProps::default()
-    };
+    // A signed-in member of the project, as a request of theirs carries them: what everyone
+    // signed in holds (`CurrentUser`), and a role in the project.
+    let mut member_props =
+        InteractionProps::for_user(user_id.to_string(), Some(project_id.to_string()));
+    member_props.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: vec![project_id.to_string()],
+        global_permissions: vec!["CurrentUser".to_owned(), "User".to_owned()],
+    });
+    member_props.user_tenant_access_permission.insert(
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectMember")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
     let mut num_row = PgRow::new();
     num_row.insert("projectId".to_owned(), json!(project_id.to_string()));
     num_row.insert("userId".to_owned(), json!(user_id.to_string()));
     num_row.insert("phone".to_owned(), json!("+14155550101"));
-    num_row.insert("isVerified".to_owned(), json!(true));
+    // Whether a number is verified is the server's to say: a member's create that says it is
+    // refused.
+    let mut claimed = num_row.clone();
+    claimed.insert("isVerified".to_owned(), json!(true));
+    let refused = service
+        .create(
+            table_desc(USER_INCOMING_CALL_NUMBER_TABLE)?,
+            claimed,
+            &member_props,
+            vec![],
+        )
+        .await;
+    assert!(
+        matches!(&refused, Err(DbError::BadData(why)) if why.contains("isVerified")),
+        "{refused:?}"
+    );
     let created_num = service
         .create(
             table_desc(USER_INCOMING_CALL_NUMBER_TABLE)?,

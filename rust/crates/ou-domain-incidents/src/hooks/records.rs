@@ -8,6 +8,7 @@
 //! and policies' real pages, its status-page scope updates, and the state each row its timeline
 //! gains (or loses on delete) moves it to.
 
+use super::episode_roles;
 use super::feeds::{self, FeedRecordKind};
 use super::incident_templates::{
     readable_status_pages, status_pages_of_readable_templates, unreadable_status_pages_message,
@@ -18,7 +19,9 @@ use super::{
     now_text, object, project_of, read, refuse, table, IncidentsHookDeps,
 };
 use crate::escalation::TriggeredRecordKind;
-use crate::grouping::group_record_in_postgres_with_options;
+use crate::grouping::{
+    group_record_in_postgres_with_options, GroupingOutcome, GROUPING_RULE_ADDITIONS_KEY,
+};
 use crate::monitor_pause::apply_monitors_on_incident_create;
 use crate::record_on_call::{
     on_record_state_changed, reevaluate_waiting_runs_on_record_change,
@@ -46,7 +49,7 @@ use ou_db_pg::{
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PostgresErrorTranslator,
     UpdateBy,
 };
-use ou_model_hooks::feed::{BLUE_500, RED_500};
+use ou_model_hooks::feed::{BLUE_500, GREEN_500, RED_500};
 use ou_model_hooks::js;
 use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
 use ou_model_hooks::service_references::check_create_for_table;
@@ -1122,6 +1125,7 @@ impl ModelHooks for RecordHooks {
                         "On-call policy scheduling failed in IncidentService.onCreateSuccess",
                     );
                     let grouped = group_record_in_postgres_with_options(
+                        ctx.service,
                         pool,
                         effective_secret,
                         EpisodeKind::Incident,
@@ -1129,11 +1133,25 @@ impl ModelHooks for RecordHooks {
                         rec_uuid,
                     )
                     .await;
-                    or_logged(
-                        grouped.map(|_| ()),
-                        (),
+                    let outcome = or_logged(
+                        grouped.map(|(outcome, _)| Some(outcome)),
+                        None,
                         "Episode grouping failed in IncidentService.onCreateSuccess",
                     );
+                    if let Some(GroupingOutcome::CreatedEpisode {
+                        episode_id,
+                        rule_id,
+                        ..
+                    }) = outcome
+                    {
+                        episode_roles::give_grouping_rule_roles(
+                            ctx,
+                            &project_id,
+                            &episode_id,
+                            &rule_id,
+                        )
+                        .await;
+                    }
                     or_logged(
                         apply_runbook_rules(pool, RuleRecordKind::Incident, proj_uuid, rec_uuid)
                             .await,
@@ -1143,6 +1161,7 @@ impl ModelHooks for RecordHooks {
                 }
                 Record::Alert => {
                     let grouped = group_record_in_postgres_with_options(
+                        ctx.service,
                         pool,
                         effective_secret,
                         EpisodeKind::Alert,
@@ -3500,6 +3519,8 @@ impl ModelHooks for EpisodeHooks {
             .await;
         }
 
+        write_grouping_rule_entry(ctx, self.episode, &project_id, &record_id, create_by).await;
+
         if let (Some(pool), Ok(proj_uuid), Ok(rec_uuid)) = (
             self.postgres.as_ref(),
             Uuid::parse_str(&project_id),
@@ -3740,6 +3761,85 @@ impl ModelHooks for EpisodeHooks {
 }
 
 /// Inserts an episode's initial state timeline row unless its timeline already holds that state.
+/// The "Episode Created by grouping rule" entry a grouping rule hands over with the episode it
+/// opens, written once (`GroupingRuleEpisodeAdditions.applyToIncidentEpisode` and
+/// `applyToAlertEpisode`). Only OneUptime's own create hands one over.
+async fn write_grouping_rule_entry(
+    ctx: HookContext<'_>,
+    episode: EpisodeRecord,
+    project_id: &str,
+    episode_id: &str,
+    create_by: &CreateBy,
+) {
+    if !create_by.props.is_root {
+        return;
+    }
+    let entry = create_by
+        .misc_data_props
+        .get(GROUPING_RULE_ADDITIONS_KEY)
+        .and_then(|additions| additions.get("createdEntry"));
+    let text = |key: &str| {
+        entry
+            .and_then(|entry| entry.get(key))
+            .and_then(Value::as_str)
+    };
+    let (Some(feed_info), Some(more_info)) = (
+        text("feedInfoInMarkdown").filter(|text| !text.is_empty()),
+        text("moreInformationInMarkdown"),
+    ) else {
+        return;
+    };
+    let (feed_table, episode_column, type_column, feed_kind) = match episode {
+        EpisodeRecord::Incident => (
+            "IncidentEpisodeFeed",
+            "incidentEpisodeId",
+            "incidentEpisodeFeedEventType",
+            FeedRecordKind::IncidentEpisode,
+        ),
+        EpisodeRecord::Alert => (
+            "AlertEpisodeFeed",
+            "alertEpisodeId",
+            "alertEpisodeFeedEventType",
+            FeedRecordKind::AlertEpisode,
+        ),
+    };
+    let written = find_rows(
+        ctx,
+        feed_table,
+        object([
+            (episode_column, json!(episode_id)),
+            (type_column, json!("EpisodeCreated")),
+            ("feedInfoInMarkdown", json!(feed_info)),
+        ]),
+        columns(&["_id"]),
+        None,
+        1,
+    )
+    .await;
+    match written {
+        Ok(rows) if rows.is_empty() => {
+            feeds::write_feed_entry(
+                ctx.service,
+                feed_kind,
+                project_id,
+                episode_id,
+                "EpisodeCreated",
+                feed_info,
+                Some(more_info.to_string()),
+                Some(GREEN_500.to_string()),
+                &create_by.props,
+            )
+            .await;
+        }
+        Ok(_) => {}
+        Err(error) => tracing::error!(
+            episode_id,
+            error = %error,
+            "Error creating episode feed for episode creation"
+        ),
+    }
+}
+
 async fn episode_first_state(
     ctx: HookContext<'_>,
     episode: EpisodeRecord,

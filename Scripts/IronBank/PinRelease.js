@@ -35,8 +35,8 @@
  * are not pinned to that release as Docker Hub has it: the Iron Bank Preflight
  * workflow runs it on pull requests, so a hand edit cannot leave a digest or a
  * commit that is not the release's. --dir points it at another copy of the
- * project. Other resources a manifest lists (the probe's ODBC driver) are not
- * the release's, and stay as they are.
+ * project. Other resources a manifest lists (none does today) are not the
+ * release's, and stay as they are.
  *
  * Every value is found by a pattern that must match exactly once, so a file
  * whose layout drifted fails here instead of keeping the old release in one

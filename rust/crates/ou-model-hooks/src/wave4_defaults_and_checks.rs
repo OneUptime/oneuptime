@@ -803,18 +803,80 @@ struct RecordingRuleHooks;
 impl ModelHooks for RecordingRuleHooks {
     async fn on_before_create(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         if is_missing_str(create_by.data.get("outputMetricName")) {
             let name = extract_str(create_by.data.get("name")).unwrap_or_default();
+            let project_id = create_by
+                .data
+                .get("projectId")
+                .and_then(relation_id::read)
+                .or_else(|| create_by.props.normalized_tenant_id());
+            let taken = recording_rule_output_names(ctx, project_id).await?;
             create_by.data.insert(
                 "outputMetricName".to_string(),
-                Value::String(snake_case_metric_name(&name, 100)),
+                Value::String(unused_output_metric_name(&name, &taken)),
             );
         }
         Ok(OnCreate::new(create_by))
     }
+}
+
+/// `RECORDING_RULE_OUTPUT_METRIC_NAME_MAX_LENGTH`.
+const RECORDING_RULE_OUTPUT_NAME_LENGTH: usize = 64;
+
+/// The metric a rule named `rule_name` writes when it names none (`generateOutputMetricName`):
+/// its name's, or the first of `name_2`, `name_3`... no other rule of the project writes. Two
+/// rules writing one metric would mix their data.
+fn unused_output_metric_name(rule_name: &str, taken: &HashSet<String>) -> String {
+    let made = snake_case_metric_name(rule_name, RECORDING_RULE_OUTPUT_NAME_LENGTH);
+    if !taken.contains(&made) {
+        return made;
+    }
+    let mut number = 2usize;
+    loop {
+        let suffix = format!("_{number}");
+        let start: String = made
+            .chars()
+            .take(RECORDING_RULE_OUTPUT_NAME_LENGTH - suffix.len())
+            .collect();
+        let candidate = format!("{}{suffix}", start.trim_end_matches('_'));
+        if !taken.contains(&candidate) {
+            return candidate;
+        }
+        number += 1;
+    }
+}
+
+/// Every metric the project's metric, log and trace recording rules write
+/// (`getOutputMetricNamesInProject`), read as OneUptime: a made name must not be one of a rule its
+/// creator may not see.
+async fn recording_rule_output_names(
+    ctx: HookContext<'_>,
+    project_id: Option<String>,
+) -> Result<HashSet<String>, DbError> {
+    let mut names = HashSet::new();
+    let Some(project_id) = project_id else {
+        return Ok(names);
+    };
+    let mut root = InteractionProps::root();
+    root.ignore_hooks = true;
+    let select = Map::from_iter([("outputMetricName".to_string(), Value::Bool(true))]);
+    for table in RECORDING_RULE_TABLES.iter().copied().filter_map(find_table) {
+        let query = Map::from_iter([("projectId".to_string(), Value::String(project_id.clone()))]);
+        let found = ctx
+            .service
+            .find_by(table, query, Some(&select), None, 0, 10_000, &root, false)
+            .await?;
+        names.extend(
+            found
+                .rows
+                .iter()
+                .filter_map(|row| extract_str(row.get("outputMetricName"))),
+        );
+    }
+    Ok(names)
 }
 
 #[derive(Debug, Default)]

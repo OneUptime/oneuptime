@@ -1113,6 +1113,19 @@ async fn the_health_routes_answer_what_their_pages_parse() -> TestResult {
     let (status, unknown) = send(&app, "GET", "/queues/worker/failed-jobs", &[admin], None).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(unknown["error"], "Unknown queue: worker");
+    // The failed jobs cannot be read while their counts can: an error, not an empty list.
+    sqlx::query(
+        r#"ALTER TABLE "ou_job_dead_letters" RENAME COLUMN "last_error" TO "last_error_gone""#,
+    )
+    .execute(&pool)
+    .await?;
+    let (status, _) = send(&app, "GET", "/queues/Worker/failed-jobs", &[admin], None).await?;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    sqlx::query(
+        r#"ALTER TABLE "ou_job_dead_letters" RENAME COLUMN "last_error_gone" TO "last_error""#,
+    )
+    .execute(&pool)
+    .await?;
 
     let (_, cluster) = send(&app, "GET", "/clickhouse-cluster", &[admin], None).await?;
     assert_eq!(cluster["connected"], true);

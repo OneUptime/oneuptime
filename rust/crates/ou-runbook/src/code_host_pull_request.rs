@@ -18,12 +18,12 @@ use std::sync::Arc;
 use ou_code_host::hosts::address::{encode_path, trim_trailing_slashes};
 use ou_code_host::hosts::forgejo::ForgejoApi;
 use ou_code_host::hosts::gitlab::GitLabApi;
-use ou_code_host::hosts::http::{CodeHostHttpErrorKind, CodeHostTransport, GuardedTransport};
+use ou_code_host::hosts::http::{CodeHostHttpErrorKind, CodeHostTransport};
 use ou_code_host::kind::CodeRepositoryType;
 use url::Url;
 
 use crate::code_agent::{CodeFixBackendClient, RecordPullRequestRequest, VerificationOutcome};
-use crate::code_fix_git::{CodeFixRepositoryToken, RunnerCodeHost};
+use crate::code_fix_git::CodeFixRepositoryToken;
 use crate::code_fix_log::CodeFixTaskLog;
 use crate::governance::SecretRedactor;
 
@@ -49,18 +49,6 @@ pub fn truncate_body(body: &str) -> String {
         "{}{BODY_TRUNCATION_NOTICE}",
         body.chars().take(kept).collect::<String>()
     )
-}
-
-/// The transport a Git server's API is called through, as Node's `GitHostGuard
-/// .getTransport` builds it: the egress guard, pinned addresses, no redirects. A global
-/// Runner reaches no private address - and no plain http - unless the server says it may
-/// for the repository; a project's own Runner may.
-pub fn guarded_transport(
-    code_host: &RunnerCodeHost,
-    is_global_runner: bool,
-) -> Arc<dyn CodeHostTransport> {
-    let may_reach_private_network = !is_global_runner || code_host.is_private_network_allowed;
-    Arc::new(GuardedTransport::new(!may_reach_private_network))
 }
 
 /// A merge or pull request the Runner opened (`PullRequestResult`).
@@ -185,6 +173,8 @@ pub struct RunnerPullRequestAsk<'a> {
 pub struct RunnerOpenedPullRequest {
     /// Its page, its secrets hidden.
     pub url: String,
+    /// Its number in the repository.
+    pub number: i64,
     /// Its record, when `record-pull-request` did not take it: it goes with the run's
     /// Completed status instead (Node's `unrecordedPullRequests`).
     pub unrecorded: Option<RecordPullRequestRequest>,
@@ -257,7 +247,11 @@ pub async fn open_and_record_on_code_host(
             Some(record)
         }
     };
-    Ok(RunnerOpenedPullRequest { url, unrecorded })
+    Ok(RunnerOpenedPullRequest {
+        url,
+        number: opened.number,
+        unrecorded,
+    })
 }
 
 /// Whose web pages a repository's address follows (`CodeHostWebFlavor`).
@@ -446,6 +440,9 @@ impl PushedBranch {
 mod tests {
     use super::*;
 
+    use crate::code_fix_git::RunnerCodeHost;
+    use crate::git_host_guard::GitHostGuard;
+
     fn token(kind: Option<(CodeRepositoryType, Option<&str>)>) -> CodeFixRepositoryToken {
         CodeFixRepositoryToken {
             token: "secret".to_string(),
@@ -548,19 +545,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_github_or_git_repository_opens_nothing_here() {
-        for code_host in [None, Some((CodeRepositoryType::Git, None))] {
-            let token = token(code_host);
-            let opened = open_on_code_host(
-                &token,
-                Arc::new(GuardedTransport::new(true)),
-                "fix",
-                "main",
-                "Fix",
-                "Body",
-            )
-            .await;
+    async fn a_github_or_git_repository_opens_nothing_here() -> Result<(), String> {
+        let git = token(Some((CodeRepositoryType::Git, None)));
+        let code_host = git.code_host.clone();
+        let guarded = code_host.map(|host| GitHostGuard::new(true).transport(&host));
+        for token in [token(None), git] {
+            let transport = guarded.clone().ok_or("a Git repository has a Git server")?;
+            let opened =
+                open_on_code_host(&token, Arc::new(transport), "fix", "main", "Fix", "Body").await;
             assert!(opened.is_err(), "{opened:?}");
         }
+        Ok(())
     }
 }
