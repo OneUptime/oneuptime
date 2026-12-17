@@ -1,0 +1,700 @@
+//! What Data Observability makes of the rows its statements return: a catalog's tables and
+//! columns, a check's numbers, a freshness column's newest time (Node's
+//! `Common/Utils/DataObservability/DatabaseAgent/DatabaseAgentRows.ts` and the workers' same
+//! reading in `TableHealthCollector`, `DataCheckResults`, at `9d77202ce4e`). Pure.
+
+use crate::check_types::{asset_kind, CUSTOM_SQL, MAX_SEGMENTS_PER_CHECK};
+use crate::js::{js_string_to_number, js_trim, utf16_prefix};
+use crate::statements::catalog_key;
+use crate::work::{
+    DatabaseAgentColumn, DatabaseAgentLineageEdge, DatabaseAgentTable,
+    DATABASE_AGENT_MAX_IDENTIFIER_LENGTH, DATABASE_AGENT_MAX_WARNINGS, VIEW_DEFINITION_SOURCE,
+};
+use chrono::{DateTime, SecondsFormat, Utc};
+use std::collections::{HashMap, HashSet};
+
+/// The longest column name kept.
+pub const MAX_COLUMN_NAME_LENGTH: usize = 256;
+/// The longest column type kept.
+pub const MAX_COLUMN_TYPE_LENGTH: usize = 128;
+/// The most columns one table keeps.
+pub const MAX_COLUMNS_PER_TABLE: usize = 1600;
+/// The segment a NULL segment value is reported as.
+pub const EMPTY_SEGMENT: &str = "(empty)";
+/// The longest segment kept.
+pub const MAX_SEGMENT_LENGTH: usize = 200;
+
+/// One cell of a row, as the drivers Node read with handed it over: what a reading needs to
+/// tell a number from a text from a time.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Cell {
+    /// SQL NULL.
+    Null,
+    /// A boolean.
+    Bool(bool),
+    /// A whole number that fits 64 bits.
+    Int(i64),
+    /// A whole number past `i64`.
+    UInt(u64),
+    /// A floating-point number.
+    Float(f64),
+    /// A decimal, as its text (PostgreSQL's NUMERIC, MySQL's DECIMAL).
+    Decimal(String),
+    /// Text.
+    Text(String),
+    /// A date and time, in UTC.
+    Time(DateTime<Utc>),
+    /// Bytes no text reads.
+    Bytes(Vec<u8>),
+}
+
+impl Cell {
+    /// The cell as text, as `String(value)` writes it; none for NULL.
+    pub fn as_text(&self) -> Option<String> {
+        match self {
+            Cell::Null => None,
+            Cell::Bool(value) => Some(value.to_string()),
+            Cell::Int(value) => Some(value.to_string()),
+            Cell::UInt(value) => Some(value.to_string()),
+            Cell::Float(value) => Some(crate::statements::js_number_text(*value)),
+            Cell::Decimal(text) | Cell::Text(text) => Some(text.clone()),
+            Cell::Time(at) => Some(at.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            Cell::Bytes(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+        }
+    }
+}
+
+/// One row: its cells by column name, in the order the statement selected them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Row {
+    /// The cells, in order.
+    pub cells: Vec<(String, Cell)>,
+}
+
+impl Row {
+    /// The cell named `name`, or NULL.
+    pub fn get(&self, name: &str) -> &Cell {
+        self.cells
+            .iter()
+            .find(|(column, _)| column == name)
+            .map_or(&Cell::Null, |(_, cell)| cell)
+    }
+
+    /// The cells in order (`Object.values(row)`).
+    pub fn values(&self) -> impl Iterator<Item = &Cell> {
+        self.cells.iter().map(|(_, cell)| cell)
+    }
+}
+
+/// `readNumber`: a finite number, from a number, a big number or a numeric text.
+pub fn read_number(cell: &Cell) -> Option<f64> {
+    let number = match cell {
+        Cell::Int(value) => *value as f64,
+        Cell::UInt(value) => *value as f64,
+        Cell::Float(value) => *value,
+        Cell::Decimal(text) | Cell::Text(text) if !js_trim(text).is_empty() => {
+            js_string_to_number(text)
+        }
+        _ => f64::NAN,
+    };
+    number.is_finite().then_some(number)
+}
+
+/// `readCount`: a whole, non-negative number, floored.
+pub fn read_count(cell: &Cell) -> Option<u64> {
+    let number = read_number(cell)?;
+    if number < 0.0 {
+        return None;
+    }
+    let floored = number.floor();
+    Some(if floored >= u64::MAX as f64 {
+        u64::MAX
+    } else {
+        floored as u64
+    })
+}
+
+/// `readSegment`: a segment's value as text, `(empty)` for none.
+pub fn read_segment(cell: &Cell) -> String {
+    let text = cell.as_text().unwrap_or_default();
+    let trimmed = js_trim(&text);
+    let text = if trimmed.is_empty() {
+        EMPTY_SEGMENT
+    } else {
+        trimmed
+    };
+    utf16_prefix(text, MAX_SEGMENT_LENGTH).to_string()
+}
+
+/// One value a check read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckValue {
+    /// The segment, for a segmented check.
+    pub segment: Option<String>,
+    /// The value.
+    pub value: f64,
+}
+
+/// `readCheckRows`: the values in the rows a check's statement returned.
+pub fn read_check_rows(check_type: &str, is_segmented: bool, rows: &[Row]) -> Vec<CheckValue> {
+    let rows = &rows[..rows.len().min(MAX_SEGMENTS_PER_CHECK)];
+    if check_type == CUSTOM_SQL {
+        if is_segmented {
+            return rows
+                .iter()
+                .filter_map(|row| {
+                    let cells: Vec<&Cell> = row.values().collect();
+                    let value = read_number(cells.get(1)?)?;
+                    Some(CheckValue {
+                        segment: Some(read_segment(cells.first().copied().unwrap_or(&Cell::Null))),
+                        value,
+                    })
+                })
+                .collect();
+        }
+        return rows
+            .first()
+            .and_then(|row| row.values().find_map(read_number))
+            .map(|value| {
+                vec![CheckValue {
+                    segment: None,
+                    value,
+                }]
+            })
+            .unwrap_or_default();
+    }
+    if is_segmented {
+        return rows
+            .iter()
+            .filter_map(|row| {
+                let value = read_number(row.get("value"))?;
+                Some(CheckValue {
+                    segment: Some(read_segment(row.get("segment"))),
+                    value,
+                })
+            })
+            .collect();
+    }
+    // A percentage of no rows is NULL: nothing to report, not 0.
+    rows.first()
+        .and_then(|row| read_number(row.get("value")))
+        .map(|value| {
+            vec![CheckValue {
+                segment: None,
+                value,
+            }]
+        })
+        .unwrap_or_default()
+}
+
+/// `readFreshnessAge`: how long ago a freshness column's newest value was, in whole seconds;
+/// none when it says nothing usable. A time in the future is the table changing just now.
+pub fn read_freshness_age(cell: &Cell, now: DateTime<Utc>) -> Option<u64> {
+    let time_ms = match cell {
+        Cell::Time(at) => at.timestamp_millis(),
+        Cell::Text(text) | Cell::Decimal(text) if !js_trim(text).is_empty() => js_date_parse(text)?,
+        _ => return None,
+    };
+    let seconds = (now.timestamp_millis() - time_ms).div_euclid(1000);
+    Some(u64::try_from(seconds.max(0)).unwrap_or(0))
+}
+
+/// `Date.parse` of the texts a database writes a time in: ISO 8601 and SQL's
+/// `YYYY-MM-DD HH:MM:SS[.fff]`, read as UTC when it names no zone.
+pub fn js_date_parse(text: &str) -> Option<i64> {
+    let text = js_trim(text);
+    if let Ok(at) = DateTime::parse_from_rfc3339(text) {
+        return Some(at.timestamp_millis());
+    }
+    for format in [
+        "%Y-%m-%d %H:%M:%S%.f%#z",
+        "%Y-%m-%dT%H:%M:%S%.f%#z",
+        "%Y-%m-%d %H:%M:%S%#z",
+    ] {
+        if let Ok(at) = DateTime::parse_from_str(text, format) {
+            return Some(at.timestamp_millis());
+        }
+    }
+    for format in [
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%d %H:%M",
+        "%Y-%m-%dT%H:%M",
+    ] {
+        if let Ok(at) = chrono::NaiveDateTime::parse_from_str(text, format) {
+            return Some(at.and_utc().timestamp_millis());
+        }
+    }
+    chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d")
+        .ok()
+        .and_then(|date| date.and_hms_opt(0, 0, 0))
+        .map(|at| at.and_utc().timestamp_millis())
+}
+
+/// `readPostgresRelationKind`: a PostgreSQL relation's kind code, as a data asset kind.
+pub fn read_postgres_relation_kind(relkind: &Cell) -> Option<&'static str> {
+    match relkind.as_text().as_deref() {
+        Some("r") => Some(asset_kind::TABLE),
+        Some("p") => Some(asset_kind::PARTITIONED_TABLE),
+        Some("v") => Some(asset_kind::VIEW),
+        Some("m") => Some(asset_kind::MATERIALIZED_VIEW),
+        Some("f") => Some(asset_kind::FOREIGN_TABLE),
+        _ => None,
+    }
+}
+
+/// `readMySqlTableKind`: SYSTEM VIEW and SEQUENCE are no data.
+pub fn read_mysql_table_kind(table_type: &Cell) -> Option<&'static str> {
+    match table_type.as_text()?.to_uppercase().as_str() {
+        "BASE TABLE" => Some(asset_kind::TABLE),
+        "VIEW" => Some(asset_kind::VIEW),
+        _ => None,
+    }
+}
+
+fn read_text(cell: &Cell, max: usize) -> String {
+    utf16_prefix(&cell.as_text().unwrap_or_default(), max).to_string()
+}
+
+fn read_nullable(cell: &Cell) -> bool {
+    match cell {
+        Cell::Bool(value) => *value,
+        other => js_trim(&other.as_text().unwrap_or_default())
+            .to_uppercase()
+            .starts_with('Y'),
+    }
+}
+
+/// One row of a catalog's column list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnRow {
+    /// The table's schema.
+    pub schema: String,
+    /// The table.
+    pub table: String,
+    /// The column.
+    pub column: DatabaseAgentColumn,
+}
+
+/// `readDatabaseAgentColumnRow`: none when it names no table or column.
+pub fn read_column_row(row: &Row) -> Option<ColumnRow> {
+    let schema = read_text(
+        row.get("table_schema"),
+        DATABASE_AGENT_MAX_IDENTIFIER_LENGTH,
+    );
+    let table = read_text(row.get("table_name"), DATABASE_AGENT_MAX_IDENTIFIER_LENGTH);
+    let name = read_text(row.get("column_name"), MAX_COLUMN_NAME_LENGTH);
+    if table.is_empty() || name.is_empty() {
+        return None;
+    }
+    let position = read_count(row.get("ordinal_position"))
+        .filter(|p| *p > 0)
+        .unwrap_or(1);
+    Some(ColumnRow {
+        schema,
+        table,
+        column: DatabaseAgentColumn {
+            name,
+            data_type: js_trim(&read_text(row.get("data_type"), MAX_COLUMN_TYPE_LENGTH))
+                .to_lowercase(),
+            is_nullable: read_nullable(row.get("is_nullable")),
+            position,
+        },
+    })
+}
+
+/// A table of a catalog read, before its columns are put with it.
+pub type RawTable = DatabaseAgentTable;
+
+/// `readPostgresTableRows`: on a replica the counters are the primary's to keep, so they are
+/// left unknown.
+pub fn read_postgres_table_rows(rows: &[Row], is_replica: bool) -> Vec<RawTable> {
+    rows.iter()
+        .filter_map(|row| {
+            let kind = read_postgres_relation_kind(row.get("relkind"))?;
+            let name = read_text(row.get("table_name"), DATABASE_AGENT_MAX_IDENTIFIER_LENGTH);
+            if name.is_empty() {
+                return None;
+            }
+            Some(DatabaseAgentTable {
+                schema: read_text(
+                    row.get("table_schema"),
+                    DATABASE_AGENT_MAX_IDENTIFIER_LENGTH,
+                ),
+                name,
+                kind: kind.to_string(),
+                estimated_rows: read_count(row.get("estimated_rows")),
+                size_in_bytes: read_count(row.get("size_bytes")),
+                write_count: if is_replica {
+                    None
+                } else {
+                    read_count(row.get("write_count"))
+                },
+                seconds_since_change: None,
+                read_count: if is_replica {
+                    None
+                } else {
+                    read_count(row.get("read_count"))
+                },
+                seconds_since_read: None,
+                columns: None,
+                is_change_time_from_data: None,
+            })
+        })
+        .collect()
+}
+
+/// A table's write and read counters, from `performance_schema`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Counters {
+    /// Inserts, updates and deletes.
+    pub writes: Option<u64>,
+    /// Reads.
+    pub reads: Option<u64>,
+}
+
+/// `readMySqlCounterRows`: by `"schema\0table"`.
+pub fn read_mysql_counter_rows(rows: &[Row]) -> HashMap<String, Counters> {
+    rows.iter()
+        .map(|row| {
+            (
+                catalog_key(
+                    &row.get("table_schema").as_text().unwrap_or_default(),
+                    &row.get("table_name").as_text().unwrap_or_default(),
+                ),
+                Counters {
+                    writes: read_count(row.get("write_count")),
+                    reads: read_count(row.get("read_count")),
+                },
+            )
+        })
+        .collect()
+}
+
+/// `readMySqlTableRows`: with the counters `performance_schema` keeps for each.
+pub fn read_mysql_table_rows(rows: &[Row], counters: &HashMap<String, Counters>) -> Vec<RawTable> {
+    rows.iter()
+        .filter_map(|row| {
+            let kind = read_mysql_table_kind(row.get("table_type"))?;
+            let schema = read_text(
+                row.get("table_schema"),
+                DATABASE_AGENT_MAX_IDENTIFIER_LENGTH,
+            );
+            let name = read_text(row.get("table_name"), DATABASE_AGENT_MAX_IDENTIFIER_LENGTH);
+            if name.is_empty() {
+                return None;
+            }
+            let is_table = kind == asset_kind::TABLE;
+            let counted = counters.get(&catalog_key(&schema, &name));
+            Some(DatabaseAgentTable {
+                schema,
+                name,
+                kind: kind.to_string(),
+                estimated_rows: if is_table {
+                    read_count(row.get("estimated_rows"))
+                } else {
+                    None
+                },
+                size_in_bytes: if is_table {
+                    read_count(row.get("size_bytes"))
+                } else {
+                    None
+                },
+                write_count: counted.and_then(|c| c.writes),
+                seconds_since_change: if is_table {
+                    read_count(row.get("seconds_since_change"))
+                } else {
+                    None
+                },
+                read_count: counted.and_then(|c| c.reads),
+                seconds_since_read: None,
+                columns: None,
+                is_change_time_from_data: None,
+            })
+        })
+        .collect()
+}
+
+/// `readDatabaseAgentViewLineage`: a view's tables, as edges; a view selecting from itself is
+/// none.
+pub fn read_view_lineage(rows: &[Row]) -> Vec<DatabaseAgentLineageEdge> {
+    rows.iter()
+        .filter_map(|row| {
+            let max = DATABASE_AGENT_MAX_IDENTIFIER_LENGTH;
+            let upstream_schema = read_text(row.get("upstream_schema"), max);
+            let upstream_table = read_text(row.get("upstream_table"), max);
+            let downstream_schema = read_text(row.get("downstream_schema"), max);
+            let downstream_table = read_text(row.get("downstream_table"), max);
+            if upstream_table.is_empty()
+                || downstream_table.is_empty()
+                || (upstream_schema == downstream_schema && upstream_table == downstream_table)
+            {
+                return None;
+            }
+            Some(DatabaseAgentLineageEdge {
+                source: VIEW_DEFINITION_SOURCE,
+                upstream_database: None,
+                upstream_schema,
+                upstream_table,
+                downstream_schema,
+                downstream_table,
+                seconds_since_seen: None,
+                seen_by: None,
+            })
+        })
+        .collect()
+}
+
+/// The store's exclusions, lower case.
+pub fn read_exclusions(exclusions: &[String]) -> HashSet<String> {
+    exclusions
+        .iter()
+        .map(|exclusion| js_trim(exclusion).to_lowercase())
+        .filter(|exclusion| !exclusion.is_empty())
+        .collect()
+}
+
+/// `isDatabaseAgentTableExcluded`: by its schema, its name, or both.
+pub fn is_table_excluded(schema: &str, table: &str, excluded: &HashSet<String>) -> bool {
+    let lower_schema = schema.to_lowercase();
+    let lower_table = table.to_lowercase();
+    excluded.contains(&lower_schema)
+        || excluded.contains(&lower_table)
+        || excluded.contains(&format!("{lower_schema}.{lower_table}"))
+}
+
+/// A catalog read put together.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CatalogTables {
+    /// The tables, each with its columns.
+    pub tables: Vec<DatabaseAgentTable>,
+    /// False when the table list was cut at its limit.
+    pub is_complete: bool,
+    /// What was left out.
+    pub warnings: Vec<String>,
+}
+
+/// `assembleDatabaseAgentTables`: each table with its columns, the store's exclusions left out.
+/// When the column list was cut at its limit, the last table it reached may have only some of
+/// its columns and the ones after it none, so their columns are unknown (none), never an empty
+/// list a comparison would read as every column dropped.
+pub fn assemble_tables(
+    tables: Vec<RawTable>,
+    columns: Vec<ColumnRow>,
+    max_tables: usize,
+    max_columns: usize,
+    exclusions: &[String],
+    columns_unknown: &HashSet<String>,
+) -> CatalogTables {
+    let excluded = read_exclusions(exclusions);
+    let columns_cut = columns.len() >= max_columns;
+    let table_count = tables.len();
+    let mut by_table: HashMap<String, Vec<DatabaseAgentColumn>> = HashMap::new();
+    let mut last_key: Option<String> = None;
+    for raw in columns {
+        let key = catalog_key(&raw.schema, &raw.table);
+        let list = by_table.entry(key.clone()).or_default();
+        if list.len() < MAX_COLUMNS_PER_TABLE {
+            list.push(raw.column);
+        }
+        last_key = Some(key);
+    }
+    if columns_cut {
+        if let Some(key) = last_key {
+            by_table.remove(&key);
+        }
+    }
+    let assembled = tables
+        .into_iter()
+        .filter(|raw| !is_table_excluded(&raw.schema, &raw.name, &excluded))
+        .map(|mut raw| {
+            let key = catalog_key(&raw.schema, &raw.name);
+            raw.columns = match by_table.remove(&key) {
+                Some(mut list) => {
+                    // `Array.prototype.sort` is stable, as is this.
+                    list.sort_by_key(|column| column.position);
+                    Some(list)
+                }
+                None if columns_cut || columns_unknown.contains(&key) => None,
+                None => Some(Vec::new()),
+            };
+            raw
+        })
+        .collect();
+    let mut warnings = Vec::new();
+    if table_count >= max_tables {
+        warnings.push(format!(
+            "Only the first {max_tables} tables were collected; add exclusions to watch the rest."
+        ));
+    }
+    if columns_cut {
+        warnings.push(format!(
+            "Only the first {max_columns} columns were read; schema changes of the tables after them are not compared."
+        ));
+    }
+    warnings.truncate(DATABASE_AGENT_MAX_WARNINGS);
+    CatalogTables {
+        tables: assembled,
+        is_complete: table_count < max_tables,
+        warnings,
+    }
+}
+
+/// `filterDatabaseAgentLineage`: none with an excluded table at either end.
+pub fn filter_lineage(
+    edges: Vec<DatabaseAgentLineageEdge>,
+    exclusions: &[String],
+) -> Vec<DatabaseAgentLineageEdge> {
+    let excluded = read_exclusions(exclusions);
+    edges
+        .into_iter()
+        .filter(|edge| {
+            !is_table_excluded(&edge.downstream_schema, &edge.downstream_table, &excluded)
+                && !is_table_excluded(&edge.upstream_schema, &edge.upstream_table, &excluded)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(cells: &[(&str, Cell)]) -> Row {
+        Row {
+            cells: cells
+                .iter()
+                .map(|(name, cell)| ((*name).to_string(), cell.clone()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn check_rows_are_read_strictly() {
+        let value = [row(&[("value", Cell::Decimal("12.50".to_string()))])];
+        assert_eq!(
+            read_check_rows("Null Percent", false, &value),
+            vec![CheckValue {
+                segment: None,
+                value: 12.5
+            }]
+        );
+        assert!(
+            read_check_rows("Null Percent", false, &[row(&[("value", Cell::Null)])]).is_empty()
+        );
+        let segmented = [
+            row(&[("segment", Cell::Null), ("value", Cell::Int(3))]),
+            row(&[
+                ("segment", Cell::Text(" eu ".to_string())),
+                ("value", Cell::Float(1.5)),
+            ]),
+            row(&[
+                ("segment", Cell::Text("us".to_string())),
+                ("value", Cell::Text("x".to_string())),
+            ]),
+        ];
+        assert_eq!(
+            read_check_rows("Row Count", true, &segmented),
+            vec![
+                CheckValue {
+                    segment: Some(EMPTY_SEGMENT.to_string()),
+                    value: 3.0
+                },
+                CheckValue {
+                    segment: Some("eu".to_string()),
+                    value: 1.5
+                },
+            ]
+        );
+        // Custom SQL: the first number of its first row, whatever the column is called.
+        let custom = [row(&[
+            ("name", Cell::Text("a".to_string())),
+            ("n", Cell::Int(7)),
+        ])];
+        assert_eq!(
+            read_check_rows("Custom SQL", false, &custom),
+            vec![CheckValue {
+                segment: None,
+                value: 7.0
+            }]
+        );
+        assert_eq!(
+            read_check_rows("Custom SQL", true, &custom),
+            vec![CheckValue {
+                segment: Some("a".to_string()),
+                value: 7.0
+            }]
+        );
+    }
+
+    #[test]
+    fn freshness_reads_times_and_their_texts() -> Result<(), chrono::ParseError> {
+        let now = DateTime::parse_from_rfc3339("2026-01-01T00:01:00Z")?.with_timezone(&Utc);
+        let then = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")?.with_timezone(&Utc);
+        assert_eq!(read_freshness_age(&Cell::Time(then), now), Some(60));
+        assert_eq!(
+            read_freshness_age(&Cell::Text("2026-01-01 00:00:30".to_string()), now),
+            Some(30)
+        );
+        assert_eq!(
+            read_freshness_age(&Cell::Time(now + chrono::Duration::hours(1)), now),
+            Some(0)
+        );
+        assert_eq!(read_freshness_age(&Cell::Int(5), now), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_catalog_is_assembled_without_its_exclusions() {
+        let table = |schema: &str, name: &str| DatabaseAgentTable {
+            schema: schema.to_string(),
+            name: name.to_string(),
+            kind: asset_kind::TABLE.to_string(),
+            estimated_rows: None,
+            size_in_bytes: None,
+            write_count: None,
+            seconds_since_change: None,
+            read_count: None,
+            seconds_since_read: None,
+            columns: None,
+            is_change_time_from_data: None,
+        };
+        let column = |table: &str, name: &str, position: u64| ColumnRow {
+            schema: "public".to_string(),
+            table: table.to_string(),
+            column: DatabaseAgentColumn {
+                name: name.to_string(),
+                data_type: "text".to_string(),
+                is_nullable: true,
+                position,
+            },
+        };
+        let assembled = assemble_tables(
+            vec![
+                table("public", "a"),
+                table("public", "b"),
+                table("audit", "c"),
+            ],
+            vec![
+                column("a", "y", 2),
+                column("a", "x", 1),
+                column("b", "z", 1),
+            ],
+            10,
+            3,
+            &["AUDIT".to_string()],
+            &HashSet::new(),
+        );
+        // The column list was cut at 3: b, the last table it reached, is unknown.
+        assert_eq!(assembled.tables.len(), 2);
+        assert_eq!(
+            assembled.tables[0]
+                .columns
+                .as_ref()
+                .map(|c| c.iter().map(|c| c.name.as_str()).collect::<Vec<_>>()),
+            Some(vec!["x", "y"])
+        );
+        assert_eq!(assembled.tables[1].columns, None);
+        assert!(assembled.is_complete);
+        assert_eq!(assembled.warnings.len(), 1);
+    }
+}
