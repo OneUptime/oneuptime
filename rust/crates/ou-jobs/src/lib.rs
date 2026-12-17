@@ -979,6 +979,7 @@ fn listener_pool(pool: &PgPool) -> PgPool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[tokio::test]
     async fn a_listener_is_not_ended_by_the_pools_idle_session_timeout(
@@ -1014,7 +1015,6 @@ mod tests {
             .is_none());
         Ok(())
     }
-    use serde_json::json;
 
     /// A claim reads its queue's queued jobs from `idx_ou_jobs_ready` in the
     /// order it takes them, and the lease check its queue's running jobs from
