@@ -9,7 +9,6 @@
 //! except one that trusts exactly the certificate the probe found at the saved address ("Trust
 //! this certificate" on a failed collection).
 
-use super::vmware_connection_tests::normalize_fingerprint;
 use crate::probe_pending_work;
 use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
@@ -93,6 +92,226 @@ pub(super) fn project_of(
     props: &InteractionProps,
 ) -> Option<String> {
     id_in(data, "projectId").or_else(|| props.normalized_tenant_id())
+}
+
+const FORBIDDEN_HOST_NAMES: &[&str] = &[
+    "localhost",
+    "localhost.localdomain",
+    "ip6-localhost",
+    "ip6-loopback",
+    "metadata",
+    "metadata.google.internal",
+    "metadata.goog",
+    "instance-data",
+    "instance-data.ec2.internal",
+];
+const FORBIDDEN_IP_ADDRESSES: &[&str] = &["fd00:ec2::254", "100.100.100.200"];
+
+fn ipv4_octets(host: &str) -> Option<[u32; 4]> {
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.len() != 4 {
+        return None;
+    }
+    let mut octets = [0u32; 4];
+    for (slot, part) in octets.iter_mut().zip(parts) {
+        if !(1..=3).contains(&part.len()) || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        *slot = part.parse().ok()?;
+    }
+    Some(octets)
+}
+
+/// `isForbiddenIpv4`: this network, loopback, link-local.
+fn is_forbidden_ipv4(octets: [u32; 4]) -> bool {
+    octets[0] == 0 || octets[0] == 127 || (octets[0] == 169 && octets[1] == 254)
+}
+
+/// `isForbiddenIpv6`.
+fn is_forbidden_ipv6(address: &str) -> bool {
+    let lower = address.to_lowercase();
+    if lower == "::" || lower == "::1" {
+        return true;
+    }
+    let first = lower.split(':').next().unwrap_or_default();
+    if first.len() == 4 && first.starts_with("fe") {
+        let second = u32::from_str_radix(&first[2..3], 16).unwrap_or(0);
+        if (8..=11).contains(&second) {
+            return true;
+        }
+    }
+    if let Some(rest) = lower.strip_prefix("::ffff:") {
+        if let Some(octets) = ipv4_octets(rest) {
+            return is_forbidden_ipv4(octets);
+        }
+        let groups: Vec<&str> = rest.split(':').collect();
+        if let [high, low] = groups.as_slice() {
+            if let (Ok(high), Ok(low)) =
+                (u32::from_str_radix(high, 16), u32::from_str_radix(low, 16))
+            {
+                return is_forbidden_ipv4([high / 256, high % 256, low / 256, low % 256]);
+            }
+        }
+    }
+    false
+}
+
+/// `VMwareVCenterAddress.isForbiddenHost`: loopback, link-local and cloud metadata addresses.
+pub(super) fn is_forbidden_host(host: &str) -> bool {
+    let mut host = js::trim(host).to_lowercase();
+    if host.starts_with('[') && host.ends_with(']') && host.len() >= 2 {
+        host = host[1..host.len() - 1].to_string();
+    }
+    if let Some(stripped) = host.strip_suffix('.') {
+        host = stripped.to_string();
+    }
+    if host.is_empty() {
+        return true;
+    }
+    if FORBIDDEN_HOST_NAMES.contains(&host.as_str()) || host.ends_with(".localhost") {
+        return true;
+    }
+    if FORBIDDEN_IP_ADDRESSES.contains(&host.as_str()) {
+        return true;
+    }
+    if let Some(octets) = ipv4_octets(&host) {
+        return is_forbidden_ipv4(octets);
+    }
+    host.contains(':') && is_forbidden_ipv6(&host)
+}
+
+/// An address a person typed for a server a probe logs in to, as WHATWG URL reads it: https,
+/// with no user, password or query in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TypedAddress {
+    /// The host in lower case: a name without its trailing dot, an IPv6 address without brackets.
+    pub(super) host: String,
+    /// The port, when the address names one other than https's own.
+    pub(super) port: Option<u16>,
+    /// The path, without trailing slashes.
+    pub(super) path: String,
+}
+
+/// Why a typed address cannot be used, for each kind of connection to say in its own words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AddressFault {
+    /// Nothing was typed.
+    Empty,
+    /// Plain http: a secret is never sent unencrypted.
+    Http,
+    /// It is not an address, or holds a query or a fragment.
+    Invalid,
+    /// It holds a user name or a password, which have fields of their own.
+    Credentials,
+    /// A loopback, link-local or cloud metadata host, which no probe connects to.
+    Forbidden,
+}
+
+/// Reads what a person typed as an address, with or without its `https://`. The host is checked
+/// apart ([`TypedAddress::check_host`]), after the path, which each kind has its own rule for.
+pub(super) fn read_address(input: &str) -> Result<TypedAddress, AddressFault> {
+    let raw = js::trim(input);
+    if raw.is_empty() {
+        return Err(AddressFault::Empty);
+    }
+    if raw.chars().any(js::is_space) {
+        return Err(AddressFault::Invalid);
+    }
+    let scheme = raw.find("://").and_then(|at| {
+        let scheme = &raw[..at];
+        let mut chars = scheme.chars();
+        let is_scheme = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && chars.all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c));
+        is_scheme.then(|| scheme.to_lowercase())
+    });
+    let candidate = match scheme.as_deref() {
+        Some("http") => return Err(AddressFault::Http),
+        Some("https") => raw.to_string(),
+        Some(_) => return Err(AddressFault::Invalid),
+        None if raw.starts_with("//") => format!("https:{raw}"),
+        None => format!("https://{raw}"),
+    };
+    let parsed = url::Url::parse(&candidate).map_err(|_| AddressFault::Invalid)?;
+    if !parsed.username().is_empty() || parsed.password().is_some() || raw.contains('@') {
+        return Err(AddressFault::Credentials);
+    }
+    if raw.contains('?') || raw.contains('#') {
+        return Err(AddressFault::Invalid);
+    }
+    let host = parsed.host_str().unwrap_or_default().to_lowercase();
+    let host = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(&host);
+    Ok(TypedAddress {
+        // A trailing dot names the same host; keep one spelling of it.
+        host: host.strip_suffix('.').unwrap_or(host).to_string(),
+        port: parsed.port(),
+        path: parsed.path().trim_end_matches('/').to_string(),
+    })
+}
+
+impl TypedAddress {
+    /// That the address names a host, and not one no probe connects to.
+    pub(super) fn check_host(&self) -> Result<(), AddressFault> {
+        if self.host.is_empty() {
+            return Err(AddressFault::Invalid);
+        }
+        if is_forbidden_host(&self.host) {
+            return Err(AddressFault::Forbidden);
+        }
+        Ok(())
+    }
+
+    /// `https://host[:port]`.
+    pub(super) fn https_url(&self, port: Option<u16>) -> String {
+        let host = if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        match port {
+            Some(port) => format!("https://{host}:{port}"),
+            None => format!("https://{host}"),
+        }
+    }
+}
+
+/// `VMwareCertificateFingerprint.normalize`: a SHA-256 fingerprint as `AB:CD:...`, whichever
+/// way it was written, or `None` when it is not one.
+pub(super) fn normalize_fingerprint(input: &str) -> Option<String> {
+    let value = js::trim(input);
+    if value.is_empty() {
+        return None;
+    }
+    // A leading "SHA256 Fingerprint=" or "sha-256:" is dropped.
+    let lower = value.to_lowercase();
+    let mut rest = value;
+    if lower.starts_with("sha256") || lower.starts_with("sha-256") {
+        let skip = if lower.starts_with("sha-256") { 7 } else { 6 };
+        let mut tail = value[skip..].trim_start_matches(js::is_space);
+        if tail.to_lowercase().starts_with("fingerprint") {
+            tail = tail["fingerprint".len()..].trim_start_matches(js::is_space);
+        }
+        tail = tail.strip_prefix([':', '=']).unwrap_or(tail);
+        rest = tail.trim_start_matches(js::is_space);
+    }
+    let hex: String = rest
+        .chars()
+        .filter(|c| !(js::is_space(*c) || *c == ':' || *c == '-'))
+        .collect();
+    if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let upper = hex.to_uppercase();
+    Some(
+        upper
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| String::from_utf8_lossy(pair).into_owned())
+            .collect::<Vec<_>>()
+            .join(":"),
+    )
 }
 
 /// The trusted certificate a write sets, in its one spelling: blank is none, anything else a
@@ -417,6 +636,39 @@ mod tests {
         );
         // Trusting none of its own any more is stricter.
         assert_eq!(what_moved(&saved, &binding("a:443", "p", None), None), None);
+    }
+
+    #[test]
+    fn an_address_is_read_as_whatwg_url_reads_it() {
+        let read = |input: &str| {
+            let address = read_address(input)?;
+            address.check_host()?;
+            Ok((address.https_url(address.port), address.path))
+        };
+        let is = |url: &str, path: &str| Ok((url.to_string(), path.to_string()));
+        assert_eq!(read(" Host.Example.com. "), is("https://host.example.com", ""));
+        assert_eq!(read("https://h:443/a/"), is("https://h", "/a"));
+        assert_eq!(read("//h:8443"), is("https://h:8443", ""));
+        assert_eq!(read("[2001:DB8::5]:9443"), is("https://[2001:db8::5]:9443", ""));
+        assert_eq!(read(" "), Err(AddressFault::Empty));
+        assert_eq!(read("HTTP://h"), Err(AddressFault::Http));
+        assert_eq!(read("u@h"), Err(AddressFault::Credentials));
+        for input in ["ftp://h", "a b", "h?x", "h#x", "https://"] {
+            assert_eq!(read(input), Err(AddressFault::Invalid), "{input}");
+        }
+        for input in [
+            "localhost",
+            "a.localhost",
+            "127.1.2.3",
+            "0.0.0.0",
+            "169.254.169.254",
+            "[::1]",
+            "[fe80::1]",
+            "[::ffff:127.0.0.1]",
+            "metadata.google.internal",
+        ] {
+            assert_eq!(read(input), Err(AddressFault::Forbidden), "{input}");
+        }
     }
 
     #[test]

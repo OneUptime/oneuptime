@@ -11,11 +11,10 @@
 //! every write of a test gets (`ou_model_hooks::service_references`).
 
 use super::connection_rules::{
-    fingerprint_setting, id_in, is_given, presented_fingerprint, project_of, read_one, refuse,
-    text, wake, what_moved, Moved, SecretBinding,
+    fingerprint_setting, id_in, is_given, presented_fingerprint, project_of, read_address,
+    read_one, refuse, text, wake, what_moved, AddressFault, Moved, SecretBinding,
 };
 use super::connection_tests::active_tests;
-use super::vmware_connection_tests::is_forbidden_host;
 use crate::probe_pending_work::feature;
 use async_trait::async_trait;
 use ou_cache::CacheBackend;
@@ -103,75 +102,32 @@ pub struct XcpNgAddress {
 /// it and written back as the canonical `https://host[:port]` - or what to write instead.
 pub fn normalize_address(input: &str, connection_type: &str) -> Result<XcpNgAddress, &'static str> {
     let words = words(connection_type);
-    let mut raw = js::trim(input);
+    let raw = js::trim(input);
     if raw.is_empty() {
         return Err(words.empty);
     }
     if raw.chars().any(js::is_space) {
         return Err(words.invalid);
     }
-    // A fragment never reaches the server: Xen Orchestra 5's pages live behind one.
-    if let Some(at) = raw.find('#') {
-        raw = &raw[..at];
-    }
-    let scheme = raw.find("://").and_then(|at| {
-        let scheme = &raw[..at];
-        let mut chars = scheme.chars();
-        let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-            && chars.all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c));
-        valid.then(|| scheme.to_lowercase())
-    });
-    match scheme.as_deref() {
-        Some("http") => {
-            return Err("Use https://. A probe reads XCP-ng over HTTPS only, and OneUptime never sends a secret unencrypted.")
-        }
-        Some("https") | None => {}
-        Some(_) => return Err(words.invalid),
-    }
-    let candidate = if scheme.is_some() {
-        raw.to_string()
-    } else if raw.starts_with("//") {
-        format!("https:{raw}")
-    } else {
-        format!("https://{raw}")
+    let in_words = |fault: AddressFault| match fault {
+        AddressFault::Http => "Use https://. A probe reads XCP-ng over HTTPS only, and OneUptime never sends a secret unencrypted.",
+        AddressFault::Empty | AddressFault::Invalid => words.invalid,
+        AddressFault::Credentials => "Leave the user name, password and secrets out of the address. They have fields of their own.",
+        AddressFault::Forbidden => words.forbidden,
     };
-    let parsed = url::Url::parse(&candidate).map_err(|_| words.invalid)?;
-    if !parsed.username().is_empty() || parsed.password().is_some() || raw.contains('@') {
-        return Err("Leave the user name, password and secrets out of the address. They have fields of their own.");
-    }
-    if raw.contains('?') {
-        return Err(words.invalid);
-    }
-    let path = parsed.path().trim_end_matches('/').to_lowercase();
+    // A fragment never reaches the server: Xen Orchestra 5's pages live behind one.
+    let sent = raw.split_once('#').map_or(raw, |(sent, _)| sent);
+    let address = read_address(sent).map_err(in_words)?;
+    let path = address.path.to_lowercase();
     if !path.is_empty() && !accepted_paths(connection_type).contains(&path.as_str()) {
         return Err(words.path);
     }
-    let mut host = parsed.host_str().unwrap_or_default().to_lowercase();
-    if host.starts_with('[') && host.ends_with(']') && host.len() >= 2 {
-        host = host[1..host.len() - 1].to_string();
-    }
-    // A trailing dot names the same host; keep one spelling of it.
-    if let Some(stripped) = host.strip_suffix('.') {
-        host = stripped.to_string();
-    }
-    if host.is_empty() {
-        return Err(words.invalid);
-    }
-    if is_forbidden_host(&host) {
-        return Err(words.forbidden);
-    }
-    let port = parsed.port().unwrap_or(DEFAULT_HTTPS_PORT);
-    let host_for_url = if host.contains(':') {
-        format!("[{host}]")
-    } else {
-        host.clone()
-    };
-    let url = if port == DEFAULT_HTTPS_PORT {
-        format!("https://{host_for_url}")
-    } else {
-        format!("https://{host_for_url}:{port}")
-    };
-    Ok(XcpNgAddress { url, host, port })
+    address.check_host().map_err(in_words)?;
+    Ok(XcpNgAddress {
+        url: address.https_url(address.port),
+        port: address.port.unwrap_or(DEFAULT_HTTPS_PORT),
+        host: address.host,
+    })
 }
 
 /// `XcpNgConnectionRules.getBinding`: where a connection's secrets were entered for.

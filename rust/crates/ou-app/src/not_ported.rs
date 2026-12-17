@@ -784,20 +784,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked override times, people and team permissions, refused overlapping overrides, protected past ones, posted feed and Slack or Teams messages and refreshed the roster at once.",
     },
     NotPortedHook {
-        table: "OpenStackCloudCheck",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Allowed one check per cloud, validated settings against the cloud's credentials, regions and lifecycle, filled secret-saved flags and due times, bumped the settings version and logged who changed what.",
-    },
-    NotPortedHook {
-        table: "OpenStackCloudConnectionTest",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Cleaned up URL, interface, regions and fingerprints, asked for a probe and a credential, and reused the cloud's saved credential for the address, probe and certificates it was saved for.",
-    },
-    NotPortedHook {
         table: "ResourceAiAgent",
         when: &[When::Update, When::Delete],
         gap: Gap::Partial,

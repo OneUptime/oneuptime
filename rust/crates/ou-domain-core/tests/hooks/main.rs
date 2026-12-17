@@ -7,6 +7,7 @@ mod connection_tests;
 mod infra;
 mod network_devices;
 mod network_rules;
+mod openstack;
 mod probe_work;
 mod storage_arrays;
 mod vcenters;

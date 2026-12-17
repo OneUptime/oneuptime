@@ -50,14 +50,6 @@ pub const CONNECTION_TEST_KINDS: &[ConnectionTestKind] = &[
         ],
         stamps_pending: true,
     },
-    ConnectionTestKind {
-        table: "OpenStackCloudConnectionTest",
-        feature: feature::OPENSTACK_WORK,
-        max_active_per_project: 5,
-        too_many_message: SEVERAL_RUNNING,
-        secret_columns: &["credentialSecret"],
-        stamps_pending: false,
-    },
 ];
 
 /// How many of the project's tests of the table wait or run.

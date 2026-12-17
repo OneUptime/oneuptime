@@ -6,8 +6,8 @@
 //! entered for; a few tests at a time per project; and the probe woken.
 
 use super::connection_rules::{
-    fingerprint_setting, id_in, is_given, is_true, presented_fingerprint, project_of, read_one,
-    refuse, text, wake, what_moved, Moved, SecretBinding,
+    fingerprint_setting, id_in, is_given, is_true, presented_fingerprint, project_of, read_address,
+    read_one, refuse, text, wake, what_moved, AddressFault, Moved, SecretBinding,
 };
 use super::connection_tests::active_tests;
 use crate::probe_pending_work::feature;
@@ -31,19 +31,6 @@ const MAX_ACTIVE_TESTS_PER_PROJECT: u64 = 5;
 const INVALID_ADDRESS_MESSAGE: &str =
     "Enter vCenter's address as you open it in a browser, such as https://vcsa.example.com.";
 
-const FORBIDDEN_HOST_NAMES: &[&str] = &[
-    "localhost",
-    "localhost.localdomain",
-    "ip6-localhost",
-    "ip6-loopback",
-    "metadata",
-    "metadata.google.internal",
-    "metadata.goog",
-    "instance-data",
-    "instance-data.ec2.internal",
-];
-const FORBIDDEN_IP_ADDRESSES: &[&str] = &["fd00:ec2::254", "100.100.100.200"];
-
 /// A vCenter's address as it is kept (`VCenterAddress`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VCenterAddress {
@@ -53,186 +40,32 @@ pub struct VCenterAddress {
     pub port: u16,
 }
 
-fn ipv4_octets(host: &str) -> Option<[u32; 4]> {
-    let parts: Vec<&str> = host.split('.').collect();
-    if parts.len() != 4 {
-        return None;
-    }
-    let mut octets = [0u32; 4];
-    for (slot, part) in octets.iter_mut().zip(parts) {
-        if !(1..=3).contains(&part.len()) || !part.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        *slot = part.parse().ok()?;
-    }
-    Some(octets)
-}
-
-/// `isForbiddenIpv4`: this network, loopback, link-local.
-fn is_forbidden_ipv4(octets: [u32; 4]) -> bool {
-    octets[0] == 0 || octets[0] == 127 || (octets[0] == 169 && octets[1] == 254)
-}
-
-/// `isForbiddenIpv6`.
-fn is_forbidden_ipv6(address: &str) -> bool {
-    let lower = address.to_lowercase();
-    if lower == "::" || lower == "::1" {
-        return true;
-    }
-    let first = lower.split(':').next().unwrap_or_default();
-    if first.len() == 4 && first.starts_with("fe") {
-        let second = u32::from_str_radix(&first[2..3], 16).unwrap_or(0);
-        if (8..=11).contains(&second) {
-            return true;
-        }
-    }
-    if let Some(rest) = lower.strip_prefix("::ffff:") {
-        if let Some(octets) = ipv4_octets(rest) {
-            return is_forbidden_ipv4(octets);
-        }
-        let groups: Vec<&str> = rest.split(':').collect();
-        if let [high, low] = groups.as_slice() {
-            if let (Ok(high), Ok(low)) =
-                (u32::from_str_radix(high, 16), u32::from_str_radix(low, 16))
-            {
-                return is_forbidden_ipv4([high / 256, high % 256, low / 256, low % 256]);
-            }
-        }
-    }
-    false
-}
-
-/// `VMwareVCenterAddress.isForbiddenHost`: loopback, link-local and cloud metadata addresses.
-pub fn is_forbidden_host(host: &str) -> bool {
-    let mut host = js::trim(host).to_lowercase();
-    if host.starts_with('[') && host.ends_with(']') && host.len() >= 2 {
-        host = host[1..host.len() - 1].to_string();
-    }
-    if let Some(stripped) = host.strip_suffix('.') {
-        host = stripped.to_string();
-    }
-    if host.is_empty() {
-        return true;
-    }
-    if FORBIDDEN_HOST_NAMES.contains(&host.as_str()) || host.ends_with(".localhost") {
-        return true;
-    }
-    if FORBIDDEN_IP_ADDRESSES.contains(&host.as_str()) {
-        return true;
-    }
-    if let Some(octets) = ipv4_octets(&host) {
-        return is_forbidden_ipv4(octets);
-    }
-    host.contains(':') && is_forbidden_ipv6(&host)
-}
-
 /// `VMwareVCenterAddress.normalize`: the address as it is kept, or what to write instead.
 pub fn normalize_vcenter_address(input: &str) -> Result<VCenterAddress, &'static str> {
-    let raw = js::trim(input);
-    if raw.is_empty() {
-        return Err("Enter vCenter's address, such as vcsa.example.com or https://10.0.0.20.");
-    }
-    if raw.chars().any(js::is_space) {
-        return Err(INVALID_ADDRESS_MESSAGE);
-    }
-    let scheme = raw.find("://").and_then(|at| {
-        let scheme = &raw[..at];
-        let mut chars = scheme.chars();
-        let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-            && chars.all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c));
-        valid.then(|| scheme.to_lowercase())
-    });
-    match scheme.as_deref() {
-        Some("http") => {
-            return Err("Use https://. vCenter serves its API over HTTPS only, and OneUptime never sends a password unencrypted.")
+    let words = |fault: AddressFault| match fault {
+        AddressFault::Empty => {
+            "Enter vCenter's address, such as vcsa.example.com or https://10.0.0.20."
         }
-        Some("https") | None => {}
-        Some(_) => return Err(INVALID_ADDRESS_MESSAGE),
-    }
-    let candidate = if scheme.is_some() {
-        raw.to_string()
-    } else if raw.starts_with("//") {
-        format!("https:{raw}")
-    } else {
-        format!("https://{raw}")
+        AddressFault::Http => "Use https://. vCenter serves its API over HTTPS only, and OneUptime never sends a password unencrypted.",
+        AddressFault::Invalid => INVALID_ADDRESS_MESSAGE,
+        AddressFault::Credentials => {
+            "Leave the user name and password out of the address. They have fields of their own."
+        }
+        AddressFault::Forbidden => "Loopback, link-local and cloud metadata addresses are never used. Enter vCenter's own host name or IP address.",
     };
-    let parsed = url::Url::parse(&candidate).map_err(|_| INVALID_ADDRESS_MESSAGE)?;
-    if !parsed.username().is_empty() || parsed.password().is_some() || raw.contains('@') {
-        return Err(
-            "Leave the user name and password out of the address. They have fields of their own.",
-        );
-    }
-    if raw.contains('?') || raw.contains('#') {
-        return Err(INVALID_ADDRESS_MESSAGE);
-    }
-    let path = parsed.path().trim_end_matches('/').to_lowercase();
+    let address = read_address(input).map_err(words)?;
+    let path = address.path.to_lowercase();
     if !path.is_empty() && !["/sdk", "/ui"].contains(&path.as_str()) {
         return Err(
             "Enter only vCenter's address, without a path - such as https://vcsa.example.com.",
         );
     }
-    let mut host = parsed.host_str().unwrap_or_default().to_lowercase();
-    if host.starts_with('[') && host.ends_with(']') && host.len() >= 2 {
-        host = host[1..host.len() - 1].to_string();
-    }
-    if let Some(stripped) = host.strip_suffix('.') {
-        host = stripped.to_string();
-    }
-    if host.is_empty() {
-        return Err(INVALID_ADDRESS_MESSAGE);
-    }
-    if is_forbidden_host(&host) {
-        return Err("Loopback, link-local and cloud metadata addresses are never used. Enter vCenter's own host name or IP address.");
-    }
-    let port = parsed.port().unwrap_or(DEFAULT_VCENTER_HTTPS_PORT);
-    let host_for_url = if host.contains(':') {
-        format!("[{host}]")
-    } else {
-        host.clone()
-    };
-    let url = if port == DEFAULT_VCENTER_HTTPS_PORT {
-        format!("https://{host_for_url}")
-    } else {
-        format!("https://{host_for_url}:{port}")
-    };
-    Ok(VCenterAddress { url, host, port })
-}
-
-/// `VMwareCertificateFingerprint.normalize`: a SHA-256 fingerprint as `AB:CD:...`, whichever
-/// way it was written, or `None` when it is not one.
-pub fn normalize_fingerprint(input: &str) -> Option<String> {
-    let value = js::trim(input);
-    if value.is_empty() {
-        return None;
-    }
-    // A leading "SHA256 Fingerprint=" or "sha-256:" is dropped.
-    let lower = value.to_lowercase();
-    let mut rest = value;
-    if lower.starts_with("sha256") || lower.starts_with("sha-256") {
-        let skip = if lower.starts_with("sha-256") { 7 } else { 6 };
-        let mut tail = value[skip..].trim_start_matches(js::is_space);
-        if tail.to_lowercase().starts_with("fingerprint") {
-            tail = tail["fingerprint".len()..].trim_start_matches(js::is_space);
-        }
-        tail = tail.strip_prefix([':', '=']).unwrap_or(tail);
-        rest = tail.trim_start_matches(js::is_space);
-    }
-    let hex: String = rest
-        .chars()
-        .filter(|c| !(js::is_space(*c) || *c == ':' || *c == '-'))
-        .collect();
-    if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-    let upper = hex.to_uppercase();
-    Some(
-        upper
-            .as_bytes()
-            .chunks(2)
-            .map(|pair| String::from_utf8_lossy(pair).into_owned())
-            .collect::<Vec<_>>()
-            .join(":"),
-    )
+    address.check_host().map_err(words)?;
+    Ok(VCenterAddress {
+        url: address.https_url(address.port),
+        port: address.port.unwrap_or(DEFAULT_VCENTER_HTTPS_PORT),
+        host: address.host,
+    })
 }
 
 /// `VMwareVCenterConnection.getBinding`: where a vCenter's password was entered for.

@@ -2,8 +2,9 @@
 //! VMware health rules and their overrides (`VMwareHealthSettingService`,
 //! `VMwareHealthRuleOverrideService`), Android log sessions (`HostLogSessionService`), the
 //! connections a probe collects - a vCenter's (`VMwareVCenterConnection`), a storage array's
-//! (`StorageArrayConnectionRules`), an XCP-ng pool's (`XcpNgConnectionRules`), on what they
-//! share (`connection_rules`) - and their connection tests (`<Kind>ConnectionTestService`).
+//! (`StorageArrayConnectionRules`), an XCP-ng pool's (`XcpNgConnectionRules`), an OpenStack
+//! cloud's (`OpenStackCloudConnection`) with its checks (`OpenStackCloudCheckService`), on what
+//! they share (`connection_rules`) - and their connection tests (`<Kind>ConnectionTestService`).
 //!
 //! [`register_infra_hooks`] registers them, with the server's Valkey to wake probes through
 //! (`crate::probe_pending_work`).
@@ -12,6 +13,10 @@ pub mod android_redactor;
 mod connection_rules;
 pub mod connection_tests;
 pub mod host_log_sessions;
+pub mod openstack_checks;
+pub mod openstack_clouds;
+pub mod openstack_connection_tests;
+mod openstack_settings;
 pub mod storage_arrays;
 pub mod vcenter_connections;
 pub mod vmware_connection_tests;
@@ -66,6 +71,20 @@ pub fn register_infra_hooks(
     registry.register(
         "XcpNgConnectionTest",
         Arc::new(xcp_ng_connection_tests::XcpNgConnectionTestHooks::new(cache.clone())),
+    )?;
+    registry.register(
+        "OpenStackCloud",
+        Arc::new(openstack_clouds::OpenStackCloudHooks::new(cache.clone())),
+    )?;
+    registry.register(
+        "OpenStackCloudConnectionTest",
+        Arc::new(
+            openstack_connection_tests::OpenStackCloudConnectionTestHooks::new(cache.clone()),
+        ),
+    )?;
+    registry.register(
+        "OpenStackCloudCheck",
+        Arc::new(openstack_checks::OpenStackCloudCheckHooks),
     )?;
     for kind in connection_tests::CONNECTION_TEST_KINDS {
         registry.register(

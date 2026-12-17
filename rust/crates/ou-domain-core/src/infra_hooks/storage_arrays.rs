@@ -20,12 +20,11 @@
 
 use super::connection_rules::{
     as_text, collect_again, fingerprint_setting, id_in, interval_setting, is_given, is_true,
-    presented_fingerprint, project_of, read_one, refuse, select_of, text, uuid_in, wake,
-    wake_probe_of, what_moved, write_server_columns, Moved, SecretBinding, ServerValue,
-    COLLECTION_PROBE_KEYS,
+    presented_fingerprint, project_of, read_address, read_one, refuse, select_of, text, uuid_in,
+    wake, wake_probe_of, what_moved, write_server_columns, AddressFault, Moved, SecretBinding,
+    ServerValue, COLLECTION_PROBE_KEYS,
 };
 use super::connection_tests::active_tests;
-use super::vmware_connection_tests::is_forbidden_host;
 use crate::probe_pending_work::feature;
 use async_trait::async_trait;
 use chrono::Utc;
@@ -212,78 +211,33 @@ pub fn normalize_address(
     input: &str,
     collector: &StorageCollector,
 ) -> Result<StorageAddress, &'static str> {
-    let raw = js::trim(input);
-    if raw.is_empty() {
-        return Err(
-            "Enter the server's address, such as unisphere.example.com or https://10.0.0.20:8443.",
-        );
-    }
-    if raw.chars().any(js::is_space) {
-        return Err(INVALID_ADDRESS_MESSAGE);
-    }
-    let scheme = raw.find("://").and_then(|at| {
-        let scheme = &raw[..at];
-        let mut chars = scheme.chars();
-        let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-            && chars.all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c));
-        valid.then(|| scheme.to_lowercase())
-    });
-    match scheme.as_deref() {
-        Some("http") => {
-            return Err("Use https://. The server's API is served over HTTPS, and OneUptime never sends a password unencrypted.")
+    let words = |fault: AddressFault| match fault {
+        AddressFault::Empty => {
+            "Enter the server's address, such as unisphere.example.com or https://10.0.0.20:8443."
         }
-        Some("https") | None => {}
-        Some(_) => return Err(INVALID_ADDRESS_MESSAGE),
-    }
-    let candidate = if scheme.is_some() {
-        raw.to_string()
-    } else if raw.starts_with("//") {
-        format!("https:{raw}")
-    } else {
-        format!("https://{raw}")
+        AddressFault::Http => "Use https://. The server's API is served over HTTPS, and OneUptime never sends a password unencrypted.",
+        AddressFault::Invalid => INVALID_ADDRESS_MESSAGE,
+        AddressFault::Credentials => {
+            "Leave the user name and password out of the address. They have fields of their own."
+        }
+        AddressFault::Forbidden => "Loopback, link-local and cloud metadata addresses are never used. Enter the server's own host name or IP address.",
     };
-    let parsed = url::Url::parse(&candidate).map_err(|_| INVALID_ADDRESS_MESSAGE)?;
-    if !parsed.username().is_empty() || parsed.password().is_some() || raw.contains('@') {
-        return Err(
-            "Leave the user name and password out of the address. They have fields of their own.",
-        );
-    }
-    if raw.contains('?') || raw.contains('#') {
-        return Err(INVALID_ADDRESS_MESSAGE);
-    }
-    let path = parsed.path().trim_end_matches('/').to_lowercase();
-    if !path.is_empty() && path != "/" && !collector.accepted_paths.contains(&path.as_str()) {
+    let address = read_address(input).map_err(words)?;
+    let path = address.path.to_lowercase();
+    if !path.is_empty() && !collector.accepted_paths.contains(&path.as_str()) {
         return Err(
             "Enter only the server's address, without a path - such as https://unisphere.example.com:8443.",
         );
     }
-    let mut host = parsed.host_str().unwrap_or_default().to_lowercase();
-    if host.starts_with('[') && host.ends_with(']') && host.len() >= 2 {
-        host = host[1..host.len() - 1].to_string();
-    }
-    // A trailing dot names the same host; keep one spelling of it.
-    if let Some(stripped) = host.strip_suffix('.') {
-        host = stripped.to_string();
-    }
-    if host.is_empty() {
-        return Err(INVALID_ADDRESS_MESSAGE);
-    }
-    if is_forbidden_host(&host) {
-        return Err("Loopback, link-local and cloud metadata addresses are never used. Enter the server's own host name or IP address.");
-    }
-    let port = match parsed.port() {
+    address.check_host().map_err(words)?;
+    let port = match address.port {
         Some(port) => port,
-        None if names_port_443(raw) => 443,
+        None if names_port_443(js::trim(input)) => 443,
         None => collector.default_port,
     };
-    let host_for_url = if host.contains(':') {
-        format!("[{host}]")
-    } else {
-        host.clone()
-    };
     Ok(StorageAddress {
-        url: format!("https://{host_for_url}:{port}"),
-        host,
+        url: address.https_url(Some(port)),
+        host: address.host,
         port,
     })
 }
