@@ -452,6 +452,94 @@ pub fn off_product_of_record_table(
         .then_some(first)
 }
 
+/// What switches products off on a server beside what an admin saved - `SERVER_PRODUCTS`'s
+/// starting value and `DISABLE_TELEMETRY_INGESTION` - for code that asks what is off through a
+/// `PgService` it is handed, such as a model hook, rather than through a [`ServerProducts`] of its
+/// own. It keeps no copy: what an admin saved is read each time it is asked.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerProductsSource {
+    /// `SERVER_PRODUCTS`, as written.
+    starting_value: String,
+    /// `DISABLE_TELEMETRY_INGESTION`.
+    is_telemetry_ingestion_stopped: bool,
+}
+
+impl ServerProductsSource {
+    /// A server started with `starting_value` as `SERVER_PRODUCTS`, its telemetry ingestion
+    /// stopped or not. The default: everything on until an admin saves otherwise.
+    pub fn new(starting_value: &str, is_telemetry_ingestion_stopped: bool) -> Self {
+        Self {
+            starting_value: starting_value.to_string(),
+            is_telemetry_ingestion_stopped,
+        }
+    }
+
+    /// `SERVER_PRODUCTS` and `DISABLE_TELEMETRY_INGESTION`, read from `env` as Node's
+    /// `EnvironmentConfig` reads them; a value the switch refuses is said in `warnings`.
+    pub fn from_env(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> Self {
+        let is_telemetry_ingestion_stopped =
+            env.parse_switch("DISABLE_TELEMETRY_INGESTION", false, false, warnings);
+        Self::new(
+            env.get(SERVER_PRODUCTS_ENV_VAR).unwrap_or_default(),
+            is_telemetry_ingestion_stopped,
+        )
+    }
+
+    /// What is off on the server now, read through `service` (Node's `getOff`, with no copy
+    /// kept). Everything is on when it cannot be read.
+    pub async fn off_through(&self, service: &PgService) -> ServerProductsOff {
+        match saved_settings_through(service).await {
+            Ok(settings) => server_products_off(
+                settings.as_ref(),
+                &parse_server_products_starting_value(&self.starting_value).off,
+                self.is_telemetry_ingestion_stopped,
+            ),
+            Err(error) => {
+                tracing::error!("Could not read the products switched off on this server; every product is treated as on:");
+                tracing::error!("{error}");
+                ServerProductsOff::new()
+            }
+        }
+    }
+
+    /// Of `products` some work of the server's acts on, the first that is off, with its reason
+    /// (Node's `getFirstOffOfServerWork`); nothing is read for an empty list.
+    pub async fn first_off_through(
+        &self,
+        service: &PgService,
+        products: &[ProductKey],
+    ) -> Option<OffProduct> {
+        if products.is_empty() {
+            return None;
+        }
+        let off = self.off_through(service).await;
+        products.iter().find_map(|product| {
+            off.get(product).map(|reason| OffProduct {
+                product: *product,
+                reason: *reason,
+            })
+        })
+    }
+}
+
+/// What an admin saved, read through `service`, or none when nobody has (Node's
+/// `getSavedSettings`).
+async fn saved_settings_through(
+    service: &PgService,
+) -> Result<Option<ServerProductsSettings>, DbError> {
+    let table = find_table("GlobalConfig").ok_or(DbError::Database(NO_TABLE.to_string()))?;
+    let mut select = Map::new();
+    select.insert("serverProducts".to_string(), Value::Bool(true));
+    let config = service
+        .find_one_by_id(table, Uuid::nil(), Some(&select), &InteractionProps::root())
+        .await?;
+    Ok(parse_server_products_settings(
+        config
+            .as_ref()
+            .and_then(|config| config.get("serverProducts")),
+    ))
+}
+
 /// What is off, as one read found it, and until when it is kept.
 struct CachedOff {
     off: ServerProductsOff,
@@ -563,19 +651,7 @@ impl ServerProducts {
 
     /// What an admin saved, or none when nobody has (Node's `getSavedSettings`).
     pub async fn saved_settings(&self) -> Result<Option<ServerProductsSettings>, DbError> {
-        let table = find_table("GlobalConfig").ok_or(DbError::Database(NO_TABLE.to_string()))?;
-        let mut select = Map::new();
-        select.insert("serverProducts".to_string(), Value::Bool(true));
-        let config = self
-            .inner
-            .service
-            .find_one_by_id(table, Uuid::nil(), Some(&select), &InteractionProps::root())
-            .await?;
-        Ok(parse_server_products_settings(
-            config
-                .as_ref()
-                .and_then(|config| config.get("serverProducts")),
-        ))
+        saved_settings_through(&self.inner.service).await
     }
 
     /// What is off on this server, and why (Node's `getOff`), kept for

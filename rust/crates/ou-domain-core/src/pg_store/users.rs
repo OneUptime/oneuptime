@@ -757,6 +757,33 @@ impl UserStore for PgCoreStore {
         Ok(())
     }
 
+    async fn api_key_allow_rows(
+        &self,
+        api_key_id: &str,
+        project_id: &str,
+    ) -> Result<Vec<(String, Vec<String>)>, DomainError> {
+        let (Some(api_key_id), Some(project_id)) = (id_of(api_key_id), id_of(project_id)) else {
+            return Ok(Vec::new());
+        };
+        let rows: Vec<(String, Vec<String>)> = sqlx::query_as(
+            r#"SELECT p."permission",
+                ARRAY(
+                    SELECT lower(pl."labelId"::text) FROM "ApiKeyPermissionLabel" pl
+                    JOIN "Label" l ON l."_id" = pl."labelId" AND l."deletedAt" IS NULL
+                    WHERE pl."apiKeyPermissionId" = p."_id" ORDER BY pl."labelId"
+                ) AS "labelIds"
+            FROM "ApiKeyPermission" p
+            WHERE p."apiKeyId" = $1 AND p."projectId" = $2 AND p."deletedAt" IS NULL
+              AND p."isBlockPermission" IS NOT TRUE"#,
+        )
+        .bind(api_key_id)
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(rows)
+    }
+
     async fn find_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, DomainError> {
         let normalized = email.trim().to_ascii_lowercase();
         if normalized.is_empty() {
