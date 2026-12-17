@@ -16,8 +16,8 @@ pub mod webhook;
 pub use client::{
     backoff_delay, certificate_name_mismatch, certificate_problem, is_retryable_status,
     node_dial_order, parse_retry_after, send_pinned_request, send_pinned_request_direct,
-    unanswered_reason, BoundedResponse, HttpClientError, PinnedRequest, PinnedRequestError,
-    RetryConfig, Unanswered, WEBHOOK_MAX_RESPONSE_BYTES,
+    unanswered_code, unanswered_reason, BoundedResponse, HttpClientError, PinnedRequest,
+    PinnedRequestError, RetryConfig, Unanswered, WEBHOOK_MAX_RESPONSE_BYTES,
 };
 pub use cluster_key::{
     encode_cluster_key_header_value, is_shipped_secret_value, post_internal_with_cluster_key,
@@ -27,8 +27,9 @@ pub use cluster_key::{
 pub use proxy::{format_proxy_tunnel_refusal, ProxyConfig};
 pub use request_host::{normalize_request_host, request_host};
 pub use ssrf::{
-    classify_ip, classify_ipv4, classify_ipv6, is_forbidden_hostname, AddressTier, AllowlistEntry,
-    PinnedDnsResolver, SsrfError, SsrfPolicy, WEBHOOK_PRIVATE_NETWORK_HINT,
+    classify_ip, classify_ip_with_k8s_host, classify_ipv4, classify_ipv6, is_forbidden_hostname,
+    is_private_hostname, AddressTier, AllowlistEntry, PinnedDnsResolver, SsrfError, SsrfPolicy,
+    WEBHOOK_PRIVATE_NETWORK_HINT,
 };
 pub use tls::{
     node_tls_config, node_tls_config_reading, node_tls_config_trusting, node_tls_config_with,
@@ -81,7 +82,7 @@ mod tests {
             assert_eq!(classify_ipv4(ip), AddressTier::Forbidden, "{ip}");
         }
 
-        // IPv4 Private ranges
+        // IPv4 Private ranges (including GKE Autopilot Services CIDR 34.118.224.0/20)
         for ip in [
             Ipv4Addr::new(10, 0, 0, 1),
             Ipv4Addr::new(172, 16, 5, 4),
@@ -92,13 +93,19 @@ mod tests {
             Ipv4Addr::new(192, 0, 2, 1),
             Ipv4Addr::new(198, 51, 100, 1),
             Ipv4Addr::new(203, 0, 113, 1),
+            Ipv4Addr::new(34, 118, 224, 0),
+            Ipv4Addr::new(34, 118, 224, 1),
+            Ipv4Addr::new(34, 118, 239, 255),
         ] {
             assert_eq!(classify_ipv4(ip), AddressTier::Private, "{ip}");
         }
-        assert_eq!(
-            classify_ipv4(Ipv4Addr::new(8, 8, 8, 8)),
-            AddressTier::Public
-        );
+        for ip in [
+            Ipv4Addr::new(8, 8, 8, 8),
+            Ipv4Addr::new(34, 118, 223, 255),
+            Ipv4Addr::new(34, 118, 240, 0),
+        ] {
+            assert_eq!(classify_ipv4(ip), AddressTier::Public, "{ip}");
+        }
 
         // IPv6 Forbidden, Transition Prefixes, Private & Public
         for s in [
@@ -120,7 +127,13 @@ mod tests {
             let ip: Ipv6Addr = s.parse()?;
             assert_eq!(classify_ipv6(ip), AddressTier::Forbidden, "{s}");
         }
-        for s in ["fc00::1", "fec0::1", "2001:db8::1", "::ffff:10.0.0.5"] {
+        for s in [
+            "fc00::1",
+            "fec0::1",
+            "2001:db8::1",
+            "::ffff:10.0.0.5",
+            "::ffff:34.118.224.1",
+        ] {
             let ip: Ipv6Addr = s.parse()?;
             assert_eq!(classify_ipv6(ip), AddressTier::Private, "{s}");
         }
@@ -217,6 +230,127 @@ mod tests {
             opaque_dns.err().map(|e| e.to_string()),
             Some("Target could not be reached.".to_string())
         );
+
+        Ok(())
+    }
+
+    #[test]
+    fn ssrf_gke_k8s_and_cloud_metadata_hardening() -> Result<(), Box<dyn std::error::Error>> {
+        let strict = SsrfPolicy::default();
+        let allow_private = SsrfPolicy {
+            allow_private_networks: true,
+            ..SsrfPolicy::default()
+        };
+        let public_ip = IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34));
+        let gke_svc_ip = IpAddr::V4(Ipv4Addr::new(34, 118, 224, 1));
+        let k8s_v4 = IpAddr::V4(Ipv4Addr::new(34, 118, 224, 1));
+        let k8s_custom_public = IpAddr::V4(Ipv4Addr::new(198, 19, 10, 1));
+
+        // Cloud metadata and container-host aliases are always Forbidden, even
+        // when allow_private_networks is enabled.
+        for host in [
+            "metadata",
+            "metadata.",
+            "metadata.goog",
+            "metadata.google.internal",
+            "compute.google.internal",
+            "instance-data",
+            "instance-data.ec2.internal",
+            "host.docker.internal",
+            "gateway.docker.internal",
+        ] {
+            assert!(is_forbidden_hostname(host), "expected forbidden: {host}");
+            assert!(!is_private_hostname(host), "not merely private: {host}");
+            let url = format!("http://{host}/");
+            assert!(strict.validate_url_and_ips(&url, &[public_ip]).is_err());
+            assert!(allow_private
+                .validate_url_and_ips(&url, &[public_ip])
+                .is_err());
+        }
+
+        // Cluster DNS suffixes and single-label dotless service names are
+        // Private: refused by default (even before DNS) and permitted with
+        // allow_private_networks or an explicit allowlist entry.
+        for host in [
+            "kubernetes.default.svc.cluster.local",
+            "oneuptime-postgresql.default.svc",
+            "oneuptime-postgresql",
+            "redis",
+            "clickhouse",
+        ] {
+            assert!(!is_forbidden_hostname(host), "not forbidden: {host}");
+            assert!(is_private_hostname(host), "expected private: {host}");
+            let url = format!("http://{host}:5432/");
+            assert!(
+                strict.validate_url_and_ips(&url, &[]).is_err(),
+                "strict must reject {host} without DNS"
+            );
+            assert!(
+                strict.validate_url_and_ips(&url, &[public_ip]).is_err(),
+                "strict must reject {host}"
+            );
+            assert!(
+                allow_private
+                    .validate_url_and_ips(&url, &[gke_svc_ip])
+                    .is_ok(),
+                "allow_private should permit {host}"
+            );
+        }
+
+        // GKE Autopilot Services CIDR (34.118.224.0/20) is Private by default
+        // and blocked by both SsrfPolicy and egress::check_address.
+        assert!(strict
+            .validate_url_and_ips_with_k8s_host("https://34.118.224.5/", &[], None)
+            .is_err());
+        assert!(strict
+            .validate_url_and_ips_with_k8s_host("https://example.com/", &[gke_svc_ip], None)
+            .is_err());
+        assert!(allow_private
+            .validate_url_and_ips_with_k8s_host("https://34.118.224.5/", &[], None)
+            .is_ok());
+        assert_eq!(
+            egress::check_address_with_k8s_host(gke_svc_ip, true, None)
+                .map(|b| b.is_private_network),
+            Some(true)
+        );
+        assert_eq!(
+            egress::check_address_with_k8s_host(gke_svc_ip, false, None),
+            None
+        );
+
+        // Runtime KUBERNETES_SERVICE_HOST is ALWAYS Forbidden (even when
+        // allow_private_networks is true or egress block_private is false),
+        // including via IPv4-mapped IPv6, unless explicitly allowlisted.
+        assert_eq!(
+            classify_ip_with_k8s_host(k8s_v4, Some(k8s_v4)),
+            AddressTier::Forbidden
+        );
+        let mapped_k8s: IpAddr = "::ffff:34.118.224.1".parse()?;
+        assert_eq!(
+            classify_ip_with_k8s_host(mapped_k8s, Some(k8s_v4)),
+            AddressTier::Forbidden
+        );
+        assert!(allow_private
+            .validate_url_and_ips_with_k8s_host("https://34.118.224.1/", &[], Some(k8s_v4))
+            .is_err());
+        assert!(allow_private
+            .validate_url_and_ips_with_k8s_host("https://[::ffff:34.118.224.1]/", &[], Some(k8s_v4))
+            .is_err());
+        assert_eq!(
+            egress::check_address_with_k8s_host(k8s_custom_public, false, Some(k8s_custom_public))
+                .map(|b| b.is_private_network),
+            Some(false)
+        );
+
+        let allowlisted_k8s = SsrfPolicy {
+            allowlist: AllowlistEntry::parse("34.118.224.1/32")
+                .into_iter()
+                .collect(),
+            ..SsrfPolicy::default()
+        };
+        assert!(allowlisted_k8s
+            .validate_url_and_ips_with_k8s_host("https://34.118.224.1/", &[], Some(k8s_v4))
+            .is_ok());
 
         Ok(())
     }

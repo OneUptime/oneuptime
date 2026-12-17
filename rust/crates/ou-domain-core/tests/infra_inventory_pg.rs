@@ -970,7 +970,7 @@ async fn the_platform_summaries_count_their_inventories_with_the_dashboards_keys
 }
 
 #[tokio::test]
-async fn a_clusters_findings_parts_and_compliance_say_they_are_not_served() -> TestResult {
+async fn every_kubernetes_view_checks_the_cluster_and_what_it_is_asked() -> TestResult {
     let (_pg, pool) = or_skip!(fresh_pool().await?);
     let h = Harness::new(pool).await?;
     let cluster = h
@@ -988,33 +988,28 @@ async fn a_clusters_findings_parts_and_compliance_say_they_are_not_served() -> T
         )
         .await?;
     let part = json!({ "kind": "Deployment", "name": "web", "namespace": "shop" });
-    for (view, body, message) in [
-        (
-            "needs-attention",
-            json!({}),
-            "Reading what needs attention in a Kubernetes cluster is not served by this OneUptime server yet.",
-        ),
-        (
-            "part",
-            part.clone(),
-            "Reading a Kubernetes object with its pods and findings is not served by this OneUptime server yet.",
-        ),
-        (
-            "compliance",
-            json!({}),
-            "Scoring a Kubernetes cluster's compliance is not served by this OneUptime server yet.",
-        ),
+    for (view, body) in [
+        ("needs-attention", json!({})),
+        ("part", part.clone()),
+        ("compliance", json!({})),
     ] {
         let (status, reply) = h
-            .post(&format!("/api/kubernetes-resource/{view}/{cluster}"), &h.viewer, body.clone())
-            .await?;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{view}: {reply}");
-        assert_eq!(reply["message"], message, "{view}");
-        let (status, reply) = h
-            .post(&format!("/api/kubernetes-resource/{view}/{elsewhere}"), &h.owner, body)
+            .post(
+                &format!("/api/kubernetes-resource/{view}/{elsewhere}"),
+                &h.owner,
+                body.clone(),
+            )
             .await?;
         assert_eq!(status, StatusCode::NOT_FOUND, "{view}: {reply}");
         assert_eq!(reply["message"], "Kubernetes Cluster not found", "{view}");
+        let (status, reply) = h
+            .post(
+                &format!("/api/kubernetes-resource/{view}/{cluster}"),
+                &h.stranger,
+                body,
+            )
+            .await?;
+        assert_refused_reading(status, &reply);
     }
     for (body, message) in [
         (
@@ -1041,6 +1036,173 @@ async fn a_clusters_findings_parts_and_compliance_say_they_are_not_served() -> T
         assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
         assert_eq!(reply["message"], message);
     }
+    Ok(())
+}
+
+/// A framework of a compliance answer, or of a cluster's stored summary.
+fn framework<'a>(answer: &'a Value, name: &str) -> Res<&'a Value> {
+    Ok(answer["frameworks"]
+        .as_array()
+        .and_then(|frameworks| {
+            frameworks
+                .iter()
+                .find(|framework| framework["framework"] == name)
+        })
+        .ok_or_else(|| format!("no {name} in {answer}"))?)
+}
+
+/// `complianceSummary`, `complianceSummaryRefreshedAt` and `complianceSummaryDueAt`.
+type StoredSummary = (
+    Option<Value>,
+    Option<chrono::DateTime<chrono::Utc>>,
+    chrono::DateTime<chrono::Utc>,
+);
+
+async fn stored_summary(h: &Harness, cluster: Uuid) -> Res<StoredSummary> {
+    Ok(sqlx::query_as(
+        r#"SELECT "complianceSummary", "complianceSummaryRefreshedAt", "complianceSummaryDueAt"
+           FROM "KubernetesCluster" WHERE "_id" = $1"#,
+    )
+    .bind(cluster)
+    .fetch_one(&h.pool)
+    .await?)
+}
+
+#[tokio::test]
+async fn a_clusters_compliance_is_scored_from_its_inventory_and_kept_as_its_summary() -> TestResult
+{
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let h = Harness::new(pool).await?;
+    let cluster = h
+        .record(
+            "KubernetesCluster",
+            h.project,
+            &[("clusterIdentifier", "'prod'"), ("provider", "'EKS'")],
+        )
+        .await?;
+    // A privileged pod of the Deployment `api`, a namespace that enforces nothing, and
+    // the node they run on.
+    let security = ou_kubernetes::pod_security::read_pod_security(
+        &ou_kubernetes::plain::Plain::from_json(&json!({
+            "serviceAccountName": "api",
+            "containers": [{ "name": "app", "securityContext": { "privileged": true } }],
+        })),
+        &serde_json::Map::new(),
+    );
+    k8s_row(
+        &h,
+        cluster,
+        K8sRow {
+            phase: Some("Running"),
+            labels: Some(json!({ "pod-template-hash": "7d9f8b6c5" })),
+            owners: Some(json!({ "items": [
+                { "kind": "ReplicaSet", "name": "api-7d9f8b6c5", "uid": "rs-1" }
+            ] })),
+            spec: Some(json!({
+                "nodeName": "node-1",
+                "serviceAccountName": "api",
+                "containers": [{ "name": "app", "image": "registry.example.com/api:1.4.2" }],
+                "security": security,
+            })),
+            ..K8sRow::new("Pod", "payments", "api-7d9f8b6c5-x2k9z")
+        },
+    )
+    .await?;
+    k8s_row(&h, cluster, K8sRow::new("Namespace", "", "payments")).await?;
+    k8s_row(
+        &h,
+        cluster,
+        K8sRow {
+            status: Some(json!({ "nodeInfo": { "kubeletVersion": "v1.31.4-eks-1234567" } })),
+            ..K8sRow::new("Node", "", "node-1")
+        },
+    )
+    .await?;
+
+    let uri = format!("/api/kubernetes-resource/compliance/{cluster}");
+    let asked_at = chrono::Utc::now();
+    let (status, answer) = h.post(&uri, &h.viewer, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["clusterId"], cluster.to_string());
+    assert_eq!(answer["kubernetesVersion"], "1.31");
+    assert_eq!(answer["provider"], "EKS");
+    assert_eq!(answer["isManagedControlPlane"], true);
+    assert_eq!(answer["podCount"], 1);
+    assert_eq!(answer["podsRead"], 1);
+    assert_eq!(answer["isTruncated"], false);
+    assert_eq!(
+        answer["namespaces"],
+        json!([{ "name": "payments", "podCount": 1, "enforce": null, "audit": null, "warn": null }])
+    );
+    let names: Vec<&str> = answer["frameworks"]
+        .as_array()
+        .ok_or("frameworks")?
+        .iter()
+        .filter_map(|framework| framework["framework"].as_str())
+        .collect();
+    assert_eq!(names.len(), 4, "{names:?}");
+    // The privileged container fails the Baseline standard, as its Deployment.
+    let baseline = framework(&answer, "PSS Baseline")?;
+    let failing: Vec<&Value> = baseline["requirements"]
+        .as_array()
+        .ok_or("requirements")?
+        .iter()
+        .filter(|control| control["status"] == "Failing")
+        .collect();
+    assert_eq!(failing.len(), 1, "{failing:?}");
+    let finding = &failing[0]["findings"][0];
+    assert_eq!(finding["object"]["kind"], "Deployment", "{finding}");
+    assert_eq!(finding["object"]["namespace"], "payments");
+    assert_eq!(finding["object"]["name"], "api");
+    assert_eq!(baseline["turnedOff"], json!([]));
+
+    // The answer is the cluster's summary now, due again hours from now.
+    let (summary, refreshed_at, due_at) = stored_summary(&h, cluster).await?;
+    let summary = summary.ok_or("no summary was kept")?;
+    assert!(refreshed_at.is_some_and(|at| at >= asked_at - chrono::Duration::seconds(5)));
+    assert!(due_at > asked_at + chrono::Duration::hours(4), "{due_at}");
+    assert_eq!(summary["podCount"], 1);
+    let kept = framework(&summary, "PSS Baseline")?;
+    assert_eq!(kept["score"], baseline["score"]);
+    assert_eq!(
+        kept["failingControls"].as_array().map(Vec::len),
+        Some(1),
+        "{kept}"
+    );
+
+    // Baseline turned off for the cluster: the answer says so, with who and why, and the
+    // summary follows at once.
+    let who = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "email", "name", "slug", "version") VALUES ($1, $2, 'Ada', $3, 1)"#,
+    )
+    .bind(who)
+    .bind(format!("{who}@inventory.test"))
+    .bind(format!("user-{who}"))
+    .execute(&h.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "DataSecurityComplianceSetting"
+             (version, "projectId", "resourceType", "resourceId", framework, "isEnabled", note,
+              "turnedOffByUserId", "turnedOffAt")
+           VALUES (1, $1, 'KubernetesCluster', $2, 'PSS Baseline', false, 'A lab cluster', $3, NOW())"#,
+    )
+    .bind(h.project)
+    .bind(cluster)
+    .bind(who)
+    .execute(&h.pool)
+    .await?;
+    let (status, answer) = h.post(&uri, &h.owner, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let baseline = framework(&answer, "PSS Baseline")?;
+    let turned_off = &baseline["turnedOff"][0];
+    assert_eq!(turned_off["requirement"], Value::Null);
+    assert_eq!(turned_off["note"], "A lab cluster");
+    assert_eq!(turned_off["turnedOffBy"], "Ada");
+    assert_eq!(turned_off["resource"]["id"], cluster.to_string());
+    let (summary, _, _) = stored_summary(&h, cluster).await?;
+    let summary = summary.ok_or("no summary")?;
+    assert_eq!(framework(&summary, "PSS Baseline")?["isTurnedOff"], true);
     Ok(())
 }
 
@@ -1318,6 +1480,437 @@ async fn a_hosts_collection_is_tried_again_by_whoever_may_change_it() -> TestRes
             "unclaimedBy": false,
             "settingsVersion": 3,
         })
+    );
+    Ok(())
+}
+
+/// SEEN: when the agent saw the objects below (2026-11-01T12:00:00Z), which the rules
+/// measure against.
+const K8S_SEEN_MS: i64 = 1_793_534_400_000;
+
+fn k8s_at(minutes_ago: i64) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::from_timestamp_millis(K8S_SEEN_MS - minutes_ago * 60_000).unwrap_or_default()
+}
+
+fn k8s_iso(minutes_ago: i64) -> String {
+    k8s_at(minutes_ago)
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
+}
+
+/// One inventory row, as the ingest stores it.
+struct K8sRow<'a> {
+    kind: &'a str,
+    namespace: &'a str,
+    name: &'a str,
+    phase: Option<&'a str>,
+    flags: [Option<bool>; 4],
+    labels: Option<Value>,
+    owners: Option<Value>,
+    spec: Option<Value>,
+    status: Option<Value>,
+    severity: Option<&'a str>,
+    created_minutes_ago: i64,
+}
+
+impl<'a> K8sRow<'a> {
+    fn new(kind: &'a str, namespace: &'a str, name: &'a str) -> Self {
+        Self {
+            kind,
+            namespace,
+            name,
+            phase: None,
+            flags: [None; 4],
+            labels: None,
+            owners: Some(json!({ "items": [] })),
+            spec: Some(json!({})),
+            status: Some(json!({})),
+            severity: None,
+            created_minutes_ago: 600,
+        }
+    }
+}
+
+async fn k8s_row(h: &Harness, cluster: Uuid, row: K8sRow<'_>) -> Res<Uuid> {
+    let id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "KubernetesResource"
+             ("version", "projectId", "kubernetesClusterId", "kind", "namespaceKey", "name",
+              "phase", "isReady", "hasMemoryPressure", "hasDiskPressure", "hasPidPressure",
+              "labels", "ownerReferences", "spec", "status", "lastSeenAt",
+              "resourceCreationTimestamp", "healthSeverity", "latestCpuPercent",
+              "latestMemoryBytes", "metricsUpdatedAt")
+           VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
+                   12.5, 268435456, $15)
+           RETURNING "_id""#,
+    )
+    .bind(h.project)
+    .bind(cluster)
+    .bind(row.kind)
+    .bind(row.namespace)
+    .bind(row.name)
+    .bind(row.phase)
+    .bind(row.flags[0])
+    .bind(row.flags[1])
+    .bind(row.flags[2])
+    .bind(row.flags[3])
+    .bind(row.labels)
+    .bind(row.owners)
+    .bind(row.spec)
+    .bind(row.status)
+    .bind(k8s_at(0))
+    .bind(k8s_at(row.created_minutes_ago))
+    .bind(row.severity)
+    .fetch_one(&h.pool)
+    .await?;
+    Ok(id)
+}
+
+fn crash_looping_pod<'a>(name: &'a str, replica_set: &'a str) -> K8sRow<'a> {
+    K8sRow {
+        phase: Some("Running"),
+        labels: Some(json!({ "pod-template-hash": "7d9f8b6c5" })),
+        owners: Some(json!({ "items": [
+            { "kind": "ReplicaSet", "name": replica_set, "uid": format!("ReplicaSet-{replica_set}") }
+        ] })),
+        spec: Some(json!({ "nodeName": "node-1", "containers": [] })),
+        status: Some(json!({
+            "phase": "Running",
+            "conditions": [{
+                "type": "Ready", "status": "False", "reason": "", "message": "",
+                "lastTransitionTime": k8s_iso(30),
+            }],
+            "containerStatuses": [{
+                "name": "app", "ready": false, "restartCount": 7, "state": "waiting",
+                "reason": "CrashLoopBackOff", "image": "registry.example.com/app:1.4.2",
+                "message": "back-off restarting failed container",
+                "lastTerminationReason": "OOMKilled", "lastTerminationExitCode": 137,
+                "lastTerminatedAt": k8s_iso(2),
+            }],
+            "initContainerStatuses": [],
+        })),
+        severity: Some("critical"),
+        ..K8sRow::new("Pod", "payments", name)
+    }
+}
+
+#[tokio::test]
+async fn a_clusters_needs_attention_and_an_objects_page_are_worked_out_from_its_inventory(
+) -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let h = Harness::new(pool).await?;
+    let cluster = h
+        .record(
+            "KubernetesCluster",
+            h.project,
+            &[("clusterIdentifier", "'prod'")],
+        )
+        .await?;
+
+    // A Deployment one of whose three pods cannot run, a node under memory
+    // pressure, a claim that lost its volume and the pod that mounts it.
+    k8s_row(
+        &h,
+        cluster,
+        K8sRow {
+            spec: Some(json!({ "replicas": 3 })),
+            status: Some(json!({ "availableReplicas": 1, "conditions": [] })),
+            ..K8sRow::new("Deployment", "payments", "checkout")
+        },
+    )
+    .await?;
+    let crashing = k8s_row(
+        &h,
+        cluster,
+        crash_looping_pod("checkout-7d9f8b6c5-aaaaa", "checkout-7d9f8b6c5"),
+    )
+    .await?;
+    // A neighbour whose name starts the same: never one of checkout's pods.
+    k8s_row(
+        &h,
+        cluster,
+        K8sRow {
+            labels: Some(json!({ "pod-template-hash": "5c4b3a2d1" })),
+            owners: Some(json!({ "items": [
+                { "kind": "ReplicaSet", "name": "checkout-v2-5c4b3a2d1", "uid": "rs-v2" }
+            ] })),
+            spec: Some(json!({ "nodeName": "node-1", "containers": [] })),
+            status: Some(json!({ "phase": "Running", "conditions": [], "containerStatuses": [] })),
+            phase: Some("Running"),
+            ..K8sRow::new("Pod", "payments", "checkout-v2-5c4b3a2d1-bbbbb")
+        },
+    )
+    .await?;
+    k8s_row(
+        &h,
+        cluster,
+        K8sRow {
+            flags: [Some(true), Some(true), Some(false), Some(false)],
+            status: Some(json!({ "conditions": [] })),
+            severity: Some("warning"),
+            created_minutes_ago: 60 * 24 * 30,
+            ..K8sRow::new("Node", "", "node-2")
+        },
+    )
+    .await?;
+    k8s_row(
+        &h,
+        cluster,
+        K8sRow {
+            phase: Some("Lost"),
+            status: Some(json!({ "phase": "Lost" })),
+            severity: Some("critical"),
+            ..K8sRow::new("PersistentVolumeClaim", "payments", "data-db-0")
+        },
+    )
+    .await?;
+    k8s_row(
+        &h,
+        cluster,
+        K8sRow {
+            phase: Some("Pending"),
+            spec: Some(json!({ "nodeName": "node-1", "containers": [], "volumes": [
+                { "name": "data", "type": "persistentVolumeClaim", "source": "data-db-0" }
+            ] })),
+            status: Some(json!({ "phase": "Pending", "conditions": [] })),
+            ..K8sRow::new("Pod", "payments", "db-0")
+        },
+    )
+    .await?;
+    k8s_row(&h, cluster, K8sRow::new("Namespace", "", "payments")).await?;
+
+    // Needs attention: Node's findings for these rows, the worst first, the pod
+    // folded into its Deployment, the claim with the pod that mounts it.
+    let (status, reply) = h
+        .post(
+            &format!("/api/kubernetes-resource/needs-attention/{cluster}"),
+            &h.viewer,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["isTruncated"], json!(false));
+    let findings = reply["findings"].as_array().ok_or("no findings")?;
+    let deployment = findings
+        .iter()
+        .find(|finding| finding["key"] == "Deployment:payments/checkout")
+        .ok_or("the Deployment is not listed")?;
+    assert_eq!(
+        deployment,
+        &json!({
+            "key": "Deployment:payments/checkout",
+            "kind": "Deployment",
+            "namespace": "payments",
+            "name": "checkout",
+            "severity": "critical",
+            "reasons": [
+                {
+                    "text": "{{available}} of {{desired}} available",
+                    "values": { "available": "1", "desired": "3" },
+                },
+                { "text": "{{reason}}", "values": { "reason": "CrashLoopBackOff" } },
+                { "text": "Last restart: {{reason}}", "values": { "reason": "OOMKilled" } },
+            ],
+            "message": "back-off restarting failed container",
+            "podCount": 1,
+        })
+    );
+    let node = findings
+        .iter()
+        .find(|finding| finding["key"] == "Node:node-2")
+        .ok_or("the node is not listed")?;
+    assert_eq!(node["severity"], "warning");
+    assert_eq!(node["reasons"], json!([{ "text": "Memory pressure" }]));
+    let claim = findings
+        .iter()
+        .find(|finding| finding["key"] == "PersistentVolumeClaim:payments/data-db-0")
+        .ok_or("the claim is not listed")?;
+    assert_eq!(claim["severity"], "critical");
+    assert_eq!(claim["pod"], "db-0", "{claim}");
+    assert!(
+        !findings.iter().any(
+            |finding| finding["kind"] == "Pod" && finding["name"] == "checkout-7d9f8b6c5-aaaaa"
+        ),
+        "a workload's pod is folded into it"
+    );
+    let severities: Vec<&str> = findings
+        .iter()
+        .filter_map(|finding| finding["severity"].as_str())
+        .collect();
+    let first_warning = severities.iter().position(|s| *s == "warning");
+    let last_critical = severities.iter().rposition(|s| *s == "critical");
+    assert!(
+        matches!((first_warning, last_critical), (Some(w), Some(c)) if c < w),
+        "critical findings come first: {severities:?}"
+    );
+
+    // A Deployment's page: its pods, and never its neighbour's.
+    let (status, reply) = h
+        .post(
+            &format!("/api/kubernetes-resource/part/{cluster}"),
+            &h.viewer,
+            json!({ "kind": "Deployment", "name": "checkout", "namespace": "payments" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["part"]["name"], "checkout");
+    assert_eq!(reply["part"]["kind"], "Deployment");
+    let pods = reply["pods"].as_array().ok_or("no pods")?;
+    assert_eq!(pods.len(), 1, "{reply}");
+    let pod = &pods[0];
+    // A row as Node's Postgres driver handed it on.
+    assert_eq!(pod["_id"], json!(crashing.to_string()));
+    assert_eq!(pod["name"], "checkout-7d9f8b6c5-aaaaa");
+    assert_eq!(pod["latestCpuPercent"], "12.5");
+    assert_eq!(pod["latestMemoryBytes"], "268435456");
+    assert_eq!(pod["lastSeenAt"], json!(k8s_iso(0)));
+    assert_eq!(pod["latestVolumeCapacityBytes"], Value::Null);
+    assert_eq!(
+        pod["ownerReferences"]["items"][0]["name"],
+        "checkout-7d9f8b6c5"
+    );
+    assert_eq!(reply["jobs"], json!([]));
+    assert_eq!(reply["objects"], json!([]));
+    assert_eq!(reply["isPodsTruncated"], json!(false));
+
+    // A node's page: the pods scheduled on it.
+    let (status, reply) = h
+        .post(
+            &format!("/api/kubernetes-resource/part/{cluster}"),
+            &h.viewer,
+            json!({ "kind": "Node", "name": "node-1" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(
+        reply["part"],
+        Value::Null,
+        "the cluster holds no node-1 row"
+    );
+    assert_eq!(reply["pods"], json!([]));
+
+    // A namespace's page: what in it needs attention.
+    let (status, reply) = h
+        .post(
+            &format!("/api/kubernetes-resource/part/{cluster}"),
+            &h.viewer,
+            json!({ "kind": "Namespace", "name": "payments" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["part"]["name"], "payments");
+    let pod_names: Vec<&str> = reply["pods"]
+        .as_array()
+        .ok_or("no pods")?
+        .iter()
+        .filter_map(|pod| pod["name"].as_str())
+        .collect();
+    assert_eq!(pod_names, vec!["checkout-7d9f8b6c5-aaaaa"]);
+    let object_keys: Vec<String> = reply["objects"]
+        .as_array()
+        .ok_or("no objects")?
+        .iter()
+        .map(|object| format!("{}:{}", object["kind"], object["name"]).replace('"', ""))
+        .collect();
+    assert_eq!(
+        object_keys,
+        vec!["PersistentVolumeClaim:data-db-0", "Deployment:checkout"],
+        "the flagged claim first, then the workloads a pod folds into"
+    );
+
+    // An object the cluster does not hold.
+    let (status, reply) = h
+        .post(
+            &format!("/api/kubernetes-resource/part/{cluster}"),
+            &h.viewer,
+            json!({ "kind": "StatefulSet", "name": "missing", "namespace": "payments" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(
+        reply,
+        json!({ "part": null, "pods": [], "jobs": [], "objects": [], "isPodsTruncated": false })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cronjobs_page_lists_its_jobs_and_their_pods() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let h = Harness::new(pool).await?;
+    let cluster = h
+        .record(
+            "KubernetesCluster",
+            h.project,
+            &[("clusterIdentifier", "'prod'")],
+        )
+        .await?;
+    k8s_row(&h, cluster, K8sRow::new("CronJob", "ops", "nightly")).await?;
+    for (job, created) in [("nightly-29000000", 120), ("nightly-29001440", 60)] {
+        k8s_row(
+            &h,
+            cluster,
+            K8sRow {
+                owners: Some(
+                    json!({ "items": [{ "kind": "CronJob", "name": "nightly", "uid": "cj" }] }),
+                ),
+                created_minutes_ago: created,
+                ..K8sRow::new("Job", "ops", job)
+            },
+        )
+        .await?;
+        let pod = format!("{job}-abcde");
+        k8s_row(
+            &h,
+            cluster,
+            K8sRow {
+                owners: Some(json!({ "items": [{ "kind": "Job", "name": job, "uid": job }] })),
+                ..K8sRow::new("Pod", "ops", &pod)
+            },
+        )
+        .await?;
+    }
+    // Another CronJob's run, whose name starts the same.
+    k8s_row(
+        &h,
+        cluster,
+        K8sRow {
+            owners: Some(
+                json!({ "items": [{ "kind": "Job", "name": "nightly-report-1", "uid": "x" }] }),
+            ),
+            ..K8sRow::new("Pod", "ops", "nightly-report-1-zzzzz")
+        },
+    )
+    .await?;
+
+    let (status, reply) = h
+        .post(
+            &format!("/api/kubernetes-resource/part/{cluster}"),
+            &h.viewer,
+            json!({ "kind": "CronJob", "name": "nightly", "namespace": "ops" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let jobs: Vec<&str> = reply["jobs"]
+        .as_array()
+        .ok_or("no jobs")?
+        .iter()
+        .filter_map(|job| job["name"].as_str())
+        .collect();
+    assert_eq!(
+        jobs,
+        vec!["nightly-29001440", "nightly-29000000"],
+        "newest first"
+    );
+    let mut pods: Vec<&str> = reply["pods"]
+        .as_array()
+        .ok_or("no pods")?
+        .iter()
+        .filter_map(|pod| pod["name"].as_str())
+        .collect();
+    pods.sort_unstable();
+    assert_eq!(
+        pods,
+        vec!["nightly-29000000-abcde", "nightly-29001440-abcde"]
     );
     Ok(())
 }

@@ -89,12 +89,15 @@ fn trace_of(event: &NormalizedEvent) -> &str {
     event.trace_id.as_deref().map(str::trim).unwrap_or("")
 }
 
+/// From when to when the traces of a page's events are read.
+type TraceTimes = (DateTime<Utc>, DateTime<Utc>);
+
 /// The traces of the page's events of a signal, and the time around them; `None` when there is
 /// none.
 fn traces_of(
     events: &[NormalizedEvent],
     signal: SecurityTelemetrySignal,
-) -> Option<(Vec<String>, (DateTime<Utc>, DateTime<Utc>))> {
+) -> Option<(Vec<String>, TraceTimes)> {
     let of_signal: Vec<&NormalizedEvent> = events
         .iter()
         .filter(|event| signal_of(event) == signal.as_str() && !trace_of(event).is_empty())

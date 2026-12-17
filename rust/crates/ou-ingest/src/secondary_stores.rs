@@ -32,6 +32,7 @@ use crate::wire::sha256_hex;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use fred::prelude::{Client, ClientLike, Expiration, KeysInterface, SetOptions};
+use ou_config::{ConfigWarning, EnvSource};
 use ou_db_pg::data_check_health::{refresh_checks, DataCheckHealth, DBT_TEST_CHECK_TYPE};
 use ou_db_pg::data_store_kinds::DATA_OBSERVABILITY_KINDS;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
@@ -56,6 +57,26 @@ pub const DEFAULT_PUBSUB_DEDUP_TTL: Duration = Duration::from_secs(3600);
 /// Default TTL for Product Analytics batch deduplication (10 minutes,
 /// matching Node's `DEFAULT_PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS`).
 pub const DEFAULT_PRODUCT_ANALYTICS_DEDUP_TTL: Duration = Duration::from_secs(600);
+
+/// How long a Product Analytics batch id is remembered:
+/// `PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS`, a whole number of seconds of
+/// 1 or more, else [`DEFAULT_PRODUCT_ANALYTICS_DEDUP_TTL`] (Node's
+/// `getProductAnalyticsBatchClaimTtlSeconds`); a value that is no such
+/// number is a warning.
+pub fn product_analytics_batch_claim_ttl(
+    env: &EnvSource,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Duration {
+    let default = DEFAULT_PRODUCT_ANALYTICS_DEDUP_TTL.as_secs();
+    let seconds = env.parse_int(
+        "PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS",
+        i64::try_from(default).unwrap_or(i64::MAX),
+        Some(1),
+        None,
+        warnings,
+    );
+    Duration::from_secs(u64::try_from(seconds).unwrap_or(default))
+}
 
 /// Key prefix for Firehose deduplication keys in Valkey.
 pub const FIREHOSE_DEDUP_KEY_PREFIX: &str = "firehose:dedup:";
@@ -402,16 +423,57 @@ const DEFAULT_LOG_SESSION_DURATION_MINUTES: i32 = 30;
 /// Stale grace window after a requested session expires or an active session ends (15 minutes).
 const STALE_SESSION_GRACE_MINUTES: i64 = 15;
 
+/// What a data pipeline OneUptime records for the first time is handed to: the app hands the
+/// store one that applies the project's data pipeline owner rules to it, as Node's
+/// `DataPipelineService.onCreateSuccess` did (#9527, #14522).
+#[async_trait]
+pub trait DataPipelineFirstSeen: Send + Sync + std::fmt::Debug {
+    /// The pipeline `pipeline_id` of `project_id` was recorded just now.
+    async fn first_seen(&self, project_id: &str, pipeline_id: &str);
+}
+
 /// Production PostgreSQL implementation of [`SecondaryFeedStore`].
 #[derive(Debug, Clone)]
 pub struct PgSecondaryFeedStore {
     pool: PgPool,
+    /// What a pipeline recorded for the first time is handed to: its project's owner rules.
+    first_seen: Option<Arc<dyn DataPipelineFirstSeen>>,
 }
 
 impl PgSecondaryFeedStore {
     /// Creates a new PostgreSQL secondary feed store.
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            first_seen: None,
+        }
+    }
+
+    /// The same, handing each pipeline it records for the first time to `first_seen`.
+    pub fn with_data_pipeline_first_seen(
+        mut self,
+        first_seen: Arc<dyn DataPipelineFirstSeen>,
+    ) -> Self {
+        self.first_seen = Some(first_seen);
+        self
+    }
+
+    /// Hands the pipeline `pipeline_id`, recorded just now, to [`DataPipelineFirstSeen`]: in
+    /// the background, so its owner rules never hold up, or fail, the event that named it, as
+    /// in Node.
+    async fn pipeline_first_seen(&self, project_id: &str, pipeline_id: Uuid) {
+        let Some(first_seen) = self.first_seen.clone() else {
+            return;
+        };
+        let project_id = project_id.to_string();
+        let pipeline_id = pipeline_id.to_string();
+        let first_seen = async move { first_seen.first_seen(&project_id, &pipeline_id).await };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(first_seen);
+            }
+            Err(_) => first_seen.await,
+        }
     }
 
     /// Returns a reference to the PostgreSQL pool.
@@ -493,6 +555,7 @@ impl PgSecondaryFeedStore {
         .bind(at)
         .execute(&self.pool)
         .await?;
+        self.pipeline_first_seen(project_id, new_id).await;
         Ok(new_id)
     }
 

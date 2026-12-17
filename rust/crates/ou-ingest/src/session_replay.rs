@@ -50,6 +50,7 @@ use ou_telemetry::auth::{
     MOBILE_KEY_SESSION_REPLAY_OTHER_APP_MESSAGE,
 };
 use ou_telemetry::ttl_cache::SystemClock;
+use ou_tz::later;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -1448,6 +1449,7 @@ impl SessionReplayChunkStorage {
             true,
             100.0,
             "",
+            "",
             frame,
         )
         .await
@@ -1457,14 +1459,18 @@ impl SessionReplayChunkStorage {
     /// decompresses gzip payloads, scrubs URLs and sensitive form inputs,
     /// offloads large frames to tab-scoped `ou-blob` keys, and writes both the
     /// real `RumSessionChunkV1` row and provisional `RumSessionV1` header row
-    /// with valid `retentionDate` and `primaryEntityId`.
+    /// with valid `retentionDate` and `primaryEntityId`. The header's
+    /// `countryCode` is `country_code` where the application captures the
+    /// visitor's country (`captureGeo`), else empty.
     pub async fn store_frame_with_policy(
         &self,
         project_id: &str,
         policy: &SessionReplayGatePolicy,
         encryption_secret: &str,
+        country_code: &str,
         frame: &ParsedSessionReplayFrame,
     ) -> Result<StoredChunkRecord, String> {
+        let country_code = if policy.capture_geo { country_code } else { "" };
         self.store_frame_inner(
             project_id,
             &policy.rum_application_id,
@@ -1473,6 +1479,7 @@ impl SessionReplayChunkStorage {
             policy.capture_user_identity,
             policy.sample_percentage,
             encryption_secret,
+            country_code,
             frame,
         )
         .await
@@ -1488,6 +1495,7 @@ impl SessionReplayChunkStorage {
         capture_user_identity: bool,
         sample_percentage: f64,
         encryption_secret: &str,
+        country_code: &str,
         frame: &ParsedSessionReplayFrame,
     ) -> Result<StoredChunkRecord, String> {
         let env = &frame.envelope;
@@ -1564,8 +1572,14 @@ impl SessionReplayChunkStorage {
         };
         let chunk_start_ms = i64::try_from(env.chunk_start_offset_ms).unwrap_or(0);
         let chunk_end_ms = i64::try_from(env.chunk_end_offset_ms).unwrap_or(chunk_start_ms);
-        let chunk_start_dt = session_start_dt + ChronoDuration::milliseconds(chunk_start_ms);
-        let chunk_end_dt = session_start_dt + ChronoDuration::milliseconds(chunk_end_ms);
+        let chunk_start_dt = later(
+            session_start_dt,
+            ChronoDuration::try_milliseconds(chunk_start_ms),
+        );
+        let chunk_end_dt = later(
+            session_start_dt,
+            ChronoDuration::try_milliseconds(chunk_end_ms),
+        );
         let retention_days_clamped = retention_days.clamp(1, 365);
         let retention_dt = now + ChronoDuration::days(retention_days_clamped);
         let version = u64::try_from(now_ms.max(1)).unwrap_or(1);
@@ -1676,6 +1690,7 @@ impl SessionReplayChunkStorage {
             capture_user_identity,
             sample_percentage,
             encryption_secret,
+            country_code,
             env,
             &chunk_url,
             &chunk_routes,
@@ -1710,6 +1725,7 @@ impl SessionReplayChunkStorage {
         capture_user_identity: bool,
         sample_percentage: f64,
         encryption_secret: &str,
+        country_code: &str,
         env: &SessionReplayChunkEnvelope,
         chunk_url: &str,
         chunk_routes: &[String],
@@ -1877,7 +1893,7 @@ impl SessionReplayChunkStorage {
 
         let start_dt = carry.session_start.unwrap_or(session_start_dt);
         let duration_ms = i64::try_from(carry.chunk_end_offset_ms).unwrap_or(0);
-        let end_dt = start_dt + ChronoDuration::milliseconds(duration_ms);
+        let end_dt = later(start_dt, ChronoDuration::try_milliseconds(duration_ms));
         let mut attributes = Map::new();
         if !carry.capabilities.is_empty() {
             if let Ok(caps_json) = serde_json::to_string(&carry.capabilities) {
@@ -1958,7 +1974,7 @@ impl SessionReplayChunkStorage {
         hm.insert("recorderVersion".into(), json!(env.recorder_version));
         hm.insert("rrwebVersion".into(), json!(env.rrweb_version));
         hm.insert("appVersion".into(), json!(carry.app_version));
-        hm.insert("countryCode".into(), json!(""));
+        hm.insert("countryCode".into(), json!(country_code));
         hm.insert("identifiedUserKey".into(), json!(carry.identified_user_key));
         hm.insert(
             "identifiedUserLabel".into(),
@@ -2244,6 +2260,10 @@ pub struct SessionReplaySettings {
     pub max_bytes_per_project_per_day: i64,
     /// `ENCRYPTION_SECRET`: what targets' keys are signed with.
     pub encryption_secret: String,
+    /// `SESSION_REPLAY_TRUSTED_GEO_HEADER`: the one request header, lowercased,
+    /// whose two-letter country code a session is recorded from (a CDN's
+    /// `cf-ipcountry`); none records no country.
+    pub trusted_geo_header: Option<String>,
 }
 
 impl std::fmt::Debug for SessionReplaySettings {
@@ -2260,6 +2280,7 @@ impl std::fmt::Debug for SessionReplaySettings {
                 "max_bytes_per_project_per_day",
                 &self.max_bytes_per_project_per_day,
             )
+            .field("trusted_geo_header", &self.trusted_geo_header)
             .finish_non_exhaustive()
     }
 }
@@ -2275,6 +2296,7 @@ impl Default for SessionReplaySettings {
             debug: false,
             max_bytes_per_project_per_day: DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY,
             encryption_secret: String::new(),
+            trusted_geo_header: None,
         }
     }
 }
@@ -2315,7 +2337,31 @@ impl SessionReplaySettings {
                 warnings,
             ),
             encryption_secret: encryption_secret.to_string(),
+            trusted_geo_header: env
+                .get_non_empty("SESSION_REPLAY_TRUSTED_GEO_HEADER")
+                .map(|header| header.to_ascii_lowercase()),
         }
+    }
+}
+
+/// The visitor's country as the trusted proxy's header `trusted_header`
+/// says it (Node's `readCountryCode`): its value, trimmed and in capitals,
+/// when it is two letters and not Cloudflare's `XX` (unknown) or `T1` (Tor);
+/// else empty, as it is without a header named.
+pub fn trusted_country_code(headers: &HeaderMap, trusted_header: Option<&str>) -> String {
+    let Some(name) = trusted_header.filter(|name| !name.is_empty()) else {
+        return String::new();
+    };
+    let value = headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.trim().to_ascii_uppercase())
+        .unwrap_or_default();
+    let is_country = value.len() == 2 && value.bytes().all(|b| b.is_ascii_uppercase());
+    if is_country && value != "XX" && value != "T1" {
+        value
+    } else {
+        String::new()
     }
 }
 
@@ -2897,6 +2943,7 @@ async fn session_replay_chunk(
         }
     }
 
+    let country_code = trusted_country_code(&headers, state.settings.trusted_geo_header.as_deref());
     for frame in &staged {
         // A chunk of a session erasure took is dropped, never written: it
         // would bring part of an erased recording back (`isSessionErased`).
@@ -2926,6 +2973,7 @@ async fn session_replay_chunk(
                 &key_policy.project_id,
                 &accepted,
                 &state.settings.encryption_secret,
+                &country_code,
                 frame,
             )
             .await

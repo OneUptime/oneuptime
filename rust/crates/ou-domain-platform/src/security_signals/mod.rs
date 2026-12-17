@@ -5,6 +5,7 @@
 //! keeps.
 
 pub mod entities;
+pub mod imported_alerts;
 pub mod matched_events;
 
 use hmac::{Hmac, Mac};

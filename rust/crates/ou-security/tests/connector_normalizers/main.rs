@@ -3,5 +3,7 @@
 //! of them.
 
 mod crowdstrike_falcon;
+mod microsoft;
 mod okta;
+mod splunk_and_elastic;
 mod support;

@@ -5,6 +5,7 @@ use crate::dsym::{DsymStore, DsymStoreBackend, DsymUploadWorker, PgDsymStore};
 use crate::secondary_stores::{
     AnalyticsAppStore, DedupClaimOutcome, DedupNamespace, DedupStore, PgAnalyticsAppStore,
     PgSecondaryFeedStore, SecondaryFeedStore, ValkeyDedupStore,
+    DEFAULT_PRODUCT_ANALYTICS_DEDUP_TTL,
 };
 use crate::wire::{
     ct_eq_bytes, header_str, json_error, json_error_with_retry_after, json_refusal, sha256_hex,
@@ -1799,6 +1800,12 @@ pub struct TelemetryState {
     /// Optional PostgreSQL pool (populated by `TelemetryState::postgres`) for resolving
     /// clusters/services on non-OTLP tables (`KubernetesCostAllocationV1`, `ChangeEventV1`, etc.).
     pub pg_pool: Option<PgPool>,
+    /// How long a Product Analytics `batchId` is remembered
+    /// (`PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS`, default 10 minutes).
+    pub product_analytics_batch_claim_ttl: Duration,
+    /// The most files one multipart dSYM upload may carry
+    /// (`SOURCE_MAP_MAX_FILES_PER_REQUEST`, default and most 50).
+    pub upload_max_files_per_request: usize,
 }
 
 impl std::fmt::Debug for TelemetryState {
@@ -1872,6 +1879,8 @@ impl TelemetryState {
             otlp_service: None,
             budget_gate: None,
             pg_pool: None,
+            product_analytics_batch_claim_ttl: DEFAULT_PRODUCT_ANALYTICS_DEDUP_TTL,
+            upload_max_files_per_request: crate::source_maps::DEFAULT_MAX_FILES_PER_REQUEST,
         };
         (state, key_store, buffer, enqueuer, oidc)
     }
@@ -1917,7 +1926,23 @@ impl TelemetryState {
             otlp_service: None,
             budget_gate: None,
             pg_pool: Some(pool),
+            product_analytics_batch_claim_ttl: DEFAULT_PRODUCT_ANALYTICS_DEDUP_TTL,
+            upload_max_files_per_request: crate::source_maps::DEFAULT_MAX_FILES_PER_REQUEST,
         }
+    }
+
+    /// Hands each data pipeline the PostgreSQL specialized-feed store records for the first
+    /// time to `first_seen` - the project's data pipeline owner rules, in production.
+    pub fn with_data_pipeline_first_seen(
+        mut self,
+        first_seen: Arc<dyn crate::secondary_stores::DataPipelineFirstSeen>,
+    ) -> Self {
+        if let Some(pool) = self.pg_pool.clone() {
+            self.feed_store = Some(Arc::new(
+                PgSecondaryFeedStore::new(pool).with_data_pipeline_first_seen(first_seen),
+            ));
+        }
+        self
     }
 
     /// Wires the production [`OtlpIngestService`] so every compatible and secondary
@@ -1943,11 +1968,35 @@ impl TelemetryState {
         self
     }
 
+    /// Remembers Product Analytics batch ids for `ttl`
+    /// (`PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS`): in Valkey, or in this
+    /// process's ledger without one.
+    pub fn with_product_analytics_batch_claim_ttl(mut self, ttl: Duration) -> Self {
+        self.product_analytics_batch_claim_ttl = ttl;
+        self.analytics_dedup = Arc::new(DeduplicationLedger::new(ttl, 10_000));
+        self
+    }
+
+    /// Holds a multipart dSYM upload to `max_files` files
+    /// (`SOURCE_MAP_MAX_FILES_PER_REQUEST`).
+    pub fn with_upload_max_files_per_request(mut self, max_files: usize) -> Self {
+        self.upload_max_files_per_request = max_files.max(1);
+        self
+    }
+
+    /// How long a key of `namespace` is remembered in the distributed store.
+    fn dedup_ttl(&self, namespace: DedupNamespace) -> Duration {
+        match namespace {
+            DedupNamespace::ProductAnalytics => self.product_analytics_batch_claim_ttl,
+            DedupNamespace::Firehose | DedupNamespace::PubSub => namespace.default_ttl(),
+        }
+    }
+
     /// Claims a deduplication key using `distributed_dedup` (Valkey) when configured,
     /// falling back to the per-feed in-memory [`DeduplicationLedger`] otherwise.
     pub async fn claim_dedup(&self, namespace: DedupNamespace, key: &str) -> DedupClaimOutcome {
         if let Some(ref store) = self.distributed_dedup {
-            return store.claim(namespace, key, namespace.default_ttl()).await;
+            return store.claim(namespace, key, self.dedup_ttl(namespace)).await;
         }
         let ledger = match namespace {
             DedupNamespace::Firehose => &self.firehose_dedup,

@@ -36,7 +36,7 @@ use ou_domain_platform::security_detection::{
     evaluate_due_detection_rules, match_threat_intel_indicators, poll_threat_intel_feeds,
     purge_expired_feed_fetches, read_watchlists_from_urls, refresh_entity_risk_scores,
     remove_expired_watchlist_values, review_expired_ai_holds, run_scheduled_security_hunts,
-    run_single_security_event_connection, who_can_read_security_cases,
+    who_can_read_security_cases,
 };
 use ou_domain_platform::security_playbook_blocklist::{
     execute_playbook_run, expire_security_blocks, reconcile_project_blocklist,
@@ -557,12 +557,12 @@ detection:
 }
 
 // ============================================================================
-// TEST 3 (#14474 Findings 3, 4, 5, 6): Live mock-HTTP connector poll, SIEM
-// forwarding, threat intel poll+match, scheduled hunt, watchlist URL import+expiry
+// TEST 3 (#14474 Findings 3, 4, 5, 6): SIEM forwarding, threat intel poll+match,
+// scheduled hunt, watchlist URL import+expiry
 // ============================================================================
 
 #[tokio::test]
-async fn wave3e_connectors_siem_forward_threat_intel_hunts_and_watchlists() -> TestResult {
+async fn wave3e_siem_forward_threat_intel_hunts_and_watchlists() -> TestResult {
     let Some((_pg_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -580,20 +580,6 @@ async fn wave3e_connectors_siem_forward_threat_intel_hunts_and_watchlists() -> T
 
     let mock_app = Router::new()
         .route(
-            "/api/v1/logs",
-            get(|| async {
-                Json(json!([
-                    {
-                        "message": "Okta MFA bypass attempt",
-                        "severity": "High",
-                        "user": "eve",
-                        "src_ip": "198.51.100.99",
-                        "status": "Failure"
-                    }
-                ]))
-            }),
-        )
-        .route(
             "/threat-feed.txt",
             get(|| async { "# bad IPs\n198.51.100.0/24\n" }),
         )
@@ -606,23 +592,26 @@ async fn wave3e_connectors_siem_forward_threat_intel_hunts_and_watchlists() -> T
     let server = tokio::spawn(axum::serve(listener, mock_app).into_future());
     let base = format!("http://127.0.0.1:{port}");
 
-    // 1. Connected product real poll (Okta)
-    let conn_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "SecurityEventConnection" (
-               "_id", "version", "projectId", "name", "provider", "config", "secrets", "isEnabled",
-               "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, 1, $2, 'Okta Prod', 'Okta', $3, $4, true, 'System', NOW(), NOW())"#,
+    // 1. A security event of the project's: what connections store is `security_connections`' test
+    let event = normalize_security_event(
+        &project_id.to_string(),
+        &Uuid::new_v4().to_string(),
+        &json!({
+            "message": "Okta MFA bypass attempt",
+            "severity": "High",
+            "user": "eve",
+            "src_ip": "198.51.100.99",
+            "status": "Failure"
+        }),
+        None,
+        90,
+        None,
+    );
+    ch.insert_json_each_row_bytes(
+        "SecurityEventItemV1",
+        format!("{}\n", event.to_clickhouse_json()).as_bytes(),
     )
-    .bind(conn_id)
-    .bind(project_id)
-    .bind(json!({ "apiBaseUrl": base }))
-    .bind(json!({ "apiToken": "test-okta-token" }).to_string())
-    .execute(&pool)
     .await?;
-
-    let pulled = run_single_security_event_connection(&deps, project_id, conn_id, &policy).await?;
-    assert_eq!(pulled, 1);
 
     // 2. Threat Intel Feed poll + CIDR matching
     let feed_id = Uuid::new_v4();

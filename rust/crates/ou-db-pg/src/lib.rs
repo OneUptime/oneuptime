@@ -9,15 +9,18 @@ pub mod baseline;
 pub mod create_scope;
 pub mod data_check_health;
 pub mod data_store_kinds;
+pub mod encrypted_json;
 pub mod grant_ceiling;
 pub mod hooks;
 pub mod instance_change_events;
+pub mod labelled_references;
 pub mod list_order;
 pub mod metadata;
 pub mod migration_lock;
 pub mod migration_progress;
 pub mod monitor_metric_retention;
 pub mod owned_scope;
+mod parent_write;
 pub mod permission_refresh;
 pub mod project_people;
 pub mod project_reference_json;
@@ -37,6 +40,7 @@ pub mod table_permission;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod unique_constraints;
+mod update_scope;
 pub mod workspace_messaging;
 
 pub use access_changes::{AccessChange, AccessChangeAnnouncer, AccessChangeRelay};
@@ -50,6 +54,7 @@ pub use hooks::{
     HookRegistryError, ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgHookRegistry, UpdateBy,
     WriteStep,
 };
+pub use labelled_references::LabelJoin;
 pub use migration_lock::{AdvisoryLockPolicy, AdvisoryLockTimeout};
 pub use owned_scope::{
     has_owners, leaves_reads_alone, narrows_records, owned_only_team_ids, owned_records_condition,
@@ -94,7 +99,7 @@ pub use query::{
     compile_paged_find_with_sort_keys, compile_sort, compile_sort_with_order, compile_update,
     decode_buffer_object, decode_bytea_value, decode_pg_bytea_hex, encode_bytea_wire,
     escape_like_literal, extract_uuid, glob_to_like_pattern, holds_for_empty_column,
-    is_virtual_column, pg_table_sql_name, quote_ident, quote_table_ident, sanitize_retired_query,
+    is_virtual_column, quote_ident, quote_table_ident, sanitize_retired_query,
     sanitize_retired_select, sanitize_retired_sort, sanitize_select, select_column_sql,
     single_pk_lookup_id, unwrap_typed_wire_scalar, validate_uuid, virtual_column_sql, CompiledSql,
     FindStrategy, OwnerTables, PagedFindPlan, ParamBinder, RetiredQuerySanitization,

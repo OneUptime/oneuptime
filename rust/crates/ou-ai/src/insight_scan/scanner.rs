@@ -1,0 +1,490 @@
+//! The run of `AIInsight:ScanForInsights` (Node's `InsightScanner.scanAllProjects`).
+//!
+//! The projects are gone through in id order, [`INSIGHT_SCAN_CONCURRENCY`] at a time, from
+//! after the last project the previous run started (its cursor, kept a day in the cache) round
+//! to it, and no project is started once the run is out of time: a large server is gone round
+//! over several runs, each project once a round.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::Utc;
+use futures::stream::{self, StreamExt};
+use ou_cache::CacheBackend;
+use ou_db_ch::ClickHouseClient;
+use ou_db_pg::server_products::{ProductKey, ServerProducts};
+use parking_lot::Mutex;
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+use super::error_logs::ErrorLogSpikeDetector;
+use super::exceptions::{ExceptionSpikeDetector, NewExceptionDetector};
+use super::store::{reroute_stranded_insights, route_new_insight, upsert_candidates};
+use super::{DetectorContext, InsightCandidate, InsightDetector};
+use crate::insight_triage::start_waiting_triages;
+use crate::investigation_start::InvestigationStarter;
+use crate::service::ProjectLlm;
+
+/// How many projects are scanned at once.
+pub const INSIGHT_SCAN_CONCURRENCY: usize = 5;
+
+/// How many projects are read a page.
+pub const INSIGHT_SCAN_PAGE_SIZE: i64 = 100;
+
+/// The cache key of where the last run stopped (Node's `ai-insight-scan` namespace's
+/// `cursor`, as Node's cache writes it).
+pub const INSIGHT_SCAN_CURSOR_KEY: &str = "ai-insight-scan-cursor";
+
+/// How long the cursor is kept.
+pub const INSIGHT_SCAN_CURSOR_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// A project with the switches the scan reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScannedProject {
+    /// `_id`.
+    pub id: Uuid,
+    /// "Watch telemetry for problems": AI Insights' own detectors.
+    pub enable_ai_insights: bool,
+    /// The Profiles lane's insights.
+    pub enable_profile_insights: bool,
+    /// The Traces lane's insights.
+    pub enable_trace_insights: bool,
+    /// The Exceptions lane's insights: new and rising exceptions.
+    pub enable_exception_insights: bool,
+    /// The Logs lane's insights.
+    pub enable_log_insights: bool,
+    /// The Metrics lane's insights.
+    pub enable_metric_insights: bool,
+}
+
+impl ScannedProject {
+    /// Whether the scan has anything to do for the project (Node's `isScanned`): AI Insights,
+    /// or a lane's insights, on.
+    pub fn is_scanned(&self) -> bool {
+        self.enable_ai_insights
+            || self.enable_profile_insights
+            || self.enable_trace_insights
+            || self.enable_exception_insights
+            || self.enable_log_insights
+            || self.enable_metric_insights
+    }
+
+    /// The detectors that run for the project, each kind once (Node's
+    /// `getDetectorsForProject`): AI Insights' while it is on, and the Exceptions lane's -
+    /// the same two - while that is on. No other lane's detectors run on this server.
+    pub fn detectors(&self) -> Vec<Box<dyn InsightDetector>> {
+        let mut detectors: Vec<Box<dyn InsightDetector>> = Vec::new();
+        if self.enable_ai_insights {
+            detectors.push(Box::new(NewExceptionDetector));
+            detectors.push(Box::new(ExceptionSpikeDetector));
+            detectors.push(Box::new(ErrorLogSpikeDetector));
+        } else if self.enable_exception_insights {
+            detectors.push(Box::new(NewExceptionDetector));
+            detectors.push(Box::new(ExceptionSpikeDetector));
+        }
+        detectors
+    }
+}
+
+/// What one run did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InsightScanSummary {
+    /// Why nothing ran, when nothing did.
+    pub skipped: Option<String>,
+    /// The projects scanned.
+    pub projects_scanned: u64,
+    /// The insights created.
+    pub created: u64,
+    /// The open insights refreshed.
+    pub refreshed: u64,
+    /// The findings a person closed too recently.
+    pub suppressed: u64,
+    /// The new findings past a project's per-scan cap.
+    pub dropped_by_cap: u64,
+    /// The insights moved from `Detected` to `ActionRequired`.
+    pub routed: u64,
+    /// The triages started.
+    pub triages: u64,
+    /// Whether the run stopped before every project was reached.
+    pub stopped_early: bool,
+}
+
+impl InsightScanSummary {
+    fn add(&mut self, project: &ProjectScanSummary) {
+        self.projects_scanned += 1;
+        self.created += project.created;
+        self.refreshed += project.refreshed;
+        self.suppressed += project.suppressed;
+        self.dropped_by_cap += project.dropped_by_cap;
+        self.routed += project.routed;
+        self.triages += project.triages;
+    }
+}
+
+/// What one project's scan did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectScanSummary {
+    /// The insights created.
+    pub created: u64,
+    /// The open insights refreshed.
+    pub refreshed: u64,
+    /// The findings a person closed too recently.
+    pub suppressed: u64,
+    /// The new findings past the per-scan cap.
+    pub dropped_by_cap: u64,
+    /// The insights moved from `Detected` to `ActionRequired`, stranded ones included.
+    pub routed: u64,
+    /// The triages started.
+    pub triages: u64,
+}
+
+/// The `AIInsight:ScanForInsights` job.
+#[derive(Clone)]
+pub struct InsightScanner {
+    pool: PgPool,
+    clickhouse: Option<ClickHouseClient>,
+    server_products: ServerProducts,
+    cache: Option<Arc<dyn CacheBackend>>,
+    /// The projects' AI service: with it, the insights that wait for a triage get one.
+    project_llm: Option<Arc<dyn ProjectLlm>>,
+}
+
+impl std::fmt::Debug for InsightScanner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InsightScanner").finish_non_exhaustive()
+    }
+}
+
+struct RoundState {
+    last_started: Option<Uuid>,
+    stopped: bool,
+    summary: InsightScanSummary,
+}
+
+impl InsightScanner {
+    /// A scanner of the server's projects. Without ClickHouse the detectors that read
+    /// telemetry there find nothing (and say so in the log); without a cache every run starts
+    /// from the first project.
+    pub fn new(
+        pool: PgPool,
+        clickhouse: Option<ClickHouseClient>,
+        server_products: ServerProducts,
+        cache: Option<Arc<dyn CacheBackend>>,
+    ) -> Self {
+        Self {
+            pool,
+            clickhouse,
+            server_products,
+            cache,
+            project_llm: None,
+        }
+    }
+
+    /// Triages what is found with the projects' AI service.
+    #[must_use]
+    pub fn with_project_llm(mut self, project_llm: Arc<dyn ProjectLlm>) -> Self {
+        self.project_llm = Some(project_llm);
+        self
+    }
+
+    /// One run across the projects with AI Insights or a lane on. `out_of_time` says when no
+    /// further project may start. Never fails: a project's failure is logged and the run goes
+    /// on.
+    pub async fn scan_all_projects(
+        &self,
+        out_of_time: &(dyn Fn() -> bool + Send + Sync),
+    ) -> InsightScanSummary {
+        // No finding is looked for, nor written, while the server has AI Insights off.
+        if let Some(reason) = self
+            .server_products
+            .off_reason_of_server_work(ProductKey::AIInsights)
+            .await
+        {
+            return InsightScanSummary {
+                skipped: Some(format!(
+                    "AI Insights is switched off on this server ({reason:?})"
+                )),
+                ..InsightScanSummary::default()
+            };
+        }
+
+        let start_after = self.read_cursor().await;
+        let round = Mutex::new(RoundState {
+            last_started: None,
+            stopped: false,
+            summary: InsightScanSummary::default(),
+        });
+        let passes = match start_after {
+            Some(cursor) => vec![(Some(cursor), None), (None, Some(cursor))],
+            None => vec![(None, None)],
+        };
+        for (after, before) in passes {
+            self.scan_pass(after, before, &round, out_of_time).await;
+            if round.lock().stopped {
+                let cursor = round.lock().last_started.or(start_after);
+                self.save_cursor(cursor).await;
+                let mut summary = round.lock().summary.clone();
+                summary.stopped_early = true;
+                return summary;
+            }
+        }
+
+        // Every project was reached: the next run starts from the top.
+        self.save_cursor(None).await;
+        let summary = round.lock().summary.clone();
+        summary
+    }
+
+    async fn scan_pass(
+        &self,
+        after: Option<Uuid>,
+        before: Option<Uuid>,
+        round: &Mutex<RoundState>,
+        out_of_time: &(dyn Fn() -> bool + Send + Sync),
+    ) {
+        let mut after = after;
+        loop {
+            if out_of_time() {
+                round.lock().stopped = true;
+                return;
+            }
+            let page = match self.list_projects(after).await {
+                Ok(page) => page,
+                Err(error) => {
+                    tracing::error!(
+                        error = %error,
+                        "AI Insights: could not list the projects to scan; the next run carries on from here"
+                    );
+                    round.lock().stopped = true;
+                    return;
+                }
+            };
+            let page_len = page.len();
+            let is_past_end =
+                |project: &ScannedProject| before.is_some_and(|end| project.id >= end);
+            let reached_end = page.iter().any(is_past_end);
+            let to_scan: Vec<ScannedProject> = page
+                .iter()
+                .filter(|project| !is_past_end(project) && project.is_scanned())
+                .copied()
+                .collect();
+
+            stream::iter(to_scan)
+                .for_each_concurrent(INSIGHT_SCAN_CONCURRENCY, |project| async move {
+                    {
+                        let mut state = round.lock();
+                        if state.stopped || out_of_time() {
+                            state.stopped = true;
+                            return;
+                        }
+                        // Started in id order: every project before it has started too.
+                        if state.last_started.is_none_or(|last| project.id > last) {
+                            state.last_started = Some(project.id);
+                        }
+                    }
+                    let summary = self.scan_project(&project).await;
+                    round.lock().summary.add(&summary);
+                })
+                .await;
+
+            if round.lock().stopped
+                || page_len < usize::try_from(INSIGHT_SCAN_PAGE_SIZE).unwrap_or(usize::MAX)
+                || reached_end
+            {
+                return;
+            }
+            after = page.last().map(|project| project.id);
+        }
+    }
+
+    /// A page of the projects after `after`, in id order, with the switches the scan reads
+    /// (Node's `listProjectsToScan`).
+    pub async fn list_projects(
+        &self,
+        after: Option<Uuid>,
+    ) -> Result<Vec<ScannedProject>, sqlx::Error> {
+        let rows = sqlx::query(
+            r#"SELECT "_id",
+                      COALESCE("enableAiInsights", FALSE) AS "enableAiInsights",
+                      COALESCE("enableProfileInsights", FALSE) AS "enableProfileInsights",
+                      COALESCE("enableTraceInsights", FALSE) AS "enableTraceInsights",
+                      COALESCE("enableExceptionInsights", FALSE) AS "enableExceptionInsights",
+                      COALESCE("enableLogInsights", FALSE) AS "enableLogInsights",
+                      COALESCE("enableMetricInsights", FALSE) AS "enableMetricInsights"
+               FROM "Project"
+               WHERE "deletedAt" IS NULL AND ($1::uuid IS NULL OR "_id" > $1)
+               ORDER BY "_id" ASC
+               LIMIT $2"#,
+        )
+        .bind(after)
+        .bind(INSIGHT_SCAN_PAGE_SIZE)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(ScannedProject {
+                    id: row.try_get("_id")?,
+                    enable_ai_insights: row.try_get("enableAiInsights")?,
+                    enable_profile_insights: row.try_get("enableProfileInsights")?,
+                    enable_trace_insights: row.try_get("enableTraceInsights")?,
+                    enable_exception_insights: row.try_get("enableExceptionInsights")?,
+                    enable_log_insights: row.try_get("enableLogInsights")?,
+                    enable_metric_insights: row.try_get("enableMetricInsights")?,
+                })
+            })
+            .collect()
+    }
+
+    /// One project's scan (Node's `scanProjectForInsights`): the insights an earlier scan left
+    /// `Detected` are routed first, then every detector runs on its own - one failing does not
+    /// blind the others - the new rows are routed, and what waits for a triage gets one.
+    pub async fn scan_project(&self, project: &ScannedProject) -> ProjectScanSummary {
+        let mut summary = self.find_insights(project).await;
+        if let Some(project_llm) = &self.project_llm {
+            let starter = InvestigationStarter {
+                pool: &self.pool,
+                project_llm: Some(project_llm.as_ref()),
+                server_products: None,
+            };
+            match start_waiting_triages(&starter, project.id).await {
+                Ok(triages) => summary.triages = triages,
+                Err(error) => tracing::error!(
+                    project_id = %project.id,
+                    error = %error,
+                    "AI Insights: could not start the triages that wait; the next scan starts them"
+                ),
+            }
+        }
+        summary
+    }
+
+    async fn find_insights(&self, project: &ScannedProject) -> ProjectScanSummary {
+        let mut summary = ProjectScanSummary::default();
+        match reroute_stranded_insights(&self.pool, project.id).await {
+            Ok(routed) => summary.routed += routed,
+            Err(error) => tracing::error!(
+                project_id = %project.id,
+                error = %error,
+                "AI Insights: could not route the insights an earlier scan left Detected; continuing with the scan"
+            ),
+        }
+
+        let now = Utc::now();
+        let ctx = DetectorContext {
+            pool: &self.pool,
+            clickhouse: self.clickhouse.as_ref(),
+            project_id: project.id,
+            now,
+        };
+        let mut candidates: Vec<InsightCandidate> = Vec::new();
+        for detector in project.detectors() {
+            match detector.detect(&ctx).await {
+                Ok(found) => candidates.extend(found),
+                Err(error) => tracing::error!(
+                    project_id = %project.id,
+                    insight_type = detector.insight_type(),
+                    error = %error,
+                    "AI Insights: a detector failed; continuing with the others"
+                ),
+            }
+        }
+        if candidates.is_empty() {
+            return summary;
+        }
+
+        let result = upsert_candidates(&self.pool, project.id, &candidates, now).await;
+        summary.created = result.created.len() as u64;
+        summary.refreshed = result.refreshed;
+        summary.suppressed = result.suppressed;
+        summary.dropped_by_cap = result.dropped_by_cap;
+        for insight_id in result.created {
+            match route_new_insight(&self.pool, insight_id).await {
+                Ok(true) => summary.routed += 1,
+                Ok(false) => {}
+                Err(error) => tracing::error!(
+                    project_id = %project.id,
+                    insight_id = %insight_id,
+                    error = %error,
+                    "AI Insights: could not route a new insight; the next scan routes it"
+                ),
+            }
+        }
+        summary
+    }
+
+    async fn read_cursor(&self) -> Option<Uuid> {
+        let cache = self.cache.as_ref()?;
+        match cache.get(INSIGHT_SCAN_CURSOR_KEY).await {
+            Ok(value) => value.and_then(|value| Uuid::parse_str(value.trim()).ok()),
+            Err(error) => {
+                tracing::debug!(error = %error, "AI Insights: could not read where the last scan stopped; starting from the top");
+                None
+            }
+        }
+    }
+
+    async fn save_cursor(&self, cursor: Option<Uuid>) {
+        let Some(cache) = self.cache.as_ref() else {
+            return;
+        };
+        let saved = match cursor {
+            Some(cursor) => {
+                cache
+                    .set(
+                        INSIGHT_SCAN_CURSOR_KEY,
+                        cursor.to_string(),
+                        INSIGHT_SCAN_CURSOR_TTL,
+                    )
+                    .await
+            }
+            None => cache.delete(INSIGHT_SCAN_CURSOR_KEY).await,
+        };
+        if let Err(error) = saved {
+            tracing::debug!(error = %error, "AI Insights: could not save where this scan stopped");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(ai: bool, exceptions: bool, traces: bool) -> ScannedProject {
+        ScannedProject {
+            id: Uuid::from_u128(1),
+            enable_ai_insights: ai,
+            enable_profile_insights: false,
+            enable_trace_insights: traces,
+            enable_exception_insights: exceptions,
+            enable_log_insights: false,
+            enable_metric_insights: false,
+        }
+    }
+
+    fn kinds(project: &ScannedProject) -> Vec<&'static str> {
+        project
+            .detectors()
+            .iter()
+            .map(|detector| detector.insight_type())
+            .collect()
+    }
+
+    #[test]
+    fn the_switches_choose_the_detectors() {
+        assert!(!project(false, false, false).is_scanned());
+        assert!(project(false, false, true).is_scanned());
+        assert!(kinds(&project(false, false, true)).is_empty());
+        assert_eq!(
+            kinds(&project(false, true, false)),
+            ["NewException", "ExceptionSpike"]
+        );
+        assert_eq!(
+            kinds(&project(true, true, false)),
+            ["NewException", "ExceptionSpike", "ErrorLogSpike"]
+        );
+        assert_eq!(
+            kinds(&project(true, false, false)),
+            ["NewException", "ExceptionSpike", "ErrorLogSpike"]
+        );
+    }
+}

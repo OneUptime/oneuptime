@@ -80,6 +80,27 @@ impl WorkspaceEventType {
         Self::ALL.into_iter().find(|kind| kind.as_str() == value)
     }
 
+    /// The table of the records of this kind a channel can be opened for; none for the others.
+    pub const fn table(self) -> Option<&'static str> {
+        match self {
+            Self::Incident => Some("Incident"),
+            Self::Alert => Some("Alert"),
+            Self::IncidentEpisode => Some("IncidentEpisode"),
+            Self::AlertEpisode => Some("AlertEpisode"),
+            Self::ScheduledMaintenance => Some("ScheduledMaintenance"),
+            Self::Monitor => Some("Monitor"),
+            Self::OnCallDutyPolicy => Some("OnCallDutyPolicy"),
+            Self::SecurityCase | Self::SecurityHunt | Self::ServiceLevelObjective => None,
+        }
+    }
+
+    /// The kind whose records `table` holds, among those a channel can be opened for.
+    pub fn from_table(table: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.table() == Some(table))
+    }
+
     /// Whether OneUptime opens channels of its own for a record of this kind
     /// (`WorkspaceRecordChannels.getEventType`). A security case, a hunt and an SLO have
     /// none: their messages go only to the channels and chats their rules name.
@@ -252,6 +273,25 @@ impl WorkspaceUpdateKind {
     }
 }
 
+/// The queue of the job that opens a new record's channels and posts its Created message
+/// (`QueueName.RecordCreatedFollowUp`).
+pub const RECORD_FOLLOW_UP_QUEUE: &str = "RecordCreatedFollowUp";
+
+/// The idempotency key of that job for a record, by its table and id.
+pub fn record_follow_up_key(table: &str, record_id: &str) -> String {
+    format!(
+        "record-created-follow-up:{table}:{}",
+        record_id.to_ascii_lowercase()
+    )
+}
+
+/// The idempotency key of a record's follow-up job. None for a kind that has no channels of its
+/// own, whose messages wait for nothing.
+pub fn record_created_follow_up_key(record: &WorkspaceRecord) -> Option<String> {
+    let table = record.event_type.table()?;
+    Some(record_follow_up_key(table, &record.id))
+}
+
 /// What moved for an SLO a message is about, which its rules' SLO conditions read
 /// (`NotificationFor.serviceLevelObjectivePolicyChanges` and
 /// `serviceLevelObjectiveStatusChange`).
@@ -352,6 +392,16 @@ impl WorkspaceRecordChannel {
     }
 }
 
+/// Somebody on call whom a channel's rule would add, where the workspace adds nobody to a
+/// channel: in Microsoft Teams they are mentioned in it instead (`ScheduleOnCallPerson`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OnCallInChannel {
+    /// Their OneUptime user id.
+    pub user_id: String,
+    /// The schedules they are on call in, by name.
+    pub schedules: Vec<String>,
+}
+
 /// The people a record's new channels in one workspace could not be given
 /// (`ChannelMembersNotAdded`): the engine says so in them once their first message is out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -363,6 +413,8 @@ pub struct ChannelMembersNotAdded {
     pub channels: Vec<WorkspaceRecordChannel>,
     /// Who, as OneUptime user ids.
     pub user_ids: Vec<String>,
+    /// Who is on call, to be mentioned in the channels.
+    pub on_call: Vec<OnCallInChannel>,
 }
 
 impl ChannelMembersNotAdded {
@@ -376,6 +428,7 @@ impl ChannelMembersNotAdded {
             workspace_type,
             channels,
             user_ids,
+            on_call: Vec::new(),
         }
     }
 }
@@ -435,6 +488,20 @@ pub struct WorkspaceMention {
     pub workspace_user_id: String,
     /// Their name.
     pub name: String,
+}
+
+/// The account somebody connected in a project's workspace (`WorkspaceUserAuthToken`), which a
+/// line there names them by.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkspaceAccount {
+    /// Its id in the workspace.
+    pub id: String,
+    /// What the workspace calls them, when it could be read
+    /// (`WorkspaceUtil.getUserStringForWorkspace`).
+    pub name: Option<String>,
+    /// The name the account had when it was connected: a display name, or Mattermost's
+    /// username.
+    pub connected_as: Option<String>,
 }
 
 /// A channel a message is not posted in (`WorkspaceChannelToSkip`).
@@ -522,11 +589,30 @@ impl WorkspaceMessage {
 /// (`WorkspaceMarkdownNotificationOfMany`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceMessageOfMany {
-    /// The record's own message.
+    /// The record's own message, for a channel that hears of it alone.
     pub message: WorkspaceMessage,
     /// What kind of thing it says: a channel hears of the records whose messages say the same,
     /// by one author, in one message (`sayTogetherAs`).
     pub say_together_as: String,
+    /// What a message about several of them opens with, `{count}` where it counts them.
+    pub heading: String,
+    /// The record's line in that message: a link to it.
+    pub line: String,
+}
+
+/// The messages about the many records one change moved, and where they go
+/// (`sendWorkspaceMarkdownNotificationsTogether`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkspaceMessagesOfMany {
+    /// One for each record, in the order they were moved.
+    pub messages: Vec<WorkspaceMessageOfMany>,
+    /// Only the channels and chats the rules name, not those OneUptime opened for the records.
+    pub shared_channels_only: bool,
+    /// Not where a message about this record, an update of these kinds, goes: it says it already.
+    pub except_where_heard: Option<(WorkspaceRecord, Vec<WorkspaceUpdateKind>)>,
+    /// Leaves out the records whose Created message is not out yet, which says the state they are
+    /// in by then. Otherwise their messages wait for it.
+    pub skips_records_not_announced: bool,
 }
 
 /// Where a message was posted (`WorkspacePostedMessage`).
@@ -612,9 +698,37 @@ pub trait WorkspaceMessaging: Send + Sync + fmt::Debug {
     /// name (`sendWorkspaceMarkdownNotification`), and says where it went.
     async fn post_message(&self, message: &WorkspaceMessage) -> Vec<WorkspacePostedMessage>;
 
+    /// Posts the messages that waited for a new record's Created message, in the order they were
+    /// made (`WorkspaceCreatedMessageFirst`): a message about a record whose follow-up job
+    /// ([`record_created_follow_up_key`]) is not done waits in that job. Once nothing waits, every
+    /// message about the record is posted at once. Fails when what waits cannot be read, for the
+    /// job to be run again.
+    async fn post_held_messages(&self, _record: &WorkspaceRecord) -> Result<(), String> {
+        not_ported("post_held_messages");
+        Ok(())
+    }
+
     /// Posts the messages about the many records one change moved, together where they say
     /// the same (`sendWorkspaceMarkdownNotificationsTogether`).
-    async fn post_messages_together(&self, messages: &[WorkspaceMessageOfMany]);
+    async fn post_messages_together(&self, messages: &WorkspaceMessagesOfMany);
+
+    /// The workspaces a project is connected to (`WorkspaceProjectAuthTokenService
+    /// .getProjectAuths`): those its messages are written for. None for an engine that posts
+    /// nowhere.
+    async fn connected_workspaces(&self, _project_id: &str) -> Vec<WorkspaceType> {
+        Vec::new()
+    }
+
+    /// The account a person connected in a project's workspace, or `None` when they connected
+    /// none there.
+    async fn account_in_workspace(
+        &self,
+        _project_id: &str,
+        _user_id: &str,
+        _workspace_type: WorkspaceType,
+    ) -> Option<WorkspaceAccount> {
+        None
+    }
 
     /// Invites people to a record's channels, for `reason`
     /// (`inviteUsersBasedOnRulesAndWorkspaceChannels`).
@@ -709,7 +823,7 @@ impl WorkspaceMessaging for NotPortedWorkspaceMessaging {
         Vec::new()
     }
 
-    async fn post_messages_together(&self, _messages: &[WorkspaceMessageOfMany]) {
+    async fn post_messages_together(&self, _messages: &WorkspaceMessagesOfMany) {
         not_ported("post_messages_together");
     }
 
@@ -823,8 +937,27 @@ impl WorkspaceMessaging for WorkspaceMessagingRelay {
         self.target().post_message(message).await
     }
 
-    async fn post_messages_together(&self, messages: &[WorkspaceMessageOfMany]) {
+    async fn post_held_messages(&self, record: &WorkspaceRecord) -> Result<(), String> {
+        self.target().post_held_messages(record).await
+    }
+
+    async fn post_messages_together(&self, messages: &WorkspaceMessagesOfMany) {
         self.target().post_messages_together(messages).await;
+    }
+
+    async fn connected_workspaces(&self, project_id: &str) -> Vec<WorkspaceType> {
+        self.target().connected_workspaces(project_id).await
+    }
+
+    async fn account_in_workspace(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        workspace_type: WorkspaceType,
+    ) -> Option<WorkspaceAccount> {
+        self.target()
+            .account_in_workspace(project_id, user_id, workspace_type)
+            .await
     }
 
     async fn invite_users(

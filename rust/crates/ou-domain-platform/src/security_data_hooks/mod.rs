@@ -28,7 +28,7 @@
 //! - `DataProduct`, `DataIssueReport`, `DataStoreFinding`: [`data_product`],
 //!   [`data_issue_report`], [`data_store_finding`].
 //! - `DataSecurityCustomDataType`: [`data_security_custom_data_type`], its pattern held to what
-//!   the linear matcher runs ([`linear_pattern`]).
+//!   the linear matcher runs ([`ou_model_hooks::linear_pattern`]).
 //! - `DataSecurityComplianceSetting`: [`data_security_compliance_setting`], against the
 //!   frameworks' catalog ([`compliance_catalog`]).
 //! - `DataAsset`: [`data_asset`], its label and owner rules matched as Node's engines match
@@ -57,7 +57,6 @@ pub mod data_source;
 pub mod data_store_finding;
 pub mod detection_rule;
 pub mod detection_rule_exception;
-pub mod linear_pattern;
 pub mod network_address_block;
 pub mod rule_criteria;
 pub mod security_automatic_response_policy;

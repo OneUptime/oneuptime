@@ -613,7 +613,7 @@ mod tests {
         let rule = "  a: [x]\n  b1: {user: y}\n  b2: {user: z}\n  condition: ";
         assert_eq!(
             compiled(&format!("{rule}a and not b1")),
-            "(((message ILIKE '%x%'))) AND (NOT ((((lowerUTF8(principalUser) = 'y')))))"
+            "(((message ILIKE '%x%'))) AND (NOT (((((lowerUTF8(principalUser) = 'y'))))))"
         );
         assert!(compiled(&format!("{rule}a or all of b*")).contains(") AND ("));
         let two = compiled(&format!("{rule}2 of them"));

@@ -59,7 +59,7 @@ pub const INSIGHT_ALREADY_DISMISSED_MESSAGE: &str =
 pub const INVALID_VERDICT_MESSAGE: &str = "verdict must be \"Confirmed\" or \"Dismissed\".";
 
 /// What `/ai-insight/deploy-regression-revert` answers on this server.
-pub const DEPLOY_REGRESSION_REVERT_NOT_AVAILABLE_MESSAGE: &str = "Opening a revert pull request for a deploy regression is not available on this server yet. The insight was not changed.";
+pub const DEPLOY_REGRESSION_REVERT_NOT_AVAILABLE_MESSAGE: &str = "Opening a revert pull request for a deploy regression is not served by this OneUptime server yet. The insight was not changed.";
 
 /// Who may test and read AI connections (`LlmObservabilityConnectionAPI.assertCanOperate`).
 pub const LLM_CONNECTION_OPERATE_FORBIDDEN_MESSAGE: &str =
@@ -69,7 +69,7 @@ pub const LLM_CONNECTION_OPERATE_FORBIDDEN_MESSAGE: &str =
 pub const LLM_CONNECTION_INVALID_ID_MESSAGE: &str = "A valid connection ID is required.";
 
 /// What `/llm-observability-connection/{id}/read-now` answers on this server.
-pub const LLM_CONNECTION_READ_NOT_AVAILABLE_MESSAGE: &str = "Reading AI connections is not available on this server yet, so no read was queued and nothing was imported.";
+pub const LLM_CONNECTION_READ_NOT_AVAILABLE_MESSAGE: &str = "Reading AI connections is not served by this OneUptime server yet. No read was queued and nothing was imported.";
 
 /// A request made by someone other than a signed-in user (`CommonAPI.assertAuthenticatedUser`).
 const NOT_A_USER_MESSAGE: &str = "A logged-in user session is required.";
@@ -100,9 +100,9 @@ pub fn llm_connection_provider_title(provider: &str) -> Option<&'static str> {
 pub fn llm_connection_test_not_available_message(provider: Option<&str>) -> String {
     match provider.and_then(llm_connection_provider_title) {
         Some(title) => format!(
-            "Testing {title} connections is not available on this server yet, so these settings were not checked."
+            "Testing {title} connections is not served by this OneUptime server yet. These settings were not checked."
         ),
-        None => "Testing AI connections is not available on this server yet, so these settings were not checked."
+        None => "Testing AI connections is not served by this OneUptime server yet. These settings were not checked."
             .to_string(),
     }
 }
@@ -455,6 +455,34 @@ pub fn report_summary(markdown: &str) -> Option<String> {
     if markdown.trim().is_empty() {
         return None;
     }
+    let (sections, body) = report_sections(markdown);
+    let section = match first_section(&sections, ReportSection::Summary)
+        .or_else(|| first_section(&sections, ReportSection::RootCause))
+    {
+        Some(section) => section,
+        None if sections.is_empty() => body,
+        None => return None,
+    };
+    flatten_summary(&without_citations(&section))
+}
+
+/// The Summary section of a report as it is written (`parseInvestigationReport(...).summary`),
+/// when it has one.
+pub(crate) fn summary_section(markdown: &str) -> Option<String> {
+    first_section(&report_sections(markdown).0, ReportSection::Summary)
+}
+
+/// The first section of a kind that says something.
+fn first_section(sections: &[(ReportSection, String)], wanted: ReportSection) -> Option<String> {
+    sections
+        .iter()
+        .filter(|(section, _)| *section == wanted)
+        .map(|(_, text)| text.trim().to_string())
+        .find(|text| !text.is_empty())
+}
+
+/// A report's sections in order, and the text before the first.
+fn report_sections(markdown: &str) -> (Vec<(ReportSection, String)>, String) {
     let mut sections: Vec<(ReportSection, Vec<String>)> = Vec::new();
     let mut body: Vec<String> = Vec::new();
     for line in markdown.replace("\r\n", "\n").replace('\r', "\n").lines() {
@@ -478,20 +506,11 @@ pub fn report_summary(markdown: &str) -> Option<String> {
             body.push(line.to_string());
         }
     }
-    let first_of = |wanted: ReportSection| {
-        sections
-            .iter()
-            .filter(|(section, _)| *section == wanted)
-            .map(|(_, lines)| lines.join("\n").trim().to_string())
-            .find(|text| !text.is_empty())
-    };
-    let section =
-        match first_of(ReportSection::Summary).or_else(|| first_of(ReportSection::RootCause)) {
-            Some(section) => section,
-            None if sections.is_empty() => body.join("\n"),
-            None => return None,
-        };
-    flatten_summary(&without_citations(&section))
+    let sections = sections
+        .into_iter()
+        .map(|(section, lines)| (section, lines.join("\n")))
+        .collect();
+    (sections, body.join("\n"))
 }
 
 /// Drops citation markers (`[C3]`) and the space a dropped one leaves before punctuation.
@@ -535,7 +554,7 @@ fn without_citations(text: &str) -> String {
 /// (headings, quote and list markers, links, emphasis, code marks), white space collapsed, a
 /// leading "Summary:" / "TL;DR:" label removed; `None` under [`MIN_SUMMARY_CHARS`]; cut on a
 /// word boundary with an ellipsis past [`MAX_SUMMARY_CHARS`].
-fn flatten_summary(text: &str) -> Option<String> {
+pub(crate) fn flatten_summary(text: &str) -> Option<String> {
     let mut lines: Vec<String> = Vec::new();
     for line in text.lines() {
         let mut line = line.trim().to_string();
@@ -827,9 +846,16 @@ mod tests {
 
     #[test]
     fn connection_refusals_name_the_provider() {
-        assert_eq!(
-            llm_connection_test_not_available_message(Some("openai")),
-            "Testing OpenAI connections is not available on this server yet, so these settings were not checked."
+        // The register of what is not ported (`ou_app::not_ported`) names the refusal as
+        // written in the source, `{title}` and all.
+        let openai = llm_connection_test_not_available_message(Some("openai"));
+        assert!(
+            openai.starts_with("Testing OpenAI connections is not served"),
+            "{openai}"
+        );
+        assert!(
+            openai.ends_with(" These settings were not checked."),
+            "{openai}"
         );
         assert!(
             llm_connection_test_not_available_message(None).starts_with("Testing AI connections")

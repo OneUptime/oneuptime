@@ -879,7 +879,7 @@ correlation:
             (600, vec!["principalUser".to_owned()])
         );
         assert!(unresolved_references.is_empty());
-        let count = steps[0].count.as_ref()?;
+        let count = steps[0].count.as_ref().ok_or("a counted step")?;
         assert_eq!(minimum_count(&count.correlation.condition.comparisons), 10);
         assert_eq!(
             steps[1].rule.as_ref().map(|rule| rule.title.as_str()),

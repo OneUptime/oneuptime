@@ -7,23 +7,29 @@
 //! Runner reaches - on its private network - is the Runner's to open it on, with the token
 //! it pushed with: a merge request on GitLab (`POST /projects/{id}/merge_requests`), a pull
 //! request on Forgejo and Gitea (`POST /repos/{owner}/{repo}/pulls`), called through the
-//! egress guard, with the token in a header.
+//! egress guard, with the token in a header. Who owns the code it changes is asked to review
+//! it, by the CODEOWNERS of the clone ([`ask_code_owners`]).
 //!
 //! A plain Git repository has no pull request API OneUptime knows: the branch is pushed,
 //! and the run says where - and where to open the pull request when the server's pages are
 //! known - instead of claiming a pull request it does not have.
 
+use std::path::Path;
 use std::sync::Arc;
 
+use ou_code_host::code_owners::{
+    code_owners_search_paths, parse_code_owners, reviewers_of_paths, ReviewersAsk,
+    MAX_CODE_OWNERS_FILE_LENGTH,
+};
 use ou_code_host::hosts::address::{encode_path, trim_trailing_slashes};
 use ou_code_host::hosts::forgejo::ForgejoApi;
 use ou_code_host::hosts::gitlab::GitLabApi;
-use ou_code_host::hosts::http::{CodeHostHttpErrorKind, CodeHostTransport, GuardedTransport};
+use ou_code_host::hosts::http::{CodeHostHttpErrorKind, CodeHostTransport};
 use ou_code_host::kind::CodeRepositoryType;
 use url::Url;
 
 use crate::code_agent::{CodeFixBackendClient, RecordPullRequestRequest, VerificationOutcome};
-use crate::code_fix_git::{CodeFixRepositoryToken, RunnerCodeHost};
+use crate::code_fix_git::CodeFixRepositoryToken;
 use crate::code_fix_log::CodeFixTaskLog;
 use crate::governance::SecretRedactor;
 
@@ -49,18 +55,6 @@ pub fn truncate_body(body: &str) -> String {
         "{}{BODY_TRUNCATION_NOTICE}",
         body.chars().take(kept).collect::<String>()
     )
-}
-
-/// The transport a Git server's API is called through, as Node's `GitHostGuard
-/// .getTransport` builds it: the egress guard, pinned addresses, no redirects. A global
-/// Runner reaches no private address - and no plain http - unless the server says it may
-/// for the repository; a project's own Runner may.
-pub fn guarded_transport(
-    code_host: &RunnerCodeHost,
-    is_global_runner: bool,
-) -> Arc<dyn CodeHostTransport> {
-    let may_reach_private_network = !is_global_runner || code_host.is_private_network_allowed;
-    Arc::new(GuardedTransport::new(!may_reach_private_network))
 }
 
 /// A merge or pull request the Runner opened (`PullRequestResult`).
@@ -178,6 +172,10 @@ pub struct RunnerPullRequestAsk<'a> {
     pub body: String,
     /// How the build and test of the change went.
     pub verification: &'a VerificationOutcome,
+    /// The clone the change was made in, whose CODEOWNERS says who is asked to review it.
+    pub repository_path: &'a Path,
+    /// The files it changes.
+    pub changed_files: &'a [String],
 }
 
 /// A merge or pull request the Runner opened itself, and how its record went.
@@ -185,6 +183,8 @@ pub struct RunnerPullRequestAsk<'a> {
 pub struct RunnerOpenedPullRequest {
     /// Its page, its secrets hidden.
     pub url: String,
+    /// Its number in the repository.
+    pub number: i64,
     /// Its record, when `record-pull-request` did not take it: it goes with the run's
     /// Completed status instead (Node's `unrecordedPullRequests`).
     pub unrecorded: Option<RecordPullRequestRequest>,
@@ -209,7 +209,7 @@ pub async fn open_and_record_on_code_host(
     log.info(format!("Opening the {term}..."));
     let opened = open_on_code_host(
         token,
-        transport,
+        Arc::clone(&transport),
         head_branch,
         ask.base_branch,
         &ask.title,
@@ -230,6 +230,19 @@ pub async fn open_and_record_on_code_host(
     }
     let url = hide(opened.html_url.clone());
     log.info(format!("Opened the {term}: {url}"));
+    if let Err(err) = ask_code_owners(
+        token,
+        transport,
+        opened.number,
+        ask.repository_path,
+        ask.changed_files,
+    )
+    .await
+    {
+        log.warning(hide(format!(
+            "The {term} is open, but its code owners could not be asked to review it: {err}"
+        )));
+    }
     let record = RecordPullRequestRequest {
         task_id: ask.task_id.to_string(),
         code_repository_id: ask.code_repository_id.to_string(),
@@ -257,7 +270,78 @@ pub async fn open_and_record_on_code_host(
             Some(record)
         }
     };
-    Ok(RunnerOpenedPullRequest { url, unrecorded })
+    Ok(RunnerOpenedPullRequest {
+        url,
+        number: opened.number,
+        unrecorded,
+    })
+}
+
+/// The CODEOWNERS of the clone at `repository_path`, where `kind`'s host looks for it: read
+/// inside the clone alone, whatever a link in it points at.
+fn local_code_owners(repository_path: &Path, kind: CodeRepositoryType) -> Option<String> {
+    let root = std::fs::canonicalize(repository_path).ok()?;
+    code_owners_search_paths(kind).iter().find_map(|path| {
+        let file = std::fs::canonicalize(root.join(path)).ok()?;
+        if !file.starts_with(&root) || !file.is_file() {
+            return None;
+        }
+        let text = std::fs::read(&file).ok()?;
+        let text = String::from_utf8_lossy(&text);
+        Some(text.chars().take(MAX_CODE_OWNERS_FILE_LENGTH).collect())
+    })
+}
+
+/// Asks who owns the code a pull (or merge) request changes to review it
+/// (`requestCodeHostReviewers`), by the CODEOWNERS of the clone: nobody where there is none.
+/// The token's own account opened it, so it is never asked.
+async fn ask_code_owners(
+    token: &CodeFixRepositoryToken,
+    transport: Arc<dyn CodeHostTransport>,
+    number: i64,
+    repository_path: &Path,
+    changed_files: &[String],
+) -> Result<(), String> {
+    let Some(code_host) = token.code_host.as_ref() else {
+        return Ok(());
+    };
+    let Some(text) = local_code_owners(repository_path, code_host.kind) else {
+        return Ok(());
+    };
+    let owner = token.organization_name.clone().unwrap_or_default();
+    let name = token.repository_name.clone().unwrap_or_default();
+    let asked = reviewers_of_paths(
+        &parse_code_owners(&text),
+        &ReviewersAsk {
+            kind: code_host.kind,
+            organization_name: &owner,
+            file_paths: changed_files,
+            author_login: code_host.username.as_deref(),
+        },
+    );
+    if asked.is_empty() {
+        return Ok(());
+    }
+    if code_host.kind == CodeRepositoryType::GitLab {
+        let project = code_host
+            .project_id
+            .clone()
+            .unwrap_or_else(|| format!("{owner}/{name}"));
+        GitLabApi::new(&code_host.host_url, &token.token, transport)
+            .request_reviewers(&project, number, &asked.reviewers)
+            .await
+            .map(|_| ())
+    } else {
+        ForgejoApi::new(
+            &code_host.host_url,
+            &token.token,
+            transport,
+            Some(code_host.kind.as_str()),
+        )
+        .request_reviewers(&owner, &name, number, &asked)
+        .await
+    }
+    .map_err(|error| error.message)
 }
 
 /// Whose web pages a repository's address follows (`CodeHostWebFlavor`).
@@ -446,6 +530,9 @@ impl PushedBranch {
 mod tests {
     use super::*;
 
+    use crate::code_fix_git::RunnerCodeHost;
+    use crate::git_host_guard::GitHostGuard;
+
     fn token(kind: Option<(CodeRepositoryType, Option<&str>)>) -> CodeFixRepositoryToken {
         CodeFixRepositoryToken {
             token: "secret".to_string(),
@@ -548,19 +635,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_github_or_git_repository_opens_nothing_here() {
-        for code_host in [None, Some((CodeRepositoryType::Git, None))] {
-            let token = token(code_host);
-            let opened = open_on_code_host(
-                &token,
-                Arc::new(GuardedTransport::new(true)),
-                "fix",
-                "main",
-                "Fix",
-                "Body",
-            )
-            .await;
+    async fn a_github_or_git_repository_opens_nothing_here() -> Result<(), String> {
+        let git = token(Some((CodeRepositoryType::Git, None)));
+        let code_host = git.code_host.clone();
+        let guarded = code_host.map(|host| GitHostGuard::new(true).transport(&host));
+        for token in [token(None), git] {
+            let transport = guarded.clone().ok_or("a Git repository has a Git server")?;
+            let opened =
+                open_on_code_host(&token, Arc::new(transport), "fix", "main", "Fix", "Body").await;
             assert!(opened.is_err(), "{opened:?}");
         }
+        Ok(())
     }
 }

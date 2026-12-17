@@ -243,14 +243,16 @@ async fn the_rules_page_is_told_of_events_no_rule_judged_or_could_count() -> Tes
     // The rules that look further back than the project keeps events.
     let each = save_rule(&pool, &project, ("Failed sign-in", FAILED_SIGN_IN), 1).await?;
     let counting = save_rule(&pool, &project, ("Brute force", FAILED_SIGN_IN), 3).await?;
-    let week = format!("title: Slow spray\ncorrelation:\n  type: event_count\n  rules: [failed_sign_in]\n  group-by: principalIp\n  timespan: 7d\n  condition: {{gte: 20}}\n---\n{FAILED_SIGN_IN}");
-    let slow = save_rule(&pool, &project, ("Slow spray", &week), 1).await?;
+    // Only a new value's history may reach back further than a day (an event count's timespan is
+    // at most 24h, as Node holds it).
+    let week = format!("title: New address\ncorrelation:\n  type: new_value\n  rules: [failed_sign_in]\n  group-by: principalUser\n  timespan: 7d\n  condition: {{field: principalIp}}\n---\n{FAILED_SIGN_IN}");
+    let slow = save_rule(&pool, &project, ("New address", &week), 1).await?;
     assert_eq!(
         reads("retention", json!({})).await?,
         json!({
             "retentionInDays": 5,
             "rulesPastRetention": [{
-                "id": slow, "name": "Slow spray", "type": "event_count",
+                "id": slow, "name": "New address", "type": "new-value",
                 "lookbackInSeconds": 7 * 24 * 60 * 60,
             }],
             "hasMoreRulesPastRetention": false,

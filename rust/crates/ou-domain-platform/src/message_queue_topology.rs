@@ -174,6 +174,50 @@ fn bad_data(message: &str) -> Response {
     (StatusCode::BAD_REQUEST, Json(resp.body)).into_response()
 }
 
+/// What a caller is told when the topology could not be read for them.
+const SCOPE_UNREADABLE: &str =
+    "Could not work out which services you may read, so no topology was read. Please try again.";
+
+/// The services whose spans the caller may read (`TelemetryReadAccess.getScope(Span)` and
+/// `toServiceFilter`). When that cannot be worked out the request is refused, as Node's thrown
+/// error refused it, and nothing is read: carrying on with no filter would read every service.
+async fn caller_service_filter(
+    pool: &sqlx::PgPool,
+    props: &InteractionProps,
+) -> Result<TelemetryServiceFilter, Response> {
+    let refused = || {
+        let resp = build_error_response(
+            ExceptionCode::ServerException,
+            SCOPE_UNREADABLE,
+            ErrorField::Error,
+            None,
+            None,
+            None,
+        );
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(resp.body)).into_response()
+    };
+    let Some(span_table) = find_ch_table("SpanItemV3") else {
+        tracing::error!("message queue topology: the span table's metadata is missing");
+        return Err(refused());
+    };
+    let scopes = ReadScopes::new(Arc::new(PgResourceScopeStore::new(pool.clone())));
+    let scoped = match scopes
+        .scope_to_table(caller_from_props(props), span_table, OperationKind::Read)
+        .await
+    {
+        Ok(scoped) => scoped,
+        Err(error) => {
+            tracing::error!(%error, "message queue topology: the caller's read scope could not be read");
+            return Err(refused());
+        }
+    };
+    let read_scope = ou_analytics_api::scope::TelemetryReadScope {
+        readable_ids: scoped.readable_resource_ids,
+        blocked_ids: scoped.blocked_resource_ids,
+    };
+    Ok(read_scope.to_service_filter(None, None))
+}
+
 fn canonicalize_value(raw: &str) -> String {
     raw.trim().to_ascii_lowercase()
 }
@@ -1029,21 +1073,10 @@ pub async fn post_message_queue_topology(
 
     if !all_keys.is_empty() {
         if let Some(ch_cfg) = state.config.clickhouse.as_ref() {
-            let mut service_filter = TelemetryServiceFilter::default();
-            if let Some(span_table) = find_ch_table("SpanItemV3") {
-                let scopes = ReadScopes::new(Arc::new(PgResourceScopeStore::new(pool.clone())));
-                let caller = caller_from_props(props);
-                if let Ok(scoped) = scopes
-                    .scope_to_table(caller, span_table, OperationKind::Read)
-                    .await
-                {
-                    let read_scope = ou_analytics_api::scope::TelemetryReadScope {
-                        readable_ids: scoped.readable_resource_ids,
-                        blocked_ids: scoped.blocked_resource_ids,
-                    };
-                    service_filter = read_scope.to_service_filter(None, None);
-                }
-            }
+            let service_filter = match caller_service_filter(&pool, props).await {
+                Ok(service_filter) => service_filter,
+                Err(refused) => return refused,
+            };
 
             let stmt = build_topology_statement(
                 &ch_cfg.database,
@@ -1168,6 +1201,61 @@ pub async fn post_message_queue_topology(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A member of the project whose span reads are narrowed to labelled services, or who is
+    /// kept from the AI conversations other people had, needs the database to say which
+    /// services those are; a caller who may read every span does not.
+    fn member(permissions: Vec<UserPermission>) -> InteractionProps {
+        let project = "7f8f8e1c-5b0f-4c5e-9a7e-3d2f1a0b9c8d";
+        let mut props = InteractionProps::for_user("u-1", Some(project));
+        props.user_tenant_access_permission.insert(
+            project.to_string(),
+            UserTenantAccessPermission {
+                permissions,
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        props
+    }
+
+    fn allow(permission: &str, label_ids: Vec<String>) -> UserPermission {
+        UserPermission {
+            label_ids,
+            ..UserPermission::allow(permission)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_caller_whose_services_cannot_be_worked_out_is_refused_and_nothing_is_read(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // A database that cannot be reached: the scope cannot be read.
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_secs(2))
+            .connect_lazy("postgres://127.0.0.1:1/none")?;
+        for props in [
+            member(vec![allow(
+                "ReadTelemetryServiceTraces",
+                vec!["0b4a1c3e-9d7f-4e2a-8c6b-5f1e2d3c4b5a".to_string()],
+            )]),
+            member(vec![allow("ReadTelemetryServiceTraces", Vec::new())]),
+        ] {
+            let Err(refused) = caller_service_filter(&pool, &props).await else {
+                return Err("a scope that could not be read was used as no filter".into());
+            };
+            assert_eq!(refused.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let body = axum::body::to_bytes(refused.into_body(), usize::MAX).await?;
+            let body: Value = serde_json::from_slice(&body)?;
+            assert_eq!(body["error"], json!(SCOPE_UNREADABLE));
+        }
+        // An owner reads every service's spans: nothing to work out, nothing refused.
+        let owner = member(vec![allow("ProjectOwner", Vec::new())]);
+        let Ok(filter) = caller_service_filter(&pool, &owner).await else {
+            return Err("an owner was refused".into());
+        };
+        assert_eq!(filter.service_ids, None);
+        assert!(filter.excluded_service_ids.is_none_or(|ids| ids.is_empty()));
+        Ok(())
+    }
 
     #[test]
     fn key_for_message_queue_matches_node_entity_key() {

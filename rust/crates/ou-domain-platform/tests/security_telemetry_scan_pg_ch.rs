@@ -4,7 +4,7 @@
 //! often the same telemetry is read, the sources' cursors and results. Node's
 //! `SecurityTelemetryScanner` is the reference.
 
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use chrono::{DateTime, Duration, SecondsFormat, SubsecRound, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{
@@ -367,7 +367,8 @@ async fn a_scan_of_the_network_is_an_event_and_a_probe_polling_its_devices_is_se
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
     let project = seed_project(&pool).await?;
-    let now = Utc::now();
+    // A cursor is a JavaScript date: whole milliseconds, as the scan writes it.
+    let now = Utc::now().trunc_subsecs(3);
     let cursor = now - Duration::minutes(7);
     let at = now - Duration::minutes(5);
     let source = turn_on(&pool, project, "network-flows", cursor).await?;

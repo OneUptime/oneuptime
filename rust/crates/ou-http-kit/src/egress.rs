@@ -5,9 +5,10 @@
 //! ranges and documentation addresses not where the server is told to keep off them
 //! (`shouldBlockPrivateAddresses`: `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES`, or billing).
 //!
-//! The SMTP servers of a project's email (`ou-notifications`) and the Git servers of
-//! Code (`ou-code-host`) are checked with it.
+//! The SMTP servers of a project's email (`ou-notifications`), the Git servers of Code
+//! (`ou-code-host`) and the MCP servers a Runner calls (`ou-runbook`) are checked with it.
 
+use crate::ssrf::{kubernetes_service_host_ip, matches_kubernetes_service_host};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// Why an address is not reached (`AddressVerdict` when `blocked`).
@@ -51,7 +52,7 @@ const ALWAYS_BLOCKED_IPV4: [([u8; 4], u32, &str); 8] = [
 
 /// The IPv4 ranges not reached while private networks are blocked
 /// (`PRIVATE_IPV4_RANGE_SPECS`), in Node's order.
-const PRIVATE_IPV4: [([u8; 4], u32, &str); 9] = [
+const PRIVATE_IPV4: [([u8; 4], u32, &str); 10] = [
     ([10, 0, 0, 0], 8, "private network address"),
     ([172, 16, 0, 0], 12, "private network address"),
     ([192, 168, 0, 0], 16, "private network address"),
@@ -61,6 +62,7 @@ const PRIVATE_IPV4: [([u8; 4], u32, &str); 9] = [
     ([192, 0, 2, 0], 24, "documentation address"),
     ([198, 51, 100, 0], 24, "documentation address"),
     ([203, 0, 113, 0], 24, "documentation address"),
+    ([34, 118, 224, 0], 20, "GKE cluster service address"),
 ];
 
 fn in_range(ip: Ipv4Addr, base: [u8; 4], mask_bits: u32) -> bool {
@@ -156,12 +158,25 @@ fn check_ipv6(ip: Ipv6Addr, block_private: bool) -> Option<BlockedAddress> {
     None
 }
 
-/// Why `ip` is not reached, or `None` when it may be (`checkAddress`).
-pub fn check_address(ip: IpAddr, block_private: bool) -> Option<BlockedAddress> {
+/// Why `ip` is not reached, or `None` when it may be (`checkAddress`), with an
+/// explicit `KUBERNETES_SERVICE_HOST` override.
+pub fn check_address_with_k8s_host(
+    ip: IpAddr,
+    block_private: bool,
+    k8s_host: Option<IpAddr>,
+) -> Option<BlockedAddress> {
+    if matches_kubernetes_service_host(ip, k8s_host) {
+        return always("Kubernetes API server address");
+    }
     match ip {
         IpAddr::V4(ip) => check_ipv4(ip, block_private),
         IpAddr::V6(ip) => check_ipv6(ip, block_private),
     }
+}
+
+/// Why `ip` is not reached, or `None` when it may be (`checkAddress`).
+pub fn check_address(ip: IpAddr, block_private: bool) -> Option<BlockedAddress> {
+    check_address_with_k8s_host(ip, block_private, kubernetes_service_host_ip())
 }
 
 /// An address as Node's `net.isIP` reads one: an IPv4 address in four decimal parts,

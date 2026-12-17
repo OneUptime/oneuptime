@@ -29,6 +29,9 @@ const NAME_MAX_LENGTH: usize = 500;
 const FILE_FACT_MAX_LENGTH: usize = 100;
 const DESCRIPTION_MAX_LENGTH: usize = 5000;
 
+/// An uploaded file as evidence reads it: its name, its type and its bytes.
+type UploadedFile = (Option<String>, Option<String>, Option<Vec<u8>>);
+
 fn bad_data(message: impl Into<String>) -> DbError {
     DbError::BadData(message.into())
 }
@@ -112,7 +115,7 @@ impl SecurityCaseEvidenceHooks {
         let pool = self.deps.postgres.as_ref().ok_or_else(|| {
             DbError::Database("the database is not reachable from this process".to_string())
         })?;
-        let file: Option<(Option<String>, Option<String>, Option<Vec<u8>>)> = sqlx::query_as(
+        let file: Option<UploadedFile> = sqlx::query_as(
             r#"SELECT "name", "fileType", "file" FROM "File"
                WHERE "_id"::text = lower($1) AND "projectId"::text = lower($2) AND "deletedAt" IS NULL"#,
         )

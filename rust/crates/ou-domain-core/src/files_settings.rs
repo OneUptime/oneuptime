@@ -1,6 +1,6 @@
 //! Wave 1 (`#13739`) — `FileAPI`, `CustomFieldFileAPI`, `GlobalConfigAPI`, `IPWhitelistAPI`,
-//! `CustomFieldDefinitionAPI`, `NotificationAPI`, `CustomDomainRoutes` (`StatusPageDomain`,
-//! `DashboardDomain`, `FormDomain`), `DomainAPI`, `AcmeChallengeAPI`, and `GitHubAPI`.
+//! `CustomFieldDefinitionAPI`, `NotificationAPI`, `DomainAPI`, `AcmeChallengeAPI`, and
+//! `GitHubAPI`.
 
 use crate::custom_domains::{
     self, CustomDomainDnsCheckResult, DnsRecordCheck, DnsRecordCheckOutcome, DnsRecordType,
@@ -9,8 +9,7 @@ use crate::github;
 use crate::reauthentication;
 use crate::sign_in_clearing;
 use crate::state::{
-    CoreDomainState, CustomDomainKind, CustomDomainRecord, GitHubConnectStateRecord,
-    ServerAlertDestination, StoredFileRecord, UserRecord,
+    CoreDomainState, GitHubConnectStateRecord, ServerAlertDestination, StoredFileRecord, UserRecord,
 };
 use crate::users::iso_millis;
 use crate::{
@@ -31,7 +30,6 @@ use ou_auth::HttpProtocol;
 use ou_base_api::session_token::is_uuid_text;
 use ou_base_api::HEADER_PROJECT_ID;
 use ou_config::EnvSource;
-use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
 use ou_db_pg::server_products::{
     parse_server_products_settings, parse_server_products_starting_value, preset_of,
     server_products_off, switchable_products, ProductKey, ServerProductsPreset,
@@ -49,14 +47,13 @@ use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
     CallAndSmsGatewayClient, CallAndSmsGatewayEvent, GatewayPayloadInput, TelephonyProviderKind,
 };
+use ou_notifications::webhook_address::mask_webhook_address;
 use ou_wire::{deserialize_value, ObjectType, WireValue, HEADER_TENANT_ID};
 use ou_workers::executors::server_alert_card::{
     destination_from_input, destination_problem, destination_server_problem, destination_to_stored,
     is_full, is_valid_uuid, problems,
 };
-use ou_workers::executors::server_alert_destinations::{
-    mask_address, read_destinations, DestinationKind,
-};
+use ou_workers::executors::server_alert_destinations::{read_destinations, DestinationKind};
 use ou_workers::executors::server_alert_test::test_answer;
 use ou_workers::executors::sign_in_settings_cleared::SignInSettingsClearedBy;
 use serde_json::{json, Map, Value};
@@ -293,81 +290,6 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
                 },
             ),
         );
-    }
-
-    // Mount shared CustomDomainRoutes for StatusPageDomain, DashboardDomain, and FormDomain.
-    for kind in [
-        CustomDomainKind::StatusPage,
-        CustomDomainKind::Dashboard,
-        CustomDomainKind::Form,
-    ] {
-        let base = kind.crud_path();
-        router = router
-            .route(
-                &format!("{base}/verify-cname/{{id}}"),
-                get(
-                    move |State(st): State<Arc<CoreDomainState>>,
-                          Path(id): Path<String>,
-                          headers: HeaderMap,
-                          Query(qp): Query<HashMap<String, String>>| async move {
-                        handle_verify_cname(st, kind, id, headers, qp).await
-                    },
-                ),
-            )
-            .route(
-                &format!("{base}/check-dns/{{id}}"),
-                get(
-                    move |State(st): State<Arc<CoreDomainState>>,
-                          Path(id): Path<String>,
-                          headers: HeaderMap,
-                          Query(qp): Query<HashMap<String, String>>| async move {
-                        handle_check_dns(st, kind, id, headers, qp).await
-                    },
-                ),
-            )
-            .route(
-                &format!("{base}/order-ssl/{{id}}"),
-                get(
-                    move |State(st): State<Arc<CoreDomainState>>,
-                          Path(id): Path<String>,
-                          headers: HeaderMap,
-                          Query(qp): Query<HashMap<String, String>>| async move {
-                        handle_order_ssl(st, kind, id, headers, qp).await
-                    },
-                ),
-            )
-            .route(
-                &format!("{base}/reissue-ssl/{{id}}"),
-                get(
-                    move |State(st): State<Arc<CoreDomainState>>,
-                          Path(id): Path<String>,
-                          headers: HeaderMap,
-                          Query(qp): Query<HashMap<String, String>>| async move {
-                        handle_reissue_ssl(st, kind, id, headers, qp).await
-                    },
-                ),
-            )
-            .route(
-                &format!("{base}/server-readiness"),
-                get(
-                    move |State(st): State<Arc<CoreDomainState>>,
-                          headers: HeaderMap,
-                          Query(qp): Query<HashMap<String, String>>| async move {
-                        handle_server_readiness(st, kind, headers, qp).await
-                    },
-                ),
-            )
-            .route(
-                &format!("{base}/certificates/{{parentId}}"),
-                get(
-                    move |State(st): State<Arc<CoreDomainState>>,
-                          Path(parent_id): Path<String>,
-                          headers: HeaderMap,
-                          Query(qp): Query<HashMap<String, String>>| async move {
-                        handle_certificates(st, kind, parent_id, headers, qp).await
-                    },
-                ),
-            );
     }
 
     router
@@ -1719,23 +1641,6 @@ async fn global_config_update_status(
     Ok(Json(status.to_json()))
 }
 
-fn decrypt_server_telephony_secret(state: &CoreDomainState, raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) && !state.config.encryption_secret.is_empty() {
-        decrypt_with_rotation(
-            trimmed,
-            &state.config.encryption_secret,
-            state.config.previous_encryption_secret.as_deref(),
-        )
-        .ok()
-    } else {
-        Some(trimmed.to_string())
-    }
-}
-
 async fn global_config_test_call_sms_gateway(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -1784,7 +1689,7 @@ async fn global_config_test_call_sms_gateway(
     let server_cfg = if let Some(pool) = state.store.pg_pool() {
         Some(
             load_server_telephony_config_with_pool(pool, &|k| std::env::var(k).ok(), |raw| {
-                raw.and_then(|s| decrypt_server_telephony_secret(&state, &s))
+                raw.and_then(|s| state.config.read_stored_value(&s))
             })
             .await,
         )
@@ -1949,7 +1854,7 @@ fn destination_row(destination: &ServerAlertDestination) -> Value {
             } else {
                 "https://events.pagerduty.com/v2/enqueue"
             };
-            mask_address(url)
+            mask_webhook_address(url)
         }
         "opsgenie" => {
             let url = if destination.region.as_deref() == Some("eu") {
@@ -1957,10 +1862,10 @@ fn destination_row(destination: &ServerAlertDestination) -> Value {
             } else {
                 "https://api.opsgenie.com/v2/alerts"
             };
-            mask_address(url)
+            mask_webhook_address(url)
         }
         "projectOnThisServer" => destination.target.clone(),
-        _ => mask_address(&destination.target),
+        _ => mask_webhook_address(&destination.target),
     };
     json!({
         "id": destination.id,
@@ -2631,208 +2536,8 @@ async fn notification_auto_recharge_state(
 }
 
 // ============================================================================
-// CustomDomainRoutes (StatusPageDomain, DashboardDomain, FormDomain) + DomainAPI + ACME
+// DomainAPI + ACME
 // ============================================================================
-
-fn cname_record_for(state: &CoreDomainState, kind: CustomDomainKind) -> &str {
-    match kind {
-        CustomDomainKind::StatusPage => &state.config.status_page_cname_record,
-        CustomDomainKind::Dashboard => &state.config.dashboard_cname_record,
-        CustomDomainKind::Form => &state.config.form_cname_record,
-    }
-}
-
-async fn find_domain_caller_may_change(
-    state: &CoreDomainState,
-    kind: CustomDomainKind,
-    id: &str,
-    headers: &HeaderMap,
-    qp: HashMap<String, String>,
-) -> Result<(CustomDomainRecord, String), DomainError> {
-    let cname_target = cname_record_for(state, kind);
-    if cname_target.trim().is_empty() {
-        return Err(DomainError::BadData(
-            CUSTOM_DOMAINS_NOT_ENABLED_MESSAGE.to_string(),
-        ));
-    }
-    let domain_id = parse_uuid(id, "The domain ID is not valid.")?;
-    let props = authenticate(state, headers, HashMap::new(), qp, None).await?;
-    assert_credentials_present(&props)?;
-    assert_credential_can_write(&props)?;
-    let project_id = assert_tenant_scoped(&props)?;
-    assert_permitted_in_project(
-        &props,
-        &project_id,
-        kind.update_permissions(),
-        "You do not have permission to update this custom domain.",
-    )?;
-
-    // Uniform message for missing, cross-project, or out-of-scope domains.
-    let Some(domain) = state.store.get_custom_domain(kind, &domain_id).await? else {
-        return Err(DomainError::BadData(
-            DOMAIN_NOT_CHANGEABLE_MESSAGE.to_string(),
-        ));
-    };
-    if !domain.project_id.eq_ignore_ascii_case(&project_id) {
-        return Err(DomainError::BadData(
-            DOMAIN_NOT_CHANGEABLE_MESSAGE.to_string(),
-        ));
-    }
-    Ok((domain, cname_target.to_string()))
-}
-
-async fn handle_verify_cname(
-    state: Arc<CoreDomainState>,
-    kind: CustomDomainKind,
-    id: String,
-    headers: HeaderMap,
-    qp: HashMap<String, String>,
-) -> Result<Json<Value>, DomainError> {
-    let (mut domain, cname_target) =
-        find_domain_caller_may_change(&state, kind, &id, &headers, qp).await?;
-    let outcome = state
-        .domain_verifier
-        .verify_cname(&domain.full_domain, &cname_target)
-        .await?;
-    if !outcome.verified {
-        return Err(DomainError::BadData(outcome.message));
-    }
-    domain.is_cname_verified = true;
-    state.store.upsert_custom_domain(domain.clone()).await?;
-    let cert = custom_domains::order_cert_once_cname_is_verified(&state, &mut domain).await?;
-    let body = serde_json::to_value(cert)
-        .map_err(|err| DomainError::Internal(format!("serializing verification result: {err}")))?;
-    Ok(Json(body))
-}
-
-async fn handle_check_dns(
-    state: Arc<CoreDomainState>,
-    kind: CustomDomainKind,
-    id: String,
-    headers: HeaderMap,
-    qp: HashMap<String, String>,
-) -> Result<Json<Value>, DomainError> {
-    // Node's check-dns asks what changing the domain asks: verifies CNAME,
-    // writes down `isCnameVerified = true` when found, orders the certificate
-    // (subject to throttling), and answers `{ isVerified, records, certificate? }`.
-    let (mut domain, cname_target) =
-        find_domain_caller_may_change(&state, kind, &id, &headers, qp).await?;
-    let diag = state
-        .dns_checker
-        .check_dns(&domain.full_domain, &cname_target)
-        .await?;
-    let check = custom_domains::dns_check_from_provider_value(
-        &diag,
-        &domain.full_domain,
-        &cname_target,
-        state.now_ms(),
-    );
-    if !check.is_found() {
-        let result = CustomDomainDnsCheckResult {
-            is_verified: false,
-            records: vec![check],
-            certificate: None,
-        };
-        let body = serde_json::to_value(result)
-            .map_err(|err| DomainError::Internal(format!("serializing check-dns result: {err}")))?;
-        return Ok(Json(body));
-    }
-    domain.is_cname_verified = true;
-    state.store.upsert_custom_domain(domain.clone()).await?;
-    let cert = custom_domains::order_cert_once_cname_is_verified(&state, &mut domain).await?;
-    let result = CustomDomainDnsCheckResult {
-        is_verified: true,
-        records: vec![check],
-        certificate: Some(cert),
-    };
-    let body = serde_json::to_value(result)
-        .map_err(|err| DomainError::Internal(format!("serializing check-dns result: {err}")))?;
-    Ok(Json(body))
-}
-
-async fn handle_order_ssl(
-    state: Arc<CoreDomainState>,
-    kind: CustomDomainKind,
-    id: String,
-    headers: HeaderMap,
-    qp: HashMap<String, String>,
-) -> Result<Json<Value>, DomainError> {
-    let (mut domain, _cname_target) =
-        find_domain_caller_may_change(&state, kind, &id, &headers, qp).await?;
-    let cert = custom_domains::order_ssl_on_demand(&state, &mut domain).await?;
-    Ok(Json(cert))
-}
-
-async fn handle_reissue_ssl(
-    state: Arc<CoreDomainState>,
-    kind: CustomDomainKind,
-    id: String,
-    headers: HeaderMap,
-    qp: HashMap<String, String>,
-) -> Result<Json<Value>, DomainError> {
-    let (mut domain, _cname_target) =
-        find_domain_caller_may_change(&state, kind, &id, &headers, qp).await?;
-    if !domain.is_cname_verified {
-        return Err(DomainError::BadData(
-            "Verify the domain's CNAME record before reissuing its SSL certificate.".to_string(),
-        ));
-    }
-    let normalized = custom_domains::normalize_dns_name(&domain.full_domain);
-    match state
-        .ssl_orderer
-        .reissue_certificate(&domain.id, &domain.full_domain)
-        .await
-    {
-        Ok(cert) => {
-            custom_domains::clear_certificate_order_failure(&state, &normalized).await;
-            domain.is_ssl_provisioned = true;
-            domain.certificate_status = "Reissued".to_string();
-            state.store.upsert_custom_domain(domain).await?;
-            Ok(Json(cert))
-        }
-        Err(err) => {
-            custom_domains::record_certificate_order_failure(&state, &normalized, &err.to_string())
-                .await;
-            Err(err)
-        }
-    }
-}
-
-async fn handle_server_readiness(
-    state: Arc<CoreDomainState>,
-    kind: CustomDomainKind,
-    headers: HeaderMap,
-    qp: HashMap<String, String>,
-) -> Result<Json<Value>, DomainError> {
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    assert_credentials_present(&props)?;
-    let cname = cname_record_for(&state, kind);
-    Ok(Json(json!({
-        "ready": !cname.trim().is_empty(),
-        "cnameRecord": cname,
-        "cnameRecordVariable": kind.cname_env_var(),
-        "cnameRecordHelmValue": kind.cname_helm_value(),
-    })))
-}
-
-async fn handle_certificates(
-    state: Arc<CoreDomainState>,
-    kind: CustomDomainKind,
-    parent_id: String,
-    headers: HeaderMap,
-    qp: HashMap<String, String>,
-) -> Result<Json<Value>, DomainError> {
-    let pid = parse_uuid(&parent_id, "The ID is not valid.")?;
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let project_id = assert_tenant_scoped(&props)?;
-    assert_reads_project_records(&props, &project_id)?;
-    let domains = state
-        .store
-        .list_custom_domains_for_parent_as_caller(kind, &pid, &props, state.config.billing_enabled)
-        .await?;
-    let body = custom_domains::build_certificates_response(&state, &domains).await?;
-    Ok(Json(body))
-}
 
 async fn domain_check_txt(
     State(state): State<Arc<CoreDomainState>>,
@@ -2896,8 +2601,7 @@ async fn domain_check_txt(
         .domain_verifier
         .verify_txt(&domain.domain, &expected_token)
         .await?;
-    let check = custom_domains::dns_check_from_outcome(
-        DnsRecordType::TXT,
+    let check = custom_domains::txt_check_from_outcome(
         &domain.domain,
         &expected_token,
         &outcome,

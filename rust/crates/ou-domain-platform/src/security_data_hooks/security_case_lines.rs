@@ -104,6 +104,11 @@ mod tests {
             evidence_added("It", None, None),
             "🗄️ Added **It** as evidence."
         );
-        assert!(!task_done("[x](https://evil.example)").contains("](https"));
+        // A title that reads as a link is kept as the text it is: its brackets are escaped.
+        let done = task_done("[x](https://evil.example)");
+        assert!(
+            done.starts_with("☑️ Completed the task **\\[x\\]("),
+            "{done}"
+        );
     }
 }

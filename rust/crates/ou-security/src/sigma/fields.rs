@@ -140,4 +140,47 @@ mod tests {
             assert_eq!(resolve_field(field), column, "{field}");
         }
     }
+
+    /// Node's lists, as `SigmaClickhouseCompiler.ts` holds them: 43 other names and 36 columns.
+    /// No other name reaches a column - those below read each event's attribute, as on Node.
+    #[test]
+    fn only_nodes_names_reach_a_column() {
+        assert_eq!(ALIASES.len(), 43);
+        assert_eq!(
+            TEXT_COLUMNS.len() + NUMBER_COLUMNS.len() + ARRAY_COLUMNS.len(),
+            36
+        );
+        for (alias, column) in ALIASES {
+            assert_ne!(
+                resolve_field(alias),
+                SigmaField::Attribute(alias.to_owned()),
+                "{alias} names {column}"
+            );
+        }
+        for field in [
+            "status",
+            "outcome",
+            "severity",
+            "level",
+            "category",
+            "event_type",
+            "action",
+            "activity",
+            "description",
+            "vendor",
+            "product",
+            "resource",
+            "url",
+            "uri",
+            "actor",
+            "client_ip",
+            "event_uid",
+        ] {
+            assert_eq!(
+                resolve_field(field),
+                SigmaField::Attribute(field.to_owned()),
+                "{field}"
+            );
+        }
+    }
 }

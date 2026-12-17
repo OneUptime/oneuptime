@@ -213,6 +213,8 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
     state.purchase_resolver = Arc::new(StaticResolver {
         result: Ok(ResolvedMarketplacePurchase {
             external_subscription_id: "sub-ext-1".to_string(),
+            external_customer_id: Some("111122223333".to_string()),
+            external_entitlement_id: Some("agmt-sub-ext-1".to_string()),
         }),
     });
     let dbg = format!("{state:?}");
@@ -272,6 +274,16 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
     assert_eq!(st, StatusCode::SEE_OTHER);
     let claim_tok2 = extract_cookie_token(&hdrs2).ok_or("missing refreshed claim cookie")?;
     assert_ne!(claim_tok, claim_tok2);
+    // The purchase keeps the buyer's AWS account its usage is metered against, and
+    // the agreement it is read back by (`registerBuyer`).
+    let (customer, agreement): (Option<String>, Option<String>) = sqlx::query_as(
+        r#"SELECT "externalCustomerId", "externalEntitlementId" FROM "MarketplaceSubscription"
+           WHERE "externalSubscriptionId" = 'sub-ext-1' AND marketplace = 'AWS'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(customer.as_deref(), Some("111122223333"));
+    assert_eq!(agreement.as_deref(), Some("agmt-sub-ext-1"));
 
     // Purchase details, complete, dismiss (including CSRF, missing cookie, API key 401).
     let cookie_hdr: Header = (
@@ -700,7 +712,10 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
         .is_err());
     // Claiming a fresh unclaimed subscription without project_id covers optional project update branch.
     let _ = store
-        .record_claim(CloudMarketplaceKind::Aws, "sub-ext-unlinked-opt")
+        .record_claim(
+            CloudMarketplaceKind::Aws,
+            &ResolvedMarketplacePurchase::new("sub-ext-unlinked-opt"),
+        )
         .await?;
     let opt_sub_id: Uuid = sqlx::query_scalar(
         r#"SELECT _id FROM "MarketplaceSubscription" WHERE "externalSubscriptionId" = 'sub-ext-unlinked-opt' AND marketplace IN ('AWS', 'aws')"#,
@@ -729,17 +744,6 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
         .find_claim_by_hash("unknown-vendor-hash")
         .await?
         .is_none());
-    // Without configured upstream Cloud Marketplace adapters, sync/usage jobs fail honestly
-    // instead of falsely marking usage as reported (#14480 Finding 2).
-    assert!(store.sync_purchases().await.is_err());
-    assert!(store.report_cloud_usage(now).await.is_err());
-    let still_unreported: f64 = sqlx::query_scalar(
-        r#"SELECT "unreportedUsageInUSD"::float8 FROM "MarketplaceSubscription" WHERE _id = $1"#,
-    )
-    .bind(sub_id)
-    .fetch_one(&pool)
-    .await?;
-    assert!(still_unreported > 0.0);
 
     assert_eq!(
         send(&api_app, "GET", "/marketplace/usage", &[], None, None)
@@ -773,6 +777,19 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
         .0,
         StatusCode::FORBIDDEN
     );
+    sqlx::query(
+        r#"INSERT INTO "MarketplaceUsageReport"
+           (_id, version, "marketplaceSubscriptionId", "projectId", marketplace, "periodStart",
+            "periodEnd", quantity, status, "externalReportId")
+           VALUES ($1, 1, $2, $3, 'AWS', $4, $5, 42, 'Reported', 'record-1')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(sub_id)
+    .bind(project_id)
+    .bind(now - ChronoDuration::hours(1))
+    .bind(now)
+    .execute(&pool)
+    .await?;
     let (st, _, usage) = send(
         &api_app,
         "GET",
@@ -784,6 +801,8 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(usage["items"].as_array().map(Vec::len), Some(1));
+    assert_eq!(usage["items"][0]["quantity"], json!(42));
+    assert_eq!(usage["items"][0]["externalReportId"], json!("record-1"));
 
     // Vercel Provider API v1 full CRUD + Idempotency + Secret Rotation + Webhook + SSO!
     let v_auth: Header = ("authorization", "Bearer vercel-oidc-123");
@@ -1457,10 +1476,11 @@ async fn execute_all_21_enterprise_worker_jobs_and_product_branding() -> TestRes
     };
     assert!(mp_exec.execute(&UNKNOWN_SPEC, &wctx_mp).await.is_err());
 
+    // OneUptime Cloud, where the license notifications run, with a database that is gone.
     let closed_job_ctx = Arc::new(EnterpriseJobContext::new(
         closed_pool().await,
         None,
-        EnvSource::new(),
+        EnvSource::from_pairs([("BILLING_ENABLED", "true")]),
         mp_ctx.license.clone(),
         mp_ctx.session_lengths.clone(),
         mp_ctx.audit_recorder.clone(),

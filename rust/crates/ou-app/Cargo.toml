@@ -66,10 +66,16 @@ uuid.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
+# The Database Agent's own client, for the conversation it has with the server.
+ou-agent.workspace = true
+ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-frontend-host = { version = "18.8.0", path = "../ou-frontend-host", features = ["testing"] }
 ou-http-kit = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
+# The approval inbox tests build a workflow engine with in-memory parts.
+ou-workflow = { version = "18.8.0", path = "../ou-workflow", features = ["testing"] }
+reqwest.workspace = true
 tempfile.workspace = true
 tokio-rustls.workspace = true
 tracing-subscriber.workspace = true

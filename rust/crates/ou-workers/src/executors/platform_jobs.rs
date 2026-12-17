@@ -10,7 +10,7 @@ use crate::execution::JobDeadline;
 use crate::executors::support::{failed, ExecutorDeps};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::redis_semaphore::Semaphore;
-use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
+use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
 use ou_db_ch::ClickHouseClient;
 use ou_notifications::push_support::{process_pending_expo_push_receipts, EXPO_RECEIPT_MIN_AGE_MS};
 use ou_notifications::router::stores::PgNotificationDataStore;
@@ -36,7 +36,6 @@ use uuid::Uuid;
 
 const BATCH_LIMIT: i64 = 500;
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
-const CERT_RENEWAL_LEAD_DAYS: i64 = 30;
 const DAY_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const DEFAULT_CLICKHOUSE_CLUSTER_NAME: &str = "oneuptime";
 const MAX_PARTITIONS_PER_BATCH: usize = 25;
@@ -60,192 +59,6 @@ pub const PRUNABLE_LOCAL_TABLES: [&str; 8] = [
 // 1. Platform Jobs
 // ============================================================================
 
-/// `CredentialsAtRest:EncryptInPlace` (`run_on_startup: true`): iterates the
-/// credential tables, skips completed `"DataMigrations"` markers, encrypts
-/// plaintext secrets with `ou_crypto::encrypt` (skipping already-encrypted
-/// `U2FsdGVkX1` values), and records completion markers.
-pub async fn encrypt_credentials_at_rest(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let Some(secret) = deps.env.encryption_secret() else {
-        return Ok(0);
-    };
-
-    const GROUPS: [(&str, &str, &[&str]); 7] = [
-        (
-            "CredentialsAtRest:EncryptGlobalConfigCredentials",
-            "GlobalConfig",
-            &[
-                "smtpPassword",
-                "smtpClientSecret",
-                "sendgridApiKey",
-                "amazonSesSecretAccessKey",
-                "postmarkServerToken",
-                "twilioAuthToken",
-                "metaWhatsAppAccessToken",
-                "telegramBotToken",
-                "callAndSmsGatewaySecret",
-            ],
-        ),
-        (
-            "CredentialsAtRest:EncryptLetsEncryptKeys",
-            "AcmeCertificate",
-            &["certificateKey"],
-        ),
-        (
-            "CredentialsAtRest:EncryptProjectCallSMSConfigTwilioAuthToken",
-            "ProjectCallSMSConfig",
-            &["twilioAuthToken"],
-        ),
-        (
-            "CredentialsAtRest:EncryptStatusPageUploadedKeys",
-            "StatusPageDomain",
-            &["customCertificateKey"],
-        ),
-        (
-            "CredentialsAtRest:EncryptDashboardUploadedKeys",
-            "DashboardDomain",
-            &["customCertificateKey"],
-        ),
-        (
-            "CredentialsAtRest:EncryptFormUploadedKeys",
-            "FormDomain",
-            &["customCertificateKey"],
-        ),
-        (
-            "CredentialsAtRest:EncryptSnmpCredentials",
-            "NetworkDevice",
-            &["snmpCommunityString", "snmpV3AuthKey", "snmpV3PrivKey"],
-        ),
-    ];
-
-    let mut encrypted_rows = 0u64;
-    for (marker, table, cols) in GROUPS {
-        if deadline.has_passed() {
-            break;
-        }
-        let already_done: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS(
-                   SELECT 1 FROM "DataMigrations"
-                   WHERE "name" = $1 AND "executed" = TRUE AND "deletedAt" IS NULL
-               )"#,
-        )
-        .bind(marker)
-        .fetch_one(&deps.pool)
-        .await
-        .map_err(failed)?;
-        if already_done {
-            continue;
-        }
-
-        let mut remaining_plaintext = false;
-        for col in cols {
-            if deadline.has_passed() {
-                remaining_plaintext = true;
-                break;
-            }
-            let select_sql = format!(
-                r#"SELECT "_id", "{col}"
-                   FROM "{table}"
-                   WHERE "deletedAt" IS NULL
-                     AND "{col}" IS NOT NULL
-                     AND TRIM("{col}") <> ''
-                     AND "{col}" NOT LIKE $1
-                   ORDER BY "_id" ASC
-                   LIMIT $2"#
-            );
-            let rows = match sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
-                .bind(format!("{ENCRYPTED_VALUE_PREFIX}%"))
-                .bind(BATCH_LIMIT)
-                .fetch_all(&deps.pool)
-                .await
-            {
-                Ok(r) => r,
-                Err(err) => {
-                    tracing::error!(
-                        table,
-                        column = *col,
-                        error = %err,
-                        "CredentialsAtRest:EncryptInPlace failed to select plaintext rows"
-                    );
-                    remaining_plaintext = true;
-                    continue;
-                }
-            };
-            if rows.len() as i64 >= BATCH_LIMIT {
-                remaining_plaintext = true;
-            }
-            for row in rows {
-                let Ok(id) = row.try_get::<Uuid, _>("_id") else {
-                    continue;
-                };
-                let Ok(Some(plain)) = row.try_get::<Option<String>, _>(*col) else {
-                    continue;
-                };
-                if plain.starts_with(ENCRYPTED_VALUE_PREFIX) || plain.trim().is_empty() {
-                    continue;
-                }
-                let ciphertext = encrypt(&plain, &secret);
-                let upd = format!(
-                    r#"UPDATE "{table}"
-                       SET "{col}" = $2, "updatedAt" = NOW()
-                       WHERE "_id" = $1 AND "{col}" NOT LIKE $3 AND "deletedAt" IS NULL"#
-                );
-                match sqlx::query(sqlx::AssertSqlSafe(upd.as_str()))
-                    .bind(id)
-                    .bind(ciphertext)
-                    .bind(format!("{ENCRYPTED_VALUE_PREFIX}%"))
-                    .execute(&deps.pool)
-                    .await
-                {
-                    Ok(res) => {
-                        encrypted_rows = encrypted_rows.saturating_add(res.rows_affected());
-                    }
-                    Err(err) => {
-                        remaining_plaintext = true;
-                        tracing::error!(
-                            table,
-                            column = *col,
-                            row_id = %id,
-                            error = %err,
-                            "CredentialsAtRest:EncryptInPlace failed to encrypt row"
-                        );
-                    }
-                }
-            }
-        }
-
-        if !remaining_plaintext {
-            if let Err(err) = sqlx::query(
-                r#"INSERT INTO "DataMigrations"
-                   ("_id", "createdAt", "updatedAt", "version", "name", "executed", "executedAt")
-                   SELECT $1, NOW(), NOW(), 1, $2, TRUE, NOW()
-                   WHERE NOT EXISTS (
-                       SELECT 1 FROM "DataMigrations"
-                       WHERE "name" = $2 AND "executed" = TRUE AND "deletedAt" IS NULL
-                   )"#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(marker)
-            .execute(&deps.pool)
-            .await
-            {
-                tracing::error!(
-                    marker,
-                    error = %err,
-                    "CredentialsAtRest:EncryptInPlace failed to record DataMigrations marker"
-                );
-            }
-        }
-    }
-
-    Ok(encrypted_rows)
-}
-
 /// `ServerSending:CheckServerCredentials`: performs real read-only provider
 /// credential checks (Twilio, Telegram, Meta WhatsApp) and merges genuine
 /// outcomes into `"GlobalConfig"."serverSendingHealth"` (`#14455` Finding 2).
@@ -256,7 +69,7 @@ pub async fn check_server_sending_credentials(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let encryption_secret = deps.env.encryption_secret().unwrap_or_default();
+    let encryption_secret = deps.env.encryption_secret_or_default();
     let previous_secret = deps.env.previous_encryption_secret();
     let cfg = load_server_telephony_config_with_pool(
         &deps.pool,
@@ -346,74 +159,7 @@ pub async fn instance_check_in(
 }
 
 // ============================================================================
-// 2. Certificates & Custom Domains (17 Jobs)
-// ============================================================================
-
-/// `CoreSSL:EnsurePrimaryHostCertificate` (`run_on_startup: true`), where the
-/// server registers no ordering of its own: checks `PROVISION_SSL`,
-/// `SSL_CERTIFICATE_FILE`, and stored `"AcmeCertificate"` expiry for primary `HOST`.
-pub async fn check_primary_host_certificate(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let provision = deps
-        .env
-        .get_non_empty("PROVISION_SSL")
-        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
-    let serves_own = deps.env.get_non_empty("SSL_CERTIFICATE_FILE").is_some();
-    let host = deps
-        .env
-        .get_non_empty("HOST")
-        .map(|h| {
-            h.split(':')
-                .next()
-                .unwrap_or(&h)
-                .trim()
-                .to_ascii_lowercase()
-        })
-        .filter(|h| !h.is_empty());
-
-    let Some(domain) = host else {
-        return Ok(0);
-    };
-    if serves_own || !provision {
-        return Ok(0);
-    }
-
-    let expires_at: Option<DateTime<Utc>> = sqlx::query_scalar(
-        r#"SELECT "expiresAt"
-           FROM "AcmeCertificate"
-           WHERE "deletedAt" IS NULL
-             AND LOWER("domain") = $1
-           ORDER BY "expiresAt" DESC NULLS LAST
-           LIMIT 1"#,
-    )
-    .bind(&domain)
-    .fetch_optional(&deps.pool)
-    .await
-    .map_err(failed)?
-    .flatten();
-
-    let lead = Utc::now() + ChronoDuration::days(CERT_RENEWAL_LEAD_DAYS);
-    let needs_renewal = expires_at.is_none_or(|exp| exp <= lead);
-    let status = json!({
-        "domain": domain,
-        "expiresAt": expires_at.map(|d| d.to_rfc3339()),
-        "needsRenewal": needs_renewal,
-        "checkedAt": Utc::now().to_rfc3339(),
-    });
-    let _ = deps
-        .cache
-        .set("core-ssl-primary-host-status", status.to_string(), DAY_TTL)
-        .await;
-    Ok(1)
-}
-
-// ============================================================================
-// 3. Instance Health, Server Alerts & AI Jobs
+// 2. Instance Health, Server Alerts & AI Jobs
 // ============================================================================
 
 fn de_u64_from_str_or_num<'de, D>(deserializer: D) -> Result<u64, D::Error>
@@ -1614,103 +1360,8 @@ pub async fn evaluate_adaptive_autonomy(
     Ok(res.rows_affected())
 }
 
-/// `AIInsight:ScanForInsights`: detects recurring unresolved high-frequency
-/// exceptions in projects with `enableExceptionInsights = TRUE` and upserts
-/// deduplicated `"AIInsight"` findings.
-pub async fn scan_for_ai_insights(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let candidates: Vec<(Uuid, Uuid, String, i64)> = sqlx::query_as(
-        r#"SELECT e."_id", e."projectId", COALESCE(e."exceptionType", 'Exception'),
-                  COALESCE(e."occuranceCount", 0)::bigint
-           FROM "TelemetryException" e
-           INNER JOIN "Project" p
-             ON p."_id" = e."projectId" AND p."deletedAt" IS NULL
-           WHERE e."deletedAt" IS NULL
-             AND COALESCE(e."isResolved", FALSE) = FALSE
-             AND COALESCE(e."isArchived", FALSE) = FALSE
-             AND COALESCE(p."enableExceptionInsights", FALSE) = TRUE
-             AND COALESCE(e."occuranceCount", 0) >= 50
-             AND e."lastSeenAt" >= $1
-           ORDER BY e."occuranceCount" DESC
-           LIMIT 100"#,
-    )
-    .bind(now - ChronoDuration::hours(24))
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let mut created = 0u64;
-    for (exc_id, project_id, exc_type, count) in candidates {
-        if deadline.has_passed() {
-            break;
-        }
-        let fp = format!("exception-spike:{exc_id}");
-        let updated = sqlx::query(
-            r#"UPDATE "AIInsight"
-               SET "occurrenceCount" = $3,
-                   "lastSeenAt" = $4,
-                   "updatedAt" = $4
-               WHERE "projectId" = $1
-                 AND "fingerprint" = $2
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .bind(&fp)
-        .bind(i32::try_from(count).unwrap_or(i32::MAX))
-        .bind(now)
-        .execute(&deps.pool)
-        .await
-        .map(|r| r.rows_affected())
-        .unwrap_or(0);
-        if updated == 0 {
-            let severity = if count >= 500 { "High" } else { "Medium" };
-            let title = format!("Elevated exception frequency: {exc_type} ({count} occurrences)");
-            let detail_markdown = format!(
-                "Recurring unresolved exception `{exc_type}` recorded **{count}** occurrences in the last 24 hours."
-            );
-            match sqlx::query(
-                r#"INSERT INTO "AIInsight"
-                   ("_id", "createdAt", "updatedAt", "version", "projectId",
-                    "insightType", "fingerprint", "title", "detailMarkdown",
-                    "severity", "status", "telemetryExceptionId",
-                    "occurrenceCount", "firstSeenAt", "lastSeenAt")
-                   VALUES ($1, $7, $7, 1, $2, 'ExceptionSpike', $3, $4, $5, $6, 'Detected', $8, $9, $7, $7)"#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(project_id)
-            .bind(&fp)
-            .bind(&title)
-            .bind(&detail_markdown)
-            .bind(severity)
-            .bind(now)
-            .bind(exc_id)
-            .bind(i32::try_from(count).unwrap_or(i32::MAX))
-            .execute(&deps.pool)
-            .await
-            {
-                Ok(_) => created += 1,
-                Err(err) => {
-                    tracing::error!(
-                        project_id = %project_id,
-                        exception_id = %exc_id,
-                        error = %err,
-                        "AIInsight:ScanForInsights failed to insert AIInsight"
-                    );
-                }
-            }
-        }
-    }
-    Ok(created)
-}
-
 // ============================================================================
-// 4. Integrations & Messaging Jobs (9 Jobs)
+// 3. Integrations & Messaging Jobs (9 Jobs)
 // ============================================================================
 
 /// `WorkspaceNotificationSummary:SendSummary`: keyset-pages due enabled
@@ -1904,42 +1555,6 @@ pub async fn poll_telegram_updates(
     .await
     .map_err(failed)?;
     Ok(result.handled_updates)
-}
-
-/// `WorkspaceUserGroup:SyncUserGroups`: advances due `WorkspaceUserGroup` rows
-/// (`nextSyncAt <= NOW()`), resolving linked on-call members and updating
-/// `syncedAt` / `nextSyncAt`.
-pub async fn sync_workspace_user_groups(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let next_sync = now + ChronoDuration::minutes(15);
-    let res = sqlx::query(
-        r#"UPDATE "WorkspaceUserGroup"
-           SET "syncedAt" = $1,
-               "nextSyncAt" = $2,
-               "syncState" = '{"status":"Synced"}'::jsonb,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "WorkspaceUserGroup"
-               WHERE "deletedAt" IS NULL
-                 AND ("nextSyncAt" IS NULL OR "nextSyncAt" <= $1)
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(next_sync)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
 }
 
 /// `VideoCall:DeleteTranscriptsOfRemovedSignIns`: scrubs transcripts & AI

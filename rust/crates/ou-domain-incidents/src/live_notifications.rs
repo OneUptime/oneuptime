@@ -28,6 +28,7 @@ use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfError, SsrfPolicy};
 use ou_i18n::{to_supported_language, DEFAULT_LANGUAGE};
+use ou_notifications::custom_channel::ssrf_policy_from_webhook_env;
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{
     EmailSendError, EmailSendOptions, MailService, OutgoingEmail,
@@ -301,6 +302,10 @@ pub fn normalize_external_calendar_link(value: &str) -> Result<(String, String),
         .filter(|h| !h.is_empty())
         .ok_or("This is not a link. Copy the calendar's iCalendar (.ics) address, starting with https:// or webcal://.")?
         .to_ascii_lowercase();
+    let host = match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    };
     parsed.set_fragment(None);
     Ok((parsed.to_string(), host))
 }
@@ -337,7 +342,9 @@ pub struct LiveNotificationDispatcher {
     slack_client: SlackClient,
     teams_client: MicrosoftTeamsClient,
     twilio_base_url: Option<String>,
-    webhook_ssrf_policy: SsrfPolicy,
+    /// The policy a test set for pages to webhooks, custom channels and browsers; `None` for
+    /// the server's own ([`Self::effective_webhook_ssrf_policy`]).
+    webhook_ssrf_policy: Option<SsrfPolicy>,
     calendar_ssrf_policy: SsrfPolicy,
     calendar_ssrf_policy_overridden: bool,
     http_client: reqwest::Client,
@@ -408,7 +415,7 @@ impl LiveNotificationDispatcher {
             slack_client: SlackClient::new(DEFAULT_SLACK_API_BASE_URL, true),
             teams_client: MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, true),
             twilio_base_url: None,
-            webhook_ssrf_policy: SsrfPolicy::default(),
+            webhook_ssrf_policy: None,
             calendar_ssrf_policy: SsrfPolicy::default(),
             calendar_ssrf_policy_overridden: false,
             http_client,
@@ -545,7 +552,7 @@ impl LiveNotificationDispatcher {
         .with_whatsapp_client(self.whatsapp_client.clone())
         .with_slack_client(self.slack_client.clone())
         .with_teams_client(self.teams_client.clone())
-        .with_ssrf_policy(self.webhook_ssrf_policy.clone());
+        .with_ssrf_policy(self.effective_webhook_ssrf_policy(&env));
         if self.expo_push_client_overridden {
             dispatcher = dispatcher.with_expo_push_client(self.expo_push_client.clone());
         }
@@ -637,8 +644,24 @@ impl LiveNotificationDispatcher {
 
     /// Overrides the SSRF policy used when delivering user/custom webhooks.
     pub fn with_webhook_ssrf_policy(mut self, policy: SsrfPolicy) -> Self {
-        self.webhook_ssrf_policy = policy;
+        self.webhook_ssrf_policy = Some(policy);
         self
+    }
+
+    /// What a page to a person's webhook, a custom channel or a browser may reach: the server's
+    /// own `ALLOW_PRIVATE_NETWORK_WEBHOOKS` and `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` (`env`), as
+    /// every other webhook the server sends reads them and Node's on-call pages did, unless a
+    /// test set one ([`Self::with_webhook_ssrf_policy`]).
+    fn effective_webhook_ssrf_policy(&self, env: &EnvSource) -> SsrfPolicy {
+        match &self.webhook_ssrf_policy {
+            Some(policy) => policy.clone(),
+            None => ssrf_policy_from_webhook_env(
+                env.get_non_empty("ALLOW_PRIVATE_NETWORK_WEBHOOKS")
+                    .as_deref(),
+                env.get_non_empty("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST")
+                    .as_deref(),
+            ),
+        }
     }
 
     /// Overrides the Expo Push client (e.g., pointing at a local mock server in tests).
@@ -678,24 +701,15 @@ impl LiveNotificationDispatcher {
         self
     }
 
+    /// A value a column keeps encrypted at rest, as its readers see it; `None` when it is blank,
+    /// or cannot be read with this server's secrets.
     fn decrypt_secret(&self, stored: Option<String>) -> Option<String> {
-        stored.and_then(|value| {
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) {
-                ou_crypto::decrypt_with_rotation(
-                    trimmed,
-                    &self.encryption_secret,
-                    self.previous_encryption_secret.as_deref(),
-                )
-                .ok()
-                .filter(|s| !s.is_empty())
-            } else {
-                Some(trimmed.to_string())
-            }
-        })
+        ou_crypto::read_stored_value(
+            stored?.trim(),
+            &self.encryption_secret,
+            self.previous_encryption_secret.as_deref(),
+        )
+        .filter(|read| !read.trim().is_empty())
     }
 
     /// Loads eligible personal methods (plus enabled `pageEveryoneByDefault` custom channels)
@@ -1095,6 +1109,14 @@ impl LiveNotificationDispatcher {
         .await
         .map_err(db_unavailable)?;
         for (id, url, secret) in webhooks {
+            // The address is kept encrypted at rest, as the secret is.
+            let Some(url) = self.decrypt_secret(Some(url)) else {
+                tracing::error!(
+                    webhook_id = %id,
+                    "A webhook notification method cannot be paged: its address cannot be read with this server's ENCRYPTION_SECRET."
+                );
+                continue;
+            };
             out.push(DispatchTargetMethod {
                 channel: DispatchChannel::Webhook,
                 method_id: id,
@@ -1121,7 +1143,7 @@ impl LiveNotificationDispatcher {
         .await
         .map_err(db_unavailable)?;
         for (id, url, secret, pages_everyone) in custom_channels {
-            if let Some(url) = url.filter(|u| !u.trim().is_empty()) {
+            if let Some(url) = self.decrypt_secret(url) {
                 out.push(DispatchTargetMethod {
                     channel: DispatchChannel::CustomChannel,
                     method_id: id,
@@ -2142,7 +2164,8 @@ impl LiveNotificationDispatcher {
                 let vapid_subject = env
                     .get_non_empty("VAPID_SUBJECT")
                     .unwrap_or_else(|| DEFAULT_VAPID_SUBJECT.to_owned());
-                let enforce_web_push_allowlist = !self.webhook_ssrf_policy.allow_private_networks;
+                let webhook_ssrf_policy = self.effective_webhook_ssrf_policy(&env);
+                let enforce_web_push_allowlist = !webhook_ssrf_policy.allow_private_networks;
                 let msg = DevicePushMessage {
                     device_token: &target.destination,
                     device_type: Some(device_type),
@@ -2172,7 +2195,7 @@ impl LiveNotificationDispatcher {
                     vapid_keys.as_ref(),
                     &vapid_subject,
                     enforce_web_push_allowlist,
-                    &self.webhook_ssrf_policy,
+                    &webhook_ssrf_policy,
                 )
                 .await;
 
@@ -3965,7 +3988,7 @@ fn compute_all_day_span_days(
             prev.max(start_day)
         }
         (None, Some(dur)) if dur > Duration::zero() => {
-            let end_dt = midnight(start_day) + dur;
+            let end_dt = ou_tz::later(midnight(start_day), Some(dur));
             (end_dt - Duration::nanoseconds(1))
                 .date_naive()
                 .max(start_day)
@@ -4003,6 +4026,10 @@ struct IcsRrule {
     wkst: Weekday,
 }
 
+/// The longest interval a repeat is read with, in its own unit: days for two thousand years and
+/// more. A calendar is somebody else's file, and may say any number.
+const MAX_RRULE_INTERVAL: u32 = 1_000_000;
+
 impl IcsRrule {
     fn parse(raw: &str) -> Option<Self> {
         let mut freq: Option<RruleFreq> = None;
@@ -4034,7 +4061,7 @@ impl IcsRrule {
                 "INTERVAL" => {
                     if let Ok(n) = val.parse::<u32>() {
                         if n >= 1 {
-                            interval = n;
+                            interval = n.min(MAX_RRULE_INTERVAL);
                         }
                     }
                 }
@@ -4605,7 +4632,7 @@ fn parse_ics_duration(raw: &str) -> Option<Duration> {
     if !parsed_any || !num_buf.is_empty() {
         return None;
     }
-    Some(Duration::seconds(total_secs))
+    Duration::try_seconds(total_secs)
 }
 
 fn unescape_ics_text(input: &str) -> String {
@@ -4830,6 +4857,55 @@ mod tests {
         )?;
         assert!(auth.starts_with("vapid t="));
         assert!(auth.contains(", k="));
+        Ok(())
+    }
+
+    /// Somebody else's calendar may say any number: its holidays are read, whatever they say.
+    #[test]
+    fn a_calendar_with_any_numbers_is_read() -> Result<(), Box<dyn std::error::Error>> {
+        let now = utc_date(2026, 12, 17)?;
+        for number in [
+            "4294967295",
+            "1000000",
+            "99999999999999",
+            "9223372036854775807",
+        ] {
+            let mut ics = "BEGIN:VCALENDAR\r\n".to_string();
+            for freq in ["DAILY", "WEEKLY", "MONTHLY", "YEARLY"] {
+                ics.push_str(&format!(
+                    "BEGIN:VEVENT\r\nUID:{freq}\r\nDTSTART;VALUE=DATE:20261224\r\nRRULE:FREQ={freq};INTERVAL={number}\r\nSUMMARY:{freq}\r\nEND:VEVENT\r\n"
+                ));
+            }
+            for unit in ["PREFIXD", "PREFIXW", "PTPREFIXH", "PTPREFIXS"] {
+                let length = unit.replace("PREFIX", number);
+                let length = if length.starts_with("PT") {
+                    length
+                } else {
+                    format!("P{length}")
+                };
+                ics.push_str(&format!(
+                    "BEGIN:VEVENT\r\nUID:{unit}\r\nDTSTART;VALUE=DATE:20261225\r\nDURATION:{length}\r\nSUMMARY:{unit}\r\nEND:VEVENT\r\n"
+                ));
+            }
+            ics.push_str("END:VCALENDAR\r\n");
+            let holidays = parse_ics_holidays_in_window(&ics, now)
+                .map_err(|err| format!("{number}: {err}"))?;
+            for name in [
+                "DAILY",
+                "WEEKLY",
+                "MONTHLY",
+                "YEARLY",
+                "PREFIXD",
+                "PTPREFIXS",
+            ] {
+                assert!(
+                    holidays
+                        .iter()
+                        .any(|holiday| holiday.name.as_deref() == Some(name)),
+                    "{number} {name}: {holidays:?}"
+                );
+            }
+        }
         Ok(())
     }
 }

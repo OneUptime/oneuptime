@@ -303,7 +303,7 @@ mod tests {
         let checked = check_security_log_lines(SSH, &TrustedProxies::default(), now());
         let answered = checked_event_to_json(&checked.events[0]);
         assert_eq!(answered["principalIp"], "203.0.113.9");
-        assert_eq!(answered["targetUser"], "admin");
+        assert_eq!(answered["principalUser"], "admin");
         assert!(answered["time"]
             .as_str()
             .is_some_and(|time| time.ends_with('Z')));

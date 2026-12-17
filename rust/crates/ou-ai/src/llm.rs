@@ -12,6 +12,7 @@ use ou_http_kit::{
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -19,6 +20,7 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 use url::Url;
 
+use crate::provider_exchanges::{self, ExchangeAnswer, ExchangeCapture};
 use crate::rejected_parameter;
 
 /// Hard response body cap for any LLM provider answer (`16 MiB`).
@@ -35,6 +37,12 @@ pub const RECOMMENDED_OLLAMA_NUM_CTX: i64 = 65_536;
 const ANTHROPIC_OFFICIAL_HOST: &str = "api.anthropic.com";
 /// Maximum accepted length of a model identifier returned by `GET /models`.
 const MAX_SERVED_MODEL_NAME_LENGTH: usize = 200;
+/// How long the model an OpenAI-compatible server listed first stands in for a blank Model Name
+/// before the server is asked again (`SERVED_MODEL_CACHE_TTL_IN_MS`): a server restarted with
+/// another model is followed within minutes, and at once when a request to the old one fails.
+const SERVED_MODEL_TTL: Duration = Duration::from_secs(5 * 60);
+/// The most servers whose model is remembered (`MAX_SERVED_MODEL_CACHE_ENTRIES`).
+const MAX_SERVED_MODELS: usize = 500;
 /// Default provider response timeout in seconds (`120s`).
 pub const LLM_PROVIDER_DEFAULT_TIMEOUT_SECS: u64 = 120;
 /// Default Ollama response timeout in seconds (`300s`).
@@ -2110,6 +2118,120 @@ struct ProviderCall<'a> {
     body: Bytes,
 }
 
+/// The model each OpenAI-compatible server listed first, by whose list it was
+/// (`LLMService.servedModelCache`), the oldest let go first.
+#[derive(Debug, Default)]
+struct ServedModelCache {
+    /// Key, model and when it was learned, in the order the keys were first remembered.
+    entries: parking_lot::Mutex<VecDeque<(String, String, Instant)>>,
+}
+
+impl ServedModelCache {
+    /// The model `key`'s server listed, while it is fresh.
+    fn get(&self, key: &str) -> Option<String> {
+        let mut entries = self.entries.lock();
+        let at = entries.iter().position(|(known, _, _)| known == key)?;
+        match entries.get(at) {
+            Some((_, model, learned_at)) if learned_at.elapsed() < SERVED_MODEL_TTL => {
+                Some(model.clone())
+            }
+            _ => {
+                entries.remove(at);
+                None
+            }
+        }
+    }
+
+    /// Remembers `model` for `key` (`cacheServedModel`).
+    fn store(&self, key: String, model: String) {
+        let mut entries = self.entries.lock();
+        if let Some(entry) = entries.iter_mut().find(|(known, _, _)| *known == key) {
+            entry.1 = model;
+            entry.2 = Instant::now();
+            return;
+        }
+        if entries.len() >= MAX_SERVED_MODELS {
+            entries.pop_front();
+        }
+        entries.push_back((key, model, Instant::now()));
+    }
+
+    /// Forgets `key`'s model, so the next request asks again (`forgetServedModel`).
+    fn forget(&self, key: &str) {
+        self.entries.lock().retain(|(known, _, _)| known != key);
+    }
+}
+
+/// Whose list a remembered model came from (`LLMService.getServedModelCacheKey`): the address
+/// asked, the key it was asked with (a gateway can list each key's own models - only a hash of
+/// the key is kept), and whether a global provider asked, which the egress guard lets reach
+/// addresses a project's provider may not.
+fn served_model_cache_key(config: &LLMProviderConfig, models_url: &str) -> String {
+    let api_key_hash = config
+        .api_key
+        .as_deref()
+        .filter(|key| !key.is_empty())
+        .map(|key| hex::encode(Sha256::digest(key.as_bytes())))
+        .unwrap_or_default();
+    let asker = if config.is_global_provider {
+        "global"
+    } else {
+        "project"
+    };
+    format!("{asker}|{models_url}|{api_key_hash}")
+}
+
+/// Whether `config` leaves its model to the server: an OpenAI-compatible provider whose Model
+/// Name is blank asks it for the first model it lists (`asksServerForModel`).
+fn asks_server_for_model(config: &LLMProviderConfig) -> bool {
+    config.llm_type == LlmType::OpenAICompatible
+        && config
+            .model_name
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default()
+            .is_empty()
+}
+
+/// Tells Test LLM Provider's recording, when one runs, what one request sent and what came back
+/// (`LLMProviderExchangeRecorder.capture`): the answer, or the error the caller is given.
+fn report_exchange(
+    method: &str,
+    url: &str,
+    headers: &HeaderMap,
+    body: Option<&Value>,
+    outcome: Result<&BoundedResponse, &LlmError>,
+    started_at: Instant,
+) {
+    if !provider_exchanges::is_recording() {
+        return;
+    }
+    let error_text;
+    let (answer, error) = match outcome {
+        Ok(response) => (
+            Some(ExchangeAnswer {
+                status: response.status.as_u16(),
+                headers: &response.headers,
+                body: &response.body,
+            }),
+            None,
+        ),
+        Err(error) => {
+            error_text = error.to_string();
+            (None, Some(error_text.as_str()))
+        }
+    };
+    provider_exchanges::capture(&ExchangeCapture {
+        method,
+        url,
+        request_headers: headers,
+        request_body: body,
+        answer,
+        error,
+        started_at,
+    });
+}
+
 // ============================================================================
 // 5. Unified 7-Provider LLM Client
 // ============================================================================
@@ -2123,6 +2245,7 @@ pub struct LLMClient {
     extra_allowlist: Vec<AllowlistEntry>,
     max_answer_bytes: usize,
     retry_clock: Arc<dyn RetryClock>,
+    served_models: ServedModelCache,
 }
 
 impl Default for LLMClient {
@@ -2140,6 +2263,7 @@ impl LLMClient {
             extra_allowlist: Vec::new(),
             max_answer_bytes: LLM_PROVIDER_MAX_ANSWER_BYTES,
             retry_clock: Arc::new(SystemRetryClock),
+            served_models: ServedModelCache::default(),
         }
     }
 
@@ -2218,7 +2342,32 @@ impl LLMClient {
         // Node checks the key before the Base URL.
         let headers = build_provider_headers(cfg)?;
         let endpoint = Self::resolve_endpoint_url(cfg)?;
-        let model = cfg.effective_model();
+        // An OpenAI-compatible provider whose Model Name is blank uses the model its server
+        // lists first (`getOpenAICompatibleServedModel`); the others have a default.
+        let served_model_key = asks_server_for_model(cfg).then(|| {
+            served_model_cache_key(
+                cfg,
+                &build_openai_compatible_models_url(
+                    cfg.base_url.as_deref().map(str::trim).unwrap_or_default(),
+                ),
+            )
+        });
+        let model = match &served_model_key {
+            Some(key) => match self.served_models.get(key) {
+                Some(model) => model,
+                None => {
+                    let model = self
+                        .fetch_openai_compatible_served_model(
+                            cfg,
+                            request.include_provider_error_details,
+                        )
+                        .await?;
+                    self.served_models.store(key.clone(), model.clone());
+                    model
+                }
+            },
+            None => cfg.effective_model(),
+        };
         let parsed_url = Url::parse(&endpoint)
             .map_err(|e| LlmError::InvalidConfig(format!("malformed endpoint URL: {e}")))?;
         let host = parsed_url
@@ -2232,11 +2381,10 @@ impl LLMClient {
         // send_pinned_request checks the URL and these addresses against the
         // policy before it connects, and refuses them as HttpClientError::Ssrf.
         let policy = build_llm_ssrf_policy(cfg.is_global_provider, self.extra_allowlist.clone());
-        let host_allowlisted = policy.allowlist.iter().any(|e| e.matches_host(&host));
-        if ou_http_kit::is_forbidden_hostname(&host) && !host_allowlisted {
+        if let Err(err) = policy.validate_hostname(&host) {
             return Err(LlmError::SsrfBlocked(format_egress_refusal(
                 cfg.llm_type,
-                &SsrfError::Blocked(format!("forbidden host '{host}'")),
+                &err,
             )));
         }
         let timeout = cfg.effective_timeout(request.request_timeout_in_ms);
@@ -2286,6 +2434,7 @@ impl LLMClient {
                 headers: &headers,
                 body: Bytes::from(body.to_string()),
             };
+            let started_at = Instant::now();
             let response = self
                 .send_with_retries(&call, retries, retry_deadline(timeout))
                 .await
@@ -2300,7 +2449,16 @@ impl LLMClient {
                     HttpClientError::Transport(e) => LlmError::Transport(
                         format_provider_transport_error(cfg.llm_type, &e, Some(timeout)),
                     ),
-                })?;
+                });
+            report_exchange(
+                "POST",
+                &endpoint,
+                &headers,
+                Some(&body),
+                response.as_ref(),
+                started_at,
+            );
+            let response = response?;
 
             if response.status.is_redirection() {
                 return Err(LlmError::RedirectRefused(response.status.as_u16()));
@@ -2326,6 +2484,10 @@ impl LLMClient {
                     adaptations_left -= 1;
                     adaptation = next;
                     continue;
+                }
+                // The server may serve another model by now: the next request asks it again.
+                if let Some(key) = &served_model_key {
+                    self.served_models.forget(key);
                 }
                 if let Some(overflow) = describe_context_window_overflow(
                     cfg.llm_type,
@@ -2440,11 +2602,10 @@ impl LLMClient {
         let port = parsed_url.port_or_known_default().unwrap_or(443);
 
         let policy = build_llm_ssrf_policy(config.is_global_provider, self.extra_allowlist.clone());
-        let host_allowlisted = policy.allowlist.iter().any(|e| e.matches_host(&host));
-        if ou_http_kit::is_forbidden_hostname(&host) && !host_allowlisted {
+        if let Err(err) = policy.validate_hostname(&host) {
             return Err(LlmError::SsrfBlocked(format_egress_refusal(
                 config.llm_type,
-                &SsrfError::Blocked(format!("forbidden host '{host}'")),
+                &err,
             )));
         }
         let timeout = Duration::from_secs(30);
@@ -2483,6 +2644,7 @@ impl LLMClient {
                 .max_answer_bytes
                 .min(LLM_PROVIDER_MAX_MODELS_LIST_BYTES),
         };
+        let started_at = Instant::now();
         let response =
             send_pinned_request(
                 &policy,
@@ -2490,7 +2652,7 @@ impl LLMClient {
                 Method::GET,
                 &models_url,
                 resolved_ips,
-                headers,
+                headers.clone(),
                 None,
             )
             .await
@@ -2505,7 +2667,17 @@ impl LLMClient {
                 HttpClientError::Transport(e) => LlmError::Transport(
                     format_provider_transport_error(config.llm_type, &e, Some(timeout)),
                 ),
-            })?;
+            });
+        // Test LLM Provider shows the model list request too.
+        report_exchange(
+            "GET",
+            &models_url,
+            &headers,
+            None,
+            response.as_ref(),
+            started_at,
+        );
+        let response = response?;
         if response.status.is_redirection() {
             return Err(LlmError::RedirectRefused(response.status.as_u16()));
         }

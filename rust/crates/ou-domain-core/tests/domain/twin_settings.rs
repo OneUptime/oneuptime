@@ -1,28 +1,23 @@
-//! Stored files, custom fields, custom domains, a project's domains, ACME
-//! challenges and GitHub's calls, on PostgreSQL through `PgCoreStore` (see
-//! `twin.rs`).
+//! Stored files, custom fields, a project's domains, ACME challenges and
+//! GitHub's calls, on PostgreSQL through `PgCoreStore` (see `twin.rs`).
 //!
-//! What a test seeds is written as Node keeps it: a file, a challenge, a
-//! custom domain (under a domain of its project, for a page of its kind) by
+//! What a test seeds is written as Node keeps it: a file and a challenge by
 //! the statements below, a project's domain through the store; a record
 //! holding files as an incident whose `Attachments` field, a Multiple files
 //! field of its project, names them; a custom field as a dropdown of its
 //! project. Kept here and laid over what the database answers: what Node
 //! decides as each person asks (whether a record they may read shows an
-//! image, who may read a record's files), what the option editor counts
-//! from records the test does not write, and what Node keeps in no column
-//! (a custom domain's certificate status and labels). The webhooks GitHub
-//! sent are kept here too, as Node keeps no record of them.
+//! image, who may read a record's files), and what the option editor counts
+//! from records the test does not write. The webhooks GitHub sent are kept
+//! here too, as Node keeps no record of them.
 
 use super::{key, sql, Seed, TwinStore};
-use chrono::{DateTime, Utc};
 use ou_db_pg::{InteractionProps, Slug};
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{
-    AcmeChallengeRecord, CustomDomainKind, CustomDomainRecord, CustomFieldDefinitionEntry,
-    CustomFieldRecordEntry, DomainError, DomainRecord, GitHubCodeRepositoryRecord,
-    GitHubConnectStateRecord, GitHubInstallationRepository, InMemoryCoreStore, SettingsStore,
-    StoredFileRecord,
+    AcmeChallengeRecord, CustomFieldDefinitionEntry, CustomFieldRecordEntry, DomainError,
+    DomainRecord, GitHubCodeRepositoryRecord, GitHubConnectStateRecord,
+    GitHubInstallationRepository, InMemoryCoreStore, SettingsStore, StoredFileRecord,
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -34,7 +29,6 @@ pub(super) enum SettingsSeed {
     File(StoredFileRecord),
     Record(CustomFieldRecordEntry),
     Definition(CustomFieldDefinitionEntry),
-    CustomDomain(CustomDomainRecord),
     Domain(DomainRecord),
     Challenge(AcmeChallengeRecord),
 }
@@ -45,7 +39,6 @@ pub(super) struct SettingsWritten {
     files: HashMap<String, StoredFileRecord>,
     records: HashMap<(String, String, String), CustomFieldRecordEntry>,
     definitions: HashMap<(String, String), CustomFieldDefinitionEntry>,
-    domains: HashMap<(CustomDomainKind, String), CustomDomainRecord>,
     webhooks: Vec<(String, Value)>,
 }
 
@@ -75,11 +68,6 @@ impl SettingsSeed {
                     .definitions
                     .insert((key(&entry.table_path), key(&entry.id)), entry.clone());
             }
-            Self::CustomDomain(domain) => {
-                written
-                    .domains
-                    .insert((domain.kind, key(&domain.id)), domain.clone());
-            }
             Self::Domain(_) | Self::Challenge(_) => {}
         }
     }
@@ -89,7 +77,6 @@ impl SettingsSeed {
             Self::File(file) => memory.insert_file(file),
             Self::Record(entry) => memory.insert_custom_field_record(entry),
             Self::Definition(entry) => memory.insert_custom_field_definition(entry),
-            Self::CustomDomain(domain) => memory.insert_custom_domain(domain),
             Self::Domain(domain) => memory.insert_domain(domain),
             Self::Challenge(challenge) => memory.insert_acme_challenge(challenge),
         }
@@ -101,7 +88,6 @@ impl SettingsSeed {
             Self::File(file) => seed_file(pool, &file).await,
             Self::Record(entry) => seed_record(pool, &entry).await,
             Self::Definition(entry) => seed_definition(pool, &entry).await,
-            Self::CustomDomain(domain) => seed_custom_domain(pool, &domain).await,
             Self::Domain(domain) => store.upsert_domain(domain).await,
             Self::Challenge(challenge) => seed_challenge(pool, &challenge).await,
         }
@@ -332,85 +318,6 @@ async fn seed_definition(
     Ok(())
 }
 
-/// Where a test's custom domain of `kind` is kept, and the page it serves.
-const fn domain_table(kind: CustomDomainKind) -> (&'static str, &'static str) {
-    match kind {
-        CustomDomainKind::StatusPage => ("StatusPageDomain", "StatusPage"),
-        CustomDomainKind::Dashboard => ("DashboardDomain", "Dashboard"),
-        CustomDomainKind::Form => ("FormDomain", "Form"),
-    }
-}
-
-/// A custom domain as its CRUD API makes one: under a domain of its
-/// project, for a page of its kind, which are made when first named.
-async fn seed_custom_domain(pool: &PgPool, domain: &CustomDomainRecord) -> Result<(), DomainError> {
-    let (table, page_table) = domain_table(domain.kind);
-    let project = uuid(&domain.project_id)?;
-    let page = uuid(&domain.parent_id)?;
-    // A form has no slug, but a key it is shared by.
-    let (column, value) = match domain.kind {
-        CustomDomainKind::StatusPage => ("slug", "$3"),
-        CustomDomainKind::Dashboard => (r#"slug", "dashboardViewConfig"#, "$3, '{}'::jsonb"),
-        CustomDomainKind::Form => ("shareKey", "gen_random_uuid()"),
-    };
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO "{page_table}" ("_id", "projectId", "name", "{column}", "version",
-           "createdAt", "updatedAt") VALUES ($1, $2, 'Seeded page', {value}, 1, now(), now())
-           ON CONFLICT ("_id") DO NOTHING"#
-    )))
-    .bind(page)
-    .bind(project)
-    .bind(Slug::get_slug(page_table, Some(100)))
-    .execute(pool)
-    .await
-    .map_err(refused)?;
-    let (subdomain, apex) = domain
-        .full_domain
-        .split_once('.')
-        .unwrap_or((domain.full_domain.as_str(), "test"));
-    let apex_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "Domain" ("projectId", "domain", "domainVerificationText", "isVerified",
-           "slug", "version", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, true, $4, 1, now(), now()) RETURNING "_id""#,
-    )
-    .bind(project)
-    .bind(apex)
-    .bind(format!(
-        "oneuptime-verification-{}",
-        Uuid::new_v4().simple()
-    ))
-    .bind(Slug::get_slug(apex, Some(100)))
-    .fetch_one(pool)
-    .await
-    .map_err(refused)?;
-    let page_column = domain.kind.parent_column();
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO "{table}" ("_id", "projectId", "domainId", "{page_column}", "subdomain",
-           "fullDomain", "cnameVerificationToken", "isCnameVerified", "isSslProvisioned",
-           "isCustomCertificate", "version", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1, now(), now())
-           ON CONFLICT ("_id") DO UPDATE SET "fullDomain" = EXCLUDED."fullDomain",
-           "cnameVerificationToken" = EXCLUDED."cnameVerificationToken",
-           "isCnameVerified" = EXCLUDED."isCnameVerified",
-           "isSslProvisioned" = EXCLUDED."isSslProvisioned",
-           "isCustomCertificate" = EXCLUDED."isCustomCertificate""#
-    )))
-    .bind(uuid(&domain.id)?)
-    .bind(project)
-    .bind(apex_id)
-    .bind(page)
-    .bind(subdomain)
-    .bind(&domain.full_domain)
-    .bind(&domain.cname_verification_token)
-    .bind(domain.is_cname_verified)
-    .bind(domain.is_ssl_provisioned)
-    .bind(domain.is_custom_certificate)
-    .execute(pool)
-    .await
-    .map_err(refused)?;
-    Ok(())
-}
-
 /// A challenge as the certificate orderer leaves one.
 async fn seed_challenge(pool: &PgPool, challenge: &AcmeChallengeRecord) -> Result<(), DomainError> {
     sqlx::query(
@@ -436,10 +343,6 @@ impl TwinStore {
 
     pub fn insert_custom_field_definition(&self, entry: CustomFieldDefinitionEntry) {
         self.seed(Seed::Settings(SettingsSeed::Definition(entry)));
-    }
-
-    pub fn insert_custom_domain(&self, domain: CustomDomainRecord) {
-        self.seed(Seed::Settings(SettingsSeed::CustomDomain(domain)));
     }
 
     pub fn insert_domain(&self, domain: DomainRecord) {
@@ -613,83 +516,6 @@ impl SettingsStore for TwinStore {
         }))
     }
 
-    async fn get_custom_domain(
-        &self,
-        kind: CustomDomainKind,
-        id: &str,
-    ) -> Result<Option<CustomDomainRecord>, DomainError> {
-        let Some(pg) = self.pg().await? else {
-            return self.memory().get_custom_domain(kind, id).await;
-        };
-        Ok(pg
-            .get_custom_domain(kind, id)
-            .await?
-            .map(|d| self.overlay_domain(d)))
-    }
-
-    async fn list_custom_domains_for_parent(
-        &self,
-        kind: CustomDomainKind,
-        parent_id: &str,
-    ) -> Result<Vec<CustomDomainRecord>, DomainError> {
-        let Some(pg) = self.pg().await? else {
-            return self
-                .memory()
-                .list_custom_domains_for_parent(kind, parent_id)
-                .await;
-        };
-        let domains = pg.list_custom_domains_for_parent(kind, parent_id).await?;
-        Ok(domains
-            .into_iter()
-            .map(|d| self.overlay_domain(d))
-            .collect())
-    }
-
-    async fn list_custom_domains_for_parent_as_caller(
-        &self,
-        kind: CustomDomainKind,
-        parent_id: &str,
-        props: &InteractionProps,
-        billing_enabled: bool,
-    ) -> Result<Vec<CustomDomainRecord>, DomainError> {
-        let Some(pg) = self.pg().await? else {
-            return self
-                .memory()
-                .list_custom_domains_for_parent_as_caller(kind, parent_id, props, billing_enabled)
-                .await;
-        };
-        let domains = pg
-            .list_custom_domains_for_parent_as_caller(kind, parent_id, props, billing_enabled)
-            .await?;
-        Ok(domains
-            .into_iter()
-            .map(|d| self.overlay_domain(d))
-            .collect())
-    }
-
-    async fn get_acme_certificate_expiries(
-        &self,
-        domains: &[String],
-    ) -> Result<HashMap<String, DateTime<Utc>>, DomainError> {
-        let Some(pg) = self.pg().await? else {
-            return self.memory().get_acme_certificate_expiries(domains).await;
-        };
-        pg.get_acme_certificate_expiries(domains).await
-    }
-
-    async fn upsert_custom_domain(&self, domain: CustomDomainRecord) -> Result<(), DomainError> {
-        let Some(pg) = self.pg().await? else {
-            return self.memory().upsert_custom_domain(domain).await;
-        };
-        if let Some(mut written) = self.written() {
-            written
-                .settings
-                .domains
-                .insert((domain.kind, key(&domain.id)), domain.clone());
-        }
-        pg.upsert_custom_domain(domain).await
-    }
-
     async fn get_domain(&self, id: &str) -> Result<Option<DomainRecord>, DomainError> {
         let Some(pg) = self.pg().await? else {
             return self.memory().get_domain(id).await;
@@ -832,20 +658,5 @@ impl SettingsStore for TwinStore {
         };
         pg.find_connected_github_repository(installation_id, org, repo)
             .await
-    }
-}
-
-impl TwinStore {
-    fn overlay_domain(&self, mut domain: CustomDomainRecord) -> CustomDomainRecord {
-        if let Some(seeded) = self.written().and_then(|w| {
-            w.settings
-                .domains
-                .get(&(domain.kind, key(&domain.id)))
-                .cloned()
-        }) {
-            domain.label_ids = seeded.label_ids;
-            domain.certificate_status = seeded.certificate_status;
-        }
-        domain
     }
 }

@@ -23,11 +23,13 @@ pub mod detection_reads;
 pub mod detection_rule_evaluator;
 pub mod detection_rule_exceptions;
 mod detection_rule_routes;
+pub mod external_calendar_read_now;
 pub mod file_response;
 pub mod ical_shortlink_import_ops;
 pub mod live_data_source;
 pub mod message_queue_topology;
 pub mod metric_label_attributes;
+pub mod network_address_names;
 pub mod node_rows;
 pub mod not_served;
 pub mod oauth_state;
@@ -44,7 +46,9 @@ pub mod public_dashboard;
 pub mod public_form;
 pub mod receiving_gaps;
 pub mod request_transport;
+pub mod rule_run;
 pub mod rule_run_permission;
+pub mod scrub_rule_helpers;
 pub mod security_arrivals;
 pub mod security_blocklist_feed_health;
 pub mod security_case_ingest;
@@ -52,6 +56,7 @@ pub mod security_case_notifications;
 pub mod security_case_summary;
 pub mod security_case_targets;
 pub mod security_case_values;
+pub mod security_connections;
 pub mod security_data;
 pub mod security_data_hooks;
 pub mod security_detection;
@@ -77,6 +82,8 @@ pub mod slo_evaluator;
 pub mod slo_feed;
 pub mod slo_metrics;
 pub mod slo_notifications;
+pub mod slo_request_filter;
+pub mod slo_templates;
 pub mod state;
 pub mod status_page_content;
 pub mod status_page_listing_monitors;
@@ -84,6 +91,7 @@ pub mod status_page_subscribers;
 pub mod status_page_test_report;
 pub mod status_page_uptime;
 pub mod status_pages_forms;
+mod telemetry_reads;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod threat_intel_indicators;
@@ -92,6 +100,7 @@ pub mod topology;
 pub mod unserved;
 pub mod video_call_oauth;
 pub mod workspace_routes;
+pub mod workspace_user_group_routes;
 
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -602,6 +611,7 @@ fn api_routes() -> Router<Arc<PlatformDomainState>> {
         .merge(dashboards_integrations::api_routes())
         .merge(ical_shortlink_import_ops::api_routes())
         .merge(workspace_routes::routes())
+        .merge(workspace_user_group_routes::routes())
 }
 
 fn routes(
