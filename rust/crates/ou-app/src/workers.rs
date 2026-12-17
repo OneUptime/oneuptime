@@ -45,6 +45,7 @@ use ou_domain_core::network_parity::{
 };
 use ou_domain_incidents::escalation::TriggeredRecordKind;
 use ou_domain_incidents::live_transcripts::PgTranscriptProvider;
+use ou_domain_incidents::policy_runs::jobs::undelivered_levels;
 use ou_domain_incidents::record_on_call::schedule_on_call_policies_for_record;
 use ou_domain_incidents::state::{
     CallSummaryStatus, IncidentVideoCallRecord, ProviderTranscriptResult, TranscriptProvider,
@@ -368,6 +369,9 @@ pub async fn start_with_auth(
     let deps = executor_deps(composition, announces).with_investigation_admission(Arc::new(
         AiInvestigationAdmission(Arc::clone(&ai_service) as Arc<dyn ou_ai::ProjectLlm>),
     ));
+    composition
+        .database
+        .set_undelivered_levels(Arc::new(undelivered_levels(&deps)));
     let mut executors = DomainExecutorRegistry::ported_only();
     register_executors(&mut executors, &deps);
     ou_domain_incidents::register_executors(&mut executors, &deps);

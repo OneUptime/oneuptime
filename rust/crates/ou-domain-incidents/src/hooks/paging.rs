@@ -14,6 +14,7 @@ use crate::paging_feed::effects::{
 };
 use crate::paging_feed::PagingFeedDeps;
 use crate::policy_runs::run_message::{RunMessageConfig, RunMessageRefresher};
+use crate::policy_runs::undelivered_level::UndeliveredLevelsRelay;
 use async_trait::async_trait;
 use ou_db_pg::{
     CarryForward, DbError, HookContext, HookRegistryError, ModelHooks, OnCreate, OnUpdate,
@@ -52,7 +53,10 @@ pub(super) fn register(
     )?;
     registry.register(
         "UserOnCallLogTimeline",
-        Arc::new(NotificationHooks { feed }),
+        Arc::new(NotificationHooks {
+            feed,
+            undelivered_levels: deps.undelivered_levels.clone(),
+        }),
     )?;
     Ok(())
 }
@@ -204,6 +208,7 @@ impl ModelHooks for StepHooks {
 #[derive(Debug)]
 struct NotificationHooks {
     feed: Arc<FeedOfPages>,
+    undelivered_levels: UndeliveredLevelsRelay,
 }
 
 /// The status an update writes, when it writes one.
@@ -254,7 +259,9 @@ impl ModelHooks for NotificationHooks {
 
     /// A notification given a status: the run's chat message is drawn again, its step's
     /// channel list worked out again, and one that could not be sent after all, or a call that
-    /// rang and was not picked up, is told of in the record's feed, once.
+    /// rang and was not picked up, is told of in the record's feed, once. One that ended
+    /// undelivered may leave its level with no page that can reach anybody: the level is looked
+    /// at again, and its run moves on at once if so.
     async fn on_update_success(
         &self,
         ctx: HookContext<'_>,
@@ -280,6 +287,18 @@ impl ModelHooks for NotificationHooks {
             .unwrap_or_default();
         let status = status.to_string();
         notifications_status_written(deps, updated_ids, &status, &before).await;
+        if status == "Error" {
+            let pages: Vec<Uuid> = sqlx::query_scalar(
+                r#"SELECT DISTINCT "userNotificationLogId" FROM "UserOnCallLogTimeline"
+                   WHERE "_id" = ANY($1) AND "status" = 'Error'
+                     AND "userNotificationLogId" IS NOT NULL"#,
+            )
+            .bind(updated_ids)
+            .fetch_all(deps.pool)
+            .await
+            .unwrap_or_default();
+            self.undelivered_levels.check_in_background(pages);
+        }
         Ok(())
     }
 }

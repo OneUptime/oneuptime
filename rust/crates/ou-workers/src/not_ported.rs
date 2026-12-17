@@ -899,11 +899,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Reads and imports PagerDuty and Opsgenie people, teams, schedules, policies and services only; Node also read the other eight tools and Uptime Kuma files and made monitors, status pages, subscribers and incidents.",
     ),
     partial(
-        "UserOnCallLogTimeline:SettleStuckNotifications",
-        14513,
-        "Settles stuck notifications and tells the record's feed and the run's message; Node also moved the run on at once when a whole level went undelivered.",
-    ),
-    partial(
         "VideoCall:DeleteTranscriptsOfRemovedSignIns",
         14510,
         "Clears the transcript and summary only; Node also removed the AI posts from the feed and Slack or Teams, cleared the mark and noted it.",

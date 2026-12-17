@@ -35,6 +35,7 @@ pub mod severity_rule_backfill;
 pub mod shift_materializer;
 pub mod shift_reminders;
 pub mod stuck;
+pub mod undelivered_level;
 pub mod user_on_call_pending;
 
 pub use jobs::register_executors;

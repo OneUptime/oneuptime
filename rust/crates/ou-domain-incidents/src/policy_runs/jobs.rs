@@ -25,6 +25,7 @@ use crate::policy_runs::schedule_roster::{
 use crate::policy_runs::severity_rule_backfill::run_backfill_notification_rules_for_new_severities;
 use crate::policy_runs::shift_reminders::{run_shift_reminder_sweep, ShiftReminderDeps};
 use crate::policy_runs::stuck::{settle_stuck_runs, StuckRunsDeps, TIMEOUT_STUCK_EXECUTIONS};
+use crate::policy_runs::undelivered_level::UndeliveredLevels;
 use crate::policy_runs::user_on_call_pending::{
     execute_pending_user_on_call_logs, run_stuck_notification_check, UserOnCallPendingDeps,
     USER_ON_CALL_EXECUTE_PENDING, USER_ON_CALL_SETTLE_STUCK_TIMELINES,
@@ -222,6 +223,19 @@ fn build_worker_paging_runtime(
         oncall_store,
         Arc::new(dispatcher),
         run_message_config_of(deps),
+    )
+}
+
+/// What moves a run on from a level whose every page was reported undelivered, paging as the
+/// worker's jobs page.
+pub fn undelivered_levels(deps: &ExecutorDeps) -> UndeliveredLevels {
+    let (oncall_store, dispatcher, run_messages) = build_worker_paging_runtime(deps);
+    UndeliveredLevels::new(
+        deps.pool.clone(),
+        Arc::clone(&deps.cache),
+        oncall_store,
+        dispatcher,
+        run_messages,
     )
 }
 

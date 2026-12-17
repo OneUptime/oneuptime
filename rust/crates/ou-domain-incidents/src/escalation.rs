@@ -161,6 +161,31 @@ pub const LEVEL_HAS_NO_RESPONDERS_MESSAGE: &str =
 pub const LEVEL_PAGED_NOBODY_MESSAGE: &str =
     "Nobody at this level could be paged, so the policy moved on at once.";
 
+/// The level's own line, once every page it sent was reported undelivered
+/// (`ON_CALL_LEVEL_NOT_DELIVERED_TIMELINE_MESSAGE`, `OnCallUndeliveredLevel.ts`).
+pub const LEVEL_NOT_DELIVERED_MESSAGE: &str =
+    "No page at this level was delivered, so the policy moved on at once.";
+
+/// What a run's status message starts with while it pages a level: from just before its first
+/// person is paged until the last one is. Read by [`crate::policy_runs::undelivered_level`]:
+/// a page refused as it was sent is not the level's last.
+pub const PAGING_LEVEL_MESSAGE_START: &str = "Paging level ";
+
+/// A run's status message while it waits out a level none of whose pages was delivered, no
+/// level after it having anybody to page.
+const NOBODY_LATER_PAGED_MESSAGE: &str =
+    "Nobody at a later level could be paged. Waiting before it goes on.";
+
+/// A level none of whose pages was delivered, as its run moves on from it at once
+/// (`OnCallNotDeliveredLevel`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotDeliveredLevel {
+    /// The level.
+    pub rule_id: String,
+    /// When its own wait would have run out.
+    pub wait_ends_at: DateTime<Utc>,
+}
+
 /// How a run that reached nobody at all ends (`ON_CALL_POLICY_RUN_NOBODY_NOTIFIED_MESSAGE`,
 /// `OnCallDutyPolicyRunEnding.ts`).
 pub const RUN_NOBODY_NOTIFIED_MESSAGE: &str = "Execution completed, but no one was notified: no escalation rule of this policy had anybody to page. This policy's owners should add responders to its escalation rules, or check who is on call in its schedules.";
@@ -1177,6 +1202,73 @@ impl EscalationEngine {
         target_rule_id: Option<&str>,
         immediate: bool,
     ) -> Result<AdvanceOutcome, DomainError> {
+        self.advance(execution_log_id, target_rule_id, immediate, None)
+            .await
+    }
+
+    /// Moves a run on at once from `level`, none of whose pages was delivered
+    /// (`OnCallEscalationAdvance.advance` with its `notDeliveredLevel`): only from the level
+    /// the run is on - never a test page's - and only when a later level is left in this pass,
+    /// so the policy never starts again, or ends, sooner than it would have. The level says so
+    /// in its line. Past later levels that page nobody, the run waits until the level's own
+    /// wait would have run out.
+    ///
+    /// A move that fails before its next level started gives its claim back, so the run waits
+    /// out what was left of the level's wait, and not all of it again.
+    pub async fn advance_from_undelivered(
+        &self,
+        execution_log_id: &str,
+        level: &NotDeliveredLevel,
+    ) -> Result<AdvanceOutcome, DomainError> {
+        let before = self
+            .oncall_store
+            .get_execution_log(execution_log_id)
+            .await?
+            .ok_or_else(|| DomainError::NotFound("Execution log not found.".to_string()))?;
+        let moved = self
+            .advance(execution_log_id, None, true, Some(level))
+            .await;
+        if moved.is_err() {
+            self.give_back_move_from(&before).await;
+        }
+        moved
+    }
+
+    /// Gives back the claim of a move that failed while the run is still on the level it was
+    /// on `before` (`giveBackMoveOnClaim`).
+    async fn give_back_move_from(&self, before: &ExecutionLogRecord) {
+        let was_at = before.last_escalation_rule_executed_at;
+        let given_back = match self.oncall_store.get_execution_log(&before.id).await {
+            Ok(Some(now)) => match now.last_escalation_rule_executed_at {
+                Some(claimed_at)
+                    if was_at != Some(claimed_at)
+                        && now.last_executed_escalation_rule_id
+                            == before.last_executed_escalation_rule_id =>
+                {
+                    self.oncall_store
+                        .give_back_escalation_advance(&before.id, claimed_at, was_at)
+                        .await
+                        .map(|_| ())
+                }
+                _ => Ok(()),
+            },
+            Ok(None) => Ok(()),
+            Err(err) => Err(err),
+        };
+        if let Err(err) = given_back {
+            tracing::error!(run_id = %before.id, error = %err, "Could not give back the claim to move an on-call run on; it waits out its level again");
+        }
+    }
+
+    /// [`Self::advance_execution`], or [`Self::advance_from_undelivered`] with the level none
+    /// of whose pages was delivered.
+    async fn advance(
+        &self,
+        execution_log_id: &str,
+        target_rule_id: Option<&str>,
+        immediate: bool,
+        not_delivered: Option<&NotDeliveredLevel>,
+    ) -> Result<AdvanceOutcome, DomainError> {
         let now = self.clock.now();
         let log = self
             .oncall_store
@@ -1202,6 +1294,21 @@ impl EscalationEngine {
             .await?
             .ok_or_else(|| DomainError::NotFound("On-call duty policy not found.".to_string()))?;
         let rules = self.oncall_store.list_escalation_rules(&policy.id).await?;
+        if let Some(level) = not_delivered {
+            let is_on_it = log
+                .last_executed_escalation_rule_id
+                .as_deref()
+                .is_some_and(|on| on.eq_ignore_ascii_case(&level.rule_id));
+            let is_last = next_rules_after(
+                &rules,
+                log.last_executed_escalation_rule_order,
+                log.last_executed_escalation_rule_id.as_deref(),
+            )
+            .is_empty();
+            if !is_on_it || is_last || log.is_test_page {
+                return Ok(unclaimed(log));
+            }
+        }
 
         // Atomic CAS claim on `last_escalation_rule_executed_at`.
         let prev_at = log.last_escalation_rule_executed_at;
@@ -1220,6 +1327,21 @@ impl EscalationEngine {
         }
         let mut cur_log = log;
         cur_log.last_escalation_rule_executed_at = Some(claim_at);
+        // The level none of whose pages was delivered says so, before the next: best-effort,
+        // the next is paged regardless.
+        let undelivered = not_delivered.and_then(|level| {
+            rules
+                .iter()
+                .find(|rule| rule.id.eq_ignore_ascii_case(&level.rule_id))
+        });
+        if let Some(rule) = undelivered {
+            if let Err(err) = self
+                .add_level_line(&cur_log, rule, LEVEL_NOT_DELIVERED_MESSAGE, now)
+                .await
+            {
+                tracing::error!(run_id = %cur_log.id, error = %err, "Could not write that no page of an on-call level was delivered");
+            }
+        }
 
         let overrides: Vec<UserOverrideRecord> = self
             .oncall_store
@@ -1283,6 +1405,7 @@ impl EscalationEngine {
                 // Checkpoint current level before paging so a crash mid-level resumes cleanly (#14414 F2).
                 cur_log.last_executed_escalation_rule_order = rule.order;
                 cur_log.last_executed_escalation_rule_id = Some(rule.id.clone());
+                cur_log.status_message = format!("{PAGING_LEVEL_MESSAGE_START}'{}'.", rule.name);
                 self.oncall_store
                     .upsert_execution_log(cur_log.clone())
                     .await?;
@@ -1319,6 +1442,27 @@ impl EscalationEngine {
                     executed_rule_id: Some(rule.id),
                     paged_user_ids,
                     merged_user_ids,
+                    skipped_rule_ids,
+                    wait_until: None,
+                });
+            }
+            // From a level none of whose pages was delivered, past levels that paged nobody, to
+            // the end of the pass: the run goes on from here when that level's own wait would
+            // have run out, as it would have.
+            if let Some(level) = not_delivered {
+                cur_log.execute_next_escalation_rule_in_minutes =
+                    whole_minutes_until(claim_at, level.wait_ends_at);
+                cur_log.status_message = NOBODY_LATER_PAGED_MESSAGE.to_string();
+                self.oncall_store
+                    .upsert_execution_log(cur_log.clone())
+                    .await?;
+                return Ok(AdvanceOutcome {
+                    execution_log_id: cur_log.id,
+                    claimed: true,
+                    status: cur_log.status,
+                    executed_rule_id: None,
+                    paged_user_ids: Vec::new(),
+                    merged_user_ids: Vec::new(),
                     skipped_rule_ids,
                     wait_until: None,
                 });
@@ -1681,66 +1825,6 @@ impl EscalationEngine {
             "Execution completed."
         };
         Ok((OnCallDutyPolicyStatus::ExecutionCompleted, message))
-    }
-
-    /// Marks a level's pages in a run as undelivered, and moves the run on at once from it as
-    /// `OnCallUndeliveredLevel` does: only from the level the run is on, while it pages - never
-    /// a test page - and only when a later level is left in this pass. The last level waits
-    /// out its wait, so the policy never starts again, or ends, sooner than it would have.
-    pub async fn report_level_undelivered(
-        &self,
-        execution_log_id: &str,
-        rule_id: &str,
-    ) -> Result<AdvanceOutcome, DomainError> {
-        let now = self.clock.now();
-        let log = self
-            .oncall_store
-            .get_execution_log(execution_log_id)
-            .await?
-            .ok_or_else(|| DomainError::NotFound("Execution log not found.".to_string()))?;
-
-        // Mark all user logs for this execution+rule as Undelivered.
-        let user_logs = self
-            .oncall_store
-            .list_user_on_call_logs(&log.project_id)
-            .await?;
-        for mut ul in user_logs {
-            if ul.execution_log_id.eq_ignore_ascii_case(&log.id)
-                && ul
-                    .escalation_rule_id
-                    .as_deref()
-                    .is_some_and(|r| r.eq_ignore_ascii_case(rule_id))
-            {
-                ul.status = UserNotificationExecutionStatus::Error;
-                ul.status_message = None;
-                ul.updated_at = now;
-                self.oncall_store
-                    .upsert_user_on_call_log(ul.clone())
-                    .await?;
-                // Promote any merged `AlreadyPaged` log waiting on this primary page!
-                self.promote_merged_pages_of(&log.project_id, &ul.id)
-                    .await?;
-            }
-        }
-
-        let rules = self
-            .oncall_store
-            .list_escalation_rules(&log.on_call_duty_policy_id)
-            .await?;
-        let remaining_in_pass = next_rules_after(
-            &rules,
-            log.last_executed_escalation_rule_order,
-            log.last_executed_escalation_rule_id.as_deref(),
-        );
-        let is_current_level = log
-            .last_executed_escalation_rule_id
-            .as_deref()
-            .is_some_and(|current| current.eq_ignore_ascii_case(rule_id));
-        if !is_current_level || log.is_test_page || remaining_in_pass.is_empty() {
-            return Ok(unclaimed(log));
-        }
-
-        self.advance_execution(execution_log_id, None, true).await
     }
 
     /// Acknowledges an active page/execution by `user_id`, transitioning the execution log
@@ -2473,6 +2557,13 @@ fn unclaimed(log: ExecutionLogRecord) -> AdvanceOutcome {
         skipped_rule_ids: Vec::new(),
         wait_until: log.wait_until,
     }
+}
+
+/// The wait, in whole minutes from `started_at`, that runs out at `until` or at the first whole
+/// minute after it (`getOnCallEscalationWaitInMinutesUntil`); none for a moment past.
+fn whole_minutes_until(started_at: DateTime<Utc>, until: DateTime<Utc>) -> i64 {
+    let millis = (until - started_at).num_milliseconds().max(0);
+    millis / 60_000 + i64::from(millis % 60_000 > 0)
 }
 
 /// The levels after a run's place, first to last (`getOnCallRunLaterLevels`): the ones that

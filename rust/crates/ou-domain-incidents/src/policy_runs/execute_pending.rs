@@ -25,6 +25,7 @@ use crate::state::{DomainError, ManualClock, NotificationDispatcher, OnCallStore
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::CacheBackend;
 use serde::{Deserialize, Serialize};
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
@@ -128,25 +129,28 @@ impl PendingRunsExecuted {
     }
 }
 
+/// An on-call policy run, as the jobs that move it on read it.
 #[derive(Debug)]
-struct PendingRunRow {
-    id: Uuid,
-    project_id: Uuid,
-    status: String,
-    created_at: DateTime<Utc>,
-    paging_starts_at: Option<DateTime<Utc>>,
-    on_call_duty_policy_id: Option<Uuid>,
-    policy_is_archived: bool,
-    policy_is_deleted: bool,
-    last_executed_rule_id: Option<Uuid>,
-    last_rule_executed_at: Option<DateTime<Utc>>,
-    execute_next_in_minutes: i64,
-    page_again_number: i32,
-    is_observer_page: bool,
-    triggered_by_user_id: Option<Uuid>,
-    is_test_page: bool,
-    ai_hold_outcome: Option<String>,
-    record: Option<(PendingRecordKind, Uuid)>,
+pub(crate) struct PendingRunRow {
+    pub(crate) id: Uuid,
+    pub(crate) project_id: Uuid,
+    pub(crate) status: String,
+    pub(crate) status_message: String,
+    pub(crate) created_at: DateTime<Utc>,
+    pub(crate) paging_starts_at: Option<DateTime<Utc>>,
+    pub(crate) on_call_duty_policy_id: Option<Uuid>,
+    pub(crate) policy_is_archived: bool,
+    pub(crate) policy_is_deleted: bool,
+    pub(crate) last_executed_rule_id: Option<Uuid>,
+    pub(crate) last_rule_executed_at: Option<DateTime<Utc>>,
+    pub(crate) execute_next_in_minutes: i64,
+    pub(crate) page_again_number: i32,
+    pub(crate) is_observer_page: bool,
+    pub(crate) triggered_by_user_id: Option<Uuid>,
+    pub(crate) is_test_page: bool,
+    pub(crate) is_acknowledged: bool,
+    pub(crate) ai_hold_outcome: Option<String>,
+    pub(crate) record: Option<(PendingRecordKind, Uuid)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,30 +303,34 @@ pub async fn execute_pending_runs(
     Ok(summary)
 }
 
+/// The columns of a [`PendingRunRow`], of the run `e` and its policy `p`.
+const RUN_COLUMNS: &str = r#"SELECT e."_id", e."projectId", e."status", e."statusMessage", e."createdAt",
+       e."pagingStartsAt", e."onCallDutyPolicyId",
+       COALESCE(p."isArchived", false) AS policy_is_archived,
+       (e."onCallDutyPolicyId" IS NOT NULL AND p."_id" IS NULL) AS policy_is_deleted,
+       e."lastExecutedEscalationRuleId",
+       e."lastEscalationRuleExecutedAt",
+       COALESCE(e."executeNextEscalationRuleInMinutes", 0) AS execute_next_mins,
+       COALESCE(e."pageAgainNumber", 0) AS page_again_num,
+       COALESCE(e."isObserverPage", false) AS is_observer_page,
+       e."triggeredByUserId",
+       (e."testPageRecordKind" IS NOT NULL OR e."userNotificationEventType" = 'Test Page') AS is_test_page,
+       e."acknowledgedAt" IS NOT NULL AS is_acknowledged,
+       e."aiHoldOutcome",
+       e."triggeredByIncidentId",
+       e."triggeredByAlertId",
+       e."triggeredByIncidentEpisodeId",
+       e."triggeredByAlertEpisodeId"
+FROM "OnCallDutyPolicyExecutionLog" e
+LEFT JOIN "OnCallDutyPolicy" p ON p."_id" = e."onCallDutyPolicyId" AND p."deletedAt" IS NULL"#;
+
 async fn fetch_pending_page(
     pool: &PgPool,
     now: DateTime<Utc>,
     after: Option<Uuid>,
 ) -> Result<Vec<PendingRunRow>, DomainError> {
-    let rows = sqlx::query(
-        r#"SELECT e."_id", e."projectId", e."status", e."createdAt", e."pagingStartsAt",
-                  e."onCallDutyPolicyId",
-                  COALESCE(p."isArchived", false) AS policy_is_archived,
-                  (e."onCallDutyPolicyId" IS NOT NULL AND p."_id" IS NULL) AS policy_is_deleted,
-                  e."lastExecutedEscalationRuleId",
-                  e."lastEscalationRuleExecutedAt",
-                  COALESCE(e."executeNextEscalationRuleInMinutes", 0) AS execute_next_mins,
-                  COALESCE(e."pageAgainNumber", 0) AS page_again_num,
-                  COALESCE(e."isObserverPage", false) AS is_observer_page,
-                  e."triggeredByUserId",
-                  (e."testPageRecordKind" IS NOT NULL OR e."userNotificationEventType" = 'Test Page') AS is_test_page,
-                  e."aiHoldOutcome",
-                  e."triggeredByIncidentId",
-                  e."triggeredByAlertId",
-                  e."triggeredByIncidentEpisodeId",
-                  e."triggeredByAlertEpisodeId"
-           FROM "OnCallDutyPolicyExecutionLog" e
-           LEFT JOIN "OnCallDutyPolicy" p ON p."_id" = e."onCallDutyPolicyId" AND p."deletedAt" IS NULL
+    let sql = format!(
+        r#"{RUN_COLUMNS}
            WHERE e."deletedAt" IS NULL
              AND (
                e."status" IN ('Executing', 'Waiting')
@@ -330,60 +338,74 @@ async fn fetch_pending_page(
              )
              AND ($2::uuid IS NULL OR e."_id" > $2)
            ORDER BY e."_id" ASC
-           LIMIT $3"#,
-    )
-    .bind(now)
-    .bind(after)
-    .bind(PAGE_SIZE)
-    .fetch_all(pool)
-    .await
-    .map_err(pg_failed)?;
+           LIMIT $3"#
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(now)
+        .bind(after)
+        .bind(PAGE_SIZE)
+        .fetch_all(pool)
+        .await
+        .map_err(pg_failed)?;
+    rows.iter()
+        .map(|row| run_of(row).map_err(pg_failed))
+        .collect()
+}
 
-    let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
-        let mut record = None;
-        for (col, kind) in [
-            ("triggeredByIncidentId", PendingRecordKind::Incident),
-            ("triggeredByAlertId", PendingRecordKind::Alert),
-            (
-                "triggeredByIncidentEpisodeId",
-                PendingRecordKind::IncidentEpisode,
-            ),
-            ("triggeredByAlertEpisodeId", PendingRecordKind::AlertEpisode),
-        ] {
-            if let Some(rid) = row.try_get::<Option<Uuid>, _>(col).map_err(pg_failed)? {
-                record = Some((kind, rid));
-                break;
-            }
+/// The run `id`, or `None` when there is none.
+pub(crate) async fn read_run(
+    pool: &PgPool,
+    id: Uuid,
+) -> Result<Option<PendingRunRow>, DomainError> {
+    let sql = format!(r#"{RUN_COLUMNS} WHERE e."_id" = $1 AND e."deletedAt" IS NULL"#);
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .and_then(|row| row.as_ref().map(run_of).transpose())
+        .map_err(pg_failed)
+}
+
+/// A row of [`RUN_COLUMNS`].
+fn run_of(row: &PgRow) -> Result<PendingRunRow, sqlx::Error> {
+    let mut record = None;
+    for (column, kind) in [
+        ("triggeredByIncidentId", PendingRecordKind::Incident),
+        ("triggeredByAlertId", PendingRecordKind::Alert),
+        (
+            "triggeredByIncidentEpisodeId",
+            PendingRecordKind::IncidentEpisode,
+        ),
+        ("triggeredByAlertEpisodeId", PendingRecordKind::AlertEpisode),
+    ] {
+        if let Some(id) = row.try_get::<Option<Uuid>, _>(column)? {
+            record = Some((kind, id));
+            break;
         }
-        out.push(PendingRunRow {
-            id: row.try_get("_id").map_err(pg_failed)?,
-            project_id: row.try_get("projectId").map_err(pg_failed)?,
-            status: row.try_get("status").map_err(pg_failed)?,
-            created_at: row.try_get("createdAt").map_err(pg_failed)?,
-            paging_starts_at: row.try_get("pagingStartsAt").map_err(pg_failed)?,
-            on_call_duty_policy_id: row.try_get("onCallDutyPolicyId").map_err(pg_failed)?,
-            policy_is_archived: row.try_get("policy_is_archived").map_err(pg_failed)?,
-            policy_is_deleted: row.try_get("policy_is_deleted").map_err(pg_failed)?,
-            last_executed_rule_id: row
-                .try_get("lastExecutedEscalationRuleId")
-                .map_err(pg_failed)?,
-            last_rule_executed_at: row
-                .try_get("lastEscalationRuleExecutedAt")
-                .map_err(pg_failed)?,
-            execute_next_in_minutes: i64::from(
-                row.try_get::<i32, _>("execute_next_mins")
-                    .map_err(pg_failed)?,
-            ),
-            page_again_number: row.try_get("page_again_num").map_err(pg_failed)?,
-            is_observer_page: row.try_get("is_observer_page").map_err(pg_failed)?,
-            triggered_by_user_id: row.try_get("triggeredByUserId").map_err(pg_failed)?,
-            is_test_page: row.try_get("is_test_page").map_err(pg_failed)?,
-            ai_hold_outcome: row.try_get("aiHoldOutcome").map_err(pg_failed)?,
-            record,
-        });
     }
-    Ok(out)
+    Ok(PendingRunRow {
+        id: row.try_get("_id")?,
+        project_id: row.try_get("projectId")?,
+        status: row.try_get("status")?,
+        status_message: row
+            .try_get::<Option<String>, _>("statusMessage")?
+            .unwrap_or_default(),
+        created_at: row.try_get("createdAt")?,
+        paging_starts_at: row.try_get("pagingStartsAt")?,
+        on_call_duty_policy_id: row.try_get("onCallDutyPolicyId")?,
+        policy_is_archived: row.try_get("policy_is_archived")?,
+        policy_is_deleted: row.try_get("policy_is_deleted")?,
+        last_executed_rule_id: row.try_get("lastExecutedEscalationRuleId")?,
+        last_rule_executed_at: row.try_get("lastEscalationRuleExecutedAt")?,
+        execute_next_in_minutes: i64::from(row.try_get::<i32, _>("execute_next_mins")?),
+        page_again_number: row.try_get("page_again_num")?,
+        is_observer_page: row.try_get("is_observer_page")?,
+        triggered_by_user_id: row.try_get("triggeredByUserId")?,
+        is_test_page: row.try_get("is_test_page")?,
+        is_acknowledged: row.try_get("is_acknowledged")?,
+        ai_hold_outcome: row.try_get("aiHoldOutcome")?,
+        record,
+    })
 }
 
 async fn process_pending_run(

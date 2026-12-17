@@ -12,6 +12,7 @@ use axum::Router;
 use chrono::{DateTime, Duration, Utc};
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
+use ou_cache::LocalCacheBackend;
 use ou_db_pg::{
     PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
@@ -23,6 +24,10 @@ use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
 use ou_domain_incidents::paging_feed::PagingFeed;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
+use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
+use ou_domain_incidents::policy_runs::undelivered_level::{
+    UndeliveredLevels, UndeliveredLevelsRelay,
+};
 use ou_domain_incidents::policy_runs::user_on_call_pending::run_stuck_notification_check;
 use ou_domain_incidents::state::{
     EscalationRuleRecord, IncidentsDomainState, IncidentsSharedParts, ManualClock,
@@ -135,6 +140,9 @@ struct World {
     service: Arc<PgService>,
     transports: MockMailTransports,
     engine: EscalationEngine,
+    store: Arc<dyn OnCallStore>,
+    dispatcher: Arc<dyn NotificationDispatcher>,
+    undelivered_levels: UndeliveredLevelsRelay,
     app: Router,
     ada: String,
 }
@@ -223,11 +231,13 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
     seed(&pool).await?;
     let dashboard = DashboardUrl::new(true, HOST);
     let mut hooks = PgHookRegistry::new();
+    let undelivered_levels = UndeliveredLevelsRelay::default();
     register_model_hooks(
         &mut hooks,
         &IncidentsHookDeps::new(false)
             .with_postgres(pool.clone())
-            .with_dashboard_url(dashboard.clone()),
+            .with_dashboard_url(dashboard.clone())
+            .with_undelivered_levels(undelivered_levels.clone()),
     )?;
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
@@ -315,7 +325,7 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
         Arc::clone(&store),
         Arc::new(UnconfiguredAiDraftProvider),
         Arc::new(UnconfiguredTranscriptProvider),
-        dispatcher,
+        Arc::clone(&dispatcher),
         "test-secret",
         clock,
         IncidentsSharedParts::in_process(),
@@ -326,6 +336,9 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
         service,
         transports,
         engine,
+        store,
+        dispatcher,
+        undelivered_levels,
         app: ou_domain_incidents::build_router(state),
         ada,
     }))
@@ -426,6 +439,56 @@ impl World {
         .bind(user)
         .fetch_one(&self.pool)
         .await
+    }
+}
+
+impl World {
+    /// Has the hooks look a level again as the server does, once one of its notifications is
+    /// reported undelivered.
+    fn looks_levels_again(&self) {
+        self.undelivered_levels
+            .fill(Arc::new(UndeliveredLevels::new(
+                self.pool.clone(),
+                Arc::new(LocalCacheBackend::new(100)),
+                Arc::clone(&self.store),
+                Arc::clone(&self.dispatcher),
+                RunMessageConfig::default(),
+            )));
+    }
+
+    /// The lines of the run's timeline, oldest first: whom each paged, its status and message.
+    async fn lines(
+        &self,
+        run_id: &str,
+    ) -> Result<Vec<(Option<Uuid>, String, String)>, sqlx::Error> {
+        sqlx::query_as(
+            r#"SELECT "alertSentToUserId", "status", "statusMessage"
+               FROM "OnCallDutyPolicyExecutionLogTimeline"
+               WHERE "onCallDutyPolicyExecutionLogId" = $1::uuid AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC"#,
+        )
+        .bind(run_id)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// Waits for the run to be on level `rule`, as a move in the background puts it there.
+    async fn is_on(&self, run_id: &str, rule: &str) -> Result<bool, sqlx::Error> {
+        for _ in 0..200 {
+            let on: Option<Uuid> = sqlx::query_scalar(
+                r#"SELECT "lastExecutedEscalationRuleId" FROM "OnCallDutyPolicyExecutionLog"
+                   WHERE "_id" = $1::uuid AND "statusMessage" LIKE 'Executed level %'"#,
+            )
+            .bind(run_id)
+            .fetch_optional(&self.pool)
+            .await?
+            .flatten();
+            if on.is_some_and(|on| on.to_string() == rule) {
+                return Ok(true);
+            }
+            tokio::time::sleep(StdDuration::from_millis(50)).await;
+        }
+        Ok(false)
     }
 }
 
@@ -785,5 +848,76 @@ async fn a_step_written_through_the_records_service_is_told_once_when_its_status
             RED.to_string()
         ))
     );
+    Ok(())
+}
+
+/// Ada's email is reported bounced while her level waits half an hour for her: nobody at it can
+/// be reached, so Grace, at the next level, is paged now and not then, and the level says why.
+/// Her level is the last: the same report of her email leaves the run to its wait.
+#[tokio::test]
+async fn a_level_none_of_whose_pages_was_delivered_moves_on_at_once() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    w.looks_levels_again();
+    let run = w.start().await?;
+    assert!(w.is_on(&run, RULE_1).await?);
+    let bounced = |notification: Uuid| {
+        record_provider_report(
+            &w.service,
+            notification,
+            "Error",
+            "Delivery status: Bounced.",
+            &PROVIDER_REPORT_MOVES_ON_FROM,
+        )
+    };
+    let (ada_email, _) = w.notification_of(&run, ADA).await?;
+    assert!(bounced(ada_email).await?);
+
+    assert!(w.is_on(&run, RULE_2).await?, "{:?}", w.lines(&run).await?);
+    let lines = w.lines(&run).await?;
+    assert!(
+        lines.contains(&(
+            None,
+            "Skipped".to_string(),
+            "No page at this level was delivered, so the policy moved on at once.".to_string()
+        )),
+        "{lines:?}"
+    );
+    let (grace_email, _) = w.notification_of(&run, GRACE).await?;
+
+    // The last level of the pass waits out its wait, whatever is reported of its pages.
+    assert!(bounced(grace_email).await?);
+    tokio::time::sleep(StdDuration::from_millis(500)).await;
+    let (status, wait): (String, i32) = sqlx::query_as(
+        r#"SELECT "status", "executeNextEscalationRuleInMinutes" FROM "OnCallDutyPolicyExecutionLog" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&run)
+    .fetch_one(&w.pool)
+    .await?;
+    assert_eq!((status.as_str(), wait), ("Executing", 30));
+    assert_eq!(w.lines(&run).await?.len(), lines.len());
+    Ok(())
+}
+
+/// A page that may still reach its person holds the level to its wait: Ada's rules email her
+/// again in ten minutes.
+#[tokio::test]
+async fn a_level_with_a_notification_still_to_come_waits_for_it() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    w.looks_levels_again();
+    w.email_again_after(ADA, 10).await?;
+    let run = w.start().await?;
+    let (ada_email, _) = w.notification_of(&run, ADA).await?;
+    assert!(
+        record_provider_report(
+            &w.service,
+            ada_email,
+            "Error",
+            "Delivery status: Bounced.",
+            &PROVIDER_REPORT_MOVES_ON_FROM,
+        )
+        .await?
+    );
+    tokio::time::sleep(StdDuration::from_millis(500)).await;
+    assert!(w.is_on(&run, RULE_1).await?);
     Ok(())
 }

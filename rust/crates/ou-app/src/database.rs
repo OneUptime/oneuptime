@@ -46,6 +46,9 @@ use ou_domain_core::network_parity::register_network_hooks;
 use ou_domain_incidents::policy_runs::schedule_roster::{
     ScheduleChangeTeller, ScheduleChangeTellerRelay,
 };
+use ou_domain_incidents::policy_runs::undelivered_level::{
+    UndeliveredLevels, UndeliveredLevelsRelay,
+};
 use ou_model_hooks::{DashboardUrl, ModelHookDeps};
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
@@ -1222,6 +1225,8 @@ struct HookRelays {
     project_llm: ProjectLlmRelay,
     /// What tells a change of who is on call at once.
     schedule_change_teller: ScheduleChangeTellerRelay,
+    /// What moves a run on from a level whose every page was reported undelivered.
+    undelivered_levels: UndeliveredLevelsRelay,
 }
 
 fn register_model_hooks_inner(
@@ -1238,7 +1243,8 @@ fn register_model_hooks_inner(
         .with_previous_encryption_secret(previous_encryption_secret)
         .with_dashboard_url(deps.dashboard_url.clone())
         .with_project_llm(relays.project_llm.clone())
-        .with_schedule_change_teller(relays.schedule_change_teller.clone());
+        .with_schedule_change_teller(relays.schedule_change_teller.clone())
+        .with_undelivered_levels(relays.undelivered_levels.clone());
     if let Some(pool) = &deps.postgres {
         incidents = incidents.with_postgres(pool.clone());
     }
@@ -1590,6 +1596,12 @@ impl AppDatabase {
     /// tells through it at once whoever it puts on call.
     pub fn set_schedule_change_teller(&self, teller: Arc<ScheduleChangeTeller>) {
         self.relays.schedule_change_teller.fill(teller);
+    }
+
+    /// Hands what moves an on-call run on from a level whose every page was reported
+    /// undelivered to the model hooks, which ask it as a page's notification fails.
+    pub fn set_undelivered_levels(&self, levels: Arc<UndeliveredLevels>) {
+        self.relays.undelivered_levels.fill(levels);
     }
 
     /// The shared [`WorkspaceMessagingRelay`] filled with [`LiveWorkspaceMessaging`]

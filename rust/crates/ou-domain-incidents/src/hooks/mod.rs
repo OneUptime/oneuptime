@@ -51,6 +51,7 @@ pub use user_overrides::{
 };
 
 use crate::policy_runs::schedule_roster::ScheduleChangeTellerRelay;
+use crate::policy_runs::undelivered_level::UndeliveredLevelsRelay;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use ou_db_pg::{DbError, HookContext, HookRegistryError, InteractionProps, PgHookRegistry, PgRow};
 use ou_model_hooks::js;
@@ -96,6 +97,9 @@ pub struct IncidentsHookDeps {
     pub dashboard_url: DashboardUrl,
     /// What tells a change of who is on call at once, once the server hands it over.
     pub schedule_change_teller: ScheduleChangeTellerRelay,
+    /// What moves a run on from a level whose every page was reported undelivered, once the
+    /// server hands it over.
+    pub undelivered_levels: UndeliveredLevelsRelay,
     /// Optional live collaborative postmortem Markdown reader (e.g. Yjs state + edit log).
     pub postmortem_markdown_reader: Option<PostmortemMarkdownReader>,
     /// The project's AI service, once the server hands it over. A new incident's or alert's
@@ -126,6 +130,7 @@ impl IncidentsHookDeps {
             previous_encryption_secret: None,
             dashboard_url: DashboardUrl::default(),
             schedule_change_teller: ScheduleChangeTellerRelay::default(),
+            undelivered_levels: UndeliveredLevelsRelay::default(),
             postmortem_markdown_reader: None,
             project_llm: ou_ai::ProjectLlmRelay::new(),
         }
@@ -164,6 +169,14 @@ impl IncidentsHookDeps {
     #[must_use]
     pub fn with_schedule_change_teller(mut self, relay: ScheduleChangeTellerRelay) -> Self {
         self.schedule_change_teller = relay;
+        self
+    }
+
+    /// These deps, looking at the level of a page reported undelivered again through what
+    /// `relay` holds.
+    #[must_use]
+    pub fn with_undelivered_levels(mut self, relay: UndeliveredLevelsRelay) -> Self {
+        self.undelivered_levels = relay;
         self
     }
 
