@@ -4,9 +4,10 @@
 //! in one write is changed in them the same way - each as whoever did it on the episode, so each
 //! incident's feed names them (`FeedFollowOnWriteProps`). A Reassign or a move is held to one row,
 //! to a person and role the episode does not have yet. Whoever holds the role now is invited to
-//! the episode's channels whose rules add the people given a role, and the channels' topic, which
-//! names the episode's Incident Commander, is set again. The roles a grouping rule gives on the
-//! episode it opens are given the same way ([`give_grouping_rule_roles`]).
+//! the episode's channels whose rules add the people given a role, and the channels' topic is set
+//! again: Node's named the episode's Incident Commander, which the engine's does not yet (#14853).
+//! The roles a grouping rule gives on the episode it opens are given the same way
+//! ([`give_grouping_rule_roles`]).
 //!
 //! What a change does in the incidents never fails the change: an incident it cannot change is
 //! logged, and the others are changed. The invitation and the topic go on in the background, as
