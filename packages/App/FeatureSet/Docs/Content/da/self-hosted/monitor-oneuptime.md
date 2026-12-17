@@ -490,8 +490,6 @@ De logs, metrikker, traces og resten, som OneUptime tager imod for sine projekte
 
 Sonderne registrerer disse, bortset fra metrikkerne `probe.scheduling.*`, `probe.dispatch.lag` og `probe.monitor_test.wait`, som de `app`-servere, der giver sonderne deres arbejde, registrerer.
 
-The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
-
 | Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |
 | `probe.monitor.check.count` | Tæller | `1` | `monitor.type`, `outcome` | Kørte monitortjek, efter `monitor.type` og `outcome` |
