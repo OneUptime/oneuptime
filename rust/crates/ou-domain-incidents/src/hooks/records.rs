@@ -55,7 +55,7 @@ use ou_db_pg::{
 };
 use ou_model_hooks::column_value::to_stored_boolean;
 use ou_model_hooks::edit_entries::select_to_tell;
-use ou_model_hooks::feed::{BLUE_500, GREEN_500};
+use ou_model_hooks::feed::{BLUE_500, GREEN_500, RED_500};
 use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
 use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::service_references::check_create_for_table;
