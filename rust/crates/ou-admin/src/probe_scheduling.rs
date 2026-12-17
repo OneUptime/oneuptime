@@ -375,7 +375,7 @@ pub fn aggregate_probe_scheduling(views: &[Value], fleet_wide: bool) -> ProbeSch
     out.monitor_test_wait_max_seconds = round2(out.monitor_test_wait_max_seconds);
     // The busiest replica first.
     out.replicas
-        .sort_by(|left, right| right.queue_depth.cmp(&left.queue_depth));
+        .sort_by_key(|replica| std::cmp::Reverse(replica.queue_depth));
     out
 }
 

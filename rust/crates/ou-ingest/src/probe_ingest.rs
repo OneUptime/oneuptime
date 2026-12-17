@@ -1050,18 +1050,22 @@ async fn scheduling_slot(
             state
                 .scheduling_metrics
                 .record_slot_wait(lane.name(), asked_at.elapsed().as_secs_f64() * 1000.0);
-            state
-                .scheduling_metrics
-                .note_outcome(lane.name(), SchedulingOutcome::Granted, Some(probe_id));
+            state.scheduling_metrics.note_outcome(
+                lane.name(),
+                SchedulingOutcome::Granted,
+                Some(probe_id),
+            );
             Ok(hold_until_answered(slot))
         }
         Err(refusal) => {
             state
                 .scheduling_metrics
                 .record_refusal(lane.name(), refusal.is_queue_full());
-            state
-                .scheduling_metrics
-                .note_outcome(lane.name(), SchedulingOutcome::Refused, Some(probe_id));
+            state.scheduling_metrics.note_outcome(
+                lane.name(),
+                SchedulingOutcome::Refused,
+                Some(probe_id),
+            );
             state.scheduling_limiter.note_busy(lane);
             if probe_has_capability(body, required_capability) {
                 return Err(json_error_with_retry_after(
