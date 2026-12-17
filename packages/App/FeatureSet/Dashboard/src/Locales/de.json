@@ -39211,8 +39211,6 @@
   "Read documentation for using JavaScript expressions here.": "Lesen Sie hier die Dokumentation zur Verwendung von JavaScript-Ausdrücken.",
   "Read each store's settings and who can reach it, and run the checks.": "Liest die Einstellungen jedes Datenspeichers und wer ihn erreichen kann, und führt die Prüfungen aus.",
   "Read every": "Leseintervall",
-  "Read every 15 minutes, Cursor every hour. Usage and cost arrive in Usage, under Provider accounts, and a budget can count them.": "Wird alle 15 Minuten gelesen, Cursor jede Stunde. Nutzung und Kosten erscheinen unter Nutzung bei Anbieterkonten, und ein Budget kann sie zählen.",
-  "Read every 15 minutes. Each answer arrives as an AI call of the person who asked, in Conversations.": "Wird alle 15 Minuten gelesen. Jede Antwort kommt als KI-Aufruf der fragenden Person in Unterhaltungen an.",
   "Read every {{count}} days": "Alle {{count}} Tage gelesen",
   "Read every {{count}} days_one": "Täglich gelesen",
   "Read every {{count}} hours": "Alle {{count}} Stunden gelesen",
@@ -58942,7 +58940,6 @@
   "What does this runbook do, step by step?": "Was tut dieses Runbook, Schritt für Schritt?",
   "What does this step do?": "Was bewirkt dieser Schritt?",
   "What each OneUptime AI feature in Data Security sends a model, and what it never sends.": "Was jede Funktion von OneUptime AI in Datensicherheit an ein Modell sendet und was sie nie sendet.",
-  "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "Was jedes Konto verbraucht und gekostet hat, nach Tag, Modell, Projekt, Schlüssel und Person. Ein Schlüssel und ein Klick, kein Code. Die Nutzung erscheint unter Nutzung bei Anbieterkonten.",
   "What each automatic response policy did about an address: challenged or blocked it (or, in its trial run, would have), or a guardrail spared it - and how long the block took.": "Was jede Richtlinie der automatischen Reaktion mit einer Adresse getan hat: sie mit einer Challenge belegt oder gesperrt (oder es im Testlauf getan hätte), oder eine Leitplanke hat sie verschont - und wie lange die Sperre gedauert hat.",
   "What each connected cloud account cost: one figure per day, service, Region and, where the cloud reports it, resource, from AWS Cost Explorer, Azure Cost Management or a Google Cloud billing export. Each is kept billed (cost, before credits and refunds), amortized (amortizedCost, commitment fees spread over what they cover) and net (netCost, less credits, refunds and discounts), in the currency it is billed in, and in US dollars as the cloud converted it (costInUsd, amortizedCostInUsd, netCostInUsd; 0 where the cloud gave none). Query sums through /aggregate.": "Was jedes verbundene Cloud-Konto gekostet hat: ein Wert pro Tag, Dienst, Region und, wo die Cloud es meldet, Ressource, aus AWS Cost Explorer, Azure Cost Management oder einem Google Cloud-Abrechnungsexport. Jeder wird abgerechnet (cost, vor Gutschriften und Erstattungen), amortisiert (amortizedCost, Zusagegebühren verteilt auf das, was sie abdecken) und netto (netCost, abzüglich Gutschriften, Erstattungen und Rabatten) gespeichert, in der Währung, in der er abgerechnet wird, und in US-Dollar, wie die Cloud ihn umgerechnet hat (costInUsd, amortizedCostInUsd, netCostInUsd; 0, wo die Cloud keinen Wert angab). Summen über /aggregate abfragen.",
   "What each group was charged, with its share of shared costs, against the period before.": "Was jeder Gruppe berechnet wurde, mit ihrem Anteil an den gemeinsamen Kosten, verglichen mit dem Zeitraum davor.",
@@ -59540,7 +59537,6 @@
   "What your people ask Claude Enterprise or Microsoft 365 Copilot, by person.": "Was deine Mitarbeitenden Claude Enterprise oder Microsoft 365 Copilot fragen, nach Person.",
   "What your people ask Claude on claude.ai.": "Was deine Mitarbeitenden Claude auf claude.ai fragen.",
   "What your people ask Copilot in Teams, Outlook, Word and Copilot Chat.": "Was deine Mitarbeitenden Copilot in Teams, Outlook, Word und Copilot Chat fragen.",
-  "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "Was deine Mitarbeitenden die KI-Tools fragen, für die dein Unternehmen bezahlt, als Unterhaltungen nach Person. Nur Projektinhaber und Projektadministratoren können sie lesen, sofern du nichts anderes festlegst.",
   "What your project blocks: why, until when, and where each block is enforced.": "Was Ihr Projekt sperrt: warum, bis wann und wo jede Sperre durchgesetzt wird.",
   "What your services are logging in {{range}} — and what is going wrong.": "What your services are logging in {{range}} — and what is going wrong.",
   "What your services are reporting in the selected time range.": "Was Ihre Dienste im gewählten Zeitraum melden.",
@@ -70254,5 +70250,11 @@
   "Reminder": "Erinnerung",
   "Sent Once Key": "Schlüssel für einmaligen Versand",
   "Sent To": "Gesendet an",
-  "The emails an enterprise license's customer was sent, and what they did on their license page.": "Die E-Mails, die der Kunde einer Enterprise-Lizenz erhalten hat, und was er auf seiner Lizenzseite getan hat."
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "Die E-Mails, die der Kunde einer Enterprise-Lizenz erhalten hat, und was er auf seiner Lizenzseite getan hat.",
+  "Not counted on this server yet": "Auf diesem Server noch nicht gezählt",
+  "This server does not read company AI tools yet, so no conversation arrives from these tools.": "Dieser Server liest die KI-Tools deines Unternehmens noch nicht, daher kommen von diesen Tools keine Unterhaltungen an.",
+  "This server does not read provider accounts yet, so no usage or cost arrives from these accounts.": "Dieser Server liest Anbieterkonten noch nicht, daher kommen von diesen Konten weder Nutzung noch Kosten an.",
+  "What each account used and what it cost, by day, model, project, key and person. This server does not read provider accounts yet, so nothing arrives from an account connected here.": "Was jedes Konto verbraucht und gekostet hat, nach Tag, Modell, Projekt, Schlüssel und Person. Dieser Server liest Anbieterkonten noch nicht, daher kommt von einem hier verbundenen Konto nichts an.",
+  "What your connected accounts were billed. Not counted on this server yet.": "Was deinen verbundenen Konten in Rechnung gestellt wurde. Auf diesem Server noch nicht gezählt.",
+  "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise. No AI tool is read on this server yet.": "Was deine Mitarbeitenden die KI-Tools fragen, für die dein Unternehmen bezahlt, als Unterhaltungen nach Person. Nur Projektinhaber und Projektadministratoren können sie lesen, sofern du nichts anderes festlegst. Dieser Server liest noch kein KI-Tool."
 }
