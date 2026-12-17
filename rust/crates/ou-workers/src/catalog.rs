@@ -519,26 +519,39 @@ impl DomainJobExecutor for NoRustExecutor {
 
 /// The jobs of a domain `ou-workers` has an executor for whose work a domain crate does,
 /// registering its own executor for each of them by name: `ou_ai`'s GitHub run outcomes
-/// answer a run's GitHub thread as the OneUptime GitHub App, and its pull request sync reads
-/// OneUptime AI's pull requests from their code hosts, `ou_domain_core`'s cloud budgets and
-/// commitments raise alerts from the costs read, its cloud cost reports read each reader's
-/// costs from ClickHouse, its cloud savings make changes in customers' clouds (stops,
-/// resizes, clean-ups), `ou_domain_incidents`' reminders follow the reminder rules it
-/// matches, `ou_domain_platform` evaluates SLOs, `ou_telemetry_jobs` meters telemetry usage
-/// and erases the session recordings people ask to have erased, and `ou_monitor` judges the
-/// monitors checked on a schedule rather than by a result (telemetry, Probe Status, and silent
-/// Server, Incoming Request and Incoming Email ones), and keeps how far behind each probe is.
-/// The domain's executor here refuses them, and a registry without the domain crate's
-/// executors neither schedules nor takes them.
+/// answer a run's GitHub thread as the OneUptime GitHub App, its pull request sync reads
+/// OneUptime AI's pull requests from their code hosts, and its minted token sweep revokes
+/// the short-lived GitLab tokens code fixes pushed with on GitLab, `ou_domain_core`'s cloud
+/// budgets and commitments raise alerts from the costs read, its cloud cost reports read
+/// each reader's costs from ClickHouse, its cloud savings make changes in customers' clouds
+/// (stops, resizes, clean-ups), `ou_domain_incidents`' reminders follow the reminder rules
+/// it matches, `ou_domain_platform` evaluates SLOs, `ou_telemetry_jobs` meters telemetry
+/// usage and erases the session recordings people ask to have erased, and `ou_monitor` judges
+/// the monitors checked on a schedule rather than by a result (telemetry, Probe Status, and
+/// silent Server, Incoming Request and Incoming Email ones), and keeps how far behind each
+/// probe is. The domain's executor here refuses them, and a registry without the domain
+/// crate's executors neither schedules nor takes them.
 pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AIAgent:ReportGitHubRunOutcomes",
+    "AIAgent:RevokeMintedRepositoryTokens",
     "AIAgent:SyncPullRequestStates",
     "AlertOwner:SendUnresolvedReminderNotification",
+    "Certificates:NotifyCustomDomainOwners",
     "Cloud:EvaluateCloudBudgets",
     "Cloud:EvaluateCloudCommitments",
     "Cloud:SendCloudCostReports",
     "CloudSavings:RunOffHoursSchedules",
     "CloudSavings:StepActions",
+    "DashboardCerts:CheckOrderStatus",
+    "DashboardCerts:CheckSslProvisioningStatus",
+    "DashboardCerts:OrderSSL",
+    "DashboardCerts:RenewCerts",
+    "DashboardCerts:VerifyCnameWhoseCnameisNotVerified",
+    "FormCerts:CheckOrderStatus",
+    "FormCerts:CheckSslProvisioningStatus",
+    "FormCerts:OrderSSL",
+    "FormCerts:RenewCerts",
+    "FormCerts:VerifyCnameWhoseCnameisNotVerified",
     "IncidentOwner:SendUnresolvedReminderNotification",
     "IncomingEmailMonitor:CheckOnlineStatus",
     "IncomingRequestMonitor:CheckHeartbeat",
@@ -548,7 +561,18 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
     "ServerMonitor:CheckOnlineStatus",
     "Slo:EvaluateSlos",
-    "TelemetryMonitor:MonitorTelemetryMonitor",
+    /// answer a run's GitHub thread as the OneUptime GitHub App, its pull request sync reads
+    /// OneUptime AI's pull requests from their code hosts, and its minted token sweep revokes
+    /// the short-lived GitLab tokens code fixes pushed with on GitLab, `ou_domain_core`'s cloud
+    /// budgets and commitments raise alerts from the costs read, its cloud cost reports read
+    /// each reader's costs from ClickHouse, its cloud savings make changes in customers' clouds
+    /// (stops, resizes, clean-ups), `ou_domain_incidents`' reminders follow the reminder rules
+    /// it matches, `ou_domain_platform` evaluates SLOs, `ou_telemetry_jobs` meters telemetry
+    /// usage and erases the session recordings people ask to have erased, and `ou_monitor` judges
+    /// the monitors checked on a schedule rather than by a result (telemetry, Probe Status, and
+    /// silent Server, Incoming Request and Incoming Email ones), and keeps how far behind each
+    /// probe is. The domain's executor here refuses them, and a registry without the domain
+    /// crate's executors neither schedules nor takes them.
     "TelemetryUsage:MeterTelemetryUsage",
 ];
 
