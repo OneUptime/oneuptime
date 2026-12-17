@@ -9,15 +9,18 @@ pub mod baseline;
 pub mod create_scope;
 pub mod data_check_health;
 pub mod data_store_kinds;
+pub mod encrypted_json;
 pub mod grant_ceiling;
 pub mod hooks;
 pub mod instance_change_events;
+pub mod labelled_references;
 pub mod list_order;
 pub mod metadata;
 pub mod migration_lock;
 pub mod migration_progress;
 pub mod monitor_metric_retention;
 pub mod owned_scope;
+mod parent_write;
 pub mod permission_refresh;
 pub mod project_people;
 pub mod project_reference_json;
@@ -38,6 +41,7 @@ pub mod table_permission;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod unique_constraints;
+mod update_scope;
 pub mod workspace_messaging;
 
 pub use access_changes::{AccessChange, AccessChangeAnnouncer, AccessChangeRelay};
@@ -51,6 +55,7 @@ pub use hooks::{
     HookRegistryError, ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgHookRegistry, UpdateBy,
     WriteStep,
 };
+pub use labelled_references::LabelJoin;
 pub use migration_lock::{AdvisoryLockPolicy, AdvisoryLockTimeout};
 pub use owned_scope::{
     has_owners, leaves_reads_alone, narrows_records, owned_only_team_ids, owned_records_condition,

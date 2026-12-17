@@ -84,6 +84,7 @@ async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
         "AIConversation",
         "AIConversationMessage",
         "AIRunEvent",
+        "ExternalMcpServer",
         "ExternalMcpToolReadOnlyMark",
         "WorkspaceUserAuthToken",
         "File",

@@ -226,6 +226,10 @@ const PORTED_OUTSIDE_THE_HOOKS: &[(&str, &str)] = &[
         "ou-domain-platform ical_shortlink_import_ops and pg_ops: one feed per project, its token made by the server",
     ),
     (
+        "SecurityEvent",
+        "ou-analytics-api created_rows: an event created through the API names an Azure resource by its ID in lower case, once",
+    ),
+    (
         "ShortLink",
         "ou-domain-incidents live_notifications: the only writer makes the random code",
     ),
