@@ -126,12 +126,14 @@ impl DomainJobExecutor for MonitorsExecutor {
             "Probe:UpdateConnectionStatus" => {
                 update_probe_connection_status(&self.deps, &ctx.deadline).await?
             }
-            "Probe:UpdateBehind" => update_probe_behind(&self.deps, &ctx.deadline).await?,
+            "Probe:UpdateBehind" | "ProbeStatusMonitor:CheckProbeStatus" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by ou_monitor's probe executors (ou_monitor::probe_behind, ou_monitor::telemetry_monitor), which this process did not register.",
+                    spec.name
+                )));
+            }
             "Probe:NotifyMajorReleaseBehind" => {
                 notify_probe_major_release_behind(&self.deps, &ctx.deadline).await?
-            }
-            "ProbeStatusMonitor:CheckProbeStatus" => {
-                check_probe_status_monitors(&self.deps, &ctx.deadline).await?
             }
             "TelemetryMonitor:MonitorTelemetryMonitor" => {
                 monitor_telemetry_monitors(&self.deps, &ctx.deadline).await?
@@ -2710,9 +2712,20 @@ pub async fn can_mark_probes_disconnected_in_cache(
     cache: &dyn CacheBackend,
     grace_secs: u64,
 ) -> bool {
-    let ticked_key = format!("{PROBE_GRACE_NAMESPACE}-ticked-recently");
-    let grace_key = format!("{PROBE_GRACE_NAMESPACE}-disconnect-grace");
-    let cooldown_key = format!("{PROBE_GRACE_NAMESPACE}-disconnect-grace-cooldown");
+    can_mark_disconnected_in_cache(cache, PROBE_GRACE_NAMESPACE, grace_secs).await
+}
+
+/// [`can_mark_probes_disconnected_in_cache`] under the keys of `namespace`: a job of its own,
+/// such as `Runner:UpdateLiveStatus` (`runner-connection-status`), keeps a grace of its own
+/// (`new ProbeConnectionDowntimeGrace(window, namespace)`).
+pub async fn can_mark_disconnected_in_cache(
+    cache: &dyn CacheBackend,
+    namespace: &str,
+    grace_secs: u64,
+) -> bool {
+    let ticked_key = format!("{namespace}-ticked-recently");
+    let grace_key = format!("{namespace}-disconnect-grace");
+    let cooldown_key = format!("{namespace}-disconnect-grace-cooldown");
 
     let ticked_recently = match cache.get(&ticked_key).await {
         Ok(val) => val,
@@ -2883,6 +2896,17 @@ pub fn compute_receiving_silence_cutoff_from_periods(
 }
 
 async fn read_probe_stale_cutoff(pool: &PgPool, now: DateTime<Utc>) -> DateTime<Utc> {
+    read_silence_cutoff(pool, now, PROBE_OFFLINE_AFTER_MINUTES).await
+}
+
+/// The moment a source silent since is silent for `silence_minutes` of the time OneUptime was
+/// receiving (`ReceivingCoverage.getSilenceCutoff`): time OneUptime itself was down or behind
+/// does not count against it. With no gap, `silence_minutes` ago.
+pub(crate) async fn read_silence_cutoff(
+    pool: &PgPool,
+    now: DateTime<Utc>,
+    silence_minutes: i64,
+) -> DateTime<Utc> {
     let lookback_start = now - ChronoDuration::hours(25);
     let periods: Vec<(DateTime<Utc>, DateTime<Utc>)> = sqlx::query(
         r#"SELECT "startedAt", "lastReceivingAt"
@@ -2932,12 +2956,7 @@ async fn read_probe_stale_cutoff(pool: &PgPool, now: DateTime<Utc>) -> DateTime<
     })
     .unwrap_or_default();
 
-    compute_receiving_silence_cutoff_from_periods(
-        &periods,
-        &loss_periods,
-        PROBE_OFFLINE_AFTER_MINUTES,
-        now,
-    )
+    compute_receiving_silence_cutoff_from_periods(&periods, &loss_periods, silence_minutes, now)
 }
 
 #[derive(Debug, Clone)]
@@ -3276,38 +3295,6 @@ async fn update_probe_connection_status(
     Ok(updated_count)
 }
 
-/// Clears probe lag markers when probes are disconnected and have no overdue checks.
-async fn update_probe_behind(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "Probe"
-           SET "checksLateSince" = NULL,
-               "devicePollsLateSince" = NULL,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "Probe"
-               WHERE "deletedAt" IS NULL
-                 AND "connectionStatus" = 'disconnected'
-                 AND ("checksLateSince" IS NOT NULL OR "devicePollsLateSince" IS NOT NULL)
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
 /// Audits probes running behind the current major release.
 async fn notify_probe_major_release_behind(
     deps: &ExecutorDeps,
@@ -3322,28 +3309,6 @@ async fn notify_probe_major_release_behind(
            WHERE "deletedAt" IS NULL
              AND "connectionStatus" = 'connected'
              AND "reportedVersion" IS NOT NULL"#,
-    )
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
-}
-
-/// Evaluates monitors watching probe connectivity (`monitorType = 'Probe'`).
-async fn check_probe_status_monitors(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM "Monitor"
-           WHERE "deletedAt" IS NULL
-             AND "monitorType" = 'Probe'
-             AND "disableActiveMonitoring" = FALSE
-             AND "isArchived" = FALSE"#,
     )
     .fetch_one(&deps.pool)
     .await
