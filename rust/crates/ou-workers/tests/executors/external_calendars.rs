@@ -19,7 +19,7 @@ use ou_workers::external_calendars::{
     LinkSecrets, ReadNowError,
 };
 use parking_lot::Mutex;
-use sqlx::PgPool;
+use sqlx::{PgPool, Row as _};
 use std::collections::HashMap;
 use std::io::Write;
 use std::sync::Arc;
@@ -145,8 +145,7 @@ async fn set(pool: &PgPool, id: Uuid, columns: &str) -> Result<(), sqlx::Error> 
 }
 
 /// What a calendar says of its reads.
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
-#[sqlx(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 struct Status {
     last_read_at: Option<DateTime<Utc>>,
     last_read_attempt_at: Option<DateTime<Utc>>,
@@ -159,14 +158,20 @@ struct Status {
 }
 
 async fn status(pool: &PgPool, id: Uuid) -> Result<Status, sqlx::Error> {
-    sqlx::query_as(
-        r#"SELECT "lastReadAt", "lastReadAttemptAt", "lastReadError", "lastReadHttpStatus",
-                  "nextReadAt", "eventCount", "hasMoreEvents", "contentDigest"
-           FROM "ScheduledMaintenanceExternalCalendar" WHERE _id = $1"#,
-    )
-    .bind(id)
-    .fetch_one(pool)
-    .await
+    let row = sqlx::query(r#"SELECT * FROM "ScheduledMaintenanceExternalCalendar" WHERE _id = $1"#)
+        .bind(id)
+        .fetch_one(pool)
+        .await?;
+    Ok(Status {
+        last_read_at: row.try_get("lastReadAt")?,
+        last_read_attempt_at: row.try_get("lastReadAttemptAt")?,
+        last_read_error: row.try_get("lastReadError")?,
+        last_read_http_status: row.try_get("lastReadHttpStatus")?,
+        next_read_at: row.try_get("nextReadAt")?,
+        event_count: row.try_get("eventCount")?,
+        has_more_events: row.try_get("hasMoreEvents")?,
+        content_digest: row.try_get("contentDigest")?,
+    })
 }
 
 type EventRow = (Uuid, Option<String>, DateTime<Utc>, DateTime<Utc>, bool);
