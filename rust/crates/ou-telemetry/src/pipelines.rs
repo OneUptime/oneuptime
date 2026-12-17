@@ -108,7 +108,9 @@ pub enum FilterOp {
     LikeSubstring(String),
     /// `LIKE` whose pattern has a `%`: the whole value must match, `%` any run
     /// and `_` any one character, neither crossing a line break, case aside.
-    LikeRegex(Regex),
+    /// The compiled pattern, and its text, which ClickHouse's `match` reads the
+    /// same way when a drop filter's matches are counted.
+    LikeRegex(Regex, String),
     /// Membership (`IN (...)`).
     In(HashSet<String>),
 }
@@ -359,7 +361,8 @@ fn like_op(raw: String) -> Option<FilterOp> {
         }
     }
     pat.push('$');
-    Regex::new(&pat).ok().map(FilterOp::LikeRegex)
+    let regex = Regex::new(&pat).ok()?;
+    Some(FilterOp::LikeRegex(regex, pat))
 }
 
 fn push_regex_escaped(out: &mut String, ch: char) {
@@ -456,7 +459,7 @@ pub fn evaluate_filter<R: RowFieldLookup>(row: &R, filter: &CompiledFilter) -> b
                 FilterOp::Eq(target) => &val == target,
                 FilterOp::Ne(target) => &val != target,
                 FilterOp::LikeSubstring(sub) => val.to_lowercase().contains(sub.as_str()),
-                FilterOp::LikeRegex(re) => re.is_match(&val),
+                FilterOp::LikeRegex(re, _) => re.is_match(&val),
                 FilterOp::In(set) => set.contains(&val),
             }
         }

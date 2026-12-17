@@ -21,6 +21,7 @@ pub mod dashboards_integrations;
 pub mod data_observability;
 pub mod detection_rule_evaluator;
 pub mod detection_rule_exceptions;
+pub mod drop_filter_impact;
 pub mod file_response;
 pub mod ical_shortlink_import_ops;
 pub mod live_data_source;
