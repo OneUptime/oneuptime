@@ -615,18 +615,31 @@ async fn service_filter_of(
     Ok((!scope.is_project_wide()).then(|| scope.to_service_filter(None, None)))
 }
 
+/// What a count is asked of: whose records, the filter's query, and whether what Security Events
+/// reads of them is counted too.
+struct CountAsked<'a> {
+    project_id: &'a str,
+    signal: Signal,
+    filter: &'a CompiledFilter,
+    count_security_events: bool,
+    now: DateTime<Utc>,
+}
+
 /// The count for the person asking (`countDropFilterRecords`): over the services whose records
 /// they may read, or not at all when they may read none.
 async fn count_records(
     state: &PlatformDomainState,
     pool: &PgPool,
     props: &InteractionProps,
-    project_id: &str,
-    signal: Signal,
-    filter: &CompiledFilter,
-    count_security_events: bool,
-    now: DateTime<Utc>,
+    asked: &CountAsked<'_>,
 ) -> RecordCount {
+    let CountAsked {
+        project_id,
+        signal,
+        filter,
+        count_security_events,
+        now,
+    } = *asked;
     let Some(table) = find_ch_table(signal.records_table()) else {
         return RecordCount::of(CountState::Failed);
     };
@@ -1010,17 +1023,14 @@ async fn find_impact(
     impact["securityEvents"]["keepsWhatSecurityEventsReads"] =
         json!(keeps_what_security_events_reads);
     let count_security_events = signal == Signal::Log && scans_the_signal;
-    let count = count_records(
-        state,
-        pool,
-        props,
+    let asked = CountAsked {
         project_id,
         signal,
-        &filter,
+        filter: &filter,
         count_security_events,
         now,
-    )
-    .await;
+    };
+    let count = count_records(state, pool, props, &asked).await;
     impact["count"] = count.to_json();
     if request.action == Action::Sample && reads_unknown_spans {
         impact["securityEvents"]["thresholdRules"] =
