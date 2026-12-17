@@ -118,11 +118,11 @@ fn share(part: usize, whole: usize) -> Option<f64> {
 
 /// The fixes of `runs` from after `changed_at`, where that is inside the days looked back on,
 /// to `now`.
-fn runs_since<'a>(
-    runs: &'a [RuleRun],
+fn runs_since(
+    runs: &[RuleRun],
     changed_at: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
-) -> impl Iterator<Item = &'a RuleRun> {
+) -> impl Iterator<Item = &RuleRun> {
     let start = now - Duration::days(LOOKBACK_DAYS);
     runs.iter().filter(move |run| {
         run.at <= now
