@@ -47,6 +47,7 @@ use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::notification_records::{
     record_provider_report, PROVIDER_REPORT_MOVES_ON_FROM,
 };
+use ou_notifications::router::{NotificationDataStore, PgNotificationDataStore};
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -720,6 +721,78 @@ async fn insert_notification(
 const CALL: (&str, &str) = ("UserCall", "userCallId");
 const SMS: (&str, &str) = ("UserSMS", "userSmsId");
 const WHATSAPP: (&str, &str) = ("UserWhatsApp", "userWhatsAppId");
+
+/// What a notification says of itself: its status, whether it is acknowledged, and when.
+async fn answered(
+    pool: &PgPool,
+    notification: Uuid,
+) -> Result<(Option<String>, Option<bool>, bool), sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT "status", "isAcknowledged", "acknowledgedAt" IS NOT NULL
+           FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#,
+    )
+    .bind(notification)
+    .fetch_one(pool)
+    .await
+}
+
+/// A key pressed on a call that another provider than Twilio placed - Sinch, Azure
+/// Communication Services, a SIP voice gateway - is written through the records' service, as
+/// one pressed on Twilio's call: Ada's 1 acknowledges the call, and its step's channel list,
+/// which did not name the call the dispatcher wrote, names it now. A second press changes
+/// nothing; a 2 on another call passes it on, and is told the same way.
+#[tokio::test]
+async fn a_key_pressed_on_another_providers_call_is_written_as_one_pressed_on_twilios() -> TestResult
+{
+    let w = ou_testkit::or_skip!(world().await?);
+    // Ada's rules email her again after ten minutes, so her page stays open until she answers.
+    w.email_again_after(ADA, 10).await?;
+    let run = w.start().await?;
+    let (_, line) = w.notification_of(&run, ADA).await?;
+    let call = insert_notification(&w.pool, &run, line, ADA, CALL, "Calling", Utc::now()).await?;
+    assert_eq!(w.channels_of_line(&run, ADA).await?, Some(json!(["Email"])));
+    let store = PgNotificationDataStore::new(w.pool.clone(), Arc::clone(&w.service));
+
+    assert!(
+        store
+            .apply_on_call_keypad_digit(&call.to_string(), "1")
+            .await?
+    );
+    assert_eq!(
+        answered(&w.pool, call).await?,
+        (Some("Acknowledged".to_string()), Some(true), true)
+    );
+    assert_eq!(
+        w.channels_of_line(&run, ADA).await?,
+        Some(json!(["Call", "Email"]))
+    );
+    assert!(
+        !store
+            .apply_on_call_keypad_digit(&call.to_string(), "1")
+            .await?
+    );
+    assert!(
+        !store
+            .apply_on_call_keypad_digit(&call.to_string(), "2")
+            .await?
+    );
+
+    let text = insert_notification(&w.pool, &run, line, ADA, SMS, "Sent", Utc::now()).await?;
+    assert!(
+        store
+            .apply_on_call_keypad_digit(&text.to_string(), "2")
+            .await?
+    );
+    assert_eq!(
+        answered(&w.pool, text).await?,
+        (Some("Passed On".to_string()), None, false)
+    );
+    assert_eq!(
+        w.channels_of_line(&run, ADA).await?,
+        Some(json!(["Call", "SMS", "Email"]))
+    );
+    Ok(())
+}
 
 #[tokio::test]
 async fn the_stuck_check_tells_the_feed_of_what_it_settles_within_a_day_only() -> TestResult {

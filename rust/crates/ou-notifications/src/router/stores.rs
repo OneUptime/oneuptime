@@ -20,7 +20,9 @@ use uuid::Uuid;
 
 use crate::email_log::clip_text;
 use crate::email_settings::js_text;
-use crate::notification_records::{record_provider_report, PROVIDER_REPORT_MOVES_ON_FROM};
+use crate::notification_records::{
+    record_keypad_answer, record_provider_report, KeypadAnswer, PROVIDER_REPORT_MOVES_ON_FROM,
+};
 use crate::push_support::{
     deactivate_gone_push_device, load_or_create_vapid_keys_via_service, VapidKeyPair,
 };
@@ -554,9 +556,11 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         Ok(false)
     }
 
-    /// Applies a provider keypress (`"1"` acknowledge, `"2"`/`"3"` pass on) directly to
-    /// `UserOnCallLogTimeline` / `UserOnCallLog` / `OnCallDutyPolicyExecutionLog`
-    /// (used by Sinch `pie`, Azure ACS `RecognizeCompleted`, and SIP Voice Gateway DTMF).
+    /// Applies a provider keypress (`"1"` acknowledge, `"2"`/`"3"` pass on) to
+    /// `UserOnCallLogTimeline` - through the records' service, so its hooks draw the run's chat
+    /// message and the step's channel list again - then to `UserOnCallLog` and
+    /// `OnCallDutyPolicyExecutionLog` (used by Sinch `pie`, Azure ACS `RecognizeCompleted`, and
+    /// SIP Voice Gateway DTMF).
     async fn apply_on_call_keypad_digit(
         &self,
         _timeline_id: &str,
@@ -2161,33 +2165,17 @@ impl NotificationDataStore for PgNotificationDataStore {
         let exec_log_id: Option<Uuid> = row.get("onCallDutyPolicyExecutionLogId");
         let trimmed = digit.trim();
         if trimmed == "1" {
-            let res = sqlx::query(
-                r#"
-                UPDATE "UserOnCallLogTimeline"
-                SET "status" = 'Acknowledged',
-                    "isAcknowledged" = TRUE,
-                    "acknowledgedAt" = COALESCE("acknowledgedAt", NOW()),
-                    "statusMessage" = 'Acknowledged via phone keypad.',
-                    "updatedAt" = NOW()
-                WHERE "_id" = $1
-                  AND "deletedAt" IS NULL
-                  AND COALESCE("status", '') IN (
-                    'Sending',
-                    'Sent',
-                    'Error',
-                    'Not Answered',
-                    'Passed On',
-                    'Delivered',
-                    'Calling',
-                    'Scheduled'
-                  )
-                "#,
+            // Written through the records' service, so the run's chat message and the step's
+            // channel list are drawn again, as for a key pressed on Twilio's call.
+            let acknowledged = KeypadAnswer::Acknowledged { at: Utc::now() };
+            if !record_keypad_answer(
+                &self.service,
+                uuid,
+                acknowledged,
+                "Acknowledged via phone keypad.",
             )
-            .bind(uuid)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-            if res.rows_affected() == 0 {
+            .await?
+            {
                 return Ok(false);
             }
             if let Some(uid) = user_log_id {
@@ -2228,24 +2216,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         }
         if trimmed == "2" || trimmed == "3" {
             let msg = "User passed the page on via phone keypad.";
-            let res = sqlx::query(
-                r#"
-                UPDATE "UserOnCallLogTimeline"
-                SET "status" = 'Passed On',
-                    "statusMessage" = $2,
-                    "updatedAt" = NOW()
-                WHERE "_id" = $1
-                  AND "deletedAt" IS NULL
-                  AND COALESCE("isAcknowledged", FALSE) = FALSE
-                  AND COALESCE("status", '') <> 'Acknowledged'
-                "#,
-            )
-            .bind(uuid)
-            .bind(msg)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-            if res.rows_affected() == 0 {
+            if !record_keypad_answer(&self.service, uuid, KeypadAnswer::PassedOn, msg).await? {
                 return Ok(false);
             }
             if let Some(uid) = user_log_id {
