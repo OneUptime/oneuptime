@@ -2997,6 +2997,7 @@ dependencies = [
 name = "ou-http-kit"
 version = "18.8.0"
 dependencies = [
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "bytes",
@@ -3641,6 +3642,7 @@ name = "ou-security-connectors"
 version = "18.8.0"
 dependencies = [
  "async-trait",
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "bytes",
@@ -3651,6 +3653,7 @@ dependencies = [
  "ou-security",
  "ou-security-connectors",
  "parking_lot",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "thiserror",
