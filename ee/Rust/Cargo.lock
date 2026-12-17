@@ -2155,6 +2155,7 @@ dependencies = [
  "ou-db-pg",
  "ou-model-hooks",
  "ou-schema-ir",
+ "ou-security",
  "ou-tz",
  "ou-wire",
  "parking_lot",
@@ -2510,6 +2511,7 @@ dependencies = [
  "ou-http-kit",
  "ou-i18n",
  "ou-jobs",
+ "ou-kubernetes",
  "ou-markdown",
  "ou-model-hooks",
  "ou-notifications",
@@ -2612,6 +2614,7 @@ dependencies = [
  "ou-sandbox",
  "ou-schema-ir",
  "ou-security",
+ "ou-security-connectors",
  "ou-telemetry",
  "ou-tz",
  "ou-wire",
@@ -2865,6 +2868,15 @@ dependencies = [
 name = "ou-kubectl-policy"
 version = "18.8.0"
 dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "ou-kubernetes"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "serde",
  "serde_json",
 ]
 
@@ -3285,6 +3297,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-security-connectors"
+version = "18.8.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "chrono",
+ "http",
+ "ou-http-kit",
+ "ou-log-redaction",
+ "ou-security",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "ou-setup"
 version = "18.8.0"
 dependencies = [
@@ -3328,6 +3360,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-kubernetes",
  "ou-tz",
  "ou-workers",
  "parking_lot",

@@ -1359,6 +1359,12 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
         Some(jobs) => state.with_scheduled_jobs(jobs),
         None => state,
     };
+    // What the update check stored, for what lies between this release and a newer one.
+    let state = state.with_update_source(Arc::new(ou_workers::update_check::HealthUpdates::new(
+        context.datastores.postgres.clone(),
+        context.env,
+        crate::billing_enabled(context.env),
+    )));
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
     builder.wired(ADMIN_ROUTER, context.log_levels.wiring());
 }
@@ -1831,29 +1837,31 @@ fn ai(
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
-    let code_state = ou_ai::code_task::CodeTaskApiState::new(
-        Arc::clone(&resolver),
-        context.database.service(),
-        context.datastores.postgres.clone(),
-        ai_core.store.clone(),
-        ai_core.store.clone(),
-        ai_core.usage.clone(),
-        ai_core.billing.clone(),
-    )
-    .with_server_products(server_products)
-    .with_try_again_counters(context.datastores.atomic_cache())
-    .with_task_locks(ou_cache::redis_semaphore::Semaphore::from_backend(
-        context.datastores.cache.as_deref(),
-    ))
-    .with_connection_tokens_kept_off_global_runners(
-        keeps_connection_tokens_off_global_runners(context),
+    let code_state = Arc::new(
+        ou_ai::code_task::CodeTaskApiState::new(
+            Arc::clone(&resolver),
+            context.database.service(),
+            context.datastores.postgres.clone(),
+            ai_core.store.clone(),
+            ai_core.store.clone(),
+            ai_core.usage.clone(),
+            ai_core.billing.clone(),
+        )
+        .with_server_products(server_products)
+        .with_try_again_counters(context.datastores.atomic_cache())
+        .with_task_locks(ou_cache::redis_semaphore::Semaphore::from_backend(
+            context.datastores.cache.as_deref(),
+        ))
+        .with_connection_tokens_kept_off_global_runners(
+            keeps_connection_tokens_off_global_runners(context),
+        ),
     );
     builder.mount(
         feature_set,
         CODE_TASK_ROUTER,
         not_served_yet(Router::new().nest(
             "/api",
-            ou_ai::code_task::build_code_task_router(Arc::new(code_state)).merge(
+            ou_ai::code_task::build_code_task_router(Arc::clone(&code_state)).merge(
                 build_ai_readiness_router(Arc::clone(&resolver), code_fix_readiness),
             ),
         )),
@@ -1995,10 +2003,42 @@ fn ai(
         keeps_connection_tokens_off_global_runners(context),
     );
     let pipeline_state = Arc::new(state_builder);
+    // The approval inbox, each kind of approval decided through its own engine (#14411).
+    let inbox_parts = approval_inbox_parts(context);
+    let products = inbox_parts.products.clone();
+    let approvals = Arc::new(crate::approval_inbox::approval_inbox_state(
+        Arc::clone(&pipeline_state),
+        inbox_parts,
+    ));
+    let approval_inbox =
+        ou_ai::unified_approval::build_unified_approval_router(Arc::clone(&approvals));
+    // The closed loop's overview on AI Insights, its approvals the inbox's own (#14411).
+    let closed_loop = ou_ai::closed_loop::build_closed_loop_router(Arc::new(
+        ou_ai::closed_loop::ClosedLoopState::new(
+            Arc::clone(&pipeline_state),
+            approvals,
+            code_state,
+            context.database.service(),
+            context.datastores.cache_backend(),
+        )
+        .with_server_products(products),
+    ));
+    // How the project's Ask AI answers were rated (#14462).
+    let ask_ai_ratings = ou_ai::ask_ai_ratings::build_ask_ai_ratings_router(Arc::new(
+        ou_ai::ask_ai_ratings::AskAiRatingsState::new(
+            Arc::clone(&pipeline_state),
+            context.datastores.postgres.clone(),
+        ),
+    ));
     builder.mount(
         feature_set,
         AI_PIPELINES_ROUTER,
-        not_served_yet(ou_ai::build_app_pipelines_router(pipeline_state)),
+        not_served_yet(
+            ou_ai::build_app_pipelines_router(pipeline_state)
+                .merge(approval_inbox)
+                .merge(ask_ai_ratings)
+                .merge(closed_loop),
+        ),
     );
     if !ai_core.has_charger {
         builder.lacks(
@@ -2006,6 +2046,49 @@ fn ai(
             "AI credits charged to a payment method (POST /api/ai/recharge, Auto Recharge)",
             AI_CHARGES_LACK,
         );
+    }
+}
+
+/// What the approval inbox reads and decides with: the runbook engine on the runbook store,
+/// queuing a run to go on as the runbook routes do, the workflow engine on the approval
+/// requests the workflow routes keep, and the products switched off on this server.
+fn approval_inbox_parts(context: &Context<'_>) -> crate::approval_inbox::ApprovalInboxParts {
+    let runbook_store = Arc::new(
+        ou_runbook::PgRunbookStore::new(context.datastores.postgres.clone())
+            .with_encryption_secrets(
+                crate::keys::encryption_secret(context.env),
+                context.env.previous_encryption_secret(),
+            ),
+    );
+    let runbook = PgRunbookServerState::with_store(
+        Arc::clone(&runbook_store),
+        Arc::new(DefaultWorkerStepExecutor::default()),
+        ServerSecurityConfig::default(),
+        None,
+        None,
+        "runbook:",
+        context.datastores.cache_backend(),
+    );
+    let mut warnings = Vec::new();
+    let products = ou_db_pg::server_products::ServerProducts::from_env(
+        context.database.service(),
+        context.env,
+        &mut warnings,
+    );
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    crate::approval_inbox::ApprovalInboxParts {
+        service: context.database.service(),
+        pool: context.datastores.postgres.clone(),
+        runbook_store,
+        runbook_engine: runbook.engine(),
+        workflow_engine: crate::workflow::engine_with_env(
+            context.datastores,
+            context.database,
+            context.env,
+        ),
+        products,
     }
 }
 
@@ -2098,6 +2181,7 @@ fn analytics(
     }
     let exception_ai = TelemetryExceptionAiState::new(
         Arc::clone(&state),
+        context.database.service(),
         exception_ai.llm,
         products,
         exception_ai.readiness,

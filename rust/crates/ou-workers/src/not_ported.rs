@@ -203,11 +203,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14468,
         "Read Azure Event Hubs into telemetry; nothing here speaks AMQP.",
     ),
-    partial(
-        "CredentialsAtRest:EncryptInPlace",
-        14508,
-        "Encrypts 7 of the 12 global settings, the keys, Twilio and 3 of 4 SNMP columns; Node also encrypted project credentials, webhook addresses and discovery SNMP, and masked webhook addresses in logs.",
-    ),
     not_run(
         "DataObservability:CheckBiRefreshes",
         14516,
@@ -398,11 +393,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14399,
         "Emails the week's findings, scores and a newer release when there is something to say; Node also said what runs out within 30 days at its rate.",
     ),
-    partial(
-        "Kubernetes:CleanupStaleResources",
-        14440,
-        "Archives stale resources, but does not mark the inventory changed, so compliance is not scored again.",
-    ),
     not_run(
         "Kubernetes:RefreshComplianceSummaries",
         14503,
@@ -451,7 +441,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "MicrosoftTeams:SyncReactionNotes",
         14510,
-        "Saves reactions on the 50 latest incidents' top-level messages as unsigned internal notes; Node covered alerts, episodes, maintenance, replies and public notes by the linked user.",
+        "Saves reactions on the 50 latest incidents' top-level messages as private notes by the first person who reacted and may add one; Node covered alerts, episodes, maintenance, replies and public notes, and told people who could not save.",
     ),
     partial(
         "Monitor:KeepCurrentStateConsistent",
@@ -606,7 +596,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEntityRisk:RecomputeProject",
         14511,
-        "Nothing queues it when a project's entity criticality changes; when run it only does what SecurityEntityRisk:Refresh does.",
+        "Only does what SecurityEntityRisk:Refresh does, for the project whose list of what matters changed.",
     ),
     partial(
         "SecurityEntityRisk:Refresh",
@@ -623,15 +613,15 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14511,
         "Sent security events to Splunk HEC, Elastic, Sentinel and Google SecOps, each with its own sign-in; the job here posted a shape none of them takes.",
     ),
-    not_run(
+    partial(
         "SecurityEvents:PollSecurityEventConnections",
         14511,
-        "Pulled events with cursors from 13 products such as Okta, CrowdStrike and Sentinel; the job here read settings Node's connections do not have.",
+        "Polls Okta and CrowdStrike Falcon only; a poll of Microsoft Entra ID, Defender XDR or Sentinel, Splunk, Elastic Security, AWS Security Hub, Google Workspace, Google SecOps or Cloudflare fails saying it is not read here yet and keeps its place, and the alerts CrowdSec and NeuVector send (never polled, as in Node) are stored without their connection, again when sent again, opening no case and telling no ban of the project's own addresses.",
     ),
-    not_run(
+    partial(
         "SecurityEvents:RunSecurityEventConnection",
         14511,
-        "Ran one queued test, preview, backfill or poll of a security event connection; nothing here runs it.",
+        "Runs a test, preview, import or poll of an Okta or CrowdStrike Falcon connection only; one of any other product, a CrowdSec or NeuVector test included, fails saying so, and what it stores is neither stamped with threat intel nor screened by the real-time rules.",
     ),
     partial(
         "SecurityEvents:ScanLogsForSecurityEvents",

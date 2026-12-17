@@ -36164,7 +36164,6 @@
   "POST the case as JSON to a URL: a ticketing system, a firewall's API gateway, or your own automation.": "أرسل الحالة بصيغة JSON عبر POST إلى عنوان URL: نظام تذاكر، أو بوابة API لجدار حماية، أو أتمتتك الخاصة.",
   "PR #": "رقم PR",
   "PR #{{number}}": "PR #{{number}}",
-  "PR Number": "رقم طلب السحب",
   "PR {{number}}: {{title}}": "PR {{number}}: {{title}}",
   "PUT": "PUT",
   "PV": "PV",
