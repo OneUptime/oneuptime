@@ -36,12 +36,16 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
+use crate::always_ask::{
+    asks_in_every_mode_refusal, compared_columns, do_critical_issues_page, find_always_ask_changes,
+    AlwaysAskCondition, AlwaysAskWriteFound,
+};
 use crate::api_client::McpApiClient;
 use crate::catalog::{
-    check_always_ask_writes, execute_read_with_column_retry, extract_create_data,
-    extract_owners_on_create, extract_update_data, not_run_message, BackendReadError, McpCatalog,
-    McpOperation, McpToolAccess, McpToolBackend, McpToolDescriptor, McpToolFailure,
-    ToolExecutionContext, AVAILABLE_TOOLSETS, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT,
+    execute_read_with_column_retry, extract_create_data, extract_owners_on_create,
+    extract_update_data, not_run_message, BackendReadError, McpCatalog, McpOperation,
+    McpToolAccess, McpToolBackend, McpToolDescriptor, McpToolFailure, ToolExecutionContext,
+    AVAILABLE_TOOLSETS, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT,
 };
 use crate::closed_loop_tools::ClosedLoopTools;
 use crate::consent::ProjectDirectory;
@@ -372,19 +376,140 @@ impl PgMcpBackend {
     }
 }
 
-/// The Always-Ask Data Security writes guard, held before any tool of a table runs.
-fn guard_always_ask_writes(
-    tool: &McpToolDescriptor,
-    arguments: &Map<String, Value>,
-) -> Result<(), String> {
-    if let Some(ref table_name) = tool.table_name {
-        let written = match tool.operation {
-            McpOperation::Create => extract_create_data(table_name, arguments),
-            _ => extract_update_data(arguments),
+/// What OneUptime asks a person before in every mode, held before a tool writes a record
+/// (`AlwaysAskWrites.ts`).
+impl PgMcpBackend {
+    /// `refuseWriteThatAsksAPerson`: refuses a write that makes such a change, with why and the
+    /// page where the person makes it. A write that could make none reads nothing.
+    async fn refuse_write_that_asks_a_person(
+        &self,
+        tool: &McpToolDescriptor,
+        arguments: &Map<String, Value>,
+        ctx: &ToolExecutionContext,
+    ) -> Result<(), String> {
+        let Some(table_name) = tool.table_name.as_deref() else {
+            return Ok(());
         };
-        check_always_ask_writes(table_name, tool.operation, written.as_ref())?;
+        let operation = tool.operation;
+        let written = extract_written(table_name, operation, arguments);
+        let mut changes = find_always_ask_changes(table_name, operation, &written, None);
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let props = self.build_interaction_props(tool, ctx).await?;
+        let record_id = arguments
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok());
+        let compared = compared_columns(table_name);
+        // Judged again by what the record holds now. One the caller may not read, or that could
+        // not be read, stays judged as before: refused, never changed unseen.
+        if operation != McpOperation::Create && !compared.is_empty() {
+            let stored = self.read_as(&props, table_name, record_id, &compared).await;
+            changes = find_always_ask_changes(table_name, operation, &written, stored.as_ref());
+        }
+        for found in changes {
+            let is_asked = match found.change.only_when {
+                None | Some(AlwaysAskCondition::SomethingReadsWhatItHides) => true,
+                Some(AlwaysAskCondition::CriticalIssuesPage) => {
+                    self.do_critical_issues_page(&props).await
+                }
+            };
+            if !is_asked {
+                continue;
+            }
+            let page = self
+                .always_ask_page(&props, found, &written, record_id)
+                .await;
+            return Err(asks_in_every_mode_refusal(
+                found.change,
+                &tool.name,
+                page.as_deref(),
+            ));
+        }
+        Ok(())
     }
-    Ok(())
+
+    /// `columns` of a record, read as the caller; `None` when they may not read it.
+    async fn read_as(
+        &self,
+        props: &InteractionProps,
+        table_name: &str,
+        id: Option<Uuid>,
+        columns: &[&str],
+    ) -> Option<Map<String, Value>> {
+        let table = find_table(table_name)?;
+        let select: Map<String, Value> = std::iter::once("_id")
+            .chain(columns.iter().copied())
+            .map(|column| (column.to_owned(), Value::Bool(true)))
+            .collect();
+        self.service
+            .find_one_by_id(table, id?, Some(&select), props)
+            .await
+            .ok()
+            .flatten()
+            .filter(|row| row.contains_key("_id"))
+    }
+
+    /// Whether the project's Data Security pages someone for a Critical issue, read as the
+    /// caller: it does where that cannot be read, and a project without the setting pages nobody.
+    async fn do_critical_issues_page(&self, props: &InteractionProps) -> bool {
+        let Some(table) = find_table("DataSecuritySetting") else {
+            return true;
+        };
+        let select = select_map(&[
+            "raiseAlertsForCriticalIssues".to_owned(),
+            "declareIncidentsForCriticalIssues".to_owned(),
+        ]);
+        let found = self
+            .service
+            .find_by(table, Map::new(), select.as_ref(), None, 0, 1, props, false)
+            .await;
+        match found {
+            Ok(found) => found.rows.first().is_some_and(do_critical_issues_page),
+            Err(_) => true,
+        }
+    }
+
+    /// The address of the page where the person makes the change (`readPageUrl`); `None` where
+    /// the dashboard's, or the record the page is of, is not known.
+    async fn always_ask_page(
+        &self,
+        props: &InteractionProps,
+        found: AlwaysAskWriteFound,
+        written: &Map<String, Value>,
+        record_id: Option<Uuid>,
+    ) -> Option<String> {
+        let dashboard = self.dashboard_base_url.as_deref()?.trim_end_matches('/');
+        let project = props.normalized_tenant_id()?;
+        let table_name = found.record.table_name;
+        let store = if !found.record.page.is_of_a_store() {
+            None
+        } else if table_name == "DataStore" {
+            record_id.map(|id| id.to_string())
+        } else {
+            let names_its_store = find_table(table_name)
+                .is_some_and(|table| table.columns().iter().any(|c| c.name == "dataStoreId"));
+            let columns: &[&str] = if names_its_store {
+                &["dataStoreId"]
+            } else {
+                &[]
+            };
+            let record = self.read_as(props, table_name, record_id, columns).await;
+            [record.as_ref(), Some(written)]
+                .into_iter()
+                .flatten()
+                .filter_map(|columns| ou_db_pg::relation_id::read(columns.get("dataStoreId")?))
+                .find_map(|id| Uuid::parse_str(&id).ok())
+                .map(|id| id.to_string())
+        };
+        let record = record_id.map(|id| id.to_string());
+        let path = found
+            .record
+            .page
+            .path(record.as_deref(), store.as_deref())?;
+        Some(format!("{dashboard}/{project}/{path}"))
+    }
 }
 
 #[async_trait]
@@ -396,7 +521,8 @@ impl McpToolBackend for PgMcpBackend {
         arguments: &Map<String, Value>,
         ctx: &ToolExecutionContext,
     ) -> Result<Value, String> {
-        guard_always_ask_writes(tool, arguments)?;
+        self.refuse_write_that_asks_a_person(tool, arguments, ctx)
+            .await?;
 
         // Built-in discovery & helper tools
         match tool.name.as_str() {
@@ -793,7 +919,6 @@ impl McpToolBackend for PgMcpBackend {
         // A telemetry tool reads its analytics route, and a refusal keeps the status code and the
         // answer that route gave, as Node's `OneUptimeApiError` did.
         if tool.is_analytics {
-            guard_always_ask_writes(tool, arguments)?;
             if let Some(result) =
                 run_telemetry_tool(self.api_client.as_deref(), tool, ctx, arguments).await
             {

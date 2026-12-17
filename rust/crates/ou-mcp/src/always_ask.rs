@@ -615,6 +615,21 @@ pub fn compared_columns(table_name: &str) -> Vec<&'static str> {
     columns
 }
 
+/// What a resource's tools refuse because a person is asked first
+/// (`describeWritesThatAskAPerson`): each change by its name and the write that makes it. `None`
+/// for a resource with none, as nearly every one is.
+pub fn describe_writes_that_ask_a_person(table_name: &str) -> Option<String> {
+    let changes: Vec<String> = changes_of_table(table_name)
+        .map(|each| format!("{}: {}", each.change.name, each.record.written))
+        .collect();
+    (!changes.is_empty()).then(|| {
+        format!(
+            "OneUptime asks a person before these in every mode, so its tools refuse them and name the page in OneUptime where the person makes the change; do not retry one or make it another way. {}. Every other write is made as usual.",
+            changes.join(". ")
+        )
+    })
+}
+
 /// Whether a project's Data Security pages someone for a Critical issue (`doCriticalIssuesPage`):
 /// an alert raised, or an incident declared.
 pub fn do_critical_issues_page(setting: &Columns) -> bool {
@@ -775,7 +790,7 @@ fn lets_go_of_production(written: &Columns, stored: Option<&Columns>) -> bool {
 const PRODUCTION_WORDS: [&str; 4] = ["prod", "production", "prd", "live"];
 
 /// The words that say not production (`CLOUD_NON_PRODUCTION_WORDS`).
-const NON_PRODUCTION_WORDS: [&str; 37] = [
+const NON_PRODUCTION_WORDS: [&str; 39] = [
     "dev",
     "develop",
     "development",
@@ -813,6 +828,8 @@ const NON_PRODUCTION_WORDS: [&str; 37] = [
     "scratch",
     "temp",
     "ephemeral",
+    "review",
+    "training",
 ];
 
 /// The keys of a tag or a label that name an environment (`CLOUD_ENVIRONMENT_TAG_KEYS`).
@@ -855,15 +872,11 @@ fn does_label_say_production(name: &str) -> bool {
     if PRODUCTION_WORDS.contains(&whole.as_str()) {
         return true;
     }
-    !is_non_production(&whole)
+    !NON_PRODUCTION_WORDS.contains(&whole.as_str())
         && value
             .to_lowercase()
             .split(|c: char| !c.is_ascii_alphanumeric())
             .any(|word| PRODUCTION_WORDS.contains(&word))
-}
-
-fn is_non_production(word: &str) -> bool {
-    NON_PRODUCTION_WORDS.contains(&word) || matches!(word, "review" | "training")
 }
 
 /// The playbook actions that wait for a person's approval unless someone turns that off

@@ -170,7 +170,7 @@ async fn pg_mcp_backend_executes_crud_with_tenant_isolation_and_read_only_guards
         ..rw_ctx.clone()
     };
     let create_args: Map<String, Value> = json!({
-        "data": { "name": "Production", "color": "#ff0000" }
+        "data": { "name": "Payments", "color": "#ff0000" }
     })
     .as_object()
     .cloned()
@@ -188,7 +188,7 @@ async fn pg_mcp_backend_executes_crud_with_tenant_isolation_and_read_only_guards
         .as_str()
         .ok_or("created label missing _id")?
         .to_owned();
-    assert_eq!(created["name"], "Production");
+    assert_eq!(created["name"], "Payments");
 
     // 3. Get & List & Count in Project A
     let get_args: Map<String, Value> = json!({ "id": label_id })
@@ -198,7 +198,7 @@ async fn pg_mcp_backend_executes_crud_with_tenant_isolation_and_read_only_guards
     let fetched = backend
         .execute_tool(&catalog, get_label, &get_args, &rw_ctx)
         .await?;
-    assert_eq!(fetched["data"]["name"], "Production");
+    assert_eq!(fetched["data"]["name"], "Payments");
 
     let listed = backend
         .execute_tool(&catalog, list_labels, &Map::new(), &rw_ctx)
@@ -275,7 +275,7 @@ async fn pg_mcp_backend_executes_crud_with_tenant_isolation_and_read_only_guards
     // 5. Update label in Project A
     let update_args: Map<String, Value> = json!({
         "id": label_id,
-        "data": { "name": "Prod-US" }
+        "data": { "name": "Payments-US" }
     })
     .as_object()
     .cloned()
@@ -283,7 +283,7 @@ async fn pg_mcp_backend_executes_crud_with_tenant_isolation_and_read_only_guards
     let updated = backend
         .execute_tool(&catalog, update_label, &update_args, &rw_ctx)
         .await?;
-    assert_eq!(updated["name"], "Prod-US");
+    assert_eq!(updated["name"], "Payments-US");
 
     // 6. Delete label in Project A
     let deleted = backend
@@ -1568,6 +1568,26 @@ async fn seed_api_key(
     Ok(secret.to_string())
 }
 
+/// The MCP server on `pool`.
+fn mcp_server(pool: &PgPool) -> axum::Router {
+    let resolver: Arc<dyn AuthResolver> = Arc::new(PgAuthResolver::with_signing_key(
+        pool.clone(),
+        PgAuthSettings::default(),
+        "mcp-test-signing-key".to_owned(),
+    ));
+    let backend = PgMcpBackend::with_auth_resolver(test_pg_service(pool), Arc::clone(&resolver))
+        .with_dashboard_base_url("https://oneuptime.test/dashboard");
+    let config = McpOAuthConfig::new("https", "oneuptime.test", "mcp-test-signing-key");
+    let base = McpState::new(config, WritePolicy::default());
+    build_router(Arc::new(McpState::with_components(
+        Arc::clone(&base.catalog),
+        Arc::clone(&base.oauth),
+        WritePolicy::default(),
+        Arc::new(backend),
+        Arc::new(PgApiKeyVerifier::new(resolver)),
+    )))
+}
+
 /// What `key` is answered when it calls `tool` over `POST /mcp`.
 async fn call_tool(
     app: &axum::Router,
@@ -1649,23 +1669,7 @@ async fn pg_an_api_keys_labels_and_blocks_hold_over_mcp() -> TestResult {
     .execute(&pool)
     .await?;
 
-    let resolver: Arc<dyn AuthResolver> = Arc::new(PgAuthResolver::with_signing_key(
-        pool.clone(),
-        PgAuthSettings::default(),
-        "mcp-test-signing-key".to_owned(),
-    ));
-    let config = McpOAuthConfig::new("https", "oneuptime.test", "mcp-test-signing-key");
-    let base = McpState::new(config, WritePolicy::default());
-    let app = build_router(Arc::new(McpState::with_components(
-        Arc::clone(&base.catalog),
-        Arc::clone(&base.oauth),
-        WritePolicy::default(),
-        Arc::new(PgMcpBackend::with_auth_resolver(
-            test_pg_service(&pool),
-            Arc::clone(&resolver),
-        )),
-        Arc::new(PgApiKeyVerifier::new(resolver)),
-    )));
+    let app = mcp_server(&pool);
     let label = payments.to_string();
     let name_of = |policy: Uuid| {
         sqlx::query_scalar::<_, String>(r#"SELECT name FROM "OnCallDutyPolicy" WHERE _id = $1"#)
@@ -2155,5 +2159,156 @@ async fn pg_a_labelled_block_on_connecting_clients_refuses_too() -> TestResult {
         .await?
         .ok_or("no standing")?;
     assert!(access.is_project_member && !access.has_authorize_mcp_permission);
+    Ok(())
+}
+
+/// What OneUptime asks a person before in every mode, an agent is refused, with the page where
+/// the person makes it, and the record stays as it was. Every other write of it goes on.
+#[tokio::test]
+async fn pg_what_a_person_is_always_asked_is_refused_an_agent() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project, _, _) =
+        seed_project_and_user(&pool, "Asks First", "asks-first", "dev@asks.test").await?;
+    let [label, store, finding, host, setting] = std::array::from_fn(|_| Uuid::new_v4());
+    for (sql, id) in [
+        (
+            r##"INSERT INTO "Label" (_id, version, "projectId", name, slug, color)
+                VALUES ($1, 1, $2, 'Production', 'production', '#000000')"##,
+            label,
+        ),
+        (
+            r#"INSERT INTO "DataStore" (_id, version, "projectId", name, kind, "storeKey", "scanExclusions")
+               VALUES ($1, 1, $2, 'Orders', 'PostgreSQL', $1::text, '["public.logs.body"]')"#,
+            store,
+        ),
+        (
+            r#"INSERT INTO "Host" (_id, version, "projectId", name, slug, "hostIdentifier", "aiRemediationMode")
+               VALUES ($1, 1, $2, 'db-1', $1::text, 'db-1', 'RequireApproval')"#,
+            host,
+        ),
+        (
+            r#"INSERT INTO "DataSecuritySetting" (_id, version, "projectId") VALUES ($1, 1, $2)"#,
+            setting,
+        ),
+    ] {
+        sqlx::query(sql)
+            .bind(id)
+            .bind(project)
+            .execute(&pool)
+            .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "DataStoreFinding"
+             (_id, version, "projectId", "dataStoreId", "dataTypeId", "findingKey", location)
+           VALUES ($1, 1, $2, $3, 'email', $1::text, 'public.orders.email')"#,
+    )
+    .bind(finding)
+    .bind(project)
+    .bind(store)
+    .execute(&pool)
+    .await?;
+    let app = mcp_server(&pool);
+    let key = seed_api_key(&pool, project, &[("ProjectOwner", None, false)]).await?;
+    let update = |id: Uuid, data: Value| json!({ "id": id, "data": data });
+    let state = || async {
+        let state: (String, Value, String, bool, bool) = sqlx::query_as(
+            r#"SELECT (SELECT name FROM "Label" WHERE "deletedAt" IS NULL AND "projectId" = $1),
+                 (SELECT "scanExclusions"::jsonb FROM "DataStore" WHERE "projectId" = $1),
+                 (SELECT "aiRemediationMode" FROM "Host" WHERE "projectId" = $1),
+                 (SELECT "isSuppressed" FROM "DataStoreFinding" WHERE "projectId" = $1),
+                 (SELECT "isConfirmed" FROM "DataStoreFinding" WHERE "projectId" = $1)"#,
+        )
+        .bind(project)
+        .fetch_one(&pool)
+        .await?;
+        Ok::<_, sqlx::Error>(json!([state.0, state.1, state.2, state.3, state.4]))
+    };
+    let before = state().await?;
+    assert_eq!(
+        before,
+        json!([
+            "Production",
+            ["public.logs.body"],
+            "RequireApproval",
+            false,
+            false
+        ])
+    );
+
+    let more = json!({ "scanExclusions": ["public.logs.body", "public.orders.email"] });
+    let dashboard = format!("https://oneuptime.test/dashboard/{project}");
+    for (tool, arguments, page) in [
+        (
+            "update_label",
+            update(label, json!({ "name": "Old" })),
+            "settings/labels".to_owned(),
+        ),
+        (
+            "delete_label",
+            json!({ "id": label }),
+            "settings/labels".to_owned(),
+        ),
+        (
+            "update_data_store",
+            update(store, more),
+            format!("data-security/stores/{store}/settings"),
+        ),
+        (
+            "update_data_store_finding",
+            update(finding, json!({ "isSuppressed": true })),
+            format!("data-security/stores/{store}/inside"),
+        ),
+        (
+            "update_host",
+            update(host, json!({ "aiRemediationMode": "Automatic" })),
+            format!("host/{host}/ai/agent"),
+        ),
+    ] {
+        let refused = call_tool(&app, &key, tool, arguments).await?;
+        assert_eq!(refused["isError"], true, "{tool} {refused}");
+        let error = refused["structuredContent"]["error"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            error.starts_with("Not done: OneUptime asks a person before this, in every mode. "),
+            "{tool} {refused}"
+        );
+        assert!(
+            error.contains(&format!("on {dashboard}/{page}, with")),
+            "{error}"
+        );
+    }
+    assert_eq!(state().await?, before);
+
+    // Confirming a finding asks only where a Critical issue pages someone.
+    let confirm = || update(finding, json!({ "isConfirmed": true }));
+    sqlx::query(r#"UPDATE "DataSecuritySetting" SET "raiseAlertsForCriticalIssues" = true"#)
+        .execute(&pool)
+        .await?;
+    let refused = call_tool(&app, &key, "update_data_store_finding", confirm()).await?;
+    assert_eq!(refused["isError"], true, "{refused}");
+    sqlx::query(r#"UPDATE "DataSecuritySetting" SET "raiseAlertsForCriticalIssues" = false"#)
+        .execute(&pool)
+        .await?;
+
+    // The same records' other writes: what lets nothing go, and what asks for more care.
+    for (tool, arguments) in [
+        ("update_label", update(label, json!({ "name": "prod" }))),
+        (
+            "update_data_store",
+            update(store, json!({ "scanExclusions": [] })),
+        ),
+        (
+            "update_host",
+            update(host, json!({ "aiRemediationMode": "Disabled" })),
+        ),
+        ("update_data_store_finding", confirm()),
+    ] {
+        let done = call_tool(&app, &key, tool, arguments).await?;
+        assert_ne!(done["isError"], true, "{tool} {done}");
+    }
+    assert_eq!(state().await?, json!(["prod", [], "Disabled", false, true]));
     Ok(())
 }
