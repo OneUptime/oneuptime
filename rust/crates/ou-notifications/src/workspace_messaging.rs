@@ -4,9 +4,9 @@
 //!   and archiving across Slack, Microsoft Teams, Mattermost, and Matrix.
 //! - Live on-call policy run messages (`WorkspaceLiveMessage`) with coalesced refreshes.
 //! - Security playbook approval messages and refreshes.
-//! - On-call user group sync (`sync_workspace_user_group`), scheduled workspace summaries
-//!   (`send_workspace_notification_summary`), Microsoft Teams reaction-note sync
-//!   (`sync_microsoft_teams_reaction_notes`), and workspace app health checks.
+//! - Scheduled workspace summaries (`send_workspace_notification_summary`), Microsoft Teams
+//!   reaction-note sync (`sync_microsoft_teams_reaction_notes`), and workspace app health
+//!   checks. On-call user groups are kept in step by [`crate::workspace_user_groups`].
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
@@ -18,7 +18,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceAccount, WorkspaceChannelNameSource,
     WorkspaceChannelsCreated, WorkspaceEventType, WorkspaceInviteReason, WorkspaceMention,
-    WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessageOfMany, WorkspaceMessaging,
+    WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessagesOfMany, WorkspaceMessaging,
     WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel, WorkspaceType,
     WorkspaceUpdateKind,
 };
@@ -27,7 +27,6 @@ use ou_http_kit::{trusting_process_roots, SsrfPolicy};
 use ou_markdown::FeedMarkdown;
 use parking_lot::Mutex;
 use reqwest::Client;
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
@@ -49,6 +48,22 @@ use crate::playbook_approval::{
 };
 use crate::workspace_people::without_mentions;
 use crate::{mattermost_text, workspace_message_time, workspace_people};
+
+/// How many pages of a channel's messages are read at most.
+pub(crate) const MAX_CHANNEL_HISTORY_PAGES: usize = 10;
+
+/// One message of a Slack or Microsoft Teams channel (`WorkspaceChannelMessage`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelMessage {
+    /// What it says.
+    pub text: String,
+    /// The chat's id of its author.
+    pub user_id: Option<String>,
+    /// The chat's name of its author.
+    pub username: Option<String>,
+    /// When it was posted.
+    pub timestamp: DateTime<Utc>,
+}
 
 /// Decrypted workspace project authentication row loaded from `WorkspaceProjectAuthToken`.
 #[derive(Debug, Clone)]
@@ -1120,6 +1135,76 @@ impl LiveWorkspaceMessaging {
             }
         }
         (resolved, missing)
+    }
+
+    /// What was said in a record's channels since `oldest`, oldest first, at most `limit`
+    /// messages of each (`getWorkspaceMessagesForIncident`). `channels` is the record's
+    /// `postUpdatesToWorkspaceChannels`; one that cannot be read adds nothing.
+    pub async fn channel_messages(
+        &self,
+        project_id: &str,
+        channels: &Value,
+        limit: usize,
+        oldest: Option<DateTime<Utc>>,
+    ) -> Vec<ChannelMessage> {
+        let channels = parse_record_channels(Some(channels));
+        if channels.is_empty() {
+            return Vec::new();
+        }
+        let auths = self.load_project_workspace_auths(project_id).await;
+        let mut messages = Vec::new();
+        for channel in &channels {
+            let Some(auth) = auths
+                .iter()
+                .find(|auth| auth.workspace_type == channel.workspace_type)
+            else {
+                continue;
+            };
+            let read = match (channel.workspace_type, channel.team_id.as_deref()) {
+                (WorkspaceType::Slack, _) => self
+                    .slack
+                    .channel_messages(&auth.auth_token, &channel.id, limit, oldest)
+                    .await
+                    .map_err(|error| error.to_string()),
+                (WorkspaceType::MicrosoftTeams, Some(team_id)) => {
+                    let token = self.teams_graph_token(auth).await;
+                    self.teams
+                        .channel_messages(&token, team_id, &channel.id, limit, oldest)
+                        .await
+                        .map_err(|error| error.to_string())
+                }
+                _ => continue,
+            };
+            match read {
+                Ok(read) => messages.extend(read),
+                Err(error) => {
+                    tracing::error!(project_id, channel_id = %channel.id, "could not read a channel's messages: {error}");
+                }
+            }
+        }
+        messages.sort_by_key(|message| message.timestamp);
+        messages
+    }
+
+    /// The token Microsoft Graph is read with for a project's Microsoft Teams: one for its
+    /// tenant with the app's credentials, else the connection's own (`getValidAccessToken`).
+    async fn teams_graph_token(&self, auth: &DecryptedWorkspaceAuth) -> String {
+        let set = |name: &str| std::env::var(name).ok().filter(|s| !s.trim().is_empty());
+        let tenant_id = auth.workspace_project_id.trim();
+        if let (Some(client_id), Some(client_secret), false) = (
+            set("MICROSOFT_TEAMS_APP_CLIENT_ID"),
+            set("MICROSOFT_TEAMS_APP_CLIENT_SECRET"),
+            tenant_id.is_empty(),
+        ) {
+            if let Ok(token) = self
+                .teams
+                .get_graph_access_token(tenant_id, &client_id, &client_secret)
+                .await
+            {
+                return token;
+            }
+        }
+        auth.auth_token.clone()
     }
 
     /// The bot's token for a project's Microsoft Teams: one from Entra ID with
@@ -2987,10 +3072,10 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
         .await
     }
 
-    async fn post_messages_together(&self, messages: &[WorkspaceMessageOfMany]) {
+    async fn post_messages_together(&self, messages: &WorkspaceMessagesOfMany) {
         let mut grouped: BTreeMap<(String, String, Option<String>), Vec<&WorkspaceMessage>> =
             BTreeMap::new();
-        for item in messages {
+        for item in &messages.messages {
             let key = (
                 item.message.record.project_id.clone(),
                 item.say_together_as.clone(),
@@ -3651,132 +3736,6 @@ fn member_name(name: Option<&str>, email: Option<&str>) -> String {
 // Workspace Job Helpers (#14450 Findings 5, 6, 8)
 // ============================================================================
 
-/// Node's `WorkspaceUserGroup.syncState` shape (`#14450` Finding 5).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspaceUserGroupSyncState {
-    pub members: Vec<String>,
-    pub left_out: Vec<String>,
-    pub is_turned_off: bool,
-    pub problem: Option<String>,
-    pub synced_at: String,
-}
-
-/// Syncs one `WorkspaceUserGroup` row with its Slack user group (`#14450` Finding 5):
-/// resolves real on-call OneUptime user IDs, maps them to Slack user IDs via
-/// `WorkspaceUserAuthToken`, calls `usergroups.users.update` (or disables the group
-/// when no on-call Slack users exist), and writes Node's exact `syncState` shape.
-pub async fn sync_workspace_user_group(
-    pool: &PgPool,
-    service: &Arc<PgService>,
-    slack: &SlackClient,
-    group_id: &str,
-    on_call_user_ids: &[String],
-) -> Result<WorkspaceUserGroupSyncState, String> {
-    let gid = Uuid::try_parse(group_id).map_err(|e| e.to_string())?;
-    let row = sqlx::query(
-        r#"
-        SELECT "_id", "projectId", "workspaceType", "workspaceGroupId", "syncState"
-        FROM "WorkspaceUserGroup"
-        WHERE "_id" = $1 AND "deletedAt" IS NULL
-        "#,
-    )
-    .bind(gid)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| e.to_string())?
-    .ok_or_else(|| "WorkspaceUserGroup not found".to_owned())?;
-
-    let project_id = row.get::<Uuid, _>("projectId").to_string();
-    let workspace_type: String = row.get("workspaceType");
-    let workspace_group_id = row
-        .try_get::<Option<String>, _>("workspaceGroupId")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let prev_turned_off = row
-        .try_get::<Option<Value>, _>("syncState")
-        .ok()
-        .flatten()
-        .and_then(|v| v.get("isTurnedOff").and_then(Value::as_bool))
-        .unwrap_or(false);
-
-    let engine = LiveWorkspaceMessaging::new(pool.clone(), Arc::clone(service), "")
-        .with_slack_client(slack.clone());
-    let auths = engine.load_project_workspace_auths(&project_id).await;
-    let slack_auth = auths
-        .iter()
-        .find(|a| a.workspace_type == WorkspaceType::Slack);
-
-    let (resolved_ws_users, left_out) = engine
-        .resolve_workspace_user_ids(&project_id, WorkspaceType::Slack, on_call_user_ids)
-        .await;
-
-    let now = Utc::now();
-    let mut is_turned_off = false;
-    let mut problem: Option<String> = None;
-
-    if workspace_type != "Slack" {
-        problem = Some(format!(
-            "User group sync is only supported for Slack workspaces (got {workspace_type})."
-        ));
-    } else if workspace_group_id.trim().is_empty() {
-        problem = Some("Workspace group ID is missing.".to_owned());
-    } else if let Some(auth) = slack_auth {
-        if resolved_ws_users.is_empty() {
-            match slack
-                .usergroups_disable(&auth.auth_token, &workspace_group_id)
-                .await
-            {
-                Ok(_) => is_turned_off = true,
-                Err(e) => problem = Some(e.to_string()),
-            }
-        } else {
-            if prev_turned_off {
-                let _ = slack
-                    .usergroups_enable(&auth.auth_token, &workspace_group_id)
-                    .await;
-            }
-            if let Err(e) = slack
-                .usergroups_users_update(&auth.auth_token, &workspace_group_id, &resolved_ws_users)
-                .await
-            {
-                problem = Some(e.to_string());
-            }
-        }
-    } else {
-        problem = Some("Slack workspace is not connected for this project.".to_owned());
-    }
-
-    let state = WorkspaceUserGroupSyncState {
-        members: resolved_ws_users,
-        left_out,
-        is_turned_off,
-        problem,
-        synced_at: now.to_rfc3339(),
-    };
-    let next_sync_at = now + ChronoDuration::minutes(5);
-    sqlx::query(
-        r#"
-        UPDATE "WorkspaceUserGroup"
-        SET "syncState" = $2,
-            "syncedAt" = $3,
-            "nextSyncAt" = $4,
-            "updatedAt" = $3
-        WHERE "_id" = $1
-        "#,
-    )
-    .bind(gid)
-    .bind(serde_json::to_value(&state).unwrap_or(Value::Null))
-    .bind(now)
-    .bind(next_sync_at)
-    .execute(pool)
-    .await
-    .map_err(|e| e.to_string())?;
-
-    Ok(state)
-}
-
 /// Computes the next scheduled send time for a `WorkspaceNotificationSummary` from
 /// its `recurringInterval` JSON (e.g. `{"intervalType": "Day", "intervalCount": 1}`).
 pub fn compute_next_summary_send_at(
@@ -3794,13 +3753,14 @@ pub fn compute_next_summary_send_at(
         .and_then(|m| m.get("intervalCount").and_then(Value::as_i64))
         .unwrap_or(1)
         .max(1);
-    match interval_type.as_str() {
-        "minute" | "minutes" => now + ChronoDuration::minutes(count),
-        "hour" | "hours" => now + ChronoDuration::hours(count),
-        "week" | "weeks" => now + ChronoDuration::weeks(count),
-        "month" | "months" => now + ChronoDuration::days(30 * count),
-        _ => now + ChronoDuration::days(count),
-    }
+    let interval = match interval_type.as_str() {
+        "minute" | "minutes" => ChronoDuration::try_minutes(count),
+        "hour" | "hours" => ChronoDuration::try_hours(count),
+        "week" | "weeks" => ChronoDuration::try_weeks(count),
+        "month" | "months" => ChronoDuration::try_days(count.saturating_mul(30)),
+        _ => ChronoDuration::try_days(count),
+    };
+    ou_tz::later(now, interval)
 }
 
 /// Sends one `WorkspaceNotificationSummary` to its configured channels FIRST and only
@@ -3858,7 +3818,7 @@ pub async fn send_workspace_notification_summary(
         .ok()
         .flatten();
 
-    let since = Utc::now() - ChronoDuration::days(i64::from(days));
+    let since = ou_tz::earlier(Utc::now(), ChronoDuration::try_days(i64::from(days)));
     let incident_count: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "Incident" WHERE "projectId" = $1 AND "createdAt" >= $2 AND "deletedAt" IS NULL"#,
     )

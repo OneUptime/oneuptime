@@ -116,12 +116,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIAgent:SyncPullRequestStates",
         14464,
-        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea; Node also started a repair of failing CI, kept the repository's lessons from a merged or closed one, and set the production check a merged fix is watched with.",
-    ),
-    partial(
-        "AIAgent:UpdateConnectionStatus",
-        14464,
-        "Flips agents connected or disconnected, but tells no owner, and does not allow for gaps in receiving as Node did.",
+        "Reads each open AI pull request's state and CI from GitHub, GitLab, Forgejo or Gitea, and repairs failing CI; Node also kept the repository's lessons from a merged or closed one, and set the production check a merged fix is watched with.",
     ),
     not_run(
         "AIAgent:VerifyFixesInProduction",
@@ -129,39 +124,14 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Checked merged fixes against production telemetry and marked them verified, regressed or unverifiable; nothing here checks them.",
     ),
     partial(
-        "AIChat:InvestigateAfterDailyLimitReset",
-        14466,
-        "Queues the open records the daily limit skipped, asking today's budget and limit first; Node ran each through the new-record checks again (rules, severity floor, monitor cooldown) and left a lane's records waiting while its own token limit stopped it.",
-    ),
-    partial(
-        "AIChat:InvestigateAfterRuleWait",
-        14466,
-        "Ends due rule waits and queues the run on the project switches and today's budget and limit; Node also re-checked the rule and severity and kept the rule's wait and LLM provider.",
-    ),
-    partial(
-        "AIChat:ProcessQueuedInvestigations",
-        14466,
-        "Expires and re-sends queued investigations, but writes its own decision instead of handing expired ones to the auto-remediation rules as Node did.",
-    ),
-    partial(
-        "AIChat:TimeoutStuckRuns",
-        14466,
-        "Handles stuck chat and investigation runs, but allows three attempts, never requeues remediation and security runs, and hands nothing to remediation.",
-    ),
-    partial(
         "AIInsight:ScanForInsights",
         14466,
-        "Files new and rising exceptions and error log spikes only; Node also ran about 20 other detectors over traces, metrics, logs, profiles, RUM, deploys, feature flags and LLM data, and triaged, ranked and correlated what it filed.",
+        "Files new and rising exceptions and error log spikes only; Node also ran about 20 other detectors over traces, metrics, logs, profiles, RUM, deploys, feature flags and LLM data, opened a fix's pull request for a fault in the code, and ranked and correlated what it filed.",
     ),
     partial(
         "AlertOwner:SendUnresolvedReminderNotification",
         14513,
         "Reminds the owners and the alert's channels; moving a reminder on starts none of the workflows that watch it.",
-    ),
-    partial(
-        "AutoRemediation:SettleStrandedSuggestions",
-        14507,
-        "Settles stranded suggestions with a generic reason and posts no incident or alert feed item as Node did.",
     ),
     partial(
         "AutoRemediation:VerifyRemediations",
@@ -361,12 +331,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "DetectionRules:EvaluateDetectionRules",
         14511,
-        "Evaluates single Sigma rules as Node did, but not correlation rules, which fail saying so; its alerts and incidents are not linked to the records their entities name, and its new cases are neither screened by automatic response policies nor triaged by OneUptime AI.",
+        "Its alerts and incidents are not linked to the records their entities name, and its new cases are neither screened by automatic response policies nor triaged by OneUptime AI.",
     ),
-    not_run(
+    partial(
         "DetectionRules:EvaluateRealTime",
         14511,
-        "Evaluated real-time rules for each write as ingest queued them; nothing here queues or reads Node's payload.",
+        "Has EvaluateDetectionRules's gaps: the records its alerts and incidents name, automatic response policies and AI triage.",
     ),
     partial(
         "DeviceManagementConnection:Read",
@@ -385,18 +355,13 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     ),
     partial(
         "InstanceHealth:RecordFindings",
-        14399,
+        14998,
         "Records what this release's checks of OneUptime Health find; Node also kept the answer for the Admin Dashboard to serve and wrote the upgrade reports, and its checks found more.",
     ),
     partial(
         "InstanceHealth:WeeklyHealthDigest",
-        14399,
+        14998,
         "Emails the week's findings, scores and a newer release when there is something to say; Node also said what runs out within 30 days at its rate.",
-    ),
-    not_run(
-        "Kubernetes:RefreshComplianceSummaries",
-        14503,
-        "Worked out each due cluster's compliance summary; the job here stamped it refreshed without working anything out.",
     ),
     partial(
         "Llm:EvaluateLlmCostBudgets",
@@ -412,16 +377,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "LlmObservability:PullDueConnections",
         14466,
         "Reads no LLM provider: each due connection records a failed read saying the provider cannot be read here, where Node pulled its usage.",
-    ),
-    not_run(
-        "Marketplace:ReportUsage",
-        14512,
-        "Reported each marketplace-billed project's usage to AWS, Azure or Google Cloud; no marketplace is connected here.",
-    ),
-    not_run(
-        "Marketplace:SyncPurchases",
-        14512,
-        "Read each live marketplace purchase back and ended or resumed it; no marketplace is connected here.",
     ),
     not_run(
         "Marketplace:VercelBilling",
@@ -514,11 +469,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Told probe owners, or else project owners, about custom probes a major release behind; the job here only counted probes.",
     ),
     partial(
-        "ScheduledMaintenance:RefreshExternalCalendars",
-        14514,
-        "Stores each calendar event once; Node expanded repeating events and exceptions from 90 days back to 365 ahead, keeping the 2000 nearest now.",
-    ),
-    partial(
         "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
         14513,
         "Reminds the owners and the event's channels; moving a reminder on starts none of the workflows that watch it.",
@@ -608,30 +558,30 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14511,
         "Blanks a user in the security events only; Node also rewrote the vault token and the user's alerts, incidents, fingerprints and threat-intel stamps.",
     ),
-    not_run(
+    partial(
         "SecurityEvents:ForwardSecurityEvents",
         14511,
-        "Sent security events to Splunk HEC, Elastic, Sentinel and Google SecOps, each with its own sign-in; the job here posted a shape none of them takes.",
+        "Sends security events to Splunk, Microsoft Sentinel and Elastic Security as Node did, but not to Google SecOps: a destination of it says so and keeps its place.",
     ),
     partial(
         "SecurityEvents:PollSecurityEventConnections",
         14511,
-        "Polls Okta and CrowdStrike Falcon only; a poll of Microsoft Entra ID, Defender XDR or Sentinel, Splunk, Elastic Security, AWS Security Hub, Google Workspace, Google SecOps or Cloudflare fails saying it is not read here yet and keeps its place, and the alerts CrowdSec and NeuVector send (never polled, as in Node) are stored without their connection, again when sent again, opening no case and telling no ban of the project's own addresses.",
+        "Polls Okta, CrowdStrike Falcon, Microsoft Defender XDR, Microsoft Sentinel, Microsoft Entra ID (with the Microsoft 365 audit log), Splunk Enterprise Security and Elastic Security only; a poll of AWS Security Hub, Google Workspace, Google SecOps or Cloudflare fails saying it is not read here yet and keeps its place, and the alerts CrowdSec and NeuVector send (never polled, as in Node) are stored without their connection, again when sent again, opening no case and telling no ban of the project's own addresses.",
     ),
     partial(
         "SecurityEvents:RunSecurityEventConnection",
         14511,
-        "Runs a test, preview, import or poll of an Okta or CrowdStrike Falcon connection only; one of any other product, a CrowdSec or NeuVector test included, fails saying so, and what it stores is neither stamped with threat intel nor screened by the real-time rules.",
+        "Runs a test, preview, import or poll of an Okta, CrowdStrike Falcon, Microsoft Defender XDR, Microsoft Sentinel, Microsoft Entra ID, Splunk Enterprise Security or Elastic Security connection only; one of any other product, a CrowdSec or NeuVector test included, fails saying so, and what it stores is neither stamped with threat intel nor screened by the real-time rules.",
     ),
     partial(
         "SecurityEvents:ScanLogsForSecurityEvents",
         14511,
-        "Reads SSH, sudo, Kubernetes audit, CloudTrail, CEF, LEEF, Palo Alto, FortiGate, Cisco ASA and web attack lines with Node's cursor, but not Windows, Google Cloud, Azure or OpenStack lines, and does not follow a line into its traced request, name what a scrub rule hid, stamp threat intel, store once what another way reads, or screen the real-time rules.",
+        "Reads SSH, sudo, Kubernetes audit, CloudTrail, CEF, LEEF, Palo Alto, FortiGate, Cisco ASA and web attack lines with Node's cursor, but not Windows, Google Cloud, Azure or OpenStack lines, and does not follow a line into its traced request, name what a scrub rule hid, trust the project's own load balancers, stamp threat intel, or store once what another way reads.",
     ),
-    not_run(
+    partial(
         "SecurityEvents:ScanTelemetryForSecurityEvents",
         14511,
-        "Read traces, network flows, audit logs, RUM and cloud audit by each source's kind; the job here scanned spans once per source and marked kinds it never read.",
+        "Reads traces, network flows, the audit log and session replay with Node's cursors, but not traffic with addresses a threat intel feed knows, and does not stamp threat intel, follow a request into its trace, name what a scrub rule hid or trust the project's own load balancers; cloud audit logs are not read for security events.",
     ),
     not_run(
         "SecurityHunts:RunScheduledHunts",
@@ -660,28 +610,23 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     ),
     partial(
         "ServerAlerts:Standby",
-        14399,
+        14998,
         "Runs Tell master admins in place when it has not run for seven minutes, and so tells only what that job tells here.",
     ),
     partial(
         "ServerAlerts:TellMasterAdmins",
-        14399,
+        14998,
         "Tells master admins and each alert destination when the server's email, SMS, calls or push, its global probes, its background work, PostgreSQL's connections or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of WhatsApp, Telegram, the custom channels, the Slack and Teams apps, global probes behind or stopped, global Runners, App replicas refusing probe work, Valkey, ClickHouse's insert backpressure and backups.",
     ),
     partial(
         "ServerSending:CheckServerCredentials",
-        14399,
+        14998,
         "Checks the Twilio, Telegram and WhatsApp credentials only, every run; Node also checked each email provider, when due, and kept the results apart from sends.",
-    ),
-    partial(
-        "SignInSettingsCleared:SendEmail",
-        14752,
-        "Sends Node's email to each person whose sign-in settings were cleared, but writes when they were cleared the English way for every reader, where Node wrote it in the reader's language.",
     ),
     partial(
         "Slo:EvaluateSlos",
         14514,
-        "Raises its rules' and tiers' alerts and incidents by a plain insert - without their owners, labels, remediation notes, privacy, root cause or the SLO as their resource, in its own words rather than the rules' templates. A request SLO's filter takes attributes only, never a span's name, and one it cannot read is not refused; it counts at most 200,000 requests of each stretch of time it reads, and does not start its count again when its services, latency threshold, filter or metric change.",
+        "A Metric SLO counts its metric's points read into memory - at most 200,000 of each stretch of time it reads, and of every service of the project - rather than each series' increases for its own services in ClickHouse, and when it counts nothing does not say that its metric is a gauge or of the other kind.",
     ),
     partial(
         "TelemetryEntity:ComputeServiceDependencies",
@@ -709,11 +654,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Polled TAXII with sign-in, cursor and pages, plain lists, Google SecOps and CrowdSec; the job here wrote indicator types Node never reads and duplicated indicators.",
     ),
     partial(
-        "ToolImport:RunToolImport",
-        14473,
-        "Reads PagerDuty and Opsgenie only; Node also read incident.io, Splunk On-Call, Grafana OnCall, UptimeRobot, Atlassian Statuspage, Better Stack, Pingdom, StatusCake and Uptime Kuma files.",
-    ),
-    partial(
         "UserOnCallLogTimeline:SettleStuckNotifications",
         14513,
         "Settles stuck notifications and tells the record's feed and the run's message; Node also moved the run on at once when a whole level went undelivered.",
@@ -732,11 +672,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "WorkspaceNotificationSummary:SendSummary",
         14510,
         "Posts a count of incidents and alerts; Node built the summary its type, items and filters asked for, on its schedule, to Slack and Teams channels.",
-    ),
-    partial(
-        "WorkspaceUserGroup:SyncUserGroups",
-        14510,
-        "Syncs Slack user groups only; Teams tags are not synced, empty groups are not deleted, and its sync state is not in Node's shape.",
     ),
     partial(
         "XcpNg:WarnExpiringApiTokens",

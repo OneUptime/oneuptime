@@ -7,8 +7,10 @@ members = [
     "crates/ou-schema-ir",
     "crates/ou-crypto",
     "crates/ou-i18n",
+    "crates/ou-ical",
     "crates/ou-geoip",
     "crates/ou-tz",
+    "crates/ou-network-events",
     "crates/ou-http-kit",
     "crates/ou-auth",
     "crates/ou-billing",
@@ -26,6 +28,7 @@ members = [
     "crates/ou-probe",
     "crates/ou-security",
     "crates/ou-security-connectors",
+    "crates/ou-security-rules",
     "crates/ou-realtime",
     "crates/ou-kubernetes",
     "crates/ou-telemetry",
@@ -185,6 +188,7 @@ ou-db-pg = { version = "18.8.0", path = "crates/ou-db-pg" }
 ou-home = { version = "18.8.0", path = "crates/ou-home" }
 ou-http-kit = { version = "18.8.0", path = "crates/ou-http-kit" }
 ou-i18n = { version = "18.8.0", path = "crates/ou-i18n" }
+ou-ical = { version = "18.8.0", path = "crates/ou-ical" }
 ou-ingress = { version = "18.8.0", path = "crates/ou-ingress" }
 ou-jobs = { version = "18.8.0", path = "crates/ou-jobs" }
 ou-kubectl-policy = { version = "18.8.0", path = "crates/ou-kubectl-policy" }
@@ -201,10 +205,12 @@ ou-sandbox = { version = "18.8.0", path = "crates/ou-sandbox" }
 ou-schema-ir = { version = "18.8.0", path = "crates/ou-schema-ir" }
 ou-security = { version = "18.8.0", path = "crates/ou-security" }
 ou-security-connectors = { version = "18.8.0", path = "crates/ou-security-connectors" }
+ou-security-rules = { version = "18.8.0", path = "crates/ou-security-rules" }
 ou-setup = { version = "18.8.0", path = "crates/ou-setup" }
 ou-telemetry = { version = "18.8.0", path = "crates/ou-telemetry" }
 ou-testkit = { version = "18.8.0", path = "crates/ou-testkit" }
 ou-tz = { version = "18.8.0", path = "crates/ou-tz" }
+ou-network-events = { version = "18.8.0", path = "crates/ou-network-events" }
 ou-wire = { version = "18.8.0", path = "crates/ou-wire" }
 
 [profile.dev]

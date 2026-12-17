@@ -92,14 +92,26 @@ impl From<HttpError> for ReadError {
 }
 
 /// One GET (`ToolImportHttpRequest`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HttpRequest {
     /// The whole URL.
     pub url: String,
-    /// Its headers.
+    /// Its headers: the person's key among them.
     pub headers: Vec<(String, String)>,
     /// How long it may take.
     pub timeout_ms: u64,
+}
+
+/// The request without its headers' values: one of them carries the key.
+impl fmt::Debug for HttpRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<&str> = self.headers.iter().map(|(name, _)| name.as_str()).collect();
+        f.debug_struct("HttpRequest")
+            .field("url", &self.url)
+            .field("headers", &names)
+            .field("timeout_ms", &self.timeout_ms)
+            .finish()
+    }
 }
 
 /// The answer to it (`ToolImportHttpResponse`).
@@ -602,7 +614,8 @@ pub fn clean_message(text: &str, secrets: &[String]) -> String {
 // Transports.
 // ---------------------------------------------------------------------------
 
-fn header_map(headers: &[(String, String)]) -> HeaderMap {
+/// A request's headers, as the pinned client sends them.
+pub(crate) fn header_map(headers: &[(String, String)]) -> HeaderMap {
     let mut map = HeaderMap::new();
     for (name, value) in headers {
         if let (Ok(name), Ok(value)) = (
@@ -621,7 +634,8 @@ fn header_map(headers: &[(String, String)]) -> HeaderMap {
     map
 }
 
-fn response_of(response: ou_http_kit::client::BoundedResponse) -> HttpResponse {
+/// The answer as a transport hands it back.
+pub(crate) fn response_of(response: ou_http_kit::client::BoundedResponse) -> HttpResponse {
     let mut headers = HashMap::new();
     for (name, value) in &response.headers {
         if let Ok(value) = value.to_str() {
@@ -660,7 +674,8 @@ async fn resolve(url: &Url) -> Result<Vec<IpAddr>, String> {
     Ok(ips)
 }
 
-fn one_try(timeout_ms: u64) -> RetryConfig {
+/// One try of a request: the client decides about trying again.
+pub(crate) fn one_try(timeout_ms: u64) -> RetryConfig {
     RetryConfig {
         max_attempts: 1,
         base_delay: Duration::from_millis(0),
@@ -909,6 +924,18 @@ mod tests {
             "PagerDuty did not accept the API key (Bad key [REDACTED])."
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_request_written_out_for_a_log_names_its_headers_and_never_the_key() {
+        let request = HttpRequest {
+            url: "https://api.pagerduty.com/users".into(),
+            headers: vec![("Authorization".into(), "Token token=secret-key".into())],
+            timeout_ms: 30_000,
+        };
+        let written = format!("{request:?}");
+        assert!(written.contains("Authorization"), "{written}");
+        assert!(!written.contains("secret-key"), "{written}");
     }
 
     #[tokio::test]

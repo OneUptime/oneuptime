@@ -16,12 +16,13 @@ use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::workspace_messaging::{
     ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelsCreated,
-    WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageOfMany,
+    WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessagesOfMany,
     WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
     WorkspaceUpdateKind,
 };
 use ou_db_pg::{
-    find_table, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
+    find_table, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig,
+    SqlxPgExecutor, UpdateBy,
 };
 use ou_domain_platform::security_case_notifications::{
     EVENT_SECURITY_CASE_ASSIGNED, EVENT_SECURITY_CASE_OPENED, SECURITY_CASE_NOTIFICATION_JOB,
@@ -135,7 +136,7 @@ impl WorkspaceMessaging for Channels {
         Vec::new()
     }
 
-    async fn post_messages_together(&self, _messages: &[WorkspaceMessageOfMany]) {}
+    async fn post_messages_together(&self, _messages: &WorkspaceMessagesOfMany) {}
 
     async fn invite_users(
         &self,
@@ -630,6 +631,58 @@ fn to(names: &[&str]) -> Vec<String> {
 // ---------------------------------------------------------------------------------------
 // A case at somebody's priority
 // ---------------------------------------------------------------------------------------
+
+/// What the case's hook keeps between its stages is its own: a change whose own misc data carries
+/// the hook's key changes what its data names, and nothing else.
+#[tokio::test]
+async fn a_case_s_stamps_come_from_its_hook_never_the_request() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(&pool).await?;
+    let case = w
+        .open(
+            Some(w.ana),
+            json!({"title": "Brute force", "securityCasePriorityId": w.high.to_string()}),
+        )
+        .await?;
+    let description: Option<String> =
+        sqlx::query_scalar(r#"SELECT "description" FROM "SecurityCase" WHERE "_id" = $1"#)
+            .bind(case)
+            .fetch_one(&pool)
+            .await?;
+
+    // Ana renames it, with the case hook's key in the write's misc data.
+    let mut renamed = UpdateBy::by_id(
+        case,
+        json!({"title": "Brute force from one address"})
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        w.props(w.ana).await?,
+    );
+    renamed.misc_data_props = json!({
+        "__ou_security_case_stamps": {"closedAt": "2001-01-01T00:00:00.000Z", "description": "Planted"}
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default();
+    assert_eq!(
+        w.service
+            .update_by(find_table("SecurityCase").ok_or("SecurityCase")?, renamed)
+            .await?,
+        1
+    );
+    let (title, description_after): (String, Option<String>) =
+        sqlx::query_as(r#"SELECT "title", "description" FROM "SecurityCase" WHERE "_id" = $1"#)
+            .bind(case)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        (title.as_str(), description_after),
+        ("Brute force from one address", description)
+    );
+    assert_eq!(w.at(case, "closedAt").await?, None);
+    Ok(())
+}
 
 #[tokio::test]
 async fn a_new_case_is_told_to_whoever_its_priority_reaches_once_and_a_rise_to_the_rest(

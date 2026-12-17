@@ -148,6 +148,37 @@ const RUN_HERE: &[&str] = &[
     "record_deployment",
     "search_docs",
     "read_docs",
+    "lookup_context",
+    "get_trace",
+    "query_traces",
+    "search_logs",
+    "log_histogram",
+    "query_metrics",
+    "baseline_anomaly",
+    "top_exceptions",
+    "get_profile_hotspots",
+    "compare_profiles",
+    "get_profile_function",
+    "recent_changes",
+    "query_incidents",
+    "search_incidents",
+    "get_incident_timeline",
+    "query_alerts",
+    "search_alerts",
+    "get_alert_timeline",
+    "query_monitors",
+    "query_slos",
+    "query_on_call_policies",
+    "get_on_call_status",
+    "query_on_call_pages",
+    "query_runbooks",
+    "query_rum_applications",
+    "query_rum_web_vitals",
+    "query_telemetry_resources",
+    "query_resource_telemetry",
+    "query_containers",
+    "search_security_events",
+    "security_event_summary",
 ];
 
 fn every_listing(catalog: &McpCatalog, policy: WritePolicy) -> Vec<(String, Vec<String>)> {
@@ -265,6 +296,76 @@ const NODE_TELEMETRY_TOOLS: &[&str] = &[
     "list_threat_intel_indicators",
     "count_threat_intel_indicators",
 ];
+
+/// OneUptime AI's read-only tools are offered as Node offered them: to a read-only connection, in
+/// the toolsets of what they read, and the ones an agent starts with in the core toolset.
+#[test]
+fn the_investigating_tools_are_offered_read_only_and_in_nodes_toolsets() -> TestResult {
+    let catalog = McpCatalog::build_from_schema_ir();
+    let read_only = WritePolicy {
+        read_only: true,
+        ..WritePolicy::default()
+    };
+    let core = [
+        "get_trace",
+        "log_histogram",
+        "top_exceptions",
+        "baseline_anomaly",
+        "get_profile_hotspots",
+        "recent_changes",
+    ];
+    for (name, toolsets) in [
+        ("lookup_context", &["telemetry"][..]),
+        ("get_trace", &["telemetry"]),
+        ("query_traces", &["telemetry"]),
+        ("search_logs", &["telemetry"]),
+        ("log_histogram", &["telemetry"]),
+        ("query_metrics", &["telemetry"]),
+        ("baseline_anomaly", &["telemetry"]),
+        ("top_exceptions", &["telemetry"]),
+        ("get_profile_hotspots", &["telemetry"]),
+        ("compare_profiles", &["telemetry"]),
+        ("get_profile_function", &["telemetry"]),
+        ("recent_changes", &["telemetry"]),
+        ("query_incidents", &["incidents"]),
+        ("search_incidents", &["incidents"]),
+        ("get_incident_timeline", &["incidents"]),
+        ("query_alerts", &["alerts"]),
+        ("search_alerts", &["alerts"]),
+        ("get_alert_timeline", &["alerts"]),
+        ("query_monitors", &["monitors"]),
+        ("query_slos", &["slos"]),
+        ("query_on_call_policies", &["on-call"]),
+        ("get_on_call_status", &["on-call"]),
+        ("query_on_call_pages", &["on-call"]),
+        ("query_runbooks", &["workflows"]),
+        ("query_rum_applications", &["telemetry"]),
+        ("query_rum_web_vitals", &["telemetry"]),
+        ("query_telemetry_resources", &["infrastructure"]),
+        ("query_resource_telemetry", &["telemetry", "infrastructure"]),
+        ("query_containers", &["infrastructure"]),
+        ("search_security_events", &["security"]),
+        ("security_event_summary", &["security"]),
+    ] {
+        let tool = catalog.find_tool(name).ok_or(name)?;
+        assert!(!tool.is_mutating(), "{name}");
+        assert!(tool.annotations.read_only_hint, "{name}");
+        let mut listed_in: Vec<&str> = Vec::new();
+        for toolset in AVAILABLE_TOOLSETS {
+            let listed = catalog.list_tools(Some(&[*toolset]), read_only);
+            if listed.iter().any(|tool| tool.name == name) {
+                listed_in.push(toolset);
+            }
+        }
+        let mut wanted = vec!["all", "sre"];
+        wanted.extend(toolsets);
+        wanted.extend(core.contains(&name).then_some("core"));
+        wanted.sort_unstable();
+        listed_in.sort_unstable();
+        assert_eq!(listed_in, wanted, "{name}");
+    }
+    Ok(())
+}
 
 #[test]
 fn the_telemetry_tools_are_offered_read_only_and_in_nodes_toolsets() -> TestResult {

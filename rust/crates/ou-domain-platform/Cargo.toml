@@ -43,6 +43,7 @@ ou-sandbox.workspace = true
 ou-schema-ir.workspace = true
 ou-security.workspace = true
 ou-security-connectors.workspace = true
+ou-security-rules.workspace = true
 ou-telemetry.workspace = true
 ou-testkit = { workspace = true, optional = true }
 ou-tz.workspace = true
@@ -51,6 +52,7 @@ ou-workers = { version = "18.8.0", path = "../ou-workers" }
 parking_lot.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true
+regex-automata.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -75,5 +77,8 @@ ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
 ou-domain-platform = { path = ".", features = ["testing"] }
 ou-security-connectors = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
 tower.workspace = true
 tracing-subscriber.workspace = true

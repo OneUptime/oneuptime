@@ -9,7 +9,9 @@ use ou_markdown::FeedMarkdown;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use crate::daily_limits::to_en_us;
 use crate::toolbox::build_all_tool_metadata;
+use crate::usage::AutonomousBudgetStatus;
 
 /// The most of a run's events the card reads (`InvestigationPanelRead.MAX_EVENTS`).
 pub const MAX_INVESTIGATION_EVENTS: usize = 500;
@@ -788,16 +790,79 @@ pub enum ReasonSource {
     CurrentConfiguration,
 }
 
+/// What a reason names when it is known (`InvestigationGateDetails`, and the lane's token
+/// limit as it was read).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NotStartedDetails {
+    /// The record's severity.
+    pub severity_name: Option<String>,
+    /// The minimum severity it did not meet.
+    pub minimum_severity_name: Option<String>,
+    /// The re-investigation cooldown, in minutes.
+    pub cooldown_window_minutes: Option<i64>,
+    /// How many rules that investigate were checked.
+    pub rules_checked: Option<usize>,
+    /// The wait an AI rule made the record keep before this was decided, in minutes.
+    pub wait_minutes: Option<i64>,
+    /// The lane's daily token limit, and today's use of it.
+    pub budget: Option<AutonomousBudgetStatus>,
+}
+
+impl NotStartedDetails {
+    /// The facts the Dashboard words itself, in the reader's language (`getFacts`).
+    fn facts(&self) -> Map<String, Value> {
+        let mut facts = Map::new();
+        for (name, value) in [
+            ("severityName", &self.severity_name),
+            ("minimumSeverityName", &self.minimum_severity_name),
+        ] {
+            if let Some(value) = value.as_deref().filter(|value| !value.trim().is_empty()) {
+                facts.insert(name.to_string(), json!(value));
+            }
+        }
+        if let Some(minutes) = self.cooldown_window_minutes.filter(|minutes| *minutes >= 0) {
+            facts.insert("cooldownWindowMinutes".to_string(), json!(minutes));
+        }
+        // A limit below 0 pauses the work as 0 does.
+        if let Some(limit) = self
+            .budget
+            .as_ref()
+            .and_then(|budget| budget.limit_in_tokens)
+        {
+            facts.insert("dailyTokenLimit".to_string(), json!(limit.max(0)));
+        }
+        facts
+    }
+}
+
 /// Why an investigation did not start, as the card is sent it
-/// (`InvestigationEligibility.buildReason`, without the facts a reason names when they are
-/// known: a severity's or rule's name, a cooldown, a token limit's numbers, a wait).
+/// (`InvestigationEligibility.buildReason`).
 pub fn not_started_reason(
     code: &str,
     kind: &str,
     source: ReasonSource,
     evaluated_at: DateTime<Utc>,
+    details: &NotStartedDetails,
 ) -> Value {
     let recorded = source == ReasonSource::Recorded;
+    let wait_minutes = details.wait_minutes.filter(|minutes| *minutes > 0);
+    let after_wait = wait_minutes.filter(|_| recorded);
+    // " 10 minutes", " 1 minute", or nothing without a wait.
+    let wait_duration = match wait_minutes {
+        Some(1) => " 1 minute".to_string(),
+        Some(minutes) => format!(" {minutes} minutes"),
+        None => String::new(),
+    };
+    let limit_in_tokens = details
+        .budget
+        .as_ref()
+        .and_then(|budget| budget.limit_in_tokens);
+    // A limit of 0 or below pauses the work.
+    let is_paused = limit_in_tokens.is_some_and(|limit| limit <= 0);
+    let checked_when = match after_wait {
+        Some(_) => "as its wait ended",
+        None => "at creation",
+    };
     let ai_settings_page = if kind == "alert" {
         "Alerts → AI → Settings"
     } else {
@@ -814,9 +879,18 @@ pub fn not_started_reason(
         "Daily {} AI Token Limit",
         if kind == "alert" { "Alert" } else { "Incident" }
     );
-    let at_decision = "at creation";
-    let when_decided = format!("when this {kind} was created");
-    let when_decided_at_start = format!("When this {kind} was created");
+    let (at_decision, when_decided) = match after_wait {
+        Some(minutes) => (
+            "when the wait ended",
+            format!("when this {kind}'s {minutes}-minute wait ended"),
+        ),
+        None => ("at creation", format!("when this {kind} was created")),
+    };
+    let when_decided_at_start = format!("W{}", when_decided.trim_start_matches('w'));
+    let cooldown_window = match details.cooldown_window_minutes {
+        Some(minutes) => format!("{minutes}-minute"),
+        None => "configured".to_string(),
+    };
     let pick = |recorded_text: String, current_text: String| {
         if recorded {
             recorded_text
@@ -892,9 +966,19 @@ pub fn not_started_reason(
                 "Severity is currently below the minimum for AI investigation".to_string(),
             ),
             format!(
-                "{} severity {} the minimum severity for AI investigation.",
+                "{}{} severity {} the minimum severity for AI investigation{}.",
                 pick(format!("{when_decided_at_start}, its"), format!("This {kind}'s")),
+                details
+                    .severity_name
+                    .as_ref()
+                    .map(|name| format!(" {name}"))
+                    .unwrap_or_default(),
                 pick("did not meet".to_string(), "does not meet".to_string()),
+                details
+                    .minimum_severity_name
+                    .as_ref()
+                    .map(|name| format!(" ({name})"))
+                    .unwrap_or_default(),
             ),
             format!("Review the minimum severity for AI investigation under {more_settings}. Changes apply to new records and do not retry this record."),
         ),
@@ -904,8 +988,8 @@ pub fn not_started_reason(
                 "A monitor is currently within its re-investigation cooldown".to_string(),
             ),
             pick(
-                format!("Another {kind} investigation was already queued or started for an affected monitor within the configured re-investigation cooldown. This repeat {kind} did not start another investigation."),
-                format!("An investigation for an affected monitor was queued or started within the current configured re-investigation cooldown, which prevents another automatic {kind} investigation right now."),
+                format!("Another {kind} investigation was already queued or started for an affected monitor within the {cooldown_window} re-investigation cooldown. This repeat {kind} did not start another investigation."),
+                format!("An investigation for an affected monitor was queued or started within the current {cooldown_window} re-investigation cooldown, which prevents another automatic {kind} investigation right now."),
             ),
             format!("Review recent investigations for the affected monitor, or shorten or clear the re-investigation cooldown under {more_settings} for new records. An earlier run may still be queued, running, or may have failed."),
         ),
@@ -914,14 +998,29 @@ pub fn not_started_reason(
                 format!("This {kind} was outside the AI rules that investigate {at_decision}"),
                 format!("This {kind} is currently outside the AI rules that investigate"),
             ),
-            format!(
-                "{} {} none of them. Only the {kind}s that match one are investigated automatically.",
-                pick(
-                    format!("When this {kind} was created, AI rules that investigate were set up for {kind}s, and it"),
-                    format!("AI rules that investigate are set up for {kind}s, and this {kind}"),
+            match (after_wait, details.rules_checked) {
+                (Some(_), checked) => format!(
+                    "An AI rule made OneUptime AI wait{wait_duration} before investigating this {kind}, and when the wait ended it matched none of {} any more: the {kind} or the rules had changed. Only the {kind}s that match one are investigated automatically.",
+                    match checked.filter(|checked| *checked > 0) {
+                        Some(1) => "the 1 AI rule that investigates".to_string(),
+                        Some(checked) => format!("the {checked} AI rules that investigate"),
+                        None => "the AI rules that investigate".to_string(),
+                    }
                 ),
-                pick("matched".to_string(), "matches".to_string()),
-            ),
+                (None, checked) => format!(
+                    "{} {} none of {}. Only the {kind}s that match one are investigated automatically.",
+                    pick(
+                        format!("When this {kind} was created, AI rules that investigate were set up for {kind}s, and it"),
+                        format!("AI rules that investigate are set up for {kind}s, and this {kind}"),
+                    ),
+                    pick("matched".to_string(), "matches".to_string()),
+                    match checked.filter(|checked| *checked > 0) {
+                        Some(1) => "the 1 rule".to_string(),
+                        Some(checked) => format!("the {checked} rules"),
+                        None => "them".to_string(),
+                    }
+                ),
+            },
             pick(
                 format!("Review the AI rules under {more_settings}. Changing them does not retry this {kind}; to look into it anyway, ask OneUptime AI below."),
                 format!("Review the AI rules under {more_settings}. Existing records are not automatically retried."),
@@ -934,7 +1033,7 @@ pub fn not_started_reason(
         ),
         "resolved_before_investigation" => (
             "Resolved before the investigation started".to_string(),
-            format!("An AI rule made OneUptime AI wait to see whether this {kind} would still be open. It was resolved first, so it was not investigated."),
+            format!("An AI rule made OneUptime AI wait{wait_duration} to see whether this {kind} would still be open. It was resolved first, so it was not investigated."),
             format!("To look into it anyway, ask OneUptime AI below. The wait is set on the AI rules under {more_settings}."),
         ),
         "covered_by_investigation" => (
@@ -942,18 +1041,44 @@ pub fn not_started_reason(
             format!("When this {kind} was created, OneUptime AI was already investigating another {kind} of the same monitor and criteria, or of the same episode. This {kind} joined that investigation instead of starting its own, and its report is posted on this {kind}'s timeline too."),
             format!("To look into this {kind} on its own, ask OneUptime AI below."),
         ),
+        "daily_budget_exhausted" if is_paused => (
+            pick(
+                "Automatic investigation was paused by its token limit".to_string(),
+                "Automatic investigation is currently paused by its token limit".to_string(),
+            ),
+            pick(
+                format!("The {token_limit_name} was set to 0 when checked {checked_when}, which pauses automatic AI work for {kind}s. No investigation was queued."),
+                format!("The {token_limit_name} is set to 0, which pauses automatic AI work for {kind}s, so new investigations cannot start."),
+            ),
+            format!("Raise the {token_limit_name} above 0 under {more_settings}, or clear it. Records skipped meanwhile are not automatically retried."),
+        ),
         "daily_budget_exhausted" => (
             pick(
                 "The daily AI token limit had been reached".to_string(),
                 "The daily AI token limit is currently reached".to_string(),
             ),
-            format!(
-                "The {token_limit_name} {}",
-                pick(
-                    "had been reached when this record was created, so no investigation was queued.".to_string(),
-                    "is currently reached, so new investigations cannot start.".to_string(),
-                )
-            ),
+            match (&details.budget, limit_in_tokens) {
+                (Some(budget), Some(limit)) => format!(
+                    "AI work for {kind}s {} {} tokens of its {token_limit_name} of {} {}",
+                    pick("had used".to_string(), "has used".to_string()),
+                    to_en_us(budget.used_tokens_today),
+                    to_en_us(limit.unsigned_abs()),
+                    pick(
+                        format!("when checked {checked_when}. No investigation was queued."),
+                        "today. The current limit does not permit a new investigation.".to_string(),
+                    ),
+                ),
+                _ => format!(
+                    "The {token_limit_name} {}",
+                    pick(
+                        format!(
+                            "had been reached when this record{}, so no investigation was queued.",
+                            if after_wait.is_some() { "'s wait ended" } else { " was created" }
+                        ),
+                        "is currently reached, so new investigations cannot start.".to_string(),
+                    )
+                ),
+            },
             format!("Review the {token_limit_name} under {more_settings}. Usage resets at midnight UTC; skipped records are not automatically retried after the reset."),
         ),
         "budget_check_failed" => (
@@ -1001,14 +1126,24 @@ pub fn not_started_reason(
     } else {
         format!("{description} These are the current conditions; the original decision was not recorded, so they do not confirm why this record was skipped at creation.")
     };
-    json!({
+    let mut reason = json!({
         "code": code,
         "title": title,
         "description": description,
         "nextStep": next_step,
         "source": if recorded { "recorded" } else { "current_configuration" },
         "evaluatedAt": iso_date(evaluated_at),
-    })
+    });
+    let facts = details.facts();
+    if let Value::Object(map) = &mut reason {
+        if let Some(minutes) = after_wait {
+            map.insert("decidedAfterWaitMinutes".to_string(), json!(minutes));
+        }
+        if !facts.is_empty() {
+            map.insert("facts".to_string(), Value::Object(facts));
+        }
+    }
+    reason
 }
 
 /// What the card says when the decision cannot be read and the current checks were not all
@@ -1019,6 +1154,7 @@ pub fn unknown_not_started_reason(kind: &str, evaluated_at: DateTime<Utc>) -> Va
         kind,
         ReasonSource::Recorded,
         evaluated_at,
+        &NotStartedDetails::default(),
     );
     if let Value::Object(map) = &mut reason {
         map.insert(
@@ -1052,7 +1188,13 @@ pub fn recorded_decision_for_card(decision: &Value, kind: &str) -> Option<Value>
         .and_then(Value::as_str)
         .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
         .map_or_else(Utc::now, |at| at.with_timezone(&Utc));
-    Some(not_started_reason(code, kind, ReasonSource::Recorded, at))
+    Some(not_started_reason(
+        code,
+        kind,
+        ReasonSource::Recorded,
+        at,
+        &NotStartedDetails::default(),
+    ))
 }
 
 /// One tool call a run cites in its report.

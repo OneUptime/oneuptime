@@ -9,15 +9,20 @@
 
 mod calendar_feeds;
 mod episode_roles;
+mod external_calendars;
 mod feeds;
+mod incident_roles;
 mod incident_templates;
 mod incidents;
 mod lifecycle;
+mod moved_together;
 mod oncall;
 mod paging;
 mod postmortem_hooks;
 mod public_notes;
 mod records;
+mod role_feed_text;
+mod roles;
 mod shift_reminder_logs;
 mod state_lists;
 
@@ -27,9 +32,15 @@ pub use episode_roles::{
     EPISODE_ROLE_HOLDER_REQUIRED_MESSAGE, EPISODE_ROLE_REQUIRED_MESSAGE,
     MOVE_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE, REASSIGN_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE,
 };
+pub use external_calendars::EXTERNAL_CALENDAR_LIMIT_MESSAGE;
 pub(crate) use feeds::{enqueue_episode_members_added_post, sync_episode_after_member_change};
+pub use incident_roles::{
+    ALREADY_HOLDS_INCIDENT_ROLE_MESSAGE, ALREADY_HOLDS_TARGET_ROLE_MESSAGE,
+    MOVE_ONE_ROLE_AT_A_TIME_MESSAGE, NOT_A_PROJECT_MEMBER_ROLE_MESSAGE,
+    REASSIGN_ONE_ROLE_AT_A_TIME_MESSAGE, ROLE_HOLDER_REQUIRED_MESSAGE, ROLE_REQUIRED_MESSAGE,
+};
 pub use incident_templates::unreadable_status_pages_message;
-pub use incidents::{NOT_A_PROJECT_MEMBER_ROLE_MESSAGE, PRIMARY_ROLE_TAKES_ONE_MESSAGE};
+pub use incidents::PRIMARY_ROLE_TAKES_ONE_MESSAGE;
 pub use lifecycle::STATE_CHANGED_BY_EPISODE;
 pub use oncall::{
     OnCallDutyPolicyCreateCarryForward, OnCallRunCreateCarryForward,
@@ -47,10 +58,10 @@ pub use records::{MISSING_ON_CALL_POLICY_MESSAGE, NO_POSTGRES_MESSAGE};
 pub use shift_reminder_logs::SHIFT_REMINDER_LOGS_WORKER_ONLY_MESSAGE;
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
-use ou_db_pg::workspace_messaging::WorkspaceMessagingRelay;
+use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessagingRelay};
 use ou_db_pg::{DbError, HookContext, HookRegistryError, InteractionProps, PgHookRegistry, PgRow};
-use ou_model_hooks::js;
-use ou_model_hooks::DashboardUrl;
+use ou_model_hooks::record_entries::RecordFeeds;
+use ou_model_hooks::{js, DashboardUrl};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -88,13 +99,13 @@ pub struct IncidentsHookDeps {
     pub encryption_secret: String,
     /// The secret it replaces during a rotation (`ENCRYPTION_SECRET_PREVIOUS`).
     pub previous_encryption_secret: Option<String>,
-    /// Where the Dashboard is, for the links the on-call feed entries hold.
+    /// Where the Dashboard is, for the links the on-call and role feed entries hold.
     pub dashboard_url: DashboardUrl,
     /// Optional live collaborative postmortem Markdown reader (e.g. Yjs state + edit log).
     pub postmortem_markdown_reader: Option<PostmortemMarkdownReader>,
-    /// What the hooks invite people to a record's channels and set their topic through (Node's
-    /// `WorkspaceNotificationRuleService`, `WorkspaceChannelTopic`): the app fills it with the
-    /// workspace engine; until then it does nothing, and says so.
+    /// What the hooks post in a record's channels, invite people to them and set their topic
+    /// through (Node's `WorkspaceNotificationRuleService`, `WorkspaceChannelTopic`): the app fills
+    /// it with the workspace engine; until then it does nothing, and says so.
     pub workspace_messaging: WorkspaceMessagingRelay,
     /// The project's AI service, once the server hands it over. A new incident's or alert's
     /// automatic investigation asks it whether today's AI budget still lets one be queued.
@@ -129,7 +140,18 @@ impl IncidentsHookDeps {
         }
     }
 
-    /// These deps, inviting and setting topics through `workspace_messaging`.
+    /// What the hooks write records' feeds with. Their entries are written as Node wrote them,
+    /// and posted nowhere yet: the record channels of #14853 post them once they open the
+    /// channels (the registers say so until then), so no hook posts through the engine that
+    /// opens none.
+    fn feeds(&self) -> RecordFeeds {
+        RecordFeeds::new(
+            self.dashboard_url.clone(),
+            Arc::new(NotPortedWorkspaceMessaging),
+        )
+    }
+
+    /// These deps, posting, inviting and setting topics through `workspace_messaging`.
     #[must_use]
     pub fn with_workspace_messaging(
         mut self,
@@ -191,11 +213,12 @@ pub fn register_model_hooks(
     deps: &IncidentsHookDeps,
 ) -> Result<(), HookRegistryError> {
     incident_templates::register(registry)?;
-    incidents::register(registry, deps)?;
+    incidents::register(registry)?;
     oncall::register(registry, deps)?;
     paging::register(registry, deps)?;
     records::register(registry, deps)?;
     calendar_feeds::register(registry)?;
+    external_calendars::register(registry, deps)?;
     shift_reminder_logs::register(registry)?;
     state_lists::register(registry, deps.postgres.as_ref())?;
     feeds::register(registry, deps)?;
@@ -203,6 +226,7 @@ pub fn register_model_hooks(
     public_notes::register(registry, deps)?;
     postmortem_hooks::register(registry, deps)?;
     episode_roles::register(registry, &deps.workspace_messaging)?;
+    incident_roles::register(registry, deps)?;
     Ok(())
 }
 
@@ -307,6 +331,16 @@ async fn read(
         LIMIT_PER_PROJECT,
     )
     .await
+}
+
+/// Runs `work` in the background where a Tokio runtime runs the write, else before it answers.
+async fn in_the_background(work: impl std::future::Future<Output = ()> + Send + 'static) {
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => {
+            runtime.spawn(work);
+        }
+        Err(_) => work.await,
+    }
 }
 
 /// Whether `user_id` is a member of the project `project_id` - one who accepted their
