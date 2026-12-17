@@ -116,6 +116,9 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/ai-agent-task-pull-request/revert-pull-request", "#14464"),
     ("POST", "/api/code-task/review-again/{}", "#14464"),
     ("POST", "/api/code-task/review-pull-request/{}", "#14464"),
+    // #14466: the AI provider accounts and company AI tools, which no connector reads yet.
+    ("POST", "/api/llm-observability-connection/test", "#14466"),
+    ("POST", "/api/llm-observability-connection/{}/read-now", "#14466"),
     // #14468: cloud savings.
     ("POST", "/api/cloud-savings/fix-in-code", "#14468"),
     // #14511: the Security product's routes that refuse (ou_app::not_ported).

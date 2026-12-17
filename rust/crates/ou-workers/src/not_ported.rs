@@ -148,10 +148,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14466,
         "Handles stuck chat and investigation runs, but allows three attempts, never requeues remediation and security runs, and hands nothing to remediation.",
     ),
-    not_run(
+    partial(
         "AIInsight:ScanForInsights",
         14466,
-        "Ran about 20 detectors over exceptions, logs, traces, metrics, RUM and LLM data with triage; the one rule here counted lifetime exceptions as if from the last day.",
+        "Files new and rising exceptions and error log spikes only; Node also ran about 20 other detectors over traces, metrics, logs, profiles, RUM, deploys, feature flags and LLM data, and triaged, ranked and correlated what it filed.",
     ),
     partial(
         "AlertOwner:SendUnresolvedReminderNotification",
