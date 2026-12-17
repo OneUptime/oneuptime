@@ -29,7 +29,7 @@ use ou_base_api::{AuthResolver, ResolvedApiKey, MASTER_API_KEY_AUDIT_NAME};
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
     find_table, CreateBy, DbError, InteractionProps, PgService, UserGlobalAccessPermission,
-    UserPermission, UserTenantAccessPermission, UserType,
+    UserTenantAccessPermission, UserType,
 };
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
