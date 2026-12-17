@@ -72,6 +72,7 @@ jobs:
           - OpenStack Agent Checksums
           - OpenStack E2E
           - Ops Config Test
+          - Probe SQL Server Kerberos Test
           - Rust Test
           - SDK Test
           - Terraform Provider E2E Tests

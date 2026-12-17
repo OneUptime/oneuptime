@@ -157,7 +157,15 @@ ALTER ROLE db_datareader ADD MEMBER oneuptime_ro;
 
 ### Windows 통합 인증
 
-Microsoft SQL Server의 경우 **인증**에 **Windows Integrated Authentication**이 있으며, 사용자 이름과 비밀번호 대신 프로브 프로세스의 ID로 신뢰할 수 있는 연결을 엽니다. 이 릴리스의 프로브는 아직 이 방식으로 로그인할 수 없습니다. 검사는 `Windows Integrated Authentication is not available in this probe build`로 실패하고, 프로브에 Kerberos 티켓이 없으면 `Windows Integrated Authentication requires a valid Kerberos ticket on the probe`로 실패합니다. 그때까지는 **사용자 이름과 비밀번호**에서 모니터에 읽기 전용 SQL Server 로그인을 지정하세요.
+Microsoft SQL Server의 경우 **인증**에서 **Windows Integrated Authentication**을 선택하면 프로브 프로세스의 ID로 신뢰할 수 있는 연결을 엽니다. 그러면 양식에서 **사용자 이름**과 **비밀번호**가 숨겨지며, 둘 다 드라이버로 전달되지 않습니다. 프로브에 도메인이 신뢰하는 ID가 필요하므로, 이 인증 모드에는 자체 호스팅 프로브를 사용하세요.
+
+프로브는 Kerberos로 로그인하며, Kerberos는 공식 프로브 이미지(`oneuptime/probe`)에만 들어 있습니다. 다음이 필요합니다.
+
+1. **계정**: 프로브용 도메인 계정으로, 읽기 전용 SQL Server 로그인이 있어야 합니다.
+2. **Kerberos 구성**: SQL Server 도메인의 구성입니다. 컨테이너에 `/etc/krb5.conf` 로 마운트하거나 `KRB5_CONFIG` 를 그 위치로 설정하세요. 프로브는 도메인 컨트롤러의 포트 `88` 에 접근할 수 있어야 합니다.
+3. **keytab**: 그 계정의 keytab입니다. 컨테이너에 마운트하고, 사용자 `65532` 로 실행되는 프로브 프로세스가 읽을 수 있게 한 뒤, `KRB5_CLIENT_KTNAME` 을 그 경로로 설정하세요. 그러면 프로브가 Kerberos 티켓을 직접 받고 갱신합니다. 티켓 캐시를 직접 관리한다면 대신 `KRB5CCNAME` 을 그 캐시로 설정하세요.
+
+SQL Server에는 알맞은 `MSSQLSvc` 서비스 주체 이름이 있어야 하고, 프로브와 도메인 컨트롤러의 시계가 동기화되어 있어야 하며, 프로브는 그 서비스 주체 이름이 다루는 호스트 이름으로 SQL Server를 조회하고 접근할 수 있어야 합니다. 신뢰된 ID에는 모니터링 쿼리에 필요한 데이터베이스 권한만 부여하세요.
 
 ## 쿼리 작성
 
@@ -265,7 +273,7 @@ OneUptime은 구성을 프로브에 넘기기 전에 서버에서 시크릿을 �
 :::
 
 :::details Windows 통합 인증이 실패합니다
-이 릴리스의 프로브는 아직 Windows 계정으로 SQL Server에 로그인할 수 없습니다. [Windows 통합 인증](#windows-통합-인증)을 참고하세요. **사용자 이름과 비밀번호**에서 모니터에 읽기 전용 SQL Server 로그인을 지정하세요.
+프로브에는 공식 프로브 이미지와 도메인이 신뢰하는 ID가 필요합니다. 검사 오류는 Kerberos가 거부한 이유를 알려 줍니다. 예를 들어 프로브에 티켓이 없거나 도메인에 그런 서비스 주체 이름이 없는 경우입니다. [Windows 통합 인증](#windows-통합-인증)의 설정을 확인하세요.
 :::
 
 ## 다음 단계
