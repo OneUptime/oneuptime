@@ -52,6 +52,41 @@ pub enum RuleRecordKind {
     ScheduledMaintenance,
 }
 
+/// Which of a kind's rules are applied to a record, and for whom: every enabled one as OneUptime,
+/// as a create does ([`RuleApplication::on_create`]), or one alone for the person who ran it
+/// (`rule_run`).
+#[derive(Debug, Clone, Default)]
+pub struct RuleApplication {
+    /// One rule alone; every enabled one when `None`.
+    pub only: Option<Uuid>,
+    /// Whether an owner rule may tell the owners it adds.
+    pub may_tell_owners: bool,
+    /// What the changes are written with: root, carrying who ran the rule, whose they are in
+    /// the audit log; OneUptime's own when `None`.
+    pub written_as: Option<InteractionProps>,
+}
+
+impl RuleApplication {
+    /// Every enabled rule, as the create of a record applies them.
+    pub fn on_create() -> Self {
+        Self {
+            may_tell_owners: true,
+            ..Self::default()
+        }
+    }
+}
+
+/// What applying rules to one record did (Node's `RuleApplicationResult`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RuleOutcome {
+    /// Whether one of the rules matched the record.
+    pub matched: bool,
+    /// How many labels or owners were added to it.
+    pub added: usize,
+    /// Whether one could not be added: the rules went on with the rest, and the log says why.
+    pub has_failed: bool,
+}
+
 /// Monitor metadata hydrated for rule evaluation.
 #[derive(Debug, Clone)]
 pub struct MonitorRuleInfo {
@@ -925,14 +960,14 @@ async fn load_rule_join_vecs(
 // 1. Label Rule Engine
 // ============================================================================
 
-struct LabelRuleTableSpec {
-    rule_table: &'static str,
-    rule_fk: &'static str,
+pub(crate) struct LabelRuleTableSpec {
+    pub(crate) rule_table: &'static str,
+    pub(crate) rule_fk: &'static str,
     title_col: &'static str,
     desc_col: &'static str,
     severity_join: Option<(&'static str, &'static str)>,
     label_filter_join: &'static str,
-    label_to_add_join: &'static str,
+    pub(crate) label_to_add_join: &'static str,
     monitor_join: Option<&'static str>,
     monitor_label_join: Option<&'static str>,
     has_inheritance: bool,
@@ -941,7 +976,7 @@ struct LabelRuleTableSpec {
 }
 
 impl LabelRuleTableSpec {
-    const fn for_kind(kind: RuleRecordKind) -> Self {
+    pub(crate) const fn for_kind(kind: RuleRecordKind) -> Self {
         match kind {
             RuleRecordKind::Incident => Self {
                 rule_table: "IncidentLabelRule",
@@ -1028,6 +1063,20 @@ pub async fn apply_label_rules(
     project_id: Uuid,
     record_id: Uuid,
 ) -> Result<usize, DomainError> {
+    let rules = RuleApplication::on_create();
+    let outcome = apply_chosen_label_rules(pool, kind, (project_id, record_id), &rules).await?;
+    Ok(outcome.added)
+}
+
+/// [`apply_label_rules`], of the rules `rules` names: whether one matched, and how many labels the
+/// record gained.
+pub(crate) async fn apply_chosen_label_rules(
+    pool: &PgPool,
+    kind: RuleRecordKind,
+    (project_id, record_id): (Uuid, Uuid),
+    rules: &RuleApplication,
+) -> Result<RuleOutcome, DomainError> {
+    let mut outcome = RuleOutcome::default();
     let spec = LabelRuleTableSpec::for_kind(kind);
     let extra_cols = if spec.has_inheritance {
         r#", "monitorNamePattern", "monitorDescriptionPattern",
@@ -1052,6 +1101,7 @@ pub async fn apply_label_rules(
            WHERE "projectId" = $1
              AND "deletedAt" IS NULL
              AND "isEnabled" = TRUE
+             AND ($2::uuid IS NULL OR "_id" = $2)
            ORDER BY "createdAt" ASC, "_id" ASC"#,
         title = spec.title_col,
         desc = spec.desc_col,
@@ -1059,15 +1109,16 @@ pub async fn apply_label_rules(
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(project_id)
+        .bind(rules.only)
         .fetch_all(pool)
         .await
         .map_err(|e| pg_failed(spec.rule_table, e))?;
     if rows.is_empty() {
-        return Ok(0);
+        return Ok(outcome);
     }
 
     let Some(subject) = load_rule_subject(pool, kind, project_id, record_id).await? else {
-        return Ok(0);
+        return Ok(outcome);
     };
 
     let mut rule_ids = Vec::with_capacity(rows.len());
@@ -1153,6 +1204,7 @@ pub async fn apply_label_rules(
         if !matches_rule(pool, &filter, &subject).await? {
             continue;
         }
+        outcome.matched = true;
 
         if let Some(ids) = add_labels_by_rule.get(&rule_id) {
             for &lid in ids {
@@ -1225,7 +1277,7 @@ pub async fn apply_label_rules(
     }
 
     if labels_to_add.is_empty() {
-        return Ok(0);
+        return Ok(outcome);
     }
 
     // Keep only non-deleted, non-archived labels belonging to `project_id`.
@@ -1243,7 +1295,6 @@ pub async fn apply_label_rules(
     .await
     .map_err(|e| pg_failed("apply_label_rules.valid_labels", e))?;
 
-    let mut added = 0usize;
     let insert_sql = format!(
         r#"INSERT INTO "{join}" ("{fk}", "labelId")
            VALUES ($1, $2)
@@ -1259,10 +1310,10 @@ pub async fn apply_label_rules(
             .await
             .map_err(|e| pg_failed(spec.record_label_join, e))?;
         if res.rows_affected() > 0 {
-            added += 1;
+            outcome.added += 1;
         }
     }
-    Ok(added)
+    Ok(outcome)
 }
 
 // ============================================================================
@@ -1538,9 +1589,9 @@ pub async fn apply_privacy_rules(
 // 2. Owner Rule Engine
 // ============================================================================
 
-struct OwnerRuleTableSpec {
-    rule_table: &'static str,
-    rule_fk: &'static str,
+pub(crate) struct OwnerRuleTableSpec {
+    pub(crate) rule_table: &'static str,
+    pub(crate) rule_fk: &'static str,
     title_col: &'static str,
     desc_col: &'static str,
     severity_join: Option<(&'static str, &'static str)>,
@@ -1549,8 +1600,8 @@ struct OwnerRuleTableSpec {
     monitor_label_join: Option<&'static str>,
     creator_team_join: Option<&'static str>,
     owning_team_join: Option<&'static str>,
-    owner_user_rule_join: &'static str,
-    owner_team_rule_join: &'static str,
+    pub(crate) owner_user_rule_join: &'static str,
+    pub(crate) owner_team_rule_join: &'static str,
     has_inheritance: bool,
     record_owner_user_table: &'static str,
     record_owner_team_table: &'static str,
@@ -1558,7 +1609,7 @@ struct OwnerRuleTableSpec {
 }
 
 impl OwnerRuleTableSpec {
-    const fn for_kind(kind: RuleRecordKind) -> Self {
+    pub(crate) const fn for_kind(kind: RuleRecordKind) -> Self {
         match kind {
             RuleRecordKind::Incident => Self {
                 rule_table: "IncidentOwnerRule",
@@ -1712,6 +1763,7 @@ async fn load_owner_rules(
     pool: &PgPool,
     spec: &OwnerRuleTableSpec,
     project_id: Uuid,
+    only: Option<Uuid>,
 ) -> Result<Vec<OwnerRuleRow>, DomainError> {
     let extra_cols = if spec.has_inheritance {
         r#", "monitorNamePattern", "monitorDescriptionPattern",
@@ -1736,6 +1788,7 @@ async fn load_owner_rules(
            WHERE "projectId" = $1
              AND "deletedAt" IS NULL
              AND "isEnabled" = TRUE
+             AND ($2::uuid IS NULL OR "_id" = $2)
            ORDER BY "createdAt" ASC, "_id" ASC"#,
         title = spec.title_col,
         desc = spec.desc_col,
@@ -1743,6 +1796,7 @@ async fn load_owner_rules(
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(project_id)
+        .bind(only)
         .fetch_all(pool)
         .await
         .map_err(|e| pg_failed(spec.rule_table, e))?;
@@ -2047,7 +2101,7 @@ pub async fn plan_owner_rules_for_subject(
     subject: &RuleSubject,
 ) -> Result<OwnerRulePlan, DomainError> {
     let spec = OwnerRuleTableSpec::for_kind(kind);
-    let rules = load_owner_rules(pool, &spec, subject.project_id).await?;
+    let rules = load_owner_rules(pool, &spec, subject.project_id, None).await?;
     plan_owner_rules(pool, &spec, &rules, subject).await
 }
 
@@ -2060,28 +2114,48 @@ pub async fn apply_owner_rules(
     project_id: Uuid,
     record_id: Uuid,
 ) -> Result<usize, DomainError> {
+    let rules = RuleApplication::on_create();
+    let record = (project_id, record_id);
+    let outcome = apply_chosen_owner_rules(pool, service, kind, record, &rules).await?;
+    Ok(outcome.added)
+}
+
+/// [`apply_owner_rules`], of the rules `chosen` names: whether one matched, and how many owners
+/// the record gained.
+pub(crate) async fn apply_chosen_owner_rules(
+    pool: &PgPool,
+    service: &PgService,
+    kind: RuleRecordKind,
+    (project_id, record_id): (Uuid, Uuid),
+    chosen: &RuleApplication,
+) -> Result<RuleOutcome, DomainError> {
+    let mut outcome = RuleOutcome::default();
     let spec = OwnerRuleTableSpec::for_kind(kind);
-    let rules = load_owner_rules(pool, &spec, project_id).await?;
+    let rules = load_owner_rules(pool, &spec, project_id, chosen.only).await?;
     if rules.is_empty() {
-        return Ok(0);
+        return Ok(outcome);
     }
 
     let Some(subject) = load_rule_subject(pool, kind, project_id, record_id).await? else {
-        return Ok(0);
+        return Ok(outcome);
     };
 
     let OwnerRulePlan {
+        entries,
         users_to_add,
         teams_to_add,
-        ..
     } = plan_owner_rules(pool, &spec, &rules, &subject).await?;
+    outcome.matched = !entries.is_empty();
 
     if users_to_add.is_empty() && teams_to_add.is_empty() {
-        return Ok(0);
+        return Ok(outcome);
     }
 
-    let root = InteractionProps::root();
-    let mut added = 0usize;
+    let written_as = chosen
+        .written_as
+        .clone()
+        .unwrap_or_else(InteractionProps::root);
+    let tells = |asked: Option<&bool>| chosen.may_tell_owners && asked.copied().unwrap_or(true);
 
     // Add owner teams (only existing teams in this project not already assigned).
     if !teams_to_add.is_empty() {
@@ -2117,15 +2191,19 @@ pub async fn apply_owner_rules(
             .map_err(|e| pg_failed("apply_owner_rules.valid_teams", e))?;
             if let Some(team_table) = ou_db_pg::metadata::find_table(spec.record_owner_team_table) {
                 for tid in valid_teams {
-                    let notify = teams_to_add.get(&tid).copied().unwrap_or(true);
+                    let notify = tells(teams_to_add.get(&tid));
                     let mut row = Map::new();
                     row.insert("projectId".to_string(), json!(project_id.to_string()));
                     row.insert(spec.record_fk.to_string(), json!(record_id.to_string()));
                     row.insert("teamId".to_string(), json!(tid.to_string()));
                     row.insert("isOwnerNotified".to_string(), json!(!notify));
-                    match service.create(team_table, row, &root, Vec::new()).await {
-                        Ok(_) => added += 1,
+                    match service
+                        .create(team_table, row, &written_as, Vec::new())
+                        .await
+                    {
+                        Ok(_) => outcome.added += 1,
                         Err(err) => {
+                            outcome.has_failed = true;
                             tracing::warn!(
                                 table = spec.record_owner_team_table,
                                 record_id = %record_id,
@@ -2177,15 +2255,19 @@ pub async fn apply_owner_rules(
             .map_err(|e| pg_failed("apply_owner_rules.valid_users", e))?;
             if let Some(user_table) = ou_db_pg::metadata::find_table(spec.record_owner_user_table) {
                 for uid in valid_users {
-                    let notify = users_to_add.get(&uid).copied().unwrap_or(true);
+                    let notify = tells(users_to_add.get(&uid));
                     let mut row = Map::new();
                     row.insert("projectId".to_string(), json!(project_id.to_string()));
                     row.insert(spec.record_fk.to_string(), json!(record_id.to_string()));
                     row.insert("userId".to_string(), json!(uid.to_string()));
                     row.insert("isOwnerNotified".to_string(), json!(!notify));
-                    match service.create(user_table, row, &root, Vec::new()).await {
-                        Ok(_) => added += 1,
+                    match service
+                        .create(user_table, row, &written_as, Vec::new())
+                        .await
+                    {
+                        Ok(_) => outcome.added += 1,
                         Err(err) => {
+                            outcome.has_failed = true;
                             tracing::warn!(
                                 table = spec.record_owner_user_table,
                                 record_id = %record_id,
@@ -2200,7 +2282,7 @@ pub async fn apply_owner_rules(
         }
     }
 
-    Ok(added)
+    Ok(outcome)
 }
 
 // ============================================================================
