@@ -22,8 +22,11 @@ use ou_domain_core::billing_projects::{
     BILLING_DISABLED_NO_INVOICES_MESSAGE, NO_PAYMENTS_METHODS_MESSAGE, PROJECT_ID_MISMATCH_MESSAGE,
 };
 use ou_domain_core::projects::{
+    CLEAR_PROJECT_PERSON_SIGN_IN_NOT_CLEARABLE_MESSAGE,
     CLEAR_PROJECT_SIGN_IN_NEEDS_MANAGED_SSO_MESSAGE, CLEAR_PROJECT_SIGN_IN_OWNERS_ONLY_MESSAGE,
     INVITATION_NOT_IN_PROJECT_MESSAGE, LAST_TEAM_MEMBER_ERROR_MESSAGE,
+    MAX_PEOPLE_PER_SAVED_SIGN_IN_SETTINGS_ASK,
+    SAVED_SIGN_IN_SETTINGS_OF_PEOPLE_BAD_REQUEST_MESSAGE,
 };
 use ou_domain_core::{
     CoreDomainConfig, ProjectRecord, TeamRecord, UserRecord, UserTotpAuthenticator,
@@ -1081,12 +1084,17 @@ fn seed_saved_sign_in(fx: &Fixture, managed: bool) {
 async fn saved_sign_in_settings_are_counted_only_where_sso_manages_sign_in() -> TestResult {
     let fx = Fixture::new()?;
     seed_saved_sign_in(&fx, false);
+    fx.confirm_owner().await?;
     let uri = format!("/api/project/{PROJECT}/saved-sign-in-settings");
     let reply = fx.get(&uri).by_owner().send().await?;
-    assert_eq!(
-        reply.json,
-        json!({ "projectId": PROJECT, "managedWithSso": false, "clearableUserCount": 0 })
-    );
+    assert_eq!(reply.json, json!({ "peopleCount": 0 }));
+    let people = fx
+        .post(&format!("{uri}/people"))
+        .by_owner()
+        .json(json!({ "userIds": [MEMBER] }))
+        .send()
+        .await?;
+    assert_eq!(people.json, json!({ "people": [] }));
     fx.post(&format!("{uri}/clear"))
         .by_owner()
         .send()
@@ -1106,42 +1114,65 @@ async fn saved_sign_in_settings_are_counted_only_where_sso_manages_sign_in() -> 
 
     seed_saved_sign_in(&fx, true);
     let reply = fx.get(&uri).by_owner().send().await?;
-    assert_eq!(
-        reply.json,
-        json!({ "projectId": PROJECT, "managedWithSso": true, "clearableUserCount": 1 })
-    );
+    assert_eq!(reply.json, json!({ "peopleCount": 1 }));
     let people = fx
         .post(&format!("{uri}/people"))
         .by_owner()
-        .json(json!({}))
+        .json(json!({ "userIds": [MEMBER, OUTSIDER] }))
         .send()
         .await?;
     assert_eq!(
         people.json,
         json!({
-            "projectId": PROJECT,
             "people": [{
                 "userId": MEMBER,
-                "hasPassword": true,
-                "hasTwoFactorAuth": true,
-                "passkeyCount": 0,
+                "settings": {
+                    "hasPassword": true,
+                    "hasPasswordResetLink": false,
+                    "isTwoFactorAuthEnabled": true,
+                    "authenticatorAppCount": 1,
+                    "passkeyAndSecurityKeyCount": 0,
+                    "backupCodeCount": 1,
+                },
             }],
         })
     );
-    let filtered = fx
-        .post(&format!("{uri}/people"))
-        .by_owner()
-        .json(json!({ "userIds": [OUTSIDER.to_uppercase()] }))
-        .send()
-        .await?;
-    assert_eq!(filtered.json["people"], json!([]));
     let named = fx
         .post(&format!("{uri}/people"))
         .by_owner()
-        .json(json!({ "userIds": [format!(" {} ", MEMBER.to_uppercase())] }))
+        .json(json!({ "userIds": [MEMBER.to_uppercase()] }))
         .send()
         .await?;
     assert_eq!(named.json["people"][0]["userId"], MEMBER);
+    // People are asked about by their user ids, a page of them at most.
+    for asked in [
+        json!({}),
+        json!({ "userIds": "everyone" }),
+        json!({ "userIds": [format!(" {MEMBER} ")] }),
+        json!({ "userIds": [42] }),
+    ] {
+        fx.post(&format!("{uri}/people"))
+            .by_owner()
+            .json(asked)
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::BAD_REQUEST,
+                SAVED_SIGN_IN_SETTINGS_OF_PEOPLE_BAD_REQUEST_MESSAGE,
+            );
+    }
+    let too_many: Vec<String> = (0..=MAX_PEOPLE_PER_SAVED_SIGN_IN_SETTINGS_ASK)
+        .map(|n| format!("0f000000-0000-4000-8000-{n:012}"))
+        .collect();
+    fx.post(&format!("{uri}/people"))
+        .by_owner()
+        .json(json!({ "userIds": too_many }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Ask about at most 100 people at a time.",
+        );
     Ok(())
 }
 
@@ -1151,35 +1182,44 @@ async fn an_owner_clears_the_sign_in_people_saved() -> TestResult {
     seed_saved_sign_in(&fx, true);
     let uri = format!("/api/project/{PROJECT}/saved-sign-in-settings");
 
-    fx.post(&format!("{uri}/people/{OUTSIDER}/clear"))
+    // A clear waits until the owner's session confirmed it's theirs.
+    let refused = fx
+        .post(&format!("{uri}/people/{MEMBER}/clear"))
         .by_owner()
         .send()
-        .await?
-        .assert_error(
-            StatusCode::NOT_FOUND,
-            "No clearable saved sign-in settings found for this member.",
-        );
+        .await?;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.json);
+    assert_eq!(refused.json["refusalCode"], "reauthentication_required");
+    assert!(user(&fx, MEMBER).await?.password_hash.is_some());
+    fx.confirm_owner().await?;
+
+    // Somebody the owner may not clear is told the rule, never which part of it.
+    for person in [OUTSIDER, MASTER, OWNER, "nope"] {
+        fx.post(&format!("{uri}/people/{person}/clear"))
+            .by_owner()
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::BAD_REQUEST,
+                CLEAR_PROJECT_PERSON_SIGN_IN_NOT_CLEARABLE_MESSAGE,
+            );
+    }
     let reply = fx
         .post(&format!("{uri}/people/{MEMBER}/clear"))
         .by_owner()
         .send()
         .await?;
-    assert_eq!(
-        reply.json,
-        json!({ "projectId": PROJECT, "userId": MEMBER, "cleared": true })
-    );
+    assert_eq!(reply.json, json!({ "peopleCleared": 1 }));
     let cleared = user(&fx, MEMBER).await?;
     assert_eq!(cleared.password_hash, None);
     assert!(!cleared.enable_two_factor_auth && cleared.totp_authenticators.is_empty());
     assert!(cleared.backup_code_hashes.is_empty());
+    assert_eq!(cleared.sessions_without_sso, 0);
 
     seed_saved_sign_in(&fx, true);
     let reply = fx.post(&format!("{uri}/clear")).by_owner().send().await?;
-    assert_eq!(
-        reply.json,
-        json!({ "projectId": PROJECT, "clearedUserCount": 1 })
-    );
-    assert!(!user(&fx, MEMBER).await?.has_local_sign_in);
+    assert_eq!(reply.json, json!({ "peopleCleared": 1 }));
+    assert_eq!(user(&fx, MEMBER).await?.password_hash, None);
     assert!(
         user(&fx, OWNER).await?.has_local_sign_in,
         "the caller keeps theirs"
@@ -1209,6 +1249,12 @@ async fn saved_sign_in_settings_are_for_signed_in_project_owners() -> TestResult
             StatusCode::UNPROCESSABLE_ENTITY,
             CLEAR_PROJECT_SIGN_IN_OWNERS_ONLY_MESSAGE,
         );
+        // Never by a master admin's standing.
+        let call = if *get { fx.get(uri) } else { fx.post(uri) };
+        call.by_master().send().await?.assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            CLEAR_PROJECT_SIGN_IN_OWNERS_ONLY_MESSAGE,
+        );
         let call = if *get { fx.get(uri) } else { fx.post(uri) };
         call.with_api_key()
             .send()
@@ -1225,11 +1271,6 @@ async fn saved_sign_in_settings_are_for_signed_in_project_owners() -> TestResult
             .await?
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_ONLY_MCP);
     }
-    fx.post(&format!("{base}/people/nope/clear"))
-        .by_owner()
-        .send()
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, "Invalid user ID.");
     for uri in [
         format!("/api/project/{UNKNOWN_PROJECT}/saved-sign-in-settings"),
         format!("/api/project/{UNKNOWN_PROJECT}/saved-sign-in-settings/clear"),
@@ -1240,10 +1281,10 @@ async fn saved_sign_in_settings_are_for_signed_in_project_owners() -> TestResult
         } else {
             fx.post(&uri)
         };
-        call.by_master()
-            .send()
-            .await?
-            .assert_error(StatusCode::NOT_FOUND, "Project not found.");
+        call.by_master().send().await?.assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            CLEAR_PROJECT_SIGN_IN_OWNERS_ONLY_MESSAGE,
+        );
     }
     Ok(())
 }

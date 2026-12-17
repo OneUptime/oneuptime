@@ -17,6 +17,7 @@
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
+use ou_code_host::kind::CodeRepositoryType;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -97,8 +98,90 @@ pub struct CodeFixRepositoryToken {
     pub repository_name: Option<String>,
     /// Username Git signs in with (defaults to `x-access-token`).
     pub username: String,
-    /// Whether the server opens the pull request via `open-pull-request`.
+    /// Whether the server opens the pull request via `open-pull-request`: only when it
+    /// says so (`serverOpensPullRequest: true`); an older server says nothing, and the
+    /// Runner opens it itself, as Node's did.
     pub server_opens_pull_request: bool,
+    /// Where the repository's Git server is, when it is not on GitHub
+    /// (`CodeHostRunnerInfo`): none for a GitHub repository.
+    pub code_host: Option<RunnerCodeHost>,
+}
+
+/// What a Runner is told about a repository that is not on GitHub, with its token (Node's
+/// `CodeHostRunnerInfo`): where the Git server is, how Git signs in to it, and where its
+/// API opens pull and merge requests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunnerCodeHost {
+    /// The host (`GitLab`, `Forgejo`, `Git`).
+    pub kind: CodeRepositoryType,
+    /// The server: `https://gitlab.example.com`.
+    pub host_url: String,
+    /// Its API: `https://gitlab.example.com/api/v4`; none for a Git server.
+    pub api_url: Option<String>,
+    /// The repository's page, when it has one.
+    pub web_url: Option<String>,
+    /// What Git is given with the token over HTTPS.
+    pub username: Option<String>,
+    /// A GitLab repository's project id, which its API reads it by.
+    pub project_id: Option<String>,
+    /// Whether the Runner opens a pull (or merge) request with its change.
+    pub has_pull_requests: bool,
+    /// Whether the Runner may reach the Git server on a private network (and over plain
+    /// http there): a project's own Runner always may; a global Runner only where the
+    /// server says so. Left out by an older server: not allowed.
+    pub is_private_network_allowed: bool,
+}
+
+impl RunnerCodeHost {
+    /// The `codeHost` of the token's answer, if there is one.
+    pub fn read(raw: Option<&Value>) -> Option<Self> {
+        let raw = raw.filter(|raw| raw.is_object())?;
+        let kind = CodeRepositoryType::read(raw.get("type").and_then(Value::as_str));
+        Some(Self {
+            kind,
+            host_url: non_empty_str(raw.get("hostUrl"))
+                .map(|url| url.trim_end_matches('/').to_string())
+                .unwrap_or_default(),
+            api_url: non_empty_str(raw.get("apiUrl")),
+            web_url: non_empty_str(raw.get("webUrl")),
+            username: non_empty_str(raw.get("username")),
+            project_id: match raw.get("projectId") {
+                Some(Value::Number(id)) => Some(id.to_string()),
+                other => non_empty_str(other),
+            },
+            has_pull_requests: raw
+                .get("hasPullRequests")
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| kind.has_pull_requests()),
+            is_private_network_allowed: raw
+                .get("isPrivateNetworkAllowed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        })
+    }
+}
+
+impl CodeFixRepositoryToken {
+    /// Whether the repository's host takes pull requests from OneUptime: every one but a
+    /// plain Git repository (`PullRequestOpener.hasPullRequests`).
+    pub fn has_pull_requests(&self) -> bool {
+        self.code_host
+            .as_ref()
+            .is_none_or(|code_host| code_host.has_pull_requests)
+    }
+
+    /// The host the repository is on: GitHub when the server named none.
+    pub fn kind(&self) -> CodeRepositoryType {
+        self.code_host
+            .as_ref()
+            .map_or(CodeRepositoryType::GitHub, |code_host| code_host.kind)
+    }
+
+    /// The host's name for a pull request: GitLab's is a merge request
+    /// (`PullRequestOpener.getPullRequestTerm`).
+    pub fn pull_request_term(&self) -> &'static str {
+        self.kind().pull_request_term()
+    }
 }
 
 impl fmt::Debug for CodeFixRepositoryToken {
@@ -110,6 +193,7 @@ impl fmt::Debug for CodeFixRepositoryToken {
             .field("repository_name", &self.repository_name)
             .field("username", &self.username)
             .field("server_opens_pull_request", &self.server_opens_pull_request)
+            .field("code_host", &self.code_host)
             .finish_non_exhaustive()
     }
 }
@@ -266,10 +350,12 @@ pub fn parse_repository_token(payload: &Value) -> Option<CodeFixRepositoryToken>
         .and_then(|host| non_empty_str(host.get("username")))
         .or_else(|| non_empty_str(payload.get("username")))
         .unwrap_or_else(|| GITHUB_TOKEN_USERNAME.to_string());
+    // Only a server that says it opens the pull request does (Node's Runner reads
+    // `serverOpensPullRequest === true`).
     let server_opens_pull_request = payload
         .get("serverOpensPullRequest")
         .and_then(Value::as_bool)
-        .unwrap_or(true);
+        .unwrap_or(false);
     Some(CodeFixRepositoryToken {
         token,
         repository_url: non_empty_str(payload.get("repositoryUrl")),
@@ -277,6 +363,7 @@ pub fn parse_repository_token(payload: &Value) -> Option<CodeFixRepositoryToken>
         repository_name: non_empty_str(payload.get("repositoryName")),
         username,
         server_opens_pull_request,
+        code_host: RunnerCodeHost::read(payload.get("codeHost")),
     })
 }
 
