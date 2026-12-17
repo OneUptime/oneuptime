@@ -14,11 +14,10 @@ use http_body_util::BodyExt;
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
+use ou_db_pg::testing::RecordedChannels;
 use ou_db_pg::workspace_messaging::{
-    ChannelMembersNotAdded, PlaybookApproval, WorkspaceAccount, WorkspaceChannelNameSource,
-    WorkspaceChannelsCreated, WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage,
-    WorkspaceMessageOfMany, WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord,
-    WorkspaceRecordChannel, WorkspaceType, WorkspaceUpdateKind,
+    WorkspaceAccount, WorkspaceEventType, WorkspaceMessage, WorkspaceMessaging, WorkspaceType,
+    WorkspaceUpdateKind,
 };
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_incidents::node_dates::{dates_in_timezones, prefers_twelve_hour};
@@ -99,91 +98,6 @@ impl MailTransports for ToMailbox {
     fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
         Box::new(ToMailbox(Arc::clone(&self.0)))
     }
-}
-
-/// A project's Slack and Mattermost: the messages posted there. Each person of `in_slack` has
-/// an account in Slack, by its id and name.
-#[derive(Debug, Default)]
-struct Channels {
-    in_slack: Vec<(Uuid, &'static str, &'static str)>,
-    posted: Mutex<Vec<WorkspaceMessage>>,
-}
-
-#[async_trait]
-impl WorkspaceMessaging for Channels {
-    async fn connected_workspaces(&self, _project_id: &str) -> Vec<WorkspaceType> {
-        vec![WorkspaceType::Slack, WorkspaceType::Mattermost]
-    }
-
-    async fn account_in_workspace(
-        &self,
-        _project_id: &str,
-        user_id: &str,
-        workspace_type: WorkspaceType,
-    ) -> Option<WorkspaceAccount> {
-        let (_, id, name) = self.in_slack.iter().find(|(user, _, _)| {
-            workspace_type == WorkspaceType::Slack && user.to_string() == user_id
-        })?;
-        Some(WorkspaceAccount {
-            id: (*id).to_string(),
-            name: Some((*name).to_string()),
-            connected_as: None,
-        })
-    }
-
-    async fn post_message(&self, message: &WorkspaceMessage) -> Vec<WorkspacePostedMessage> {
-        self.posted.lock().push(message.clone());
-        Vec::new()
-    }
-
-    async fn open_record_channels(
-        &self,
-        _record: &WorkspaceRecord,
-        _name: &WorkspaceChannelNameSource,
-        _is_private: bool,
-    ) -> WorkspaceChannelsCreated {
-        WorkspaceChannelsCreated::default()
-    }
-
-    async fn open_channels_for_rules_that_now_match(
-        &self,
-        _record: &WorkspaceRecord,
-    ) -> Vec<WorkspaceRecordChannel> {
-        Vec::new()
-    }
-
-    async fn note_members_not_added(
-        &self,
-        _record: &WorkspaceRecord,
-        _members: &[ChannelMembersNotAdded],
-    ) {
-    }
-
-    async fn post_messages_together(&self, _messages: &[WorkspaceMessageOfMany]) {}
-
-    async fn invite_users(
-        &self,
-        _record: &WorkspaceRecord,
-        _user_ids: &[String],
-        _reason: WorkspaceInviteReason,
-    ) {
-    }
-
-    async fn invite_teams(&self, _record: &WorkspaceRecord, _team_ids: &[String]) {}
-
-    async fn archive_record_channels(&self, _record: &WorkspaceRecord, _markdown: &str) {}
-
-    async fn refresh_channel_topic(&self, _record: &WorkspaceRecord) {}
-
-    async fn refresh_announcement_card(&self, _record: &WorkspaceRecord) {}
-
-    fn refresh_on_call_policy_run_message(&self, _execution_log_id: &str) {}
-
-    async fn post_playbook_approval(&self, _approval: &PlaybookApproval) -> usize {
-        0
-    }
-
-    async fn refresh_playbook_approvals(&self, _project_id: &str, _run_id: &str) {}
 }
 
 /// A Twilio that takes every text it is sent: what it was sent, as (to, body).
@@ -944,9 +858,21 @@ async fn each_policys_feed_and_channels_are_told_a_hand_off_once() -> TestResult
     )
     .await?;
 
-    let channels = Arc::new(Channels {
-        in_slack: vec![(ana, "U0ANA", "ana.lee"), (bob, "U0BOB", "bobby")],
-        ..Channels::default()
+    let in_slack = |user: Uuid, id: &str, name: &str| {
+        let account = WorkspaceAccount {
+            id: id.to_string(),
+            name: Some(name.to_string()),
+            connected_as: None,
+        };
+        (user.to_string(), WorkspaceType::Slack, account)
+    };
+    let channels = Arc::new(RecordedChannels {
+        connected: vec![WorkspaceType::Slack, WorkspaceType::Mattermost],
+        accounts: vec![
+            in_slack(ana, "U0ANA", "ana.lee"),
+            in_slack(bob, "U0BOB", "bobby"),
+        ],
+        ..RecordedChannels::default()
     });
     let deps = deps(pool, &Arc::new(Mailbox::default()))
         .with_workspace_messaging(Arc::clone(&channels) as Arc<dyn WorkspaceMessaging>);
@@ -998,7 +924,7 @@ async fn each_policys_feed_and_channels_are_told_a_hand_off_once() -> TestResult
     // each where the rules want it said so; the first two with Ana mentioned, for the rules
     // that mention who comes on call. Slack calls her by her account and shows each reader the
     // time in their zone; Mattermost, where she has none, by her name, in the schedule's.
-    let posted = std::mem::take(&mut *channels.posted.lock());
+    let posted = channels.take();
     let both = |ana_is: &str| {
         format!(
             "📞 {ana_is} is now on call for {policy} until {}, then @bobby.",
@@ -1100,7 +1026,7 @@ async fn each_policys_feed_and_channels_are_told_a_hand_off_once() -> TestResult
     // 2. The same roster a minute later is nobody's news.
     run_at(&deps, &twilio, seeded.started + ChronoDuration::hours(3)).await?;
     assert_eq!(feed(pool, payments).await?.len(), 1);
-    assert!(channels.posted.lock().is_empty());
+    assert!(channels.take().is_empty());
 
     // 3. Bob takes over, and Ivy, who has not joined, is next: nobody is paged after him.
     run_at(&deps, &twilio, day(1) + ChronoDuration::minutes(1)).await?;
@@ -1117,7 +1043,7 @@ async fn each_policys_feed_and_channels_are_told_a_hand_off_once() -> TestResult
             ),
         )
     );
-    let posted = std::mem::take(&mut *channels.posted.lock());
+    let posted = channels.take();
     let next_only = said_of(&posted, payments).pop().ok_or("who is next")?;
     assert_eq!(
         (next_only.0, next_only.4),
@@ -1146,7 +1072,7 @@ async fn each_policys_feed_and_channels_are_told_a_hand_off_once() -> TestResult
             gap(&format!("**{ana_named}**"), &in_feed(day(3))),
         )
     );
-    let posted = std::mem::take(&mut *channels.posted.lock());
+    let posted = channels.take();
     assert_eq!(
         said_of(&posted, payments),
         vec![(

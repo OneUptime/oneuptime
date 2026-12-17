@@ -18,11 +18,11 @@ use crate::policy_runs::page_again::{
 use crate::policy_runs::run_message::RunMessageConfig;
 use crate::policy_runs::schedule_handoff::HandoffDeps;
 use crate::policy_runs::schedule_roster::{
-    run_backfill_notification_rules_for_new_severities, run_refresh_handoff_time,
-    run_tell_layer_changes, run_weekly_readiness_digest,
+    run_refresh_handoff_time, run_tell_layer_changes, run_weekly_readiness_digest,
     BACKFILL_NOTIFICATION_RULES_FOR_NEW_SEVERITIES, REFRESH_HANDOFF_TIME, SEND_SHIFT_REMINDERS,
     TELL_LAYER_CHANGES, WEEKLY_READINESS_DIGEST,
 };
+use crate::policy_runs::severity_rule_backfill::run_backfill_notification_rules_for_new_severities;
 use crate::policy_runs::shift_reminders::{run_shift_reminder_sweep, ShiftReminderDeps};
 use crate::policy_runs::stuck::{settle_stuck_runs, StuckRunsDeps, TIMEOUT_STUCK_EXECUTIONS};
 use crate::policy_runs::user_on_call_pending::{
@@ -826,10 +826,14 @@ impl DomainJobExecutor for BackfillNotificationRulesForNewSeverities {
     ) -> Result<JobExecutionResult, HandlerError> {
         let deadline = ctx.deadline.clone();
         let has_passed = move || deadline.has_passed();
-        let count =
-            run_backfill_notification_rules_for_new_severities(&self.deps.pool, &has_passed)
-                .await
-                .map_err(failed)?;
+        let locks = Semaphore::from_backend(self.deps.valkey.as_deref());
+        let count = run_backfill_notification_rules_for_new_severities(
+            &self.deps.pool,
+            &locks,
+            &has_passed,
+        )
+        .await
+        .map_err(failed)?;
         Ok(JobExecutionResult {
             records_processed: count,
             summary: format!(
