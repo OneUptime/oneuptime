@@ -134,6 +134,15 @@ test report.
    form equal to English's is read as English left in the file, and French
    would say "0 minutes".
 
+## Money, percents, days and months
+
+The Rust server has no `Intl`. How each language writes an amount of money, a
+percent, a day, a range of days and a month is in
+`rust/crates/ou-i18n/src/intl.json`, which `ou_i18n::intl` reads; a cloud cost
+report's figures are written with it. `node Scripts/I18n/ServerIntl.js` takes
+the patterns from Node's `Intl` and refuses to write one that does not write
+what `Intl` writes. Run it after adding a language here.
+
 ## Sentences the Dashboard words
 
 A sentence the Dashboard writes too, for a record a person makes (a new

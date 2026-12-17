@@ -44,6 +44,7 @@ pub mod external_mcp_tools;
 pub mod governance;
 pub mod hooks;
 pub mod import_query;
+pub mod insight_scan;
 pub mod insights_api;
 pub mod investigation;
 pub mod llm;

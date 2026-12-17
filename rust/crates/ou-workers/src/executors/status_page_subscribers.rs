@@ -2176,7 +2176,7 @@ async fn query_subscribers_batch(
     after_id: Option<Uuid>,
 ) -> Result<SubscriberBatch, sqlx::Error> {
     let pool = &deps.pool;
-    let encryption_secret = deps.env.encryption_secret().unwrap_or_default();
+    let encryption_secret = deps.env.encryption_secret_or_default();
     let previous_encryption_secret = deps.env.previous_encryption_secret();
     let private_clause = if page.limit_to_private_users {
         r#"AND "subscriberEmail" IS NOT NULL AND TRIM("subscriberEmail") <> ''
@@ -6390,13 +6390,22 @@ mod tests {
             Some(json!([status_page_id.to_string().to_ascii_lowercase()]))
         );
 
-        let token: Option<String> = sqlx::query_scalar(
+        let stored_token: Option<String> = sqlx::query_scalar(
             r#"SELECT "unsubscribeToken" FROM "StatusPageSubscriber" WHERE "_id" = $1"#,
         )
         .bind(sub_good)
         .fetch_one(&pool)
         .await?;
-        assert_eq!(token.as_deref().map(str::len), Some(64));
+        // The minted token is kept encrypted at rest, as Node kept it: with Node's own key on a
+        // server that set no ENCRYPTION_SECRET, as this one.
+        let stored_token = stored_token.unwrap_or_default();
+        assert!(
+            stored_token.starts_with(ENCRYPTED_VALUE_PREFIX),
+            "{stored_token}"
+        );
+        let token =
+            decrypt_with_rotation(&stored_token, ou_config::DEFAULT_ENCRYPTION_SECRET, None)?;
+        assert!(is_valid_hex64(&token), "{token}");
 
         let feed_count: i64 = sqlx::query_scalar(
             r#"SELECT COUNT(*) FROM "IncidentFeed"
