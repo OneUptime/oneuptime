@@ -617,13 +617,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked the account's AI settings and who may widen them, wrote its feed, and on delete settled running AI fixes and removed its AI agent.",
     },
     NotPortedHook {
-        table: "CloudBudget",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Checked and tidied budgets (positive amount, currency, thresholds, scope, period, monthly plan summing to the amount) and measured spend against each right after saving.",
-    },
-    NotPortedHook {
         table: "CloudCostGroup",
         when: &[When::Create, When::Update],
         gap: Gap::NotRun,

@@ -244,7 +244,6 @@ impl ScopeRead {
         let settings = QuerySettings {
             max_threads: Some(4),
             ..QuerySettings::background()
-            caller: None,
         };
         client
             .query_statement_json_values(statement, &settings)

@@ -1422,10 +1422,53 @@ impl DomainJobExecutor for EvaluateBudgetsExecutor {
         _spec: &'static JobSpec,
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
+        // A budget just saved, queued by its hook: only it is checked.
+        if let Some(budget_id) = queued_budget(&ctx.payload) {
+            return evaluate_budget_by_id(&self.deps, budget_id).await;
+        }
         let report = evaluate_all(&self.deps, ctx).await.map_err(|err| {
             HandlerError::Failed(format!("The cloud budgets could not be read: {err}"))
         })?;
         run_result(&report)
+    }
+}
+
+/// The budget a queued run names (`evaluateSoon`): `data.cloudBudgetId`.
+fn queued_budget(payload: &serde_json::Value) -> Option<Uuid> {
+    let data = payload.get("data").unwrap_or(payload);
+    data.get("cloudBudgetId")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|id| Uuid::parse_str(id.trim()).ok())
+}
+
+/// `evaluateBudgetById`: one budget, right after it was saved - compared with what its scope
+/// costs, its alerts raised and resolved as the hourly check would.
+pub async fn evaluate_budget_by_id(
+    deps: &ExecutorDeps,
+    budget_id: Uuid,
+) -> Result<JobExecutionResult, HandlerError> {
+    let mut evaluator = Evaluator::new(deps);
+    let budget = evaluator.budget(budget_id).await.map_err(|err| {
+        HandlerError::Failed(format!("Cloud budget {budget_id} could not be read: {err}"))
+    })?;
+    let Some(budget) = budget else {
+        return Ok(JobExecutionResult {
+            records_processed: 0,
+            summary: format!("Cloud budget {budget_id} is gone: nothing was checked."),
+        });
+    };
+    match evaluator.evaluate(&budget).await {
+        Ok(_) => Ok(JobExecutionResult {
+            records_processed: 1,
+            summary: format!("Checked cloud budget {budget_id} after it was saved."),
+        }),
+        Err(BudgetFailure::NotPorted(reason)) => Ok(JobExecutionResult {
+            records_processed: 0,
+            summary: format!("Cloud budget {budget_id} was not checked: {reason}"),
+        }),
+        Err(failure) => Err(HandlerError::Failed(format!(
+            "Cloud budget {budget_id} could not be checked: {failure}"
+        ))),
     }
 }
 

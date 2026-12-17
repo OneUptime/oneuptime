@@ -25,6 +25,8 @@
 //! - [`page`]: what a budget's page and the Forecast page read (`Types/Cloud/CloudBudgetReads`).
 //! - [`routes`]: `POST /cloud-budget/:budgetId/spend` and `POST /cloud-budget/forecast`, read
 //!   as the person asking may read them (`CloudBudgetAPI`).
+//! - [`hooks`]: a budget as it is written - checked, tidied and checked again right after
+//!   (`CloudBudgetService`).
 
 pub mod alerts;
 pub mod budget;
@@ -33,6 +35,7 @@ pub mod costs;
 pub mod decide;
 pub mod evaluator;
 pub mod forecast;
+pub mod hooks;
 pub mod notices;
 pub mod page;
 pub mod rotation;

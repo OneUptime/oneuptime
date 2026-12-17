@@ -229,6 +229,11 @@ pub fn register_model_hooks_with_billing(
         "TeamPermission",
         Arc::new(TeamPermissionHooks::new(permissions)),
     )?;
+    // A cloud budget checked and tidied as it is written, and checked again right after.
+    registry.register_additional(
+        "CloudBudget",
+        Arc::new(crate::cloud_budgets::hooks::CloudBudgetHooks),
+    )?;
     // Wire connection & credential hooks (`cloud_parity.rs`), then compose
     // delete-guard, cascade, and icon-publishing hooks on top via `register_additional`.
     crate::cloud_parity::register_connection_and_credential_hooks(registry)?;
