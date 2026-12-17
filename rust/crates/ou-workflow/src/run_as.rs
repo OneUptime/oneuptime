@@ -9,6 +9,7 @@
 //! becomes its giver.
 
 use chrono::{DateTime, SubsecRound, Utc};
+use ou_db_pg::grant_ceiling;
 use ou_db_pg::{
     find_table, DbError, InteractionProps, PermissionScope, PgService, UserGlobalAccessPermission,
     UserPermission, UserTenantAccessPermission, UserType,
@@ -259,99 +260,21 @@ fn role_row(row: &Map<String, Value>) -> Option<UserPermission> {
     })
 }
 
-/// A caller's rows of one kind in its project (`getUserPermissions`): its allow rows, with the
-/// global permissions every caller holds, or its block rows; only the project's own while it
-/// waits on an SSO sign-in.
-fn caller_rows(props: &InteractionProps, block: bool) -> Vec<UserPermission> {
-    let tenant = props
-        .tenant_id
-        .as_deref()
-        .and_then(|tenant| props.tenant_access(tenant));
-    let sso_awaited = tenant.is_some_and(|tenant| tenant.is_sso_sign_in_awaited);
-    let mut rows: Vec<UserPermission> = Vec::new();
-    if !block && !sso_awaited {
-        let mut global: Vec<String> = props
-            .user_global_access_permission
-            .as_ref()
-            .map(|access| access.global_permissions.clone())
-            .unwrap_or_default();
-        for (permission, held) in [("Public", true), ("CurrentUser", props.user_id.is_some())] {
-            if held && !global.iter().any(|row| row == permission) {
-                global.push(permission.to_string());
-            }
-        }
-        rows.extend(global.into_iter().map(|permission| UserPermission {
-            scope: None,
-            ..UserPermission::allow(permission)
-        }));
-    }
-    let own = tenant
-        .into_iter()
-        .flat_map(|tenant| tenant.permissions.iter());
-    rows.extend(own.filter(|row| row.is_block_permission == block).cloned());
-    rows
-}
-
-/// Whether a caller's row covers handing on a row of its permission at `scope` with `labels`
-/// (`permissionCoversGrant`).
-fn covers_grant(
-    caller: &UserPermission,
-    scope: Option<PermissionScope>,
-    labels: &[String],
-) -> bool {
-    if caller.scope != Some(PermissionScope::Owned) && !caller.is_limited_to_labels() {
-        return true;
-    }
-    let target = UserPermission {
-        label_ids: labels.to_vec(),
-        scope,
-        ..UserPermission::allow(caller.permission.clone())
-    };
-    if !target.is_limited_to_labels() || caller.scope == Some(PermissionScope::Owned) {
-        return false;
-    }
-    labels.iter().all(|label| caller.label_ids.contains(label))
-}
-
 /// Whether a caller holds Project Owner at every scope, with no block of it
 /// (`holdsUnblockedProjectOwner`): for a holder's own props, never OneUptime's or a master
 /// admin's (`getOwnProps`), whether it may hand on every permission
 /// (`canGrantEveryPermission`).
 fn holds_unblocked_project_owner(props: &InteractionProps) -> bool {
-    let holds = caller_rows(props, false).iter().any(|row| {
-        row.permission == "ProjectOwner" && covers_grant(row, Some(PermissionScope::All), &[])
-    });
-    holds
-        && !caller_rows(props, true)
-            .iter()
-            .any(|row| row.permission == "ProjectOwner")
+    props
+        .normalized_tenant_id()
+        .is_some_and(|project| grant_ceiling::holds_unblocked_project_owner(props, &project))
 }
 
 /// Whether a caller who may not hand on every permission may hand on `row`
 /// (`assertCanGrantPermission`): it holds the permission at the same or a broader scope, and
 /// no block of it reaches the row.
 fn can_grant(row: &UserPermission, props: &InteractionProps) -> bool {
-    let can_delegate = caller_rows(props, false)
-        .iter()
-        .filter(|held| held.permission == row.permission)
-        .any(|held| covers_grant(held, row.scope, &row.label_ids));
-    let target_has_label_scope = row.is_limited_to_labels();
-    let is_blocked = caller_rows(props, true)
-        .iter()
-        .filter(|held| held.permission == row.permission)
-        .any(|held| {
-            !target_has_label_scope
-                || matches!(
-                    held.scope,
-                    Some(PermissionScope::All | PermissionScope::Owned)
-                )
-                || held.label_ids.is_empty()
-                || held
-                    .label_ids
-                    .iter()
-                    .any(|label| row.label_ids.contains(label))
-        });
-    can_delegate && !is_blocked
+    grant_ceiling::may_give_team_permission(props, &row.permission, row.scope, &row.label_ids, None)
 }
 
 /// The permission a holder lacks to hand on what a workflow runs as, if one

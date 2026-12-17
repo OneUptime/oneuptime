@@ -94,6 +94,9 @@ const NOT_IN_COMPOSE_APP_NAMES = new Set([
   "E2E_TEST_REGISTERED_USER_PASSWORD",
   "E2E_TEST_STATUS_PAGE_URL",
   "E2E_TESTS_FAILED_WEBHOOK_URL",
+  // Git's own, read by the Runner's git: the Runner adds its credential entries after
+  // those it was started with.
+  "GIT_CONFIG_COUNT",
   // Rust-only internal/debug overrides, runner keys, and ingress-only settings.
   "RUST_LOG",
   "ONEUPTIME_FILES_ROOT",
