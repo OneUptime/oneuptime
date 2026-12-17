@@ -477,11 +477,11 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Running a rule is not served by this OneUptime server yet.",
+        answer: "Running a rule of this kind is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/rule-run/:ruleType/:ruleId/run",
         ],
-        issue: 14518,
+        issue: 14664,
     },
     NotPortedRoute {
         answer: "Running a rule on past events is not served by this OneUptime server yet.",
@@ -850,8 +850,8 @@ mod tests {
             "Receiving gaps"
         );
         assert_eq!(
-            route("Running a rule is not served by this OneUptime server yet.").what(),
-            "Running a rule"
+            route("Running a rule of this kind is not served by this OneUptime server yet.").what(),
+            "Running a rule of this kind"
         );
         assert_eq!(route("Something else.").what(), "Something else.");
     }

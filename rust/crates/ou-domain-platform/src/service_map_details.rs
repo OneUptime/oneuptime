@@ -76,7 +76,7 @@ const QUERY_TIME_LIMIT_SECONDS: u32 = 30;
 const QUERY_MAX_MEMORY_BYTES: u64 = 2_000_000_000;
 
 /// `CommonAPI`'s refusal of a request that names no project.
-const PROJECT_NOT_FOUND: &str = "Project not found in request";
+pub(crate) const PROJECT_NOT_FOUND: &str = "Project not found in request";
 /// What the series refuses a caller who may not read traces with.
 const TRACES_REFUSED: &str = "You do not have permission to read traces for this project.";
 /// What a server without its PostgreSQL database answers.
@@ -139,7 +139,7 @@ static SERVICES_READ: Unserved = Unserved::thrown(&[Check::Reads(&SERVICE_NAMES_
 // ============================================================================
 
 /// What a route throws to Node's error handler: `{ error }`.
-fn thrown(code: ExceptionCode, message: impl Into<String>) -> Response {
+pub(crate) fn thrown(code: ExceptionCode, message: impl Into<String>) -> Response {
     PlatformError::Thrown {
         code,
         message: message.into(),
@@ -149,7 +149,7 @@ fn thrown(code: ExceptionCode, message: impl Into<String>) -> Response {
 
 /// The request's body as Express's JSON parser hands it on: `{}` when there
 /// is none.
-fn read_body(body: &Bytes) -> Result<Value, Response> {
+pub(crate) fn read_body(body: &Bytes) -> Result<Value, Response> {
     if body.is_empty() {
         return Ok(Value::Object(Map::new()));
     }
@@ -159,14 +159,14 @@ fn read_body(body: &Bytes) -> Result<Value, Response> {
 
 /// The request's `x-request-id`, which an unexplained failure's reference
 /// is taken from.
-fn request_id_of(headers: &RequestHeaders) -> Option<&str> {
+pub(crate) fn request_id_of(headers: &RequestHeaders) -> Option<&str> {
     headers
         .get(ou_wire::HEADER_REQUEST_ID)
         .and_then(|value| value.to_str().ok())
 }
 
 /// `wire` as a response, with its `Retry-After` when it has one.
-fn wire_answer(wire: WireErrorResponse) -> Response {
+pub(crate) fn wire_answer(wire: WireErrorResponse) -> Response {
     let status = StatusCode::from_u16(wire.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut response = (status, Json(Value::Object(wire.body))).into_response();
     if let Some(seconds) = wire
@@ -228,7 +228,7 @@ fn clickhouse_failure(err: &ClickHouseError, headers: &RequestHeaders) -> Respon
     ))
 }
 
-fn ok(body: Value) -> Response {
+pub(crate) fn ok(body: Value) -> Response {
     (StatusCode::OK, Json(body)).into_response()
 }
 

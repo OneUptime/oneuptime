@@ -44,6 +44,7 @@ pub mod public_dashboard;
 pub mod public_form;
 pub mod receiving_gaps;
 pub mod request_transport;
+pub mod rule_run;
 pub mod rule_run_permission;
 pub mod security_blocklist_feed_health;
 pub mod security_case_ingest;
