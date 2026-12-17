@@ -12,7 +12,6 @@ use crate::otlp_codec::MetricItemV3;
 use crate::pipelines::trim_js;
 use crate::service_resolution::TelemetryServiceResolver;
 use ou_cache::CacheBackend;
-use ou_config::EnvSource;
 use ou_db_pg::Slug;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -28,8 +27,6 @@ const MAX_RESOURCES_PER_REQUEST: usize = 5_000;
 const MAX_LOOKUPS_PER_REQUEST: usize = 200;
 /// `CLOUD_MONITORED_RESOURCE_MAX_VALUE_LENGTH`.
 const MAX_VALUE_LENGTH: usize = 1_024;
-/// `DEFAULT_MONITORED_RESOURCE_AUTO_CREATE_BUDGET`.
-const DEFAULT_AUTO_CREATE_BUDGET: i64 = 5_000;
 /// `CLOUD_RESOURCE_NAME_MAX_LENGTH`.
 const NAME_MAX_LENGTH: usize = 100;
 /// `MIN_NAME_ROOM`: a name is not cut shorter than this to make room for what tells it apart.
@@ -814,13 +811,9 @@ async fn create_row(
     .await
 }
 
-/// `getMonitoredResourceAutoCreateBudget`.
+/// `getMonitoredResourceAutoCreateBudget` (`CLOUD_RESOURCE_AUTO_CREATE_BUDGET`).
 fn auto_create_budget() -> i64 {
-    EnvSource::new()
-        .get_non_empty("CLOUD_RESOURCE_AUTO_CREATE_BUDGET")
-        .and_then(|budget| budget.parse().ok())
-        .filter(|budget| *budget >= 0)
-        .unwrap_or(DEFAULT_AUTO_CREATE_BUDGET)
+    crate::inventory::settings::current().cloud_resource_auto_create_budget
 }
 
 #[cfg(test)]

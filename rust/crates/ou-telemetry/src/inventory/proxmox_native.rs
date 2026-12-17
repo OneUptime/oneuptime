@@ -20,7 +20,6 @@ use crate::pipelines::trim_js;
 use crate::ttl_cache::TtlCache;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::CacheBackend;
-use ou_config::EnvSource;
 use parking_lot::Mutex;
 use sha1::{Digest, Sha1};
 use sqlx::{PgPool, Row};
@@ -673,26 +672,13 @@ pub struct SilentNodeReport {
 
 /// `isProxmoxSilentNodeDetectionEnabled` (`PVE_NATIVE_NODE_SILENCE_DETECTION`).
 fn is_silent_node_detection_enabled() -> bool {
-    static ENABLED: LazyLock<bool> = LazyLock::new(|| {
-        !EnvSource::new()
-            .get_non_empty("PVE_NATIVE_NODE_SILENCE_DETECTION")
-            .is_some_and(|raw| raw.trim().eq_ignore_ascii_case("false"))
-    });
-    *ENABLED
+    super::settings::current().proxmox_silent_node_detection
 }
 
 /// `getSilentNodeRetentionHours` (`PVE_SILENT_NODE_RETENTION_HOURS`): how long a node that
 /// stopped pushing stays on the cluster's roster.
 fn silent_node_retention_hours() -> i64 {
-    static HOURS: LazyLock<i64> = LazyLock::new(|| {
-        EnvSource::new()
-            .get_non_empty("PVE_SILENT_NODE_RETENTION_HOURS")
-            .and_then(|raw| super::js::js_parse_int(&raw))
-            .filter(|hours| *hours >= 1.0 && *hours <= 1_000_000.0)
-            // In range, checked above.
-            .map_or(7 * 24, |hours| hours as i64)
-    });
-    *HOURS
+    super::settings::current().proxmox_silent_node_retention_hours
 }
 
 /// `getNodeRoster`: the cluster's nodes seen within the retention.

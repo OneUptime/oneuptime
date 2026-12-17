@@ -20,6 +20,7 @@ use crate::billing_admission::PgBillingProjectAdmission;
 use crate::budget_gate::PgValkeyBudgetGate;
 use crate::decompress::{MAX_DECOMPRESSED_OTLP_BODY_BYTES, MAX_OTLP_REQUEST_BYTES};
 use crate::ingestion_keys::{KeySecrets, PgIngestionKeys};
+use crate::inventory::settings::{self as inventory_settings, InventorySettings};
 use crate::inventory::snapshot_throttle::{
     self, throttle_ms_from_setting, DEFAULT_INGEST_SNAPSHOT_THROTTLE_MS,
     INGEST_SNAPSHOT_THROTTLE_ENV,
@@ -83,6 +84,10 @@ pub struct ProductionOtlpConfig {
     /// How long the inventories' metric mirrors leave a row whose identity did not
     /// change unwritten, in milliseconds (`INGEST_SNAPSHOT_THROTTLE_MS`; `0` is off).
     pub snapshot_throttle_ms: u64,
+    /// What the inventory writers and discovery read: `VMWARE_INVENTORY_STALE_MINUTES`,
+    /// `PVE_NATIVE_NODE_SILENCE_DETECTION`, `PVE_SILENT_NODE_RETENTION_HOURS` and
+    /// `CLOUD_RESOURCE_AUTO_CREATE_BUDGET`.
+    pub inventory_settings: InventorySettings,
     /// Where the dashboard is, for the links of the lines an ingest writes in a record's
     /// feed (`HTTP_PROTOCOL`, `HOST`).
     pub dashboard_url: DashboardUrl,
@@ -127,16 +132,19 @@ impl ProductionOtlpConfig {
             max_decompressed_bytes: MAX_DECOMPRESSED_OTLP_BODY_BYTES,
             log_exception_extraction_enabled: true,
             snapshot_throttle_ms: DEFAULT_INGEST_SNAPSHOT_THROTTLE_MS,
+            inventory_settings: InventorySettings::default(),
             dashboard_url: DashboardUrl::default(),
         }
     }
 
     /// Applies registered telemetry environment settings from `env`
     /// (`TELEMETRY_FANIN_*`, `TELEMETRY_WAL_DIR`, `TELEMETRY_LOG_EXCEPTION_EXTRACTION_ENABLED`,
-    /// `INGEST_SNAPSHOT_THROTTLE_MS`), and where the dashboard is.
+    /// `INGEST_SNAPSHOT_THROTTLE_MS`, the inventories' [`InventorySettings`]), and where the
+    /// dashboard is.
     pub fn apply_env(&mut self, env: &EnvSource) {
         self.dashboard_url = DashboardUrl::from_env(env);
         self.snapshot_throttle_ms = throttle_ms_from_setting(env.get(INGEST_SNAPSHOT_THROTTLE_ENV));
+        self.inventory_settings = InventorySettings::from_env(env);
         let dir = env
             .get_non_empty("TELEMETRY_WAL_DIR")
             .map(std::path::PathBuf::from)
@@ -293,6 +301,7 @@ pub fn build_production_otlp_router(
     shedder.attach_wal_writer(Arc::clone(&wal_writer));
     set_log_exception_extraction_enabled(config.log_exception_extraction_enabled);
     snapshot_throttle::configure(config.snapshot_throttle_ms, config.valkey.clone());
+    inventory_settings::configure(config.inventory_settings);
     crate::inventory::heartbeat::configure(config.valkey.clone());
 
     let service = Arc::new(OtlpIngestService {

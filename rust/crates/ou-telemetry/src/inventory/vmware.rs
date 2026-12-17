@@ -10,7 +10,7 @@
 
 use super::container_host::{parse_id, InventoryWriteError};
 use super::heartbeat::{self, count_value, Extras, MetadataValue, VMWARE_VCENTER};
-use super::js::{js_number_to_string, js_parse_int};
+use super::js::js_number_to_string;
 use super::snapshot::{int4, int8, keep_first, numeric, Reading};
 use super::snapshot_throttle::{
     compute_fingerprint, window_for_stale_threshold_ms, SnapshotThrottle,
@@ -21,11 +21,9 @@ use crate::otlp_codec::{
 };
 use crate::pipelines::trim_js;
 use chrono::{DateTime, Utc};
-use ou_config::EnvSource;
 use sha1::{Digest, Sha1};
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
 
 /// `VMwareResourceKind`.
 const DATACENTER: &str = "Datacenter";
@@ -645,14 +643,7 @@ pub fn has_swap_rate_metrics(identity: &VMwareIdentity) -> bool {
 
 /// `VMwareResourceService.getStaleThresholdMinutes` (`VMWARE_INVENTORY_STALE_MINUTES`).
 fn stale_threshold_minutes() -> f64 {
-    static MINUTES: LazyLock<f64> = LazyLock::new(|| {
-        EnvSource::new()
-            .get_non_empty("VMWARE_INVENTORY_STALE_MINUTES")
-            .and_then(|raw| js_parse_int(&raw))
-            .filter(|minutes| *minutes >= 5.0)
-            .unwrap_or(15.0)
-    });
-    *MINUTES
+    super::settings::current().vmware_stale_minutes
 }
 
 /// What a request says of the vCenters, by vCenter row id.
