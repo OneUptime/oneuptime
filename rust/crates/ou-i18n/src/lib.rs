@@ -3,6 +3,7 @@
 //! `EmailLanguage.ts`.
 
 pub mod dates;
+pub mod figures;
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};

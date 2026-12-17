@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 
 /*
- * Writes how the server writes a date in each language it writes to people
- * in: rust/crates/ou-i18n/data/date_formats.json, which ou_i18n::dates
- * reads, and what Intl writes for dates of every month, weekday and half of
- * the day, which its tests hold it to
- * (rust/crates/ou-i18n/fixtures/intl_dates.json).
+ * Writes how the server writes a date, a percentage and a duration in each
+ * language it writes to people in, read by ou_i18n::dates and
+ * ou_i18n::figures (rust/crates/ou-i18n/data/date_formats.json and
+ * figure_formats.json); and what Intl writes for dates of every month,
+ * weekday and half of the day, and for amounts of every plural form, which
+ * their tests hold them to (rust/crates/ou-i18n/fixtures/intl_dates.json
+ * and intl_figures.json).
  *
  *   node Scripts/I18n/WriteServerDateFormats.js
  *
@@ -27,6 +29,8 @@ const LOCALES = path.join(ROOT, "rust", "locales");
 const CRATE = path.join(ROOT, "rust", "crates", "ou-i18n");
 const FORMATS = path.join(CRATE, "data", "date_formats.json");
 const FIXTURES = path.join(CRATE, "fixtures", "intl_dates.json");
+const FIGURE_FORMATS = path.join(CRATE, "data", "figure_formats.json");
+const FIGURE_FIXTURES = path.join(CRATE, "fixtures", "intl_figures.json");
 
 // Arabic is written in Latin digits (LATIN_DIGIT_LANGUAGES in DateLanguage.ts).
 const LATIN_DIGIT_LANGUAGES = ["ar"];
@@ -261,6 +265,152 @@ function textsOf(language) {
   );
 }
 
+// The locale a number is written in: a date's, with no calendar (getNumberLocale).
+function numberLocaleOf(language) {
+  return LATIN_DIGIT_LANGUAGES.includes(language)
+    ? `${language}-u-nu-latn`
+    : language;
+}
+
+// An amount keeps its unit on its line (holdUnitToNumber in DateLanguage.ts).
+const NO_BREAK_SPACE = "\u00A0";
+
+function heldTogether(text) {
+  return text.replace(/ /g, NO_BREAK_SPACE);
+}
+
+const DURATION_UNITS = ["day", "hour", "minute"];
+
+// "4\u00A0Stunden": an amount of a unit, its name in full.
+function unitFormat(language, unit) {
+  return new Intl.NumberFormat(numberLocaleOf(language), {
+    style: "unit",
+    unit,
+    unitDisplay: "long",
+    maximumFractionDigits: 0,
+  });
+}
+
+// What Intl writes between the units of a duration, with each in its place.
+function listPattern(language, count) {
+  return new Intl.ListFormat(numberLocaleOf(language), {
+    type: "unit",
+    style: "long",
+  }).format(
+    Array.from({ length: count }, (_, index) => {
+      return `{${index}}`;
+    }),
+  );
+}
+
+const PERCENT = {
+  style: "percent",
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+};
+
+// One language's percentage, its units by plural form, and how it lists them.
+function figureFormatsOf(language) {
+  const percentParts = new Intl.NumberFormat(
+    numberLocaleOf(language),
+    PERCENT,
+  ).formatToParts(0.125);
+  const percent = percentParts
+    .map((part) => {
+      return ["integer", "decimal", "fraction"].includes(part.type)
+        ? part.type === "integer"
+          ? "{figure}"
+          : ""
+        : part.value;
+    })
+    .join("");
+  const decimalMark = percentParts.find((part) => {
+    return part.type === "decimal";
+  }).value;
+  const rules = new Intl.PluralRules(language);
+  const units = {};
+
+  for (const unit of DURATION_UNITS) {
+    const format = unitFormat(language, unit);
+
+    units[unit] = {};
+
+    for (let amount = 0; amount <= 200; amount++) {
+      const parts = format.formatToParts(amount);
+      const pattern = heldTogether(
+        parts
+          .map((part) => {
+            return part.type === "integer" ? "{amount}" : part.value;
+          })
+          .join(""),
+      );
+
+      once(
+        units[unit],
+        rules.select(amount),
+        pattern,
+        `${language} ${unit} ${rules.select(amount)}`,
+      );
+    }
+  }
+
+  return {
+    percent,
+    decimalMark,
+    units,
+    lists: [listPattern(language, 2), listPattern(language, 3)],
+  };
+}
+
+// Every amount whose plural form some language writes its own way.
+const FIXTURE_AMOUNTS = [
+  0, 1, 2, 3, 5, 10, 11, 12, 14, 20, 21, 22, 59, 99, 100, 101, 102, 103, 111,
+];
+
+// Minutes that come to each number of units: none, and one to three of them.
+const FIXTURE_MINUTES = [0, 1, 45, 60, 279, 1440, 1501, 2 * 1440 + 3 * 60 + 4];
+
+// What Intl writes in one language: percentages, amounts and durations.
+function figuresOf(language) {
+  const amountOf = (unit, amount) => {
+    return heldTogether(unitFormat(language, unit).format(amount));
+  };
+
+  return {
+    percents: [0.9995, 1, 0.05].map((value) => {
+      return new Intl.NumberFormat(numberLocaleOf(language), {
+        style: "percent",
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      }).format(value);
+    }),
+    amounts: Object.fromEntries(
+      DURATION_UNITS.map((unit) => {
+        return [
+          unit,
+          FIXTURE_AMOUNTS.map((amount) => {
+            return amountOf(unit, amount);
+          }),
+        ];
+      }),
+    ),
+    // As OneUptimeDate.convertMinutesToDaysHoursAndMinutes: the minutes always.
+    durations: FIXTURE_MINUTES.map((minutes) => {
+      const days = Math.floor(minutes / 1440);
+      const hours = Math.floor((minutes % 1440) / 60);
+
+      return new Intl.ListFormat(numberLocaleOf(language), {
+        type: "unit",
+        style: "long",
+      }).format([
+        ...(days > 0 ? [amountOf("day", days)] : []),
+        ...(hours > 0 ? [amountOf("hour", hours)] : []),
+        amountOf("minute", minutes % 60),
+      ]);
+    }),
+  };
+}
+
 function write(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
@@ -269,10 +419,14 @@ function write(file, value) {
 const formats = {};
 const texts = {};
 const months = {};
+const figureFormats = {};
+const figures = {};
 
 for (const language of languages()) {
   formats[language] = formatsOf(language);
   texts[language] = textsOf(language);
+  figureFormats[language] = figureFormatsOf(language);
+  figures[language] = figuresOf(language);
   months[language] = FIXTURE_DATES.map((date) => {
     return monthFormat(language).format(date);
   });
@@ -287,7 +441,15 @@ write(FIXTURES, {
   months,
 });
 
+write(FIGURE_FORMATS, figureFormats);
+write(FIGURE_FIXTURES, {
+  percents: ["99.95%", "100.00%", "5.00%"],
+  amounts: FIXTURE_AMOUNTS,
+  minutes: FIXTURE_MINUTES,
+  texts: figures,
+});
+
 // eslint-disable-next-line no-console
 console.log(
-  `Wrote the dates of ${Object.keys(formats).length} languages, as CLDR ${process.versions.cldr} (Node.js ${process.version}) writes them.`,
+  `Wrote the dates and figures of ${Object.keys(formats).length} languages, as CLDR ${process.versions.cldr} (Node.js ${process.version}) writes them.`,
 );

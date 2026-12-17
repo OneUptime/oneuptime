@@ -55,6 +55,7 @@ use futures::stream::{self, StreamExt};
 use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
 use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfPolicy};
 use ou_i18n::dates::{write_digits, write_month, DateShape};
+use ou_i18n::figures::{write_duration, write_percent};
 use ou_i18n::ServerTranslator;
 use ou_markdown::email::render_email_markdown;
 use ou_markdown::escape::safe_html_escape;
@@ -4267,34 +4268,9 @@ fn format_uptime_percent(pct: f64, decimals: usize) -> String {
     format!("{pct:.decimals$}%")
 }
 
-fn downtime_minutes_ceil(downtime_secs: f64) -> i64 {
+fn downtime_minutes_ceil(downtime_secs: f64) -> u64 {
     let ms = (downtime_secs.max(0.0) * 1000.0).round();
-    (ms / 60_000.0).ceil() as i64
-}
-
-fn format_downtime_minutes(total_minutes: i64) -> String {
-    let mins_clamped = total_minutes.max(0);
-    let days = mins_clamped / (24 * 60);
-    let hours = (mins_clamped % (24 * 60)) / 60;
-    let mins = mins_clamped % 60;
-    let mut parts = Vec::new();
-    if days > 0 {
-        parts.push(format!(
-            "{days}\u{00a0}{}",
-            if days == 1 { "day" } else { "days" }
-        ));
-    }
-    if hours > 0 {
-        parts.push(format!(
-            "{hours}\u{00a0}{}",
-            if hours == 1 { "hour" } else { "hours" }
-        ));
-    }
-    parts.push(format!(
-        "{mins}\u{00a0}{}",
-        if mins == 1 { "minute" } else { "minutes" }
-    ));
-    parts.join(", ")
+    (ms / 60_000.0).ceil() as u64
 }
 
 #[derive(Debug, Clone)]
@@ -4310,9 +4286,11 @@ struct ReportResourceData {
     status_page_group_id: Option<Uuid>,
     monitor_ids: Vec<Uuid>,
     uptime_percent: Option<f64>,
+    /// In English, "99.95%", or a dash for none.
     uptime_percent_as_string: String,
     downtime_secs: f64,
-    downtime_display: String,
+    /// How long it was down, in whole minutes; `None` where nothing was measured.
+    downtime_minutes: Option<u64>,
     total_incident_count: i64,
     not_monitored_key: Option<&'static str>,
 }
@@ -4760,7 +4738,7 @@ struct ComputedStatusPageReport {
     total_incidents: i64,
     has_uptime: bool,
     average_uptime_percent: String,
-    total_downtime_display: String,
+    total_downtime_minutes: Option<u64>,
     has_groups: bool,
     resources: Vec<ReportResourceData>,
     groups: Vec<ReportGroupRow>,
@@ -4771,8 +4749,17 @@ struct ComputedStatusPageReport {
 struct ComputedGroupMetrics {
     total_resources: usize,
     uptime_percent_as_string: String,
-    downtime_display: String,
+    downtime_minutes: Option<u64>,
     total_incident_count: i64,
+}
+
+/// A report's downtime in `language`: "4 hours, 39 minutes", or a dash where nothing was
+/// measured.
+fn write_downtime(minutes: Option<u64>, language: &str) -> String {
+    minutes.map_or_else(
+        || EMPTY_VALUE_MARK.to_string(),
+        |minutes| write_duration(minutes, language),
+    )
 }
 
 impl ComputedStatusPageReport {
@@ -4782,6 +4769,7 @@ impl ComputedStatusPageReport {
         period: &StatusPageReportPeriod,
         translator: &ServerTranslator,
     ) -> Map<String, Value> {
+        let language = translator.language();
         let mut resource_values = Vec::with_capacity(self.resources.len());
         let mut group_by_id: HashMap<Uuid, &ReportGroupRow> = HashMap::new();
         for g in &self.groups {
@@ -4806,11 +4794,11 @@ impl ComputedStatusPageReport {
             item.insert("indentInPixels".to_string(), json!(0));
             item.insert(
                 "uptimePercentAsString".to_string(),
-                json!(res.uptime_percent_as_string),
+                json!(write_percent(&res.uptime_percent_as_string, language)),
             );
             item.insert(
                 "downtimeInHoursAndMinutes".to_string(),
-                json!(res.downtime_display),
+                json!(write_downtime(res.downtime_minutes, language)),
             );
             item.insert(
                 "totalIncidentCount".to_string(),
@@ -4853,6 +4841,7 @@ impl ComputedStatusPageReport {
             children_by_parent: &HashMap<Option<Uuid>, Vec<Uuid>>,
             visited: &mut HashSet<Uuid>,
             rows: &mut Vec<Value>,
+            language: &str,
         ) {
             if !visited.insert(gid) {
                 return;
@@ -4867,8 +4856,12 @@ impl ComputedStatusPageReport {
                 "depth": depth,
                 "indentInPixels": depth * REPORT_GROUP_INDENT_PX,
                 "totalResources": metrics.map_or(0, |m| m.total_resources),
-                "uptimePercentAsString": metrics.map_or(EMPTY_VALUE_MARK, |m| m.uptime_percent_as_string.as_str()),
-                "downtimeInHoursAndMinutes": metrics.map_or(EMPTY_VALUE_MARK, |m| m.downtime_display.as_str()),
+                "uptimePercentAsString": metrics.map_or_else(
+                    || EMPTY_VALUE_MARK.to_string(),
+                    |m| write_percent(&m.uptime_percent_as_string, language),
+                ),
+                "downtimeInHoursAndMinutes":
+                    write_downtime(metrics.and_then(|m| m.downtime_minutes), language),
                 "totalIncidentCount": metrics.map_or(0, |m| m.total_incident_count),
             }));
             if let Some(group_res) = resources_by_group.get(&gid) {
@@ -4895,6 +4888,7 @@ impl ComputedStatusPageReport {
                         children_by_parent,
                         visited,
                         rows,
+                        language,
                     );
                 }
             }
@@ -4911,6 +4905,7 @@ impl ComputedStatusPageReport {
                     &children_by_parent,
                     &mut visited,
                     &mut rows,
+                    language,
                 );
             }
         }
@@ -4926,6 +4921,7 @@ impl ComputedStatusPageReport {
                     &children_by_parent,
                     &mut visited,
                     &mut rows,
+                    language,
                 );
             }
         }
@@ -4934,8 +4930,8 @@ impl ComputedStatusPageReport {
             page,
             &period.texts(translator),
             &period.timezone,
-            &self.average_uptime_percent,
-            &self.total_downtime_display,
+            &write_percent(&self.average_uptime_percent, language),
+            &write_downtime(self.total_downtime_minutes, language),
             self.total_incidents,
             self.total_resources > 0,
             self.has_uptime,
@@ -4984,7 +4980,7 @@ async fn build_status_page_report_data(
             total_incidents: 0,
             has_uptime: false,
             average_uptime_percent: EMPTY_VALUE_MARK.to_string(),
-            total_downtime_display: EMPTY_VALUE_MARK.to_string(),
+            total_downtime_minutes: None,
             has_groups: false,
             resources: Vec::new(),
             groups: Vec::new(),
@@ -5287,12 +5283,12 @@ async fn build_status_page_report_data(
         let uptime_percent = round_uptime_percent(covered_secs, downtime_secs, decimals);
         let inc_count = incident_count_for(mids);
 
-        let (uptime_str, downtime_display, not_monitored_key, effective_down) =
+        let (uptime_str, downtime_minutes, not_monitored_key, effective_down) =
             if let Some(pct) = uptime_percent {
                 measured_uptimes.push(pct);
                 (
                     format_uptime_percent(pct, decimals),
-                    format_downtime_minutes(downtime_minutes_ceil(downtime_secs)),
+                    Some(downtime_minutes_ceil(downtime_secs)),
                     None,
                     downtime_secs,
                 )
@@ -5309,12 +5305,7 @@ async fn build_status_page_report_data(
                         Some("Not monitored yet")
                     }
                 };
-                (
-                    EMPTY_VALUE_MARK.to_string(),
-                    EMPTY_VALUE_MARK.to_string(),
-                    not_monitored,
-                    0.0,
-                )
+                (EMPTY_VALUE_MARK.to_string(), None, not_monitored, 0.0)
             };
 
         resource_downtimes.push(effective_down);
@@ -5325,7 +5316,7 @@ async fn build_status_page_report_data(
             uptime_percent,
             uptime_percent_as_string: uptime_str,
             downtime_secs: effective_down,
-            downtime_display,
+            downtime_minutes,
             total_incident_count: inc_count,
             not_monitored_key,
         });
@@ -5344,11 +5335,7 @@ async fn build_status_page_report_data(
         .iter()
         .copied()
         .fold(merged_page_down, f64::max);
-    let total_downtime_display = if has_uptime {
-        format_downtime_minutes(downtime_minutes_ceil(page_down_secs))
-    } else {
-        EMPTY_VALUE_MARK.to_string()
-    };
+    let total_downtime_minutes = has_uptime.then(|| downtime_minutes_ceil(page_down_secs));
 
     // Compute rolled-up metrics for every StatusPageGroup (including descendants).
     let mut children_map: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
@@ -5401,18 +5388,14 @@ async fn build_status_page_report_data(
         } else {
             EMPTY_VALUE_MARK.to_string()
         };
-        let group_down_display = if group_has_uptime {
-            format_downtime_minutes(downtime_minutes_ceil(group_down))
-        } else {
-            EMPTY_VALUE_MARK.to_string()
-        };
+        let downtime_minutes = group_has_uptime.then(|| downtime_minutes_ceil(group_down));
 
         group_metrics.insert(
             g.id,
             ComputedGroupMetrics {
                 total_resources: sub_res_count,
                 uptime_percent_as_string: group_uptime_str,
-                downtime_display: group_down_display,
+                downtime_minutes,
                 total_incident_count: incident_count_for(&sub_monitors),
             },
         );
@@ -5423,7 +5406,7 @@ async fn build_status_page_report_data(
         total_incidents: page_incidents.len() as i64,
         has_uptime,
         average_uptime_percent,
-        total_downtime_display,
+        total_downtime_minutes,
         has_groups: !groups.is_empty(),
         resources,
         groups,
@@ -7302,7 +7285,7 @@ mod tests {
             total_incidents: 0,
             has_uptime: false,
             average_uptime_percent: EMPTY_VALUE_MARK.to_string(),
-            total_downtime_display: EMPTY_VALUE_MARK.to_string(),
+            total_downtime_minutes: None,
             has_groups: false,
             resources: Vec::new(),
             groups: Vec::new(),
@@ -8009,13 +7992,7 @@ mod tests {
             "per-resource incident count must count incidents on monitor group members"
         );
         // Merged downtime of [now-120m, now-60m] U [now-90m, now-30m] = 90 minutes = 1 hour, 30 minutes
-        assert!(
-            computed.resources[0]
-                .downtime_display
-                .contains("1\u{00a0}hour, 30\u{00a0}minutes"),
-            "expected merged 90m downtime, got {}",
-            computed.resources[0].downtime_display
-        );
+        assert_eq!(computed.resources[0].downtime_minutes, Some(90));
 
         let tr = ServerTranslator::for_reader(Some("en"));
         let vars = computed.to_template_vars(&loaded[0], &period, &tr);
@@ -8033,6 +8010,31 @@ mod tests {
         assert_eq!(rows[1]["isGroup"], false);
         assert_eq!(rows[1]["depth"], 1);
         assert_eq!(rows[1]["indentInPixels"], 16);
+
+        // Its figures are in its reader's language (#14902), the page's, a group's and a
+        // resource's.
+        let german = ServerTranslator::for_reader(Some("de"));
+        let written = computed.to_template_vars(&loaded[0], &period, &german);
+        let report = &written["report"];
+        assert_eq!(
+            report["totalDowntimeInHoursAndMinutes"],
+            "1\u{00a0}Stunde, 30\u{00a0}Minuten"
+        );
+        let english = vars["report"]["averageUptimePercent"].as_str();
+        let percent = english.map(|text| text.replace('.', ",").replace('%', "\u{00a0}%"));
+        assert_eq!(report["averageUptimePercent"].as_str(), percent.as_deref());
+        for row in [&report["rows"][0], &report["rows"][1]] {
+            assert_eq!(
+                row["downtimeInHoursAndMinutes"],
+                "1\u{00a0}Stunde, 30\u{00a0}Minuten"
+            );
+            assert!(
+                row["uptimePercentAsString"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(',') && text.ends_with("\u{00a0}%")),
+                "{row}"
+            );
+        }
 
         let rendered =
             render_email_template("StatusPageSubscriberReport.hbs", &Value::Object(vars))?;
