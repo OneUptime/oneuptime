@@ -595,15 +595,15 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14466,
         "Reads no LLM provider: each due connection records a failed read saying the provider cannot be read here, where Node pulled its usage.",
     ),
-    not_run(
+    partial(
         "Marketplace:ReportUsage",
         14512,
-        "Reported each marketplace-billed project's usage to AWS, Azure or Google Cloud; no marketplace is connected here.",
+        "Reports nothing for a purchase made on Google Cloud Marketplace, whose settings this server does not read yet, where Node reported its usage to Google's Service Control.",
     ),
-    not_run(
+    partial(
         "Marketplace:SyncPurchases",
         14512,
-        "Read each live marketplace purchase back and ended or resumed it; no marketplace is connected here.",
+        "Reads no purchase made on Google Cloud Marketplace back, whose settings this server does not read yet, where Node read its entitlement from Google's Procurement API and ended or resumed it.",
     ),
     not_run(
         "Marketplace:VercelBilling",

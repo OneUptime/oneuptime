@@ -27,9 +27,7 @@ impl MarketplacePurchaseResolver for OnePurchase {
         _marketplace: CloudMarketplaceKind,
         _token: &str,
     ) -> Result<ResolvedMarketplacePurchase, MarketplaceTokenRefusal> {
-        Ok(ResolvedMarketplacePurchase {
-            external_subscription_id: "purchase-1".to_string(),
-        })
+        Ok(ResolvedMarketplacePurchase::new("purchase-1".to_string()))
     }
 }
 

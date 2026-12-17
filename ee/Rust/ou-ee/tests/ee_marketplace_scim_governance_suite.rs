@@ -34,13 +34,12 @@ use ou_ee::license::{
 };
 use ou_ee::marketplace::{
     build_cloud_marketplace_api_router, build_cloud_marketplace_identity_router,
-    can_file_usage_for_hour, classify_marketplace_license, hour_start_of,
-    is_two_factor_required_for_sign_in, marketplace_usage_hour, run_self_hosted_usage_job,
-    sign_vercel_webhook_payload, CloudMarketplaceKind, CloudMarketplaceState, ObservedHour,
-    SelfHostedMarketplaceConfig, SelfHostedMarketplaceSetup, SelfHostedUsageOutcome,
-    SelfHostedUsageReport, SelfHostedUsageState, SelfHostedUsageStore, SelfHostedUsageTransport,
-    StoredSelfHostedBilling, AWS_SELF_HOSTED_PRODUCT_CODES, MARKETPLACE_CLAIM_COOKIE,
-    MARKETPLACE_LICENSE_RENEWAL_HOURS,
+    classify_marketplace_license, hour_start_of, is_two_factor_required_for_sign_in,
+    marketplace_usage_hour, run_self_hosted_usage_job, sign_vercel_webhook_payload,
+    CloudMarketplaceKind, CloudMarketplaceState, ObservedHour, SelfHostedMarketplaceConfig,
+    SelfHostedMarketplaceSetup, SelfHostedUsageOutcome, SelfHostedUsageReport,
+    SelfHostedUsageState, SelfHostedUsageStore, SelfHostedUsageTransport, StoredSelfHostedBilling,
+    AWS_SELF_HOSTED_PRODUCT_CODES, MARKETPLACE_CLAIM_COOKIE, MARKETPLACE_LICENSE_RENEWAL_HOURS,
 };
 use ou_ee::scim::{
     build_scim_api_router, build_scim_identity_router, evaluate_below_plan_scim, parse_scim_filter,
@@ -77,9 +76,9 @@ impl ou_ee::marketplace::MarketplacePurchaseResolver for EveryTokenResolves {
         ou_ee::marketplace::ResolvedMarketplacePurchase,
         ou_ee::marketplace::MarketplaceTokenRefusal,
     > {
-        Ok(ou_ee::marketplace::ResolvedMarketplacePurchase {
-            external_subscription_id: token.to_string(),
-        })
+        Ok(ou_ee::marketplace::ResolvedMarketplacePurchase::new(
+            token.to_string(),
+        ))
     }
 }
 
@@ -210,21 +209,6 @@ async fn cloud_and_self_hosted_marketplaces_vercel_and_claim_before_send() -> Te
     let t = DateTime::parse_from_rfc3339("2026-12-12T10:00:30Z")?.with_timezone(&Utc);
     let h = marketplace_usage_hour(t);
     assert_eq!(h.to_rfc3339(), "2026-12-12T09:00:00+00:00");
-    assert!(!can_file_usage_for_hour(
-        CloudMarketplaceKind::Aws,
-        Some(h),
-        h
-    ));
-    assert!(!can_file_usage_for_hour(
-        CloudMarketplaceKind::Azure,
-        Some(h),
-        h
-    ));
-    assert!(can_file_usage_for_hour(
-        CloudMarketplaceKind::GoogleCloud,
-        Some(h),
-        h
-    ));
 
     // 2. SelfHostedMarketplaceConfig validation (AWS compiled-in product code, Azure /subscriptions/ & DONOTMODIFY, GCP metric, Vercel rejected!)
     assert!(

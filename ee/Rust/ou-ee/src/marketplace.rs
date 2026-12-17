@@ -165,65 +165,6 @@ pub fn marketplace_usage_hour(period_end: DateTime<Utc>) -> DateTime<Utc> {
         .unwrap_or(adjusted)
 }
 
-/// Checks whether a report for `hour` is permitted given `last_reported_hour`.
-pub fn can_file_usage_for_hour(
-    kind: CloudMarketplaceKind,
-    last_reported_hour: Option<DateTime<Utc>>,
-    target_hour: DateTime<Utc>,
-) -> bool {
-    if !kind.keeps_one_report_per_hour() {
-        return true;
-    }
-    last_reported_hour != Some(target_hour)
-}
-
-/// Cloud marketplace purchase/subscription status.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MarketplaceSubscriptionStatus {
-    /// Marketplace identifier.
-    pub marketplace: CloudMarketplaceKind,
-    /// External subscription/entitlement ID.
-    pub external_id: String,
-    /// Active status (`active`, `pending`, `suspended`, `cancelled`).
-    pub status: String,
-    /// Optional plan identifier.
-    pub plan_id: Option<String>,
-}
-
-/// Adapter trait for AWS, Azure, Google Cloud, and Vercel Cloud marketplaces.
-#[async_trait]
-pub trait MarketplaceAdapter: Send + Sync + fmt::Debug {
-    /// Marketplace platform kind.
-    fn marketplace(&self) -> CloudMarketplaceKind;
-
-    /// Whether at most one usage report per UTC hour is allowed.
-    fn keeps_one_report_per_hour(&self) -> bool {
-        self.marketplace().keeps_one_report_per_hour()
-    }
-
-    /// Returns `true` if credentials/configuration are present.
-    fn is_configured(&self) -> bool;
-
-    /// Activates an external marketplace purchase/entitlement.
-    async fn activate(&self, external_id: &str) -> Result<(), MarketplaceError>;
-
-    /// Reports metered usage for `period_end`.
-    async fn report_usage(
-        &self,
-        external_id: &str,
-        dimension: &str,
-        quantity: u64,
-        period_end: DateTime<Utc>,
-    ) -> Result<String, MarketplaceError>;
-
-    /// Syncs current status from upstream marketplace.
-    async fn sync_status(
-        &self,
-        external_id: &str,
-    ) -> Result<MarketplaceSubscriptionStatus, MarketplaceError>;
-}
-
 /// Constant-time shared-secret check (AWS events secret, inbound bearer tokens). It
 /// compares the SHA-256 digests of both, which are always 32 bytes, so the time it
 /// takes does not even tell the secret's length (`isEventsSecretValid`). With no secret
@@ -727,11 +668,27 @@ pub struct PendingMarketplaceClaim {
 }
 
 /// A purchase as the marketplace that sold it resolved a buyer's token.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResolvedMarketplacePurchase {
     /// The marketplace's id for the purchase (`externalSubscriptionId`): AWS's
     /// license ARN, Azure's SaaS subscription id, Google's account id.
     pub external_subscription_id: String,
+    /// The buyer's account, where the marketplace says it (`externalCustomerId`):
+    /// the AWS account its usage is metered against.
+    pub external_customer_id: Option<String>,
+    /// The agreement or entitlement it is read back by (`externalEntitlementId`):
+    /// AWS's agreement.
+    pub external_entitlement_id: Option<String>,
+}
+
+impl ResolvedMarketplacePurchase {
+    /// A purchase the marketplace named by `external_subscription_id` alone.
+    pub fn new(external_subscription_id: impl Into<String>) -> Self {
+        Self {
+            external_subscription_id: external_subscription_id.into(),
+            ..Self::default()
+        }
+    }
 }
 
 /// Why a marketplace did not resolve a buyer's token to a purchase.

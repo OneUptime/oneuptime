@@ -525,24 +525,24 @@ impl HttpMarketplacePurchaseResolver {
                 ));
             }
         }
-        let external_id = body
-            .get("LicenseArn")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                body.get("Metadata")
-                    .and_then(|m| m.get("AgreementId"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-            })
-            .or_else(|| {
-                body.get("CustomerAWSAccountId")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-            })
-            .ok_or(MarketplaceTokenRefusal::Failed)?;
+        // The buyer's account is what its usage is metered against
+        // (`resolveCustomer`); a purchase is recorded by its license, read back
+        // by its agreement (`registerBuyer`).
+        let read = |value: Option<&Value>| {
+            value
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        };
+        let customer =
+            read(body.get("CustomerAWSAccountId")).ok_or(MarketplaceTokenRefusal::Failed)?;
+        let license = read(body.get("LicenseArn")).ok_or(MarketplaceTokenRefusal::Refused(
+            "AWS did not say which license this purchase is. Open OneUptime from AWS Marketplace again.",
+        ))?;
         Ok(ResolvedMarketplacePurchase {
-            external_subscription_id: external_id.to_string(),
+            external_subscription_id: license,
+            external_customer_id: Some(customer),
+            external_entitlement_id: read(body.get("Metadata").and_then(|m| m.get("AgreementId"))),
         })
     }
 
@@ -620,9 +620,7 @@ impl HttpMarketplacePurchaseResolver {
                     .filter(|s| !s.is_empty())
             })
             .ok_or(MarketplaceTokenRefusal::Failed)?;
-        Ok(ResolvedMarketplacePurchase {
-            external_subscription_id: sub_id.to_string(),
-        })
+        Ok(ResolvedMarketplacePurchase::new(sub_id))
     }
 
     async fn resolve_gcp(
@@ -677,9 +675,7 @@ impl HttpMarketplacePurchaseResolver {
             }
         }
 
-        Ok(ResolvedMarketplacePurchase {
-            external_subscription_id: account_id.to_string(),
-        })
+        Ok(ResolvedMarketplacePurchase::new(account_id))
     }
 }
 
