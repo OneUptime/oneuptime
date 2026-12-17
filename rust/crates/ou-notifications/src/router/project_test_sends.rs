@@ -17,7 +17,7 @@ use super::alt_callbacks::{
 use super::answers::{self, error_response, exception_answer};
 use super::auth::{
     require_authenticated_project_member, tenant_holds_permission_group, ProjectRouteAccess,
-    PROJECT_PERMISSION_REFUSAL_MESSAGE, TEST_NOTIFICATION_PERMISSION_MESSAGE,
+    TEST_NOTIFICATION_PERMISSION_MESSAGE,
 };
 use super::stores::{NewCallLog, NewSmsLog, NotificationDataStore, TestedCallSmsConfig};
 use super::NotificationRouterState;
@@ -43,6 +43,10 @@ const TEST_CALL: &str = "This is a test call from OneUptime.";
 /// Who may add a call and SMS configuration (`ProjectCallSMSConfig`'s create permissions).
 pub const PROJECT_CALL_SMS_CONFIG_CREATE_PERMISSIONS: &[&str] =
     &["ProjectOwner", "ProjectAdmin", "CreateProjectCallSMSConfig"];
+
+/// What a configuration that is another project's, or not there, is answered with
+/// (`CommonAPI.assertResourceBelongsToProject`).
+const NOT_THE_PROJECTS: &str = "You are not authorized to access this project's data.";
 
 /// What a server without its PostgreSQL database answers.
 const NO_POSTGRES: &str =
@@ -129,7 +133,7 @@ async fn test_send(
     let not_the_projects = || {
         exception_answer(
             ExceptionCode::NotAuthorizedException,
-            PROJECT_PERMISSION_REFUSAL_MESSAGE,
+            NOT_THE_PROJECTS,
             &request_id,
         )
     };

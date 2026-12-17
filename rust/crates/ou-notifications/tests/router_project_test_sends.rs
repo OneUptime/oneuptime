@@ -299,7 +299,13 @@ async fn a_test_is_sent_by_who_could_add_the_configuration() -> TestResult {
         );
     }
     let body = || json!({ "callSMSConfigId": config, "toPhone": US });
-    let viewer = project.auth.viewer_headers();
+    let viewer = vec![
+        (
+            "authorization",
+            format!("Bearer {}", project.auth.viewer_token),
+        ),
+        ("tenantid", project.auth.project_id.clone()),
+    ];
     assert_eq!(
         project.test_as(viewer, "call", body()).await?,
         refused("You do not have permission to send test notifications in this project.")
