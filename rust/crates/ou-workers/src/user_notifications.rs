@@ -393,6 +393,9 @@ pub struct NotificationAbout {
     pub user_on_call_log_timeline_id: Option<Uuid>,
     /// Optional explicit `ProjectCallSMSConfig` row ID (e.g. status page custom SMS config).
     pub project_call_sms_config_id: Option<Uuid>,
+    /// The security case a notice is about, which the person's webhook is told
+    /// (`securityCaseId`).
+    pub security_case_id: Option<Uuid>,
 }
 
 impl NotificationAbout {
@@ -4332,6 +4335,27 @@ impl UserNotificationService {
         req: &SendUserNotificationRequest,
         attachments: &[EmailFileAttachment],
     ) -> Result<SendUserNotificationSummary, sqlx::Error> {
+        self.send_user_notification_as(req, attachments, false)
+            .await
+    }
+
+    /// [`Self::send_user_notification`], sent at once: its emails are never held back for a
+    /// rollup, nor counted towards one (Node's `forceImmediate`) - for a message that is urgent
+    /// although its event type can be rolled up, such as a critical security case's, or a
+    /// deadline's.
+    pub async fn send_user_notification_at_once(
+        &self,
+        req: &SendUserNotificationRequest,
+    ) -> Result<SendUserNotificationSummary, sqlx::Error> {
+        self.send_user_notification_as(req, &[], true).await
+    }
+
+    async fn send_user_notification_as(
+        &self,
+        req: &SendUserNotificationRequest,
+        attachments: &[EmailFileAttachment],
+        at_once: bool,
+    ) -> Result<SendUserNotificationSummary, sqlx::Error> {
         let pool = self.dispatcher.pool();
         let row = sqlx::query(
             r#"SELECT s."alertByEmail", s."alertBySMS", s."alertByCall", s."alertByPush",
@@ -4408,7 +4432,8 @@ impl UserNotificationService {
                     .entry("notificationPreferencesUrl".to_string())
                     .or_insert_with(|| Value::String(prefs_url.clone()));
 
-                if attachments.is_empty()
+                if !at_once
+                    && attachments.is_empty()
                     && record_or_defer_owner_email(
                         pool,
                         req.project_id,
@@ -4705,7 +4730,7 @@ impl UserNotificationService {
             let rule_id_str = about
                 .on_call_duty_policy_escalation_rule_id
                 .map(|id| id.to_string());
-            let payload = build_personal_webhook_payload(
+            let mut payload = build_personal_webhook_payload(
                 &req.event_type,
                 Utc::now(),
                 &req.project_id.to_string(),
@@ -4716,6 +4741,13 @@ impl UserNotificationService {
                 Some(&req.email_envelope.subject),
                 Some(&req.sms_message),
             );
+            if let (Some(case_id), Some(fields)) = (about.security_case_id, payload.as_object_mut())
+            {
+                fields.insert(
+                    "securityCaseId".to_string(),
+                    Value::String(case_id.to_string()),
+                );
+            }
             for (url, raw_secret) in webhooks {
                 let secret = self.dispatcher.decrypt_secret(raw_secret);
                 let out = self
