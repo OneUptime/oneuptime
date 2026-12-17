@@ -42,6 +42,10 @@ use crate::clickhouse_health::{
 use crate::clock_skew::{clock_findings, read_clocks, ClockReading, CLOCKS_CHECK};
 use crate::datastore_failure::{Datastore, DatastoreFailure};
 use crate::datastore_ping::{ping, ping_postgres};
+use crate::enterprise_license::{
+    enterprise_license_findings, LicenseSource, ENTERPRISE_LICENSE_CHECK,
+    ENTERPRISE_LICENSE_FINDING,
+};
 use crate::health_catalogue::{
     catalogue, finding, format_bytes, format_time, unchecked, unchecked_finding, HealthAction,
     HealthFinding, HealthUnchecked, UncheckedReason, NOT_MADE_BY_THIS_RELEASE,
@@ -54,6 +58,8 @@ use crate::postgres_health::{
     postgres_health_findings, read_postgres_health, PostgresHealthSettings, PostgresHealthSnapshot,
     POSTGRES_HEALTH_CHECK, POSTGRES_HEALTH_FINDINGS,
 };
+use crate::process_health::{process_findings, ProcessFleet, PROCESSES_CHECK, PROCESS_FINDINGS};
+use crate::process_registry::{read_fleet, ProcessRegistryKeys};
 use crate::receiving_history::{
     read_receiving_history, receiving_findings, unchecked_receiving_finding, ReceivingHistory,
     RECEIVING_CHECK, RECEIVING_FINDINGS,
@@ -123,6 +129,8 @@ pub const CHECKS_MADE: &[&str] = &[
     CLOCKS_CHECK,
     "global-probes",
     GLOBAL_RUNNERS_CHECK,
+    PROCESSES_CHECK,
+    ENTERPRISE_LICENSE_CHECK,
     "runtime-config",
     "tls-certificates",
     "version",
@@ -157,6 +165,7 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("scheduled-jobs-overdue", "queue-workers"),
     ("own-checks-not-running", OWN_CHECKS_CHECK),
     ("global-runner-silent", GLOBAL_RUNNERS_CHECK),
+    (ENTERPRISE_LICENSE_FINDING, ENTERPRISE_LICENSE_CHECK),
     ("self-heartbeat-not-taken", "self-heartbeat"),
     ("clock-skew", CLOCKS_CHECK),
     ("clock-skew-unchecked", CLOCKS_CHECK),
@@ -195,6 +204,9 @@ pub fn check_of_finding(kind: &str) -> Option<&'static str> {
     }
     if RECEIVING_FINDINGS.contains(&kind) {
         return Some(RECEIVING_CHECK);
+    }
+    if PROCESS_FINDINGS.contains(&kind) {
+        return Some(PROCESSES_CHECK);
     }
     if SCHEDULED_JOBS_FINDINGS.contains(&kind) {
         return Some(SCHEDULED_JOBS_CHECK);
@@ -578,6 +590,8 @@ pub struct PgInstallationHealthFindings {
     watching_since: DateTime<Utc>,
     scheduled_jobs: Option<Arc<dyn ScheduledJobsSource>>,
     updates: Option<Arc<dyn UpdateSource>>,
+    process_registry_keys: ProcessRegistryKeys,
+    license: Option<Arc<dyn LicenseSource>>,
     clickhouse_cluster: String,
     telemetry_refused_from_percent: u64,
     valkey_readings_key: String,
@@ -619,6 +633,8 @@ impl PgInstallationHealthFindings {
             watching_since: process_started_at(),
             scheduled_jobs: None,
             updates: None,
+            process_registry_keys: ProcessRegistryKeys::default(),
+            license: None,
             clickhouse_cluster: "oneuptime".to_string(),
             telemetry_refused_from_percent: DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT,
             valkey_readings_key: COUNTER_READINGS_KEY.to_string(),
@@ -651,6 +667,20 @@ impl PgInstallationHealthFindings {
     /// is not made: this process does not run the background jobs' code.
     pub fn with_scheduled_jobs(mut self, jobs: Option<Arc<dyn ScheduledJobsSource>>) -> Self {
         self.scheduled_jobs = jobs;
+        self
+    }
+
+    /// The license the Enterprise module holds ([`crate::enterprise_license`]):
+    /// none on the Community Edition, which has no license to judge.
+    pub fn with_license_source(mut self, license: Option<Arc<dyn LicenseSource>>) -> Self {
+        self.license = license;
+        self
+    }
+
+    /// Where the server's processes keep their record: the Node release's
+    /// keys, or a test's own ([`crate::process_registry`]).
+    pub fn with_process_registry_keys(mut self, keys: ProcessRegistryKeys) -> Self {
+        self.process_registry_keys = keys;
         self
     }
 
@@ -850,6 +880,7 @@ impl PgInstallationHealthFindings {
             runners,
             scheduled_jobs,
             clocks,
+            processes,
         ) = tokio::join!(
             async {
                 let cache = self.cache.as_ref()?;
@@ -902,6 +933,23 @@ impl PgInstallationHealthFindings {
                 self.clickhouse.as_deref().filter(|_| clickhouse.reachable),
                 self.cache.as_deref().filter(|_| valkey.reachable),
             ),
+            async {
+                let backend = self.cache.as_deref()?.as_valkey()?;
+                if !valkey.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("valkey")));
+                }
+                let now = Utc::now();
+                // This process's own view, live, as the Node release's read took it.
+                let own = crate::process_registry::running().map(|registry| registry.own_view(now));
+                let read = read_fleet(
+                    backend,
+                    &self.process_registry_keys,
+                    own,
+                    now,
+                    crate::health_catalogue::install_kind_name(self.install_kind),
+                );
+                Some(within_deadline(read).await)
+            },
         );
         self.judge_postgres_health(&mut checks, postgres_health);
         self.judge_clickhouse_health(&mut checks, clickhouse_health);
@@ -932,6 +980,7 @@ impl PgInstallationHealthFindings {
             Ok(Err(err)) => checks.failed(GLOBAL_RUNNERS_CHECK, err),
             Err(reason) => checks.not_run(GLOBAL_RUNNERS_CHECK, reason),
         }
+        self.judge_processes(&mut checks, processes);
         match own_checks {
             Some(Ok(Ok(runs))) => {
                 let late =
@@ -960,12 +1009,14 @@ impl PgInstallationHealthFindings {
             let workers = self.check_workers().await;
             let probes = self.check_probes(&mut checks).await;
             self.check_version(&mut checks).await;
+            self.check_enterprise_license(&mut checks).await;
             (migrations, queues, workers, probes)
         } else {
             // Which queues a server works is not known: every job that does not run is said.
             self.judge_scheduled_jobs(&mut checks, scheduled_jobs, &QueueHealthStatus::default());
             for check in [
                 "version",
+                ENTERPRISE_LICENSE_CHECK,
                 "migrations",
                 "queues",
                 "queue-workers",
@@ -1670,6 +1721,54 @@ impl PgInstallationHealthFindings {
         choices
             .flatten()
             .is_some_and(|choices| choices["choices"]["probes"]["kind"] == "skipped")
+    }
+
+    /// The server's processes (`processes`, the Node release's
+    /// `processFindings`): what each process wrote in Valkey, with this
+    /// one's own view taken live. Not made where the server has no Valkey,
+    /// which each process reports to.
+    fn judge_processes(
+        &self,
+        checks: &mut Checks,
+        processes: Option<Result<Result<ProcessFleet, String>, UncheckedReason>>,
+    ) {
+        match processes {
+            Some(Ok(Ok(fleet))) => {
+                for found in process_findings(&fleet, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Some(Ok(Err(err))) => checks.failed(PROCESSES_CHECK, err),
+            Some(Err(reason)) => checks.not_run(PROCESSES_CHECK, reason),
+            None if self
+                .cache
+                .as_deref()
+                .and_then(|cache| cache.as_valkey())
+                .is_some() =>
+            {
+                checks.not_run(PROCESSES_CHECK, UncheckedReason::DatastoreDown("valkey"));
+            }
+            None => checks.not_made(PROCESSES_CHECK, "Valkey is not set up on this server"),
+        }
+    }
+
+    /// The Enterprise license (`enterprise-license`, the Node release's
+    /// `enterpriseLicenseFindings`), read within the deadline: nothing to
+    /// judge on the Community Edition or OneUptime Cloud.
+    async fn check_enterprise_license(&self, checks: &mut Checks) {
+        let Some(source) = &self.license else {
+            return;
+        };
+        match within_deadline(source.license()).await {
+            Ok(license) => {
+                for found in
+                    enterprise_license_findings(license.as_ref(), Utc::now(), self.install_kind)
+                {
+                    checks.push(found);
+                }
+            }
+            Err(reason) => checks.not_run(ENTERPRISE_LICENSE_CHECK, reason),
+        }
     }
 
     /// The latest release the update check saw (`GlobalConfig.latestReleaseVersion`),

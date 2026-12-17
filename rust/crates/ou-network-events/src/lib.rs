@@ -14,11 +14,13 @@
 //! - [`attribute`]: the attributes an event is stored with.
 //! - [`log`]: a log completed as a network event (`markNetworkEvent`).
 //! - [`snmp_trap`]: the standard SNMP traps (linkDown, linkUp, coldStart, warmStart) as events.
+//! - [`syslog`]: a syslog message's own format read, and the event it is named.
 
 pub mod attribute;
 pub mod event_type;
 pub mod log;
 pub mod snmp_trap;
+pub mod syslog;
 pub mod text;
 
 pub use attribute::{

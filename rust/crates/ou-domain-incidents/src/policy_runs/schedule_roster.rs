@@ -245,6 +245,16 @@ async fn refresh_locked_schedule_roster(
     }
     tell_schedule_handoff(deps, schedule_id, &previous, &new, &turn, now).await?;
     store_roster(deps.pool, schedule_id, &new).await?;
+    // Somebody else is on call now: the Slack user groups and Microsoft Teams
+    // tags that follow this schedule take them, at the user group job's next
+    // minute (Node's `requestSyncForSchedules`, once the new roster is saved).
+    if previous.current_user_id != new.current_user_id {
+        ou_notifications::workspace_user_groups::request_sync_for_schedules(
+            deps.pool,
+            &[schedule_id],
+        )
+        .await;
+    }
     Ok(RosterRefresh::Changed)
 }
 
