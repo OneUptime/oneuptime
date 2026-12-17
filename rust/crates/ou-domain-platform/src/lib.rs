@@ -21,6 +21,7 @@ pub mod dashboards_integrations;
 pub mod data_observability;
 pub mod detection_rule_evaluator;
 pub mod detection_rule_exceptions;
+pub mod external_calendar_read_now;
 pub mod file_response;
 pub mod ical_shortlink_import_ops;
 pub mod live_data_source;
@@ -83,6 +84,7 @@ pub mod topology;
 pub mod unserved;
 pub mod video_call_oauth;
 pub mod workspace_routes;
+pub mod workspace_user_group_routes;
 
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -593,6 +595,7 @@ fn api_routes() -> Router<Arc<PlatformDomainState>> {
         .merge(dashboards_integrations::api_routes())
         .merge(ical_shortlink_import_ops::api_routes())
         .merge(workspace_routes::routes())
+        .merge(workspace_user_group_routes::routes())
 }
 
 fn routes(
