@@ -29,7 +29,7 @@ use ou_db_pg::{
     SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_core::cloud_cost_reports::channels::TEAMS_CHANNEL_NOT_SERVED;
-use ou_domain_core::cloud_cost_reports::content::{StoredReport, VIEW_REPORT_NOT_SERVED};
+use ou_domain_core::cloud_cost_reports::content::StoredReport;
 use ou_domain_core::cloud_cost_reports::job::send_due;
 use ou_domain_core::cloud_cost_reports::routes::{
     routes, ReportRoutesState, MAY_NOT_READ_REPORT, REPORT_NOT_FOUND,
@@ -604,6 +604,11 @@ async fn a_due_report_goes_to_each_reader_with_its_figures_and_moves_to_its_next
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
     let w = world(&pool, &clickhouse, due()).await?;
+    // Will reads OneUptime in German: his report's money and days are German's too.
+    sqlx::query(r#"UPDATE "User" SET "language" = 'de' WHERE "_id" = $1"#)
+        .bind(w.will)
+        .execute(&pool)
+        .await?;
     let (fake, slack_url) = start_slack().await?;
     let sender = w.sender(&clickhouse, &slack_url)?;
 
@@ -636,11 +641,17 @@ async fn a_due_report_goes_to_each_reader_with_its_figures_and_moves_to_its_next
             "{}",
             email.subject
         );
-        assert!(email.html.contains("$40.00"), "{address}: the total");
+        let (total, before, days) = if address == "will@example.com" {
+            ("40,00\u{a0}$", "30,00\u{a0}$", "7.–13. Dez. 2026")
+        } else {
+            ("$40.00", "$30.00", "Dec 7\u{2009}–\u{2009}13, 2026")
+        };
+        assert!(email.html.contains(total), "{address}: the total");
         assert!(
-            email.html.contains("$30.00"),
+            email.html.contains(before),
             "{address}: the previous week's total"
         );
+        assert!(email.subject.ends_with(days), "{}", email.subject);
         assert!(email.html.contains(EC2), "{address}: the service that rose");
         let (file_name, csv) = attached_csv(&email)?;
         assert!(file_name.ends_with(".csv"), "{file_name}");
@@ -751,33 +762,157 @@ async fn a_report_whose_costs_cannot_be_read_goes_to_no_one_and_is_not_marked_se
     Ok(())
 }
 
+/// A cost view whose one group, Compute, takes EC2 and is the Compute team's; what nobody
+/// takes is S3. The view's ID and the group's.
+async fn seed_view(pool: &PgPool, project: Uuid, compute: Uuid) -> Result<(Uuid, Uuid), AnyError> {
+    let (view, group) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "CloudCostView" ("_id", "version", "projectId", "name", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'By team', NOW(), NOW())"#,
+    )
+    .bind(view)
+    .bind(project)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "CloudCostGroup" ("_id", "version", "projectId", "cloudCostViewId", "name",
+               "order", "rules", "teamId", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, 'Compute', 1, $4, $5, NOW(), NOW())"#,
+    )
+    .bind(group)
+    .bind(project)
+    .bind(view)
+    .bind(json!([{"conditions": [{"field": "service", "operator": "is", "values": [EC2]}]}]))
+    .bind(compute)
+    .execute(pool)
+    .await?;
+    Ok((view, group))
+}
+
+/// A report of a cost view says what each group is charged and what none takes, with the
+/// groups' figures as its CSV; each group's team gets its own group's section alone. A report
+/// of one cost group says what that group is charged.
 #[tokio::test]
-async fn a_report_of_a_cost_view_says_it_is_not_served_and_is_not_marked_sent() -> TestResult {
+async fn a_report_of_a_cost_view_goes_out_and_each_groups_team_gets_its_section() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_ch, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
     let w = world(&pool, &clickhouse, due()).await?;
-    w.set(r#"UPDATE "CloudCostReport" SET "scope" = 'CostView', "slackChannelNames" = NULL, "microsoftTeamsChannelNames" = NULL WHERE "_id" = $1"#)
-        .await?;
-    let (_fake, slack_url) = start_slack().await?;
+    let compute = team(&pool, w.project, "Compute", "CloudViewer").await?;
+    person(
+        &pool,
+        w.project,
+        compute,
+        "Cleo Compute",
+        "cleo@example.com",
+    )
+    .await?;
+    let (view, group) = seed_view(&pool, w.project, compute).await?;
+    sqlx::query(
+        r#"UPDATE "CloudCostReport" SET "scope" = 'CostView', "cloudCostViewId" = $2,
+               "isSentToGroupTeams" = TRUE, "microsoftTeamsChannelNames" = NULL WHERE "_id" = $1"#,
+    )
+    .bind(w.report)
+    .bind(view)
+    .execute(&pool)
+    .await?;
+    let (fake, slack_url) = start_slack().await?;
     let sender = w.sender(&clickhouse, &slack_url)?;
-
     assert_eq!(
         send_due(&sender, due() + Duration::seconds(45), None).await?,
         1
     );
 
-    assert_eq!(w.outbox.count(), 0);
     let (_, last_sent, result) = w.sends().await?;
-    assert_eq!(last_sent, None);
-    let errors: Vec<String> =
-        serde_json::from_value(result.ok_or("lastSendResult")?["errors"].clone())?;
-    assert_eq!(errors.len(), 3, "{errors:?}");
+    let result = result.ok_or("lastSendResult")?;
+    assert_eq!(result["errors"], json!([]), "{result}");
+    assert!(last_sent.is_some());
+    assert_eq!(result["people"], 2);
+    assert_eq!(result["groupSections"], 1);
+    assert_eq!(result["addresses"], 1);
+    assert_eq!(result["channels"], 1);
+    let only = |address: &str| -> Result<EmailMessage, AnyError> {
+        let [email] = w
+            .outbox
+            .to(address)
+            .try_into()
+            .map_err(|_| format!("one email to {address}"))?;
+        Ok(email)
+    };
+    for address in ["vera@example.com", "finance@example.com"] {
+        let email = only(address)?;
+        for said in [
+            "By cost group",
+            "Compute",
+            "Unallocated",
+            "$40.00",
+            "$30.00",
+            "$10.00",
+        ] {
+            assert!(email.html.contains(said), "{address}: {said}");
+        }
+        let (file_name, csv) = attached_csv(&email)?;
+        assert!(
+            file_name.starts_with("cloud-costs-by-cost-group-by-team-billed-"),
+            "{file_name}"
+        );
+        assert_eq!(
+            csv,
+            format!(
+                concat!(
+                    "\"group\",\"group_id\",\"period_start\",\"currency\",\"cost_basis\",\"total\",\"cloud\",\"line_items\",\"shared_in\",\"shared_out\"\n",
+                    "\"Compute\",\"{group}\",\"2026-12-07\",\"USD\",\"billed\",\"30\",\"30\",\"0\",\"0\",\"0\"\n",
+                    "\"Unallocated\",\"\",\"2026-12-07\",\"USD\",\"billed\",\"10\",\"10\",\"0\",\"0\",\"0\"\n",
+                ),
+                group = group
+            )
+        );
+    }
+    // The group's team: what the group is charged against the week before, and no more.
+    let section = only("cleo@example.com")?;
+    assert!(section.html.contains("$30.00") && section.html.contains("$20.00"));
+    assert!(!section.html.contains("$40.00"), "the whole's total");
+    let (_, csv) = attached_csv(&section)?;
     assert!(
-        errors
-            .iter()
-            .all(|error| error.ends_with(VIEW_REPORT_NOT_SERVED)),
-        "{errors:?}"
+        csv.contains(&csv_line(due(), EC2, "30", "20", "50")),
+        "{csv}"
     );
+    assert!(!csv.contains(S3), "{csv}");
+    // The button opens Costs by the view's groups.
+    let posted = fake
+        .asked()
+        .into_iter()
+        .find(|asked| asked.path == "/chat.postMessage")
+        .ok_or("a post")?;
+    assert!(
+        posted.body.contains(&format!("by=group&view={view}")),
+        "{}",
+        posted.body
+    );
+
+    // A report of the group itself.
+    sqlx::query(
+        r#"UPDATE "CloudCostReport" SET "scope" = 'CostGroup', "cloudCostGroupId" = $2 WHERE "_id" = $1"#,
+    )
+    .bind(w.report)
+    .bind(group)
+    .execute(&pool)
+    .await?;
+    let content = ReportReader::new(pool, clickhouse, "https://oneuptime.example.com/dashboard")
+        .read_for(
+            &w.report.to_string(),
+            &InteractionProps::root(),
+            &w.project.to_string(),
+            due(),
+        )
+        .await?;
+    assert_eq!(content.section.kind, "group");
+    assert_eq!(content.section.name, "Compute");
+    assert_eq!(
+        (content.section.total, content.section.previous_total),
+        (30.0, 20.0)
+    );
+    assert_eq!(content.section.rises.len(), 1);
+    assert_eq!(content.section.rises[0].name, EC2);
     Ok(())
 }
 
