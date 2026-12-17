@@ -17,6 +17,10 @@ use crate::props::{
 use crate::query::{
     extract_uuid, sanitize_retired_query, validate_uuid, ScopePredicate, ScopedQueryBranch,
 };
+use crate::related_columns::{
+    check_owner_only_columns, check_select_depth, is_held_to_its_own_read,
+    is_read_by_every_reader_of_relation,
+};
 use crate::table_permission::{
     block_refusal_clause, column_query_refusal, column_select_refusal, column_sort_refusal,
     column_write_refusal, missing_table_permission_refusal, relation_query_refusal,
@@ -211,7 +215,7 @@ pub fn effective_relation_permissions(
 /// Node's `HeldPermissionsUtil.getColumnWildcard`: an operational resource column accepts its
 /// table's `*AllOperationalResources` wildcard only when the column lets in every permission its
 /// table accepts for `op`.
-fn column_wildcard_for(
+pub(crate) fn column_wildcard_for(
     table: &PgTableDescriptor,
     op: DatabaseRequestType,
     col_perms: &[&str],
@@ -229,7 +233,7 @@ fn column_wildcard_for(
 
 /// Node's `ColumnPermissions.getExcludedColumnNamesForRead`: while a session awaits its project's
 /// SSO sign-in, only `_id` is skipped so `createdAt`/`updatedAt`/`deletedAt`/`version` stay checked.
-fn is_excluded_for_read_with_props(col_name: &str, props: &InteractionProps) -> bool {
+pub(crate) fn is_excluded_for_read_with_props(col_name: &str, props: &InteractionProps) -> bool {
     let sso_awaited = props
         .normalized_tenant_id()
         .as_deref()
@@ -570,7 +574,7 @@ fn is_labelled_block(predicate: &ScopePredicate) -> bool {
 
 /// What `parent_predicates` - of the parents `list` names - leave of the rows: those on none of the
 /// parents carrying a label a block takes away, and those on one parent that meets the rest.
-fn list_conditions(
+pub(crate) fn list_conditions(
     list: &ParentListRule,
     parent_predicates: Vec<ScopePredicate>,
 ) -> Vec<ScopePredicate> {
@@ -1576,6 +1580,11 @@ impl RbacEngine {
         // 3. QueryPermission (every queried column/relation, including tenant `projectId`, must be
         //    readable and unblocked; a blocked owner is refused here with `query on - projectId`)
         self.check_query_columns_permission(table, &query, props, &held)?;
+        // A person's contact details only in their own rows, and no relation of a relation.
+        check_owner_only_columns(table, &query, raw_select, raw_sort, props)?;
+        if let Some(select) = raw_select {
+            check_select_depth(table, select)?;
+        }
 
         // 4. Table-level Block + Read-for-Write (`BasePermission.addRecordScopeToQuery`)
         self.check_table_block_permission(table, props, op, &held)?;
@@ -1828,14 +1837,28 @@ impl RbacEngine {
     /// before its parent's access): blocks with labels, and the grants limited to labels or to
     /// owned records - leaving out the record a model is read through, which
     /// [`Self::build_record_scope_predicates`] adds.
-    fn own_record_scope_predicates(
+    pub(crate) fn own_record_scope_predicates(
         table: &PgTableDescriptor,
         props: &InteractionProps,
         op: DatabaseRequestType,
         held: &HeldPermissions,
     ) -> Vec<ScopePredicate> {
-        let mut predicates = Self::blocked_label_predicates(table, op, held);
-        predicates.extend(Self::grant_predicates(table, props, op, held));
+        let accepted = Self::table_permissions(table, op);
+        let wildcard = operational_wildcard_for(table, op);
+        Self::record_scope_predicates_by(table, props, op, held, (accepted, wildcard))
+    }
+
+    /// [`Self::own_record_scope_predicates`], by the grants and blocks of `accepted` and of
+    /// `wildcard`: the table's own, or those of a column held to a read of its own.
+    pub(crate) fn record_scope_predicates_by(
+        table: &PgTableDescriptor,
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+        held: &HeldPermissions,
+        by: (&[&str], Option<&str>),
+    ) -> Vec<ScopePredicate> {
+        let mut predicates = Self::blocked_label_predicates(table, held, by);
+        predicates.extend(Self::grant_predicates(table, props, op, held, by));
         predicates
     }
 
@@ -1844,12 +1867,10 @@ impl RbacEngine {
     /// its rows belong to or name (Node's `ReadPermission.addLabelBlockToQuery`).
     fn blocked_label_predicates(
         table: &PgTableDescriptor,
-        op: DatabaseRequestType,
         held: &HeldPermissions,
+        (accepted, wildcard): (&[&str], Option<&str>),
     ) -> Vec<ScopePredicate> {
-        let accepted = Self::table_permissions(table, op);
-        let blocked_ids =
-            held.matching_labelled_block_ids(accepted, operational_wildcard_for(table, op));
+        let blocked_ids = held.matching_labelled_block_ids(accepted, wildcard);
         if blocked_ids.is_empty() {
             return Vec::new();
         }
@@ -1873,21 +1894,25 @@ impl RbacEngine {
         props: &InteractionProps,
     ) -> bool {
         let held = Self::held_permissions_for(props, props.normalized_tenant_id().as_deref());
-        Self::grant_predicates(table, props, DatabaseRequestType::Read, &held).is_empty()
+        let read = DatabaseRequestType::Read;
+        let by = (
+            Self::table_permissions(table, read),
+            operational_wildcard_for(table, read),
+        );
+        Self::grant_predicates(table, props, read, &held, by).is_empty()
     }
 
-    /// What the grants of `op` reach, when none reaches the whole project: the records carrying
-    /// one of the labels some are limited to, and the records the caller or the teams of those
-    /// scoped to Owned own.
+    /// What the grants of `op` among `accepted` and `wildcard` reach, when none reaches the whole
+    /// project: the records carrying one of the labels some are limited to, and the records the
+    /// caller or the teams of those scoped to Owned own.
     fn grant_predicates(
         table: &PgTableDescriptor,
         props: &InteractionProps,
         op: DatabaseRequestType,
         held: &HeldPermissions,
+        (accepted, wildcard): (&[&str], Option<&str>),
     ) -> Vec<ScopePredicate> {
         let mut predicates = Vec::new();
-        let accepted = Self::table_permissions(table, op);
-        let wildcard = operational_wildcard_for(table, op);
         predicates.extend(metric_catalogue_scope(table, props, op, held));
 
         // If table has an access_control_column (e.g. "labels"), resolve its join table
@@ -2132,7 +2157,7 @@ impl RbacEngine {
                 if is_excluded_for_read_with_props(col.name, props) {
                     continue;
                 }
-                if Self::is_read_by_every_reader_of_relation(col) {
+                if is_read_by_every_reader_of_relation(col) {
                     continue;
                 }
                 if !self.can_read_related_column(target, col, held) {
@@ -2167,16 +2192,6 @@ impl RbacEngine {
             }
         }
         Ok(())
-    }
-
-    /// Node's `RelationReadersUtil.isReadByEveryReaderOfTheRelation`.
-    fn is_read_by_every_reader_of_relation(col: &PgColumnDescriptor) -> bool {
-        col.can_read_on_relation_query && col.relation_readers != Some("column-readers")
-    }
-
-    /// Node's `RelationReadersUtil.isHeldToItsOwnRead`.
-    fn is_held_to_its_own_read(col: &PgColumnDescriptor) -> bool {
-        col.can_read_on_relation_query && col.relation_readers == Some("column-readers")
     }
 
     /// Why `held` may read none of `target`'s records (`RelationReadersUtil.getWhyNoneIsRead`
@@ -2497,12 +2512,10 @@ impl RbacEngine {
                     col.name, target.singular_name
                 )));
             }
-            if Self::is_read_by_every_reader_of_relation(col) {
+            if is_read_by_every_reader_of_relation(col) {
                 continue;
             }
-            if Self::is_held_to_its_own_read(col)
-                && !self.can_read_related_column(target, col, held)
-            {
+            if is_held_to_its_own_read(col) && !self.can_read_related_column(target, col, held) {
                 let why = self.none_read_reason_sentence(target, held);
                 let perms = Self::related_column_filter_permissions(target, col);
                 return Err(self.deny(
@@ -2633,8 +2646,8 @@ impl RbacEngine {
                 if !col.can_read_on_relation_query {
                     continue;
                 }
-                if Self::is_read_by_every_reader_of_relation(col)
-                    || (Self::is_held_to_its_own_read(col)
+                if is_read_by_every_reader_of_relation(col)
+                    || (is_held_to_its_own_read(col)
                         && self.can_read_related_column(target, col, held))
                 {
                     filtered.insert(key.clone(), val.clone());
@@ -2773,10 +2786,16 @@ impl RbacEngine {
                             ),
                         ));
                     }
-                    // The tenant column is the request's project, pinned below: one some other
-                    // project's id is sent in is refused there.
-                    let is_tenant = table.tenant_column == Some(col.name) && perms.is_empty();
-                    if !is_tenant && !held.is_granted_any(&perms, create_wc) {
+                    // A column nobody may set (an empty list) is refused once the hooks have had
+                    // their turn, on the record as it will be written, as Node's
+                    // `checkCreatePermissionsOnRecord` refuses it: a hook may refuse the create
+                    // first, in its own words (`PgService::refuse_server_only_columns_sent`). No
+                    // plan is asked of it: Node asks a plan only of a column its caller may set.
+                    if perms.is_empty() {
+                        data.insert(key.clone(), val.clone());
+                        continue;
+                    }
+                    if !held.is_granted_any(&perms, create_wc) {
                         return Err(DbError::BadData(column_write_refusal(
                             DatabaseRequestType::Create.verb(),
                             col.name,

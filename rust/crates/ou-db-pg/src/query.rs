@@ -114,23 +114,9 @@ impl ParamBinder {
     }
 }
 
-/// Validates and double-quotes a PostgreSQL identifier (`[A-Za-z_][A-Za-z0-9_]*`).
-/// Maps a schema-IR `table_name` to its actual PostgreSQL table identifier in
-/// `baseline/schema.sql` for the two legacy TypeORM entities whose `@TableMetadata.tableName`
-/// differs from `@Entity.name` (`ResellerPlan` and `DataMigrations`).
-pub fn pg_table_sql_name(table_name: &str) -> &str {
-    match table_name {
-        "Reseller Plan" => "ResellerPlan",
-        "DataMigration" => "DataMigrations",
-        other => other,
-    }
-}
-
-/// Validates and double-quotes a PostgreSQL table identifier after normalizing
-/// legacy TypeORM entity table names (`"Reseller Plan"` -> `"ResellerPlan"`,
-/// `"DataMigration"` -> `"DataMigrations"`).
+/// A table's name, validated and double-quoted.
 pub fn quote_table_ident(table_name: &str) -> Result<String, DbError> {
-    quote_ident(pg_table_sql_name(table_name))
+    quote_ident(table_name)
 }
 
 /// Returns `true` when `(table_name, col_name)` is one of Node's TypeORM `@VirtualColumn`
@@ -1193,6 +1179,9 @@ pub struct WhereOptions {
     pub in_nested_relation: bool,
     /// Internal guard restricting `FilterGroups` to scalar-only filters.
     pub scalar_only: bool,
+    /// In a read across projects, the project of the branch: whose grants say which related
+    /// records a filter through a relation may compare (`related_columns::filter_conditions`).
+    pub project: Option<Uuid>,
 }
 
 /// Compiles one or more `ScopedQueryBranch`es into a combined parameterized `WHERE` expression.
@@ -1207,16 +1196,21 @@ pub fn compile_branches_where(
     if branches.is_empty() {
         return Ok("FALSE".to_string());
     }
-    let opts = WhereOptions {
+    let opts = |branch: &ScopedQueryBranch| WhereOptions {
         include_deleted,
-        in_nested_relation: false,
-        scalar_only: false,
+        project: table
+            .tenant_column
+            .filter(|_| props.is_multi_tenant_request)
+            .and_then(|column| branch.query.get(column))
+            .and_then(|project| extract_uuid(project).ok()),
+        ..WhereOptions::default()
     };
-    if branches.len() == 1 {
-        return compile_single_branch_where(table, alias, &branches[0], props, opts, binder);
+    if let [only] = branches {
+        return compile_single_branch_where(table, alias, only, props, opts(only), binder);
     }
     let mut compiled = Vec::with_capacity(branches.len());
     for branch in branches {
+        let opts = opts(branch);
         let frag = compile_single_branch_where(table, alias, branch, props, opts, binder)?;
         compiled.push(format!("({frag})"));
     }
@@ -1323,8 +1317,7 @@ fn compile_field_predicate(
                 "Relation filter '{key}' is not allowed inside FilterGroups (scalar columns only)."
             )));
         }
-        let top_level = !opts.in_nested_relation;
-        return compile_held_relation_filter(table, alias, (rel, top_level), val, props, binder);
+        return compile_held_relation_filter(table, alias, (rel, opts), val, props, binder);
     }
 
     // 3. Scalar / JSONB column filters
@@ -1441,17 +1434,19 @@ fn compile_relation_filter(
     props: &InteractionProps,
     binder: &mut ParamBinder,
 ) -> Result<String, DbError> {
-    compile_held_relation_filter(table, alias, (rel, true), val, props, binder)
+    let opts = WhereOptions::default();
+    compile_held_relation_filter(table, alias, (rel, opts), val, props, binder)
 }
 
-/// A filter through the relation `rel` of `table`, a filter of the request's own (`top_level`)
-/// or one a level deeper: the related records it matches are those the caller sees, where the
-/// relation is to private records (`record_privacy::relation_conditions`, Node's
-/// `PrivateRecordReadFilter.addToRelationFilters`), in a read, a count, an update and a delete.
+/// A filter through the relation `rel` of `table`, a filter of the request's own or one a level
+/// deeper (`in_nested_relation`): the related records it matches are those the caller sees, where
+/// the relation is to private records (`record_privacy::relation_conditions`, Node's
+/// `PrivateRecordReadFilter.addToRelationFilters`), and those they read the columns it compares
+/// on (`related_columns::filter_conditions`), in a read, a count, an update and a delete.
 fn compile_held_relation_filter(
     table: &PgTableDescriptor,
     alias: &str,
-    (rel, top_level): (&PgRelationDescriptor, bool),
+    (rel, opts): (&PgRelationDescriptor, WhereOptions),
     val: &Value,
     props: &InteractionProps,
     binder: &mut ParamBinder,
@@ -1484,24 +1479,16 @@ fn compile_held_relation_filter(
         let sub_alias = binder.next_alias("m2o");
         let target_ident = quote_table_ident(target.table_name)?;
         let qfk = quote_ident(fk)?;
-        let nested_branch = ScopedQueryBranch {
-            query: nested_map.clone(),
-            scope_predicates: crate::record_privacy::relation_conditions(
-                table,
-                rel.property_name,
-                props,
-                top_level,
-            ),
-        };
+        let nested_branch = related_branch(table, (rel, opts), target, nested_map, props);
         let nested_where = compile_single_branch_where(
             target,
             &sub_alias,
             &nested_branch,
             props,
             WhereOptions {
-                include_deleted: false,
                 in_nested_relation: true,
-                scalar_only: false,
+                project: opts.project,
+                ..WhereOptions::default()
             },
             binder,
         )?;
@@ -1662,24 +1649,16 @@ fn compile_held_relation_filter(
             let sub_jt = binder.next_alias("m2m");
             let sub_t = binder.next_alias("tgt");
             let q_target = quote_table_ident(target.table_name)?;
-            let nested_branch = ScopedQueryBranch {
-                query: map.clone(),
-                scope_predicates: crate::record_privacy::relation_conditions(
-                    table,
-                    rel.property_name,
-                    props,
-                    top_level,
-                ),
-            };
+            let nested_branch = related_branch(table, (rel, opts), target, map, props);
             let nested_where = compile_single_branch_where(
                 target,
                 &sub_t,
                 &nested_branch,
                 props,
                 WhereOptions {
-                    include_deleted: false,
                     in_nested_relation: true,
-                    scalar_only: false,
+                    project: opts.project,
+                    ..WhereOptions::default()
                 },
                 binder,
             )?;
@@ -1691,6 +1670,30 @@ fn compile_held_relation_filter(
             "Invalid filter value on many-to-many relation '{}'.",
             rel.property_name
         ))),
+    }
+}
+
+/// The related records a filter through `rel` matches: `filter`, held to those the caller sees
+/// and reads what it compares on.
+fn related_branch(
+    table: &PgTableDescriptor,
+    (rel, opts): (&PgRelationDescriptor, WhereOptions),
+    target: &PgTableDescriptor,
+    filter: &Map<String, Value>,
+    props: &InteractionProps,
+) -> ScopedQueryBranch {
+    let top_level = !opts.in_nested_relation;
+    let mut scope_predicates =
+        crate::record_privacy::relation_conditions(table, rel.property_name, props, top_level);
+    scope_predicates.extend(crate::related_columns::filter_conditions(
+        target,
+        filter,
+        props,
+        opts.project,
+    ));
+    ScopedQueryBranch {
+        query: filter.clone(),
+        scope_predicates,
     }
 }
 
@@ -1910,8 +1913,8 @@ fn compile_filter_groups(
 
     let scalar_opts = WhereOptions {
         include_deleted: true,
-        in_nested_relation: false,
         scalar_only: true,
+        ..WhereOptions::default()
     };
 
     let mut group_frags = Vec::with_capacity(groups.len());

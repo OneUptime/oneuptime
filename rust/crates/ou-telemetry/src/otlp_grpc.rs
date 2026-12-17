@@ -336,8 +336,9 @@ pub async fn handle_grpc_request(
         msg_slice.to_vec()
     };
 
-    // Step 12: Ingestion budget gate (counted at uncompressed protobuf size)
-    if let Err(refusal) = authorize_budget_after_body(
+    // Step 12: Ingestion budget gate (counted at uncompressed protobuf size,
+    // and settled to what is stored once the batch is)
+    let authorized = match authorize_budget_after_body(
         &authorized,
         signal,
         payload.len() as u64,
@@ -345,9 +346,12 @@ pub async fn handle_grpc_request(
     )
     .await
     {
-        let (code, msg, retry) = map_auth_refusal_to_grpc(&refusal);
-        return grpc_error_response(code, &msg, retry);
-    }
+        Ok(counted) => authorized.counted(counted),
+        Err(refusal) => {
+            let (code, msg, retry) = map_auth_refusal_to_grpc(&refusal);
+            return grpc_error_response(code, &msg, retry);
+        }
+    };
 
     // Decode protobuf -> drop -> fail-closed scrub -> pipelines -> correlation -> WAL
     let service_name_header = service_name_header(&headers);
@@ -433,11 +437,45 @@ impl OtlpGrpcServerHandle {
     }
 }
 
+/// The most HTTP/2 streams one OTLP/gRPC connection may have open at once
+/// when `GRPC_MAX_CONCURRENT_STREAMS` does not say: Node's 256.
+pub const DEFAULT_GRPC_MAX_CONCURRENT_STREAMS: u32 = 256;
+
+/// `GRPC_MAX_CONCURRENT_STREAMS`: the most HTTP/2 streams one OTLP/gRPC
+/// connection may have open at once, a whole number of 1 or more, else
+/// [`DEFAULT_GRPC_MAX_CONCURRENT_STREAMS`]; a value that is no such number is
+/// a warning.
+pub fn grpc_max_concurrent_streams(
+    env: &ou_config::EnvSource,
+    warnings: &mut Vec<ou_config::ConfigWarning>,
+) -> u32 {
+    let streams = env.parse_int(
+        "GRPC_MAX_CONCURRENT_STREAMS",
+        i64::from(DEFAULT_GRPC_MAX_CONCURRENT_STREAMS),
+        Some(1),
+        Some(i64::from(u32::MAX)),
+        warnings,
+    );
+    u32::try_from(streams).unwrap_or(DEFAULT_GRPC_MAX_CONCURRENT_STREAMS)
+}
+
 /// Starts the native HTTP/2 OTLP/gRPC server bound to `addr` (e.g. `0.0.0.0:4317` or `127.0.0.1:0`).
 pub async fn spawn_otlp_grpc_server(
     addr: SocketAddr,
     service: Arc<OtlpIngestService>,
 ) -> std::io::Result<OtlpGrpcServerHandle> {
+    spawn_otlp_grpc_server_with_streams(addr, service, DEFAULT_GRPC_MAX_CONCURRENT_STREAMS).await
+}
+
+/// Starts the native HTTP/2 OTLP/gRPC server bound to `addr`, each
+/// connection taking at most `max_concurrent_streams` streams at once
+/// (`GRPC_MAX_CONCURRENT_STREAMS`).
+pub async fn spawn_otlp_grpc_server_with_streams(
+    addr: SocketAddr,
+    service: Arc<OtlpIngestService>,
+    max_concurrent_streams: u32,
+) -> std::io::Result<OtlpGrpcServerHandle> {
+    let max_concurrent_streams = max_concurrent_streams.max(1);
     let listener = TcpListener::bind(addr).await?;
     let local_addr = listener.local_addr()?;
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
@@ -468,6 +506,7 @@ pub async fn spawn_otlp_grpc_server(
                             async move { Ok::<_, Infallible>(handle_grpc_request(s, req).await) }
                         });
                         let _ = http2::Builder::new(TokioExecutor::new())
+                            .max_concurrent_streams(max_concurrent_streams)
                             .serve_connection(io, h2_service)
                             .await;
                     });
