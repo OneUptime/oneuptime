@@ -87,6 +87,7 @@ import AIService from "../../../Server/Services/AIService";
 import LlmLogService from "../../../Server/Services/LlmLogService";
 import LlmProviderService from "../../../Server/Services/LlmProviderService";
 import ProjectService from "../../../Server/Services/ProjectService";
+import TrialFeatureGate from "../../../Server/Utils/Billing/TrialFeatureGate";
 import Encryption from "../../../Server/Utils/Encryption";
 import logger from "../../../Server/Utils/Logger";
 import {
@@ -328,6 +329,8 @@ afterAll(() => {
 beforeEach(async () => {
   jest.clearAllMocks();
   stubProjectDirectory({});
+  // A paying project: what a trial without a card is held back from is asked elsewhere (TrialFeatureGate.test.ts).
+  jest.spyOn(TrialFeatureGate, "mayUse").mockResolvedValue(true);
 
   for (const level of ["debug", "info", "warn", "error"] as const) {
     jest.spyOn(logger, level).mockImplementation((): void => {});

@@ -458,6 +458,7 @@ export default class DataObservabilityAPI extends BaseAPI<
 
         return {};
       },
+      { allowsApiKey: false, connectsToStore: true },
     );
 
     this.post(
@@ -620,6 +621,7 @@ export default class DataObservabilityAPI extends BaseAPI<
 
         return response as unknown as JSONObject;
       },
+      { allowsApiKey: false, connectsToStore: true },
     );
 
     this.post(
@@ -640,7 +642,7 @@ export default class DataObservabilityAPI extends BaseAPI<
           props,
         })) as unknown as JSONObject;
       },
-      { allowsApiKey: true },
+      { allowsApiKey: true, connectsToStore: true },
     );
 
     this.post(
@@ -681,6 +683,7 @@ export default class DataObservabilityAPI extends BaseAPI<
           props,
         })) as unknown as JSONObject;
       },
+      { allowsApiKey: false, connectsToStore: true },
     );
 
     this.post(
@@ -720,6 +723,7 @@ export default class DataObservabilityAPI extends BaseAPI<
             : undefined,
         })) as unknown as JSONObject;
       },
+      { allowsApiKey: false, connectsToStore: true },
     );
 
     this.post(
@@ -876,6 +880,7 @@ export default class DataObservabilityAPI extends BaseAPI<
           connection.id,
         )) as unknown as JSONObject;
       },
+      { allowsApiKey: false, connectsToStore: true },
     );
 
     this.post(
@@ -1225,6 +1230,7 @@ export default class DataObservabilityAPI extends BaseAPI<
           props,
         })) as unknown as JSONObject;
       },
+      { allowsApiKey: false, connectsToStore: true },
     );
 
     this.post(
@@ -1311,6 +1317,7 @@ export default class DataObservabilityAPI extends BaseAPI<
 
         return {};
       },
+      { allowsApiKey: false, connectsToStore: true },
     );
 
     this.post(
@@ -1471,6 +1478,7 @@ export default class DataObservabilityAPI extends BaseAPI<
 
         return {};
       },
+      { allowsApiKey: false, connectsToStore: true },
     );
 
     this.post(
@@ -1730,6 +1738,7 @@ export default class DataObservabilityAPI extends BaseAPI<
 
         return { watchedPaths } as unknown as JSONObject;
       },
+      { allowsApiKey: false, connectsToStore: true },
     );
 
     this.post(
@@ -1751,6 +1760,7 @@ export default class DataObservabilityAPI extends BaseAPI<
           (req.body || {}) as JSONObject,
         )) as unknown as JSONObject;
       },
+      { allowsApiKey: false, connectsToStore: true },
     );
 
     /*
@@ -1792,6 +1802,7 @@ export default class DataObservabilityAPI extends BaseAPI<
 
         return {};
       },
+      { allowsApiKey: false, connectsToStore: true },
     );
 
     // Data Observability forgets it; Data Security keeps it.
@@ -2683,6 +2694,12 @@ export default class DataObservabilityAPI extends BaseAPI<
      */
     options: {
       allowsApiKey: boolean;
+      /*
+       * Has OneUptime's workers connect to a store, a BI tool or a cloud
+       * account, or makes such a connection due: held back from a trial
+       * without a card (Utils/Billing/TrialFeatureGate).
+       */
+      connectsToStore?: boolean | undefined;
       getStatusCode?:
         | ((answer: JSONObject, req: ExpressRequest) => number | null)
         | undefined;
@@ -2715,11 +2732,12 @@ export default class DataObservabilityAPI extends BaseAPI<
           });
 
           /*
-           * Every Data Observability action but a read - one that connects to a store, a
-           * BI tool or a cloud account, or makes one due - is held back from a
-           * trial without a card (Utils/Billing/TrialFeatureGate).
+           * An action that connects to a store, a BI tool or a cloud account,
+           * or makes one due, is held back from a trial without a card
+           * (Utils/Billing/TrialFeatureGate). Removing a store, and work on
+           * what OneUptime already holds, are not.
            */
-          if (permissions !== READ_PERMISSIONS) {
+          if (options.connectsToStore) {
             await TrialFeatureGate.assertMayUse({
               projectId: projectId,
               feature: TrialHeldBackFeature.DataStores,

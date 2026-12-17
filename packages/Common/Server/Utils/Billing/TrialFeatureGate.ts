@@ -223,7 +223,7 @@ export function getHeldBackMonitorUse(data: {
 export function getTrialHeldBackFeatureMessage(
   feature: TrialHeldBackFeature,
 ): string {
-  return `Add a payment method in Project Settings > Billing to use ${feature}. Projects on a trial or the Free plan need a card on file for this feature.`;
+  return `Add a payment method in Project Settings > Billing and Invoices > Billing to use ${feature}. Projects on a trial or the Free plan need a card on file for this feature.`;
 }
 
 export default class TrialFeatureGate {

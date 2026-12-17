@@ -957,6 +957,7 @@ export default class DataSecurityAPI extends BaseAPI<
 
         return {};
       },
+      { connectsToStore: true },
     );
 
     this.post(
@@ -984,6 +985,7 @@ export default class DataSecurityAPI extends BaseAPI<
 
         return {};
       },
+      { connectsToStore: true },
     );
 
     this.post(
@@ -1590,6 +1592,8 @@ export default class DataSecurityAPI extends BaseAPI<
     options: {
       // Starts a task in Code: asks OneUptime AI for a code change.
       startsCodeWork?: boolean | undefined;
+      // Has OneUptime's workers connect to a store: scan it or check it now.
+      connectsToStore?: boolean | undefined;
     } = {},
   ): void {
     this.router.post(
@@ -1625,11 +1629,12 @@ export default class DataSecurityAPI extends BaseAPI<
           });
 
           /*
-           * Every Data Security action but a read - one that connects to a store, a
-           * BI tool or a cloud account, or makes one due - is held back from a
-           * trial without a card (Utils/Billing/TrialFeatureGate).
+           * An action that has OneUptime's workers connect to a store - scan
+           * it or check it now - is held back from a trial without a card
+           * (Utils/Billing/TrialFeatureGate). Work on what OneUptime already
+           * holds, such as an issue's triage, is not.
            */
-          if (permissions !== READ_PERMISSIONS) {
+          if (options.connectsToStore) {
             await TrialFeatureGate.assertMayUse({
               projectId: projectId,
               feature: TrialHeldBackFeature.DataSecurityScans,

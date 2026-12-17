@@ -22,6 +22,7 @@ import RunbookStepType from "../../../Types/Runbook/RunbookStepType";
 import UserType from "../../../Types/UserType";
 import { ON_HIGHEST_PLAN } from "../TestingUtils/RequestPlan";
 import { getJestSpyOn } from "../../Spy";
+import TrialFeatureGate from "../../../Server/Utils/Billing/TrialFeatureGate";
 import {
   afterEach,
   beforeEach,
@@ -253,6 +254,8 @@ let storedSteps: Array<Record<string, unknown>> = [];
 
 beforeEach(() => {
   storedSteps = [];
+  // A paying project: what a trial without a card is held back from is asked elsewhere (TrialFeatureGate.test.ts).
+  getJestSpyOn(TrialFeatureGate, "mayUse").mockResolvedValue(true);
 
   // The project check is ProjectReferenceCheck's own; asked, never refusing here.
   getJestSpyOn(ProjectReferenceCheck, "validateCreate").mockResolvedValue(

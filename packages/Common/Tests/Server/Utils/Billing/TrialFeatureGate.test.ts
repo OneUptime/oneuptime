@@ -229,7 +229,7 @@ describe("TrialFeatureGate.assertMayUse - a project that does not pay", () => {
     expect(
       getTrialHeldBackFeatureMessage(TrialHeldBackFeature.BiConnections),
     ).toBe(
-      "Add a payment method in Project Settings > Billing to use BI connections. Projects on a trial or the Free plan need a card on file for this feature.",
+      "Add a payment method in Project Settings > Billing and Invoices > Billing to use BI connections. Projects on a trial or the Free plan need a card on file for this feature.",
     );
   });
 
