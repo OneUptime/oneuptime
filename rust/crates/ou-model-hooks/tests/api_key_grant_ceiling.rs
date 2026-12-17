@@ -13,7 +13,7 @@ use http_body_util::BodyExt as _;
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{BaseApiConfig, BaseApiRouter, PgAuthResolver, PgAuthSettings};
 use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_db_pg::{PgHookRegistry, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{PermissionRefreshRelay, PgHookRegistry, PgServiceConfig, SqlxPgExecutor};
 use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
@@ -143,30 +143,37 @@ async fn shared() -> TestResult<Option<Shared>> {
     let cache = Arc::new(LocalCacheBackend::new(10_000));
     let hook_cache: Arc<dyn HookCache> = cache.clone();
     let auth_cache: Arc<dyn CacheBackend> = cache;
+    // As the app fills it: the hooks build people's kept permissions again through the server's
+    // resolver.
+    let permissions = PermissionRefreshRelay::new();
     let mut hooks = PgHookRegistry::new();
     register_model_hooks(
         &mut hooks,
         &ModelHookDeps::new()
             .with_postgres(pool.clone())
-            .with_cache(hook_cache),
+            .with_cache(hook_cache)
+            .with_permissions(permissions.clone()),
     )?;
-    let resolver = PgAuthResolver::with_signing_key(
-        pool.clone(),
-        PgAuthSettings {
-            encryption_secret: Some(SECRET.to_string()),
-            previous_encryption_secret: None,
-            billing_enabled: false,
-            subscription_plans: Vec::new(),
-            mcp_oauth_enabled: false,
-            // Custom roles are the Enterprise Edition's.
-            enterprise_edition: true,
-        },
-        SECRET.to_string(),
-    )
-    .with_shared_cache(auth_cache);
+    let resolver = Arc::new(
+        PgAuthResolver::with_signing_key(
+            pool.clone(),
+            PgAuthSettings {
+                encryption_secret: Some(SECRET.to_string()),
+                previous_encryption_secret: None,
+                billing_enabled: false,
+                subscription_plans: Vec::new(),
+                mcp_oauth_enabled: false,
+                // Custom roles are the Enterprise Edition's.
+                enterprise_edition: true,
+            },
+            SECRET.to_string(),
+        )
+        .with_shared_cache(auth_cache),
+    );
+    permissions.relay_to(resolver.clone());
     let app = BaseApiRouter::build(BaseApiConfig {
         executor: Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        auth_resolver: Arc::new(resolver),
+        auth_resolver: resolver,
         service_config: PgServiceConfig {
             encryption_secret: SECRET.to_string(),
             hooks,
@@ -206,6 +213,11 @@ async fn scene(shared: &Shared) -> TestResult<World> {
 /// Someone signed in: a member of a team of the project of their own that gives them `rows`.
 /// Their session's token.
 async fn person(world: &World, rows: &[Row]) -> TestResult<String> {
+    Ok(person_in_team(world, rows).await?.0)
+}
+
+/// [`person`], and the team of theirs that gives them `rows`.
+async fn person_in_team(world: &World, rows: &[Row]) -> TestResult<(String, String)> {
     let user = Uuid::new_v4().to_string();
     let team = Uuid::new_v4().to_string();
     let pool = &world.pool;
@@ -266,7 +278,7 @@ async fn person(world: &World, rows: &[Row]) -> TestResult<String> {
     .bind(&user)
     .execute(pool)
     .await?;
-    Ok(sign_session_token(
+    let token = sign_session_token(
         SECRET,
         &SessionTokenFields {
             user_id: user.clone(),
@@ -281,7 +293,8 @@ async fn person(world: &World, rows: &[Row]) -> TestResult<String> {
         },
         chrono::Utc::now().timestamp() - 1,
         900,
-    ))
+    );
+    Ok((token, team))
 }
 
 /// An answer: its status and its body.
@@ -1031,6 +1044,100 @@ async fn a_custom_role_taken_away_takes_what_it_gave_with_it(world: &World) -> T
     assert_eq!(copies().await?, Vec::<String>::new());
     tokio::time::sleep(Duration::from_millis(1_200)).await;
     assert!(!key_reads("alert").await?);
+
+    // A role deleted takes what it gave with it: its copies go with it, and the key with them.
+    let given = ask(
+        world,
+        Method::POST,
+        "/api/api-key-custom-role",
+        (name, &value),
+        json!({"data": {"apiKeyId": world.key, "customRoleId": role}}),
+    )
+    .await?;
+    assert_eq!(given.status, StatusCode::OK, "{}", given.body);
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert!(key_reads("alert").await?);
+    let deleted = ask(
+        world,
+        Method::DELETE,
+        &format!("/api/custom-role/{role}"),
+        (name, &value),
+        json!({}),
+    )
+    .await?;
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
+    assert_eq!(copies().await?, Vec::<String>::new());
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert!(!key_reads("alert").await?);
+    Ok(())
+}
+
+/// The same for a team: a permission taken out of a role its team has is taken from each member
+/// at their next request, as Node built their permissions again (`CustomRoleSync`).
+async fn a_custom_roles_permission_taken_out_is_taken_from_its_teams_members(
+    world: &World,
+) -> TestResult {
+    let owner = person(world, &[allow("ProjectOwner")]).await?;
+    let (name, value) = signed_in(&owner);
+    let (reader, team) = person_in_team(world, &[]).await?;
+    let read = json!({"query": {}, "select": {"_id": true}, "skip": 0, "limit": 10});
+    let reads_incidents = || {
+        let read = read.clone();
+        let (header, token) = signed_in(&reader);
+        async move {
+            let answer = ask(world, Method::POST, "/api/incident/get-list", (header, &token), read)
+                .await?;
+            TestResult::<bool>::Ok(answer.status == StatusCode::OK)
+        }
+    };
+    assert!(!reads_incidents().await?);
+    let role = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "CustomRole" ("_id", "version", "projectId", "name", "slug") VALUES ($1::uuid, 1, $2::uuid, 'Responders', $1)"#,
+    )
+    .bind(&role)
+    .bind(&world.project)
+    .execute(&world.pool)
+    .await?;
+    let permission = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "CustomRolePermission" ("_id", "version", "projectId", "customRoleId", "permission", "scope")
+        VALUES ($1::uuid, 1, $2::uuid, $3::uuid, 'ReadProjectIncident', 'All')"#,
+    )
+    .bind(&permission)
+    .bind(&world.project)
+    .bind(&role)
+    .execute(&world.pool)
+    .await?;
+    let given = ask(
+        world,
+        Method::POST,
+        "/api/team-custom-role",
+        (name, &value),
+        json!({"data": {"teamId": team, "customRoleId": role}}),
+    )
+    .await?;
+    assert_eq!(given.status, StatusCode::OK, "{}", given.body);
+    assert!(reads_incidents().await?);
+
+    let taken = ask(
+        world,
+        Method::DELETE,
+        &format!("/api/custom-role-permission/{permission}"),
+        (name, &value),
+        json!({}),
+    )
+    .await?;
+    assert_eq!(taken.status, StatusCode::OK, "{}", taken.body);
+    let copies: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "TeamPermission" WHERE "teamId" = $1::uuid AND "customRoleId" = $2::uuid"#,
+    )
+    .bind(&team)
+    .bind(&role)
+    .fetch_one(&world.pool)
+    .await?;
+    assert_eq!(copies, 0);
+    assert!(!reads_incidents().await?);
     Ok(())
 }
 
@@ -1187,5 +1294,7 @@ async fn an_api_key_is_given_only_what_its_giver_holds_as_the_dashboard_asks_it(
     .await?;
     a_key_holds_a_permission_once_given_and_loses_it_once_taken(&scene(&shared).await?).await?;
     a_custom_role_taken_away_takes_what_it_gave_with_it(&scene(&shared).await?).await?;
+    a_custom_roles_permission_taken_out_is_taken_from_its_teams_members(&scene(&shared).await?)
+        .await?;
     a_permission_goes_with_the_last_of_its_labels(&scene(&shared).await?).await
 }
