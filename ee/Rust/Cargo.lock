@@ -2726,6 +2726,7 @@ dependencies = [
  "ou-db-pg",
  "ou-domain-platform",
  "ou-http-kit",
+ "ou-notifications",
  "ou-schema-ir",
  "parking_lot",
  "percent-encoding",
