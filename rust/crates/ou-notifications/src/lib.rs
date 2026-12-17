@@ -18,6 +18,7 @@ pub mod email_store;
 pub mod email_templates;
 pub mod email_words;
 pub mod handlebars;
+pub mod mattermost_text;
 pub mod messaging_push;
 pub mod model_hooks;
 pub mod node_url;
@@ -40,7 +41,9 @@ pub mod voice_sms;
 pub mod whatsapp_store;
 pub mod whatsapp_templates;
 pub mod workspace_app_health;
+pub mod workspace_message_time;
 pub mod workspace_messaging;
+pub mod workspace_people;
 
 pub use account_mailer::NotificationAccountMailer;
 pub use email::{

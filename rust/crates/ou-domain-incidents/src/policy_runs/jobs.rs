@@ -7,6 +7,7 @@ use crate::pg::{PgOnCallStore, PgTwilioAccounts, ServerTwilioEnvironment};
 use crate::policy_runs::ai_holds::{
     review_ai_first_responder_holds, ReviewAiHoldsDeps, REVIEW_AI_FIRST_RESPONDER_HOLDS,
 };
+use crate::policy_runs::chat_people::PolicyChannels;
 use crate::policy_runs::execute_pending::{
     execute_pending_runs, ExecutePendingDeps, EXECUTE_PENDING_EXECUTIONS,
 };
@@ -695,6 +696,7 @@ impl DomainJobExecutor for RefreshHandoffTime {
             notifications: &notifications,
             public_base_url: &public_base_url,
             locks: &locks,
+            channels: &PolicyChannels::from_executor_deps(&self.deps),
         };
         let count = run_refresh_handoff_time(&handoff, Utc::now(), &has_passed)
             .await
@@ -771,6 +773,7 @@ impl DomainJobExecutor for TellLayerChanges {
             notifications: &notifications,
             public_base_url: &public_base_url,
             locks: &locks,
+            channels: &PolicyChannels::from_executor_deps(&self.deps),
         };
         let count = run_tell_layer_changes(&handoff, Utc::now(), &has_passed)
             .await

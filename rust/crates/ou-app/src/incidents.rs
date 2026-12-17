@@ -29,6 +29,7 @@ use ou_db_pg::server_products::ServerProducts;
 use ou_domain_incidents::pg::{
     PgIncidentsStore, PgOnCallStore, PgTwilioAccounts, ServerTwilioEnvironment,
 };
+use ou_domain_incidents::policy_runs::chat_people::PolicyChannels;
 use ou_domain_incidents::policy_runs::schedule_roster::ScheduleChangeTeller;
 use ou_domain_incidents::setup_health::SetupHealthSettings;
 use ou_domain_incidents::state::{
@@ -36,6 +37,7 @@ use ou_domain_incidents::state::{
 };
 use ou_domain_incidents::{LiveAiDraftProvider, LiveNotificationDispatcher, PgTranscriptProvider};
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
+use ou_model_hooks::DashboardUrl;
 use ou_notifications::messaging_push::ExpoPushClient;
 use ou_workers::user_notifications::{ChannelDispatcher, UserNotificationService};
 
@@ -88,6 +90,11 @@ pub fn router(
             .with_cache(context.datastores.cache_backend()),
         ),
         Semaphore::from_backend(context.datastores.cache.as_deref()),
+        PolicyChannels {
+            service: context.database.service(),
+            workspaces: Arc::new(context.database.workspace_messaging()),
+            dashboard_url: DashboardUrl::from_env(context.env),
+        },
     );
     let mut dispatcher = LiveNotificationDispatcher::new(
         pool.clone(),

@@ -20,7 +20,10 @@
 //! [`register_executors`] ([`jobs`]).
 
 pub mod ai_holds;
+pub mod chat_people;
+pub mod chat_text;
 pub mod execute_pending;
+pub mod handoff_posts;
 pub mod in_flight;
 pub mod jobs;
 pub mod page_again;

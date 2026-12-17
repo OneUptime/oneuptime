@@ -336,6 +336,7 @@ pub struct ScheduleChangeTeller {
     pool: PgPool,
     notifications: UserNotificationService,
     locks: Semaphore,
+    channels: PolicyChannels,
 }
 
 impl std::fmt::Debug for ScheduleChangeTeller {
@@ -346,12 +347,19 @@ impl std::fmt::Debug for ScheduleChangeTeller {
 }
 
 impl ScheduleChangeTeller {
-    /// A teller writing to `pool`, telling through `notifications`, locking with `locks`.
-    pub fn new(pool: PgPool, notifications: UserNotificationService, locks: Semaphore) -> Self {
+    /// A teller writing to `pool`, telling people through `notifications` and the policies'
+    /// feeds and channels through `channels`, locking with `locks`.
+    pub fn new(
+        pool: PgPool,
+        notifications: UserNotificationService,
+        locks: Semaphore,
+        channels: PolicyChannels,
+    ) -> Self {
         Self {
             pool,
             notifications,
             locks,
+            channels,
         }
     }
 
@@ -375,6 +383,7 @@ impl ScheduleChangeTeller {
             notifications: &self.notifications,
             public_base_url,
             locks: &self.locks,
+            channels: &self.channels,
         };
         tell_layer_change(&handoff, Some(project_id), schedule_id, user_ids, now).await;
     }

@@ -23,6 +23,7 @@ use ou_db_pg::{
 };
 use ou_domain_incidents::build_router;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
+use ou_domain_incidents::policy_runs::chat_people::PolicyChannels;
 use ou_domain_incidents::policy_runs::schedule_handoff::{
     EVENT_NEXT_ON_CALL_ROSTER, EVENT_NO_LONGER_ON_CALL_ROSTER, EVENT_ON_CALL_ROSTER,
 };
@@ -545,6 +546,7 @@ async fn saving_a_schedules_layers_tells_the_hand_off_it_makes_at_once() -> Test
         pool.clone(),
         UserNotificationService::new(ChannelDispatcher::from_executor_deps(&deps)),
         Semaphore::in_process(),
+        PolicyChannels::from_executor_deps(&deps),
     ));
     let router = build_router(Arc::clone(&state));
 

@@ -1,0 +1,154 @@
+//! How an on-call line names its people and its moments in each workspace the project is
+//! connected to, and in a policy's feed (Node's `Utils/OnCall/OnCallChatByWorkspace.ts`).
+//!
+//! - In a workspace, somebody is named by the account they connected there (`@ana`), else as a
+//!   feed names them; someone only invited by the name typed with their invitation; and nobody
+//!   by an address.
+//! - Slack and Microsoft Teams show a moment in each reader's own zone; Mattermost and Matrix
+//!   have no way to, so there it is words, in the zone the shifts are set in.
+
+use crate::policy_runs::chat_text::{MomentText, NotPagedBecause, NotPagedPerson};
+use chrono::{DateTime, Utc};
+use ou_db_pg::workspace_messaging::{WorkspaceMention, WorkspaceMessaging, WorkspaceType};
+use ou_db_pg::PgService;
+use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_model_hooks::feed::{
+    display_name, member_name, pending_invitee_name, text_markdown, user_markdown, user_name_parts,
+    FEED_NOBODY_NAMED,
+};
+use ou_model_hooks::DashboardUrl;
+use ou_notifications::{workspace_message_time, workspace_people};
+use ou_workers::ExecutorDeps;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// What an on-call policy's feed and channels are written through.
+#[derive(Debug, Clone)]
+pub struct PolicyChannels {
+    /// The records' service: the feed's entries, and the people a line names.
+    pub service: Arc<PgService>,
+    /// The project's workspaces.
+    pub workspaces: Arc<dyn WorkspaceMessaging>,
+    /// Where the Dashboard is, for the links a line holds.
+    pub dashboard_url: DashboardUrl,
+}
+
+impl PolicyChannels {
+    /// The channels a job writes to, through the worker's stores.
+    pub fn from_executor_deps(deps: &ExecutorDeps) -> Self {
+        Self {
+            service: Arc::clone(&deps.service),
+            workspaces: Arc::clone(&deps.workspace_messaging),
+            dashboard_url: DashboardUrl::from_env(&deps.env),
+        }
+    }
+
+    /// Somebody as a policy's feed names them: a member as a link to their page, someone only
+    /// invited as text, and "Somebody" when there is no name to say.
+    pub async fn name_in_feed(&self, project_id: Uuid, user_id: Uuid) -> MarkdownText {
+        let name = user_markdown(
+            &self.service,
+            &self.dashboard_url,
+            &user_id.to_string(),
+            Some(&project_id.to_string()),
+        )
+        .await;
+        match name {
+            Ok(name) if !name.is_empty() => name,
+            Ok(_) => text_markdown(FEED_NOBODY_NAMED),
+            Err(error) => {
+                tracing::warn!(%project_id, %user_id, %error, "Could not read the name of somebody an on-call line names");
+                text_markdown(FEED_NOBODY_NAMED)
+            }
+        }
+    }
+
+    /// Somebody as `workspace`'s channels name them, and how a line mentions them there: by the
+    /// account they connected, else as the feed names them, and mentioned only by an account.
+    pub async fn person_in(
+        &self,
+        workspace: WorkspaceType,
+        project_id: Uuid,
+        user_id: Uuid,
+    ) -> (MarkdownText, Option<WorkspaceMention>) {
+        let (project, user) = (project_id.to_string(), user_id.to_string());
+        // Someone only invited is named by their invitation, whatever they connected before.
+        let is_invited = pending_invitee_name(&self.service, &user, &project)
+            .await
+            .is_ok_and(|invited| invited.is_some());
+        let account = if is_invited {
+            None
+        } else {
+            self.workspaces
+                .account_in_workspace(&project, &user, workspace)
+                .await
+        };
+        let Some(account) = account else {
+            return (self.name_in_feed(project_id, user_id).await, None);
+        };
+        let mentioned_as = match (workspace, &account.connected_as) {
+            (WorkspaceType::Mattermost, connected_as) => connected_as.clone().unwrap_or_default(),
+            (WorkspaceType::MicrosoftTeams | WorkspaceType::Matrix, Some(name)) => name.clone(),
+            _ => match user_name_parts(&self.service, &user).await {
+                Ok(Some((name, email))) => member_name(name.as_deref(), email.as_deref()),
+                _ => String::new(),
+            },
+        };
+        let mention = workspace_people::mention(workspace, &account.id, &mentioned_as);
+        let name = match &account.name {
+            Some(name) => FeedMarkdown::template(&["@", ""], &[MarkdownArg::Text(name)]),
+            None => self.name_in_feed(project_id, user_id).await,
+        };
+        (name, mention)
+    }
+
+    /// Somebody a schedule's rotation reaches whom nothing pages: their name as `bold` text -
+    /// none when there is none to say - and why.
+    pub async fn not_paged(&self, project_id: Uuid, user_id: Uuid) -> NotPagedPerson {
+        let (project, user) = (project_id.to_string(), user_id.to_string());
+        let (name, because) = match pending_invitee_name(&self.service, &user, &project).await {
+            Ok(Some(invitee)) => (
+                display_name(invitee.as_deref()),
+                NotPagedBecause::NotJoinedYet,
+            ),
+            Ok(None) => {
+                let name = match user_name_parts(&self.service, &user).await {
+                    Ok(Some((name, _))) => display_name(name.as_deref()),
+                    _ => String::new(),
+                };
+                (name, NotPagedBecause::NotAMember)
+            }
+            Err(error) => {
+                tracing::error!(%project_id, %user_id, %error, "Could not read who an on-call hand-off names that nothing pages; they are said to be no member, with no name");
+                (String::new(), NotPagedBecause::NotAMember)
+            }
+        };
+        NotPagedPerson {
+            name: if name.is_empty() {
+                MarkdownText::default()
+            } else {
+                FeedMarkdown::template(&["**", "**"], &[MarkdownArg::Text(&name)])
+            },
+            because,
+        }
+    }
+}
+
+/// How a moment reads in `workspace`'s channels: in each reader's zone where the workspace can
+/// show one, else in words, in `zone` (`OnCallChatByWorkspace.momentIn`). With no workspace, as
+/// the message's own text says it, for a channel no text was written for.
+pub fn with_moments_in<T>(
+    workspace: Option<WorkspaceType>,
+    zone: Option<&str>,
+    now: DateTime<Utc>,
+    write: impl FnOnce(MomentText<'_>) -> T,
+) -> T {
+    match workspace {
+        Some(WorkspaceType::Mattermost | WorkspaceType::Matrix) => {
+            write(&|at| workspace_message_time::date_and_time_in_zone(at, zone, now))
+        }
+        Some(WorkspaceType::Slack | WorkspaceType::MicrosoftTeams) | None => {
+            write(&workspace_message_time::date_and_time)
+        }
+    }
+}
