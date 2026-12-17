@@ -241,12 +241,14 @@ fn git_credentials_redact_secrets_and_cleanup_on_drop() -> TestResult {
     assert!(!format!("{token_info:?}").contains(&secret));
     assert!(!format!("{token_info:#?}").contains(&secret));
 
+    let redactor = ou_runbook::SecretRedactor::new();
     let askpass_path = {
         let handle = GitCredentialHandle::create(
             tmp.path(),
             &secret,
             "x-access-token",
             "https://github.com/acme/api.git",
+            &redactor,
         )?;
         assert!(!format!("{handle:?}").contains(&secret));
         assert!(!format!("{handle:#?}").contains(&secret));
@@ -254,6 +256,22 @@ fn git_credentials_redact_secrets_and_cleanup_on_drop() -> TestResult {
             handle.env().get("GIT_CONFIG_KEY_0").map(String::as_str),
             Some("http.https://github.com/.extraHeader")
         );
+        assert_eq!(
+            handle.env().get("GIT_CONFIG_NOSYSTEM").map(String::as_str),
+            Some("1")
+        );
+        // What git is sent is hidden wherever it would be said.
+        let header = handle
+            .env()
+            .get("GIT_CONFIG_VALUE_0")
+            .cloned()
+            .ok_or("missing the header")?;
+        let said = redactor.redact(&format!("sent {header} and {secret}"), &[]);
+        assert!(
+            !said.contains(header.trim_start_matches("Authorization: Basic ")),
+            "{said}"
+        );
+        assert!(!said.contains(&secret), "{said}");
         let path = handle
             .env()
             .get("GIT_ASKPASS")
@@ -436,6 +454,8 @@ fn build_test_runner(
     let mut cfg = RunnerConfig::from_env(&env)?;
     // Use a fast lease heartbeat interval so the test observes live heartbeats deterministically.
     cfg.job_heartbeat_interval_ms = 30;
+    // The fake OneUptime stands in for GitHub's API too.
+    cfg.github_api_url = base_url.to_string();
     let standing = RunnerStanding::new(&cfg);
     standing.note_heartbeat(&RunnerHeartbeatReply {
         capabilities: Some(RunnerCapabilitySet {
@@ -519,7 +539,7 @@ async fn poll_code_fix_work_clones_branches_commits_pushes_heartbeats_and_opens_
         &bare_repo,
         &["log", "-1", "--format=%an <%ae>", head_branch],
     )?;
-    assert_eq!(author.trim(), "OneUptime AI <ai@oneuptime.com>");
+    assert_eq!(author.trim(), "OneUptime AI Agent <ai-agent@oneuptime.com>");
 
     // 4. Inspect wire requests sent to the backend.
     let calls = mock_state.calls.lock().clone();

@@ -16,10 +16,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::workspace_messaging::{
-    ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelsCreated,
-    WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageBlocks,
-    WorkspaceMessageOfMany, WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord,
-    WorkspaceRecordChannel, WorkspaceType, WorkspaceUpdateKind,
+    ChannelMembersNotAdded, PlaybookApproval, WorkspaceAccount, WorkspaceChannelNameSource,
+    WorkspaceChannelsCreated, WorkspaceEventType, WorkspaceInviteReason, WorkspaceMention,
+    WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessageOfMany, WorkspaceMessaging,
+    WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel, WorkspaceType,
+    WorkspaceUpdateKind,
 };
 use ou_db_pg::{find_table, InteractionProps, PgRow, PgService};
 use ou_http_kit::{trusting_process_roots, SsrfPolicy};
@@ -37,6 +38,8 @@ use crate::slack::{
     build_slack_blocks, sanitize_slack_channel_name, SlackBlockInput, SlackButton, SlackClient,
 };
 use crate::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsCardButton};
+use crate::workspace_people::without_mentions;
+use crate::{mattermost_text, workspace_message_time, workspace_people};
 
 /// Decrypted workspace project authentication row loaded from `WorkspaceProjectAuthToken`.
 #[derive(Debug, Clone)]
@@ -802,6 +805,48 @@ impl LiveWorkspaceMessaging {
             .await;
     }
 
+    /// The people of `user_ids` who are members of the project - who accepted an invitation to one
+    /// of its teams - in order (`ProjectMembership.getMemberUserIds`): a channel of the project is
+    /// joined by nobody else. None when they cannot be read.
+    async fn members_among(&self, project_id: &str, user_ids: &[String]) -> Vec<String> {
+        let Ok(project_id) = Uuid::try_parse(project_id) else {
+            return Vec::new();
+        };
+        let ids: Vec<Uuid> = user_ids
+            .iter()
+            .filter_map(|id| Uuid::try_parse(id).ok())
+            .collect();
+        let members: Vec<Uuid> = match sqlx::query_scalar(
+            r#"
+            SELECT DISTINCT "userId"
+            FROM "TeamMember"
+            WHERE "projectId" = $1
+              AND "userId" = ANY($2)
+              AND "hasAcceptedInvitation" = true
+              AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(project_id)
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await
+        {
+            Ok(members) => members,
+            Err(error) => {
+                tracing::error!(
+                    project_id = %project_id,
+                    error = %error,
+                    "who of the people to invite to a record's channels is in the project could not be read; nobody is invited"
+                );
+                return Vec::new();
+            }
+        };
+        ids.iter()
+            .filter(|id| members.contains(id))
+            .map(Uuid::to_string)
+            .collect()
+    }
+
     async fn resolve_workspace_user_ids(
         &self,
         project_id: &str,
@@ -1007,7 +1052,7 @@ impl LiveWorkspaceMessaging {
         team_id: Option<&str>,
         is_chat: bool,
         title: &str,
-        markdown: &str,
+        (markdown, mentions): (&str, &[WorkspaceMention]),
         slack_buttons: &[SlackButton],
         teams_buttons: &[TeamsCardButton],
         thread_ts: Option<&str>,
@@ -1024,12 +1069,12 @@ impl LiveWorkspaceMessaging {
                 }
                 let built = build_slack_blocks(&inputs, &HashMap::new(), false);
                 let fallback = if title.trim().is_empty() {
-                    markdown
+                    workspace_message_time::to_plain_text(&without_mentions(markdown, mentions))
                 } else {
-                    title
+                    title.to_owned()
                 };
                 self.slack
-                    .chat_post_message(&auth.auth_token, channel_id, fallback, &built, thread_ts)
+                    .chat_post_message(&auth.auth_token, channel_id, &fallback, &built, thread_ts)
                     .await
                     .ok()
                     .map(|r| r.ts)
@@ -1045,13 +1090,13 @@ impl LiveWorkspaceMessaging {
                     channel_id.to_owned()
                 };
                 self.teams
-                    .send_proactive_card(
+                    .send_proactive_card_mentioning(
                         service_url.as_deref(),
                         &target_conv,
                         &bot_token,
-                        title,
-                        markdown,
+                        (title, markdown),
                         teams_buttons,
+                        mentions,
                     )
                     .await
                     .ok()
@@ -1068,7 +1113,7 @@ impl LiveWorkspaceMessaging {
                 }
                 let mut body = json!({
                     "channel_id": channel_id,
-                    "message": markdown
+                    "message": mattermost_text::message_text(markdown, mentions)
                 });
                 if let Some(root_id) = thread_ts {
                     body["root_id"] = json!(root_id);
@@ -1105,16 +1150,24 @@ impl LiveWorkspaceMessaging {
                 let txn_id = Uuid::new_v4().to_string();
                 let encoded_room =
                     url::form_urlencoded::byte_serialize(channel_id.as_bytes()).collect::<String>();
+                let mut event = json!({
+                    "msgtype": "m.text",
+                    "body": workspace_message_time::to_plain_text(markdown)
+                });
+                if !mentions.is_empty() {
+                    let user_ids: Vec<&str> = mentions
+                        .iter()
+                        .map(|mention| mention.workspace_user_id.as_str())
+                        .collect();
+                    event["m.mentions"] = json!({ "user_ids": user_ids });
+                }
                 let resp = self
                     .http
                     .put(format!(
                         "{homeserver}/_matrix/client/v3/rooms/{encoded_room}/send/m.room.message/{txn_id}"
                     ))
                     .bearer_auth(&token)
-                    .json(&json!({
-                        "msgtype": "m.text",
-                        "body": markdown
-                    }))
+                    .json(&event)
                     .send()
                     .await
                     .ok()?;
@@ -1198,7 +1251,7 @@ impl LiveWorkspaceMessaging {
                 self.http
                     .put(format!("{server_url}/api/v4/posts/{message_id}/patch"))
                     .bearer_auth(&token)
-                    .json(&json!({ "message": markdown }))
+                    .json(&json!({ "message": mattermost_text::message_text(markdown, &[]) }))
                     .send()
                     .await
                     .is_ok_and(|r| r.status().is_success())
@@ -1769,6 +1822,58 @@ fn rule_bool(rule: &Value, keys: &[&str]) -> bool {
     keys.iter()
         .find_map(|k| rule.get(*k).and_then(Value::as_bool))
         .unwrap_or(false)
+}
+
+/// Whether `rule`, for records of `event_type`, adds the people `reason` names to the channels it
+/// opens (`NotificationRuleInvites.isInviting`): its switch for them is on. A rule that does not
+/// say whether it adds the people given a role adds them when it adds the owners or the people
+/// paged. Only incidents and their episodes give roles, and only they, alerts and alert episodes
+/// page.
+fn rule_invites(
+    rule: &Value,
+    event_type: WorkspaceEventType,
+    reason: WorkspaceInviteReason,
+) -> bool {
+    use WorkspaceEventType as Kind;
+    let gives_roles = matches!(event_type, Kind::Incident | Kind::IncidentEpisode);
+    let pages = gives_roles || matches!(event_type, Kind::Alert | Kind::AlertEpisode);
+    let owners =
+        event_type.has_record_channels() && rule_bool(rule, &["shouldInviteOwnersToNewChannel"]);
+    let on_call = pages && rule_bool(rule, &["shouldAutomaticallyInviteOnCallUsersToNewChannel"]);
+    match reason {
+        WorkspaceInviteReason::Owners => owners,
+        WorkspaceInviteReason::OnCall => on_call,
+        WorkspaceInviteReason::Roles => {
+            gives_roles
+                && rule
+                    .get("shouldInviteIncidentRolesToNewChannel")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(owners || on_call)
+        }
+    }
+}
+
+/// The channels of a record people are invited to for `reason`: those one of the rules that asked
+/// for the channel adds them to (`getRulesOfRecordChannelsInviting`, `isChannelOfRule`).
+fn channels_inviting<'a>(
+    rules: &[LoadedWorkspaceRule],
+    channels: &'a [WorkspaceRecordChannel],
+    event_type: WorkspaceEventType,
+    reason: WorkspaceInviteReason,
+) -> Vec<&'a WorkspaceRecordChannel> {
+    channels
+        .iter()
+        .filter(|channel| {
+            rules.iter().any(|rule| {
+                rule.workspace_type == channel.workspace_type
+                    && channel
+                        .notification_rule_ids
+                        .iter()
+                        .any(|id| id.eq_ignore_ascii_case(&rule.id))
+                    && rule_invites(&rule.rule, event_type, reason)
+            })
+        })
+        .collect()
 }
 
 fn rule_str<'a>(rule: &'a Value, keys: &[&str]) -> Option<&'a str> {
@@ -2462,7 +2567,7 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
                         ch.team_id.as_deref(),
                         false,
                         "",
-                        &notice,
+                        (&notice, &[]),
                         &[],
                         &[],
                         None,
@@ -2544,12 +2649,20 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
                 .find(|(wt, _)| *wt == ws_type)
                 .map(|(_, s)| s.as_str())
                 .unwrap_or(message.markdown.as_str());
+            let mentions = message
+                .mentions_by_workspace_type
+                .iter()
+                .find(|(wt, _)| *wt == ws_type)
+                .map_or(&[][..], |(_, mentions)| mentions.as_slice());
 
             let title_for_post = if wants_created_card {
                 header_title.as_str()
             } else {
                 ""
             };
+            // As a log shows it: whom it mentions by name, its moments in UTC.
+            let logged =
+                workspace_message_time::to_plain_text(&without_mentions(body_md, mentions));
             if let Some(msg_id) = self
                 .post_to_channel(
                     auth,
@@ -2557,7 +2670,7 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
                     team_id.as_deref(),
                     is_chat,
                     title_for_post,
-                    body_md,
+                    (body_md, mentions),
                     &slack_buttons,
                     &teams_buttons,
                     None,
@@ -2597,7 +2710,7 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
                     &channel_id,
                     channel_name.as_deref(),
                     Some(&msg_id),
-                    body_md,
+                    &logged,
                     "Success",
                     None,
                 )
@@ -2614,7 +2727,7 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
                     &channel_id,
                     channel_name.as_deref(),
                     None,
-                    body_md,
+                    &logged,
                     "Error",
                     Some("Failed to deliver workspace message"),
                 )
@@ -2622,6 +2735,43 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
             }
         }
         posted
+    }
+
+    async fn connected_workspaces(&self, project_id: &str) -> Vec<WorkspaceType> {
+        let mut workspaces = Vec::new();
+        for auth in self.load_project_workspace_auths(project_id).await {
+            if !workspaces.contains(&auth.workspace_type) {
+                workspaces.push(auth.workspace_type);
+            }
+        }
+        workspaces
+    }
+
+    async fn account_in_workspace(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        workspace_type: WorkspaceType,
+    ) -> Option<WorkspaceAccount> {
+        // Only Slack is asked what it calls somebody, with the project's token.
+        let auth_token = if workspace_type == WorkspaceType::Slack {
+            self.load_project_workspace_auths(project_id)
+                .await
+                .into_iter()
+                .find(|auth| auth.workspace_type == workspace_type)?
+                .auth_token
+        } else {
+            String::new()
+        };
+        workspace_people::account(
+            &self.pool,
+            &self.slack,
+            &auth_token,
+            project_id,
+            user_id,
+            workspace_type,
+        )
+        .await
     }
 
     async fn post_messages_together(&self, messages: &[WorkspaceMessageOfMany]) {
@@ -2659,7 +2809,7 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
         &self,
         record: &WorkspaceRecord,
         user_ids: &[String],
-        _reason: WorkspaceInviteReason,
+        reason: WorkspaceInviteReason,
     ) {
         if user_ids.is_empty() {
             return;
@@ -2670,13 +2820,23 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
         if snap.existing_channels.is_empty() {
             return;
         }
+        let rules = self.load_rules(&record.project_id, record.event_type).await;
+        let channels =
+            channels_inviting(&rules, &snap.existing_channels, record.event_type, reason);
+        if channels.is_empty() {
+            return;
+        }
+        let user_ids = self.members_among(&record.project_id, user_ids).await;
+        if user_ids.is_empty() {
+            return;
+        }
         let auths = self.load_project_workspace_auths(&record.project_id).await;
-        for ch in &snap.existing_channels {
+        for ch in channels {
             let Some(auth) = auths.iter().find(|a| a.workspace_type == ch.workspace_type) else {
                 continue;
             };
             let (ws_users, _) = self
-                .resolve_workspace_user_ids(&record.project_id, ch.workspace_type, user_ids)
+                .resolve_workspace_user_ids(&record.project_id, ch.workspace_type, &user_ids)
                 .await;
             if ws_users.is_empty() {
                 continue;
@@ -2787,7 +2947,7 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
                         ch.team_id.as_deref(),
                         false,
                         "",
-                        markdown,
+                        (markdown, &[]),
                         &[],
                         &[],
                         None,
@@ -3151,7 +3311,7 @@ impl WorkspaceMessaging for LiveWorkspaceMessaging {
                         team_id,
                         false,
                         &title,
-                        &markdown,
+                        (&markdown, &[]),
                         &slack_buttons,
                         &teams_buttons,
                         None,
@@ -3519,7 +3679,17 @@ pub async fn send_workspace_notification_summary(
     let mut delivered = 0usize;
     for ch in &channel_names {
         if engine
-            .post_to_channel(auth, ch, None, false, &name, &markdown, &[], &[], None)
+            .post_to_channel(
+                auth,
+                ch,
+                None,
+                false,
+                &name,
+                (&markdown, &[]),
+                &[],
+                &[],
+                None,
+            )
             .await
             .is_some()
         {
@@ -3830,5 +4000,89 @@ mod slo_rule_tests {
         // A rule saved without a filter condition matches nothing it filters.
         let no_condition = json!({ "filters": [{ "checkOn": "SLOs", "conditionType": "Contains Any", "value": ["slo-1"] }] });
         assert!(!slo_rule_matches(&no_condition, &values(), false));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rule_invites_the_people_its_switches_name() {
+        use WorkspaceEventType as Kind;
+        use WorkspaceInviteReason as Why;
+        let on = |switches: &[&str]| {
+            Value::Object(
+                switches
+                    .iter()
+                    .map(|switch| ((*switch).to_string(), json!(true)))
+                    .collect(),
+            )
+        };
+        let owners = on(&["shouldInviteOwnersToNewChannel"]);
+        let on_call = on(&["shouldAutomaticallyInviteOnCallUsersToNewChannel"]);
+        let roles = on(&["shouldInviteIncidentRolesToNewChannel"]);
+        let no_roles = json!({
+            "shouldInviteOwnersToNewChannel": true,
+            "shouldInviteIncidentRolesToNewChannel": false,
+        });
+        for (rule, kind, why, invites) in [
+            (&owners, Kind::Monitor, Why::Owners, true),
+            (&owners, Kind::OnCallDutyPolicy, Why::Owners, true),
+            (&owners, Kind::SecurityCase, Why::Owners, false),
+            (&on_call, Kind::Monitor, Why::Owners, false),
+            (&on_call, Kind::Alert, Why::OnCall, true),
+            (&on_call, Kind::ScheduledMaintenance, Why::OnCall, false),
+            (&roles, Kind::IncidentEpisode, Why::Roles, true),
+            (&roles, Kind::AlertEpisode, Why::Roles, false),
+            (&roles, Kind::Incident, Why::Owners, false),
+            // A rule that does not say adds the roles with the owners or the people paged.
+            (&owners, Kind::Incident, Why::Roles, true),
+            (&on_call, Kind::IncidentEpisode, Why::Roles, true),
+            (&no_roles, Kind::Incident, Why::Roles, false),
+            (&Value::Null, Kind::Incident, Why::Roles, false),
+        ] {
+            assert_eq!(
+                rule_invites(rule, kind, why),
+                invites,
+                "{rule} {kind:?} {why:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn people_join_the_channels_of_the_rules_that_invite_them() {
+        let channel = |id: &str, workspace: WorkspaceType, rules: &[&str]| {
+            let mut channel = WorkspaceRecordChannel::new(workspace, id, id);
+            channel.notification_rule_ids = rules.iter().map(|id| (*id).to_string()).collect();
+            channel
+        };
+        let rule = |id: &str, workspace: WorkspaceType, invites: bool| LoadedWorkspaceRule {
+            id: id.to_string(),
+            workspace_type: workspace,
+            rule: json!({ "shouldInviteOwnersToNewChannel": invites }),
+        };
+        let rules = [
+            rule("inviting", WorkspaceType::Slack, true),
+            rule("quiet", WorkspaceType::Slack, false),
+            rule("teams", WorkspaceType::MicrosoftTeams, true),
+        ];
+        let channels = [
+            channel("C_ITS", WorkspaceType::Slack, &["INVITING"]),
+            channel("C_QUIET", WorkspaceType::Slack, &["quiet"]),
+            channel("C_BOTH", WorkspaceType::Slack, &["quiet", "inviting"]),
+            channel("C_NOBODY_S", WorkspaceType::Slack, &[]),
+            channel("C_OTHER", WorkspaceType::Slack, &["teams"]),
+        ];
+        let joined: Vec<&str> = channels_inviting(
+            &rules,
+            &channels,
+            WorkspaceEventType::Monitor,
+            WorkspaceInviteReason::Owners,
+        )
+        .into_iter()
+        .map(|channel| channel.id.as_str())
+        .collect();
+        assert_eq!(joined, ["C_ITS", "C_BOTH"]);
     }
 }

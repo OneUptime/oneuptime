@@ -80,6 +80,15 @@ pub enum ProbeClientError {
     Json(String),
 }
 
+/// What OneUptime made of a batch of SNMP traps (`SnmpTrapBatchAnswer`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnmpTrapBatchAnswer {
+    /// It took every trap in it.
+    Taken,
+    /// It has no batch route (it is older than this probe): send them one at a time.
+    NoBatchRoute,
+}
+
 /// Parsed `x-oneuptime-monitors-due-in-ms` scheduling hint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MonitorsDueHint {
@@ -535,6 +544,23 @@ impl ProbeApiClient {
 
     /// Forwards a batch of SNMP traps (`POST /probe/snmp-trap/batch`, falling back to `/probe/snmp-trap` on 404/405).
     pub async fn send_snmp_trap_batch(&self, traps: &[SnmpTrap]) -> Result<(), ProbeClientError> {
+        match self.send_snmp_trap_batch_route(traps).await? {
+            SnmpTrapBatchAnswer::Taken => Ok(()),
+            SnmpTrapBatchAnswer::NoBatchRoute => {
+                for trap in traps {
+                    self.send_snmp_trap(trap).await?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Forwards a batch of SNMP traps to `POST /probe/snmp-trap/batch` alone: a OneUptime older
+    /// than the route answers 404 or 405, which is [`SnmpTrapBatchAnswer::NoBatchRoute`].
+    pub async fn send_snmp_trap_batch_route(
+        &self,
+        traps: &[SnmpTrap],
+    ) -> Result<SnmpTrapBatchAnswer, ProbeClientError> {
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct BatchBody<'a> {
@@ -548,26 +574,29 @@ impl ProbeApiClient {
             .post_raw("/probe/snmp-trap/batch", &payload, true)
             .await
         {
-            Ok(_) => Ok(()),
+            Ok(_) => Ok(SnmpTrapBatchAnswer::Taken),
             Err(ProbeClientError::HttpStatus { status, .. })
                 if status == StatusCode::NOT_FOUND || status == StatusCode::METHOD_NOT_ALLOWED =>
             {
-                for trap in traps {
-                    #[derive(Serialize)]
-                    #[serde(rename_all = "camelCase")]
-                    struct SingleBody<'a> {
-                        snmp_trap: &'a SnmpTrap,
-                    }
-                    let single = AuthenticatedPayload {
-                        auth: self.auth_body()?,
-                        payload: SingleBody { snmp_trap: trap },
-                    };
-                    let _ = self.post_raw("/probe/snmp-trap", &single, false).await?;
-                }
-                Ok(())
+                Ok(SnmpTrapBatchAnswer::NoBatchRoute)
             }
             Err(err) => Err(err),
         }
+    }
+
+    /// Forwards one SNMP trap (`POST /probe/snmp-trap`).
+    pub async fn send_snmp_trap(&self, trap: &SnmpTrap) -> Result<(), ProbeClientError> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct SingleBody<'a> {
+            snmp_trap: &'a SnmpTrap,
+        }
+        let single = AuthenticatedPayload {
+            auth: self.auth_body()?,
+            payload: SingleBody { snmp_trap: trap },
+        };
+        let _ = self.post_raw("/probe/snmp-trap", &single, false).await?;
+        Ok(())
     }
 
     /// Forwards a batch of syslog messages (`POST /probe/syslog`).

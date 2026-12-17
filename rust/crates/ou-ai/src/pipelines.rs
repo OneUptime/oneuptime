@@ -23,6 +23,7 @@ use crate::code_fix::github_review::{
     NOT_A_GITHUB_TASK_MESSAGE, NOT_A_REVIEW_MESSAGE, REPOSITORY_NO_LONGER_CONNECTED_MESSAGE,
     REVIEW_COMMAND,
 };
+use crate::code_fix::github_run_reply::with_opened_pull_request_urls;
 use crate::code_fix::pull_request_opener::{
     self, is_branch_of_run, FixPullRequestRequest, ASKED_IN_ANOTHER_REPOSITORY_MESSAGE,
     GITHUB_APP_NOT_CONFIGURED_MESSAGE, GITHUB_INSTALLATION_NOT_CONNECTED_MESSAGE,
@@ -30,6 +31,7 @@ use crate::code_fix::pull_request_opener::{
     REPOSITORY_NOT_IN_PROJECT_MESSAGE, TASK_NOT_FOUND_MESSAGE,
 };
 use crate::code_fix::pull_request_record::{self, ReportedPullRequest};
+use crate::code_fix::run_outcome::read_code_task_outcome;
 use crate::code_fix::runner_token::{
     github_token_scope, opens_pull_requests_through_server, read_supported_code_hosts,
     RunnerTokenDecision, RunnerTokenRequest, SUPPORTED_CODE_HOSTS_FIELD,
@@ -70,7 +72,7 @@ use crate::service::{AiLogRequest, ProjectLlm};
 use crate::store::{
     is_unowned_global_provider, AiAgentRecord, AiInsightAction, AiLogStore, AiPipelineStore,
     AiRunRecord, AppendRunEventInput, ApprovalDecisionInput, AutoRemediationSuggestionUpdate,
-    CodeFixAgentSource, CodeFixClaimer, CodeFixRepositoryRecord, CodeWorkerKind,
+    CodeFixAgentSource, CodeFixClaimer, CodeFixRepositoryRecord, CodeFixRunEnd, CodeWorkerKind,
     CreateConversationMessageInput, InMemoryAiPipelinesStore, LlmLogRecord,
     LlmLogStatus as StoreLlmLogStatus, LlmProviderStore, ProjectAiStore, PullRequestRecord,
     RunCompletionUsage, UpsertConversationInput, UpsertExternalMcpServerInput,
@@ -97,7 +99,7 @@ use ou_code_host::kind::CodeRepositoryType;
 use ou_code_host::task_type::CodeFixTaskType;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{InteractionProps, UserType};
-use ou_http_kit::{is_forbidden_hostname, PinnedDnsResolver};
+use ou_http_kit::PinnedDnsResolver;
 use ou_telemetry::exception::sha256_hex;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -1066,12 +1068,6 @@ impl AiState {
         self.default_provider.clone()
     }
 
-    async fn emit_closed_loop_event(&self, event: ClosedLoopEventNotification) {
-        if let Some(publisher) = &self.closed_loop_publisher {
-            publisher.publish(event).await;
-        }
-    }
-
     fn auth_required(&self) -> bool {
         self.require_auth || self.auth_resolver.is_some()
     }
@@ -1906,11 +1902,12 @@ async fn validate_ssrf_url(
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(host);
-    if is_forbidden_hostname(bare_host) {
-        return Err(AiError::BadData(format!(
-            "{label} blocked: forbidden host '{bare_host}'"
-        )));
-    }
+    policy.validate_hostname(bare_host).map_err(|e| {
+        AiError::BadData(format!(
+            "{label} blocked: {}",
+            scrub_internal_addresses(&e.to_string())
+        ))
+    })?;
     let port = parsed.port_or_known_default().unwrap_or(443);
     let resolved_ips: Vec<IpAddr> = if let Ok(ip) = bare_host.parse::<IpAddr>() {
         vec![ip]
@@ -4559,178 +4556,166 @@ async fn code_fix_get_pending(
     })))
 }
 
+/// A worker says how the code fix it claimed is going (`AIAgentTaskAPI`'s
+/// `update-task-status`): still working, or how it ended. A run ends once, whoever else ends
+/// it: a report that comes after it was cancelled, or swept as stale, changes nothing.
 async fn code_fix_update_status(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
+    const VALID_STATUSES: [&str; 4] = ["InProgress", "Completed", "NoFixFound", "Error"];
     let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
     let task_id = opt_str(&body, "taskId")
         .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
     let status = opt_str(&body, "status")
         .ok_or_else(|| AiError::BadData("status is required".to_string()))?;
-    let existing_run = state.pipeline_store.get_run(task_id).await?;
-    let existing_task = if existing_run.is_none() {
-        state.pipeline_store.get_code_fix_task(task_id).await?
-    } else {
-        None
-    };
-    if let Some(ref run) = existing_run {
-        authorize_agent_run(agent.as_ref(), run, CodeFixRunAccess::Report)?;
-    } else if let Some(ref existing) = existing_task {
-        authorize_agent_project(agent.as_ref(), Some(&existing.project_id))?;
-    } else {
-        return Err(AiError::NotFound(format!("task '{task_id}' not found")));
+    if !VALID_STATUSES.contains(&status) {
+        return Err(AiError::BadData(format!(
+            "Invalid status. Must be one of: {}",
+            VALID_STATUSES.join(", ")
+        )));
     }
-    let valid_status = matches!(
-        status.trim().to_ascii_lowercase().as_str(),
-        "inprogress"
-            | "running"
-            | "completed"
-            | "nofixfound"
-            | "error"
-            | "failed"
-            | "cancelled"
-            | "verified"
-            | "fix.verified"
-            | "regressed"
-            | "fix.regressed"
-            | "ci_failed"
-            | "cifailed"
-            | "pr.ci_failed"
-    );
-    if !valid_status {
-        return Err(AiError::BadData(format!("Invalid task status '{status}'.")));
-    }
-    let status_message = opt_str(&body, "statusMessage")
-        .or_else(|| opt_str(&body, "errorMessage"))
-        .or_else(|| opt_str(&body, "summary"));
-    let pull_request_urls: Vec<String> = body
-        .get("pullRequestUrls")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect()
+    // Said the same for another project's run as for none, so a key that probes cannot tell
+    // them apart.
+    let not_found = || AiError::BadData("Task not found".to_string());
+    let run = state
+        .pipeline_store
+        .get_run(task_id)
+        .await?
+        .ok_or_else(not_found)?;
+    authorize_agent_run(agent.as_ref(), &run, CodeFixRunAccess::Report).map_err(|_| not_found())?;
+
+    let answer = |message: &str| {
+        json!({
+            "taskId": run.id,
+            "status": status,
+            "message": message,
         })
-        .unwrap_or_default();
+    };
+    if status == "InProgress" {
+        // The run went Running when it was claimed: this only keeps it visibly alive.
+        state
+            .pipeline_store
+            .touch_run_heartbeat(&run.id, Utc::now())
+            .await?;
+        return Ok(Json(answer("Task status updated successfully")));
+    }
+
+    let status_message = opt_str(&body, "statusMessage");
+    let is_completed = status == "Completed";
     // The pull requests a Completed run opened itself but could not record on
     // `record-pull-request`: recorded before the run is terminal, so whatever reads its pull
-    // requests the moment it is (the GitHub reply) finds them - and whatever else ends the
+    // requests the moment it is (the GitHub reply) finds them - and whoever else ends the
     // run, as they are open on the host however it ends (`unrecordedPullRequests`).
-    if status.trim().eq_ignore_ascii_case("completed") {
-        if let (Some(run), Some(reported)) =
-            (existing_run.as_ref(), body.get("unrecordedPullRequests"))
-        {
-            let ai_agent_id = match agent.as_ref() {
-                Some(identity) => identity.ai_agent_table_id().map(ToString::to_string),
-                None => opt_str(&body, "aiAgentId").map(ToString::to_string),
-            };
-            pull_request_record::record_reported(
-                state.pipeline_store.as_ref(),
-                run,
-                ai_agent_id.as_deref(),
-                reported,
-            )
-            .await;
-        }
-    }
-    let task = state
-        .pipeline_store
-        .update_code_fix_task_outcome(task_id, status, status_message, &pull_request_urls)
-        .await?
-        .ok_or_else(|| AiError::NotFound(format!("task '{task_id}' not found")))?;
-
-    let status_lc = status.trim().to_ascii_lowercase();
-    // The worker is done with the run, however it ended: every token OneUptime made for it
-    // is revoked now (`CodeRepositoryMintedTokens.revokeForRun`), rather than left good
-    // until it ends on its own. Never fails; one not revoked now is the sweep's.
-    if !matches!(status_lc.as_str(), "inprogress" | "running") {
-        if let (Some(code_hosts), Ok(run_id)) =
-            (state.code_hosts.as_ref(), Uuid::parse_str(&task.id))
-        {
-            code_hosts
-                .minted_tokens()
-                .revoke_for_run(run_id, None, Utc::now())
-                .await;
-        }
-    }
-    if matches!(
-        status_lc.as_str(),
-        "completed" | "nofixfound" | "error" | "failed" | "cancelled"
-    ) {
-        let event_type = if matches!(status_lc.as_str(), "completed" | "nofixfound") {
-            "RunCompleted"
-        } else {
-            "RunFailed"
+    if let Some(reported) = body.get("unrecordedPullRequests").filter(|_| is_completed) {
+        let ai_agent_id = match agent.as_ref() {
+            Some(identity) => identity.ai_agent_table_id().map(ToString::to_string),
+            None => opt_str(&body, "aiAgentId").map(ToString::to_string),
         };
-        let _ = state
-            .pipeline_store
-            .append_run_event(AppendRunEventInput {
-                id: None,
-                project_id: task.project_id.clone(),
-                ai_run_id: task.id.clone(),
-                event_type: event_type.to_string(),
-                sequence: None,
-                tool_name: None,
-                tool_arguments: None,
-                result_summary: Some(json!({
-                    "status": status,
-                    "statusMessage": status_message,
-                    "pullRequestUrls": pull_request_urls,
-                })),
-                content_payload: None,
-                citation_id: None,
-                user_id: None,
-            })
+        pull_request_record::record_reported(
+            state.pipeline_store.as_ref(),
+            &run,
+            ai_agent_id.as_deref(),
+            reported,
+        )
+        .await;
+    }
+    // The worker is done with the run, however it ended, and whether or not it goes back to
+    // the queue: every token OneUptime made for it is revoked now
+    // (`CodeRepositoryMintedTokens.revokeForRun`), rather than left good until it ends on its
+    // own. Never fails; one not revoked now is the sweep's.
+    if let (Some(code_hosts), Ok(run_id)) = (state.code_hosts.as_ref(), Uuid::parse_str(&run.id)) {
+        code_hosts
+            .minted_tokens()
+            .revoke_for_run(run_id, None, Utc::now())
             .await;
     }
 
-    let event_spec = match status_lc.as_str() {
-        "verified" | "fix.verified" => Some(("fix.verified", "info", "Verified")),
-        "regressed" | "fix.regressed" => Some(("fix.regressed", "high", "Regressed")),
-        "ci_failed" | "cifailed" | "pr.ci_failed" => Some(("pr.ci_failed", "medium", "CiFailed")),
-        _ => None,
+    let event = |event_type: &str, result_summary: Value| AppendRunEventInput {
+        id: None,
+        project_id: run.project_id.clone(),
+        ai_run_id: run.id.clone(),
+        event_type: event_type.to_string(),
+        sequence: None,
+        tool_name: None,
+        tool_arguments: None,
+        result_summary: Some(result_summary),
+        content_payload: None,
+        citation_id: None,
+        user_id: None,
     };
-    if let Some((event_type, severity, status_label)) = event_spec {
-        let mut details = Map::new();
-        details.insert("aiRunId".to_string(), Value::String(task.id.clone()));
-        details.insert(
-            "productionStatus".to_string(),
-            Value::String(status_label.to_string()),
-        );
-        let summary = status_message
-            .map(ToString::to_string)
-            .unwrap_or_else(|| format!("Code-fix task {} transitioned to {}", task.id, status));
-        state
-            .emit_closed_loop_event(ClosedLoopEventNotification {
-                event_type: event_type.to_string(),
-                project_id: task.project_id.clone(),
-                service_id: opt_str(&body, "serviceId").map(ToString::to_string),
-                service_name: opt_str(&body, "serviceName").map(ToString::to_string),
-                code_repository_id: opt_str(&body, "codeRepositoryId").map(ToString::to_string),
-                repository_full_name: opt_str(&body, "repositoryFullName").map(ToString::to_string),
-                pull_request_number: body.get("pullRequestNumber").and_then(Value::as_u64),
-                pull_request_url: opt_str(&body, "pullRequestUrl").map(ToString::to_string),
-                severity: Some(severity.to_string()),
-                summary,
-                details,
-                is_private_record: body
-                    .get("isPrivateRecord")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-            })
-            .await;
+    // An attempt that failed for a reason trying again can fix goes back to the queue, when
+    // nothing says it may already have pushed or opened anything. It is not terminal, so
+    // nothing that waits for the run's end hears of it. A check that fails lets it fail.
+    if status == "Error" {
+        let retried = state
+            .pipeline_store
+            .retry_code_fix_run(&run.id, status_message.unwrap_or_default())
+            .await
+            .unwrap_or_else(|error| {
+                tracing::error!(
+                    "Could not queue code-fix run {} again; it fails instead: {error}",
+                    run.id
+                );
+                None
+            });
+        if let Some(note) = retried {
+            let noted = event(
+                "ProgressLog",
+                json!({ "message": note, "severity": "warning" }),
+            );
+            if let Err(error) = state.pipeline_store.append_run_event(noted).await {
+                tracing::error!(
+                    "Could not note the retry of code-fix run {}: {error}",
+                    run.id
+                );
+            }
+            let mut answer = answer("The task will be tried again");
+            answer["willRetry"] = json!(true);
+            return Ok(Json(answer));
+        }
     }
-    Ok(Json(json!({
-        "taskId": task.id,
-        "status": status,
-        "message": "Task status updated successfully",
-        "task": task
-    })))
+
+    let end = CodeFixRunEnd {
+        status: status.to_string(),
+        // Both endings that carry a reason keep it where every reader shows it.
+        error_message: status_message
+            .filter(|_| !is_completed)
+            .map(ToString::to_string),
+        // The pull requests a run from GitHub opened, for the answer in its thread.
+        task_context: body
+            .get("pullRequestUrls")
+            .filter(|_| is_completed)
+            .and_then(|urls| with_opened_pull_request_urls(run.task_context.as_ref(), urls)),
+        outcome: read_code_task_outcome(body.get("outcome").filter(|_| status != "Error")),
+    };
+    if state
+        .pipeline_store
+        .finish_code_fix_run(&run.id, &end)
+        .await?
+    {
+        // Only a genuine failure closes the trail as one: a run with no fix to propose ran to
+        // its end, and says so.
+        let event_type = if status == "Error" {
+            "RunFailed"
+        } else {
+            "RunCompleted"
+        };
+        let summary =
+            status_message.map_or_else(|| json!({}), |message| json!({ "message": message }));
+        if let Err(error) = state
+            .pipeline_store
+            .append_run_event(event(event_type, summary))
+            .await
+        {
+            tracing::error!(
+                "Could not close the trail of code-fix run {}: {error}",
+                run.id
+            );
+        }
+    }
+    Ok(Json(answer("Task status updated successfully")))
 }
 
 async fn code_fix_create_log(
