@@ -15,6 +15,7 @@ use axum::Router;
 use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
 use ou_ai::billing::{AiBilling, RechargeGuard};
+use ou_ai::code_fix::live::CodeTaskLive;
 use ou_ai::code_task::{
     build_code_task_router, context_not_served_message, CodeTaskApiState,
     CODE_TASK_ASK_REFUSED_MESSAGE, CODE_TASK_BRANCHES_UNREADABLE_MESSAGE,
@@ -37,8 +38,8 @@ use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEA
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
-    PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserGlobalAccessPermission,
-    UserPermission, UserTenantAccessPermission,
+    PgService, PgServiceConfig, PlanType, RecordingRealtimeEmitter, SqlxPgExecutor,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
@@ -121,7 +122,7 @@ async fn seed(pool: &PgPool) -> TestResult {
 
 /// The harness, its Code routes' state as `adjust` leaves it.
 async fn harness_with(
-    adjust: impl FnOnce(CodeTaskApiState, Arc<PgService>) -> CodeTaskApiState,
+    adjust: impl FnOnce(CodeTaskApiState, Arc<PgService>, PgPool) -> CodeTaskApiState,
 ) -> Result<Option<Harness>, Box<dyn std::error::Error>> {
     let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(None);
@@ -186,6 +187,7 @@ async fn harness_with(
             billing,
         ),
         service,
+        pool.clone(),
     );
     let pipelines = Arc::new(
         PgAiPipelinesStore::new(pool.clone()).with_encryption_keys(ENCRYPTION_SECRET, None),
@@ -223,7 +225,7 @@ async fn harness_with(
 }
 
 async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
-    harness_with(|state, _| state).await
+    harness_with(|state, _, _| state).await
 }
 
 /// GitHub's API, with the repository acme/web: its branches, its files at `main` and at the
@@ -300,7 +302,7 @@ async fn a_repositorys_branches_are_listed_and_a_task_starts_from_one_that_is_th
     let github = FakeGitHub::default();
     let app = Arc::new(github.serve().await?);
     let h = ou_testkit::or_skip!(
-        harness_with(|state, _| state.with_github_app(Arc::clone(&app))).await?
+        harness_with(|state, _, _| state.with_github_app(Arc::clone(&app))).await?
     );
     let branches = format!("/code-task/branches/{REPO_WEB}");
 
@@ -352,7 +354,7 @@ async fn a_stack_frame_links_to_its_line_in_the_repository_that_holds_it() -> Te
     let github = FakeGitHub::default();
     let app = Arc::new(github.serve().await?);
     let h = ou_testkit::or_skip!(
-        harness_with(|state, _| state.with_github_app(Arc::clone(&app))).await?
+        harness_with(|state, _, _| state.with_github_app(Arc::clone(&app))).await?
     );
     let frames = json!([
         { "fileName": "/app/src/orders/parser.ts", "lineNumber": 14 },
@@ -1212,9 +1214,80 @@ async fn stopping_a_task_stops_its_turns_at_work() -> TestResult {
 }
 
 #[tokio::test]
+async fn the_pages_open_on_a_task_hear_of_each_step_and_of_its_stop() -> TestResult {
+    let bus = Arc::new(RecordingRealtimeEmitter::default());
+    let h = ou_testkit::or_skip!(
+        harness_with(|state, _, pool| state.with_live(CodeTaskLive::new(pool, bus.clone())))
+            .await?
+    );
+    // Who heard of what since `from`: the rooms an update was sent in.
+    let heard = |from: usize| -> Vec<String> {
+        bus.events()
+            .split_off(from)
+            .into_iter()
+            .map(|event| {
+                assert_eq!(event.table_name, "AIRun");
+                assert_eq!(event.event_type, "update");
+                assert_eq!(event.tenant_id.as_deref(), Some(PROJ));
+                event.record_id
+            })
+            .collect()
+    };
+    let task = h.create(REPO_WEB, "Fix the login").await?;
+    sqlx::query(r#"UPDATE "AIRun" SET "status" = 'Completed' WHERE "_id" = $1::uuid"#)
+        .bind(&task)
+        .execute(&h.pool)
+        .await?;
+    let (status, body) = h
+        .post(
+            &format!("/code-task/reply/{task}"),
+            &h.owner,
+            json!({ "message": "And the logout" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply = body["runId"].as_str().ok_or("runId")?.to_string();
+
+    // A step of the task's own turn is heard in its room, and a reply's in both.
+    let store = PgAiPipelinesStore::new(h.pool.clone())
+        .with_live(CodeTaskLive::new(h.pool.clone(), bus.clone()));
+    let step = |run_id: &str| ou_ai::store::AppendRunEventInput {
+        id: None,
+        project_id: PROJ.to_string(),
+        ai_run_id: run_id.to_string(),
+        event_type: "ProgressLog".to_string(),
+        sequence: None,
+        tool_name: None,
+        tool_arguments: None,
+        result_summary: Some(json!({ "message": "Read src/login.ts" })),
+        content_payload: None,
+        citation_id: None,
+        user_id: None,
+    };
+    let from = bus.events().len();
+    store.append_run_event(step(&task)).await?;
+    assert_eq!(heard(from), vec![task.clone()]);
+    let from = bus.events().len();
+    store.append_run_event(step(&reply)).await?;
+    store.append_run_event(step(&reply)).await?;
+    let both = vec![reply.clone(), task.clone()];
+    assert_eq!(heard(from), [both.clone(), both.clone()].concat());
+
+    // So is a turn someone stops, and nothing when there is none left to stop.
+    let from = bus.events().len();
+    let stop = format!("/code-task/stop/{task}");
+    h.post(&stop, &h.owner, json!({})).await?;
+    assert_eq!(heard(from), both);
+    let from = bus.events().len();
+    h.post(&stop, &h.owner, json!({})).await?;
+    assert!(heard(from).is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn nothing_is_written_while_the_server_has_code_switched_off() -> TestResult {
     let h = ou_testkit::or_skip!(
-        harness_with(|state, service| {
+        harness_with(|state, service, _| {
             // Only Incidents kept on: Code is off.
             state.with_server_products(ServerProducts::new(service, "incidents", false))
         })

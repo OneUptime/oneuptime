@@ -1874,6 +1874,12 @@ fn ai(
     if let Some(github_app) = github_app(context.env) {
         code_state = code_state.with_github_app(Arc::new(github_app));
     }
+    // What a code-fix run does reaches its open pages as it happens.
+    let live = ou_ai::code_fix::live::CodeTaskLive::new(
+        context.datastores.postgres.clone(),
+        context.database.emitters().realtime,
+    );
+    code_state = code_state.with_live(live.clone());
     let code_state = Arc::new(code_state);
     builder.mount(
         feature_set,
@@ -1934,7 +1940,8 @@ fn ai(
         .with_encryption_keys(
             keys::encryption_secret(context.env),
             context.env.previous_encryption_secret(),
-        ),
+        )
+        .with_live(live),
     );
     let log_store = ai_core.store.clone() as Arc<dyn ou_ai::store::AiLogStore>;
     let external_mcp = external_mcp_access(context.env, context.datastores, context.database);

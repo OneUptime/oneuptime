@@ -604,6 +604,10 @@ impl TaskRuns<'_> {
             .execute(&self.state.pool)
             .await
             .map_err(failed)?;
+            if let (Some(live), true) = (&self.state.live, done.rows_affected() > 0) {
+                // Everyone else with the task open sees it stopped now.
+                live.announce_turn(self.project_id, id, Some(task.id)).await;
+            }
             stopped += i64::try_from(done.rows_affected()).unwrap_or(0);
         }
         Ok(stopped)

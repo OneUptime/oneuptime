@@ -67,6 +67,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::billing::AiBilling;
+use crate::code_fix::live::CodeTaskLive;
 use crate::code_fix::pull_request_opener::CodeHosts;
 use crate::store::{LlmProviderStore, ProjectAiStore};
 use crate::usage::AiUsage;
@@ -132,6 +133,8 @@ pub struct CodeTaskApiState {
     code_hosts: Option<CodeHosts>,
     /// The lists of files read lately, for stack frames' links.
     trees: Arc<host::TreeCache>,
+    /// What tells a run's open pages that it changed.
+    live: Option<CodeTaskLive>,
 }
 
 impl CodeTaskApiState {
@@ -162,7 +165,14 @@ impl CodeTaskApiState {
             github_app: None,
             code_hosts: None,
             trees: Arc::default(),
+            live: None,
         }
+    }
+
+    /// Announces a turn someone stops to the pages open on it, with `live`.
+    pub fn with_live(mut self, live: CodeTaskLive) -> Self {
+        self.live = Some(live);
+        self
     }
 
     /// Reads GitHub's repositories - their branches and files - through the GitHub App `app`.

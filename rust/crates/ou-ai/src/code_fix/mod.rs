@@ -21,6 +21,7 @@
 //!   (`GitHubRunReply`).
 //! - [`github_run_outcome_sweep`]: the sweep of `AIAgent:ReportGitHubRunOutcomes` that
 //!   delivers those answers (`GitHubRunOutcomeSweep`).
+//! - [`live`]: a run's change announced to its open pages as it happens (`CodeTaskLive`).
 //! - [`pull_request_record`]: a pull request a worker opened itself, recorded on its run
 //!   once (`CodeFixPullRequestRecord`).
 //! - [`pull_request_sync`]: AI pull requests followed on their hosts until they are merged or
@@ -42,6 +43,7 @@ pub mod github_deliveries;
 pub mod github_review;
 pub mod github_run_outcome_sweep;
 pub mod github_run_reply;
+pub mod live;
 pub mod pull_request_opener;
 pub mod pull_request_record;
 pub mod pull_request_sync;
