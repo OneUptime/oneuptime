@@ -44,10 +44,11 @@ async fn a_builds_symbols_are_checked_and_kept_one_way() -> TestResult {
         "sizeInBytes": 1,
         "symbolCount": 99,
     });
+    let root = InteractionProps::root();
     let create = |change: Value| {
         let mut data = whole.as_object().cloned().unwrap_or_default();
         data.extend(change.as_object().cloned().unwrap_or_default());
-        service.create(table, data, &InteractionProps::root(), Vec::new())
+        service.create(table, data, &root, Vec::new())
     };
     for (change, refusal) in [
         (
