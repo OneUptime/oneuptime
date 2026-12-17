@@ -301,6 +301,10 @@ pub fn normalize_external_calendar_link(value: &str) -> Result<(String, String),
         .filter(|h| !h.is_empty())
         .ok_or("This is not a link. Copy the calendar's iCalendar (.ics) address, starting with https:// or webcal://.")?
         .to_ascii_lowercase();
+    let host = match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    };
     parsed.set_fragment(None);
     Ok((parsed.to_string(), host))
 }

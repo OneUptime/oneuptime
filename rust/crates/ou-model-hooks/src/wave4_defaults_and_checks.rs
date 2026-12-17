@@ -4,6 +4,7 @@
 //! All hooks in this module are registered via [`PgHookRegistry::register_additional`]
 //! so they layer cleanly alongside table-specific hooks owned by other crates.
 
+use crate::project_default_row::ProjectDefaultRow;
 use crate::ModelHookDeps;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -599,6 +600,9 @@ impl ModelHooks for IncomingRequestSecretHooks {
     }
 }
 
+/// A project has one default AI agent: the one it runs on unless told otherwise.
+const AI_AGENT_DEFAULT: ProjectDefaultRow = ProjectDefaultRow::new("isDefault");
+
 #[derive(Debug, Default)]
 struct AIAgentHooks;
 
@@ -631,6 +635,16 @@ impl ModelHooks for AIAgentHooks {
         Ok(OnCreate::new(create_by))
     }
 
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        AI_AGENT_DEFAULT.after_create(&ctx, &created).await?;
+        Ok(created)
+    }
+
     async fn on_before_update(
         &self,
         _ctx: HookContext<'_>,
@@ -638,6 +652,17 @@ impl ModelHooks for AIAgentHooks {
     ) -> Result<OnUpdate, DbError> {
         assert_updated_component_key(&update_by.data, "an AI agent")?;
         Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        AI_AGENT_DEFAULT
+            .after_update(&ctx, &on_update.update_by, updated_ids)
+            .await
     }
 }
 
