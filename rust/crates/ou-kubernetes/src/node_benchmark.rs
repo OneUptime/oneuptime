@@ -2,7 +2,8 @@
 //! chart's kube-bench pods write it as their container's termination message, read
 //! into a block of the pod's stored spec (`spec.nodeBenchmark`).
 
-use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
+use crate::js_builtins::{date_parse, is_js_white_space, trim};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 
@@ -91,10 +92,12 @@ pub fn sort_check_ids<'a>(ids: impl IntoIterator<Item = &'a str>) -> Vec<String>
     unique
 }
 
+/// A message's list - `value.split(/\s+/)` of a text, JavaScript's whitespace (U+FEFF
+/// among it, U+0085 not) - or a stored block's.
 fn words_or_items(value: Option<&Value>) -> Vec<Value> {
     match value {
         Some(Value::String(text)) => text
-            .split(char::is_whitespace)
+            .split(is_js_white_space)
             .map(|word| Value::String(word.to_string()))
             .collect(),
         Some(Value::Array(items)) => items.clone(),
@@ -123,30 +126,83 @@ fn read_targets(value: Option<&Value>) -> Vec<String> {
         .collect()
 }
 
+/// `readError`: why a run could not finish, on one line (`value.replace(/\s+/g, " ")
+/// .trim()`, JavaScript's whitespace), and its end when it is longer than a block keeps,
+/// where a log says what stopped it: its last [`NODE_BENCHMARK_ERROR_MAX_LENGTH`] UTF-16
+/// units, as JavaScript's `slice` counts them. Where that cut falls inside a character
+/// beyond U+FFFF, JavaScript keeps half of it, which no Rust string holds (nor Postgres'
+/// jsonb, which refuses it): the half is left out.
 fn read_error(value: Option<&Value>) -> Option<String> {
     let text = value?.as_str()?;
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let collapsed = text
+        .split(is_js_white_space)
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     if collapsed.is_empty() {
         return None;
     }
-    let chars: Vec<char> = collapsed.chars().collect();
-    let start = chars.len().saturating_sub(NODE_BENCHMARK_ERROR_MAX_LENGTH);
-    Some(chars[start..].iter().collect())
+    let mut start = collapsed.len();
+    let mut units = 0;
+    for (index, c) in collapsed.char_indices().rev() {
+        units += c.len_utf16();
+        if units > NODE_BENCHMARK_ERROR_MAX_LENGTH {
+            break;
+        }
+        start = index;
+    }
+    Some(collapsed[start..].to_string())
 }
 
-/// `new Date(value).toISOString()` for the times the kubelet writes.
+/// `readTime`: `new Date(value).toISOString()`, of a time `new Date` reads (as
+/// [`date_parse`] reads one); `None` for an empty value or one that is no time.
 pub fn read_time(value: Option<&str>) -> Option<String> {
     let value = value.filter(|value| !value.is_empty())?;
-    let parsed: DateTime<Utc> = DateTime::parse_from_rfc3339(value.trim())
-        .map(|time| time.with_timezone(&Utc))
-        .ok()
-        .or_else(|| {
-            NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d")
-                .ok()
-                .and_then(|date| date.and_hms_opt(0, 0, 0))
-                .map(|time| time.and_utc())
-        })?;
-    Some(parsed.to_rfc3339_opts(SecondsFormat::Millis, true))
+    date_parse(value).map(to_iso_string)
+}
+
+const MS_PER_DAY: i64 = 86_400_000;
+
+/// `new Date(time).toISOString()`: "2026-11-19T22:41:07.000Z", a year before 0 or past
+/// 9999 with its sign and six digits ("+275760-09-13T00:00:00.000Z").
+fn to_iso_string(time: i64) -> String {
+    let (year, month, day) = civil_from_days(time.div_euclid(MS_PER_DAY));
+    let ms_of_day = time.rem_euclid(MS_PER_DAY);
+    let year = if (0..=9999).contains(&year) {
+        format!("{year:04}")
+    } else if year < 0 {
+        format!("-{:06}", -year)
+    } else {
+        format!("+{year:06}")
+    };
+    format!(
+        "{year}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        ms_of_day / 3_600_000,
+        ms_of_day / 60_000 % 60,
+        ms_of_day / 1_000 % 60,
+        ms_of_day % 1_000
+    )
+}
+
+/// The year, month and day of a day counted from 1970-01-01 in the proleptic Gregorian
+/// calendar (Howard Hinnant's `civil_from_days`, the inverse of the days `date_parse`
+/// counts).
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_from_march = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
+    let month = if month_from_march < 10 {
+        month_from_march + 3
+    } else {
+        month_from_march - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    (year, month, day)
 }
 
 fn read_block(plain: &Map<String, Value>, finished_at: Option<&str>) -> Option<Value> {
@@ -205,7 +261,8 @@ pub fn read_node_benchmark_message(message: &str, finished_at: Option<&str>) -> 
     if crate::js::utf16_len(message) > NODE_BENCHMARK_MESSAGE_MAX_LENGTH {
         return None;
     }
-    let parsed: Value = serde_json::from_str(message.trim()).ok()?;
+    // `JSON.parse(message.trim())`, trimmed as JavaScript trims.
+    let parsed: Value = serde_json::from_str(trim(message)).ok()?;
     let plain = parsed.as_object()?;
     let version = plain.get("oneuptimeNodeBenchmark").and_then(Value::as_f64);
     if version != Some(NODE_BENCHMARK_MESSAGE_VERSION as f64) {
@@ -230,6 +287,229 @@ pub fn is_node_benchmark_pod(labels: &Map<String, Value>) -> bool {
         .and_then(Value::as_str)
         == Some(NODE_BENCHMARK_COMPONENT)
 }
+
+// ---------------------------------------------------------------------------
+// A stored block as the compliance scoring reads it
+// ---------------------------------------------------------------------------
+
+/// `NodeBenchmarkTarget`: kube-bench's targets whose checks the Compliance page scores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum NodeBenchmarkTarget {
+    /// "master".
+    #[serde(rename = "master")]
+    Master,
+    /// "etcd".
+    #[serde(rename = "etcd")]
+    Etcd,
+    /// "controlplane".
+    #[serde(rename = "controlplane")]
+    ControlPlane,
+    /// "node".
+    #[serde(rename = "node")]
+    Node,
+}
+
+impl NodeBenchmarkTarget {
+    /// As kube-bench names the target.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Master => "master",
+            Self::Etcd => "etcd",
+            Self::ControlPlane => "controlplane",
+            Self::Node => "node",
+        }
+    }
+
+    /// The target of a name.
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::Master, Self::Etcd, Self::ControlPlane, Self::Node]
+            .into_iter()
+            .find(|target| target.as_str() == value)
+    }
+}
+
+/// `KubernetesNodeBenchmarkBlock`: what one kube-bench run found on one node.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KubernetesNodeBenchmarkBlock {
+    /// `version`.
+    pub version: i64,
+    /// `benchmark`: the benchmark kube-bench scored, "cis-1.12".
+    pub benchmark: String,
+    /// `targets`: the targets it ran on this node.
+    #[serde(default)]
+    pub targets: Vec<NodeBenchmarkTarget>,
+    /// `pass`: scored checks, by their result.
+    #[serde(default)]
+    pub pass: Vec<String>,
+    /// `fail`.
+    #[serde(default)]
+    pub fail: Vec<String>,
+    /// `warn`: scored checks kube-bench could not check, or skipped.
+    #[serde(default)]
+    pub warn: Vec<String>,
+    /// `manual`: the checks the benchmark marks manual, never scored.
+    #[serde(default)]
+    pub manual: Vec<String>,
+    /// `error`: why kube-bench could not finish, as it said; no results then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// `finishedAt`: when the run finished, as the kubelet says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+}
+
+impl KubernetesNodeBenchmarkBlock {
+    /// `toNodeBenchmarkBlock`, typed: a stored block read back, defensively; `None` for
+    /// anything else.
+    pub fn from_stored(value: &Value) -> Option<Self> {
+        to_node_benchmark_block(value).and_then(|block| serde_json::from_value(block).ok())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Benchmarks and their families
+// ---------------------------------------------------------------------------
+//
+// kube-bench's benchmarks come in families that number their controls one way: the
+// generic CIS Kubernetes Benchmark (cis-1.12, cis-1.11), whose sections 1 to 4 number
+// them as OneUptime's CIS Kubernetes Benchmark v2.0 does, and the managed platforms'
+// (CIS Amazon EKS, GKE and AKS Benchmarks), which score only the worker nodes, in a
+// section 3 of their own. A family's controls are scored under a requirement that names
+// the family where its numbers are its own: "EKS 3.2.1", never "3.2.1".
+
+/// `NodeBenchmarkFamily`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum NodeBenchmarkFamily {
+    /// "cis": the generic CIS Kubernetes Benchmark.
+    #[serde(rename = "cis")]
+    Cis,
+    /// "eks".
+    #[serde(rename = "eks")]
+    Eks,
+    /// "gke".
+    #[serde(rename = "gke")]
+    Gke,
+    /// "aks".
+    #[serde(rename = "aks")]
+    Aks,
+}
+
+impl NodeBenchmarkFamily {
+    /// As kube-bench's benchmark names start.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cis => "cis",
+            Self::Eks => "eks",
+            Self::Gke => "gke",
+            Self::Aks => "aks",
+        }
+    }
+
+    /// The family of a name.
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::Cis, Self::Eks, Self::Gke, Self::Aks]
+            .into_iter()
+            .find(|family| family.as_str() == value)
+    }
+
+    /// `NODE_BENCHMARK_FAMILY_PREFIX`: the family's prefix on its requirements, none for
+    /// the generic benchmark's.
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Self::Cis => "",
+            Self::Eks => "EKS ",
+            Self::Gke => "GKE ",
+            Self::Aks => "AKS ",
+        }
+    }
+}
+
+/// `MANAGED_NODE_BENCHMARK_FAMILIES`: the managed platforms' families, whose control
+/// plane is the provider's.
+pub const MANAGED_NODE_BENCHMARK_FAMILIES: [NodeBenchmarkFamily; 3] = [
+    NodeBenchmarkFamily::Eks,
+    NodeBenchmarkFamily::Gke,
+    NodeBenchmarkFamily::Aks,
+];
+
+/// `NODE_BENCHMARK_FOR_PROVIDER`: the benchmark each managed platform's cluster should
+/// run, by the provider the agent names - the benchmark kube-bench v0.16.0 ships newest.
+pub const NODE_BENCHMARK_FOR_PROVIDER: [(&str, &str); 3] = [
+    ("EKS", "eks-1.8.0"),
+    ("GKE", "gke-1.9.0"),
+    ("AKS", "aks-1.8"),
+];
+
+/// The benchmark `NODE_BENCHMARK_FOR_PROVIDER` gives a provider.
+pub fn node_benchmark_for_provider(provider: &str) -> Option<&'static str> {
+    NODE_BENCHMARK_FOR_PROVIDER
+        .iter()
+        .find(|(name, _)| *name == provider)
+        .map(|(_, benchmark)| *benchmark)
+}
+
+/// Digits, 1 to 3 of them (`[0-9]{1,3}`).
+fn is_short_number(text: &str) -> bool {
+    (1..=3).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// `GENERIC_NODE_CHECK`: `/^(2\.[0-9]{1,3}|[134]\.[0-9]{1,3}\.[0-9]{1,3})$/`.
+fn is_generic_node_check(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('.').collect();
+    match parts.as_slice() {
+        ["2", second] => is_short_number(second),
+        [first, second, third] => {
+            matches!(*first, "1" | "3" | "4") && is_short_number(second) && is_short_number(third)
+        }
+        _ => false,
+    }
+}
+
+/// `MANAGED_NODE_CHECK`: `/^3\.[0-9]{1,3}\.[0-9]{1,3}$/`.
+fn is_managed_node_check(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('.').collect();
+    matches!(parts.as_slice(), ["3", second, third] if is_short_number(second) && is_short_number(third))
+}
+
+/// `getNodeBenchmarkFamily`: a benchmark's family - `None` for one the page does not
+/// score (rh-1.9, k3s-cis-1.9). The generic benchmark's names start `cis-<digit>`.
+pub fn get_node_benchmark_family(benchmark: &str) -> Option<NodeBenchmarkFamily> {
+    if benchmark
+        .strip_prefix("cis-")
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    {
+        return Some(NodeBenchmarkFamily::Cis);
+    }
+    MANAGED_NODE_BENCHMARK_FAMILIES
+        .into_iter()
+        .find(|family| benchmark.starts_with(&format!("{}-", family.as_str())))
+}
+
+/// `getNodeBenchmarkRequirement`: the requirement a family's check is scored under,
+/// "4.2.1", "EKS 3.2.1".
+pub fn get_node_benchmark_requirement(family: NodeBenchmarkFamily, check_id: &str) -> String {
+    format!("{}{check_id}", family.prefix())
+}
+
+/// `readNodeBenchmarkRequirement`: the family and check a requirement names, or `None`
+/// for one no family's checks are scored under.
+pub fn read_node_benchmark_requirement(requirement: &str) -> Option<(NodeBenchmarkFamily, String)> {
+    for family in MANAGED_NODE_BENCHMARK_FAMILIES {
+        if let Some(check_id) = requirement.strip_prefix(family.prefix()) {
+            return is_managed_node_check(check_id).then(|| (family, check_id.to_string()));
+        }
+    }
+    is_generic_node_check(requirement).then(|| (NodeBenchmarkFamily::Cis, requirement.to_string()))
+}
+
+/// `isNodeBenchmarkRequirement`.
+pub fn is_node_benchmark_requirement(requirement: &str) -> bool {
+    read_node_benchmark_requirement(requirement).is_some()
+}
+
+#[cfg(test)]
+mod kube_bench_tests;
 
 #[cfg(test)]
 mod tests {

@@ -73,6 +73,7 @@ pub mod status_page_subscribers;
 pub mod status_page_test_report;
 pub mod status_page_uptime;
 pub mod status_pages_forms;
+mod telemetry_reads;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod tool_import;
