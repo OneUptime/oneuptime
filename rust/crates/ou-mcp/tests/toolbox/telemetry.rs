@@ -1,11 +1,11 @@
 //! The tools that read traces and logs: what they find, of whom, and in whose words.
 
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
 
 use crate::harness::{
-    ch_time, insert, lines, mcp, seed, TestResult, BILLING, CHECKOUT, DASHBOARD, MEMBER_TOKEN,
-    PAYMENTS, PROJECT_A, PROJECT_B,
+    ch_time, insert, iso, lines, mcp, metric_point, seed, TestResult, BILLING, CHECKOUT, DASHBOARD,
+    MEMBER_TOKEN, PAYMENTS, PROJECT_A, PROJECT_B,
 };
 
 const TRACE: &str = "0af7651916cd43dd8448eb211c80319c";
@@ -73,10 +73,6 @@ fn log(
         "retentionDate": "2099-01-01 00:00:00",
         "createdAt": ch_time(at),
     })
-}
-
-fn iso(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 #[tokio::test]
@@ -490,32 +486,6 @@ async fn logs_are_searched_and_counted_over_time_as_far_as_the_caller_reads() ->
     Ok(())
 }
 
-/// A data point of `metric` from `service`, taken `at`.
-fn point(
-    project: &str,
-    service: &str,
-    metric: &str,
-    at: DateTime<Utc>,
-    value: f64,
-    attributes: Value,
-) -> Value {
-    json!({
-        "_id": uuid::Uuid::new_v4().to_string(),
-        "projectId": project,
-        "primaryEntityId": service,
-        "primaryEntityType": "OpenTelemetry",
-        "name": metric,
-        "metricPointType": "Gauge",
-        "time": ch_time(at),
-        "timeUnixNano": at.timestamp_nanos_opt().unwrap_or_default(),
-        "value": value,
-        "attributes": attributes,
-        "attributeKeys": attributes.as_object().map(|a| a.keys().cloned().collect::<Vec<_>>()),
-        "retentionDate": "2099-01-01 00:00:00",
-        "createdAt": ch_time(at),
-    })
-}
-
 #[tokio::test]
 async fn a_metric_is_read_as_one_number_or_one_series_for_each_attribute_value() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -528,7 +498,7 @@ async fn a_metric_is_read_as_one_number_or_one_series_for_each_attribute_value()
         &client,
         "MetricItemV3",
         &[
-            point(
+            metric_point(
                 PROJECT_A,
                 CHECKOUT,
                 "cart.size",
@@ -536,7 +506,7 @@ async fn a_metric_is_read_as_one_number_or_one_series_for_each_attribute_value()
                 2.0,
                 json!({ "region": "eu" }),
             ),
-            point(
+            metric_point(
                 PROJECT_A,
                 CHECKOUT,
                 "cart.size",
@@ -544,7 +514,7 @@ async fn a_metric_is_read_as_one_number_or_one_series_for_each_attribute_value()
                 4.0,
                 json!({ "region": "us" }),
             ),
-            point(
+            metric_point(
                 PROJECT_A,
                 PAYMENTS,
                 "cart.size",
@@ -552,7 +522,7 @@ async fn a_metric_is_read_as_one_number_or_one_series_for_each_attribute_value()
                 9.0,
                 json!({ "region": "us" }),
             ),
-            point(
+            metric_point(
                 PROJECT_B,
                 BILLING,
                 "cart.size",
@@ -560,7 +530,7 @@ async fn a_metric_is_read_as_one_number_or_one_series_for_each_attribute_value()
                 100.0,
                 json!({ "region": "eu" }),
             ),
-            point(
+            metric_point(
                 PROJECT_A,
                 CHECKOUT,
                 "system.cpu.utilization",
@@ -568,7 +538,7 @@ async fn a_metric_is_read_as_one_number_or_one_series_for_each_attribute_value()
                 0.25,
                 json!({ "state": "user" }),
             ),
-            point(
+            metric_point(
                 PROJECT_A,
                 CHECKOUT,
                 "system.cpu.utilization",
@@ -576,7 +546,7 @@ async fn a_metric_is_read_as_one_number_or_one_series_for_each_attribute_value()
                 0.5,
                 json!({ "state": "user" }),
             ),
-            point(
+            metric_point(
                 PROJECT_A,
                 CHECKOUT,
                 "system.cpu.utilization",

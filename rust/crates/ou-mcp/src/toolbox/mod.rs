@@ -20,6 +20,8 @@
 mod args;
 mod attributes;
 mod azure_metrics;
+mod baseline;
+mod changes;
 mod citation;
 mod context;
 mod error;
@@ -27,9 +29,17 @@ mod exceptions;
 mod logs;
 mod meaning;
 mod metrics;
+mod monitors;
+mod on_call;
+mod profile_kinds;
+mod profiles;
 mod read;
 mod responses;
+mod rum;
+mod runbooks;
+mod security;
 mod serialize;
+mod slos;
 mod traces;
 
 use std::collections::{BTreeSet, HashMap};
@@ -40,6 +50,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use ou_ai::{RedactionOptions, ToolResultSerializer};
+use ou_analytics_api::AnalyticsApiState;
 use ou_base_api::AuthResolver;
 use ou_db_pg::rbac::RbacEngine;
 use ou_db_pg::server_products::{product_off_message, ProductKey, ServerProducts};
@@ -51,7 +62,7 @@ use self::args::Args;
 use self::citation::{citation, derived_target, CitationTarget};
 use self::error::ToolError;
 use self::read::Reader;
-use self::serialize::{Serialized, HIDE_ALL};
+use self::serialize::{Serialized, HIDE_ALL, KEEP_OBSERVABLES};
 use crate::api_client::McpApiClient;
 use crate::caller::{resolve_caller, ToolFamily};
 use crate::catalog::{
@@ -85,6 +96,16 @@ macro_rules! telemetry_readers {
     };
 }
 
+/// The permissions that read security events.
+const SECURITY_READERS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "SecurityAdmin",
+    "SecurityMember",
+    "SecurityViewer",
+    "ReadSecurityEvent",
+];
+
 /// What a tool did.
 #[derive(Debug)]
 struct ToolOutput {
@@ -115,6 +136,8 @@ enum Gate {
     AnyOf(&'static [&'static str]),
     /// Whoever may read records of this table, as the table itself says.
     ReadsTable(&'static str),
+    /// Whoever both open (`getRequiredPermissionGroups`): a tool that reads two kinds of thing.
+    Both(&'static [Gate; 2]),
 }
 
 impl Gate {
@@ -128,6 +151,7 @@ impl Gate {
             Self::ReadsTable(table) => {
                 ou_db_pg::find_table(table).map_or(&[][..], |table| table.read_permissions())
             }
+            Self::Both(gates) => return gates.iter().all(|gate| gate.admits(props)),
         };
         let held = RbacEngine::held_permissions_for(props, props.tenant_id.as_deref());
         let blocked = permissions.iter().any(|permission| {
@@ -241,6 +265,114 @@ static TOOLS: &[Tool] = &[
         redaction: HIDE_ALL,
         run: |read, args| Box::pin(responses::timeline(read, args, &responses::ALERT)),
     },
+    Tool {
+        name: "baseline_anomaly",
+        gate: Gate::AnyOf(telemetry_readers!("ReadTelemetryServiceMetrics")),
+        products: &[ProductKey::Metrics],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(baseline::baseline_anomaly(read, args)),
+    },
+    Tool {
+        name: "get_profile_hotspots",
+        gate: Gate::AnyOf(telemetry_readers!("ReadTelemetryServiceProfiles")),
+        products: &[ProductKey::Profiles],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(profiles::get_profile_hotspots(read, args)),
+    },
+    Tool {
+        name: "compare_profiles",
+        gate: Gate::AnyOf(telemetry_readers!("ReadTelemetryServiceProfiles")),
+        products: &[ProductKey::Profiles],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(profiles::compare_profiles(read, args)),
+    },
+    Tool {
+        name: "get_profile_function",
+        gate: Gate::AnyOf(telemetry_readers!("ReadTelemetryServiceProfiles")),
+        products: &[ProductKey::Profiles],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(profiles::get_profile_function(read, args)),
+    },
+    Tool {
+        name: "recent_changes",
+        gate: Gate::ReadsTable("Monitor"),
+        products: &[],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(changes::recent_changes(read, args)),
+    },
+    Tool {
+        name: "query_monitors",
+        gate: Gate::ReadsTable("Monitor"),
+        products: &[ProductKey::Monitors],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(monitors::query_monitors(read, args)),
+    },
+    Tool {
+        name: "query_slos",
+        gate: Gate::ReadsTable("ServiceLevelObjective"),
+        products: &[ProductKey::Slos],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(slos::query_slos(read, args)),
+    },
+    Tool {
+        name: "query_on_call_policies",
+        gate: Gate::ReadsTable("OnCallDutyPolicy"),
+        products: &[ProductKey::OnCall],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(on_call::query_on_call_policies(read, args)),
+    },
+    Tool {
+        name: "get_on_call_status",
+        gate: Gate::ReadsTable("OnCallDutyPolicySchedule"),
+        products: &[ProductKey::OnCall],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(on_call::get_on_call_status(read, args)),
+    },
+    Tool {
+        name: "query_on_call_pages",
+        gate: Gate::ReadsTable("OnCallDutyPolicyExecutionLog"),
+        products: &[ProductKey::OnCall],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(on_call::query_on_call_pages(read, args)),
+    },
+    Tool {
+        name: "query_runbooks",
+        gate: Gate::ReadsTable("Runbook"),
+        products: &[ProductKey::Runbooks],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(runbooks::query_runbooks(read, args)),
+    },
+    Tool {
+        name: "query_rum_applications",
+        gate: Gate::ReadsTable("RumApplication"),
+        products: &[ProductKey::Rum],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(rum::query_rum_applications(read, args)),
+    },
+    Tool {
+        name: "query_rum_web_vitals",
+        gate: Gate::Both(&[
+            Gate::ReadsTable("RumApplication"),
+            Gate::AnyOf(telemetry_readers!("ReadTelemetryServiceMetrics")),
+        ]),
+        products: &[ProductKey::Rum],
+        redaction: HIDE_ALL,
+        run: |read, args| Box::pin(rum::query_rum_web_vitals(read, args)),
+    },
+    Tool {
+        name: "search_security_events",
+        gate: Gate::AnyOf(SECURITY_READERS),
+        products: &[ProductKey::SecurityEvents],
+        redaction: KEEP_OBSERVABLES,
+        run: |read, args| Box::pin(security::search_security_events(read, args)),
+    },
+    Tool {
+        name: "security_event_summary",
+        gate: Gate::AnyOf(SECURITY_READERS),
+        products: &[ProductKey::SecurityEvents],
+        redaction: KEEP_OBSERVABLES,
+        run: |read, args| Box::pin(security::security_event_summary(read, args)),
+    },
 ];
 
 /// A tool as `tools/list` lists it.
@@ -312,6 +444,8 @@ pub(crate) struct Toolbox<'a> {
     pub(crate) auth: Option<&'a dyn AuthResolver>,
     /// The server's routes, which a tool reads telemetry through as its caller.
     pub(crate) api: Option<&'a dyn McpApiClient>,
+    /// The telemetry's store, for what no route answers.
+    pub(crate) analytics: Option<&'a AnalyticsApiState>,
     /// The products this server switches off; all are on without it.
     pub(crate) products: Option<&'a ServerProducts>,
     /// The dashboard's address (`DashboardClientUrl`), which an answer links what it read to.
@@ -360,6 +494,7 @@ impl Toolbox<'_> {
         let reader = Reader {
             service: self.service,
             api,
+            analytics: self.analytics,
             caller: &caller,
         };
         let output = tokio::time::timeout(

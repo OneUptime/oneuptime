@@ -6,7 +6,13 @@
 //! Each test makes a Postgres and a ClickHouse database of its own, which takes a while, so each
 //! goes through several cases.
 
+mod baseline;
+mod changes;
 mod gates;
 mod harness;
+mod profiles;
+mod records;
 mod responses;
+mod rum;
+mod security;
 mod telemetry;

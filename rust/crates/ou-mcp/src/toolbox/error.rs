@@ -2,7 +2,10 @@
 //! MCP client is told it with (`outcomeToApiError`).
 
 use ou_ai::{RedactionOptions, ToolResultSerializer};
+use ou_analytics_api::AnalyticsApiError;
+use ou_db_ch::ClickHouseError;
 use ou_db_pg::DbError;
+use ou_wire::ExceptionCode;
 
 use crate::api_client::McpApiResponse;
 use crate::catalog::McpToolFailure;
@@ -43,6 +46,11 @@ impl ToolError {
         }
     }
 
+    /// Whether the caller may not do it, rather than a mistake, a failure or their plan.
+    pub(crate) fn is_not_allowed(&self) -> bool {
+        self.refusal == Some(Refusal::NotAllowed)
+    }
+
     /// What a route that refused the tool's read answered: 402 is the plan's refusal, and 403 and
     /// OneUptime's 422 the caller's permissions'.
     pub(crate) fn from_route(response: &McpApiResponse) -> Self {
@@ -72,6 +80,32 @@ impl From<DbError> for ToolError {
             message: error.to_string(),
             refusal,
         }
+    }
+}
+
+/// A read of the telemetry that failed, or was refused. What went wrong in the store is kept in the
+/// log: its words name the database and the query.
+impl From<AnalyticsApiError> for ToolError {
+    fn from(error: AnalyticsApiError) -> Self {
+        match error {
+            AnalyticsApiError::NotAuthorized(message)
+            | AnalyticsApiError::NotAuthenticated(message) => Self::not_allowed(message),
+            AnalyticsApiError::Refused(ExceptionCode::PaymentRequiredException, message) => Self {
+                message,
+                refusal: Some(Refusal::Plan),
+            },
+            AnalyticsApiError::Internal(detail) => {
+                tracing::error!(error = %detail, "a read of the telemetry for an MCP tool failed");
+                Self::bad_data("The telemetry could not be read. Try again in a moment.")
+            }
+            other => Self::bad_data(other.to_string()),
+        }
+    }
+}
+
+impl From<ClickHouseError> for ToolError {
+    fn from(error: ClickHouseError) -> Self {
+        AnalyticsApiError::from(error).into()
     }
 }
 

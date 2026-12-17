@@ -25,6 +25,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_base_api::{AuthResolver, ResolvedApiKey, MASTER_API_KEY_AUDIT_NAME};
+use ou_analytics_api::AnalyticsApiState;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
     find_table, CreateBy, DbError, InteractionProps, PgService, UserGlobalAccessPermission,
@@ -112,6 +113,7 @@ pub struct PgMcpBackend {
     api_client: Option<Arc<dyn McpApiClient>>,
     dashboard_base_url: Option<String>,
     server_products: Option<ServerProducts>,
+    analytics: Option<Arc<AnalyticsApiState>>,
     docs_reader: Option<Arc<dyn McpDocsReader>>,
 }
 
@@ -122,6 +124,7 @@ impl fmt::Debug for PgMcpBackend {
             .field("has_api_client", &self.api_client.is_some())
             .field("dashboard_base_url", &self.dashboard_base_url)
             .field("has_server_products", &self.server_products.is_some())
+            .field("has_analytics", &self.analytics.is_some())
             .field("has_docs_reader", &self.docs_reader.is_some())
             .finish()
     }
@@ -136,6 +139,7 @@ impl PgMcpBackend {
             api_client: None,
             dashboard_base_url: None,
             server_products: None,
+            analytics: None,
             docs_reader: None,
         }
     }
@@ -153,6 +157,7 @@ impl PgMcpBackend {
             api_client: None,
             dashboard_base_url: None,
             server_products: None,
+            analytics: None,
             docs_reader: None,
         }
     }
@@ -181,12 +186,21 @@ impl PgMcpBackend {
         self
     }
 
+    /// Reads what no route answers of the telemetry, such as what is normal for a metric at an
+    /// hour of the week, in `analytics`, held to the caller as its routes hold them.
+    #[must_use]
+    pub fn with_analytics(mut self, analytics: Arc<AnalyticsApiState>) -> Self {
+        self.analytics = Some(analytics);
+        self
+    }
+
     /// OneUptime AI's read-only tools, run as the caller on this backend's service and routes.
     fn toolbox(&self) -> Toolbox<'_> {
         Toolbox {
             service: &self.service,
             auth: self.auth_resolver.as_deref(),
             api: self.api_client.as_deref(),
+            analytics: self.analytics.as_deref(),
             products: self.server_products.as_ref(),
             dashboard_base_url: self.dashboard_base_url.as_deref(),
         }

@@ -36,6 +36,12 @@ pub(crate) const HIDE_ALL: RedactionOptions = RedactionOptions {
     keep_security_observables: false,
 };
 
+/// What the security tools hide: secrets alone. A sign-in from an address that is left out cannot
+/// be judged.
+pub(crate) const KEEP_OBSERVABLES: RedactionOptions = RedactionOptions {
+    keep_security_observables: true,
+};
+
 /// A value as JavaScript writes it into a row (`serializeValue`): nothing for `null`, an object
 /// or a list as JSON.
 fn value_text(value: &Value) -> String {

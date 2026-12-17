@@ -5,6 +5,8 @@
 //! alerts are weighed where every other read weighs them.
 
 use chrono::{DateTime, Utc};
+use http::HeaderMap;
+use ou_analytics_api::AnalyticsApiState;
 use ou_db_pg::{find_table, PgRow, PgService};
 use ou_sandbox::js::value::string_to_number;
 use ou_schema_ir::find_ch_table;
@@ -13,7 +15,7 @@ use serde_json::{json, Map, Value};
 use super::args::{iso, parse_date};
 use super::error::ToolError;
 use crate::api_client::McpApiClient;
-use crate::caller::ToolCaller;
+use crate::caller::{header_map, ToolCaller};
 
 /// A page of rows a tool asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +36,8 @@ impl Page {
 pub(crate) struct Reader<'a> {
     pub(crate) service: &'a PgService,
     pub(crate) api: &'a dyn McpApiClient,
+    /// The telemetry's store, for what no route answers.
+    pub(crate) analytics: Option<&'a AnalyticsApiState>,
     pub(crate) caller: &'a ToolCaller,
 }
 
@@ -41,6 +45,20 @@ impl Reader<'_> {
     /// The project the tool reads.
     pub(crate) fn project_id(&self) -> &str {
         &self.caller.project_id
+    }
+
+    /// The telemetry's store: what is read in it is held to the caller by the tool that reads it
+    /// ([`AnalyticsApiState::read_scope_of`]).
+    pub(crate) fn analytics(&self) -> Result<&AnalyticsApiState, ToolError> {
+        self.analytics.ok_or_else(|| {
+            ToolError::bad_data("This server has no telemetry store to read. Nothing was read.")
+        })
+    }
+
+    /// The caller's credential, as the headers of a request.
+    pub(crate) fn credential(&self) -> Result<HeaderMap, ToolError> {
+        header_map(&self.caller.headers)
+            .ok_or_else(|| ToolError::bad_data("The credential cannot be sent."))
     }
 
     /// What the route `path` answers the caller for `body`.
@@ -109,6 +127,130 @@ impl Reader<'_> {
             .await?;
         Ok(found.rows)
     }
+
+    /// How many records of `table` `query` matches and the caller may read (Node's `countBy`).
+    pub(crate) async fn count(
+        &self,
+        table: &str,
+        query: Map<String, Value>,
+    ) -> Result<u64, ToolError> {
+        let counted = self
+            .service
+            .count_by(pg_table(table)?, query, None, &self.caller.props, false)
+            .await?;
+        Ok(counted.count)
+    }
+
+    /// The names of whoever owns the record `id`, teams and people, `most` of each: out of the
+    /// tables of its teams and of its people, which name it by `key`.
+    pub(crate) async fn owners(
+        &self,
+        [teams, people]: [&str; 2],
+        key: &str,
+        id: &str,
+        most: u32,
+    ) -> Result<(Option<String>, Option<String>), ToolError> {
+        let query = json!({ key: id, "projectId": self.project_id() });
+        let page = Page::first(most);
+        let (teams, people) = futures::join!(
+            self.records(
+                teams,
+                query.clone(),
+                json!({ "_id": true, "team": { "name": true } }),
+                json!({}),
+                page,
+            ),
+            self.records(
+                people,
+                query,
+                json!({ "_id": true, "user": { "name": true, "email": true } }),
+                json!({}),
+                page,
+            ),
+        );
+        let teams = teams?
+            .iter()
+            .filter_map(|owner| related(owner, "team", "name"))
+            .collect();
+        let people = people?
+            .iter()
+            .filter_map(|owner| person(owner, "user"))
+            .collect();
+        Ok((joined(teams), joined(people)))
+    }
+}
+
+/// The text of `key` of the record `relation` names (`incidentSeverity.name`); none without one.
+pub(crate) fn related(record: &PgRow, relation: &str, key: &str) -> Option<String> {
+    text(record.get(relation)?.as_object()?, key)
+}
+
+/// The person `relation` names: by their name, or by their address when they gave none.
+pub(crate) fn person(record: &PgRow, relation: &str) -> Option<String> {
+    related(record, relation, "name").or_else(|| related(record, relation, "email"))
+}
+
+/// The names of the records a list names, in their order.
+fn names_of(record: &PgRow, relation: &str) -> Vec<String> {
+    record
+        .get(relation)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .filter_map(|related| text(related, "name"))
+        .collect()
+}
+
+/// Names as a sentence lists them; none of none.
+fn joined(names: Vec<String>) -> Option<String> {
+    (!names.is_empty()).then(|| names.join(", "))
+}
+
+/// The names of the records a list names, joined; none when none has one.
+pub(crate) fn related_names(record: &PgRow, relation: &str) -> Option<String> {
+    joined(names_of(record, relation))
+}
+
+/// [`related_names`] of labels, in the order labels are listed everywhere
+/// (`Utils/LabelOrder`).
+pub(crate) fn natural_names(record: &PgRow, relation: &str) -> Option<String> {
+    let mut names = names_of(record, relation);
+    names.sort_by(|a, b| natural_order(a, b));
+    joined(names)
+}
+
+/// Names without regard to case, a run of digits by its number: `p2` comes before `p10`.
+fn natural_order(a: &str, b: &str) -> std::cmp::Ordering {
+    /// A name in pieces: text in lower case, or a number by its digits' count, then the digits.
+    fn pieces(name: &str) -> Vec<(bool, usize, String)> {
+        let mut pieces: Vec<(bool, usize, String)> = Vec::new();
+        for c in name.chars().flat_map(char::to_lowercase) {
+            let is_digit = c.is_ascii_digit();
+            match pieces.last_mut() {
+                Some((digits, _, piece)) if *digits == is_digit => piece.push(c),
+                _ => pieces.push((is_digit, 0, c.to_string())),
+            }
+        }
+        for (digits, length, piece) in &mut pieces {
+            if *digits {
+                let trimmed = piece.trim_start_matches('0').to_owned();
+                *length = trimmed.len();
+                *piece = trimmed;
+            }
+        }
+        // Digits come before letters, as they do in a collation.
+        pieces
+            .into_iter()
+            .map(|(digits, length, piece)| (!digits, length, piece))
+            .collect()
+    }
+    pieces(a).cmp(&pieces(b)).then_with(|| a.cmp(b))
+}
+
+/// A filter that takes what holds `words`, in any case (`QueryHelper.search`).
+pub(crate) fn contains(words: &str) -> Value {
+    json!({ "_type": "Search", "value": words })
 }
 
 /// The table `name` of the schema.
@@ -251,6 +393,31 @@ mod tests {
             assert_eq!(text(&row, key), None, "{key}");
             assert_eq!(moment_text(&row, key), Value::Null, "{key}");
         }
+    }
+
+    #[test]
+    fn labels_are_listed_in_natural_order() {
+        let record = object(json!({
+            "labels": [
+                { "name": "p10" }, { "name": "Payments" }, { "name": "p2" }, { "name": "" },
+                { "name": "alpha" },
+            ],
+            "monitor": { "name": "Checkout" },
+        }));
+        assert_eq!(
+            natural_names(&record, "labels").as_deref(),
+            Some("alpha, p2, p10, Payments")
+        );
+        assert_eq!(
+            related_names(&record, "labels").as_deref(),
+            Some("p10, Payments, p2, alpha")
+        );
+        assert_eq!(related_names(&record, "monitors"), None);
+        assert_eq!(
+            related(&record, "monitor", "name").as_deref(),
+            Some("Checkout")
+        );
+        assert_eq!(related(&record, "monitor", "type"), None);
     }
 
     #[test]

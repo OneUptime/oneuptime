@@ -171,7 +171,7 @@ fn nonblank(text: Option<&str>) -> Option<&str> {
 }
 
 /// The credential headers as a request carries them; none when one cannot be sent.
-fn header_map(headers: &[(String, String)]) -> Option<HeaderMap> {
+pub(crate) fn header_map(headers: &[(String, String)]) -> Option<HeaderMap> {
     let mut map = HeaderMap::new();
     for (name, value) in headers {
         map.append(

@@ -3044,6 +3044,8 @@ dependencies = [
  "ou-db-pg",
  "ou-domain-incidents",
  "ou-http-kit",
+ "ou-model-hooks",
+ "ou-monitor",
  "ou-sandbox",
  "ou-schema-ir",
  "ou-security",

@@ -15,7 +15,8 @@ use super::citation::CitationTarget;
 use super::error::ToolError;
 use super::meaning::{self, Score, Terms};
 use super::read::{
-    between, moment, moment_text, number, object, pg_table, plain, round2, text, Page, Reader,
+    between, moment, moment_text, natural_names, number, object, person, pg_table, plain, related,
+    related_names, round2, text, Page, Reader,
 };
 use super::serialize::{serialize_rows, Row, Serialized, HIDE_ALL};
 use super::ToolOutput;
@@ -136,70 +137,6 @@ impl Kind {
     }
 }
 
-/// The text of `key` of a related record (`incidentSeverity.name`); `null` when there is none.
-fn related(record: &PgRow, relation: &str, key: &str) -> Value {
-    json!(record
-        .get(relation)
-        .and_then(Value::as_object)
-        .and_then(|related| text(related, key)))
-}
-
-/// The names of a list of related records, joined; `null` when none has one.
-fn related_names(record: &PgRow, relation: &str, in_label_order: bool) -> Value {
-    let mut names: Vec<String> = record
-        .get(relation)
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_object)
-        .filter_map(|related| text(related, "name"))
-        .collect();
-    if in_label_order {
-        names.sort_by(|a, b| natural_order(a, b));
-    }
-    match names.is_empty() {
-        true => Value::Null,
-        false => json!(names.join(", ")),
-    }
-}
-
-/// Label names in the order they are listed everywhere (`Utils/LabelOrder`): without regard to
-/// case, a run of digits by its number, so that `p2` comes before `p10`.
-fn natural_order(a: &str, b: &str) -> std::cmp::Ordering {
-    /// A name in pieces: text in lower case, or a number by its digits' count, then the digits.
-    fn pieces(name: &str) -> Vec<(bool, usize, String)> {
-        let mut pieces: Vec<(bool, usize, String)> = Vec::new();
-        for c in name.chars().flat_map(char::to_lowercase) {
-            let is_digit = c.is_ascii_digit();
-            match pieces.last_mut() {
-                Some((digits, _, piece)) if *digits == is_digit => piece.push(c),
-                _ => pieces.push((is_digit, 0, c.to_string())),
-            }
-        }
-        for (digits, length, piece) in &mut pieces {
-            if *digits {
-                let trimmed = piece.trim_start_matches('0').to_owned();
-                *length = trimmed.len();
-                *piece = trimmed;
-            }
-        }
-        // Digits come before letters, as they do in a collation.
-        pieces
-            .into_iter()
-            .map(|(digits, length, piece)| (!digits, length, piece))
-            .collect()
-    }
-    pieces(a).cmp(&pieces(b)).then_with(|| a.cmp(b))
-}
-
-/// A person by their name, or by their address when they gave none.
-fn person(record: &PgRow, relation: &str) -> Value {
-    match related(record, relation, "name") {
-        Value::Null => related(record, relation, "email"),
-        name => name,
-    }
-}
-
 /// The ids of the project's states that are resolved, or not (`getResolvedIncidentStateIds`,
 /// `getUnresolvedIncidentStateIds`), read as OneUptime since a project names its own states: the
 /// state flagged resolved, and any placed at or after the first one flagged.
@@ -266,44 +203,6 @@ async fn one(
         .await?)
 }
 
-/// The names of the record's owner teams and of its owners, as far as the caller may read them.
-async fn owners(read: Reader<'_>, kind: &Kind, id: &str) -> Result<(Value, Value), ToolError> {
-    let query = json!({ kind.id_key: id, "projectId": read.project_id() });
-    let page = Page::first(kind.max_owners);
-    let (teams, users) = futures::join!(
-        read.records(
-            kind.owner_teams,
-            query.clone(),
-            json!({ "_id": true, "team": { "name": true } }),
-            json!({}),
-            page,
-        ),
-        read.records(
-            kind.owner_users,
-            query,
-            json!({ "_id": true, "user": { "name": true, "email": true } }),
-            json!({}),
-            page,
-        ),
-    );
-    let joined = |names: Vec<Value>| {
-        let names: Vec<&str> = names.iter().filter_map(Value::as_str).collect();
-        match names.is_empty() {
-            true => Value::Null,
-            false => json!(names.join(", ")),
-        }
-    };
-    Ok((
-        joined(
-            teams?
-                .iter()
-                .map(|owner| related(owner, "team", "name"))
-                .collect(),
-        ),
-        joined(users?.iter().map(|owner| person(owner, "user")).collect()),
-    ))
-}
-
 /// A row's fields that an incident and an alert both have, in the order they are written.
 fn common_fields(kind: &Kind, record: &PgRow) -> Row {
     let value = |key: &str| plain(record, key).cloned().unwrap_or(Value::Null);
@@ -311,8 +210,8 @@ fn common_fields(kind: &Kind, record: &PgRow) -> Row {
         ("id", value("_id")),
         (kind.number_key, value(kind.number_key)),
         ("title", value("title")),
-        ("state", related(record, kind.state_key, "name")),
-        ("severity", related(record, kind.severity_key, "name")),
+        ("state", json!(related(record, kind.state_key, "name"))),
+        ("severity", json!(related(record, kind.severity_key, "name"))),
     ]
 }
 
@@ -342,25 +241,32 @@ async fn one_incident(read: Reader<'_>, id: &str) -> Result<ToolOutput, ToolErro
     .await?;
     let mut rows: Vec<Row> = Vec::new();
     if let Some(incident) = &incident {
-        let (teams, users) = owners(read, kind, id).await?;
+        let (teams, users) = read
+            .owners(
+                [kind.owner_teams, kind.owner_users],
+                kind.id_key,
+                id,
+                kind.max_owners,
+            )
+            .await?;
         let value = |key: &str| plain(incident, key).cloned().unwrap_or(Value::Null);
         let created_at = moment_text(incident, "createdAt");
         let mut row = common_fields(kind, incident);
         row.insert(3, ("description", value("description")));
         row.extend([
             ("createdAt", created_at.clone()),
-            ("ownerTeams", teams),
-            ("ownerUsers", users),
+            ("ownerTeams", json!(teams)),
+            ("ownerUsers", json!(users)),
             (
                 "affectedMonitors",
-                related_names(incident, "monitors", false),
+                json!(related_names(incident, "monitors")),
             ),
             // A burn-rate incident has no monitors: its SLO is what it is about.
             (
                 "affectedSlos",
-                related_names(incident, "serviceLevelObjectives", false),
+                json!(related_names(incident, "serviceLevelObjectives")),
             ),
-            ("labels", related_names(incident, "labels", true)),
+            ("labels", json!(natural_names(incident, "labels"))),
             ("rootCause", value("rootCause")),
             ("remediationNotes", value("remediationNotes")),
             ("postmortemNote", value("postmortemNote")),
@@ -398,7 +304,14 @@ async fn one_alert(read: Reader<'_>, id: &str) -> Result<ToolOutput, ToolError> 
     .await?;
     let mut rows: Vec<Row> = Vec::new();
     if let Some(alert) = &alert {
-        let (teams, users) = owners(read, kind, id).await?;
+        let (teams, users) = read
+            .owners(
+                [kind.owner_teams, kind.owner_users],
+                kind.id_key,
+                id,
+                kind.max_owners,
+            )
+            .await?;
         let mut row = common_fields(kind, alert);
         row.insert(
             3,
@@ -408,14 +321,14 @@ async fn one_alert(read: Reader<'_>, id: &str) -> Result<ToolOutput, ToolError> 
             ),
         );
         row.extend([
-            ("monitor", related(alert, "monitor", "name")),
+            ("monitor", json!(related(alert, "monitor", "name"))),
             (
                 "slos",
-                related_names(alert, "serviceLevelObjectives", false),
+                json!(related_names(alert, "serviceLevelObjectives")),
             ),
             ("createdAt", moment_text(alert, "createdAt")),
-            ("ownerTeams", teams),
-            ("ownerUsers", users),
+            ("ownerTeams", json!(teams)),
+            ("ownerUsers", json!(users)),
         ]);
         rows.push(row);
     }
@@ -472,17 +385,7 @@ async fn list(
             json!({ "_type": "Includes", "value": states }),
         );
     }
-    let total = read
-        .service
-        .count_by(
-            pg_table(kind.table)?,
-            query.clone(),
-            None,
-            &read.caller.props,
-            false,
-        )
-        .await?
-        .count;
+    let total = read.count(kind.table, query.clone()).await?;
     let records = read
         .records(
             kind.table,
@@ -631,10 +534,10 @@ pub(super) async fn query_alerts(
         .map(|alert| {
             let mut row = common_fields(kind, alert);
             row.extend([
-                ("monitor", related(alert, "monitor", "name")),
+                ("monitor", json!(related(alert, "monitor", "name"))),
                 (
                     "slos",
-                    related_names(alert, "serviceLevelObjectives", false),
+                    json!(related_names(alert, "serviceLevelObjectives")),
                 ),
                 ("createdAt", moment_text(alert, "createdAt")),
             ]);
@@ -807,7 +710,7 @@ pub(super) async fn search(
         .map(|(record, score)| {
             let mut row = common_fields(kind, record);
             if kind.table == "Alert" {
-                row.push(("monitor", related(record, "monitor", "name")));
+                row.push(("monitor", json!(related(record, "monitor", "name"))));
             }
             row.extend([
                 ("createdAt", moment_text(record, "createdAt")),
@@ -859,7 +762,7 @@ impl Entry {
             row: vec![
                 ("at", json!(at.map(super::args::iso))),
                 ("type", json!(kind)),
-                ("author", person(record, author)),
+                ("author", json!(person(record, author))),
                 ("entry", entry),
             ],
         }
@@ -985,7 +888,7 @@ pub(super) async fn timeline(
     let mut entries: Vec<Entry> = Vec::new();
     entries.extend(changes?.iter().map(|change| {
         let state = related(change, kind.timeline_state, "name");
-        let state = state.as_str().unwrap_or("(unknown)");
+        let state = state.as_deref().unwrap_or("(unknown)");
         let said = match text(change, "rootCause") {
             Some(cause) => format!("State changed to {state}. Root cause: {cause}"),
             None => format!("State changed to {state}"),
@@ -1064,13 +967,6 @@ pub(super) async fn timeline(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn labels_are_listed_in_natural_order() {
-        let mut names = ["p10", "Payments", "p2", "api", "P1"];
-        names.sort_by(|a, b| natural_order(a, b));
-        assert_eq!(names, ["api", "P1", "p2", "p10", "Payments"]);
-    }
 
     #[test]
     fn a_record_is_named_by_its_number() {

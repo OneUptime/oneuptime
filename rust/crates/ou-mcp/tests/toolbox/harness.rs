@@ -4,7 +4,7 @@
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use http_body_util::BodyExt as _;
 use ou_analytics_api::caller::AuthenticatedCallers;
 use ou_analytics_api::read_scope::PgResourceScopeStore;
@@ -86,11 +86,15 @@ impl McpApiClient for Routes {
 
 /// The API keys the tests call with, by what they may do.
 pub struct Keys {
+    /// An owner of project A, who reads its security events too.
+    pub owner_a: String,
     /// Members of project A and of project B.
     pub member_a: String,
     pub member_b: String,
     /// May read telemetry of project A's resources labelled `storefront` alone.
     pub storefront_a: String,
+    /// A member of project A for what is labelled `storefront` alone.
+    pub storefront_member_a: String,
     /// May read project A's incidents and nothing else.
     pub incidents_a: String,
     /// A member of project A whose team blocks them from its logs.
@@ -146,21 +150,29 @@ pub fn mcp(
     }
     let key = || Uuid::new_v4().to_string();
     let keys = Keys {
+        owner_a: key(),
         member_a: key(),
         member_b: key(),
         storefront_a: key(),
+        storefront_member_a: key(),
         incidents_a: key(),
         blocked_from_logs_a: key(),
         blocked_project: key(),
         master: key(),
     };
     for (key, project, permissions) in [
+        (&keys.owner_a, PROJECT_A, vec![allow("ProjectOwner", &[])]),
         (&keys.member_a, PROJECT_A, vec![allow("ProjectMember", &[])]),
         (&keys.member_b, PROJECT_B, vec![allow("ProjectMember", &[])]),
         (
             &keys.storefront_a,
             PROJECT_A,
             vec![allow("TelemetryViewer", &[STOREFRONT_LABEL])],
+        ),
+        (
+            &keys.storefront_member_a,
+            PROJECT_A,
+            vec![allow("ProjectMember", &[STOREFRONT_LABEL])],
         ),
         (
             &keys.incidents_a,
@@ -214,12 +226,8 @@ pub fn mcp(
         Arc::clone(&auth),
         Arc::new(PgResourceScopeStore::new(pool.clone())),
     ));
-    let routes = Router::new().nest(
-        "/api",
-        analytics_router(Arc::new(
-            AnalyticsApiState::new(client, callers).with_pg_pool(pool.clone()),
-        )),
-    );
+    let analytics = Arc::new(AnalyticsApiState::new(client, callers).with_pg_pool(pool.clone()));
+    let routes = Router::new().nest("/api", analytics_router(Arc::clone(&analytics)));
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
@@ -230,7 +238,8 @@ pub fn mcp(
     let backend = PgMcpBackend::with_auth_resolver(Arc::clone(&service), Arc::clone(&auth))
         .with_api_client(Arc::new(Routes(routes)))
         .with_dashboard_base_url(DASHBOARD)
-        .with_server_products(ServerProducts::new(service, server_products, false));
+        .with_server_products(ServerProducts::new(service, server_products, false))
+        .with_analytics(analytics);
 
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1000));
     let oauth = Arc::new(McpOAuthServer::new(
@@ -391,6 +400,46 @@ pub async fn seed(pool: &PgPool) -> TestResult {
 /// A moment as ClickHouse's inserts take one.
 pub fn ch_time(at: DateTime<Utc>) -> String {
     at.format("%Y-%m-%d %H:%M:%S%.9f").to_string()
+}
+
+/// A data point of `metric` from `service`, taken `at`.
+pub fn metric_point(
+    project: &str,
+    service: &str,
+    metric: &str,
+    at: DateTime<Utc>,
+    value: f64,
+    attributes: Value,
+) -> Value {
+    json!({
+        "_id": Uuid::new_v4().to_string(),
+        "projectId": project,
+        "primaryEntityId": service,
+        "primaryEntityType": "OpenTelemetry",
+        "name": metric,
+        "metricPointType": "Gauge",
+        "time": ch_time(at),
+        "timeUnixNano": at.timestamp_nanos_opt().unwrap_or_default(),
+        "value": value,
+        "attributes": attributes,
+        "attributeKeys": attributes.as_object().map(|a| a.keys().cloned().collect::<Vec<_>>()),
+        "retentionDate": "2099-01-01 00:00:00",
+        "createdAt": ch_time(at),
+    })
+}
+
+/// A moment as an argument and an answer write one.
+pub fn iso(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// A record of `project` with `fields`, and an ID of its own.
+pub fn record(project: &str, fields: Value) -> Value {
+    let mut row = json!({ "_id": Uuid::new_v4(), "version": 1, "projectId": project });
+    if let (Some(row), Some(fields)) = (row.as_object_mut(), fields.as_object()) {
+        row.extend(fields.clone());
+    }
+    row
 }
 
 /// Inserts `rows` into the telemetry table `table`.

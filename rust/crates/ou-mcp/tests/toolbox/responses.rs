@@ -1,14 +1,14 @@
 //! The tools that read incidents and alerts: which there are, what one is about, what was done
 //! about it, and the past ones that say the same - as far as the caller may open them.
 
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use chrono::{Duration, Utc};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::harness::{
-    insert_row, lines, mcp, seed, Mcp, TestResult, DASHBOARD, MEMBER_TOKEN, PROJECT_A, PROJECT_B,
+    insert_row, iso, lines, mcp, seed, Mcp, TestResult, DASHBOARD, MEMBER_TOKEN, PROJECT_A, PROJECT_B,
     USER,
 };
 
@@ -19,10 +19,6 @@ fn id(name: &str) -> String {
     uuid::Builder::from_random_bytes(bytes)
         .into_uuid()
         .to_string()
-}
-
-fn iso(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 /// What every row has beside what a test says of it.
