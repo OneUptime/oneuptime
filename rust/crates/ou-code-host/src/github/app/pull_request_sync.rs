@@ -167,9 +167,9 @@ impl GitHubApp {
     ) -> Result<PullRequestSyncToken, GitHubAppError> {
         let with_checks = json!({ "permissions": permission_map(PULL_REQUEST_SYNC_PERMISSIONS) });
         let refusal = match self.mint(installation_id, &with_checks).await {
-            Ok(Minted::Token(token)) => {
+            Ok(Minted::Token(minted)) => {
                 return Ok(PullRequestSyncToken {
-                    token,
+                    token: minted.token,
                     reads_check_runs: true,
                 })
             }
@@ -187,8 +187,8 @@ impl GitHubApp {
         let without_checks =
             json!({ "permissions": permission_map(PULL_REQUEST_STATE_PERMISSIONS) });
         match self.mint(installation_id, &without_checks).await? {
-            Minted::Token(token) => Ok(PullRequestSyncToken {
-                token,
+            Minted::Token(minted) => Ok(PullRequestSyncToken {
+                token: minted.token,
                 reads_check_runs: false,
             }),
             Minted::Unprocessable(description) => Err(GitHubAppError::Failed(format!(
