@@ -25,6 +25,9 @@ fn register(hooks: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
     )
 }
 
+/// A status event's status, and when it starts and ends.
+type Span = (Uuid, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+
 /// A status event, as its row says it.
 #[derive(Debug, Clone, PartialEq)]
 struct Event {
@@ -256,7 +259,7 @@ async fn a_status_event_in_the_past_fits_between_its_neighbours() -> Res<()> {
         .change_status(seeded.degraded, Some(hours_ago(3)))
         .await?;
     assert_eq!(status, StatusCode::OK, "{between}");
-    let spans: Vec<(Uuid, Option<DateTime<Utc>>, Option<DateTime<Utc>>)> = seeded
+    let spans: Vec<Span> = seeded
         .events()
         .await?
         .into_iter()
