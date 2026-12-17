@@ -3,10 +3,8 @@
 //! `SyslogEventNormalizer.readLine` made of it: the header it read (message, content, host name,
 //! program) and the normalized message. `tests/fixtures/node_syslog_samples.json` was written by
 //! running Node's own code over the samples (`readLine` with each sample's device vendor), so
-//! the Rust normalizer is held to Node's answers, attribute for attribute.
-//!
-//! Only the samples of the parsers ported so far are compared; the others belong to the vendor
-//! parsers #14919 still has to port.
+//! the Rust normalizer is held to Node's answers, attribute for attribute: every sample, of
+//! every vendor's parser, of CEF, and lines no parser knows.
 
 use ou_network_events::syslog::catalog::SYSLOG_VENDOR_PARSERS;
 use ou_network_events::syslog::normalizer::normalize;
@@ -16,7 +14,7 @@ use std::collections::BTreeSet;
 
 const FIXTURE: &str = include_str!("fixtures/node_syslog_samples.json");
 
-/// The parsers whose samples are compared: what Node named them, `null` for none.
+/// Whether Rust has the parser Node named (`null` for none).
 fn is_ported(parser_id: &Value) -> bool {
     match parser_id {
         Value::Null => true,
@@ -55,7 +53,7 @@ fn identity_as_node_writes_it(
 }
 
 #[test]
-fn the_ported_parsers_read_every_sample_as_node_did() -> Result<(), Box<dyn std::error::Error>> {
+fn every_parser_reads_every_sample_as_node_did() -> Result<(), Box<dyn std::error::Error>> {
     let samples: Vec<Value> = serde_json::from_str(FIXTURE)?;
     let mut compared = 0usize;
     let mut rules_hit: BTreeSet<(String, u64)> = BTreeSet::new();
@@ -98,7 +96,13 @@ fn the_ported_parsers_read_every_sample_as_node_did() -> Result<(), Box<dyn std:
     }
 
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
-    assert!(compared >= 61, "only {compared} samples compared");
+    // Every sample Node read is compared: Rust has each of Node's parsers.
+    let read = samples
+        .iter()
+        .filter(|sample| sample.get("normalized").is_some())
+        .count();
+    assert_eq!(compared, read);
+    assert_eq!(read, 187);
 
     // Every rule of a ported parser is held to a sample, as Node's SyslogVendorRules suite did.
     for parser in SYSLOG_VENDOR_PARSERS {

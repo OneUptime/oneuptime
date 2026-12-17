@@ -1,6 +1,6 @@
-//! The custom domains' certificate jobs on the worker: five steps for each of the three kinds
-//! of custom domain, every 15 minutes (Node's `StatusPageCerts.ts`, `DashboardCerts.ts` and
-//! `FormCerts.ts`).
+//! The certificate jobs on the worker: five steps for each of the three kinds of custom domain,
+//! every 15 minutes (Node's `StatusPageCerts.ts`, `DashboardCerts.ts` and `FormCerts.ts`), the
+//! daily notice to their owners, and the installation's own host's certificate, every hour.
 //!
 //! A dashboard's or a form's domains are off without their CNAME record
 //! (`runWhenCustomDomainsAreOn`): the Custom Domains API refuses to verify or order anything
@@ -8,10 +8,12 @@
 
 use super::domains::{job_folder, CustomDomainCertificates, SweepCount};
 use super::notices::{self, NoticeRun};
+use super::primary_host::{ensure_primary_host_certificate, ENSURE_PRIMARY_HOST_CERTIFICATE};
 use crate::state::CustomDomainKind;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_admin::ingress_certificates::strip_port;
+use ou_admin::tls_certificates::TlsCertificateSettings;
 use ou_config::EnvSource;
 use ou_db_pg::PgService;
 use ou_notifications::email_service::MailService;
@@ -313,6 +315,57 @@ pub fn register_notify_executor(
             certs: Arc::clone(certs),
             service,
             mail,
+            settings,
+        }),
+    );
+}
+
+struct PrimaryHostJob {
+    certs: Arc<CustomDomainCertificates>,
+    settings: TlsCertificateSettings,
+}
+
+impl fmt::Debug for PrimaryHostJob {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PrimaryHostJob")
+            .field("settings", &self.settings)
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl DomainJobExecutor for PrimaryHostJob {
+    async fn execute(
+        &self,
+        _spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let done = ensure_primary_host_certificate(
+            self.certs.orders(),
+            &self.settings,
+            Some(&ctx.deadline),
+            Utc::now(),
+        )
+        .await
+        .map_err(HandlerError::Failed)?;
+        Ok(JobExecutionResult {
+            records_processed: u64::from(done.ordered),
+            summary: done.summary,
+        })
+    }
+}
+
+/// Puts `CoreSSL:EnsurePrimaryHostCertificate` on the worker's executors: the installation's own
+/// host, as `settings` has it, ordered through `certs`' orders.
+pub fn register_primary_host_executor(
+    registry: &mut DomainExecutorRegistry,
+    certs: &Arc<CustomDomainCertificates>,
+    settings: TlsCertificateSettings,
+) {
+    registry.register_job(
+        ENSURE_PRIMARY_HOST_CERTIFICATE,
+        Arc::new(PrimaryHostJob {
+            certs: Arc::clone(certs),
             settings,
         }),
     );

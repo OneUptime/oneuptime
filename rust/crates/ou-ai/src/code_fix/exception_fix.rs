@@ -108,8 +108,9 @@ fn failed(error: sqlx::Error) -> DbError {
     ))
 }
 
-/// What a second task of the same exception and recipe is told (`CodeFixOnItsWay.getRefusal`).
-fn on_its_way_message(task_type: CodeFixTaskType) -> &'static str {
+/// What a second task of the same exception and recipe is told (`CodeFixOnItsWay.getRefusal`),
+/// here and by the hooks of `AIRun`.
+pub(crate) fn on_its_way_message(task_type: CodeFixTaskType) -> &'static str {
     match task_type {
         CodeFixTaskType::WriteRegressionTest => "OneUptime AI is already writing a regression test for this exception. Follow it in Code.",
         CodeFixTaskType::ImproveExceptionHandling => "OneUptime AI is already improving how this exception is handled. Follow it in Code.",
