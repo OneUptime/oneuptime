@@ -2465,6 +2465,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "hex",
+ "log",
  "ou-cache",
  "ou-config",
  "ou-crypto",
