@@ -57,6 +57,11 @@ async fn fake_slack() -> TestResult<(String, SlackCalls)> {
                             "ts": "1700000000.000100",
                             "channel": parsed["channel"],
                         })),
+                        // The workspace's channels, of which "general" is the one a rule names.
+                        "conversations.list" => Json(json!({
+                            "ok": true,
+                            "channels": [{ "id": "C_GENERAL", "name": "general" }],
+                        })),
                         _ => Json(json!({"ok": true})),
                     }
                 },
@@ -129,7 +134,7 @@ async fn a_monitor_s_new_owner_is_posted_to_its_channels_and_invited_to_them() -
         format!("INSERT INTO \"Monitor\" (_id, version, \"projectId\", name, slug, \"monitorType\", \"currentMonitorStatusId\", \"postUpdatesToWorkspaceChannels\") VALUES ('{MONITOR}', 1, '{PROJECT}', 'API', 'api', 'Manual', '{STATUS}', '[{{\"workspaceType\": \"Slack\", \"id\": \"C_MONITOR\", \"name\": \"monitor-api\", \"notificationRuleId\": \"{INVITING_RULE}\"}}, {{\"workspaceType\": \"Slack\", \"id\": \"C_QUIET\", \"name\": \"monitor-api-quiet\", \"notificationRuleIds\": [\"{QUIET_RULE}\"]}}]'::jsonb)"),
         format!("INSERT INTO \"WorkspaceNotificationRule\" (_id, version, \"projectId\", name, \"eventType\", \"workspaceType\", \"notificationRule\") VALUES ('{INVITING_RULE}', 1, '{PROJECT}', 'A channel with its owners', 'Monitor', 'Slack', '{{\"shouldCreateNewChannel\": true, \"shouldInviteOwnersToNewChannel\": true}}'::jsonb)"),
         format!("INSERT INTO \"WorkspaceNotificationRule\" (_id, version, \"projectId\", name, \"eventType\", \"workspaceType\", \"notificationRule\") VALUES ('{QUIET_RULE}', 1, '{PROJECT}', 'A channel without them', 'Monitor', 'Slack', '{{\"shouldCreateNewChannel\": true, \"shouldInviteOwnersToNewChannel\": false}}'::jsonb)"),
-        format!("INSERT INTO \"WorkspaceNotificationRule\" (_id, version, \"projectId\", name, \"eventType\", \"workspaceType\", \"notificationRule\") VALUES ('{}', 1, '{PROJECT}', 'Monitors', 'Monitor', 'Slack', '{{\"shouldPostToExistingChannel\": true, \"existingChannelIds\": [\"C_GENERAL\"]}}'::jsonb)", uuid::Uuid::new_v4()),
+        format!("INSERT INTO \"WorkspaceNotificationRule\" (_id, version, \"projectId\", name, \"eventType\", \"workspaceType\", \"notificationRule\") VALUES ('{}', 1, '{PROJECT}', 'Monitors', 'Monitor', 'Slack', '{{\"shouldPostToExistingChannel\": true, \"existingChannelNames\": \"general\"}}'::jsonb)", uuid::Uuid::new_v4()),
     ] {
         execute(&pool, &sql).await?;
     }
