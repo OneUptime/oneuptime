@@ -4,6 +4,7 @@
 use crate::live_data_source::{clickhouse_config_from_settings, LiveDataSourceExecutor};
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::not_served::NotServed;
+use crate::security_connections::SecurityConnections;
 use crate::status_page_subscribers::LiveSubscriberNotifier;
 use crate::topology::{
     evaluate_collection_page, evaluate_collection_search, evaluate_entity,
@@ -4232,6 +4233,9 @@ pub struct PlatformDomainState {
     /// composed it; those routes then refuse as they did before they were
     /// served.
     pub hooked_service: Option<Arc<PgService>>,
+    /// What runs and tests the project's connections to security products; `None` where no server
+    /// composed it, whose routes then refuse.
+    pub security_connections: Option<Arc<SecurityConnections>>,
     /// When OneUptime itself was not receiving data (`ReceivingCoverage`),
     /// read from the store's PostgreSQL database; `None` without one.
     pub receiving_coverage: Option<ReceivingCoverage>,
@@ -4310,6 +4314,7 @@ impl PlatformDomainState {
             workspace_cache: Arc::clone(&workspace_cache) as Arc<dyn CacheBackend>,
             workspace_lock_cache: workspace_cache,
             hooked_service: None,
+            security_connections: None,
             receiving_coverage,
             import_query_converter: None,
         }
@@ -4427,6 +4432,12 @@ impl PlatformDomainState {
     /// every table's hooks.
     pub fn with_hooked_service(mut self, service: Arc<PgService>) -> Self {
         self.hooked_service = Some(service);
+        self
+    }
+
+    /// Runs and tests the project's connections to security products through `connections`.
+    pub fn with_security_connections(mut self, connections: SecurityConnections) -> Self {
+        self.security_connections = Some(Arc::new(connections));
         self
     }
 

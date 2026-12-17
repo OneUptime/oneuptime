@@ -10,10 +10,10 @@ use http_body_util::BodyExt;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_ingest::probe_ingest::{
-    self, ProbeIngestState, ProbeSchedulingLane, INVALID_REGISTER_PROBE_KEY_MESSAGE,
-    MISSING_REGISTRATION_PROBE_KEY_MESSAGE, REGISTRATION_DISABLED_MESSAGE,
-    SHIPPED_PROBE_KEY_MESSAGE, WRONG_PROBE_ID_OR_KEY_MESSAGE, WRONG_PROBE_KEYS_MESSAGE,
-    WRONG_PROBE_REGISTRATION_KEYS_MESSAGE,
+    self, ProbeIngestState, ProbeSchedulingLane, ProbeSchedulingLimiter,
+    INVALID_REGISTER_PROBE_KEY_MESSAGE, MISSING_REGISTRATION_PROBE_KEY_MESSAGE,
+    REGISTRATION_DISABLED_MESSAGE, SHIPPED_PROBE_KEY_MESSAGE, WRONG_PROBE_ID_OR_KEY_MESSAGE,
+    WRONG_PROBE_KEYS_MESSAGE, WRONG_PROBE_REGISTRATION_KEYS_MESSAGE,
 };
 use ou_monitor::probe_store::PgProbeStore;
 use ou_testkit::TestPgDatabase;
@@ -607,5 +607,64 @@ async fn answers_failures_as_nodes_error_handler_does() -> TestResult {
             json!({"error": UNEXPLAINED})
         )
     );
+    Ok(())
+}
+
+/// `/monitor/pending-count` (`ProbePendingCount.ts`): counted in the work lane and kept; with a
+/// count kept, a busy lane answers it instead of a 429 or a 0, which would scale the probe's
+/// KEDA autoscaler down.
+#[tokio::test]
+async fn a_pending_count_is_kept_and_answers_for_a_busy_work_lane() -> TestResult {
+    let Some(api) = api().await? else {
+        return Ok(());
+    };
+    let cache: Arc<dyn ou_cache::CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(100));
+    let quick = ou_ingest::probe_scheduling::KeyedLimits {
+        max_wait: std::time::Duration::from_millis(100),
+        ..ou_ingest::probe_scheduling::KeyedLimits::probe_scheduling(1)
+    };
+    let state = api
+        .state
+        .clone()
+        .with_pending_count_cache(Arc::clone(&cache))
+        .with_scheduling_limiter(ProbeSchedulingLimiter::with_limits(
+            quick,
+            quick,
+            quick,
+            ou_ingest::probe_scheduling::KeyedLimits::monitor_tests(1),
+        ));
+    let router = probe_ingest::router(state.clone());
+    let key = Uuid::new_v4().to_string();
+    let probe_id = probe(&api.pool, &key).await?;
+    due_monitor(&api.pool, probe_id, &node_case("website-default")?).await?;
+    let credentials = json!({"probeId": probe_id.to_string(), "probeKey": key});
+    let kept = format!("probe-pending-count-{probe_id}");
+
+    // Counted, and kept for 15 minutes.
+    let (status, _, pending) = post(&router, "/monitor/pending-count", credentials.clone()).await?;
+    assert_eq!((status, pending), (StatusCode::OK, json!({"count": 1})));
+    assert_eq!(cache.get(&kept).await?.as_deref(), Some("1"));
+
+    // The work lane busy: the count kept answers, at once.
+    let held = state
+        .scheduling_limiter
+        .try_acquire(ProbeSchedulingLane::Work)
+        .ok_or("the work lane has a slot")?;
+    let asked = std::time::Instant::now();
+    let (status, _, pending) = post(&router, "/monitor/pending-count", credentials.clone()).await?;
+    assert_eq!((status, pending), (StatusCode::OK, json!({"count": 1})));
+    assert!(asked.elapsed() < std::time::Duration::from_secs(2));
+
+    // None kept: busy is 429, with when to ask again.
+    cache.delete(&kept).await?;
+    let (status, headers, _) = post(&router, "/monitor/pending-count", credentials.clone()).await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(headers.contains_key("retry-after"));
+
+    // The lane free again: counted, and kept again.
+    drop(held);
+    let (status, _, pending) = post(&router, "/monitor/pending-count", credentials).await?;
+    assert_eq!((status, pending), (StatusCode::OK, json!({"count": 1})));
+    assert_eq!(cache.get(&kept).await?.as_deref(), Some("1"));
     Ok(())
 }

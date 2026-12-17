@@ -53,6 +53,7 @@ pub mod probe_agreement;
 pub mod probe_behind;
 pub mod probe_extras;
 pub mod probe_flow_syslog;
+pub mod probe_refusal_alarm;
 pub mod probe_secrets;
 pub mod probe_step_gate;
 pub mod probe_store;

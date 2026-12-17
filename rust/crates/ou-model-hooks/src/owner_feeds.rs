@@ -491,13 +491,14 @@ pub const HAND_PICKED_OWNERS: &[HandPickedOwners] = &[HandPickedOwners {
 
 /// The tables whose hooks [`register_owner_feed_hooks`] registers.
 pub fn owner_hook_tables() -> Vec<&'static str> {
+    let monitors = crate::monitor_owner_feeds::MONITOR_OWNER_TABLES;
     let owned = OWNED_RESOURCES
         .iter()
         .flat_map(|resource| OwnerKind::ALL.map(|kind| resource.owner_table(kind)));
     let hand_picked = HAND_PICKED_OWNERS
         .iter()
         .flat_map(|resource| OwnerKind::ALL.map(|kind| resource.owner_table(kind)));
-    owned.chain(hand_picked).collect()
+    owned.chain(hand_picked).chain(monitors).collect()
 }
 
 /// Registers the hooks of the owner tables of [`OWNED_RESOURCES`] and [`HAND_PICKED_OWNERS`],
@@ -529,23 +530,44 @@ pub fn register_owner_feed_hooks(
             )?;
         }
     }
-    Ok(())
+    crate::monitor_owner_feeds::register_monitor_owner_hooks(registry, deps)
 }
 
 /// The id `row` holds under `column`; empty when it holds none.
-fn id_of(row: &PgRow, column: &str) -> String {
+pub(crate) fn id_of(row: &PgRow, column: &str) -> String {
     row.get(column).and_then(read_id).unwrap_or_default()
 }
 
 /// Who made a write: its user (`props.userId`), else none.
-fn actor_of(props: &InteractionProps) -> Option<String> {
+pub(crate) fn actor_of(props: &InteractionProps) -> Option<String> {
     props.user_id.clone().filter(|user_id| !user_id.is_empty())
 }
 
 /// The owner rows a delete removes, read before it (`findRowsAndHoldDeleteToThem`).
 #[derive(Debug)]
-struct OwnersToRemove {
-    rows: Vec<PgRow>,
+pub(crate) struct OwnersToRemove {
+    /// The rows: their id, resource, project and owner.
+    pub(crate) rows: Vec<PgRow>,
+}
+
+/// `onBeforeDelete` of an owner table: the rows the delete removes - their resource (under
+/// `record_column`), project and owner of `kind` - read before it, and the delete held to them
+/// (`findRowsAndHoldDeleteToThem`), carried to `onDeleteSuccess`, by when they are gone.
+pub(crate) async fn owners_to_remove(
+    ctx: HookContext<'_>,
+    mut delete_by: DeleteBy,
+    record_column: &str,
+    kind: OwnerKind,
+) -> Result<OnDelete, DbError> {
+    let select = columns(&["_id", record_column, "projectId", kind.column()]);
+    let rows = ctx
+        .service
+        .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+        .await?;
+    Ok(OnDelete::with_carry_forward(
+        delete_by,
+        CarryForward::new(OwnersToRemove { rows }),
+    ))
 }
 
 /// The hooks of one owner table of an [`OwnedResource`].
@@ -701,22 +723,9 @@ impl ModelHooks for OwnerFeedHooks {
     async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,
-        mut delete_by: DeleteBy,
+        delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
-        let select = columns(&[
-            "_id",
-            self.resource.record_column,
-            "projectId",
-            self.kind.column(),
-        ]);
-        let rows = ctx
-            .service
-            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
-            .await?;
-        Ok(OnDelete::with_carry_forward(
-            delete_by,
-            CarryForward::new(OwnersToRemove { rows }),
-        ))
+        owners_to_remove(ctx, delete_by, self.resource.record_column, self.kind).await
     }
 
     async fn on_delete_success(
@@ -990,7 +999,7 @@ mod tests {
         let tables = owner_hook_tables();
         let unique: BTreeSet<&str> = tables.iter().copied().collect();
         assert_eq!(unique.len(), tables.len());
-        assert_eq!(tables.len(), 34);
+        assert_eq!(tables.len(), 36);
         let mut registry = PgHookRegistry::new();
         register_owner_feed_hooks(&mut registry, &ModelHookDeps::default())?;
         assert_eq!(

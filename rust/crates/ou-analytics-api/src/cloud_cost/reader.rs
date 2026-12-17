@@ -46,6 +46,11 @@ impl Basis {
         }
     }
 
+    /// The basis a stored text names, when it names one.
+    pub fn read(value: Option<&str>) -> Option<Self> {
+        value.and_then(Self::parse)
+    }
+
     /// The basis as a value: billed, amortized or net.
     pub const fn as_str(self) -> &'static str {
         match self {

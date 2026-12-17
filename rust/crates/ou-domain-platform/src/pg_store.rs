@@ -721,7 +721,11 @@ impl PlatformStore for PgPlatformStore {
                 .await
         } else {
             self.status_page_where(
+                // A custom domain opens its page while the project's domain it is under is
+                // verified (`StatusPageService.resolveCustomDomainOrNull`).
                 r#"sp."_id" = (SELECT d."statusPageId" FROM "StatusPageDomain" d
+                   JOIN "Domain" parent ON parent."_id" = d."domainId"
+                     AND parent."isVerified" = true AND parent."deletedAt" IS NULL
                    WHERE lower(d."fullDomain") = lower($1) AND d."deletedAt" IS NULL
                    ORDER BY d."createdAt" DESC LIMIT 1)"#,
                 needle,
@@ -995,6 +999,8 @@ impl PlatformStore for PgPlatformStore {
         let sql = format!(
             r#"SELECT {FORM_COLUMNS} FROM "Form" f
                JOIN "FormDomain" fd ON fd."formId" = f."_id" AND fd."deletedAt" IS NULL
+               JOIN "Domain" parent ON parent."_id" = fd."domainId"
+                 AND parent."isVerified" = true AND parent."deletedAt" IS NULL
                WHERE f."deletedAt" IS NULL AND lower(fd."fullDomain") = lower($1)
                ORDER BY fd."createdAt" DESC LIMIT 1"#
         );

@@ -47,7 +47,7 @@ use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{find_table, AuditEvent, DatabaseRequestType, WorkflowTriggerEvent};
 use ou_http_kit::client::{send_pinned_request, RetryConfig};
 use ou_http_kit::request_host::{normalize_request_host, request_host};
-use ou_http_kit::ssrf::{is_forbidden_hostname, SsrfPolicy};
+use ou_http_kit::ssrf::{is_forbidden_hostname, is_private_hostname, SsrfPolicy};
 use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_security::{
@@ -3651,7 +3651,7 @@ async fn dispatch_form_submission_webhook(webhook_url: &str, payload: &Value) {
         return;
     };
     let unbracketed = host.trim_start_matches('[').trim_end_matches(']');
-    if is_forbidden_hostname(unbracketed) {
+    if is_forbidden_hostname(unbracketed) || is_private_hostname(unbracketed) {
         return;
     }
     let port = parsed.port_or_known_default().unwrap_or(443);
