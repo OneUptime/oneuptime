@@ -3,6 +3,7 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use chrono::{DateTime, Utc};
 use ou_http_kit::trusting_process_roots;
 use ou_markdown::{
     chunk_slack_section_text, convert_markdown_tables_for_slack, cut_to_length, fit_text_to_length,
@@ -22,6 +23,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use url::Url;
+
+use crate::workspace_messaging::{ChannelMessage, MAX_CHANNEL_HISTORY_PAGES};
 
 const UPLOAD_ALT_TEXT_MAX_LENGTH: usize = 1_000;
 const BLOCK_TEXT_MAX_LENGTH: usize = 2_000;
@@ -719,6 +722,41 @@ fn slack_retry_delay(
     }
     let factor = 1u32.checked_shl(attempt.min(10) as u32).unwrap_or(u32::MAX);
     base.saturating_mul(factor).min(max_delay)
+}
+
+/// A message of a channel's history, its attachments' text with it. `None` for one that says
+/// nothing.
+fn slack_channel_message(message: &Value) -> Option<ChannelMessage> {
+    let text_of = |value: &Value, key: &str| -> Option<String> {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    let attached = message
+        .get("attachments")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|attachment| [text_of(attachment, "text"), text_of(attachment, "fallback")]);
+    let text = std::iter::once(text_of(message, "text"))
+        .chain(attached)
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n");
+    let posted_at = message
+        .get("ts")
+        .and_then(Value::as_str)
+        .and_then(|ts| ts.split('.').next())
+        .and_then(|seconds| seconds.parse().ok())
+        .and_then(|seconds| DateTime::from_timestamp(seconds, 0));
+    (!text.trim().is_empty()).then(|| ChannelMessage {
+        text,
+        user_id: text_of(message, "user"),
+        username: text_of(message, "username"),
+        timestamp: posted_at.unwrap_or_else(Utc::now),
+    })
 }
 
 /// Thin async Slack Web API + Incoming Webhook client with 1h upload cache.
@@ -1548,6 +1586,68 @@ impl SlackClient {
             .and_then(Value::as_array)
             .and_then(|arr| arr.first())
             .cloned())
+    }
+
+    /// What was said in a channel since `oldest`, oldest first: its latest `limit` messages at
+    /// most (`SlackUtil.getChannelMessages`). A page that fails keeps what was read before it.
+    pub async fn channel_messages(
+        &self,
+        auth_token: &str,
+        channel: &str,
+        limit: usize,
+        oldest: Option<DateTime<Utc>>,
+    ) -> Result<Vec<ChannelMessage>, SlackError> {
+        let url = format!(
+            "{}/conversations.history",
+            self.api_base_url.trim_end_matches('/')
+        );
+        let mut messages: Vec<ChannelMessage> = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MAX_CHANNEL_HISTORY_PAGES {
+            let page_size = limit.saturating_sub(messages.len()).min(200);
+            if page_size == 0 {
+                break;
+            }
+            let mut form = vec![
+                ("channel", channel.to_owned()),
+                ("limit", page_size.to_string()),
+            ];
+            if let Some(cursor) = cursor.take() {
+                form.push(("cursor", cursor));
+            }
+            if let Some(oldest) = oldest {
+                let oldest = oldest.timestamp_millis();
+                form.push(("oldest", format!("{}.{:03}", oldest / 1000, oldest % 1000)));
+            }
+            let body = match self.post_form_api(&url, auth_token, &form).await {
+                Ok(body) => body,
+                Err(_) if !messages.is_empty() => break,
+                Err(code) => {
+                    return Err(SlackError::Api {
+                        code: code.clone(),
+                        message: code,
+                    })
+                }
+            };
+            messages.extend(
+                body.get("messages")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(slack_channel_message),
+            );
+            cursor = body
+                .pointer("/response_metadata/next_cursor")
+                .and_then(Value::as_str)
+                .filter(|cursor| !cursor.is_empty())
+                .map(str::to_owned);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        // Slack answers the newest first.
+        messages.reverse();
+        Ok(messages)
     }
 
     /// Opens a Slack modal via `views.open`.

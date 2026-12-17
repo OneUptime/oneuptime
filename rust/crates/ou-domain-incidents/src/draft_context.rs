@@ -11,22 +11,22 @@
 //! the published ones - what subscribers were told. An episode's incidents are the ones the
 //! person may read.
 //!
-//! Not read yet: the discussion in the record's Slack or Microsoft Teams channel, which Node
-//! adds to an incident's postmortem and notes and to an episode's postmortem for a reader of
-//! its internal notes (`getWorkspaceMessagesForIncident`). Its section is left out of the
-//! prompt, as Node leaves it out for a record with no channel.
+//! What was said in the record's Slack and Microsoft Teams channels since it began is added to
+//! an incident's postmortem and notes and to an episode's postmortem, for a reader of its
+//! internal notes (`getWorkspaceMessagesForIncident`).
 //!
 //! The prompts these feed are [`crate::draft_prompts`].
 
 use crate::draft_prompts::{
     describe_transcript_info, deserialize_transcript, read_call_summary, read_transcript_info,
-    transcript_info_of, video_call_label, AlertDraftData, DraftCall, DraftNote, DraftPerson,
-    DraftStateChange, EpisodeDraftData, EpisodeMemberIncident, IncidentDraftData,
-    MaintenanceDraftData,
+    transcript_info_of, video_call_label, AlertDraftData, DraftCall, DraftChannelMessage,
+    DraftNote, DraftPerson, DraftStateChange, EpisodeDraftData, EpisodeMemberIncident,
+    IncidentDraftData, MaintenanceDraftData,
 };
 use crate::state::DomainError;
 use chrono::{DateTime, Utc};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
+use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -37,6 +37,8 @@ use uuid::Uuid;
 const CONTEXT_ROW_LIMIT: u32 = 100;
 /// How many of an episode's incidents its postmortem reads.
 const EPISODE_MEMBER_LIMIT: i64 = 50;
+/// How many messages of each of a record's channels a draft reads.
+const CHANNEL_MESSAGE_LIMIT: usize = 500;
 /// How many of an incident's calls its postmortem reads (`MAX_CALLS`).
 const MAX_CALLS: i64 = 20;
 
@@ -128,6 +130,7 @@ pub struct DraftContextReader<'a> {
     pool: &'a PgPool,
     service: &'a PgService,
     reader: &'a InteractionProps,
+    channels: &'a LiveWorkspaceMessaging,
 }
 
 impl std::fmt::Debug for DraftContextReader<'_> {
@@ -139,13 +142,46 @@ impl std::fmt::Debug for DraftContextReader<'_> {
 }
 
 impl<'a> DraftContextReader<'a> {
-    /// A reader of drafts' data for `reader`.
-    pub fn new(pool: &'a PgPool, service: &'a PgService, reader: &'a InteractionProps) -> Self {
+    /// A reader of drafts' data for `reader`, which reads channels through `channels`.
+    pub fn new(
+        pool: &'a PgPool,
+        service: &'a PgService,
+        reader: &'a InteractionProps,
+        channels: &'a LiveWorkspaceMessaging,
+    ) -> Self {
         Self {
             pool,
             service,
             reader,
+            channels,
         }
+    }
+
+    /// What was said in the channels of a record (`postUpdatesToWorkspaceChannels`) since it
+    /// began.
+    async fn channel_messages(&self, record: &sqlx::postgres::PgRow) -> Vec<DraftChannelMessage> {
+        let (Ok(project_id), Ok(Some(channels))) = (
+            record.try_get::<Uuid, _>("projectId"),
+            record.try_get::<Option<Value>, _>("postUpdatesToWorkspaceChannels"),
+        ) else {
+            return Vec::new();
+        };
+        self.channels
+            .channel_messages(
+                &project_id.to_string(),
+                &channels,
+                CHANNEL_MESSAGE_LIMIT,
+                time(record, "createdAt"),
+            )
+            .await
+            .into_iter()
+            .map(|message| DraftChannelMessage {
+                text: message.text,
+                user_id: message.user_id,
+                username: message.username,
+                timestamp: message.timestamp,
+            })
+            .collect()
     }
 
     /// An incident's data (`buildIncidentContext`), its calls with it for a postmortem
@@ -157,8 +193,8 @@ impl<'a> DraftContextReader<'a> {
     ) -> Result<Option<IncidentDraftData>, DomainError> {
         let row = sqlx::query(
             r#"SELECT i."title", i."description", i."createdAt", i."rootCause",
-                      i."remediationNotes", sev."name" AS severity_name,
-                      st."name" AS state_name
+                      i."remediationNotes", i."projectId", i."postUpdatesToWorkspaceChannels",
+                      sev."name" AS severity_name, st."name" AS state_name
                FROM "Incident" i
                LEFT JOIN "IncidentSeverity" sev
                  ON sev."_id" = i."incidentSeverityId" AND sev."deletedAt" IS NULL
@@ -176,6 +212,10 @@ impl<'a> DraftContextReader<'a> {
 
         let internal_notes = self.notes(&INCIDENT, incident_id, false).await?;
         let public_notes = self.notes(&INCIDENT, incident_id, true).await?;
+        let channel_messages = match internal_notes {
+            Some(_) => self.channel_messages(&row).await,
+            None => Vec::new(),
+        };
         let mut data = IncidentDraftData {
             title: text(&row, "title"),
             description: text(&row, "description"),
@@ -210,8 +250,9 @@ impl<'a> DraftContextReader<'a> {
             root_cause: text(&row, "rootCause"),
             remediation_notes: text(&row, "remediationNotes"),
             state_timeline: self.state_timeline(&INCIDENT, incident_id).await?,
-            internal_notes,
-            public_notes,
+            internal_notes: internal_notes.unwrap_or_default(),
+            public_notes: public_notes.unwrap_or_default(),
+            channel_messages,
             ..IncidentDraftData::default()
         };
         if include_calls {
@@ -247,7 +288,10 @@ impl<'a> DraftContextReader<'a> {
             .ok()
             .flatten()
             .is_some();
-        let internal_notes = self.notes(&ALERT, alert_id, false).await?;
+        let internal_notes = self
+            .notes(&ALERT, alert_id, false)
+            .await?
+            .unwrap_or_default();
         Ok(Some(AlertDraftData {
             title: text(&row, "title"),
             description: text(&row, "description"),
@@ -285,6 +329,7 @@ impl<'a> DraftContextReader<'a> {
         let row = sqlx::query(
             r#"SELECT e."title", e."description", e."createdAt", e."rootCause",
                       e."remediationNotes", e."episodeNumber", e."episodeNumberWithPrefix",
+                      e."projectId", e."postUpdatesToWorkspaceChannels",
                       sev."name" AS severity_name, st."name" AS state_name
                FROM "IncidentEpisode" e
                LEFT JOIN "IncidentSeverity" sev
@@ -301,6 +346,10 @@ impl<'a> DraftContextReader<'a> {
             return Ok(None);
         };
         let internal_notes = self.notes(&INCIDENT_EPISODE, episode_id, false).await?;
+        let channel_messages = match internal_notes {
+            Some(_) => self.channel_messages(&row).await,
+            None => Vec::new(),
+        };
         Ok(Some(EpisodeDraftData {
             episode_number: row
                 .try_get::<Option<i32>, _>("episodeNumber")
@@ -325,8 +374,8 @@ impl<'a> DraftContextReader<'a> {
             remediation_notes: text(&row, "remediationNotes"),
             member_incidents: self.episode_members(episode_id).await?,
             state_timeline: self.state_timeline(&INCIDENT_EPISODE, episode_id).await?,
-            internal_notes,
-            channel_messages: Vec::new(),
+            internal_notes: internal_notes.unwrap_or_default(),
+            channel_messages,
         }))
     }
 
@@ -440,17 +489,17 @@ impl<'a> DraftContextReader<'a> {
 
     /// The record's internal notes, in the order they belong in - a message saved from a chat
     /// when it was written there - or its published public notes, oldest first: as the reader
-    /// may read them (`readContextRows`).
+    /// may read them (`readContextRows`). `None` when they may read none of that kind.
     async fn notes(
         &self,
         tables: &RecordTables,
         id: Uuid,
         public: bool,
-    ) -> Result<Vec<DraftNote>, DomainError> {
+    ) -> Result<Option<Vec<DraftNote>>, DomainError> {
         let table_name = if public {
             match tables.public_notes {
                 Some(table_name) => table_name,
-                None => return Ok(Vec::new()),
+                None => return Ok(None),
             }
         } else {
             tables.internal_notes
@@ -491,9 +540,9 @@ impl<'a> DraftContextReader<'a> {
             )
             .await;
         match found {
-            Ok(found) => Ok(found.rows.iter().map(note_of).collect()),
+            Ok(found) => Ok(Some(found.rows.iter().map(note_of).collect())),
             // One who may not read this kind of note gets a draft written without it.
-            Err(DbError::NotAuthorized(_)) => Ok(Vec::new()),
+            Err(DbError::NotAuthorized(_)) => Ok(None),
             Err(err) => Err(DomainError::from(err)),
         }
     }

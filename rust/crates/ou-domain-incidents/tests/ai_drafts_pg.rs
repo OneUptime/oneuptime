@@ -980,3 +980,115 @@ async fn postmortem_rules_and_calls_decide_what_is_drafted_and_when() -> TestRes
     assert!(w.llm.taken().is_empty());
     Ok(())
 }
+
+/// What people said in the incident's Slack channel since it began is in its drafts, for a
+/// reader of its internal notes.
+#[tokio::test]
+async fn a_draft_reads_what_was_said_in_the_incidents_channel() -> TestResult {
+    let w = ou_testkit::or_skip!(World::new().await?);
+    // Slack's API: two pages of the channel's history, the newest message first.
+    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = Arc::clone(&asked);
+    let slack = Router::new().route(
+        "/conversations.history",
+        axum::routing::post(move |headers: axum::http::HeaderMap, form: String| {
+            let seen = Arc::clone(&seen);
+            async move {
+                let token = headers
+                    .get("authorization")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default();
+                let is_second_page = form.contains("cursor=next");
+                seen.lock().push(format!("{token} {form}"));
+                axum::Json(if is_second_page {
+                    json!({ "ok": true, "messages": [
+                        { "ts": "1772687700.000100", "user": "U1", "username": "Priya", "text": "Pool at 100%" },
+                    ] })
+                } else {
+                    json!({ "ok": true, "response_metadata": { "next_cursor": "next" }, "messages": [
+                        { "ts": "1772688000.000200", "user": "U2", "text": "", "attachments": [{ "text": "Raised the limit" }] },
+                        { "ts": "1772687900.000200", "user": "U2", "text": " " },
+                    ] })
+                })
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let api = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, slack).await;
+    });
+
+    let (service, _) = w.drafter()?;
+    let table = ou_db_pg::find_table("WorkspaceProjectAuthToken").ok_or("no table")?;
+    let token = json!({
+        "projectId": PROJ, "authToken": "xoxb-1", "workspaceType": "Slack",
+        "workspaceProjectId": "T1", "miscData": { "botUserId": "B1" },
+    });
+    service
+        .create(
+            table,
+            token.as_object().cloned().unwrap_or_default(),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    w.run(&format!(
+        r#"UPDATE "Incident" SET "postUpdatesToWorkspaceChannels" = '[{{"workspaceType": "Slack", "id": "C1", "name": "inc-1"}}]'
+            WHERE "_id" = '{INC_1}'"#
+    ))
+    .await?;
+
+    let drafts = LiveAiDraftProvider::new(w.llm.clone(), w.pool.clone())
+        .with_encryption_secret("test-secret")
+        .with_slack_client(ou_notifications::slack::SlackClient::new(api, false));
+    let draft = |reader: InteractionProps| {
+        let drafts = drafts.clone();
+        async move {
+            use ou_domain_incidents::state::{AiDraftProvider, DraftKind, DraftRequest};
+            drafts
+                .generate_draft(&DraftRequest {
+                    project_id: PROJ.to_string(),
+                    kind: DraftKind::IncidentPostmortem,
+                    record_id: INC_1.to_string(),
+                    record_title: "API Outage".to_string(),
+                    template: None,
+                    reader,
+                    llm_provider_id: None,
+                })
+                .await
+        }
+    };
+    draft(InteractionProps::root()).await?;
+    let prompt = w.asked()?;
+    let (_, data) = prompt_of(&prompt);
+    let first = data
+        .find("Priya: Pool at 100%")
+        .ok_or("the first message")?;
+    let second = data
+        .find("User U2: Raised the limit")
+        .ok_or("the second message")?;
+    assert!(first < second, "{data}");
+    // With the project's own token, from when the incident began.
+    let requests = asked.lock().clone();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(
+        requests[0].starts_with("Bearer xoxb-1 ")
+            && requests[0].contains("channel=C1")
+            && requests[0].contains("oldest=1772687400.000"),
+        "{requests:?}"
+    );
+
+    // Someone who may not read the incident's internal notes gets a draft without it.
+    draft(InteractionProps {
+        user_id: Some(GRACE.to_string()),
+        tenant_id: Some(PROJ.to_string()),
+        ..InteractionProps::default()
+    })
+    .await?;
+    let prompt = w.asked()?;
+    assert!(!prompt_of(&prompt).1.contains("Priya: Pool at 100%"));
+    assert_eq!(asked.lock().len(), 2);
+    server.abort();
+    Ok(())
+}
