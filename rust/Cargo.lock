@@ -3052,6 +3052,7 @@ dependencies = [
  "ou-http-kit",
  "ou-jobs",
  "ou-monitor",
+ "ou-network-events",
  "ou-runtime",
  "ou-security",
  "ou-telemetry",
