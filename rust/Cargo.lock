@@ -2681,6 +2681,7 @@ dependencies = [
  "ou-base-api",
  "ou-billing",
  "ou-cache",
+ "ou-code-host",
  "ou-config",
  "ou-crypto",
  "ou-db-ch",
