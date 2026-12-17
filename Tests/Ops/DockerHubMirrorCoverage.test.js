@@ -102,10 +102,32 @@ const MIRRORED_JOBS = {
   // cluster pulls OneUptime's images from ghcr.io and the datastores' from
   // mirror.gcr.io itself (HelmChart/Tests/ci-values.yaml, held below).
   "test-release.yaml: test-helm-chart": "index.sh",
+  // kind's node image, by its digest, and the OpenTelemetry collector the
+  // Kubernetes agent's image is built FROM (suites/cost-engine-metrics.sh).
+  "common-jobs.yaml: helm-test": "HelmChart/Tests/run.sh",
   // Pulls kind's node image, by its digest, and every image of the agent
   // chart's render (the OpenTelemetry collector, OBI and the profiler) and of
   // the test's apps, all third parties', then loads them into the cluster.
   "test.kubernetes-agent-ebpf-e2e.yaml: e2e": "agent-ebpf-e2e/run.sh",
+  // OpenStack E2E's rigs (#14576). Every image they run from Docker Hub is a
+  // third party's: RabbitMQ, MariaDB, Memcached, HAProxy, Ubuntu, curl and
+  // the OpenTelemetry collector. OneUptime itself is fake-oneuptime.py, and
+  // the jobs that start a real one (live-oneuptime, whole-path,
+  // status-pages-live) pull through pull_compose_images.sh instead, below.
+  // The jobs on DevStack run the action once DevStack, which can stop or
+  // remove Docker, is done.
+  "test.openstack-e2e.yaml: record-control-plane": "control-plane-clusters.sh",
+  "test.openstack-e2e.yaml: record": "quota-record.sh",
+  "test.openstack-e2e.yaml: record-usage": "start-agent.sh",
+  "test.openstack-e2e.yaml: record-capacity": "start-agent.sh",
+  "test.openstack-e2e.yaml: record-services": "start-agent.sh",
+  "test.openstack-e2e.yaml: agent-install": "agent-install.sh",
+  // Kolla's own images come from quay.io, and OpenStack-Ansible runs none.
+  "test.openstack-e2e.yaml: follow-kolla-guide": "kolla-guide.sh prepare",
+  "test.openstack-e2e.yaml: follow-osa-guide": "osa-guide.sh prepare",
+  // Runs every collector config in OpenTelemetry's collector image.
+  "test.openstack-e2e.yaml: validate-collector-configs":
+    "validate-collector-configs.sh",
 };
 
 /*
@@ -409,18 +431,22 @@ describe("test jobs pull Docker Hub images through mirror.gcr.io", () => {
   });
 
   /*
-   * The e2e jobs of test-release.yaml and release.yml cannot run the mirror
-   * action: they pull OneUptime's images under tags every main push or
-   * release writes again. They pull their stack with
-   * Scripts/GHA/pull_compose_images.sh instead, which asks mirror.gcr.io by
-   * name for the third parties' images only (postgres, clickhouse) and pulls
-   * OneUptime's from where they are published (#14398). A plain
-   * `docker compose ... pull` there would pull the third parties' images from
-   * Docker Hub, on its anonymous quota, again.
+   * The e2e jobs of test-release.yaml and release.yml, and OpenStack E2E's
+   * that start OneUptime, cannot run the mirror action: they pull OneUptime's
+   * images under tags every main push or release writes again. They pull their
+   * stack with Scripts/GHA/pull_compose_images.sh instead, which asks
+   * mirror.gcr.io by name for the third parties' images only (postgres,
+   * clickhouse) and pulls OneUptime's from where they are published (#14398).
+   * A plain `docker compose ... pull` there would pull the third parties'
+   * images from Docker Hub, on its anonymous quota, again.
    */
   test("the e2e jobs pull their stack's third-party images through mirror.gcr.io", () => {
     const pulls = [];
-    for (const file of ["test-release.yaml", "release.yml"]) {
+    for (const file of [
+      "test-release.yaml",
+      "release.yml",
+      "test.openstack-e2e.yaml",
+    ]) {
       for (const [jobId, job] of jobsOf(file)) {
         for (const step of job.steps || []) {
           const command = stepCommand(step).replace(/\\\n\s*/g, "");
@@ -447,6 +473,9 @@ describe("test jobs pull Docker Hub images through mirror.gcr.io", () => {
       "release.yml: test-previous-release-on-new-schema: script",
       "release.yml: test-previous-release-on-new-schema: script",
       "release.yml: test-e2e-release-enterprise: script",
+      "test.openstack-e2e.yaml: live-oneuptime: script",
+      "test.openstack-e2e.yaml: whole-path: script",
+      "test.openstack-e2e.yaml: status-pages-live: script",
     ]);
     expect(
       fs.existsSync(path.join(REPO_ROOT, "Scripts/GHA/pull_compose_images.sh")),
