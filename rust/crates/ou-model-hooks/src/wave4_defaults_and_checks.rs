@@ -118,7 +118,6 @@ pub const WAVE4_HOOK_TABLES: &[&str] = &[
     "MetricRecordingRule",
     "LogRecordingRule",
     "TraceRecordingRule",
-    "HostCredentialProfile",
     "DataStore",
     "IncidentCustomField",
     "AlertCustomField",
@@ -201,10 +200,6 @@ pub fn register_wave4_hooks(
     for &table in RECORDING_RULE_TABLES {
         registry.register_additional(table, Arc::new(RecordingRuleHooks))?;
     }
-    registry.register_additional(
-        "HostCredentialProfile",
-        Arc::new(HostCredentialProfileHooks),
-    )?;
     registry.register_additional("DataStore", Arc::new(DataStoreKeyDefaultHooks))?;
 
     for &(field_table, target_table) in CUSTOM_FIELD_TARGET_TABLES {
@@ -818,34 +813,6 @@ impl ModelHooks for RecordingRuleHooks {
             create_by.data.insert(
                 "outputMetricName".to_string(),
                 Value::String(snake_case_metric_name(&name, 100)),
-            );
-        }
-        Ok(OnCreate::new(create_by))
-    }
-}
-
-#[derive(Debug, Default)]
-struct HostCredentialProfileHooks;
-
-#[async_trait]
-impl ModelHooks for HostCredentialProfileHooks {
-    async fn on_before_create(
-        &self,
-        _ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        if is_missing_str(create_by.data.get("authMethod")) {
-            let protocol = extract_str(create_by.data.get("protocol"))
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            let default_method = if protocol.contains("ssh") {
-                "privateKey"
-            } else {
-                "password"
-            };
-            create_by.data.insert(
-                "authMethod".to_string(),
-                Value::String(default_method.to_string()),
             );
         }
         Ok(OnCreate::new(create_by))

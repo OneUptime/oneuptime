@@ -11,10 +11,10 @@
 //! every write of a test gets (`ou_model_hooks::service_references`).
 
 use super::connection_rules::{
+    check_active_tests, MAX_ACTIVE_TESTS_PER_PROJECT, TOO_MANY_TESTS_MESSAGE,
     fingerprint_setting, id_in, is_given, presented_fingerprint, project_of, read_address,
     read_one, refuse, text, wake, what_moved, AddressFault, Moved, SecretBinding,
 };
-use super::connection_tests::active_tests;
 use crate::probe_pending_work::feature;
 use async_trait::async_trait;
 use ou_cache::CacheBackend;
@@ -38,8 +38,6 @@ pub(super) const MAX_SECRET_LENGTH: usize = 1024;
 pub(super) const MAX_USERNAME_LENGTH: usize = 256;
 /// `MAX_XCP_NG_PASSWORD_LENGTH`.
 pub(super) const MAX_PASSWORD_LENGTH: usize = 256;
-/// `MAX_ACTIVE_XCP_NG_CONNECTION_TESTS_PER_PROJECT`.
-const MAX_ACTIVE_TESTS_PER_PROJECT: u64 = 5;
 
 /// The secrets a connection or a test may carry, which no answer ever holds.
 pub(super) const SECRET_COLUMNS: &[&str] = &["openMetricsSecret", "apiToken", "password"];
@@ -47,7 +45,6 @@ pub(super) const SECRET_COLUMNS: &[&str] = &["openMetricsSecret", "apiToken", "p
 const PROBE_KEYS: &[&str] = &["probeId", "probe"];
 const CONNECTION_KEYS: &[&str] = &["xcpNgConnectionId", "xcpNgConnection"];
 
-const TOO_MANY_TESTS_MESSAGE: &str = "Several connection tests are still running in this project. Wait for them to finish, then test again.";
 
 /// What an address refusal says, in the words of what is connected (`AddressWords`).
 struct AddressWords {
@@ -390,11 +387,13 @@ impl ModelHooks for XcpNgConnectionTestHooks {
                 "Enter the OpenMetrics plugin's secret, from Settings, then Plugins, then openmetrics in Xen Orchestra.",
             ));
         }
-        if active_tests(ctx, &project, MAX_ACTIVE_TESTS_PER_PROJECT).await?
-            >= MAX_ACTIVE_TESTS_PER_PROJECT
-        {
-            return Err(refuse(TOO_MANY_TESTS_MESSAGE));
-        }
+        check_active_tests(
+            ctx,
+            &project,
+            MAX_ACTIVE_TESTS_PER_PROJECT,
+            TOO_MANY_TESTS_MESSAGE,
+        )
+        .await?;
         Ok(OnCreate::new(create_by))
     }
 

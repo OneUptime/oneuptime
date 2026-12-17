@@ -19,12 +19,12 @@
 
 use super::connection_rules::{
     as_text, collect_again, collect_no_more, id_in, is_given, is_true, presented_fingerprint,
-    project_of, record_in_feed, refuse, select_of, text, uuid_in, wake, wake_probe_of,
+    project_of, record_in_feed, refuse, select_of, text, uuid_in, wake, wake_probe_of, words_in,
     write_server_columns, ServerValue, COLLECTION_PROBE_KEYS,
 };
 use super::openstack_settings::{
     collection_interval, is_endpoint_interface, normalize_auth_url, normalize_fingerprints,
-    normalize_options, normalize_regions, read_credential, rebind_refusal, words_in, Credential,
+    normalize_options, normalize_regions, read_credential, rebind_refusal, Credential,
     CredentialBinding, CredentialNames, AGENT, CREDENTIAL_REQUIRED_MESSAGE,
     ENDPOINT_INTERFACE_MESSAGE, METHODS, PROBE, SECRET_AGAIN_MESSAGE,
 };

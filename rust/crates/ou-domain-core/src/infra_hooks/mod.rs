@@ -3,7 +3,8 @@
 //! `VMwareHealthRuleOverrideService`), Android log sessions (`HostLogSessionService`), the
 //! connections a probe collects - a vCenter's (`VMwareVCenterConnection`), a storage array's
 //! (`StorageArrayConnectionRules`), an XCP-ng pool's (`XcpNgConnectionRules`), an OpenStack
-//! cloud's (`OpenStackCloudConnection`) with its checks (`OpenStackCloudCheckService`), on what
+//! cloud's (`OpenStackCloudConnection`) with its checks (`OpenStackCloudCheckService`), a host's
+//! (`HostCollectionRules`) with its credential profiles (`HostCredentialProfileService`), on what
 //! they share (`connection_rules`) - and their connection tests (`<Kind>ConnectionTestService`).
 //!
 //! [`register_infra_hooks`] registers them, with the server's Valkey to wake probes through
@@ -11,7 +12,9 @@
 
 pub mod android_redactor;
 mod connection_rules;
-pub mod connection_tests;
+pub mod host_collection;
+pub mod host_connection_tests;
+pub mod host_credential_profiles;
 pub mod host_log_sessions;
 pub mod openstack_checks;
 pub mod openstack_clouds;
@@ -86,14 +89,19 @@ pub fn register_infra_hooks(
         "OpenStackCloudCheck",
         Arc::new(openstack_checks::OpenStackCloudCheckHooks),
     )?;
-    for kind in connection_tests::CONNECTION_TEST_KINDS {
-        registry.register(
-            kind.table,
-            Arc::new(connection_tests::ConnectionTestHooks::new(
-                *kind,
-                cache.clone(),
-            )),
-        )?;
-    }
+    registry.register(
+        "Host",
+        Arc::new(host_collection::HostHooks::new(cache.clone())),
+    )?;
+    registry.register(
+        "HostCredentialProfile",
+        Arc::new(host_credential_profiles::HostCredentialProfileHooks::new(
+            cache.clone(),
+        )),
+    )?;
+    registry.register(
+        "HostConnectionTest",
+        Arc::new(host_connection_tests::HostConnectionTestHooks::new(cache)),
+    )?;
     Ok(())
 }

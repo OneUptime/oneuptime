@@ -8,9 +8,9 @@
 //! write of a test gets (`ou_model_hooks::service_references`).
 
 use super::connection_rules::{
+    check_active_tests, MAX_ACTIVE_TESTS_PER_PROJECT, TOO_MANY_TESTS_MESSAGE,
     id_in, is_given, is_true, presented_fingerprint, project_of, read_one, refuse, text, wake,
 };
-use super::connection_tests::active_tests;
 use super::openstack_settings::{
     is_endpoint_interface, normalize_auth_url, normalize_fingerprints, normalize_regions,
     read_credential, rebind_refusal, saved_credential, Credential, CredentialBinding,
@@ -24,9 +24,6 @@ use ou_db_pg::relation_id;
 use ou_db_pg::{CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgRow};
 use serde_json::{json, Value};
 use std::sync::Arc;
-
-/// `MAX_ACTIVE_OPENSTACK_CONNECTION_TESTS_PER_PROJECT`.
-const MAX_ACTIVE_TESTS_PER_PROJECT: u64 = 5;
 
 const PROBE_KEYS: &[&str] = &["probeId", "probe"];
 const CLOUD_KEYS: &[&str] = &["openStackCloudId", "openStackCloud"];
@@ -192,13 +189,13 @@ impl ModelHooks for OpenStackCloudConnectionTestHooks {
             (None, None) => return Err(refuse(CREDENTIAL_REQUIRED_MESSAGE)),
         };
         write_credential(data, credential);
-        if active_tests(ctx, &project, MAX_ACTIVE_TESTS_PER_PROJECT).await?
-            >= MAX_ACTIVE_TESTS_PER_PROJECT
-        {
-            return Err(refuse(
-                "Several connection tests are still running in this project. Wait for them to finish, then test again.",
-            ));
-        }
+        check_active_tests(
+            ctx,
+            &project,
+            MAX_ACTIVE_TESTS_PER_PROJECT,
+            TOO_MANY_TESTS_MESSAGE,
+        )
+        .await?;
         Ok(OnCreate::new(create_by))
     }
 

@@ -5,7 +5,7 @@
 //! of two kinds with one secret, bound to where it was entered for.
 
 use super::connection_rules::{
-    interval_setting, normalize_fingerprint, read_address, refuse, text, AddressFault,
+    interval_setting, normalize_fingerprint, read_address, refuse, text, words_in, AddressFault,
 };
 use ou_db_pg::{DbError, PgRow};
 use ou_model_hooks::js;
@@ -340,11 +340,6 @@ impl<'a> CredentialNames<'a> {
             project_domain_name: row.get(project_domain),
         }
     }
-}
-
-/// The words a column holds, trimmed; none when it holds none.
-pub(super) fn words_in(value: Option<&Value>) -> &str {
-    value.and_then(Value::as_str).map(js::trim).unwrap_or("")
 }
 
 /// `OpenStackCollectionSettings.readCredentialColumns`: the credential a write gives - the one

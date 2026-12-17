@@ -55,6 +55,11 @@ pub(super) fn text<'a>(row: &'a Map<String, Value>, key: &str) -> Option<&'a str
     row.get(key).and_then(Value::as_str)
 }
 
+/// The words a column holds, trimmed; none when it holds none.
+pub(super) fn words_in(value: Option<&Value>) -> &str {
+    value.and_then(Value::as_str).map(js::trim).unwrap_or("")
+}
+
 /// `String(value)`, for a value a write sets.
 pub(super) fn as_text(value: &Value) -> String {
     match value {
@@ -439,6 +444,40 @@ pub(super) async fn read_one(
         )
         .await?;
     Ok(found.rows.into_iter().next())
+}
+
+/// How many of a kind's tests may wait or run at once in a project, hosts' aside
+/// (`MAX_ACTIVE_<KIND>_CONNECTION_TESTS_PER_PROJECT`).
+pub(super) const MAX_ACTIVE_TESTS_PER_PROJECT: u64 = 5;
+/// What a test past those is told.
+pub(super) const TOO_MANY_TESTS_MESSAGE: &str = "Several connection tests are still running in this project. Wait for them to finish, then test again.";
+
+/// Refuses a connection test in `refusal`'s words while `most` of its kind wait or run in the
+/// project.
+pub(super) async fn check_active_tests(
+    ctx: HookContext<'_>,
+    project: &str,
+    most: u64,
+    refusal: &str,
+) -> Result<(), DbError> {
+    let query = json!({
+        "projectId": project,
+        "status": { "_type": "Includes", "value": ["Pending", "Running"] },
+    });
+    let active = ctx
+        .service
+        .count_by(
+            ctx.table,
+            query.as_object().cloned().unwrap_or_default(),
+            Some(most),
+            &root_no_hooks(),
+            false,
+        )
+        .await?;
+    if active.count >= most {
+        return Err(refuse(refusal));
+    }
+    Ok(())
 }
 
 /// A value the server writes into a column of its own.

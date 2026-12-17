@@ -19,12 +19,12 @@
 //! (`ou_model_hooks::service_references`).
 
 use super::connection_rules::{
+    check_active_tests, MAX_ACTIVE_TESTS_PER_PROJECT, TOO_MANY_TESTS_MESSAGE,
     as_text, collect_again, fingerprint_setting, id_in, interval_setting, is_given, is_true,
     presented_fingerprint, project_of, read_address, read_one, refuse, select_of, text, uuid_in,
     wake, wake_probe_of, what_moved, write_server_columns, AddressFault, Moved, SecretBinding,
     ServerValue, COLLECTION_PROBE_KEYS,
 };
-use super::connection_tests::active_tests;
 use crate::probe_pending_work::feature;
 use async_trait::async_trait;
 use chrono::Utc;
@@ -98,14 +98,11 @@ pub const STORAGE_COLLECTORS: &[StorageCollector] = &[
 pub const MAX_USERNAME_LENGTH: usize = 256;
 /// `MAX_STORAGE_ARRAY_PASSWORD_LENGTH`.
 pub const MAX_PASSWORD_LENGTH: usize = 256;
-/// `MAX_ACTIVE_STORAGE_ARRAY_CONNECTION_TESTS_PER_PROJECT`.
-const MAX_ACTIVE_TESTS_PER_PROJECT: u64 = 5;
 
 /// `STORAGE_ARRAY_INVALID_ADDRESS_MESSAGE`.
 pub const INVALID_ADDRESS_MESSAGE: &str = "Enter the server's address as you open it in a browser, such as https://unisphere.example.com:8443.";
 const USERNAME_REQUIRED_MESSAGE: &str = "Enter the user name.";
 const PASSWORD_REQUIRED_MESSAGE: &str = "Enter the password.";
-const TOO_MANY_TESTS_MESSAGE: &str = "Several connection tests are still running in this project. Wait for them to finish, then test again.";
 
 const TEST_PROBE_KEYS: &[&str] = &["probeId", "probe"];
 const CONNECTION_KEYS: &[&str] = &["storageArrayConnectionId", "storageArrayConnection"];
@@ -776,11 +773,13 @@ impl ModelHooks for StorageArrayConnectionTestHooks {
         for column in TEST_RESULT_COLUMNS {
             data.remove(*column);
         }
-        if active_tests(ctx, &project, MAX_ACTIVE_TESTS_PER_PROJECT).await?
-            >= MAX_ACTIVE_TESTS_PER_PROJECT
-        {
-            return Err(refuse(TOO_MANY_TESTS_MESSAGE));
-        }
+        check_active_tests(
+            ctx,
+            &project,
+            MAX_ACTIVE_TESTS_PER_PROJECT,
+            TOO_MANY_TESTS_MESSAGE,
+        )
+        .await?;
         Ok(OnCreate::new(create_by))
     }
 

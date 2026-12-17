@@ -679,13 +679,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Filled a new SAML provider's defaults and, when it was switched off, stamped when its form sign-ins ended.",
     },
     NotPortedHook {
-        table: "HostConnectionTest",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Checked protocol, address, fingerprint and credentials, and filled them from a saved host or its credential profile.",
-    },
-    NotPortedHook {
         table: "IncidentEpisodeRoleMember",
         when: &[When::Create, When::Update, When::Delete, When::Read],
         gap: Gap::Partial,

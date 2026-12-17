@@ -18,13 +18,13 @@
 
 use super::connection_rules::{
     id_in, is_given, is_true, normalize_fingerprint, project_of, read_one, record_in_feed, refuse,
-    select_of, text, uuid_in, write_server_columns, ServerValue,
+    select_of, text, uuid_in, words_in, write_server_columns, ServerValue,
 };
 use super::openstack_clouds::{CLOUD_FEED, UPDATED_EVENT};
 use super::openstack_settings::{
     endpoint_key, is_endpoint_interface, normalize_auth_url, read_credential, rebind_refusal,
-    words_in, Credential, CredentialBinding, CredentialNames, MAX_CREDENTIAL_FIELD_LENGTH,
-    MAX_REGIONS, MAX_REGION_NAME_LENGTH, MAX_SECRET_LENGTH, MAX_TRUSTED_CERTIFICATES, PROBE,
+    Credential, CredentialBinding, CredentialNames, MAX_CREDENTIAL_FIELD_LENGTH, MAX_REGIONS,
+    MAX_REGION_NAME_LENGTH, MAX_SECRET_LENGTH, MAX_TRUSTED_CERTIFICATES, PROBE,
     SECRET_AGAIN_MESSAGE,
 };
 use async_trait::async_trait;

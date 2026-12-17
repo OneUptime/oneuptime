@@ -129,6 +129,7 @@ async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
         "VMwareVCenter",
         "VMwareVCenterConnectionTest",
         "HostConnectionTest",
+        "HostCredentialProfile",
         "OpenStackCloud",
         "OpenStackCloudCheck",
         "OpenStackCloudConnectionTest",
