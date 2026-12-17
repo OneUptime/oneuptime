@@ -26,7 +26,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use chrono_tz::Tz;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::router::{instance_wide_sso_provider_names, project_sso_provider_names};
 use ou_auth::store::IdentityStore;
@@ -36,6 +35,7 @@ use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_tz::Tz;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
@@ -907,7 +907,7 @@ fn clock_is_twelve_hour(value: &str) -> Option<bool> {
 /// "Dec 4, 2026, 10:15 UTC" on a 24-hour clock. A zone the time zone database does not
 /// know is written as UTC.
 pub fn date_in_timezone(at: DateTime<Utc>, timezone: &str, twelve_hour: bool) -> String {
-    let zone: Tz = timezone.trim().parse().unwrap_or(chrono_tz::UTC);
+    let zone: Tz = timezone.trim().parse().unwrap_or(ou_tz::UTC);
     let local = at.with_timezone(&zone);
     let date = if twelve_hour {
         local.format("%b %-d, %Y, %-I:%M %p")
