@@ -172,6 +172,16 @@ pub fn charge(bytes: usize) {
     });
 }
 
+/// Bytes this thread's tracker has room for before its limit (`usize::MAX`
+/// on a thread without one).
+pub fn room() -> usize {
+    TRACKER.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map_or(usize::MAX, |tracker| tracker.room())
+    })
+}
+
 /// Releases `bytes` from this thread's tracker, if it has one.
 pub fn release(bytes: usize) {
     if bytes > 0 {
