@@ -17,16 +17,18 @@ use crate::cloud_parity::{
 use crate::infra_inventory::{self, HostRetry, InventoryPlatform};
 use crate::live_clients::{enqueue_device_management_read_now, test_device_management_connection};
 use crate::network_parity::{
-    auto_import_rule_row_matches_host, discovery_import_row_to_view,
-    evaluate_naming_rules_for_candidate, has_appliance_reported_in_7d, host_log_file_name,
-    ip_matches_cidr, load_discovery_import_view, load_enabled_naming_rules,
-    matches_network_pattern, normalize_mac_address, parse_delete_empty_site_ids,
-    query_host_log_session_lines_from_clickhouse, query_usage_appliances_from_clickhouse,
-    rank_and_filter_usage_appliances, recompute_network_site_rollup,
-    reconcile_project_alert_policies, redact_naming_preview_items,
-    refile_appliance_traffic_in_clickhouse, run_discovery_import_job, validate_appliance_serial,
+    discovery_import_row_to_view, evaluate_naming_rules_for_candidate,
+    has_appliance_reported_in_7d, host_log_file_name, ip_matches_cidr, load_discovery_import_view,
+    load_enabled_naming_rules, matches_network_pattern, normalize_mac_address,
+    parse_delete_empty_site_ids, query_host_log_session_lines_from_clickhouse,
+    query_usage_appliances_from_clickhouse, rank_and_filter_usage_appliances,
+    redact_naming_preview_items, refile_appliance_traffic_in_clickhouse,
+    request_network_site_rollups, run_discovery_import_job, validate_appliance_serial,
     NamingCandidate, SavedNamingRule, TrafficUsageApplianceRow, DELETE_EMPTY_SITES_REFUSED_MESSAGE,
     MAX_NETWORK_DEVICE_NAME_LEN, NETWORK_SITE_DELETE_PERMISSIONS,
+};
+use crate::network_rule_matching::{
+    auto_import_rule_matches_host, AutoImportRuleCandidate, DiscoveredHostFacts,
 };
 use crate::state::{CoreDomainState, NetworkDiscoveryImportRecord, ResourceAiAgentRecord};
 use crate::{
@@ -4088,11 +4090,11 @@ async fn run_site_assignment_rule(
             }
         }
 
+        // The devices' alert policies converge at the next five-minute sweep, as Node's bulk
+        // device writes leave them to (`MAX_INLINE_RECONCILE_DEVICES`).
         if devices_assigned > 0 {
-            reconcile_project_alert_policies(pool, pid).await;
-            for sid in touched_sites {
-                let _ = recompute_network_site_rollup(pool, pid, sid).await;
-            }
+            let touched: Vec<Uuid> = touched_sites.into_iter().collect();
+            request_network_site_rollups(pool, pid, &touched).await;
         }
 
         return Ok(Json(json!({
@@ -4235,9 +4237,8 @@ async fn run_label_rule(
             }
         }
 
-        if labels_attached > 0 {
-            reconcile_project_alert_policies(pool, pid).await;
-        }
+        // The devices' alert policies converge at the next five-minute sweep, as Node's bulk
+        // label writes leave them to (`MAX_INLINE_RECONCILE_DEVICES`).
 
         return Ok(Json(json!({
             "devicesEvaluated": devices_evaluated,
@@ -4277,7 +4278,7 @@ async fn run_auto_import_rule(
         Uuid::parse_str(&rid),
     ) {
         let rule_row = sqlx::query(
-            r#"SELECT "_id", "ipMatchTarget", "sysNamePattern", "sysDescrPattern",
+            r#"SELECT "_id", "criteria", "ipMatchTarget", "sysNamePattern", "sysDescrPattern",
                       "sysObjectIdPattern", "includePingOnlyHosts", "isExclusion",
                       "monitorTemplateId", "pollingIntervalInMinutes"
                FROM "NetworkDeviceAutoImportRule"
@@ -4299,8 +4300,8 @@ async fn run_auto_import_rule(
             .unwrap_or(5);
 
         let exclusion_rules = sqlx::query(
-            r#"SELECT "_id", "ipMatchTarget", "sysNamePattern", "sysDescrPattern",
-                      "sysObjectIdPattern", "includePingOnlyHosts"
+            r#"SELECT "_id", "criteria", "ipMatchTarget", "sysNamePattern", "sysDescrPattern",
+                      "sysObjectIdPattern", "includePingOnlyHosts", "isExclusion"
                FROM "NetworkDeviceAutoImportRule"
                WHERE "projectId" = $1
                  AND "isEnabled" = TRUE
@@ -4328,6 +4329,11 @@ async fn run_auto_import_rule(
         .await
         .map_err(|e| DomainError::Internal(format!("Failed reading completed scans: {e}")))?;
 
+        let rule_candidate = AutoImportRuleCandidate::of_row(&rule_row);
+        let exclusion_candidates: Vec<AutoImportRuleCandidate> = exclusion_rules
+            .iter()
+            .map(AutoImportRuleCandidate::of_row)
+            .collect();
         let has_more_scans = scans.len() > 50;
         let scans_to_eval = &scans[..scans.len().min(50)];
         let has_unevaluated_scans = scans_to_eval.iter().any(|s| {
@@ -4383,13 +4389,14 @@ async fn run_auto_import_rule(
                     continue;
                 }
                 hosts_evaluated += 1;
-                if !auto_import_rule_row_matches_host(&rule_row, &host) {
+                let facts = DiscoveredHostFacts::of(&host);
+                if !auto_import_rule_matches_host(&rule_candidate, &facts) {
                     continue;
                 }
                 if !is_exclusion
-                    && exclusion_rules
+                    && exclusion_candidates
                         .iter()
-                        .any(|ex| auto_import_rule_row_matches_host(ex, &host))
+                        .any(|ex| auto_import_rule_matches_host(ex, &facts))
                 {
                     hosts_excluded += 1;
                     continue;
