@@ -902,7 +902,7 @@ async fn reachable_reader<'a>(
             if !summary.is_reachable_from_server {
                 return Ok(None);
             }
-            let reader = state.host_reader(project_id, repository).await;
+            let reader = state.readers.reader(project_id, repository).await;
             reader.map(Some).map_err(|error| unreadable(&error))
         }
         summary => Err(DbError::BadData(not_reachable_message(summary))),
@@ -1068,7 +1068,7 @@ pub(crate) async fn source_links(
             .take(MAX_REPOSITORIES_PROBED)
         {
             // One whose files cannot be read is passed over: the rest still count.
-            match state.host_reader(project_id, &repository).await {
+            match state.readers.reader(project_id, &repository).await {
                 Ok(mut reader) => {
                     read.extend(
                         read_repository(repository, &mut reader, commit_sha.as_deref()).await,

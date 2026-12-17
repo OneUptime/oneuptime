@@ -18,12 +18,12 @@ use ou_code_host::github::binding::bound_installation_id;
 use ou_code_host::hosts::connection_api::CodeHostConnectionApi;
 use ou_code_host::hosts::types::CodeHostBranchNames;
 use ou_code_host::kind::CodeRepositoryType;
-use ou_db_pg::DbError;
+use ou_db_pg::{DbError, PgService};
 use parking_lot::Mutex;
 use uuid::Uuid;
 
 use super::access::Repository;
-use super::CodeTaskApiState;
+use crate::code_fix::pull_request_opener::CodeHosts;
 
 /// How long a repository's list of files is kept (`TREE_CACHE_SECONDS`).
 const TREE_KEPT_FOR: Duration = Duration::from_secs(60 * 60);
@@ -90,10 +90,54 @@ pub(crate) struct HostReader<'a> {
     trees: &'a TreeCache,
 }
 
-impl CodeTaskApiState {
+/// What repositories' branches and files are read with: GitHub's through the OneUptime GitHub
+/// App, every other's through its connection; and the lists of files read lately.
+#[derive(Clone)]
+pub struct RepositoryReaders {
+    db: Arc<PgService>,
+    github_app: Option<Arc<GitHubApp>>,
+    code_hosts: Option<CodeHosts>,
+    trees: Arc<TreeCache>,
+}
+
+impl std::fmt::Debug for RepositoryReaders {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RepositoryReaders")
+            .field("github_app", &self.github_app)
+            .field("code_hosts", &self.code_hosts)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RepositoryReaders {
+    /// Readers whose repositories are in `db`, which reach no Git server until told how.
+    pub fn new(db: Arc<PgService>) -> Self {
+        Self {
+            db,
+            github_app: None,
+            code_hosts: None,
+            trees: Arc::default(),
+        }
+    }
+
+    /// Reads GitHub's repositories through the GitHub App `app`.
+    #[must_use]
+    pub fn with_github_app(mut self, app: Arc<GitHubApp>) -> Self {
+        self.github_app = Some(app);
+        self
+    }
+
+    /// Reads the repositories of GitLab, Forgejo, Gitea and Git servers through their
+    /// connections, with `code_hosts`.
+    #[must_use]
+    pub fn with_code_hosts(mut self, code_hosts: CodeHosts) -> Self {
+        self.code_hosts = Some(code_hosts);
+        self
+    }
+
     /// The reader of `repository`, whose connection is usable and whose server OneUptime
     /// reaches (`getReachableReader`, after its checks) - or why there is none.
-    pub(crate) async fn host_reader(
+    pub(crate) async fn reader(
         &self,
         project_id: Uuid,
         repository: &Repository,

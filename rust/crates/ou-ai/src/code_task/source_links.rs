@@ -23,6 +23,8 @@ use ou_code_host::hosts::types::is_commit_sha;
 use ou_code_host::kind::CodeRepositoryType;
 use serde_json::{json, Value};
 
+use uuid::Uuid;
+
 use super::access::Repository;
 use super::host::{HostReader, Tree};
 
@@ -31,7 +33,7 @@ pub(crate) const MAX_REPOSITORIES_PROBED: usize = 10;
 
 /// A suffix of at least this many path segments is a strong match
 /// (`STRONG_MATCH_MIN_SEGMENTS`).
-const STRONG_MATCH_MIN_SEGMENTS: usize = 2;
+pub(crate) const STRONG_MATCH_MIN_SEGMENTS: usize = 2;
 
 /// Frames inside dependency directories never point at first-party code
 /// (`DEPENDENCY_FRAME_MARKERS`).
@@ -147,6 +149,13 @@ pub(crate) struct ReadRepository {
     tree: Tree,
     reference: String,
     is_commit_pinned: bool,
+}
+
+impl ReadRepository {
+    /// The repository's id, and the paths of its files.
+    pub(crate) fn files(&self) -> (Uuid, &[String]) {
+        (self.repository.id, self.tree.as_slice())
+    }
 }
 
 /// The branch of `repository` read when no commit is.

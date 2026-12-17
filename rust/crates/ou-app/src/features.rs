@@ -1741,14 +1741,30 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
 /// repository reached through its connection's own token where
 /// [`keeps_connection_tokens_off_global_runners`] says so.
 fn code_fix_readiness(context: &Context<'_>, ai_core: &AiCore) -> Arc<CodeFixReadiness> {
-    Arc::new(CodeFixReadiness::new(
+    let readiness = CodeFixReadiness::new(
         context.database.service(),
         context.datastores.postgres.clone(),
         ai_core.store.clone(),
         ai_core.store.clone(),
         ai_core.billing.clone(),
         keeps_connection_tokens_off_global_runners(context),
-    ))
+    );
+    Arc::new(readiness.with_readers(repository_readers(context)))
+}
+
+/// What repositories' files are read with: GitHub's as the GitHub App, every other's through
+/// its connection and the egress guard.
+fn repository_readers(context: &Context<'_>) -> ou_ai::code_task::RepositoryReaders {
+    let code_hosts = ou_ai::code_fix::pull_request_opener::CodeHosts::guarded(
+        context.database.service(),
+        code_hosts_block_private_addresses(context.env, &mut Vec::new()),
+    );
+    let readers = ou_ai::code_task::RepositoryReaders::new(context.database.service())
+        .with_code_hosts(code_hosts);
+    match github_app(context.env) {
+        Some(app) => readers.with_github_app(Arc::new(app)),
+        None => readers,
+    }
 }
 
 /// What the OneUptime AI buttons of an exception's page ask through: the project's AI, and
@@ -2224,13 +2240,20 @@ fn analytics(
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
+    let fixes = ou_ai::code_fix::exception_fix::ExceptionFixes::new(
+        context.database.service(),
+        context.datastores.postgres.clone(),
+        Arc::clone(&exception_ai.llm),
+        Arc::clone(&exception_ai.readiness),
+    );
     let exception_ai = TelemetryExceptionAiState::new(
         Arc::clone(&state),
         context.database.service(),
         exception_ai.llm,
         products,
         exception_ai.readiness,
-    );
+    )
+    .with_fixes(fixes);
     let router = analytics_router(Arc::clone(&state))
         .merge(build_telemetry_exception_dashboard_summary_router(state))
         .merge(build_telemetry_exception_ai_router(exception_ai));
