@@ -1033,10 +1033,19 @@ impl LiveDataSourceExecutor {
         timeout: Duration,
     ) -> Result<sqlx::PgPool, String> {
         let (host, port) = database_host_port(source, 5432)?;
-        let _ = resolve_and_validate_host(&host, port, &self.ssrf_policy).await?;
+        let ips = resolve_and_validate_host(&host, port, &self.ssrf_policy).await?;
+        // Dial the address the egress guard approved, never the host name
+        // again: a name that resolves public for the check and internal a
+        // moment later (DNS rebinding) must never be reached. sqlx's Prefer /
+        // Require modes do not check the certificate's host name, so pinning
+        // the IP changes nothing about TLS.
+        let validated_ip = ips
+            .first()
+            .copied()
+            .ok_or_else(|| "Could not resolve host for PostgreSQL.".to_string())?;
 
         let mut opts = PgConnectOptions::new()
-            .host(&host)
+            .host(&validated_ip.to_string())
             .port(port)
             .ssl_mode(postgres_ssl_mode(source.additional_options.as_ref()))
             .options([
@@ -1185,16 +1194,15 @@ impl LiveDataSourceExecutor {
             .and_then(|m| m.get("sslRejectUnauthorized"))
             .and_then(Value::as_bool)
             .unwrap_or(true);
+        // Always dial the approved address (DNS rebinding). With an IP as the
+        // host, the certificate's chain is still verified (VerifyCa); its host
+        // name cannot be, since sqlx offers no separate TLS server name.
         let ssl_mode = match (ssl_enabled, reject_unauthorized) {
             (false, _) => MySqlSslMode::Disabled,
-            (true, true) => MySqlSslMode::VerifyIdentity,
+            (true, true) => MySqlSslMode::VerifyCa,
             (true, false) => MySqlSslMode::Required,
         };
-        let connect_host = if ssl_enabled {
-            host.to_string()
-        } else {
-            validated_ip.to_string()
-        };
+        let connect_host = validated_ip.to_string();
 
         let mut opts = MySqlConnectOptions::new()
             .host(&connect_host)
@@ -2025,6 +2033,10 @@ pub(crate) async fn resolve_and_validate_url(
     let port = parsed
         .port_or_known_default()
         .ok_or_else(|| "Unsupported URL scheme for data source.".to_string())?;
+
+    policy
+        .validate_hostname(bare_host)
+        .map_err(|err| format!("Data source target blocked by egress guard: {err}"))?;
 
     let ips: Vec<IpAddr> = if let Ok(ip) = bare_host.parse::<IpAddr>() {
         vec![ip]
@@ -3013,5 +3025,36 @@ mod tests {
                 "rate(http_requests_total[120s]) + avg_over_time(x[30s])"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn resolve_and_validate_url_blocks_cluster_hosts_gke_services_and_metadata() {
+        let strict = SsrfPolicy::default();
+        for blocked in [
+            "http://oneuptime-postgresql:5432/",
+            "http://oneuptime-postgresql.default.svc.cluster.local:5432/",
+            "http://oneuptime-postgresql.default.svc:5432/",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "http://34.118.224.1:5432/",
+            "http://34.118.239.254:443/",
+        ] {
+            let err = resolve_and_validate_url(blocked, &strict).await;
+            assert!(
+                err.is_err(),
+                "expected strict SsrfPolicy to reject {blocked}, got {err:?}"
+            );
+        }
+
+        // Cloud metadata endpoints stay forbidden even when private networks are enabled.
+        let private_allowed = SsrfPolicy {
+            allow_private_networks: true,
+            ..SsrfPolicy::default()
+        };
+        assert!(resolve_and_validate_url(
+            "http://metadata.google.internal/computeMetadata/v1/",
+            &private_allowed
+        )
+        .await
+        .is_err());
     }
 }

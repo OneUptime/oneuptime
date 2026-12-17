@@ -30,7 +30,7 @@ use ou_db_pg::{
     DeleteBy, HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete,
     OnUpdate, PgHookRegistry, PgRow, PlanType, ProjectScopedReference, UpdateBy,
 };
-use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, AddressTier};
+use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier};
 use ou_tz::Tz;
 use serde_json::{json, Map, Number, Value};
 use sqlx::PgPool;
@@ -4859,7 +4859,7 @@ fn validate_subscriber_generic_webhook(raw: &str) -> Result<(), DbError> {
         ));
     };
     let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
-    if is_forbidden_hostname(host_unbracketed) {
+    if is_forbidden_hostname(host_unbracketed) || is_private_hostname(host_unbracketed) {
         return Err(DbError::BadData("Webhook URL is not allowed.".to_string()));
     }
     if let Ok(ip) = host_unbracketed.parse::<IpAddr>() {

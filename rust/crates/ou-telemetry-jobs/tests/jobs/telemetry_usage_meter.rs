@@ -520,7 +520,9 @@ async fn a_day_with_usage_rows_is_never_staged_again_and_a_missed_day_is(
     Ok(())
 }
 
-async fn with_billing_on_each_product_is_staged_at_its_price(ch: &ClickHouseClient) -> TestResult {
+async fn with_billing_on_the_billing_report_stages_each_product_at_its_price(
+    ch: &ClickHouseClient,
+) -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let project_id = seed_project(&pool, 3).await?;
     let service_id = seed_service(&pool, project_id, Some(30)).await?;
@@ -533,8 +535,25 @@ async fn with_billing_on_each_product_is_staged_at_its_price(ch: &ClickHouseClie
     };
     write_telemetry(ch, &telemetry, &[at(2026, 10, 22, 0, 0)?]).await?;
 
+    // The daily job leaves usage to it: what it staged would be charged whoever pays.
     let job = meter(&pool, ch, true)?;
-    run_job(&job, METER_TELEMETRY_USAGE, JobDeadline::none()).await??;
+    let skipped = run_job(&job, METER_TELEMETRY_USAGE, JobDeadline::none()).await??;
+    assert!(
+        skipped.summary.contains("billing stages telemetry usage"),
+        "{}",
+        skipped.summary
+    );
+    assert!(usage_rows(&pool, project_id).await?.is_empty());
+
+    let staging = UsageStaging {
+        pool: &pool,
+        clickhouse: ch,
+    };
+    for product in UsageProduct::ALL {
+        staging
+            .stage_unstaged_days(project_id, product, None, UsageCost::Billed, now()?)
+            .await?;
+    }
     let rows = usage_rows(&pool, project_id).await?;
     assert_eq!(rows.len(), 6, "{rows:#?}");
     let by_product: BTreeMap<&str, &UsageRow> =
@@ -659,7 +678,7 @@ async fn a_project_without_exceptions_has_none_and_a_day_before_the_cutoff_is_no
 async fn staging_catches_up_bills_at_each_price_and_takes_turns() -> TestResult {
     let (_chdb, ch) = ou_testkit::or_skip!(clickhouse_with(TELEMETRY_TABLES).await?);
     a_day_with_usage_rows_is_never_staged_again_and_a_missed_day_is(&ch).await?;
-    with_billing_on_each_product_is_staged_at_its_price(&ch).await?;
+    with_billing_on_the_billing_report_stages_each_product_at_its_price(&ch).await?;
     a_run_skips_while_another_holds_its_lock_and_stops_at_its_deadline(&ch).await?;
     a_project_without_exceptions_has_none_and_a_day_before_the_cutoff_is_not_staged(&ch).await?;
     Ok(())

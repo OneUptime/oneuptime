@@ -1,14 +1,15 @@
 //! GitHub App OAuth flow with browser-bound `httpOnly` cookie state (`#13945`),
-//! `LiveGitHubClient`, installation/repository lifecycle webhooks (`#14164`),
-//! pure `GitHubCommandParser`, and interactive `GitHubWebhookHandler` (`#14164`, `#13889`).
+//! `LiveGitHubClient`, installation/repository lifecycle webhooks (`#14164`), and the code
+//! hosts' webhook routes (`#14164`, `#13889`): their signatures, the fence that reads each
+//! delivery once, and GitHub's deployments and releases. What Code does with the rest is
+//! [`CodeWebhookHandler`]'s.
 
 use crate::files_settings::{
     assert_may_finish_github_connect_for_ids, assert_may_start_github_connect, PLAN_UNKNOWN_MESSAGE,
 };
 use crate::state::{
-    CoreDomainState, GitHubAppConfig, GitHubClient, GitHubCodeRepositoryRecord,
-    GitHubConnectStateRecord, GitHubInstallationRepository, GitHubPullRequestTrackUpdate,
-    GitHubUserInstallation,
+    CoreDomainState, GitHubAppConfig, GitHubClient, GitHubConnectStateRecord,
+    GitHubInstallationRepository, GitHubUserInstallation,
 };
 use crate::{authenticate, DomainError};
 use async_trait::async_trait;
@@ -21,9 +22,11 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD};
 use base64::Engine;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use hmac::{Hmac, Mac};
 use ou_auth::HttpProtocol;
+use ou_code_host::github::app::slugify_app_name;
+use ou_code_host::webhooks::{self, WebhookRepository};
 use ou_crypto::{decrypt_with_rotation, timing_safe_equal};
 use ou_db_ch::{
     build_deployment_status_change_entry, build_release_change_entry,
@@ -63,9 +66,6 @@ const CODE_HOST_DELIVERY_DEDUPE_PREFIX: &str = "code-host-webhook-delivery-";
 const DEPLOYMENT_STATUS_DEDUPE_PREFIX: &str = "github-deployment-status-event-";
 const RELEASE_DEDUPE_PREFIX: &str = "github-release-event-";
 const DELIVERY_DEDUPE_TTL_SECS: u64 = 6 * 60 * 60;
-
-/// Default issue label triggering the agent when `CodeRepository.gitHubTriggerLabel` is unset.
-pub const DEFAULT_GITHUB_TRIGGER_LABEL: &str = "oneuptime";
 
 /// Redirect error codes matching Node's `ConnectCallbackError`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,22 +192,6 @@ fn build_binding_set_cookie(token: &str, protocol: HttpProtocol) -> String {
     format!(
         "{BROWSER_BINDING_COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={WORKSPACE_OAUTH_STATE_TTL_SECS}{secure}"
     )
-}
-
-/// Slugifies a GitHub App display name the way GitHub builds `/apps/<slug>`.
-pub fn slugify_github_app_name(name: &str) -> String {
-    let mut out = String::new();
-    let mut prev_dash = false;
-    for ch in name.trim().chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-            prev_dash = false;
-        } else if !prev_dash && !out.is_empty() {
-            out.push('-');
-            prev_dash = true;
-        }
-    }
-    out.trim_matches('-').to_string()
 }
 
 /// RFC 3986 unreserved characters (`-`, `_`, `.`, `~`) remain unescaped, matching JS `encodeURIComponent`
@@ -432,8 +416,15 @@ pub async fn handle_install_url(
             )
         })?;
 
-    let slug = slugify_github_app_name(app_name);
-    let slug = if slug.is_empty() { app_name } else { &slug };
+    // The App's install page is named by its slug: as GitHub says it, else the configured
+    // name's.
+    let said_by_github = match state.code_webhooks.as_ref() {
+        Some(code) => code.github_app_slug().await,
+        None => None,
+    };
+    let slug = said_by_github
+        .or_else(|| slugify_app_name(app_name))
+        .unwrap_or_else(|| app_name.to_string());
     let (oauth_state, set_cookie) = create_oauth_state(
         state,
         headers,
@@ -447,7 +438,7 @@ pub async fn handle_install_url(
     let callback_url = format!("{}/api/github/auth/callback", base_origin(state));
     let install_url = format!(
         "https://github.com/apps/{}/installations/new?state={}&redirect_uri={}",
-        encode_uri_component(slug),
+        encode_uri_component(&slug),
         encode_uri_component(&oauth_state),
         encode_uri_component(&callback_url)
     );
@@ -808,306 +799,6 @@ pub async fn handle_auth_callback(
 }
 
 // ============================================================================
-// Pure GitHubCommandParser (ported from GitHubCommandParser.ts)
-// ============================================================================
-
-/// Surface on which a GitHub mention appeared.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GitHubCommandSurface {
-    /// GitHub Issue.
-    Issue,
-    /// GitHub Pull Request.
-    PullRequest,
-}
-
-/// Command verb parsed from a GitHub mention.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GitHubCommandType {
-    /// Implement a feature / fix an issue.
-    Implement,
-    /// Revise an existing pull request.
-    Revise,
-    /// Review a pull request.
-    Review,
-    /// Explain code / PR / issue.
-    Explain,
-    /// Show help / usage message.
-    Help,
-}
-
-impl GitHubCommandType {
-    /// Wire/database label string.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Implement => "Implement",
-            Self::Revise => "Revise",
-            Self::Review => "Review",
-            Self::Explain => "Explain",
-            Self::Help => "Help",
-        }
-    }
-}
-
-/// The recipe a run started from a GitHub conversation carries out, for `command_type` asked
-/// on `surface` (`"Issue"` or `"PullRequest"`) - Node's `getTaskTypeForCommand` with its
-/// `assertTaskTypeMatchesContext`. A refusal is said in the thread, in these words.
-pub fn github_task_type_for(
-    command_type: &str,
-    surface: &str,
-) -> Result<&'static str, DomainError> {
-    let on_pull_request = surface == "PullRequest";
-    match command_type {
-        "Implement" if on_pull_request => Err(DomainError::BadData(
-            "A GitHub issue task needs an issue to work on.".into(),
-        )),
-        "Implement" => Ok("GitHubIssueFix"),
-        "Review" if !on_pull_request => Err(DomainError::BadData(
-            "A GitHub pull request task needs a pull request to work on.".into(),
-        )),
-        "Review" => Ok("GitHubPullRequestReview"),
-        // A revision pushes to the pull request's own branch, which this server does not read
-        // from GitHub yet; started without it, the run would open another pull request.
-        "Revise" => Err(DomainError::BadData(
-            "This OneUptime server cannot revise a pull request yet, so it started nothing for this one.".into(),
-        )),
-        other => Err(DomainError::BadData(format!(
-            "This OneUptime server cannot answer `{}` yet, so it started nothing.",
-            other.to_lowercase()
-        ))),
-    }
-}
-
-/// Starts the run a GitHub conversation asked for, or says in the thread why it did not
-/// (Node's webhook handler turns a refusal into a plain-English reply rather than a silent
-/// drop).
-#[allow(clippy::too_many_arguments)]
-async fn start_github_run(
-    state: &CoreDomainState,
-    installation_id: &str,
-    org: &str,
-    repo: &str,
-    code_repo: &GitHubCodeRepositoryRecord,
-    command_type: GitHubCommandType,
-    surface: &str,
-    conversation_number: u64,
-    instruction: &str,
-) -> Result<GitHubWebhookHandlingResult, DomainError> {
-    match state
-        .store
-        .enqueue_github_ai_run(
-            &code_repo.project_id,
-            &code_repo.id,
-            command_type.as_str(),
-            surface,
-            conversation_number,
-            instruction,
-        )
-        .await
-    {
-        Ok(run_id) => Ok(GitHubWebhookHandlingResult::handled(
-            "run-started",
-            Some(run_id),
-        )),
-        Err(DomainError::BadData(refusal)) => {
-            let _ = state
-                .github_client
-                .create_issue_comment(installation_id, org, repo, conversation_number, &refusal)
-                .await;
-            Ok(GitHubWebhookHandlingResult::handled("run-refused", None))
-        }
-        Err(other) => Err(other),
-    }
-}
-
-/// Parsed command directed at the OneUptime GitHub App.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParsedGitHubCommand {
-    /// Command type.
-    pub command_type: GitHubCommandType,
-    /// Free-text instruction following the mention (and verb, if any).
-    pub instruction: String,
-}
-
-/// Removes fenced code blocks, markdown blockquotes, and blanks inline code
-/// spans while keeping `original` and `searchable` index-aligned.
-fn strip_non_command_regions(body: &str) -> (String, String) {
-    let mut orig_lines: Vec<String> = Vec::new();
-    let mut search_lines: Vec<String> = Vec::new();
-    let mut open_fence: Option<(char, usize)> = None;
-
-    for line in body.split('\n') {
-        let trimmed_start = line.trim_start_matches([' ', '\t']);
-        let fence = if trimmed_start.starts_with("```") {
-            let count = trimmed_start.chars().take_while(|c| *c == '`').count();
-            Some(('`', count))
-        } else if trimmed_start.starts_with("~~~") {
-            let count = trimmed_start.chars().take_while(|c| *c == '~').count();
-            Some(('~', count))
-        } else {
-            None
-        };
-
-        if let Some((f_char, f_len)) = open_fence {
-            if let Some((c, len)) = fence {
-                if c == f_char && len >= f_len {
-                    open_fence = None;
-                }
-            }
-            continue;
-        }
-        if let Some(f) = fence {
-            open_fence = Some(f);
-            continue;
-        }
-        if trimmed_start.starts_with('>') {
-            continue;
-        }
-
-        let blanked = blank_inline_code(line);
-        orig_lines.push(line.to_string());
-        search_lines.push(blanked);
-    }
-
-    (orig_lines.join("\n"), search_lines.join("\n"))
-}
-
-/// Replaces inline `` `...` `` spans with spaces of equal UTF-8 byte length.
-fn blank_inline_code(line: &str) -> String {
-    let bytes = line.as_bytes();
-    let mut out = bytes.to_vec();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'`' {
-            let start = i;
-            let mut ticks = 0usize;
-            while i < bytes.len() && bytes[i] == b'`' {
-                ticks += 1;
-                i += 1;
-            }
-            // Find matching closing run of exact length `ticks`.
-            let mut j = i;
-            let mut closed_end = None;
-            while j < bytes.len() {
-                if bytes[j] == b'`' {
-                    let run_start = j;
-                    let mut run = 0usize;
-                    while j < bytes.len() && bytes[j] == b'`' {
-                        run += 1;
-                        j += 1;
-                    }
-                    if run == ticks {
-                        closed_end = Some(j);
-                        break;
-                    }
-                    if run_start == j {
-                        j += 1;
-                    }
-                } else {
-                    j += 1;
-                }
-            }
-            if let Some(end) = closed_end {
-                for b in &mut out[start..end] {
-                    *b = b' ';
-                }
-                i = end;
-            }
-        } else {
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn is_mention_boundary(b: u8) -> bool {
-    !(b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-/// Parses a GitHub comment for a whole-word `@<app_slug>` mention.
-pub fn parse_github_command(
-    body: &str,
-    app_slug: &str,
-    surface: GitHubCommandSurface,
-) -> Option<ParsedGitHubCommand> {
-    let slug = app_slug.trim().to_ascii_lowercase();
-    if slug.is_empty() || body.trim().is_empty() {
-        return None;
-    }
-
-    let (original, searchable) = strip_non_command_regions(body);
-    let search_lower = searchable.to_ascii_lowercase();
-    let needle = format!("@{slug}");
-
-    let mut offset = 0usize;
-    let mut found_end = None;
-    while let Some(pos) = search_lower[offset..].find(&needle) {
-        let abs = offset + pos;
-        let end = abs + needle.len();
-        let before_ok = abs == 0 || is_mention_boundary(search_lower.as_bytes()[abs - 1]);
-        let after_ok =
-            end == search_lower.len() || is_mention_boundary(search_lower.as_bytes()[end]);
-        if before_ok && after_ok {
-            found_end = Some(end);
-            break;
-        }
-        offset = abs + 1;
-    }
-
-    let after_mention = original.get(found_end?..)?;
-    let trimmed = after_mention
-        .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | ',' | '-'))
-        .trim();
-
-    if !trimmed.chars().any(char::is_alphanumeric) {
-        return Some(ParsedGitHubCommand {
-            command_type: GitHubCommandType::Help,
-            instruction: String::new(),
-        });
-    }
-
-    let lower = trimmed.to_ascii_lowercase();
-    let verbs: &[(&str, GitHubCommandType)] = &[
-        ("help", GitHubCommandType::Help),
-        ("review", GitHubCommandType::Review),
-        ("explain", GitHubCommandType::Explain),
-        ("revise", GitHubCommandType::Revise),
-        ("update", GitHubCommandType::Revise),
-        ("fix", GitHubCommandType::Implement),
-        ("implement", GitHubCommandType::Implement),
-    ];
-
-    for (verb, cmd) in verbs {
-        if let Some(rest_lower) = lower.strip_prefix(verb) {
-            let boundary = rest_lower
-                .chars()
-                .next()
-                .is_none_or(|c| c.is_whitespace() || matches!(c, ':' | ',' | '.' | '!' | '?'));
-            if boundary {
-                let rest = trimmed
-                    .get(verb.len()..)
-                    .unwrap_or_default()
-                    .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | ','))
-                    .trim()
-                    .to_string();
-                return Some(ParsedGitHubCommand {
-                    command_type: *cmd,
-                    instruction: rest,
-                });
-            }
-        }
-    }
-
-    let default_cmd = match surface {
-        GitHubCommandSurface::PullRequest => GitHubCommandType::Revise,
-        GitHubCommandSurface::Issue => GitHubCommandType::Implement,
-    };
-    Some(ParsedGitHubCommand {
-        command_type: default_cmd,
-        instruction: trimmed.to_string(),
-    })
-}
-
-// ============================================================================
 // GitHub Webhook Handler (`installation`, `installation_repositories`, interactive)
 // ============================================================================
 
@@ -1123,7 +814,8 @@ pub struct GitHubWebhookHandlingResult {
 }
 
 impl GitHubWebhookHandlingResult {
-    fn not_handled(outcome: impl Into<String>) -> Self {
+    /// Nothing was done with the delivery, for `outcome`.
+    pub fn not_handled(outcome: impl Into<String>) -> Self {
         Self {
             handled: false,
             outcome: outcome.into(),
@@ -1131,7 +823,8 @@ impl GitHubWebhookHandlingResult {
         }
     }
 
-    fn handled(outcome: impl Into<String>, ai_run_id: Option<String>) -> Self {
+    /// Something was done with the delivery: `outcome`, and the run it started.
+    pub fn handled(outcome: impl Into<String>, ai_run_id: Option<String>) -> Self {
         Self {
             handled: true,
             outcome: outcome.into(),
@@ -1293,32 +986,52 @@ async fn release_dedupe_key(state: &CoreDomainState, prefix: &str, id: &str) {
     }
 }
 
-fn sender_is_bot(payload: &Value) -> bool {
-    let Some(sender) = payload.get("sender") else {
-        return false;
-    };
-    let is_bot_type = sender
-        .get("type")
-        .and_then(Value::as_str)
-        .is_some_and(|t| t.eq_ignore_ascii_case("Bot"));
-    let is_bot_login = sender
-        .get("login")
-        .and_then(Value::as_str)
-        .is_some_and(|l| l.to_ascii_lowercase().ends_with("[bot]"));
-    is_bot_type || is_bot_login
+/// A GitLab, Forgejo or Gitea delivery whose secret or signature verified against its
+/// repository's.
+#[derive(Debug, Clone, Copy)]
+pub struct VerifiedCodeHostDelivery<'a> {
+    /// The server it came from.
+    pub provider: CodeHostWebhookProvider,
+    /// The repository's row.
+    pub code_repository_id: Uuid,
+    /// The event it says it is.
+    pub event: &'a str,
+    /// Its id, when the server gave one.
+    pub delivery_id: Option<&'a str>,
+    /// Its body.
+    pub payload: &'a Value,
 }
 
-fn app_slug_for(state: &CoreDomainState) -> Option<String> {
-    state
-        .github_app
-        .app_name
-        .as_deref()
-        .map(slugify_github_app_name)
-        .filter(|s| !s.is_empty())
+/// What Code does with one of a code host's events once its signature verified and it was not
+/// read before (Node's `GitHubWebhookHandler` and `CodeHostWebhookHandler`): a comment that
+/// mentions OneUptime, an issue handed to it, a pull request that changed, or its CI. The
+/// server wires `ou_ai::code_webhooks`.
+#[async_trait]
+pub trait CodeWebhookHandler: Send + Sync {
+    /// The GitHub App's slug, as GitHub says it: what people type after the "@", and what its
+    /// install page is named by. None when no App is configured.
+    async fn github_app_slug(&self) -> Option<String>;
+
+    /// What `event` comes to. An error says the delivery was not dealt with: its fence is
+    /// released, so GitHub's redelivery of it is read again.
+    async fn handle_github_event(
+        &self,
+        event: &str,
+        delivery_id: Option<&str>,
+        payload: &Value,
+    ) -> Result<GitHubWebhookHandlingResult, DomainError>;
+
+    /// What a GitLab, Forgejo or Gitea `delivery` comes to, as [`Self::handle_github_event`].
+    async fn handle_code_host_event(
+        &self,
+        delivery: VerifiedCodeHostDelivery<'_>,
+    ) -> Result<GitHubWebhookHandlingResult, DomainError>;
 }
 
-/// Interactive decision tree matching Node's `GitHubWebhookHandler.handleEvent`.
-/// Never throws: internal failures release the delivery fence and return `{ handled: false, outcome: "error" }`.
+/// Interactive decision tree matching Node's `GitHubWebhookHandler.handleEvent`: a deployment
+/// or a release is recorded as a change here, and every other interactive event is Code's
+/// ([`CodeWebhookHandler`]). Never throws: internal failures release the delivery fence and
+/// return `{ handled: false, outcome: "error" }`.
 pub async fn handle_interactive_webhook_event(
     state: &CoreDomainState,
     event: &str,
@@ -1335,523 +1048,28 @@ pub async fn handle_interactive_webhook_event(
         }
     }
 
-    let result = match event {
-        "issue_comment" | "pull_request_review_comment" | "pull_request_review" => {
-            handle_mention_event(state, payload).await
+    let result = match (event, state.code_webhooks.as_ref()) {
+        ("deployment_status", _) => {
+            handle_deployment_status_event(state, delivery_id, payload).await
         }
-        "issues" => handle_issues_event(state, payload).await,
-        "pull_request" => handle_pull_request_event(state, payload).await,
-        "check_suite" => handle_check_suite_event(state, payload).await,
-        "check_run" => Ok(GitHubWebhookHandlingResult::not_handled(
-            "check-run-not-actionable",
-        )),
-        "workflow_run" => Ok(GitHubWebhookHandlingResult::not_handled(
-            "workflow-run-not-actionable",
-        )),
-        "deployment_status" => handle_deployment_status_event(state, delivery_id, payload).await,
-        "release" => handle_release_event(state, delivery_id, payload).await,
-        _ => Ok(GitHubWebhookHandlingResult::not_handled(
-            "event-not-interactive",
-        )),
+        ("release", _) => handle_release_event(state, delivery_id, payload).await,
+        (_, Some(code)) => code.handle_github_event(event, delivery_id, payload).await,
+        (_, None) => Ok(GitHubWebhookHandlingResult::not_handled("code-not-served")),
     };
 
     match result {
         Ok(res) => res,
-        Err(_) => {
+        Err(error) => {
+            tracing::error!(
+                "Failed to handle GitHub webhook event \"{event}\" ({}): {error}",
+                delivery_id.unwrap_or("no delivery id")
+            );
             if let Some(did) = delivery_id.filter(|d| !d.trim().is_empty()) {
                 release_dedupe_key(state, DELIVERY_DEDUPE_PREFIX, did).await;
             }
             GitHubWebhookHandlingResult::not_handled("error")
         }
     }
-}
-
-async fn handle_mention_event(
-    state: &CoreDomainState,
-    payload: &Value,
-) -> Result<GitHubWebhookHandlingResult, DomainError> {
-    let action = payload
-        .get("action")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if !matches!(action, "created" | "edited" | "submitted") {
-        return Ok(GitHubWebhookHandlingResult::not_handled(
-            "action-not-actionable",
-        ));
-    }
-    let container = payload.get("comment").or_else(|| payload.get("review"));
-    let Some(body) = container
-        .and_then(|c| c.get("body"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-    else {
-        return Ok(GitHubWebhookHandlingResult::not_handled("no-comment-body"));
-    };
-
-    let issue = payload.get("issue");
-    let pr = payload.get("pull_request");
-    let is_pr = pr.is_some() || issue.and_then(|i| i.get("pull_request")).is_some();
-    let surface = if is_pr {
-        GitHubCommandSurface::PullRequest
-    } else {
-        GitHubCommandSurface::Issue
-    };
-    let Some(conv_num) = issue
-        .or(pr)
-        .and_then(|obj| obj.get("number"))
-        .and_then(Value::as_u64)
-    else {
-        return Ok(GitHubWebhookHandlingResult::not_handled(
-            "no-conversation-number",
-        ));
-    };
-
-    let Some(app_slug) = app_slug_for(state) else {
-        return Ok(GitHubWebhookHandlingResult::not_handled("no-app-slug"));
-    };
-    let Some(cmd) = parse_github_command(body, &app_slug, surface) else {
-        return Ok(GitHubWebhookHandlingResult::not_handled("no-mention"));
-    };
-
-    if action == "edited" {
-        let before = payload
-            .get("changes")
-            .and_then(|c| c.get("body"))
-            .and_then(|b| b.get("from"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if parse_github_command(before, &app_slug, surface).is_some() {
-            return Ok(GitHubWebhookHandlingResult::not_handled(
-                "already-mentioned-before-edit",
-            ));
-        }
-    }
-
-    if sender_is_bot(payload) {
-        return Ok(GitHubWebhookHandlingResult::not_handled(
-            "unresolvable-context",
-        ));
-    }
-
-    let (Some((org, repo)), Some(installation_id), Some(sender_login)) = (
-        extract_repo(payload),
-        extract_installation_id(payload),
-        payload
-            .get("sender")
-            .and_then(|s| s.get("login"))
-            .and_then(Value::as_str),
-    ) else {
-        return Ok(GitHubWebhookHandlingResult::not_handled(
-            "unresolvable-context",
-        ));
-    };
-
-    let Some(code_repo) = state
-        .store
-        .find_connected_github_repository(&installation_id, &org, &repo)
-        .await?
-    else {
-        return Ok(GitHubWebhookHandlingResult::not_handled(
-            "unresolvable-context",
-        ));
-    };
-
-    let can_write = state
-        .github_client
-        .check_collaborator_write_permission(&installation_id, &org, &repo, sender_login)
-        .await
-        .unwrap_or(false);
-    if !can_write {
-        if let Some(comment_id) = container.and_then(|c| c.get("id")).and_then(Value::as_u64) {
-            let _ = state
-                .github_client
-                .add_comment_reaction(&installation_id, &org, &repo, comment_id, "confused")
-                .await;
-        }
-        return Ok(GitHubWebhookHandlingResult::not_handled(
-            "unresolvable-context",
-        ));
-    }
-
-    if !code_repo.is_github_commands_enabled {
-        let _ = state
-            .github_client
-            .create_issue_comment(
-                &installation_id,
-                &org,
-                &repo,
-                conv_num,
-                "GitHub commands are switched off for this repository in OneUptime.",
-            )
-            .await;
-        return Ok(GitHubWebhookHandlingResult::handled(
-            "commands-disabled",
-            None,
-        ));
-    }
-
-    if cmd.command_type == GitHubCommandType::Help {
-        let _ = state
-            .github_client
-            .create_issue_comment(
-                &installation_id,
-                &org,
-                &repo,
-                conv_num,
-                &format!("Mention `@{app_slug}` with `fix`, `implement`, `revise`, `review`, or `explain`."),
-            )
-            .await;
-        return Ok(GitHubWebhookHandlingResult::handled("help-replied", None));
-    }
-
-    let surface_name = match surface {
-        GitHubCommandSurface::Issue => "Issue",
-        GitHubCommandSurface::PullRequest => "PullRequest",
-    };
-    start_github_run(
-        state,
-        &installation_id,
-        &org,
-        &repo,
-        &code_repo,
-        cmd.command_type,
-        surface_name,
-        conv_num,
-        &cmd.instruction,
-    )
-    .await
-}
-
-async fn handle_issues_event(
-    state: &CoreDomainState,
-    payload: &Value,
-) -> Result<GitHubWebhookHandlingResult, DomainError> {
-    let action = payload
-        .get("action")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let Some(issue) = payload.get("issue") else {
-        return Ok(GitHubWebhookHandlingResult::not_handled("no-issue-number"));
-    };
-    let Some(issue_num) = issue.get("number").and_then(Value::as_u64) else {
-        return Ok(GitHubWebhookHandlingResult::not_handled("no-issue-number"));
-    };
-    if issue.get("pull_request").is_some() {
-        return Ok(GitHubWebhookHandlingResult::not_handled(
-            "issue-is-pull-request",
-        ));
-    }
-    if action != "assigned" && action != "labeled" {
-        return Ok(GitHubWebhookHandlingResult::not_handled(
-            "action-not-actionable",
-        ));
-    }
-    if action == "assigned" {
-        let assignee = payload
-            .get("assignee")
-            .and_then(|a| a.get("login"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let Some(app_slug) = app_slug_for(state) else {
-            return Ok(GitHubWebhookHandlingResult::not_handled(
-                "assignee-is-not-this-app",
-            ));
-        };
-        if !assignee.eq_ignore_ascii_case(&format!("{app_slug}[bot]")) {
-            return Ok(GitHubWebhookHandlingResult::not_handled(
-                "assignee-is-not-this-app",
-            ));
-        }
-    }
-    if sender_is_bot(payload) {
-        return Ok(GitHubWebhookHandlingResult::not_handled(
-            "unresolvable-context",
-        ));
-    }
-    let (Some((org, repo)), Some(installation_id), Some(sender_login)) = (
-        extract_repo(payload),
-        extract_installation_id(payload),
-        payload
-            .get("sender")
-            .and_then(|s| s.get("login"))
-            .and_then(Value::as_str),
-    ) else {
-        return Ok(GitHubWebhookHandlingResult::not_handled(
-            "unresolvable-context",
-        ));
-    };
-    let Some(code_repo) = state
-        .store
-        .find_connected_github_repository(&installation_id, &org, &repo)
-        .await?
-    else {
-        return Ok(GitHubWebhookHandlingResult::not_handled(
-            "unresolvable-context",
-        ));
-    };
-    let can_write = state
-        .github_client
-        .check_collaborator_write_permission(&installation_id, &org, &repo, sender_login)
-        .await
-        .unwrap_or(false);
-    if !can_write {
-        return Ok(GitHubWebhookHandlingResult::not_handled(
-            "unresolvable-context",
-        ));
-    }
-
-    if action == "labeled" {
-        let trigger_label = code_repo
-            .git_hub_trigger_label
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(DEFAULT_GITHUB_TRIGGER_LABEL);
-        let added_label = payload
-            .get("label")
-            .and_then(|l| l.get("name"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or_default();
-        if !added_label.eq_ignore_ascii_case(trigger_label) {
-            return Ok(GitHubWebhookHandlingResult::not_handled(
-                "label-is-not-the-trigger-label",
-            ));
-        }
-    }
-
-    if !code_repo.is_github_commands_enabled {
-        let _ = state
-            .github_client
-            .create_issue_comment(
-                &installation_id,
-                &org,
-                &repo,
-                issue_num,
-                "GitHub commands are switched off for this repository in OneUptime.",
-            )
-            .await;
-        return Ok(GitHubWebhookHandlingResult::handled(
-            "commands-disabled",
-            None,
-        ));
-    }
-
-    start_github_run(
-        state,
-        &installation_id,
-        &org,
-        &repo,
-        &code_repo,
-        GitHubCommandType::Implement,
-        "Issue",
-        issue_num,
-        "",
-    )
-    .await
-}
-
-async fn handle_pull_request_event(
-    state: &CoreDomainState,
-    payload: &Value,
-) -> Result<GitHubWebhookHandlingResult, DomainError> {
-    let action = payload
-        .get("action")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let pr = payload.get("pull_request");
-    let pr_number = pr.and_then(|p| p.get("number")).and_then(Value::as_u64);
-
-    if action == "review_requested" {
-        let Some(pr_num) = pr_number else {
-            return Ok(GitHubWebhookHandlingResult::not_handled(
-                "no-pull-request-number",
-            ));
-        };
-        let requested = payload
-            .get("requested_reviewer")
-            .and_then(|r| r.get("login"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let Some(app_slug) = app_slug_for(state) else {
-            return Ok(GitHubWebhookHandlingResult::not_handled(
-                "reviewer-is-not-this-app",
-            ));
-        };
-        if !requested.eq_ignore_ascii_case(&format!("{app_slug}[bot]")) {
-            return Ok(GitHubWebhookHandlingResult::not_handled(
-                "reviewer-is-not-this-app",
-            ));
-        }
-        let (Some((org, repo)), Some(installation_id), Some(sender_login)) = (
-            extract_repo(payload),
-            extract_installation_id(payload),
-            payload
-                .get("sender")
-                .and_then(|s| s.get("login"))
-                .and_then(Value::as_str),
-        ) else {
-            return Ok(GitHubWebhookHandlingResult::not_handled(
-                "unresolvable-context",
-            ));
-        };
-        let Some(code_repo) = state
-            .store
-            .find_connected_github_repository(&installation_id, &org, &repo)
-            .await?
-        else {
-            return Ok(GitHubWebhookHandlingResult::not_handled(
-                "unresolvable-context",
-            ));
-        };
-        let can_write = state
-            .github_client
-            .check_collaborator_write_permission(&installation_id, &org, &repo, sender_login)
-            .await
-            .unwrap_or(false);
-        if !can_write {
-            return Ok(GitHubWebhookHandlingResult::not_handled(
-                "unresolvable-context",
-            ));
-        }
-        if !code_repo.is_github_commands_enabled {
-            let _ = state
-                .github_client
-                .create_issue_comment(
-                    &installation_id,
-                    &org,
-                    &repo,
-                    pr_num,
-                    "GitHub commands are switched off for this repository in OneUptime.",
-                )
-                .await;
-            return Ok(GitHubWebhookHandlingResult::handled(
-                "commands-disabled",
-                None,
-            ));
-        }
-        return start_github_run(
-            state,
-            &installation_id,
-            &org,
-            &repo,
-            &code_repo,
-            GitHubCommandType::Review,
-            "PullRequest",
-            pr_num,
-            "",
-        )
-        .await;
-    }
-
-    if action != "closed" && action != "synchronize" {
-        return Ok(GitHubWebhookHandlingResult::not_handled("not-tracked"));
-    }
-
-    let (Some((org, repo)), Some(installation_id), Some(pr_num)) = (
-        extract_repo(payload),
-        extract_installation_id(payload),
-        pr_number,
-    ) else {
-        return Ok(GitHubWebhookHandlingResult::not_handled("not-tracked"));
-    };
-    let pr_num_i32 = i32::try_from(pr_num).unwrap_or(0);
-
-    let update = if action == "synchronize" {
-        GitHubPullRequestTrackUpdate {
-            state: "Synchronize".to_string(),
-            merge_commit_sha: None,
-            merged_at: None,
-        }
-    } else {
-        let merged = pr
-            .and_then(|p| p.get("merged"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let merge_commit_sha = pr
-            .and_then(|p| p.get("merge_commit_sha"))
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        let merged_at = pr
-            .and_then(|p| p.get("merged_at"))
-            .and_then(Value::as_str)
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .map(|dt| dt.with_timezone(&Utc));
-        GitHubPullRequestTrackUpdate {
-            state: if merged { "Merged" } else { "Closed" }.to_string(),
-            merge_commit_sha,
-            merged_at,
-        }
-    };
-
-    let updated = state
-        .store
-        .update_open_fix_pull_requests(&installation_id, &org, &repo, pr_num_i32, update)
-        .await?;
-    if updated == 0 {
-        return Ok(GitHubWebhookHandlingResult::not_handled(
-            "no-fix-pull-request",
-        ));
-    }
-    let outcome = if action == "synchronize" {
-        "fix-pull-request-due-for-read"
-    } else {
-        "fix-pull-request-closed"
-    };
-    Ok(GitHubWebhookHandlingResult::handled(outcome, None))
-}
-
-async fn handle_check_suite_event(
-    state: &CoreDomainState,
-    payload: &Value,
-) -> Result<GitHubWebhookHandlingResult, DomainError> {
-    let action = payload
-        .get("action")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if action != "completed" {
-        return Ok(GitHubWebhookHandlingResult::not_handled("not-tracked"));
-    }
-    let (Some((org, repo)), Some(installation_id)) =
-        (extract_repo(payload), extract_installation_id(payload))
-    else {
-        return Ok(GitHubWebhookHandlingResult::not_handled("not-tracked"));
-    };
-    let prs = payload
-        .get("check_suite")
-        .and_then(|cs| cs.get("pull_requests"))
-        .and_then(Value::as_array);
-    let mut total_updated = 0u64;
-    if let Some(prs) = prs {
-        for pr in prs {
-            if let Some(num) = pr.get("number").and_then(Value::as_u64) {
-                let n = i32::try_from(num).unwrap_or(0);
-                total_updated += state
-                    .store
-                    .update_open_fix_pull_requests(
-                        &installation_id,
-                        &org,
-                        &repo,
-                        n,
-                        GitHubPullRequestTrackUpdate {
-                            state: "Synchronize".to_string(),
-                            merge_commit_sha: None,
-                            merged_at: None,
-                        },
-                    )
-                    .await?;
-            }
-        }
-    }
-    if total_updated == 0 {
-        return Ok(GitHubWebhookHandlingResult::not_handled(
-            "no-fix-pull-request",
-        ));
-    }
-    Ok(GitHubWebhookHandlingResult::handled(
-        "fix-pull-request-due-for-read",
-        None,
-    ))
 }
 
 async fn handle_deployment_status_event(
@@ -2153,9 +1371,10 @@ pub fn compute_code_host_hmac_sha256(raw_body: &[u8], secret: &str) -> Option<St
     Some(hex::encode(mac.finalize().into_bytes()))
 }
 
-/// Timing-safe verification of Forgejo/Gitea HMAC-SHA256 webhook signatures
-/// across `X-Forgejo-Signature`, `X-Gitea-Signature`, and `X-Hub-Signature-256`.
-/// Fails closed if `raw_body` is empty, `secret` is empty, or no signature verifies.
+/// Timing-safe verification of Forgejo/Gitea HMAC-SHA256 webhook signatures: every one the
+/// delivery carries among `X-Forgejo-Signature`, `X-Gitea-Signature` and
+/// `X-Hub-Signature-256` must be its body's, so a forged one is never passed by for another.
+/// Fails closed if `raw_body` is empty, `secret` is empty, or it carries none.
 pub fn verify_forgejo_webhook_signature(
     headers: &HeaderMap,
     raw_body: &[u8],
@@ -2170,50 +1389,51 @@ pub fn verify_forgejo_webhook_signature(
     let Some(expected_hex) = compute_code_host_hmac_sha256(raw_body, secret) else {
         return false;
     };
-    let check_candidate = |raw_sig: &str, require_prefix: bool| -> bool {
+    let is_expected = |raw_sig: &str, require_prefix: bool| -> bool {
         let trimmed = raw_sig.trim();
-        let hex_part = if let Some(rest) = trimmed
-            .strip_prefix("sha256=")
-            .or_else(|| trimmed.strip_prefix("SHA256="))
-        {
-            rest
-        } else if require_prefix {
-            return false;
-        } else {
-            trimmed
+        let has_prefix = trimmed
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("sha256="));
+        let hex_part = match trimmed.get(7..) {
+            Some(rest) if has_prefix => rest,
+            _ if require_prefix => return false,
+            _ => trimmed,
         };
         if hex_part.len() != 64 || !hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
             return false;
         }
         timing_safe_equal(&hex_part.to_ascii_lowercase(), &expected_hex)
     };
-
-    for (header_name, require_prefix) in [
+    let carried: Vec<(&str, bool)> = [
         ("x-forgejo-signature", false),
         ("x-gitea-signature", false),
         ("x-hub-signature-256", true),
-    ] {
-        if let Some(sig) = headers
-            .get(header_name)
-            .and_then(|v| v.to_str().ok())
-            .filter(|s| !s.trim().is_empty())
-        {
-            if check_candidate(sig, require_prefix) {
-                return true;
-            }
-        }
-    }
-    false
+    ]
+    .into_iter()
+    .filter_map(|(name, require_prefix)| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .filter(|signature| !signature.trim().is_empty())
+            .map(|signature| (signature, require_prefix))
+    })
+    .collect();
+    !carried.is_empty()
+        && carried
+            .into_iter()
+            .all(|(signature, require_prefix)| is_expected(signature, require_prefix))
 }
 
-#[derive(Debug, Clone)]
-struct CodeHostPayloadRepoRef {
-    external_id: Option<String>,
-    org_name: Option<String>,
-    repo_name: Option<String>,
-    web_url: Option<String>,
-}
+/// The most rows of one repository tried for a delivery
+/// (`MAX_CONNECTED_REPOSITORY_CANDIDATES`): more than one project may have connected it, each
+/// with its own secret.
+const MAX_CONNECTED_REPOSITORY_CANDIDATES: i64 = 10;
 
+/// What of a repository's row a delivery is verified with.
+const CANDIDATE_COLUMNS: &str = r#""_id", "organizationName", "repositoryName", "repositoryUrl",
+    "gitLabProjectId", "secretToken""#;
+
+/// A repository with a webhook secret, which a delivery may be about.
 #[derive(Debug, Clone)]
 struct CandidateCodeRepositoryRow {
     id: Uuid,
@@ -2222,83 +1442,93 @@ struct CandidateCodeRepositoryRow {
     repository_url: Option<String>,
     gitlab_project_id: Option<String>,
     secret_token: String,
-    commands_enabled: bool,
 }
 
-fn extract_code_host_repo_ref(
+impl CandidateCodeRepositoryRow {
+    fn read(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
+        let text = |column: &str| -> Result<String, sqlx::Error> {
+            Ok(row
+                .try_get::<Option<String>, _>(column)?
+                .unwrap_or_default())
+        };
+        Ok(Self {
+            id: row.try_get("_id")?,
+            organization_name: text("organizationName")?,
+            repository_name: text("repositoryName")?,
+            repository_url: row.try_get("repositoryUrl")?,
+            gitlab_project_id: row
+                .try_get::<Option<String>, _>("gitLabProjectId")?
+                .filter(|id| !id.trim().is_empty()),
+            secret_token: text("secretToken")?,
+        })
+    }
+}
+
+/// The rows a delivery may be about (`findCandidateRepositories`): the one its address names,
+/// else those of the project or path its payload does - the oldest connection first. One
+/// without a webhook secret is none: nothing could verify the delivery.
+async fn candidate_repositories(
+    pool: &sqlx::PgPool,
     provider: CodeHostWebhookProvider,
-    payload: &Value,
-) -> Option<CodeHostPayloadRepoRef> {
-    match provider {
-        CodeHostWebhookProvider::GitLab => {
-            let proj = payload.get("project").and_then(Value::as_object)?;
-            let external_id = proj.get("id").and_then(|v| {
-                v.as_i64()
-                    .map(|n| n.to_string())
-                    .or_else(|| v.as_str().map(str::to_string))
-            });
-            let path_with_ns = proj
-                .get("path_with_namespace")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let (org_name, repo_name) = match path_with_ns.and_then(|p| p.rsplit_once('/')) {
-                Some((org, repo)) => (Some(org.to_string()), Some(repo.to_string())),
-                None => (
-                    proj.get("namespace")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    proj.get("name").and_then(Value::as_str).map(str::to_string),
-                ),
-            };
-            let web_url = proj
-                .get("web_url")
-                .or_else(|| proj.get("http_url"))
-                .or_else(|| payload.get("repository").and_then(|r| r.get("homepage")))
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            Some(CodeHostPayloadRepoRef {
-                external_id,
-                org_name,
-                repo_name,
-                web_url,
-            })
-        }
-        CodeHostWebhookProvider::Forgejo | CodeHostWebhookProvider::Gitea => {
-            let repo = payload.get("repository").and_then(Value::as_object)?;
-            let external_id = repo.get("id").and_then(|v| {
-                v.as_i64()
-                    .map(|n| n.to_string())
-                    .or_else(|| v.as_str().map(str::to_string))
-            });
-            let full_name = repo
-                .get("full_name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let (org_name, repo_name) = match full_name.and_then(|p| p.rsplit_once('/')) {
-                Some((org, name)) => (Some(org.to_string()), Some(name.to_string())),
-                None => (
-                    repo.get("owner")
-                        .and_then(|o| o.get("login").or_else(|| o.get("username")))
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    repo.get("name").and_then(Value::as_str).map(str::to_string),
-                ),
-            };
-            let web_url = repo
-                .get("html_url")
-                .or_else(|| repo.get("clone_url"))
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            Some(CodeHostPayloadRepoRef {
-                external_id,
-                org_name,
-                repo_name,
-                web_url,
-            })
+    code_repository_id: Option<&str>,
+    payload_repository: Option<&WebhookRepository>,
+) -> Result<Vec<CandidateCodeRepositoryRow>, sqlx::Error> {
+    // A repository on Gitea is kept as Forgejo's, whose API it has.
+    let hosts: &[&str] = match provider {
+        CodeHostWebhookProvider::GitLab => &["GitLab"],
+        CodeHostWebhookProvider::Forgejo | CodeHostWebhookProvider::Gitea => &["Forgejo", "Gitea"],
+    };
+    let of = |condition: &str| {
+        sqlx::AssertSqlSafe(format!(
+            r#"SELECT {CANDIDATE_COLUMNS} FROM "CodeRepository"
+               WHERE "repositoryHostedAt" = ANY($1) AND "deletedAt" IS NULL
+                 AND COALESCE("secretToken", '') <> '' AND {condition}
+               ORDER BY "createdAt" ASC, "_id" ASC
+               LIMIT {MAX_CONNECTED_REPOSITORY_CANDIDATES}"#
+        ))
+    };
+    let read = |rows: Vec<sqlx::postgres::PgRow>| {
+        rows.iter()
+            .map(CandidateCodeRepositoryRow::read)
+            .collect::<Result<Vec<_>, _>>()
+    };
+    if let Some(id) = code_repository_id {
+        let Ok(id) = Uuid::parse_str(id.trim()) else {
+            return Ok(Vec::new());
+        };
+        return read(
+            sqlx::query(of(r#""_id" = $2"#))
+                .bind(hosts)
+                .bind(id)
+                .fetch_all(pool)
+                .await?,
+        );
+    }
+    let Some(named) = payload_repository else {
+        return Ok(Vec::new());
+    };
+    if let (CodeHostWebhookProvider::GitLab, Some(project_id)) =
+        (provider, named.external_id.as_deref())
+    {
+        let by_project = sqlx::query(of(r#""gitLabProjectId" = $2"#))
+            .bind(hosts)
+            .bind(project_id)
+            .fetch_all(pool)
+            .await?;
+        if !by_project.is_empty() {
+            return read(by_project);
         }
     }
+    read(
+        sqlx::query(of(
+            r#"LOWER("organizationName") = LOWER($2) AND LOWER("repositoryName") = LOWER($3)"#,
+        ))
+        .bind(hosts)
+        .bind(&named.organization_name)
+        .bind(&named.repository_name)
+        .fetch_all(pool)
+        .await?,
+    )
 }
 
 fn url_origin(raw: Option<&str>) -> Option<String> {
@@ -2311,51 +1541,33 @@ fn url_origin(raw: Option<&str>) -> Option<String> {
     }
 }
 
+/// Whether a delivery's repository is `candidate` (`doesRepositoryMatchPayload`): on the same
+/// server, and the same GitLab project, or of the same path.
 fn code_repo_matches_payload(
     provider: CodeHostWebhookProvider,
     candidate: &CandidateCodeRepositoryRow,
-    payload_repo: &CodeHostPayloadRepoRef,
+    named: &WebhookRepository,
 ) -> bool {
-    if let (Some(p_orig), Some(s_orig)) = (
-        url_origin(payload_repo.web_url.as_deref()),
+    if let (Some(payload_origin), Some(stored_origin)) = (
+        url_origin(named.web_url.as_deref()),
         url_origin(candidate.repository_url.as_deref()),
     ) {
-        if p_orig != s_orig {
+        if payload_origin != stored_origin {
             return false;
         }
     }
-    if provider == CodeHostWebhookProvider::GitLab {
-        if let (Some(stored_gid), Some(payload_gid)) = (
-            candidate
-                .gitlab_project_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty()),
-            payload_repo
-                .external_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty()),
-        ) {
-            return stored_gid == payload_gid;
-        }
-    }
-    match (
-        payload_repo.org_name.as_deref(),
-        payload_repo.repo_name.as_deref(),
+    if let (CodeHostWebhookProvider::GitLab, Some(stored), Some(said)) = (
+        provider,
+        candidate.gitlab_project_id.as_deref(),
+        named.external_id.as_deref(),
     ) {
-        (Some(p_org), Some(p_repo)) => {
-            candidate
-                .organization_name
-                .trim()
-                .eq_ignore_ascii_case(p_org.trim())
-                && candidate
-                    .repository_name
-                    .trim()
-                    .eq_ignore_ascii_case(p_repo.trim())
-        }
-        _ => true,
+        return stored.trim() == said.trim();
     }
+    let same = |stored: &str, said: &str| {
+        !stored.trim().is_empty() && stored.trim().eq_ignore_ascii_case(said.trim())
+    };
+    same(&candidate.organization_name, &named.organization_name)
+        && same(&candidate.repository_name, &named.repository_name)
 }
 
 fn decrypt_repo_secret(state: &CoreDomainState, raw: &str) -> String {
@@ -2368,35 +1580,12 @@ fn decrypt_repo_secret(state: &CoreDomainState, raw: &str) -> String {
     .unwrap_or_else(|_| trimmed.to_string())
 }
 
-fn is_code_host_bot_user(login: &str, user_obj: Option<&Value>) -> bool {
-    if let Some(u) = user_obj {
-        if u.get("bot").and_then(Value::as_bool) == Some(true)
-            || u.get("is_bot").and_then(Value::as_bool) == Some(true)
-            || u.get("type")
-                .and_then(Value::as_str)
-                .is_some_and(|t| t.eq_ignore_ascii_case("bot"))
-        {
-            return true;
-        }
-    }
-    let lower = login.trim().to_ascii_lowercase();
-    if lower.is_empty() {
-        return false;
-    }
-    matches!(
-        lower.as_str(),
-        "ghost" | "support-bot" | "alert-bot" | "gitlab-bot"
-    ) || lower.ends_with("[bot]")
-        || lower.ends_with("-bot")
-}
-
 /// `POST /api/{gitlab,forgejo,gitea}/webhook[/{codeRepositoryId}]` (`#14455` Finding 5).
 ///
 /// Authenticates each incoming webhook against the connected `"CodeRepository"`'s
 /// encrypted `secretToken` (`X-Gitlab-Token` for GitLab; HMAC-SHA256 over exact raw
-/// body bytes for Forgejo/Gitea), fails closed when unconfigured or invalid, deduplicates
-/// deliveries in Valkey/cache, updates tracked pull/merge request states, and parses
-/// `@oneuptime` commands.
+/// body bytes for Forgejo/Gitea), fails closed when unconfigured or invalid, and hands a
+/// delivery read for the first time to Code ([`CodeWebhookHandler::handle_code_host_event`]).
 pub async fn handle_code_host_webhook(
     state: &CoreDomainState,
     provider: CodeHostWebhookProvider,
@@ -2444,374 +1633,140 @@ pub async fn handle_code_host_webhook(
         ))
     })?;
 
-    let payload_repo = extract_code_host_repo_ref(provider, &payload);
+    let refused = || {
+        DomainError::BadData(
+            if provider == CodeHostWebhookProvider::GitLab {
+                "Invalid webhook token."
+            } else {
+                "Invalid webhook signature."
+            }
+            .to_string(),
+        )
+    };
     let Some(pool) = state.store.pg_pool() else {
-        return Err(DomainError::BadData(
-            if provider == CodeHostWebhookProvider::GitLab {
-                "Invalid webhook token.".to_string()
-            } else {
-                "Invalid webhook signature.".to_string()
-            },
-        ));
+        return Err(refused());
     };
-
-    let host_values: &[&str] = match provider {
-        CodeHostWebhookProvider::GitLab => &["GitLab"],
-        CodeHostWebhookProvider::Forgejo | CodeHostWebhookProvider::Gitea => &["Forgejo", "Gitea"],
+    let named = match provider {
+        CodeHostWebhookProvider::GitLab => webhooks::gitlab::repository(&payload),
+        CodeHostWebhookProvider::Forgejo | CodeHostWebhookProvider::Gitea => {
+            webhooks::forgejo::repository(&payload)
+        }
     };
-
-    let rows = if let Some(raw_repo_id) = code_repository_id {
-        let repo_uuid = Uuid::parse_str(raw_repo_id.trim())
-            .map_err(|_| DomainError::BadData("Invalid codeRepositoryId.".to_string()))?;
-        sqlx::query(
-            r#"SELECT "_id", "projectId", "organizationName", "repositoryName",
-                      "repositoryUrl", "gitLabProjectId", "secretToken",
-                      COALESCE("isGitHubCommandsEnabled", true) AS "commandsEnabled"
-               FROM "CodeRepository"
-               WHERE "_id" = $1
-                 AND "repositoryHostedAt" = ANY($2)
-                 AND "deletedAt" IS NULL
-                 AND "secretToken" IS NOT NULL
-                 AND "secretToken" <> ''"#,
-        )
-        .bind(repo_uuid)
-        .bind(host_values)
-        .fetch_all(pool)
+    let header = |names: &[&str]| -> Option<&str> {
+        names.iter().find_map(|name| {
+            headers
+                .get(*name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        })
+    };
+    let candidates = candidate_repositories(pool, provider, code_repository_id, named.as_ref())
         .await
-        .map_err(|e| DomainError::Internal(e.to_string()))?
-    } else {
-        sqlx::query(
-            r#"SELECT "_id", "projectId", "organizationName", "repositoryName",
-                      "repositoryUrl", "gitLabProjectId", "secretToken",
-                      COALESCE("isGitHubCommandsEnabled", true) AS "commandsEnabled"
-               FROM "CodeRepository"
-               WHERE "repositoryHostedAt" = ANY($1)
-                 AND "deletedAt" IS NULL
-                 AND "secretToken" IS NOT NULL
-                 AND "secretToken" <> ''
-               LIMIT 250"#,
-        )
-        .bind(host_values)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| DomainError::Internal(e.to_string()))?
-    };
-
-    let mut matched: Option<CandidateCodeRepositoryRow> = None;
-    for row in rows {
-        let candidate = CandidateCodeRepositoryRow {
-            id: row
-                .try_get("_id")
-                .map_err(|e| DomainError::Internal(e.to_string()))?,
-            organization_name: row.try_get("organizationName").unwrap_or_default(),
-            repository_name: row.try_get("repositoryName").unwrap_or_default(),
-            repository_url: row.try_get("repositoryUrl").ok().flatten(),
-            gitlab_project_id: row.try_get("gitLabProjectId").ok().flatten(),
-            secret_token: row
-                .try_get::<Option<String>, _>("secretToken")
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-            commands_enabled: row.try_get("commandsEnabled").unwrap_or(true),
-        };
-        if let Some(ref p_repo) = payload_repo {
-            if !code_repo_matches_payload(provider, &candidate, p_repo) {
-                continue;
+        .map_err(|error| DomainError::Internal(error.to_string()))?;
+    let repository_id = candidates
+        .into_iter()
+        .filter(|candidate| {
+            named
+                .as_ref()
+                .is_none_or(|named| code_repo_matches_payload(provider, candidate, named))
+        })
+        .find(|candidate| {
+            let secret = decrypt_repo_secret(state, &candidate.secret_token);
+            match provider {
+                CodeHostWebhookProvider::GitLab => {
+                    let token = headers.get("x-gitlab-token").and_then(|v| v.to_str().ok());
+                    verify_gitlab_webhook_token(token, Some(&secret))
+                }
+                CodeHostWebhookProvider::Forgejo | CodeHostWebhookProvider::Gitea => {
+                    verify_forgejo_webhook_signature(headers, &body, Some(&secret))
+                }
             }
-        }
-        let secret = decrypt_repo_secret(state, &candidate.secret_token);
-        let verified = match provider {
-            CodeHostWebhookProvider::GitLab => {
-                let tok = headers.get("x-gitlab-token").and_then(|v| v.to_str().ok());
-                verify_gitlab_webhook_token(tok, Some(&secret))
-            }
-            CodeHostWebhookProvider::Forgejo | CodeHostWebhookProvider::Gitea => {
-                verify_forgejo_webhook_signature(headers, &body, Some(&secret))
-            }
-        };
-        if verified {
-            matched = Some(candidate);
-            break;
-        }
-    }
+        })
+        .map(|candidate| candidate.id)
+        .ok_or_else(refused)?;
 
-    let Some(repo) = matched else {
-        return Err(DomainError::BadData(
-            if provider == CodeHostWebhookProvider::GitLab {
-                "Invalid webhook token.".to_string()
-            } else {
-                "Invalid webhook signature.".to_string()
-            },
-        ));
+    let (event, delivery_id) = match provider {
+        CodeHostWebhookProvider::GitLab => (
+            header(&["x-gitlab-event"])
+                .or_else(|| payload.get("object_kind").and_then(Value::as_str))
+                .unwrap_or("unknown"),
+            header(&["x-gitlab-event-uuid"]),
+        ),
+        CodeHostWebhookProvider::Forgejo | CodeHostWebhookProvider::Gitea => (
+            header(&["x-forgejo-event", "x-gitea-event", "x-github-event"]).unwrap_or("unknown"),
+            header(&[
+                "x-forgejo-delivery",
+                "x-gitea-delivery",
+                "x-github-delivery",
+            ]),
+        ),
     };
-
-    let event_name = match provider {
-        CodeHostWebhookProvider::GitLab => headers
-            .get("x-gitlab-event")
-            .and_then(|v| v.to_str().ok())
-            .or_else(|| payload.get("object_kind").and_then(Value::as_str))
-            .unwrap_or("unknown"),
-        CodeHostWebhookProvider::Forgejo | CodeHostWebhookProvider::Gitea => headers
-            .get("x-forgejo-event")
-            .or_else(|| headers.get("x-gitea-event"))
-            .or_else(|| headers.get("x-github-event"))
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("unknown"),
-    };
-    let delivery_id = match provider {
-        CodeHostWebhookProvider::GitLab => headers
-            .get("x-gitlab-event-uuid")
-            .and_then(|v| v.to_str().ok()),
-        CodeHostWebhookProvider::Forgejo | CodeHostWebhookProvider::Gitea => headers
-            .get("x-forgejo-delivery")
-            .or_else(|| headers.get("x-gitea-delivery"))
-            .or_else(|| headers.get("x-github-delivery"))
-            .and_then(|v| v.to_str().ok()),
-    };
-
-    if let Some(did) = delivery_id.filter(|s| !s.trim().is_empty()) {
-        let dedupe_key = format!("{}:{}:{did}", provider.slug(), repo.id);
-        if !claim_dedupe_key(state, CODE_HOST_DELIVERY_DEDUPE_PREFIX, &dedupe_key).await {
-            return Ok(Json(json!({
-                "success": true,
-                "message": "Webhook received",
-                "provider": provider.label(),
-                "codeRepositoryId": repo.id.to_string(),
-                "handled": false,
-                "outcome": "duplicate-delivery",
-            })));
-        }
-    }
-
-    let _ = state
-        .store
-        .record_github_webhook(
-            &format!("{}:{event_name}", provider.slug()),
-            payload.clone(),
-        )
-        .await;
-
-    let (handled, outcome) =
-        process_verified_code_host_event(pool, provider, &repo, event_name, &payload).await;
-
+    let outcome = handle_verified_code_host_event(
+        state,
+        VerifiedCodeHostDelivery {
+            provider,
+            code_repository_id: repository_id,
+            event,
+            delivery_id,
+            payload: &payload,
+        },
+    )
+    .await;
     Ok(Json(json!({
         "success": true,
         "message": "Webhook received",
         "provider": provider.label(),
-        "codeRepositoryId": repo.id.to_string(),
-        "handled": handled,
-        "outcome": outcome,
+        "codeRepositoryId": repository_id.to_string(),
+        "handled": outcome.handled,
+        "outcome": outcome.outcome,
     })))
 }
 
-async fn process_verified_code_host_event(
-    pool: &sqlx::PgPool,
-    provider: CodeHostWebhookProvider,
-    repo: &CandidateCodeRepositoryRow,
-    event_name: &str,
-    payload: &Value,
-) -> (bool, String) {
-    match provider {
-        CodeHostWebhookProvider::GitLab => {
-            let kind = payload
-                .get("object_kind")
-                .and_then(Value::as_str)
-                .unwrap_or(event_name);
-            match kind {
-                "merge_request" => {
-                    let attrs = payload.get("object_attributes");
-                    let mr_iid = attrs.and_then(|a| a.get("iid")).and_then(Value::as_i64);
-                    let action = attrs
-                        .and_then(|a| a.get("action"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let state_str = match action {
-                        "merge" => Some("merged"),
-                        "close" => Some("closed"),
-                        "open" | "reopen" | "update" => Some("open"),
-                        _ => None,
-                    };
-                    if let (Some(iid), Some(pr_state)) = (mr_iid, state_str) {
-                        return tracked_pr_state_written(
-                            update_tracked_pr_state(pool, repo.id, iid, pr_state).await,
-                            repo,
-                            format!("merge-request-{action}"),
-                        );
-                    }
-                    (false, "merge-request-ignored".to_string())
-                }
-                "note" => {
-                    let user = payload.get("user");
-                    let login = user
-                        .and_then(|u| u.get("username").or_else(|| u.get("name")))
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    if is_code_host_bot_user(login, user) {
-                        return (false, "bot-comment-ignored".to_string());
-                    }
-                    if !repo.commands_enabled {
-                        return (false, "commands-disabled".to_string());
-                    }
-                    let note_body = payload
-                        .get("object_attributes")
-                        .and_then(|a| a.get("note"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let surface = if payload.get("merge_request").is_some() {
-                        GitHubCommandSurface::PullRequest
-                    } else {
-                        GitHubCommandSurface::Issue
-                    };
-                    if let Some(cmd) =
-                        parse_github_command(note_body, DEFAULT_GITHUB_TRIGGER_LABEL, surface)
-                    {
-                        return command_not_acted_on(provider, repo, &cmd);
-                    }
-                    (false, "note-no-command".to_string())
-                }
-                "pipeline" => {
-                    let status = payload
-                        .get("object_attributes")
-                        .and_then(|a| a.get("status"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("unknown");
-                    // Node records the pipeline's result on the fix's pull request
-                    // (`CodeHostWebhookHandler`); this server does not yet (#14464), and
-                    // says so rather than that it handled it.
-                    (false, format!("pipeline-{status}-not-recorded"))
-                }
-                _ => (false, format!("event-{kind}-ignored")),
-            }
+/// What a verified delivery comes to, read once (`CodeHostWebhookHandler.handleEvent`): a
+/// redelivery is not read again, and one that failed is, as its fence is released. Never
+/// fails.
+async fn handle_verified_code_host_event(
+    state: &CoreDomainState,
+    delivery: VerifiedCodeHostDelivery<'_>,
+) -> GitHubWebhookHandlingResult {
+    let fence = delivery.delivery_id.map(|id| {
+        format!(
+            "{}:{}:{id}",
+            delivery.provider.slug(),
+            delivery.code_repository_id
+        )
+    });
+    if let Some(fence) = fence.as_deref() {
+        if !claim_dedupe_key(state, CODE_HOST_DELIVERY_DEDUPE_PREFIX, fence).await {
+            return GitHubWebhookHandlingResult::not_handled("duplicate-delivery");
         }
-        CodeHostWebhookProvider::Forgejo | CodeHostWebhookProvider::Gitea => match event_name {
-            "pull_request" => {
-                let action = payload.get("action").and_then(Value::as_str).unwrap_or("");
-                let pr_num = payload
-                    .get("number")
-                    .or_else(|| payload.get("pull_request").and_then(|p| p.get("number")))
-                    .and_then(Value::as_i64);
-                let merged = payload
-                    .get("pull_request")
-                    .and_then(|p| p.get("merged"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let pr_state = match action {
-                    "closed" if merged => Some("merged"),
-                    "closed" => Some("closed"),
-                    "opened" | "reopened" | "synchronized" | "synchronize" => Some("open"),
-                    _ => None,
-                };
-                if let (Some(num), Some(st)) = (pr_num, pr_state) {
-                    return tracked_pr_state_written(
-                        update_tracked_pr_state(pool, repo.id, num, st).await,
-                        repo,
-                        format!("pull-request-{action}"),
-                    );
-                }
-                (false, "pull-request-ignored".to_string())
-            }
-            "issue_comment" | "pull_request_comment" => {
-                let sender = payload
-                    .get("comment")
-                    .and_then(|c| c.get("user"))
-                    .or_else(|| payload.get("sender"));
-                let login = sender
-                    .and_then(|u| u.get("login").or_else(|| u.get("username")))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                if is_code_host_bot_user(login, sender) {
-                    return (false, "bot-comment-ignored".to_string());
-                }
-                if !repo.commands_enabled {
-                    return (false, "commands-disabled".to_string());
-                }
-                let comment_body = payload
-                    .get("comment")
-                    .and_then(|c| c.get("body"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let is_pr = payload.get("is_pull").and_then(Value::as_bool) == Some(true)
-                    || payload
-                        .get("issue")
-                        .and_then(|i| i.get("pull_request"))
-                        .is_some_and(|v| !v.is_null());
-                let surface = if is_pr {
-                    GitHubCommandSurface::PullRequest
-                } else {
-                    GitHubCommandSurface::Issue
-                };
-                if let Some(cmd) =
-                    parse_github_command(comment_body, DEFAULT_GITHUB_TRIGGER_LABEL, surface)
-                {
-                    return command_not_acted_on(provider, repo, &cmd);
-                }
-                (false, "comment-no-command".to_string())
-            }
-            other => (false, format!("event-{other}-ignored")),
-        },
     }
-}
-
-/// A command asked of OneUptime in a GitLab, Forgejo or Gitea comment: Node starts the work
-/// and answers in the conversation (`CodeHostWebhookHandler`); this server does not act on
-/// one yet (#14464), so it never says it handled it - it says so, and logs it for whoever
-/// runs it.
-fn command_not_acted_on(
-    provider: CodeHostWebhookProvider,
-    repo: &CandidateCodeRepositoryRow,
-    command: &ParsedGitHubCommand,
-) -> (bool, String) {
-    tracing::warn!(
-        code_repository_id = %repo.id,
-        "A {} comment asked OneUptime to {:?}; this server does not act on commands in {} comments yet (#14464), so nothing was started.",
-        provider.label(),
-        command.command_type,
-        provider.label(),
-    );
-    (false, "command-not-acted-on".to_string())
-}
-
-/// A pull (or merge) request's new state, handled only once it is written on a fix pull
-/// request OneUptime tracks (as Node's `recordFixPullRequestEvent`); one it does not track
-/// is not handled.
-fn tracked_pr_state_written(
-    written: Result<u64, sqlx::Error>,
-    repo: &CandidateCodeRepositoryRow,
-    outcome: String,
-) -> (bool, String) {
-    match written {
-        Ok(0) => (false, "pull-request-not-tracked".to_string()),
-        Ok(_) => (true, outcome),
+    let _ = state
+        .store
+        .record_github_webhook(
+            &format!("{}:{}", delivery.provider.slug(), delivery.event),
+            delivery.payload.clone(),
+        )
+        .await;
+    let Some(code) = state.code_webhooks.as_ref() else {
+        return GitHubWebhookHandlingResult::not_handled("code-not-served");
+    };
+    match code.handle_code_host_event(delivery).await {
+        Ok(outcome) => outcome,
         Err(error) => {
             tracing::error!(
-                code_repository_id = %repo.id,
-                "Could not record a pull request's state from its webhook: {error}"
+                code_repository_id = %delivery.code_repository_id,
+                "Failed to handle {} webhook ({}): {error}",
+                delivery.provider.label(),
+                delivery.delivery_id.unwrap_or("no-delivery-id")
             );
-            (false, "error".to_string())
+            if let Some(fence) = fence.as_deref() {
+                release_dedupe_key(state, CODE_HOST_DELIVERY_DEDUPE_PREFIX, fence).await;
+            }
+            GitHubWebhookHandlingResult::not_handled("error")
         }
     }
-}
-
-async fn update_tracked_pr_state(
-    pool: &sqlx::PgPool,
-    code_repository_id: Uuid,
-    pr_number: i64,
-    pr_state: &str,
-) -> Result<u64, sqlx::Error> {
-    let res = sqlx::query(
-        r#"UPDATE "AIAgentTaskPullRequest"
-           SET "pullRequestState" = $1,
-               "updatedAt" = NOW()
-           WHERE "codeRepositoryId" = $2
-             AND "pullRequestNumber" = $3
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(pr_state)
-    .bind(code_repository_id)
-    .bind(pr_number as i32)
-    .execute(pool)
-    .await?;
-    Ok(res.rows_affected())
 }
 
 // ============================================================================
@@ -3349,109 +2304,6 @@ impl GitHubClient for LiveGitHubClient {
             .await?;
         Ok(extract_repos_from_payload_array(&items))
     }
-
-    async fn check_collaborator_write_permission(
-        &self,
-        installation_id: &str,
-        owner: &str,
-        repo: &str,
-        username: &str,
-    ) -> Result<bool, DomainError> {
-        let token = self.mint_installation_token(installation_id).await?;
-        let url = format!(
-            "{}/repos/{}/{}/collaborators/{}/permission",
-            self.api_base,
-            encode_uri_component(owner),
-            encode_uri_component(repo),
-            encode_uri_component(username)
-        );
-        let resp = self
-            .http_client()?
-            .get(&url)
-            .bearer_auth(&token)
-            .header("Accept", "application/vnd.github+json")
-            .send()
-            .await
-            .map_err(|e| DomainError::Internal(format!("GitHub permission lookup failed: {e}")))?;
-        let body: Value = resp.json().await.unwrap_or(Value::Null);
-        let perm = body
-            .get("permission")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        Ok(matches!(perm, "admin" | "maintain" | "write"))
-    }
-
-    async fn create_issue_comment(
-        &self,
-        installation_id: &str,
-        owner: &str,
-        repo: &str,
-        issue_number: u64,
-        body: &str,
-    ) -> Result<(), DomainError> {
-        let token = self.mint_installation_token(installation_id).await?;
-        let url = format!(
-            "{}/repos/{}/{}/issues/{issue_number}/comments",
-            self.api_base,
-            encode_uri_component(owner),
-            encode_uri_component(repo),
-        );
-        let resp = self
-            .http_client()?
-            .post(&url)
-            .bearer_auth(&token)
-            .header("Accept", "application/vnd.github+json")
-            .json(&json!({ "body": body }))
-            .send()
-            .await
-            .map_err(|err| {
-                DomainError::Internal(format!("GitHub comment request failed: {err}"))
-            })?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            return Err(DomainError::Internal(format!(
-                "GitHub create_issue_comment failed with HTTP {status}: {text}"
-            )));
-        }
-        Ok(())
-    }
-
-    async fn add_comment_reaction(
-        &self,
-        installation_id: &str,
-        owner: &str,
-        repo: &str,
-        comment_id: u64,
-        reaction: &str,
-    ) -> Result<(), DomainError> {
-        let token = self.mint_installation_token(installation_id).await?;
-        let url = format!(
-            "{}/repos/{}/{}/issues/comments/{comment_id}/reactions",
-            self.api_base,
-            encode_uri_component(owner),
-            encode_uri_component(repo),
-        );
-        let resp = self
-            .http_client()?
-            .post(&url)
-            .bearer_auth(&token)
-            .header("Accept", "application/vnd.github+json")
-            .json(&json!({ "content": reaction }))
-            .send()
-            .await
-            .map_err(|err| {
-                DomainError::Internal(format!("GitHub reaction request failed: {err}"))
-            })?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            return Err(DomainError::Internal(format!(
-                "GitHub add_comment_reaction failed with HTTP {status}: {text}"
-            )));
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -3459,98 +2311,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn command_parser_ignores_quotes_fenced_blocks_and_inline_code_and_parses_verbs() {
-        // Ignored inside blockquote, fenced code block (including nested), inline code, and partial words.
-        assert_eq!(
-            parse_github_command(
-                "> @oneuptime fix this",
-                "oneuptime",
-                GitHubCommandSurface::Issue
-            ),
-            None
-        );
-        assert_eq!(
-            parse_github_command(
-                "````md\n```\n@oneuptime fix this\n```\n@oneuptime still inside\n````",
-                "oneuptime",
-                GitHubCommandSurface::Issue
-            ),
-            None
-        );
-        assert_eq!(
-            parse_github_command(
-                "Use `@oneuptime fix` to trigger it",
-                "oneuptime",
-                GitHubCommandSurface::Issue
-            ),
-            None
-        );
-        assert_eq!(
-            parse_github_command(
-                "Ask @oneuptime-staging or support@oneuptime.com",
-                "oneuptime",
-                GitHubCommandSurface::Issue
-            ),
-            None
-        );
-
-        // Explicit verb + preserved inline code in instruction!
-        assert_eq!(
-            parse_github_command(
-                "@oneuptime revise this to use `Vec<u8>` instead",
-                "oneuptime",
-                GitHubCommandSurface::PullRequest
-            ),
-            Some(ParsedGitHubCommand {
-                command_type: GitHubCommandType::Revise,
-                instruction: "this to use `Vec<u8>` instead".to_string(),
-            })
-        );
-
-        // Surface defaults for free-form mention.
-        assert_eq!(
-            parse_github_command(
-                "@OneUptime the retry loop leaks handles",
-                "oneuptime",
-                GitHubCommandSurface::PullRequest
-            ),
-            Some(ParsedGitHubCommand {
-                command_type: GitHubCommandType::Revise,
-                instruction: "the retry loop leaks handles".to_string(),
-            })
-        );
-        assert_eq!(
-            parse_github_command(
-                "@oneuptime add retries to the queue",
-                "oneuptime",
-                GitHubCommandSurface::Issue
-            ),
-            Some(ParsedGitHubCommand {
-                command_type: GitHubCommandType::Implement,
-                instruction: "add retries to the queue".to_string(),
-            })
-        );
-
-        // Empty mention -> Help.
-        assert_eq!(
-            parse_github_command("@oneuptime", "oneuptime", GitHubCommandSurface::Issue),
-            Some(ParsedGitHubCommand {
-                command_type: GitHubCommandType::Help,
-                instruction: String::new(),
-            })
-        );
-    }
-
-    #[test]
-    fn oauth_token_generation_and_slugify_match_node() {
+    fn an_oauth_token_is_well_formed() {
         let tok = generate_oauth_token();
         assert!(is_well_formed_token(&tok));
         assert!(!is_well_formed_token("short"));
-        assert_eq!(slugify_github_app_name("OneUptime Test"), "oneuptime-test");
-        assert_eq!(
-            slugify_github_app_name("  OneUptime--Prod! "),
-            "oneuptime-prod"
-        );
     }
 
     #[test]
