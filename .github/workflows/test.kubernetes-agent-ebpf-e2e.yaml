@@ -50,12 +50,18 @@ on:
 permissions:
   contents: read
 
-# Supersede in-flight runs for the same branch/PR: only the newest commit needs
-# CI. It is also the group cancel-closed-pr-runs.yml joins to stop a pull
+# A pull request's newer commit supersedes its run in flight: only the newest
+# commit needs CI. A run on main finishes instead. This workflow runs on every
+# push to main that touches its paths, and main takes a merge every few
+# minutes, so cancelling there left main with no result: each push's run was
+# cancelled by the next one's. A push that lands while a run is in flight
+# waits as the one pending run, and a later push replaces it, so the newest
+# commit is always the next one tested (as in test-release.yaml).
+# The group is also the one cancel-closed-pr-runs.yml joins to stop a pull
 # request's run when the pull request closes.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   e2e:

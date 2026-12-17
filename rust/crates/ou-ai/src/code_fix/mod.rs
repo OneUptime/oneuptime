@@ -7,6 +7,12 @@
 //!   with each answer (`CodeFixAgentCompletion`).
 //! - [`pull_request_opener`]: a fix's pull request, opened by OneUptime on the repository's
 //!   host (`CodeFixPullRequestOpener`).
+//! - [`code_host_run_reply`]: how a run started from a comment on GitLab, Forgejo or Gitea
+//!   answers its conversation when it ends.
+//! - [`fix_pull_request_read`]: what was read of one of its pull requests on its host,
+//!   written to its row with what follows from it (`FixPullRequestRead`).
+//! - [`github_deliveries`]: whether GitHub's webhooks reach this server
+//!   (`GitHubPullRequestDeliveries`, `GitHubCheckSuiteDeliveries`).
 //! - [`github_review`]: an AI review posted on the run's own pull request
 //!   (`AIAgentGitHubAPI`'s `post-github-review`).
 //! - [`github_run_reply`]: how a run started from GitHub answers its thread when it ends
@@ -17,10 +23,15 @@
 //!   once (`CodeFixPullRequestRecord`).
 //! - [`pull_request_sync`]: AI pull requests followed on their hosts until they are merged or
 //!   closed (`AIAgent:SyncPullRequestStates`, `FixPullRequestRead`).
+//! - `task_number`: the number a code task is cited by
+//!   (`ProjectService.incrementAndGetAIRunCounter`).
 //! - [`runner_token`]: what a Runner is handed to work in a repository, and with which
 //!   token (`CodeHostRunnerToken`, and `AIAgentDataAPI.getGitHubRunnerTokenScope`).
 
 pub mod agent_completion;
+pub mod code_host_run_reply;
+pub mod fix_pull_request_read;
+pub mod github_deliveries;
 pub mod github_review;
 pub mod github_run_outcome_sweep;
 pub mod github_run_reply;
@@ -28,4 +39,5 @@ pub mod pull_request_opener;
 pub mod pull_request_record;
 pub mod pull_request_sync;
 pub mod runner_token;
+pub(crate) mod task_number;
 pub mod types;
