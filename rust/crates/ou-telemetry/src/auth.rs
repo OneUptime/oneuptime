@@ -2,6 +2,7 @@
 //! key-policy, origin-allowlist, per-key RPM, queue shedding, ingestion budget
 //! hierarchy, `/otlp/v1/validate`, and `TelemetryIngestionDisabled` gate.
 
+use crate::ingest_attribution::BatchAttribution;
 use crate::key_rate_limit::check_key_rate;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
@@ -987,6 +988,42 @@ pub struct BudgetLimits {
     pub rate_bytes_per_sec: Option<u64>,
 }
 
+/// A scope a batch was counted in, as the day counters spell it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChargedScope {
+    /// `project` or `ingestion-key`.
+    pub scope: &'static str,
+    /// The project's or the key's id.
+    pub scope_id: String,
+    /// The signal's slug, or the one of the total across every signal.
+    pub signal_slug: String,
+    /// Its warning line, when it has a daily budget.
+    pub warning_bytes: Option<u64>,
+}
+
+/// What the gate counted a batch at as it arrived, and where: settled to
+/// what the batch stored once its rows are ([`IngestionBudgetGate::settle_charge`],
+/// Node's `TelemetryIngestionBudgetCharge`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BudgetCharge {
+    /// The budget day it counted in.
+    pub day_id: String,
+    /// The size it counted.
+    pub counted_bytes: u64,
+    /// Every scope it counted in.
+    pub scopes: Vec<ChargedScope>,
+}
+
+/// The size a batch arrived at, decompressed, and what the gate counted it
+/// as: nothing when none of its project's budgets is set.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BatchCount {
+    /// Its size.
+    pub bytes: u64,
+    /// What was counted, if anything.
+    pub charge: Option<BudgetCharge>,
+}
+
 /// Async ingestion budget gate (step 12, after body read).
 #[async_trait]
 pub trait IngestionBudgetGate: Send + Sync {
@@ -994,13 +1031,55 @@ pub trait IngestionBudgetGate: Send + Sync {
     /// 1. Project total across all signals
     /// 2. Project per-signal
     /// 3. Ingestion key per-signal
+    ///
+    /// What it counted, or none when no budget is in force.
     async fn admit(
         &self,
         project_id: &str,
         ingestion_key_id: &str,
         signal: BudgetSignal,
         bytes: u64,
-    ) -> Result<(), BudgetRefusal>;
+    ) -> Result<Option<BudgetCharge>, BudgetRefusal>;
+
+    /// [`IngestionBudgetGate::admit`] for a sender that cannot be answered -
+    /// an MQTT client, a cloud's stream, OneUptime's own collectors: over a
+    /// used-up daily budget its batch is dropped, and no per-second rate
+    /// applies, since a burst over one would only be lost (Node's
+    /// `TelemetryIngestionBudgetAdmissionMode.Drop`).
+    async fn admit_or_drop(
+        &self,
+        project_id: &str,
+        ingestion_key_id: &str,
+        signal: BudgetSignal,
+        bytes: u64,
+    ) -> Result<Option<BudgetCharge>, BudgetRefusal> {
+        match self
+            .admit(project_id, ingestion_key_id, signal, bytes)
+            .await
+        {
+            Err(refusal) if refusal.kind == BudgetRefusalKind::RateLimited => Ok(None),
+            decided => decided,
+        }
+    }
+
+    /// Settles what a batch was counted at to the bytes it stored: none when
+    /// it could not be stored, and its sender will send it again.
+    async fn settle_charge(&self, _charge: &BudgetCharge, _stored_bytes: u64) {}
+
+    /// How a batch of `project_id`'s `signal` is attributed to the teams,
+    /// labels and usage of its resources, or none when nothing of the
+    /// project asks for it.
+    async fn attribute(
+        &self,
+        _project_id: &str,
+        _signal: BudgetSignal,
+        _count: &BatchCount,
+    ) -> Option<BatchAttribution> {
+        None
+    }
+
+    /// Counts an attributed batch, once its rows are stored.
+    async fn settle_attribution(&self, _attribution: &BatchAttribution) {}
 }
 
 /// The three budget tiers `InMemoryBudgetGate` checks, in order.
@@ -1194,7 +1273,7 @@ impl IngestionBudgetGate for InMemoryBudgetGate {
         ingestion_key_id: &str,
         signal: BudgetSignal,
         bytes: u64,
-    ) -> Result<(), BudgetRefusal> {
+    ) -> Result<Option<BudgetCharge>, BudgetRefusal> {
         let now = Utc::now();
         let proj_total = self
             .project_total_limits
@@ -1252,7 +1331,8 @@ impl IngestionBudgetGate for InMemoryBudgetGate {
         Self::record_usage(&mut usage, &total_key, bytes, now);
         Self::record_usage(&mut usage, &proj_sig_key, bytes, now);
         Self::record_usage(&mut usage, &key_sig_key, bytes, now);
-        Ok(())
+        // Kept as it arrived: a gate in memory settles nothing.
+        Ok(None)
     }
 }
 
@@ -1263,6 +1343,15 @@ pub struct AuthorizedIngest {
     pub policy: TelemetryIngestionKeyPolicy,
     /// Resolved client origin (for public keys).
     pub resolved_client_origin: Option<String>,
+    /// What step 12 counted the batch at, once its body is read.
+    pub counted: BatchCount,
+}
+
+impl AuthorizedIngest {
+    /// The same request, its batch counted at `counted`.
+    pub fn counted(self, counted: BatchCount) -> Self {
+        Self { counted, ..self }
+    }
 }
 
 /// The field a refusal's words are answered in.
@@ -1640,17 +1729,19 @@ pub async fn authorize_before_body(
     Ok(AuthorizedIngest {
         policy,
         resolved_client_origin,
+        counted: BatchCount::default(),
     })
 }
 
-/// Runs step 12 (ingestion budget hierarchy) AFTER step 11 (body read & decompression).
+/// Runs step 12 (ingestion budget hierarchy) AFTER step 11 (body read & decompression):
+/// what the batch was counted at.
 pub async fn authorize_budget_after_body(
     authorized: &AuthorizedIngest,
     signal: BudgetSignal,
     body_bytes: u64,
     budget_gate: &dyn IngestionBudgetGate,
-) -> Result<(), AuthRefusal> {
-    budget_gate
+) -> Result<BatchCount, AuthRefusal> {
+    let charge = budget_gate
         .admit(
             &authorized.policy.project_id,
             &authorized.policy.ingestion_key_id,
@@ -1658,7 +1749,11 @@ pub async fn authorize_budget_after_body(
             body_bytes,
         )
         .await
-        .map_err(AuthRefusal::from_budget)
+        .map_err(AuthRefusal::from_budget)?;
+    Ok(BatchCount {
+        bytes: body_bytes,
+        charge,
+    })
 }
 
 /// Response payload for `GET /otlp/v1/validate`.

@@ -1,18 +1,15 @@
 //! Built-in `rustls` + `aws-lc-rs` TLS termination, Post-Quantum hybrid key exchange,
 //! primary-host own-cert validation & 60s hot-reload, dynamic SNI resolution,
-//! built-in ACME v2 (RFC 8555) HTTP-01 / DNS-01 client, PROXY protocol v1/v2 parser,
-//! and ingress listener topology (`#13756`).
+//! the ACME server's settings and the HTTP-01 challenges it is answered with, PROXY protocol
+//! v1/v2 parser, and ingress listener topology (`#13756`).
 
-use async_trait::async_trait;
 use aws_lc_rs::agreement::{self, EphemeralPrivateKey, UnparsedPublicKey};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
-use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as BASE64_URL};
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Timelike, Utc};
-use hmac::{Hmac, Mac};
 use moka::sync::Cache as SyncCache;
-use ou_cache::DistributedLock;
 use ou_http_kit::{encode_cluster_key_header_value, trusting_process_roots, CLUSTER_KEY_HEADER};
 use parking_lot::RwLock;
 use rustls::crypto::aws_lc_rs::{self as rustls_aws_lc, kx_group as aws_kx};
@@ -25,7 +22,7 @@ use rustls::{NamedGroup, PeerMisbehaved, ProtocolVersion, ServerConfig, ServerCo
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -72,14 +69,6 @@ pub const GRACEFUL_SHUTDOWN_CEILING: Duration = Duration::from_secs(10);
 
 /// Default ACME v2 directory URL (Let's Encrypt production).
 pub const DEFAULT_ACME_DIRECTORY_URL: &str = "https://acme-v02.api.letsencrypt.org/directory";
-
-/// Per-domain on-demand ACME order cooldown window (`15m`).
-pub const ACME_ON_DEMAND_WINDOW: Duration = Duration::from_secs(900);
-
-/// Let's Encrypt sliding window order budget: 300 orders per 3 hours.
-pub const LETS_ENCRYPT_ORDER_BUDGET: usize = 300;
-/// Let's Encrypt sliding window duration (`3h`).
-pub const LETS_ENCRYPT_ORDER_WINDOW: Duration = Duration::from_secs(3 * 3600);
 
 /// Default ingress listener ports.
 pub const DEFAULT_HTTP_PORT: u16 = 7849;
@@ -2196,30 +2185,38 @@ impl Default for AcmeConfig {
 }
 
 impl AcmeConfig {
-    /// Validates that the directory URL is HTTPS-only and EAB credentials are not half-configured.
+    /// The directory's URL, or what to change (Node's `AcmeServer.read`): one that is no URL or
+    /// not https://, or only one half of the external account binding set. An order would only
+    /// fail, later and in other words.
     pub fn validate(&self) -> Result<Url, TlsError> {
-        let parsed = Url::parse(self.directory_url.trim())
-            .map_err(failed("invalid ACME_DIRECTORY_URL", TlsError::Acme))?;
-        if parsed.scheme() != "https" || parsed.host_str().is_none() {
-            return Err(TlsError::Acme(
-                "ACME_DIRECTORY_URL must use https:// with a valid host".to_string(),
-            ));
+        let configured = self.directory_url.trim();
+        let parsed = Url::parse(configured)
+            .ok()
+            .filter(|url| url.host_str().is_some())
+            .ok_or_else(|| {
+                TlsError::Acme(format!(
+                    "ACME_DIRECTORY_URL is \"{configured}\", which is not a URL. Set it to the directory URL of your ACME server, such as https://ca.example.internal/acme/acme/directory, or leave it empty to order from Let's Encrypt."
+                ))
+            })?;
+        if parsed.scheme() != "https" {
+            return Err(TlsError::Acme(format!(
+                "ACME_DIRECTORY_URL is \"{configured}\": an ACME server is asked over HTTPS alone. Set it to its https:// directory URL."
+            )));
         }
-        let has_kid = self
-            .eab_kid
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty());
-        let has_hmac = self
-            .eab_hmac_key
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty());
-        if has_kid != has_hmac {
-            return Err(TlsError::Acme(
-                "ACME_EAB_KID and ACME_EAB_HMAC_KEY must either both be set or both be empty"
-                    .to_string(),
-            ));
+        let is_set = |value: &Option<String>| {
+            value
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty())
+        };
+        match (is_set(&self.eab_kid), is_set(&self.eab_hmac_key)) {
+            (true, false) => Err(TlsError::Acme(
+                "ACME_EAB_KID is set, and ACME_EAB_HMAC_KEY is empty: set the external account binding's HMAC key too, as your ACME server gives it, or clear ACME_EAB_KID.".to_string(),
+            )),
+            (false, true) => Err(TlsError::Acme(
+                "ACME_EAB_HMAC_KEY is set, and ACME_EAB_KID is empty: set the external account binding's key ID too, as your ACME server gives it, or clear ACME_EAB_HMAC_KEY.".to_string(),
+            )),
+            _ => Ok(parsed),
         }
-        Ok(parsed)
     }
 
     /// Returns `true` iff the Let's Encrypt 300/3h order budget applies (`*.api.letsencrypt.org`).
@@ -2258,566 +2255,6 @@ impl AcmeChallengeStore {
     /// Removes `token` after verification completes.
     pub fn remove(&self, token: &str) {
         self.tokens.write().remove(token);
-    }
-}
-
-/// DNS-01 `_acme-challenge.<HOST>` TXT record lifecycle provider trait.
-#[async_trait]
-pub trait Dns01Provider: Send + Sync + fmt::Debug {
-    /// Creates the `_acme-challenge.<domain>` TXT record with `txt_value` and returns a record ID.
-    async fn create_txt_record(&self, domain: &str, txt_value: &str) -> Result<String, TlsError>;
-    /// Verifies that the TXT record is visible.
-    async fn verify_txt_record(&self, domain: &str, txt_value: &str) -> Result<bool, TlsError>;
-    /// Deletes the TXT record created earlier.
-    async fn delete_txt_record(&self, domain: &str, record_id: &str) -> Result<(), TlsError>;
-}
-
-/// Builds the RFC 8555 DNS-01 TXT record name (`_acme-challenge.<host>`).
-pub fn acme_dns01_record_name(domain: &str) -> String {
-    let clean = normalize_hostname(domain)
-        .trim_start_matches("*.")
-        .trim_end_matches('.')
-        .to_string();
-    format!("_acme-challenge.{clean}")
-}
-
-/// Computes the base64url(SHA-256(key_authorization)) DNS-01 TXT record value.
-pub fn acme_dns01_txt_value(key_authorization: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(key_authorization.as_bytes());
-    BASE64_URL.encode(hasher.finalize())
-}
-
-/// Cloudflare DNS-01 TXT record provider (`ACME_DNS_PROVIDER=cloudflare`).
-#[derive(Debug, Clone)]
-pub struct CloudflareDns01Provider {
-    api_base: String,
-    zone_id: String,
-    api_token: String,
-    client: reqwest::Client,
-}
-
-impl CloudflareDns01Provider {
-    /// Creates a Cloudflare DNS-01 provider targeting `zone_id` (defaults to `https://api.cloudflare.com/client/v4`).
-    pub fn new(
-        zone_id: impl Into<String>,
-        api_token: impl Into<String>,
-        api_base: Option<String>,
-    ) -> Result<Self, TlsError> {
-        let client = trusting_process_roots(reqwest::Client::builder())
-            .timeout(Duration::from_secs(15))
-            .build()
-            .map_err(failed("HTTP client setup failed", TlsError::Acme))?;
-        Ok(Self {
-            api_base: api_base
-                .unwrap_or_else(|| "https://api.cloudflare.com/client/v4".to_string()),
-            zone_id: zone_id.into(),
-            api_token: api_token.into(),
-            client,
-        })
-    }
-}
-
-#[async_trait]
-impl Dns01Provider for CloudflareDns01Provider {
-    async fn create_txt_record(&self, domain: &str, txt_value: &str) -> Result<String, TlsError> {
-        let name = acme_dns01_record_name(domain);
-        let url = format!("{}/zones/{}/dns_records", self.api_base, self.zone_id);
-        let resp = self
-            .client
-            .post(&url)
-            .bearer_auth(&self.api_token)
-            .json(&serde_json::json!({
-                "type": "TXT",
-                "name": name,
-                "content": txt_value,
-                "ttl": 120
-            }))
-            .send()
-            .await
-            .map_err(failed("Cloudflare create TXT failed", TlsError::Acme))?;
-        if !resp.status().is_success() {
-            return Err(TlsError::Acme(format!(
-                "Cloudflare create TXT HTTP {}",
-                resp.status().as_u16()
-            )));
-        }
-        let body: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(failed("Cloudflare response JSON error", TlsError::Acme))?;
-        let id = body["result"]["id"]
-            .as_str()
-            .ok_or_else(|| TlsError::Acme("Cloudflare response missing result.id".to_string()))?;
-        Ok(id.to_string())
-    }
-
-    async fn verify_txt_record(&self, domain: &str, txt_value: &str) -> Result<bool, TlsError> {
-        let name = acme_dns01_record_name(domain);
-        let url = format!(
-            "{}/zones/{}/dns_records?type=TXT&name={}",
-            self.api_base, self.zone_id, name
-        );
-        let resp = self
-            .client
-            .get(&url)
-            .bearer_auth(&self.api_token)
-            .send()
-            .await
-            .map_err(failed("Cloudflare verify TXT failed", TlsError::Acme))?;
-        if !resp.status().is_success() {
-            return Ok(false);
-        }
-        let body: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(failed("Cloudflare verify JSON error", TlsError::Acme))?;
-        let found = body["result"]
-            .as_array()
-            .is_some_and(|arr| arr.iter().any(|r| r["content"].as_str() == Some(txt_value)));
-        Ok(found)
-    }
-
-    async fn delete_txt_record(&self, _domain: &str, record_id: &str) -> Result<(), TlsError> {
-        let url = format!(
-            "{}/zones/{}/dns_records/{}",
-            self.api_base, self.zone_id, record_id
-        );
-        let resp = self
-            .client
-            .delete(&url)
-            .bearer_auth(&self.api_token)
-            .send()
-            .await
-            .map_err(failed("Cloudflare delete TXT failed", TlsError::Acme))?;
-        if !resp.status().is_success() {
-            return Err(TlsError::Acme(format!(
-                "Cloudflare delete TXT HTTP {}",
-                resp.status().as_u16()
-            )));
-        }
-        Ok(())
-    }
-}
-
-/// AWS Route53 DNS-01 TXT record provider (`ACME_DNS_PROVIDER=route53`).
-#[derive(Debug, Clone)]
-pub struct Route53Dns01Provider {
-    endpoint_base: String,
-    hosted_zone_id: String,
-    access_key_id: String,
-    secret_access_key: String,
-    client: reqwest::Client,
-}
-
-impl Route53Dns01Provider {
-    /// Creates a Route53 DNS-01 provider for `hosted_zone_id`.
-    pub fn new(
-        hosted_zone_id: impl Into<String>,
-        access_key_id: impl Into<String>,
-        secret_access_key: impl Into<String>,
-        endpoint_base: Option<String>,
-    ) -> Result<Self, TlsError> {
-        let client = trusting_process_roots(reqwest::Client::builder())
-            .timeout(Duration::from_secs(15))
-            .build()
-            .map_err(failed("HTTP client setup failed", TlsError::Acme))?;
-        Ok(Self {
-            endpoint_base: endpoint_base
-                .unwrap_or_else(|| "https://route53.amazonaws.com".to_string()),
-            hosted_zone_id: hosted_zone_id.into(),
-            access_key_id: access_key_id.into(),
-            secret_access_key: secret_access_key.into(),
-            client,
-        })
-    }
-
-    fn build_change_batch_xml(&self, action: &str, fqdn: &str, txt_value: &str) -> String {
-        format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?><ChangeResourceRecordSetsRequest xmlns="https://route53.amazonaws.com/doc/2013-04-01/"><ChangeBatch><Changes><Change><Action>{action}</Action><ResourceRecordSet><Name>{fqdn}.</Name><Type>TXT</Type><TTL>60</TTL><ResourceRecords><ResourceRecord><Value>"{txt_value}"</Value></ResourceRecord></ResourceRecords></ResourceRecordSet></Change></Changes></ChangeBatch></ChangeResourceRecordSetsRequest>"#
-        )
-    }
-
-    fn sign_sigv4(
-        &self,
-        method: &str,
-        url_str: &str,
-        payload: &str,
-        now: DateTime<Utc>,
-    ) -> Result<(String, String), TlsError> {
-        let parsed =
-            Url::parse(url_str).map_err(failed("invalid Route53 request URL", TlsError::Acme))?;
-        let host = parsed
-            .host_str()
-            .ok_or_else(|| TlsError::Acme("Route53 URL missing host".to_string()))?;
-        let host_header = match parsed.port() {
-            Some(p) => format!("{host}:{p}"),
-            None => host.to_string(),
-        };
-        let canonical_uri = parsed.path();
-        let mut query_pairs: Vec<(String, String)> = parsed
-            .query_pairs()
-            .map(|(k, v)| (k.into_owned(), v.into_owned()))
-            .collect();
-        query_pairs.sort();
-        let canonical_query = query_pairs
-            .iter()
-            .map(|(k, v)| {
-                format!(
-                    "{}={}",
-                    percent_encoding::utf8_percent_encode(k, percent_encoding::NON_ALPHANUMERIC),
-                    percent_encoding::utf8_percent_encode(v, percent_encoding::NON_ALPHANUMERIC),
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("&");
-
-        let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
-        let date_stamp = now.format("%Y%m%d").to_string();
-        let payload_hash = hex::encode(Sha256::digest(payload.as_bytes()));
-        let canonical_headers = format!("host:{host_header}\nx-amz-date:{amz_date}\n");
-        let signed_headers = "host;x-amz-date";
-        let canonical_request = format!(
-            "{method}\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
-        );
-        let credential_scope = format!("{date_stamp}/us-east-1/route53/aws4_request");
-        let string_to_sign = format!(
-            "AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n{}",
-            hex::encode(Sha256::digest(canonical_request.as_bytes()))
-        );
-
-        let hmac_sha256 = |key: &[u8], data: &[u8]| -> Result<Vec<u8>, TlsError> {
-            let mut mac = Hmac::<Sha256>::new_from_slice(key)
-                .map_err(failed("Route53 SigV4 HMAC init failed", TlsError::Acme))?;
-            mac.update(data);
-            Ok(mac.finalize().into_bytes().to_vec())
-        };
-        let k_secret = format!("AWS4{}", self.secret_access_key);
-        let k_date = hmac_sha256(k_secret.as_bytes(), date_stamp.as_bytes())?;
-        let k_region = hmac_sha256(&k_date, b"us-east-1")?;
-        let k_service = hmac_sha256(&k_region, b"route53")?;
-        let k_signing = hmac_sha256(&k_service, b"aws4_request")?;
-        let signature = hex::encode(hmac_sha256(&k_signing, string_to_sign.as_bytes())?);
-
-        let auth_header = format!(
-            "AWS4-HMAC-SHA256 Credential={}/{credential_scope}, SignedHeaders={signed_headers}, Signature={signature}",
-            self.access_key_id
-        );
-        Ok((amz_date, auth_header))
-    }
-}
-
-#[async_trait]
-impl Dns01Provider for Route53Dns01Provider {
-    async fn create_txt_record(&self, domain: &str, txt_value: &str) -> Result<String, TlsError> {
-        let name = acme_dns01_record_name(domain);
-        let xml = self.build_change_batch_xml("UPSERT", &name, txt_value);
-        let url = format!(
-            "{}/2013-04-01/hostedzone/{}/rrset/",
-            self.endpoint_base, self.hosted_zone_id
-        );
-        let (amz_date, auth) = self.sign_sigv4("POST", &url, &xml, Utc::now())?;
-        let resp = self
-            .client
-            .post(&url)
-            .header(http::header::CONTENT_TYPE, "application/xml")
-            .header("x-amz-date", amz_date)
-            .header(http::header::AUTHORIZATION, auth)
-            .body(xml)
-            .send()
-            .await
-            .map_err(failed("Route53 UPSERT TXT failed", TlsError::Acme))?;
-        if !resp.status().is_success() {
-            return Err(TlsError::Acme(format!(
-                "Route53 UPSERT TXT HTTP {}",
-                resp.status().as_u16()
-            )));
-        }
-        Ok(txt_value.to_string())
-    }
-
-    async fn verify_txt_record(&self, domain: &str, txt_value: &str) -> Result<bool, TlsError> {
-        let name = acme_dns01_record_name(domain);
-        let url = format!(
-            "{}/2013-04-01/hostedzone/{}/rrset?name={name}.&type=TXT",
-            self.endpoint_base, self.hosted_zone_id
-        );
-        let (amz_date, auth) = self.sign_sigv4("GET", &url, "", Utc::now())?;
-        let resp = self
-            .client
-            .get(&url)
-            .header("x-amz-date", amz_date)
-            .header(http::header::AUTHORIZATION, auth)
-            .send()
-            .await
-            .map_err(failed("Route53 list TXT failed", TlsError::Acme))?;
-        if !resp.status().is_success() {
-            return Ok(false);
-        }
-        let body = resp
-            .text()
-            .await
-            .map_err(failed("Route53 body read error", TlsError::Acme))?;
-        Ok(body.contains(&format!("\"{txt_value}\"")))
-    }
-
-    async fn delete_txt_record(&self, domain: &str, record_id: &str) -> Result<(), TlsError> {
-        let name = acme_dns01_record_name(domain);
-        let xml = self.build_change_batch_xml("DELETE", &name, record_id);
-        let url = format!(
-            "{}/2013-04-01/hostedzone/{}/rrset/",
-            self.endpoint_base, self.hosted_zone_id
-        );
-        let (amz_date, auth) = self.sign_sigv4("POST", &url, &xml, Utc::now())?;
-        let resp = self
-            .client
-            .post(&url)
-            .header(http::header::CONTENT_TYPE, "application/xml")
-            .header("x-amz-date", amz_date)
-            .header(http::header::AUTHORIZATION, auth)
-            .body(xml)
-            .send()
-            .await
-            .map_err(failed("Route53 DELETE TXT failed", TlsError::Acme))?;
-        if !resp.status().is_success() {
-            return Err(TlsError::Acme(format!(
-                "Route53 DELETE TXT HTTP {}",
-                resp.status().as_u16()
-            )));
-        }
-        Ok(())
-    }
-}
-
-/// Outcome of requesting an on-demand ACME certificate order.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AcmeOrderDecision {
-    /// Order permitted and acquired the non-blocking domain lock.
-    Proceed,
-    /// Another worker already holds the per-domain order lock.
-    LockedByPeer,
-    /// Domain was already ordered within the 15-minute on-demand cooldown window.
-    InCooldownWindow,
-    /// Let's Encrypt 300 orders / 3 hours budget exhausted.
-    BudgetExhausted,
-}
-
-/// Built-in ACME v2 (RFC 8555) client with non-blocking per-domain locking,
-/// 15-minute on-demand cooldown, optional EAB, HTTP-01 challenge store, DNS-01 provider,
-/// and Let's Encrypt-only 300/3h sliding budget.
-pub struct AcmeClient {
-    config: AcmeConfig,
-    challenges: AcmeChallengeStore,
-    dns_provider: Option<Arc<dyn Dns01Provider>>,
-    lock: Arc<dyn DistributedLock>,
-    domain_attempts: RwLock<HashMap<String, Instant>>,
-    le_order_timestamps: RwLock<VecDeque<Instant>>,
-}
-
-impl fmt::Debug for AcmeClient {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AcmeClient")
-            .field("directory_url", &self.config.directory_url)
-            .field("uses_le_budget", &self.config.uses_lets_encrypt_budget())
-            .field("has_dns_provider", &self.dns_provider.is_some())
-            .finish()
-    }
-}
-
-impl AcmeClient {
-    /// Creates and validates a new `AcmeClient`.
-    pub fn new(
-        config: AcmeConfig,
-        challenges: AcmeChallengeStore,
-        lock: Arc<dyn DistributedLock>,
-        dns_provider: Option<Arc<dyn Dns01Provider>>,
-    ) -> Result<Self, TlsError> {
-        config.validate()?;
-        Ok(Self {
-            config,
-            challenges,
-            dns_provider,
-            lock,
-            domain_attempts: RwLock::new(HashMap::new()),
-            le_order_timestamps: RwLock::new(VecDeque::new()),
-        })
-    }
-
-    /// Returns a reference to the validated ACME configuration.
-    pub fn config(&self) -> &AcmeConfig {
-        &self.config
-    }
-
-    /// Returns a reference to the HTTP-01 challenge store.
-    pub fn challenges(&self) -> &AcmeChallengeStore {
-        &self.challenges
-    }
-
-    /// Builds an RFC 8555 External Account Binding JWS payload if EAB is configured.
-    pub fn build_eab_jws(
-        &self,
-        account_jwk_json: &str,
-    ) -> Result<Option<serde_json::Value>, TlsError> {
-        let (Some(kid), Some(hmac_b64)) = (
-            self.config.eab_kid.as_deref(),
-            self.config.eab_hmac_key.as_deref(),
-        ) else {
-            return Ok(None);
-        };
-        let key_bytes = BASE64_URL.decode(hmac_b64.as_bytes()).map_err(failed(
-            "invalid ACME_EAB_HMAC_KEY base64url",
-            TlsError::Acme,
-        ))?;
-        let protected = serde_json::json!({
-            "alg": "HS256",
-            "kid": kid,
-            "url": format!("{}/new-account", self.config.directory_url.trim_end_matches('/'))
-        });
-        let protected_b64 = BASE64_URL.encode(protected.to_string());
-        let payload_b64 = BASE64_URL.encode(account_jwk_json.as_bytes());
-        let signing_input = format!("{protected_b64}.{payload_b64}");
-        let mut mac = Hmac::<Sha256>::new_from_slice(&key_bytes)
-            .map_err(failed("EAB HMAC error", TlsError::Acme))?;
-        mac.update(signing_input.as_bytes());
-        let signature_b64 = BASE64_URL.encode(mac.finalize().into_bytes());
-        Ok(Some(serde_json::json!({
-            "protected": protected_b64,
-            "payload": payload_b64,
-            "signature": signature_b64
-        })))
-    }
-
-    /// Checks on-demand cooldown, Let's Encrypt 300/3h budget (ONLY for `*.api.letsencrypt.org`),
-    /// and attempts a non-blocking per-domain lock.
-    pub async fn try_begin_order(
-        &self,
-        domain: &str,
-        now: Instant,
-    ) -> Result<(AcmeOrderDecision, Option<ou_cache::LockLease>), TlsError> {
-        let normalized = normalize_hostname(domain);
-        if !is_valid_cert_domain(&normalized) {
-            return Err(TlsError::Acme(format!("invalid ACME domain '{domain}'")));
-        }
-
-        // Check 15-minute per-domain on-demand window
-        {
-            let attempts = self.domain_attempts.read();
-            if let Some(&last) = attempts.get(&normalized) {
-                if now.saturating_duration_since(last) < ACME_ON_DEMAND_WINDOW {
-                    return Ok((AcmeOrderDecision::InCooldownWindow, None));
-                }
-            }
-        }
-
-        // Check Let's Encrypt 300/3h sliding budget ONLY when targeting *.api.letsencrypt.org
-        if self.config.uses_lets_encrypt_budget() {
-            let mut ts = self.le_order_timestamps.write();
-            while let Some(&front) = ts.front() {
-                if now.saturating_duration_since(front) >= LETS_ENCRYPT_ORDER_WINDOW {
-                    ts.pop_front();
-                } else {
-                    break;
-                }
-            }
-            if ts.len() >= LETS_ENCRYPT_ORDER_BUDGET {
-                return Ok((AcmeOrderDecision::BudgetExhausted, None));
-            }
-        }
-
-        // Acquire non-blocking per-domain lock
-        let lock_key = format!("acme:order:{normalized}");
-        let lease = self
-            .lock
-            .acquire(&lock_key, Duration::from_secs(120))
-            .await
-            .map_err(failed("ACME lock error", TlsError::Acme))?;
-        let Some(lease) = lease else {
-            return Ok((AcmeOrderDecision::LockedByPeer, None));
-        };
-
-        self.domain_attempts.write().insert(normalized, now);
-        if self.config.uses_lets_encrypt_budget() {
-            self.le_order_timestamps.write().push_back(now);
-        }
-        Ok((AcmeOrderDecision::Proceed, Some(lease)))
-    }
-
-    /// Runs the DNS-01 TXT lifecycle (`create` -> `verify` -> `delete`) via the configured provider.
-    pub async fn run_dns01_lifecycle(
-        &self,
-        domain: &str,
-        key_authorization: &str,
-    ) -> Result<bool, TlsError> {
-        let provider = self
-            .dns_provider
-            .as_ref()
-            .ok_or_else(|| TlsError::Acme("no ACME DNS-01 provider configured".to_string()))?;
-        let txt_val = acme_dns01_txt_value(key_authorization);
-        let record_id = provider.create_txt_record(domain, &txt_val).await?;
-        let verified = provider.verify_txt_record(domain, &txt_val).await;
-        let cleanup = provider.delete_txt_record(domain, &record_id).await;
-        let is_ok = verified?;
-        cleanup?;
-        Ok(is_ok)
-    }
-
-    /// Creates a real RFC 8555 [`crate::acme::AcmeOrderExecutor`] sharing this client's validated
-    /// configuration, HTTP-01 challenge store, and optional DNS-01 provider.
-    pub fn order_executor(&self) -> Result<crate::acme::AcmeOrderExecutor, TlsError> {
-        crate::acme::AcmeOrderExecutor::new(
-            self.config.clone(),
-            self.challenges.clone(),
-            self.dns_provider.clone(),
-        )
-    }
-
-    /// Acquires the per-domain lock, checks cooldown & Let's Encrypt budget, and executes a real
-    /// RFC 8555 certificate order or renewal via [`crate::acme::AcmeOrderExecutor`].
-    #[allow(clippy::too_many_arguments)]
-    pub async fn order_or_renew_certificate(
-        &self,
-        domain: &str,
-        storage: &dyn crate::acme::AcmeStorage,
-        renewal_lead: ChronoDuration,
-        force_reissue: bool,
-        now_utc: DateTime<Utc>,
-        now_instant: Instant,
-        options: &crate::acme::AcmeOrderOptions,
-    ) -> Result<Option<crate::acme::EnsureCertificateOutcome>, crate::acme::AcmeOrderError> {
-        let norm = normalize_hostname(domain);
-        if let Some(existing) = storage.get_certificate(&norm).await? {
-            if !force_reissue
-                && !crate::acme::certificate_needs_renewal(
-                    Some(existing.issued_at),
-                    existing.expires_at,
-                    renewal_lead,
-                    now_utc,
-                )
-            {
-                return Ok(Some(crate::acme::EnsureCertificateOutcome::StillValid(
-                    existing,
-                )));
-            }
-        }
-        let (decision, lease) = self.try_begin_order(&norm, now_instant).await?;
-        if decision != AcmeOrderDecision::Proceed {
-            return Ok(None);
-        }
-        let executor = self.order_executor()?;
-        let outcome = executor
-            .ensure_certificate_for_domain(
-                &norm,
-                storage,
-                renewal_lead,
-                force_reissue,
-                now_utc,
-                options,
-            )
-            .await;
-        if let Some(ref l) = lease {
-            let _ = self.lock.release(l).await;
-        }
-        outcome.map(Some)
     }
 }
 

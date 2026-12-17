@@ -529,18 +529,18 @@ impl DomainJobExecutor for NoRustExecutor {
 /// tag or per owner team, its cloud savings make changes in customers' clouds
 /// (stops, resizes, clean-ups), its cloud tag watch catches the resources missing a required
 /// tag and tells their people, it publishes the telemetry ingestion budgets as metrics, its
-/// custom domains' certificate jobs check CNAME records, order, re-order and renew
-/// certificates from the ACME server and tell the domains' owners
+/// certificate jobs check custom domains' CNAME records, order, re-order and renew their
+/// certificates and `HOST`'s from the ACME server and tell the domains' owners
 /// (`ou_domain_core::custom_domain_certificates`, with the server's ACME client),
 /// its network jobs roll sites up, import and age out what discovery found and provision
 /// alert policies' monitors through the services' hooks,
 /// `ou_domain_incidents`' reminders follow the reminder rules it matches,
 /// `ou_domain_platform` evaluates SLOs and polls the security products a project is connected
-/// to, `ou_telemetry_jobs` meters telemetry usage, erases
-/// the session recordings people ask to have erased and publishes the session replay
-/// budgets, and `ou_monitor` judges Probe Status monitors and keeps how far behind each
-/// probe is. The domain's executor here refuses them, and a registry without the domain
-/// crate's executors neither schedules nor takes them.
+/// to, `ou_telemetry_jobs` meters telemetry usage and publishes it as metrics, erases the
+/// session recordings people ask to have erased and publishes the session replay budgets,
+/// and `ou_monitor` judges Probe Status monitors and keeps how far behind each probe is. The
+/// domain's executor here refuses them, and a registry without the domain crate's executors
+/// neither schedules nor takes them.
 pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AIAgent:ReportGitHubRunOutcomes",
     "AIAgent:RevokeMintedRepositoryTokens",
@@ -560,6 +560,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "Cloud:WatchCloudTags",
     "CloudSavings:RunOffHoursSchedules",
     "CloudSavings:StepActions",
+    "CoreSSL:EnsurePrimaryHostCertificate",
     "DashboardCerts:CheckOrderStatus",
     "DashboardCerts:CheckSslProvisioningStatus",
     "DashboardCerts:OrderSSL",
@@ -595,6 +596,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "StatusPageCerts:VerifyCnameWhoseCnameisNotVerified",
     "TelemetryIngestionBudget:PublishTelemetryIngestionBudgetMetrics",
     "TelemetryUsage:MeterTelemetryUsage",
+    "TelemetryUsage:PublishTelemetryUsageMetrics",
 ];
 
 /// Whether `job_name` is one of [`RUN_BY_A_DOMAIN_CRATE`].

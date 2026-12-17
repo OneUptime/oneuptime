@@ -1,24 +1,40 @@
-//! `RecordCreatedFollowUp` queue consumer (`QueueName::RecordCreatedFollowUp`).
+//! The follow-up queue of records (`QueueName::RecordCreatedFollowUp`, Node's
+//! `RecordCreatedFollowUpRun`): what a new record, or a change of one, still needs once its write
+//! has answered. Three jobs:
 //!
-//! Handles all three job types on `QueueName::RecordCreatedFollowUp`:
-//! - `"RecordCreatedFollowUp"`: ensures initial state timeline & created feed entry
-//!   exist for new `Incident`, `Alert`, `IncidentEpisode`, or `AlertEpisode` records.
-//! - `"RecordStateChangeFollowUp"`: drains staged state-change feed posts (from
-//!   Valkey sorted set or payload) into the record's feed table in PostgreSQL.
-//! - `"EpisodeMembersAddedPost"`: writes a single consolidated members-added feed
-//!   entry for an `IncidentEpisode` or `AlertEpisode` and updates its timestamp.
+//! - `RecordCreatedFollowUp`, for a new record: its first state and the entry its feed opens with,
+//!   if its create did not get to them; its on-call policies' pages; then its Slack, Microsoft
+//!   Teams, Mattermost and Matrix channels, opened as the project's rules say, with its Created
+//!   message first and what was said of it meanwhile after it.
+//! - `RecordStateChangeFollowUp`: a state change whose writer could not wait for a workspace, such
+//!   as a monitor's evaluation, written in its record's feed and posted in its channels.
+//! - `EpisodeMembersAddedPost`: the records added to an episode at once, in one entry.
 
 use crate::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
 use crate::executors::support::{failed, ExecutorDeps};
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use fred::interfaces::LuaInterface;
-use serde_json::Value;
-use sqlx::Row;
+use ou_db_pg::workspace_messaging::{
+    record_created_follow_up_key, NotPortedWorkspaceMessaging, WorkspaceChannelNameSource,
+    WorkspaceEventType, WorkspaceMessageBlocks, WorkspaceMessaging, WorkspaceRecord,
+    RECORD_FOLLOW_UP_QUEUE,
+};
+use ou_db_pg::{find_table, InteractionProps, PgRow};
+use ou_model_hooks::created_entries::created_entry;
+use ou_model_hooks::feed_posts::{entry_message, EntryAuthor};
+use ou_model_hooks::record_entries::RecordFeeds;
+use ou_model_hooks::state_changes::{RecordStates, StateChangePost};
+use ou_model_hooks::DashboardUrl;
+use serde_json::{json, Map, Value};
+use sqlx::AssertSqlSafe;
+use std::sync::Arc;
 use uuid::Uuid;
 
-/// Job name for post-create follow-up work on incidents, alerts, and episodes.
-pub const RECORD_CREATED_FOLLOW_UP_JOB: &str = "RecordCreatedFollowUp";
+/// Job name for post-create follow-up work on incidents, alerts, episodes, maintenance events,
+/// monitors and on-call policies.
+pub const RECORD_CREATED_FOLLOW_UP_JOB: &str =
+    ou_model_hooks::record_follow_up::RECORD_CREATED_FOLLOW_UP_JOB;
 /// Job name for deferred state-change feed/workspace posting.
 pub const RECORD_STATE_CHANGE_FOLLOW_UP_JOB: &str = "RecordStateChangeFollowUp";
 /// Job name for consolidated episode member-added feed posting.
@@ -26,7 +42,6 @@ pub const EPISODE_MEMBERS_ADDED_POST_JOB: &str = "EpisodeMembersAddedPost";
 
 const STATE_CHANGE_LINE_PREFIX: &str = "record-state-change-follow-up:line:";
 const EPISODE_MEMBERS_LINE_PREFIX: &str = "episode-members-added-post:line:";
-const DEFAULT_FEED_COLOR: &str = "#000000";
 const ZRANGE_LUA: &str = "return redis.call('ZRANGE', KEYS[1], 0, tonumber(ARGV[1]))";
 const ZREM_LUA: &str = "return redis.call('ZREM', KEYS[1], unpack(ARGV))";
 
@@ -46,12 +61,24 @@ pub enum FollowUpHandlerKind {
 pub struct RecordCreatedFollowUpConsumer {
     deps: ExecutorDeps,
     kind: FollowUpHandlerKind,
+    feeds: RecordFeeds,
+    /// What opens a record's channels and posts in them: nothing yet. The record channels of
+    /// #14853 open them once they post what these jobs write (the registers say so until then),
+    /// so no job opens a channel through the engine that names it otherwise.
+    messaging: Arc<dyn WorkspaceMessaging>,
 }
 
 impl RecordCreatedFollowUpConsumer {
     /// Creates a consumer for `kind` backed by `deps`.
     pub fn new(deps: ExecutorDeps, kind: FollowUpHandlerKind) -> Self {
-        Self { deps, kind }
+        let messaging: Arc<dyn WorkspaceMessaging> = Arc::new(NotPortedWorkspaceMessaging);
+        let feeds = RecordFeeds::new(DashboardUrl::from_env(&deps.env), Arc::clone(&messaging));
+        Self {
+            deps,
+            kind,
+            feeds,
+            messaging,
+        }
     }
 }
 
@@ -61,14 +88,11 @@ impl WorkerJobHandler for RecordCreatedFollowUpConsumer {
         let data = unwrap_data(&ctx.payload);
         match self.kind {
             FollowUpHandlerKind::RecordCreated => {
-                handle_record_created_follow_up(&self.deps, data).await
+                let is_created_posted = ctx.payload.get(IS_CREATED_POSTED) == Some(&json!(true));
+                self.follow_up_created(data, is_created_posted).await
             }
-            FollowUpHandlerKind::RecordStateChange => {
-                handle_record_state_change_follow_up(&self.deps, data).await
-            }
-            FollowUpHandlerKind::EpisodeMembersAdded => {
-                handle_episode_members_added_post(&self.deps, data).await
-            }
+            FollowUpHandlerKind::RecordStateChange => self.post_state_changes(data).await,
+            FollowUpHandlerKind::EpisodeMembersAdded => self.post_members_added(data).await,
         }
     }
 }
@@ -95,646 +119,487 @@ fn parse_uuid(data: &Value, keys: &[&str]) -> Option<Uuid> {
     None
 }
 
-async fn handle_record_created_follow_up(
-    deps: &ExecutorDeps,
-    data: &Value,
-) -> Result<(), HandlerError> {
-    let Some(record_type) = data.get("recordType").and_then(Value::as_str) else {
-        return Ok(());
-    };
-    let Some(record_id) = parse_uuid(
-        data,
-        &[
+/// What a job's payload says once its record's Created message is out, so that the job run again
+/// does not post it twice.
+const IS_CREATED_POSTED: &str = "isCreatedPosted";
+
+/// The state timeline of a kind of record its create writes the first row of.
+struct Timeline {
+    table: &'static str,
+    record_column: &'static str,
+    state_column: &'static str,
+    /// The record's column of the state it is in.
+    current_state: &'static str,
+    /// Whether status pages' subscribers hear of its rows.
+    has_subscribers: bool,
+}
+
+const fn timeline_of(record: WorkspaceEventType) -> Option<Timeline> {
+    match record {
+        WorkspaceEventType::Incident => Some(Timeline {
+            table: "IncidentStateTimeline",
+            record_column: "incidentId",
+            state_column: "incidentStateId",
+            current_state: "currentIncidentStateId",
+            has_subscribers: true,
+        }),
+        WorkspaceEventType::Alert => Some(Timeline {
+            table: "AlertStateTimeline",
+            record_column: "alertId",
+            state_column: "alertStateId",
+            current_state: "currentAlertStateId",
+            has_subscribers: false,
+        }),
+        WorkspaceEventType::IncidentEpisode => Some(Timeline {
+            table: "IncidentEpisodeStateTimeline",
+            record_column: "incidentEpisodeId",
+            state_column: "incidentStateId",
+            current_state: "currentIncidentStateId",
+            has_subscribers: true,
+        }),
+        WorkspaceEventType::AlertEpisode => Some(Timeline {
+            table: "AlertEpisodeStateTimeline",
+            record_column: "alertEpisodeId",
+            state_column: "alertStateId",
+            current_state: "currentAlertStateId",
+            has_subscribers: false,
+        }),
+        _ => None,
+    }
+}
+
+/// The column a kind of record's number is in; none for one that goes by its name.
+const fn number_column(record: WorkspaceEventType) -> Option<&'static str> {
+    match record {
+        WorkspaceEventType::Incident => Some("incidentNumber"),
+        WorkspaceEventType::Alert => Some("alertNumber"),
+        WorkspaceEventType::IncidentEpisode | WorkspaceEventType::AlertEpisode => {
+            Some("episodeNumber")
+        }
+        WorkspaceEventType::ScheduledMaintenance => Some("scheduledMaintenanceNumber"),
+        _ => None,
+    }
+}
+
+fn text<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
+    row.get(column)
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+}
+
+/// What a record's channels are named from.
+fn name_source(record: WorkspaceEventType, row: &PgRow) -> WorkspaceChannelNameSource {
+    match number_column(record) {
+        Some(number) => WorkspaceChannelNameSource::Numbered {
+            number: row.get(number).and_then(Value::as_i64).unwrap_or_default(),
+            number_with_prefix: text(row, &format!("{number}WithPrefix")).map(str::to_string),
+        },
+        None => WorkspaceChannelNameSource::Named {
+            name: text(row, "name").unwrap_or_default().to_string(),
+        },
+    }
+}
+
+impl RecordCreatedFollowUpConsumer {
+    async fn follow_up_created(
+        &self,
+        data: &Value,
+        is_created_posted: bool,
+    ) -> Result<(), HandlerError> {
+        let kind = data
+            .get("recordType")
+            .and_then(Value::as_str)
+            .and_then(WorkspaceEventType::from_table);
+        let id_keys = [
             "recordId",
             "incidentId",
             "alertId",
             "incidentEpisodeId",
             "alertEpisodeId",
-        ],
-    ) else {
-        return Ok(());
-    };
+        ];
+        let (Some(kind), Some(id)) = (kind, parse_uuid(data, &id_keys)) else {
+            return Ok(());
+        };
+        let Some(row) = self.read(kind, id).await? else {
+            return Ok(());
+        };
+        let project_id = text(&row, "projectId").unwrap_or_default();
+        let record = WorkspaceRecord::new(project_id, kind, id.to_string());
+        let is_quiet = data.get("isQuiet") == Some(&json!(true));
 
-    let now = Utc::now();
-    match record_type {
-        "Incident" => {
-            let row = sqlx::query(
-                r#"SELECT "projectId", "title", "currentIncidentStateId"
-                   FROM "Incident"
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(record_id)
-            .fetch_optional(&deps.pool)
-            .await
-            .map_err(failed)?;
-            let Some(row) = row else {
-                return Ok(());
-            };
-            let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-            let title: String = row.try_get("title").map_err(failed)?;
-            let state_id: Uuid = row.try_get("currentIncidentStateId").map_err(failed)?;
-
-            let has_timeline: bool = sqlx::query_scalar(
-                r#"SELECT EXISTS(
-                       SELECT 1 FROM "IncidentStateTimeline"
-                       WHERE "incidentId" = $1 AND "deletedAt" IS NULL
-                   )"#,
-            )
-            .bind(record_id)
-            .fetch_one(&deps.pool)
-            .await
-            .map_err(failed)?;
-            if !has_timeline {
-                sqlx::query(
-                    r#"INSERT INTO "IncidentStateTimeline"
-                       ("_id", "version", "projectId", "incidentId", "incidentStateId",
-                        "startsAt", "isOwnerNotified", "shouldStatusPageSubscribersBeNotified",
-                        "subscriberNotificationStatus")
-                       VALUES ($1, 1, $2, $3, $4, $5, FALSE, FALSE, 'Skipped')"#,
-                )
-                .bind(Uuid::new_v4())
-                .bind(project_id)
-                .bind(record_id)
-                .bind(state_id)
-                .bind(now)
-                .execute(&deps.pool)
-                .await
-                .map_err(failed)?;
-            }
-
-            let has_feed: bool = sqlx::query_scalar(
-                r#"SELECT EXISTS(
-                       SELECT 1 FROM "IncidentFeed"
-                       WHERE "incidentId" = $1
-                         AND "incidentFeedEventType" = 'IncidentCreated'
-                         AND "deletedAt" IS NULL
-                   )"#,
-            )
-            .bind(record_id)
-            .fetch_one(&deps.pool)
-            .await
-            .map_err(failed)?;
-            if !has_feed {
-                sqlx::query(
-                    r#"INSERT INTO "IncidentFeed"
-                       ("_id", "version", "projectId", "incidentId",
-                        "feedInfoInMarkdown", "incidentFeedEventType", "displayColor", "postedAt")
-                       VALUES ($1, 1, $2, $3, $4, 'IncidentCreated', $5, $6)"#,
-                )
-                .bind(Uuid::new_v4())
-                .bind(project_id)
-                .bind(record_id)
-                .bind(format!("Incident **{title}** was created."))
-                .bind(DEFAULT_FEED_COLOR)
-                .bind(now)
-                .execute(&deps.pool)
-                .await
-                .map_err(failed)?;
-            }
-
-            if let Some(starter) = &deps.on_call_policy_starter {
-                starter
-                    .start_policies_for_record("Incident", project_id, record_id)
-                    .await
-                    .map_err(failed)?;
-            }
-        }
-        "Alert" => {
-            let row = sqlx::query(
-                r#"SELECT "projectId", "title", "currentAlertStateId"
-                   FROM "Alert"
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(record_id)
-            .fetch_optional(&deps.pool)
-            .await
-            .map_err(failed)?;
-            let Some(row) = row else {
-                return Ok(());
-            };
-            let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-            let title: String = row.try_get("title").map_err(failed)?;
-            let state_id: Uuid = row.try_get("currentAlertStateId").map_err(failed)?;
-
-            let has_timeline: bool = sqlx::query_scalar(
-                r#"SELECT EXISTS(
-                       SELECT 1 FROM "AlertStateTimeline"
-                       WHERE "alertId" = $1 AND "deletedAt" IS NULL
-                   )"#,
-            )
-            .bind(record_id)
-            .fetch_one(&deps.pool)
-            .await
-            .map_err(failed)?;
-            if !has_timeline {
-                sqlx::query(
-                    r#"INSERT INTO "AlertStateTimeline"
-                       ("_id", "version", "projectId", "alertId", "alertStateId",
-                        "startsAt", "isOwnerNotified")
-                       VALUES ($1, 1, $2, $3, $4, $5, FALSE)"#,
-                )
-                .bind(Uuid::new_v4())
-                .bind(project_id)
-                .bind(record_id)
-                .bind(state_id)
-                .bind(now)
-                .execute(&deps.pool)
-                .await
-                .map_err(failed)?;
-            }
-
-            let has_feed: bool = sqlx::query_scalar(
-                r#"SELECT EXISTS(
-                       SELECT 1 FROM "AlertFeed"
-                       WHERE "alertId" = $1
-                         AND "alertFeedEventType" = 'AlertCreated'
-                         AND "deletedAt" IS NULL
-                   )"#,
-            )
-            .bind(record_id)
-            .fetch_one(&deps.pool)
-            .await
-            .map_err(failed)?;
-            if !has_feed {
-                sqlx::query(
-                    r#"INSERT INTO "AlertFeed"
-                       ("_id", "version", "projectId", "alertId",
-                        "feedInfoInMarkdown", "alertFeedEventType", "displayColor", "postedAt")
-                       VALUES ($1, 1, $2, $3, $4, 'AlertCreated', $5, $6)"#,
-                )
-                .bind(Uuid::new_v4())
-                .bind(project_id)
-                .bind(record_id)
-                .bind(format!("Alert **{title}** was created."))
-                .bind(DEFAULT_FEED_COLOR)
-                .bind(now)
-                .execute(&deps.pool)
-                .await
-                .map_err(failed)?;
-            }
-
-            if let Some(starter) = &deps.on_call_policy_starter {
-                starter
-                    .start_policies_for_record("Alert", project_id, record_id)
-                    .await
-                    .map_err(failed)?;
-            }
-        }
-        "IncidentEpisode" => {
-            let row = sqlx::query(
-                r#"SELECT "projectId", "title", "currentIncidentStateId"
-                   FROM "IncidentEpisode"
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(record_id)
-            .fetch_optional(&deps.pool)
-            .await
-            .map_err(failed)?;
-            let Some(row) = row else {
-                return Ok(());
-            };
-            let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-            let title: String = row.try_get("title").map_err(failed)?;
-            let state_id: Uuid = row.try_get("currentIncidentStateId").map_err(failed)?;
-
-            let has_timeline: bool = sqlx::query_scalar(
-                r#"SELECT EXISTS(
-                       SELECT 1 FROM "IncidentEpisodeStateTimeline"
-                       WHERE "incidentEpisodeId" = $1 AND "deletedAt" IS NULL
-                   )"#,
-            )
-            .bind(record_id)
-            .fetch_one(&deps.pool)
-            .await
-            .map_err(failed)?;
-            if !has_timeline {
-                sqlx::query(
-                    r#"INSERT INTO "IncidentEpisodeStateTimeline"
-                       ("_id", "version", "projectId", "incidentEpisodeId", "incidentStateId",
-                        "startsAt", "isOwnerNotified", "shouldStatusPageSubscribersBeNotified",
-                        "subscriberNotificationStatus")
-                       VALUES ($1, 1, $2, $3, $4, $5, FALSE, FALSE, 'Skipped')"#,
-                )
-                .bind(Uuid::new_v4())
-                .bind(project_id)
-                .bind(record_id)
-                .bind(state_id)
-                .bind(now)
-                .execute(&deps.pool)
-                .await
-                .map_err(failed)?;
-            }
-
-            let has_feed: bool = sqlx::query_scalar(
-                r#"SELECT EXISTS(
-                       SELECT 1 FROM "IncidentEpisodeFeed"
-                       WHERE "incidentEpisodeId" = $1
-                         AND "incidentEpisodeFeedEventType" = 'EpisodeCreated'
-                         AND "deletedAt" IS NULL
-                   )"#,
-            )
-            .bind(record_id)
-            .fetch_one(&deps.pool)
-            .await
-            .map_err(failed)?;
-            if !has_feed {
-                sqlx::query(
-                    r#"INSERT INTO "IncidentEpisodeFeed"
-                       ("_id", "version", "projectId", "incidentEpisodeId",
-                        "feedInfoInMarkdown", "incidentEpisodeFeedEventType",
-                        "displayColor", "postedAt")
-                       VALUES ($1, 1, $2, $3, $4, 'EpisodeCreated', $5, $6)"#,
-                )
-                .bind(Uuid::new_v4())
-                .bind(project_id)
-                .bind(record_id)
-                .bind(format!("Incident episode **{title}** was created."))
-                .bind(DEFAULT_FEED_COLOR)
-                .bind(now)
-                .execute(&deps.pool)
-                .await
-                .map_err(failed)?;
-            }
-
-            if let Some(starter) = &deps.on_call_policy_starter {
-                starter
-                    .start_policies_for_record("IncidentEpisode", project_id, record_id)
-                    .await
-                    .map_err(failed)?;
-            }
-        }
-        "AlertEpisode" => {
-            let row = sqlx::query(
-                r#"SELECT "projectId", "title", "currentAlertStateId"
-                   FROM "AlertEpisode"
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(record_id)
-            .fetch_optional(&deps.pool)
-            .await
-            .map_err(failed)?;
-            let Some(row) = row else {
-                return Ok(());
-            };
-            let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-            let title: String = row.try_get("title").map_err(failed)?;
-            let state_id: Uuid = row.try_get("currentAlertStateId").map_err(failed)?;
-
-            let has_timeline: bool = sqlx::query_scalar(
-                r#"SELECT EXISTS(
-                       SELECT 1 FROM "AlertEpisodeStateTimeline"
-                       WHERE "alertEpisodeId" = $1 AND "deletedAt" IS NULL
-                   )"#,
-            )
-            .bind(record_id)
-            .fetch_one(&deps.pool)
-            .await
-            .map_err(failed)?;
-            if !has_timeline {
-                sqlx::query(
-                    r#"INSERT INTO "AlertEpisodeStateTimeline"
-                       ("_id", "version", "projectId", "alertEpisodeId", "alertStateId",
-                        "startsAt", "isOwnerNotified")
-                       VALUES ($1, 1, $2, $3, $4, $5, FALSE)"#,
-                )
-                .bind(Uuid::new_v4())
-                .bind(project_id)
-                .bind(record_id)
-                .bind(state_id)
-                .bind(now)
-                .execute(&deps.pool)
-                .await
-                .map_err(failed)?;
-            }
-
-            let has_feed: bool = sqlx::query_scalar(
-                r#"SELECT EXISTS(
-                       SELECT 1 FROM "AlertEpisodeFeed"
-                       WHERE "alertEpisodeId" = $1
-                         AND "alertEpisodeFeedEventType" = 'EpisodeCreated'
-                         AND "deletedAt" IS NULL
-                   )"#,
-            )
-            .bind(record_id)
-            .fetch_one(&deps.pool)
-            .await
-            .map_err(failed)?;
-            if !has_feed {
-                sqlx::query(
-                    r#"INSERT INTO "AlertEpisodeFeed"
-                       ("_id", "version", "projectId", "alertEpisodeId",
-                        "feedInfoInMarkdown", "alertEpisodeFeedEventType",
-                        "displayColor", "postedAt")
-                       VALUES ($1, 1, $2, $3, $4, 'EpisodeCreated', $5, $6)"#,
-                )
-                .bind(Uuid::new_v4())
-                .bind(project_id)
-                .bind(record_id)
-                .bind(format!("Alert episode **{title}** was created."))
-                .bind(DEFAULT_FEED_COLOR)
-                .bind(now)
-                .execute(&deps.pool)
-                .await
-                .map_err(failed)?;
-            }
-
-            if let Some(starter) = &deps.on_call_policy_starter {
-                starter
-                    .start_policies_for_record("AlertEpisode", project_id, record_id)
-                    .await
-                    .map_err(failed)?;
-            }
-        }
-        _ => {}
+        // One part that fails is run again; the others are not kept from the record.
+        let written = self.write_what_is_missing(&record, &row).await;
+        let paged = self.start_on_call_policies(&record).await;
+        let told = self
+            .tell_channels(&record, &row, is_quiet, is_created_posted)
+            .await;
+        written.and(paged).and(told)
     }
 
-    Ok(())
-}
-
-async fn handle_record_state_change_follow_up(
-    deps: &ExecutorDeps,
-    data: &Value,
-) -> Result<(), HandlerError> {
-    let Some(record_type) = data.get("recordType").and_then(Value::as_str) else {
-        return Ok(());
-    };
-    let Some(record_id) = parse_uuid(data, &["recordId", "incidentId", "alertId"]) else {
-        return Ok(());
-    };
-    let project_id = parse_uuid(data, &["projectId"]);
-
-    // Drain any staged state changes from Valkey sorted set if present.
-    let mut posts: Vec<Value> = Vec::new();
-    let mut valkey_members: Vec<String> = Vec::new();
-    let line_key = format!(
-        "{STATE_CHANGE_LINE_PREFIX}{record_type}:{}",
-        record_id.to_string().to_lowercase()
-    );
-    if let Some(valkey) = &deps.valkey {
-        let members: Vec<String> = valkey
-            .client()
-            .eval(ZRANGE_LUA, vec![line_key.as_str()], vec!["99"])
+    async fn read(
+        &self,
+        kind: WorkspaceEventType,
+        id: Uuid,
+    ) -> Result<Option<PgRow>, HandlerError> {
+        let Some(table) = kind.table().and_then(find_table) else {
+            return Ok(None);
+        };
+        let mut columns = vec!["projectId".to_string()];
+        columns.extend(
+            number_column(kind)
+                .into_iter()
+                .flat_map(|number| [number.to_string(), format!("{number}WithPrefix")]),
+        );
+        columns.extend(timeline_of(kind).map(|timeline| timeline.current_state.to_string()));
+        columns.extend(["name", "isPrivate"].map(str::to_string));
+        let select: Map<String, Value> = columns
+            .into_iter()
+            .filter(|column| table.find_column(column).is_some())
+            .map(|column| (column, json!(true)))
+            .collect();
+        let found = self
+            .deps
+            .service
+            .find_by(
+                table,
+                Map::from_iter([("_id".to_string(), json!(id))]),
+                Some(&select),
+                None,
+                0,
+                1,
+                &InteractionProps::root(),
+                false,
+            )
             .await
-            .unwrap_or_default();
-        for member in members {
-            if let Ok(parsed) = serde_json::from_str::<Value>(&member) {
-                posts.push(parsed);
-            }
-            valkey_members.push(member);
-        }
+            .map_err(failed)?;
+        Ok(found.rows.into_iter().next())
     }
 
-    if posts.is_empty() {
-        if let Some(inline_post) = data.get("post").filter(|v| v.is_object()) {
-            posts.push(inline_post.clone());
-        } else {
-            posts.push(serde_json::json!({
-                "feedInfoInMarkdown": data
-                    .get("feedInfoInMarkdown")
-                    .and_then(Value::as_str)
-                    .unwrap_or("State changed."),
-                "displayColor": data
-                    .get("displayColor")
-                    .and_then(Value::as_str)
-                    .unwrap_or(DEFAULT_FEED_COLOR),
-            }));
+    /// Writes a new record's first state and what its feed opens with, where the server that
+    /// created it stopped before it did.
+    async fn write_what_is_missing(
+        &self,
+        record: &WorkspaceRecord,
+        row: &PgRow,
+    ) -> Result<(), HandlerError> {
+        let (Some(timeline), Ok(id)) =
+            (timeline_of(record.event_type), Uuid::parse_str(&record.id))
+        else {
+            return Ok(());
+        };
+        let Timeline {
+            table,
+            record_column,
+            state_column,
+            current_state,
+            has_subscribers,
+        } = timeline;
+        let project_id = Uuid::parse_str(&record.project_id).map_err(failed)?;
+        let has_state: bool = sqlx::query_scalar(AssertSqlSafe(format!(
+            r#"SELECT EXISTS(
+                   SELECT 1 FROM "{table}" WHERE "{record_column}" = $1 AND "deletedAt" IS NULL
+               )"#
+        )))
+        .bind(id)
+        .fetch_one(&self.deps.pool)
+        .await
+        .map_err(failed)?;
+        let state_id = text(row, current_state).and_then(|id| Uuid::parse_str(id).ok());
+        if let (false, Some(state_id)) = (has_state, state_id) {
+            let (columns, values) = if has_subscribers {
+                (
+                    r#", "shouldStatusPageSubscribersBeNotified", "subscriberNotificationStatus""#,
+                    ", FALSE, 'Skipped'",
+                )
+            } else {
+                ("", "")
+            };
+            sqlx::query(AssertSqlSafe(format!(
+                r#"INSERT INTO "{table}" ("_id", "version", "projectId", "{record_column}",
+                       "{state_column}", "startsAt", "isOwnerNotified"{columns})
+                   VALUES ($1, 1, $2, $3, $4, $5, FALSE{values})"#
+            )))
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(id)
+            .bind(state_id)
+            .bind(Utc::now())
+            .execute(&self.deps.pool)
+            .await
+            .map_err(failed)?;
         }
-    }
-
-    for entry in &posts {
-        let post_obj = entry.get("post").unwrap_or(entry);
-        let markdown = post_obj
-            .get("feedInfoInMarkdown")
-            .and_then(Value::as_str)
-            .unwrap_or("State changed.");
-        let color = post_obj
-            .get("displayColor")
-            .and_then(Value::as_str)
-            .unwrap_or(DEFAULT_FEED_COLOR);
-        let posted_at = post_obj
-            .get("postedAt")
-            .and_then(Value::as_str)
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .map(|dt| dt.with_timezone(&Utc))
-            .unwrap_or_else(Utc::now);
-
-        match record_type {
-            "Incident" => {
-                let resolved_project = match project_id {
-                    Some(pid) => Some(pid),
-                    None => sqlx::query_scalar(
-                        r#"SELECT "projectId" FROM "Incident" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(record_id)
-                    .fetch_optional(&deps.pool)
-                    .await
-                    .map_err(failed)?,
-                };
-                if let Some(pid) = resolved_project {
-                    sqlx::query(
-                        r#"INSERT INTO "IncidentFeed"
-                           ("_id", "version", "projectId", "incidentId",
-                            "feedInfoInMarkdown", "incidentFeedEventType", "displayColor", "postedAt")
-                           VALUES ($1, 1, $2, $3, $4, 'IncidentStateChanged', $5, $6)"#,
-                    )
-                    .bind(Uuid::new_v4())
-                    .bind(pid)
-                    .bind(record_id)
-                    .bind(markdown)
-                    .bind(color)
-                    .bind(posted_at)
-                    .execute(&deps.pool)
-                    .await
-                    .map_err(failed)?;
-                }
-            }
-            "Alert" => {
-                let resolved_project = match project_id {
-                    Some(pid) => Some(pid),
-                    None => sqlx::query_scalar(
-                        r#"SELECT "projectId" FROM "Alert" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(record_id)
-                    .fetch_optional(&deps.pool)
-                    .await
-                    .map_err(failed)?,
-                };
-                if let Some(pid) = resolved_project {
-                    sqlx::query(
-                        r#"INSERT INTO "AlertFeed"
-                           ("_id", "version", "projectId", "alertId",
-                            "feedInfoInMarkdown", "alertFeedEventType", "displayColor", "postedAt")
-                           VALUES ($1, 1, $2, $3, $4, 'AlertStateChanged', $5, $6)"#,
-                    )
-                    .bind(Uuid::new_v4())
-                    .bind(pid)
-                    .bind(record_id)
-                    .bind(markdown)
-                    .bind(color)
-                    .bind(posted_at)
-                    .execute(&deps.pool)
-                    .await
-                    .map_err(failed)?;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    if !valkey_members.is_empty() {
-        if let Some(valkey) = &deps.valkey {
-            let _: Result<i64, _> = valkey
-                .client()
-                .eval(ZREM_LUA, vec![line_key.as_str()], valkey_members)
+        if !self.has_created_entry(record, id).await? {
+            self.feeds
+                .write_created(&self.deps.service, record, &InteractionProps::root())
                 .await;
         }
+        Ok(())
     }
 
-    Ok(())
-}
+    /// Whether a record's feed says it was created.
+    async fn has_created_entry(
+        &self,
+        record: &WorkspaceRecord,
+        id: Uuid,
+    ) -> Result<bool, HandlerError> {
+        let (feed, record_column, type_column, created) = match record.event_type {
+            WorkspaceEventType::Incident => (
+                "IncidentFeed",
+                "incidentId",
+                "incidentFeedEventType",
+                "IncidentCreated",
+            ),
+            WorkspaceEventType::Alert => {
+                ("AlertFeed", "alertId", "alertFeedEventType", "AlertCreated")
+            }
+            WorkspaceEventType::IncidentEpisode => (
+                "IncidentEpisodeFeed",
+                "incidentEpisodeId",
+                "incidentEpisodeFeedEventType",
+                "EpisodeCreated",
+            ),
+            WorkspaceEventType::AlertEpisode => (
+                "AlertEpisodeFeed",
+                "alertEpisodeId",
+                "alertEpisodeFeedEventType",
+                "EpisodeCreated",
+            ),
+            // The others' creates write it before their job is queued.
+            _ => return Ok(true),
+        };
+        sqlx::query_scalar(AssertSqlSafe(format!(
+            r#"SELECT EXISTS(
+                   SELECT 1 FROM "{feed}"
+                   WHERE "{record_column}" = $1 AND "{type_column}" = $2 AND "deletedAt" IS NULL
+               )"#
+        )))
+        .bind(id)
+        .bind(created)
+        .fetch_one(&self.deps.pool)
+        .await
+        .map_err(failed)
+    }
 
-async fn handle_episode_members_added_post(
-    deps: &ExecutorDeps,
-    data: &Value,
-) -> Result<(), HandlerError> {
-    let member_type = data
-        .get("memberType")
-        .or_else(|| data.get("recordType"))
-        .and_then(Value::as_str)
-        .unwrap_or("Alert");
-    let Some(episode_id) = parse_uuid(
-        data,
-        &[
+    /// Starts the on-call policies of a new record its create did not.
+    async fn start_on_call_policies(&self, record: &WorkspaceRecord) -> Result<(), HandlerError> {
+        let (Some(starter), Some(_), Some(table)) = (
+            &self.deps.on_call_policy_starter,
+            timeline_of(record.event_type),
+            record.event_type.table(),
+        ) else {
+            return Ok(());
+        };
+        let project_id = Uuid::parse_str(&record.project_id).map_err(failed)?;
+        let id = Uuid::parse_str(&record.id).map_err(failed)?;
+        starter
+            .start_policies_for_record(table, project_id, id)
+            .await
+            .map_err(failed)
+    }
+
+    /// Opens a new record's channels, posts its Created message in them and everywhere its rules
+    /// say, and then what was said about it meanwhile.
+    ///
+    /// A record that is resolved by now opens no channel: its resolve archived those it had, and
+    /// one opened now would stay. One whose grouping rule tells of its episode instead
+    /// (`is_quiet`) has no Created message either.
+    async fn tell_channels(
+        &self,
+        record: &WorkspaceRecord,
+        row: &PgRow,
+        is_quiet: bool,
+        is_created_posted: bool,
+    ) -> Result<(), HandlerError> {
+        let messaging = &self.messaging;
+        let mut members_not_added = Vec::new();
+        if !is_quiet && !self.is_resolved(record, row).await {
+            let is_private = row.get("isPrivate") == Some(&json!(true));
+            let name = name_source(record.event_type, row);
+            members_not_added = messaging
+                .open_record_channels(record, &name, is_private)
+                .await
+                .members_not_added;
+        }
+        if !is_quiet && !is_created_posted {
+            let created = created_entry(
+                &self.deps.service,
+                &self.feeds.dashboard_url,
+                record.event_type,
+                &record.id,
+            )
+            .await
+            .map_err(failed)?;
+            if let Some(created) = created {
+                let mut message = entry_message(
+                    record.clone(),
+                    created.event_type,
+                    created.markdown,
+                    EntryAuthor::default(),
+                );
+                message.blocks = vec![WorkspaceMessageBlocks::CreatedCard];
+                message.announces_record = true;
+                messaging.post_message(&message).await;
+                self.note_created_posted(record).await?;
+            }
+        }
+        messaging
+            .note_members_not_added(record, &members_not_added)
+            .await;
+        messaging.post_held_messages(record).await.map_err(failed)
+    }
+
+    /// Whether a record with states is in a resolved one; `false` when that cannot be read.
+    async fn is_resolved(&self, record: &WorkspaceRecord, row: &PgRow) -> bool {
+        let Some(state_id) =
+            timeline_of(record.event_type).and_then(|timeline| text(row, timeline.current_state))
+        else {
+            return false;
+        };
+        match RecordStates::read(&self.deps.service, record).await {
+            Ok(states) => states.get(state_id).is_some_and(|state| state.is_complete),
+            Err(error) => {
+                tracing::error!(
+                    record_id = %record.id,
+                    error = %error,
+                    "whether a new record is resolved already could not be read"
+                );
+                false
+            }
+        }
+    }
+
+    async fn note_created_posted(&self, record: &WorkspaceRecord) -> Result<(), HandlerError> {
+        let Some(key) = record_created_follow_up_key(record) else {
+            return Ok(());
+        };
+        sqlx::query(
+            r#"UPDATE "ou_jobs"
+               SET "payload" = jsonb_set("payload", ARRAY[$3], 'true'::jsonb)
+               WHERE "queue" = $1 AND "idempotency_key" = $2 AND "status" = 'running'"#,
+        )
+        .bind(RECORD_FOLLOW_UP_QUEUE)
+        .bind(&key)
+        .bind(IS_CREATED_POSTED)
+        .execute(&self.deps.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    /// Writes the state changes a record waits to be told of, and posts them in its channels: the
+    /// job's own, and those a server before this version left in the record's line in Valkey.
+    async fn post_state_changes(&self, data: &Value) -> Result<(), HandlerError> {
+        let kind = data
+            .get("recordType")
+            .and_then(Value::as_str)
+            .and_then(WorkspaceEventType::from_table);
+        let (Some(kind), Some(id)) = (
+            kind,
+            parse_uuid(data, &["recordId", "incidentId", "alertId"]),
+        ) else {
+            return Ok(());
+        };
+        let Some(row) = self.read(kind, id).await? else {
+            return Ok(());
+        };
+        let record = WorkspaceRecord::new(
+            text(&row, "projectId").unwrap_or_default(),
+            kind,
+            id.to_string(),
+        );
+        let table = kind.table().unwrap_or_default();
+        let line = format!("{STATE_CHANGE_LINE_PREFIX}{table}:{id}");
+        let waiting = self.first_in_line(&line, "99").await;
+        let posts = waiting
+            .iter()
+            .filter_map(|member| serde_json::from_str::<Value>(member).ok())
+            .map(|member| member.get("post").cloned().unwrap_or(member))
+            .chain(data.get("post").cloned());
+        for post in posts {
+            if let Some(post) = StateChangePost::from_json(&post) {
+                self.feeds
+                    .post_state_change(&self.deps.service, &record, post)
+                    .await;
+            }
+        }
+        self.take_off_line(&line, waiting).await;
+        Ok(())
+    }
+
+    /// Tells an episode, its channels and each of its records which were added to it at once: the
+    /// job's own, and those a server before this version left in the episode's line in Valkey.
+    async fn post_members_added(&self, data: &Value) -> Result<(), HandlerError> {
+        let (kind, member_type) = match data
+            .get("memberType")
+            .or_else(|| data.get("recordType"))
+            .and_then(Value::as_str)
+        {
+            Some("Incident" | "IncidentEpisode") => {
+                (WorkspaceEventType::IncidentEpisode, "Incident")
+            }
+            _ => (WorkspaceEventType::AlertEpisode, "Alert"),
+        };
+        let id_keys = [
             "episodeId",
             "incidentEpisodeId",
             "alertEpisodeId",
             "recordId",
-        ],
-    ) else {
-        return Ok(());
-    };
-
-    let line_key = format!(
-        "{EPISODE_MEMBERS_LINE_PREFIX}{member_type}:{}",
-        episode_id.to_string().to_lowercase()
-    );
-    let mut member_ids: Vec<String> = Vec::new();
-    let mut drained_from_valkey = false;
-    if let Some(valkey) = &deps.valkey {
-        let members: Vec<String> = valkey
-            .client()
-            .eval(ZRANGE_LUA, vec![line_key.as_str()], vec!["999"])
-            .await
-            .unwrap_or_default();
-        if !members.is_empty() {
-            member_ids = members;
-            drained_from_valkey = true;
-        }
-    }
-    if member_ids.is_empty() {
-        if let Some(arr) = data.get("recordIds").and_then(Value::as_array) {
-            member_ids = arr
+        ];
+        let Some(id) = parse_uuid(data, &id_keys) else {
+            return Ok(());
+        };
+        let Some(row) = self.read(kind, id).await? else {
+            return Ok(());
+        };
+        let line = format!("{EPISODE_MEMBERS_LINE_PREFIX}{member_type}:{id}");
+        let waiting = self.first_in_line(&line, "999").await;
+        let mut members = waiting.clone();
+        for member in data
+            .get("recordIds")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if !members
                 .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect();
+                .any(|known| known.eq_ignore_ascii_case(member))
+            {
+                members.push(member.to_string());
+            }
         }
+        let episode = WorkspaceRecord::new(
+            text(&row, "projectId").unwrap_or_default(),
+            kind,
+            id.to_string(),
+        );
+        self.feeds
+            .tell_members_added(
+                &self.deps.service,
+                &episode,
+                &members,
+                data.get("addedByUserId").and_then(Value::as_str),
+                &InteractionProps::root(),
+            )
+            .await;
+        self.take_off_line(&line, waiting).await;
+        Ok(())
     }
 
-    let now = Utc::now();
-    let added_count = member_ids.len().max(1);
-
-    match member_type {
-        "Incident" | "IncidentEpisode" => {
-            let project_id: Option<Uuid> = sqlx::query_scalar(
-                r#"SELECT "projectId" FROM "IncidentEpisode" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(episode_id)
-            .fetch_optional(&deps.pool)
-            .await
-            .map_err(failed)?;
-            let Some(pid) = project_id else {
-                return Ok(());
-            };
-            sqlx::query(
-                r#"INSERT INTO "IncidentEpisodeFeed"
-                   ("_id", "version", "projectId", "incidentEpisodeId",
-                    "feedInfoInMarkdown", "incidentEpisodeFeedEventType",
-                    "displayColor", "postedAt")
-                   VALUES ($1, 1, $2, $3, $4, 'IncidentAdded', $5, $6)"#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(pid)
-            .bind(episode_id)
-            .bind(format!("Added {added_count} incident(s) to this episode."))
-            .bind(DEFAULT_FEED_COLOR)
-            .bind(now)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-
-            sqlx::query(
-                r#"UPDATE "IncidentEpisode"
-                   SET "lastIncidentAddedAt" = $2,
-                       "updatedAt" = $2
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(episode_id)
-            .bind(now)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-        }
-        _ => {
-            let project_id: Option<Uuid> = sqlx::query_scalar(
-                r#"SELECT "projectId" FROM "AlertEpisode" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(episode_id)
-            .fetch_optional(&deps.pool)
-            .await
-            .map_err(failed)?;
-            let Some(pid) = project_id else {
-                return Ok(());
-            };
-            sqlx::query(
-                r#"INSERT INTO "AlertEpisodeFeed"
-                   ("_id", "version", "projectId", "alertEpisodeId",
-                    "feedInfoInMarkdown", "alertEpisodeFeedEventType",
-                    "displayColor", "postedAt")
-                   VALUES ($1, 1, $2, $3, $4, 'AlertAdded', $5, $6)"#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(pid)
-            .bind(episode_id)
-            .bind(format!("Added {added_count} alert(s) to this episode."))
-            .bind(DEFAULT_FEED_COLOR)
-            .bind(now)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-
-            sqlx::query(
-                r#"UPDATE "AlertEpisode"
-                   SET "lastAlertAddedAt" = $2,
-                       "updatedAt" = $2
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(episode_id)
-            .bind(now)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-        }
-    }
-
-    if drained_from_valkey {
-        if let Some(valkey) = &deps.valkey {
-            let _: Result<i64, _> = valkey
+    async fn first_in_line(&self, line: &str, last: &str) -> Vec<String> {
+        match &self.deps.valkey {
+            Some(valkey) => valkey
                 .client()
-                .eval(ZREM_LUA, vec![line_key.as_str()], member_ids)
-                .await;
+                .eval(ZRANGE_LUA, vec![line], vec![last])
+                .await
+                .unwrap_or_default(),
+            None => Vec::new(),
         }
     }
 
-    Ok(())
+    async fn take_off_line(&self, line: &str, members: Vec<String>) {
+        if let Some(valkey) = self.deps.valkey.as_ref().filter(|_| !members.is_empty()) {
+            let _: Result<i64, _> = valkey.client().eval(ZREM_LUA, vec![line], members).await;
+        }
+    }
 }

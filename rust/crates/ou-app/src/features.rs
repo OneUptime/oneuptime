@@ -559,6 +559,13 @@ impl Composition {
                 report.clone(),
                 async move { gate.wait_for_shutdown().await },
             ));
+            // And the ledger its on-call pages are counted in, for OneUptime
+            // Health (#14998): in a server process alone, as its record.
+            if process_registry::records_itself() {
+                ou_admin::delivery_ledger::install(ou_admin::delivery_ledger::DeliveryLedger::new(
+                    Arc::clone(&valkey),
+                ));
+            }
             // And its own record, as Node's `ProcessRegistry.start` (#14998): its
             // view every ten seconds, which Health > Processes lists, and how
             // each of its boots ended.
@@ -1399,6 +1406,11 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
     let state = state.with_update_source(Arc::new(ou_workers::update_check::HealthUpdates::new(
         context.datastores.postgres.clone(),
         context.env,
+        crate::billing_enabled(context.env),
+    )));
+    // The Enterprise module's license, for when it expires (none on the Community Edition).
+    let state = state.with_license_source(Arc::new(crate::licensing::health::HealthLicense::new(
+        context.database.licensing(),
         crate::billing_enabled(context.env),
     )));
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));

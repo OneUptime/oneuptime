@@ -3,9 +3,11 @@
 //! (`#13756`, `#13767`).
 
 pub mod acme;
+pub mod acme_order_error;
 #[cfg(feature = "testing")]
 pub mod acme_testing;
 pub mod api_reference;
+pub mod dns01;
 pub mod docs;
 pub mod feeds;
 pub mod ingress;
