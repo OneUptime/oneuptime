@@ -119,7 +119,10 @@ pub fn read_totp_secret(raw: &str) -> Option<TotpParameters> {
     }
 
     // otpauth://totp/... URI form.
-    if trimmed.len() >= 10 && trimmed[..10].eq_ignore_ascii_case("otpauth://") {
+    if trimmed
+        .get(..10)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("otpauth://"))
+    {
         let parsed = Url::parse(trimmed).ok()?;
         if !parsed
             .host_str()
@@ -1235,5 +1238,19 @@ mod tests {
         );
         // HOTP is rejected.
         assert!(read_totp_secret("otpauth://hotp/ACME?secret=JBSWY3DPEHPK3PXP").is_none());
+    }
+
+    /// A secret of letters of more than one byte is no setup key and no link: it is none.
+    #[test]
+    fn a_secret_in_any_language_is_read_or_refused() {
+        for text in [
+            "Мой секретный ключ",
+            "otpauth:/é/totp/ACME?secret=JBSWY3DPEHPK3PXP",
+            "пароль",
+            "🔑🔑🔑🔑",
+            "123456789é",
+        ] {
+            assert_eq!(read_totp_secret(text), None, "{text}");
+        }
     }
 }

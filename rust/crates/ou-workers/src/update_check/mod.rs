@@ -26,11 +26,13 @@
 
 pub mod advisory;
 pub mod github;
+pub mod health;
 pub mod job;
 pub mod releases;
 pub mod version;
 
 pub use advisory::{build_update_status, StoredUpdateCheck, UpdateStatus, UpdateStatusInput};
+pub use health::HealthUpdates;
 pub use job::{check_for_updates, UpdateCheckSettings, UPDATE_CHECK_JOB_NAME};
 pub use releases::ReleaseChannel;
 
