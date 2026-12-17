@@ -5,6 +5,7 @@ use crate::live_data_source::{clickhouse_config_from_settings, LiveDataSourceExe
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::not_served::NotServed;
 use crate::rule_run::RuleRuns;
+use crate::security_connections::SecurityConnections;
 use crate::status_page_subscribers::LiveSubscriberNotifier;
 use crate::topology::{
     evaluate_collection_page, evaluate_collection_search, evaluate_entity,
@@ -4242,6 +4243,9 @@ pub struct PlatformDomainState {
     pub hooked_service: Option<Arc<PgService>>,
     /// What Run now applies a rule with; `None` where no server composed it, which then runs none.
     pub rule_runs: Option<Arc<dyn RuleRuns>>,
+    /// What runs and tests the project's connections to security products; `None` where no server
+    /// composed it, whose routes then refuse.
+    pub security_connections: Option<Arc<SecurityConnections>>,
     /// When OneUptime itself was not receiving data (`ReceivingCoverage`),
     /// read from the store's PostgreSQL database; `None` without one.
     pub receiving_coverage: Option<ReceivingCoverage>,
@@ -4318,6 +4322,7 @@ impl PlatformDomainState {
             workspace_lock_cache: workspace_cache,
             hooked_service: None,
             rule_runs: None,
+            security_connections: None,
             receiving_coverage,
             import_query_converter: None,
         }
@@ -4441,6 +4446,12 @@ impl PlatformDomainState {
     /// Runs rules over the records there are already through `runs`.
     pub fn with_rule_runs(mut self, runs: Arc<dyn RuleRuns>) -> Self {
         self.rule_runs = Some(runs);
+        self
+    }
+
+    /// Runs and tests the project's connections to security products through `connections`.
+    pub fn with_security_connections(mut self, connections: SecurityConnections) -> Self {
+        self.security_connections = Some(Arc::new(connections));
         self
     }
 

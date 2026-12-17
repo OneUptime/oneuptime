@@ -326,6 +326,26 @@ pub fn get_resource_id_match_key(value: &str) -> String {
     get_azure_resource_id_key(value).unwrap_or_else(|| js_trim(value).to_owned())
 }
 
+/// `foldResourceIdObservables`: the observables with each Azure resource ID once, by its key.
+pub fn fold_resource_id_observables<S: AsRef<str>>(observables: &[S]) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    let mut keys: Vec<String> = Vec::new();
+
+    for observable in observables {
+        let observable = observable.as_ref();
+        match get_azure_resource_id_key(observable) {
+            None => kept.push(observable.to_owned()),
+            Some(key) if keys.contains(&key) => {}
+            Some(key) => {
+                keys.push(key.clone());
+                kept.push(key);
+            }
+        }
+    }
+
+    kept
+}
+
 /// The most cloud resources one event names among its observables.
 pub const MAX_EVENT_RESOURCE_IDS: usize = 10;
 
