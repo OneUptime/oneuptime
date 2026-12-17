@@ -1,12 +1,13 @@
 //! Multi-tenant RBAC, column ACLs, label & owned record scoping, per-record column
 //! withholding, billing/edition gates, and sort/query/create/update permission checks.
 
+use crate::labelled_references::{labelled_references, LabelJoin};
 use crate::metadata::{
     current_user_column, find_column, find_link_table_relation, find_relation, find_table,
     is_excluded_for_read, is_owner_only_column, is_parent_read_optional, is_retired_column,
     is_server_owned_on_create, is_server_owned_on_update, join_table_columns,
     operational_wildcard_for, parent_access_rule, parent_list_rule, target_table_of,
-    BillingPlanGateRegistry, OwnerTableRegistry, ParentListRule,
+    BillingPlanGateRegistry, OwnerTableRegistry, ParentAccessRule, ParentListRule,
 };
 use crate::owned_scope::{narrows_records, owned_records_condition};
 use crate::props::{
@@ -271,32 +272,22 @@ pub(crate) fn label_join_of(table: &PgTableDescriptor) -> Option<(String, String
     Some((join_table.to_string(), source_fk, target_fk))
 }
 
-/// The rows of a model without labels whose parent carries one of `label_ids` (Node's
-/// `ReadPermission.getGrantedLabelsCondition`, by the key naming the parent or through the join
-/// table listing its parents): what a grant on the model limited to those labels reaches. `None`
-/// for a model read through no parent, or through parents that carry no labels.
-fn parent_labels_condition(
-    table: &PgTableDescriptor,
-    label_ids: Vec<Uuid>,
-) -> Option<ScopePredicate> {
-    let carrying = |parent_table: &str| {
-        let (join_table, source_fk, target_fk) = label_join_of(find_table(parent_table)?)?;
-        Some(vec![ScopePredicate::HasAnyLabel {
-            join_table,
-            source_fk,
-            target_fk,
-            label_ids: label_ids.clone(),
-        }])
-    };
-    if let Some(rule) = parent_access_rule(table) {
-        return Some(ScopePredicate::ParentReadable {
-            parent_predicates: carrying(&rule.parent_table)?,
-            child_fk_column: rule.parent_fk_column,
-            parent_table: rule.parent_table,
-        });
-    }
+/// The list of labelled parents `table`'s rows are read through (an announcement's status pages),
+/// and where the parents hold their labels.
+fn labelled_parent_list(table: &PgTableDescriptor) -> Option<(ParentListRule, LabelJoin)> {
     let list = parent_list_rule(table)?;
-    Some(list_condition(&list, carrying(&list.parent_table)?, true))
+    let labels = LabelJoin::of(find_table(&list.parent_table)?)?;
+    Some((list, labels))
+}
+
+/// The records `kind` holds the labels of that carry one of `label_ids`.
+fn carrying(kind: LabelJoin, label_ids: &[Uuid]) -> ScopePredicate {
+    ScopePredicate::HasAnyLabel {
+        join_table: kind.join_table,
+        source_fk: kind.source_fk,
+        target_fk: kind.target_fk,
+        label_ids: label_ids.to_vec(),
+    }
 }
 
 /// Node's `ReadPermission.addParentLabelBlockToQuery`: what a block with labels leaves of a model
@@ -308,98 +299,95 @@ fn blocked_labels_condition_for_unlabelled(
     table: &PgTableDescriptor,
     label_ids: &[Uuid],
 ) -> Vec<ScopePredicate> {
-    let mut predicates = Vec::new();
-    let list = parent_list_rule(table).and_then(|list| {
-        let parent = find_table(&list.parent_table)?;
-        Some((list, label_join_of(parent)?))
-    });
-    if let Some((list, (join_table, source_fk, target_fk))) = list {
-        let carrying = ScopePredicate::HasAnyLabel {
-            join_table,
-            source_fk,
-            target_fk,
-            label_ids: label_ids.to_vec(),
-        };
-        predicates.push(list_condition(&list, vec![carrying], false));
-    }
-    for (column, _, join_table, source_fk, target_fk) in labelled_fk_references(table) {
-        predicates.push(ScopePredicate::KeyLinkedToNoLabel {
-            column,
-            join_table,
-            source_fk,
-            target_fk,
-            label_ids: label_ids.to_vec(),
-        });
-    }
-    predicates
+    let on_no_parent = labelled_parent_list(table)
+        .map(|(list, labels)| label_condition(&list, vec![carrying(labels, label_ids)], false));
+    let naming_none =
+        labelled_references(table)
+            .iter()
+            .map(|reference| ScopePredicate::KeyLinkedToNoLabel {
+                column: reference.column.to_string(),
+                kinds: reference.kinds.clone(),
+                label_ids: label_ids.to_vec(),
+            });
+    on_no_parent.into_iter().chain(naming_none).collect()
 }
 
-/// Many-to-one foreign keys on `table` pointing at tables that carry labels
-/// (`access_control_column.is_some()`), matching Node's
-/// `ReadPermission.getLabelledReferences`.
-pub(crate) fn labelled_fk_references(
-    table: &PgTableDescriptor,
-) -> Vec<(String, String, String, String, String)> {
-    let mut out = Vec::new();
-    let mut seen_cols = HashSet::new();
-    for rel in table.relations() {
-        let Some(fk_col) = rel.join_column else {
-            continue;
-        };
-        if !seen_cols.insert(fk_col) {
-            continue;
-        }
-        let Some(target) = find_table(rel.target_table) else {
-            continue;
-        };
-        let Some((join_table, source_fk, target_fk)) = label_join_of(target) else {
-            continue;
-        };
-        out.push((
-            fk_col.to_string(),
-            target.table_name.to_string(),
-            join_table,
-            source_fk,
-            target_fk,
-        ));
-    }
-    out
-}
-
-/// Node's `ReadPermission.getGrantedLabelsCondition` for a table without its own labels:
-/// - If read through a parent carrying labels, restrict to rows whose parent has one of `label_ids`.
-/// - Else if the table has FK columns pointing at labelled tables, keep rows naming no labelled
-///   record at all OR naming at least one record carrying one of `label_ids`.
-/// - Else (`None`), the table has nothing to do with labels (e.g., `IncidentState`,
-///   `IncidentSeverity`, `AlertState`, `AlertSeverity`, `MonitorStatus`, note templates), so a
-///   label-limited permission reaches EVERY row of the table (`#14487`).
+/// Node's `ReadPermission.getGrantedLabelsCondition`: what a grant limited to `label_ids` reaches
+/// of a model without labels of its own - the rows that name no labelled record at all, and those
+/// of which one record they belong to or name carries one of the labels, whichever it is.
+///
+/// `None` for a model whose rows name no labelled record (`IncidentState`, `IncidentSeverity`,
+/// `AlertState`, `AlertSeverity`, `MonitorStatus`, the note templates): they are about none of
+/// them, and the grant reaches every one (#14487).
 fn granted_labels_condition_for_unlabelled(
     table: &PgTableDescriptor,
-    label_ids: Vec<Uuid>,
+    label_ids: &[Uuid],
 ) -> Option<ScopePredicate> {
-    if let Some(parent_pred) = parent_labels_condition(table, label_ids.clone()) {
-        return Some(parent_pred);
-    }
-    let refs = labelled_fk_references(table);
-    if refs.is_empty() {
+    let references = labelled_references(table);
+    let list = labelled_parent_list(table);
+    if references.is_empty() && list.is_none() {
         return None;
     }
-    let fk_cols: Vec<String> = refs.iter().map(|(fk, ..)| fk.clone()).collect();
-    let mut branches = Vec::with_capacity(refs.len() + 1);
-    branches.push(ScopePredicate::AllColumnsNull(fk_cols));
-    for (fk_col, target_table, join_table, source_fk, target_fk) in refs {
-        branches.push(ScopePredicate::ParentReadable {
-            child_fk_column: fk_col,
-            parent_table: target_table,
-            parent_predicates: vec![ScopePredicate::HasAnyLabel {
-                join_table,
-                source_fk,
-                target_fk,
-                label_ids: label_ids.clone(),
-            }],
+    let keys = references
+        .iter()
+        .map(|reference| reference.column.to_string())
+        .collect();
+    let names_no_record = ScopePredicate::AllColumnsNull(keys);
+    let mut branches = Vec::with_capacity(references.len() + 2);
+    match list {
+        Some((list, labels)) => {
+            let on_no_parent = label_condition(&list, Vec::new(), false);
+            branches.push(ScopePredicate::And(vec![names_no_record, on_no_parent]));
+            let one_carries = vec![carrying(labels, label_ids)];
+            branches.push(label_condition(&list, one_carries, true));
+        }
+        None => branches.push(names_no_record),
+    }
+    for reference in references {
+        branches.push(ScopePredicate::KeyLinkedToAnyLabel {
+            column: reference.column.to_string(),
+            kinds: reference.kinds.clone(),
+            label_ids: label_ids.to_vec(),
         });
     }
     Some(ScopePredicate::Or(branches))
+}
+
+/// What `parent_predicates` - of the record `rule` names - leave of `table`'s rows: those whose
+/// parent meets them. A grant limited to labels or to owned records reaches some of the parents,
+/// so a row that names none is left out; blocks with labels alone take away only the parents
+/// carrying them, so it stays (Node's `ReadPermission.getParentBlockedLabelsCondition`).
+fn parent_condition(
+    table: &PgTableDescriptor,
+    rule: &ParentAccessRule,
+    parent_predicates: Vec<ScopePredicate>,
+) -> Option<ScopePredicate> {
+    if parent_predicates.is_empty() {
+        return None;
+    }
+    let key = &rule.parent_fk_column;
+    let may_name_none = find_column(table, key).is_some_and(|column| column.nullable);
+    let are_blocks = parent_predicates.iter().all(is_labelled_block);
+    let on_parent = ScopePredicate::ParentReadable {
+        child_fk_column: key.clone(),
+        parent_table: rule.parent_table.clone(),
+        parent_predicates,
+    };
+    if may_name_none && are_blocks {
+        let naming_none = ScopePredicate::AllColumnsNull(vec![key.clone()]);
+        return Some(ScopePredicate::Or(vec![naming_none, on_parent]));
+    }
+    Some(on_parent)
+}
+
+/// Whether `predicate` is what a block with labels leaves in (`blocked_label_predicates`).
+fn is_labelled_block(predicate: &ScopePredicate) -> bool {
+    matches!(
+        predicate,
+        ScopePredicate::NotHasAnyLabel { .. }
+            | ScopePredicate::KeyLinkedToNoLabel { .. }
+            | ScopePredicate::ParentListReadable { on_one: false, .. }
+    )
 }
 
 /// What `parent_predicates` - of the parents `list` names - leave of the rows: those on none of the
@@ -424,23 +412,34 @@ fn list_conditions(
                     target_fk,
                     label_ids,
                 };
-                conditions.push(list_condition(list, vec![carrying], false));
+                conditions.push(label_condition(list, vec![carrying], false));
             }
             other => reached.push(other),
         }
     }
     if !reached.is_empty() {
-        conditions.push(list_condition(list, reached, true));
+        conditions.push(list_condition(list, reached, (true, true)));
     }
     conditions
 }
 
 /// The rows on one of the parents `list` names that meets `parent_predicates` - or, unless
-/// `on_one`, on none that does.
-fn list_condition(
+/// `on_one`, on none that does - as the label rule weighs them: by every parent listed, a deleted
+/// one among them.
+fn label_condition(
     list: &ParentListRule,
     parent_predicates: Vec<ScopePredicate>,
     on_one: bool,
+) -> ScopePredicate {
+    list_condition(list, parent_predicates, (on_one, false))
+}
+
+/// The rows on one of the parents `list` names that meets `parent_predicates` - or, unless
+/// `on_one`, on none that does - a deleted parent counting as none when `is_live`.
+fn list_condition(
+    list: &ParentListRule,
+    parent_predicates: Vec<ScopePredicate>,
+    (on_one, is_live): (bool, bool),
 ) -> ScopePredicate {
     ScopePredicate::ParentListReadable {
         join_table: list.join_table.clone(),
@@ -449,6 +448,7 @@ fn list_condition(
         parent_table: list.parent_table.clone(),
         parent_predicates,
         on_one,
+        is_live,
     }
 }
 
@@ -1553,25 +1553,13 @@ impl RbacEngine {
                 DatabaseRequestType::Read,
                 held,
             )?;
-            if !parent_preds.is_empty() {
-                predicates.push(ScopePredicate::ParentReadable {
-                    child_fk_column: parent_rule.parent_fk_column.clone(),
-                    parent_table: parent_rule.parent_table.clone(),
-                    parent_predicates: parent_preds,
-                });
-            }
+            predicates.extend(parent_condition(table, &parent_rule, parent_preds));
             // Node's `BasePermission.addParentAccessToQuery`: an update also keeps to the parents
             // the caller may update - their update grants on the parent's table limited to
             // labels or to owned records, and their blocks with labels on updating it.
             if op == DatabaseRequestType::Update {
                 let update_preds = Self::own_record_scope_predicates(parent_table, props, op, held);
-                if !update_preds.is_empty() {
-                    predicates.push(ScopePredicate::ParentReadable {
-                        child_fk_column: parent_rule.parent_fk_column,
-                        parent_table: parent_rule.parent_table,
-                        parent_predicates: update_preds,
-                    });
-                }
+                predicates.extend(parent_condition(table, &parent_rule, update_preds));
             }
         }
 
@@ -1606,6 +1594,57 @@ impl RbacEngine {
         op: DatabaseRequestType,
         held: &HeldPermissions,
     ) -> Vec<ScopePredicate> {
+        let mut predicates = Self::blocked_label_predicates(table, op, held);
+        predicates.extend(Self::grant_predicates(table, props, op, held));
+        predicates
+    }
+
+    /// 1. Labelled Blocks ALWAYS override grants on records carrying blocked labels: a model's own
+    /// labels, or - for a model without labels - those of the records it belongs to or names
+    /// (Node's `ReadPermission.addLabelBlockToQuery`).
+    fn blocked_label_predicates(
+        table: &PgTableDescriptor,
+        op: DatabaseRequestType,
+        held: &HeldPermissions,
+    ) -> Vec<ScopePredicate> {
+        let accepted = Self::table_permissions(table, op);
+        let blocked_ids =
+            held.matching_labelled_block_ids(accepted, operational_wildcard_for(table, op));
+        if blocked_ids.is_empty() {
+            return Vec::new();
+        }
+        match label_join_of(table) {
+            Some((join_table, source_fk, target_fk)) => vec![ScopePredicate::NotHasAnyLabel {
+                join_table,
+                source_fk,
+                target_fk,
+                label_ids: blocked_ids,
+            }],
+            None => blocked_labels_condition_for_unlabelled(table, &blocked_ids),
+        }
+    }
+
+    /// Node's `CreatePermission.reachesRecordsOfNoParent`: whether the caller reaches, of the rows
+    /// read through `table`'s records, those that name none - their read of the records is
+    /// limited neither to labels nor to the ones they or their teams own. Blocks with labels take
+    /// away only the records carrying them.
+    pub(crate) fn reads_records_of_no_parent(
+        table: &PgTableDescriptor,
+        props: &InteractionProps,
+    ) -> bool {
+        let held = Self::held_permissions_for(props, props.normalized_tenant_id().as_deref());
+        Self::grant_predicates(table, props, DatabaseRequestType::Read, &held).is_empty()
+    }
+
+    /// 2. What the grants of `op` reach, when none reaches the whole project: the records carrying
+    /// one of the labels some are limited to, and the records the caller or the teams of those
+    /// scoped to Owned own.
+    fn grant_predicates(
+        table: &PgTableDescriptor,
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+        held: &HeldPermissions,
+    ) -> Vec<ScopePredicate> {
         let mut predicates = Vec::new();
         let accepted = Self::table_permissions(table, op);
         let wildcard = operational_wildcard_for(table, op);
@@ -1613,27 +1652,7 @@ impl RbacEngine {
         // If table has an access_control_column (e.g. "labels"), resolve its join table
         let label_join = label_join_of(table);
 
-        // 1. Labelled Blocks ALWAYS override grants on records carrying blocked labels: a model's
-        // own labels, or - for a model without labels - those of the records it belongs to or
-        // names (Node's `ReadPermission.addLabelBlockToQuery`).
-        let blocked_ids = held.matching_labelled_block_ids(accepted, wildcard);
-        if !blocked_ids.is_empty() {
-            match label_join {
-                Some((ref jt, ref src, ref dst)) => {
-                    predicates.push(ScopePredicate::NotHasAnyLabel {
-                        join_table: jt.clone(),
-                        source_fk: src.clone(),
-                        target_fk: dst.clone(),
-                        label_ids: blocked_ids,
-                    });
-                }
-                None => {
-                    predicates.extend(blocked_labels_condition_for_unlabelled(table, &blocked_ids));
-                }
-            }
-        }
-
-        // 2. Check if any matching allow row is project-wide (or global CurrentUser/Public)
+        // Check if any matching allow row is project-wide (or global CurrentUser/Public)
         let matching_rows = held.matching_allow_rows(accepted, wildcard);
         let has_global_allow = accepted.iter().any(|&p| {
             matches!(p, "Public" | "CurrentUser") && held.allowed_project_wide.contains(p)
@@ -1668,7 +1687,7 @@ impl RbacEngine {
                         target_fk: dst.clone(),
                         label_ids,
                     }),
-                    None => match granted_labels_condition_for_unlabelled(table, label_ids) {
+                    None => match granted_labels_condition_for_unlabelled(table, &label_ids) {
                         Some(pred) => positive_branches.push(pred),
                         None => label_reaches_everything = true,
                     },
@@ -3401,6 +3420,19 @@ mod tests {
                 }],
             })
         };
+        // The notes' own grant: the ones of an incident carrying the label, and of none at all.
+        let notes_of_labelled = ScopePredicate::Or(vec![
+            ScopePredicate::AllColumnsNull(vec!["incidentId".to_string()]),
+            ScopePredicate::KeyLinkedToAnyLabel {
+                column: "incidentId".to_string(),
+                kinds: vec![LabelJoin {
+                    join_table: "IncidentLabel".to_string(),
+                    source_fk: "incidentId".to_string(),
+                    target_fk: "labelId".to_string(),
+                }],
+                label_ids: vec![uuid(L1)?],
+            },
+        ]);
         let notes = UserPermission::allow("ReadIncidentInternalNote").with_labels([L1]);
         let every_incident = HeldPermissions::from_rows(
             &[notes.clone(), UserPermission::allow("ReadProjectIncident")],
@@ -3408,15 +3440,12 @@ mod tests {
         );
         assert_eq!(
             rbac.build_record_scope_predicates(note, &props, read, &every_incident)?,
-            vec![incidents_labelled(L1)?]
+            vec![notes_of_labelled.clone()]
         );
         let labelled = UserPermission::allow("ReadProjectIncident").with_labels([L2]);
         let some_incidents = HeldPermissions::from_rows(&[notes, labelled], &[]);
         let scope = rbac.build_record_scope_predicates(note, &props, read, &some_incidents)?;
-        assert_eq!(
-            scope,
-            vec![incidents_labelled(L1)?, incidents_labelled(L2)?]
-        );
+        assert_eq!(scope, vec![notes_of_labelled, incidents_labelled(L2)?]);
 
         // The owning teams of a data asset: the asset carries no labels and references no
         // labelled records, so Node's `ReadPermission.getGrantedLabelsCondition` reaches all rows
@@ -4612,20 +4641,22 @@ mod tests {
         let announcements = find_table("StatusPageAnnouncement").ok_or("StatusPageAnnouncement")?;
         let props = user_with_perms(P1, Vec::new());
         let read = DatabaseRequestType::Read;
-        let on_pages = |label: &str, on_one: bool| -> Result<ScopePredicate, uuid::Error> {
-            Ok(ScopePredicate::ParentListReadable {
-                join_table: "AnnouncementStatusPage".to_string(),
-                child_fk: "announcementId".to_string(),
-                parent_fk: "statusPageId".to_string(),
-                parent_table: "StatusPage".to_string(),
-                parent_predicates: vec![ScopePredicate::HasAnyLabel {
-                    join_table: "StatusPageLabel".to_string(),
-                    source_fk: "statusPageId".to_string(),
-                    target_fk: "labelId".to_string(),
-                    label_ids: vec![uuid(label)?],
-                }],
-                on_one,
-            })
+        let on = |parent_predicates, on_one, is_live| ScopePredicate::ParentListReadable {
+            join_table: "AnnouncementStatusPage".to_string(),
+            child_fk: "announcementId".to_string(),
+            parent_fk: "statusPageId".to_string(),
+            parent_table: "StatusPage".to_string(),
+            parent_predicates,
+            on_one,
+            is_live,
+        };
+        let carrying = |label: &str| -> Result<Vec<ScopePredicate>, uuid::Error> {
+            Ok(vec![ScopePredicate::HasAnyLabel {
+                join_table: "StatusPageLabel".to_string(),
+                source_fk: "statusPageId".to_string(),
+                target_fk: "labelId".to_string(),
+                label_ids: vec![uuid(label)?],
+            }])
         };
         let reads = || UserPermission::allow("ReadStatusPageAnnouncement");
         let pages = || UserPermission::allow("ReadProjectStatusPage");
@@ -4636,17 +4667,24 @@ mod tests {
 
         assert_eq!(
             scope(vec![reads(), pages().with_labels([L1])])?,
-            vec![on_pages(L1, true)?]
+            vec![on(carrying(L1)?, true, true)]
         );
         let blocked = UserPermission::block("ReadProjectStatusPage").with_labels([L2]);
         assert_eq!(
             scope(vec![reads(), pages(), blocked])?,
-            vec![on_pages(L2, false)?]
+            vec![on(carrying(L2)?, false, false)]
         );
         assert_eq!(scope(vec![reads(), pages()])?, Vec::new());
+        // The announcements' own grant: the ones on a page carrying the label, and on no page.
         assert_eq!(
             scope(vec![reads().with_labels([L1]), pages()])?,
-            vec![on_pages(L1, true)?]
+            vec![ScopePredicate::Or(vec![
+                ScopePredicate::And(vec![
+                    ScopePredicate::AllColumnsNull(Vec::new()),
+                    on(Vec::new(), false, false),
+                ]),
+                on(carrying(L1)?, true, false),
+            ])]
         );
         assert!(matches!(
             scope(vec![reads()]),

@@ -3,13 +3,14 @@
 //! `checkCreateScopeOf`). `PgService`'s creates ask it themselves; a domain flow that adds a
 //! record on a caller's behalf around them asks it with `PgService::check_create_scope_of`.
 
+use crate::labelled_references::{labelled_references, LabelJoin};
 use crate::metadata::{find_table, operational_wildcard_for, parent_list_rule, OwnerTableRegistry};
 use crate::owned_scope::{narrows_records, owned_through, parents_plural_name};
 use crate::project_references::{resolve_reference_id, resolve_reference_ids};
 use crate::props::{
     DatabaseRequestType, DbError, InteractionProps, PermissionScope, UserPermission,
 };
-use crate::rbac::{labelled_fk_references, RbacEngine};
+use crate::rbac::RbacEngine;
 use crate::service::PgService;
 use crate::table_permission::{block_refusal_clause, label_blocking_permissions};
 use ou_schema_ir::{permission_display_title, PgTableDescriptor};
@@ -57,42 +58,53 @@ impl PgService {
             .map(|pending| pending.id.to_string())
             .into_iter()
             .collect();
-        self.check_label_create_scope(table, row, props, &owned_parent_ids)
+        self.check_label_create_scope(table, row, props, (&owned_parent_ids, pending))
             .await?;
         self.check_owned_create(table, row, props, &owned_parent_ids)
             .await
     }
 }
 
-/// What a caller's permissions to create a model reach (Node's `CreateScope`, from
-/// `CreateScopePermission.getCreateScope`): read from the allow rows that grant the create, as the
+/// What a caller's permissions to create, or to update, a model reach (Node's `CreateScope`, from
+/// `CreateScopePermission.getWriteScope`): read from the allow rows that grant the write, as the
 /// record rule reads them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CreateScope {
-    /// A permission to create that reaches the whole project.
+    /// A permission for the write that reaches the whole project.
     pub is_project_wide: bool,
-    /// The labels the create permissions are limited to, in lower case, when none reaches the
-    /// whole project and some are limited to labels.
+    /// The labels the permissions are limited to, in lower case, when none reaches the whole
+    /// project and some are limited to labels.
     pub granted_label_ids: Vec<String>,
-    /// Every create permission is limited to the records the caller owns.
+    /// Every permission for it is limited to the records the caller owns.
     pub is_owned_only: bool,
-    /// Some create permissions are limited to labels and the others to owned records: a record
+    /// Some of the permissions are limited to labels and the others to owned records: a record
     /// carrying none of the labels is reached all the same when it is one its creator, or the
     /// teams of those others, own.
     pub is_owned_beside_labels: bool,
     /// The teams of the permissions limited to owned records - every one (`is_owned_only`), or
     /// the ones beside labels - in lower case.
     pub owned_team_ids: Vec<String>,
-    /// The blocks with labels on the model's create permissions.
+    /// The blocks with labels on the model's permissions for the write.
     pub labelled_blocks: Vec<UserPermission>,
 }
 
 /// Node's `CreateScopePermission.getCreateScope`: what the caller's permissions to create `table`
-/// reach. A row over the whole project reaches every record, and so does a row scoped to Owned
-/// where the scope narrows nothing of the record (`narrows_records`).
+/// reach.
 pub fn create_scope(table: &PgTableDescriptor, props: &InteractionProps) -> CreateScope {
+    write_scope(table, props, DatabaseRequestType::Create)
+}
+
+/// Node's `CreateScopePermission.getWriteScope`: what the caller's permissions to create or to
+/// update (`op`) `table` reach, read the same way - an update that changes the labels a record
+/// carries is held to its update permission's scope (`update_scope`) as a create is to its
+/// create permission's. A row over the whole project reaches every record, and so does a row
+/// scoped to Owned where the scope narrows nothing of the record (`narrows_records`).
+pub(crate) fn write_scope(
+    table: &PgTableDescriptor,
+    props: &InteractionProps,
+    op: DatabaseRequestType,
+) -> CreateScope {
     let held = RbacEngine::held_permissions_for(props, props.normalized_tenant_id().as_deref());
-    let op = DatabaseRequestType::Create;
     let names = RbacEngine::table_permissions(table, op);
     let wildcard = operational_wildcard_for(table, op);
     let mut granting = names.to_vec();
@@ -195,7 +207,7 @@ enum OwnedCreateRefusal {
 }
 
 /// Node's `CreateScopePermission.describeLabels`: `the label "Payments"`, `the labels "A", "B"`.
-fn describe_labels(names: &[String]) -> String {
+pub(crate) fn describe_labels(names: &[String]) -> String {
     let quoted: Vec<String> = names.iter().map(|name| format!("\"{name}\"")).collect();
     match quoted.as_slice() {
         [only] => format!("the label {only}"),
@@ -210,7 +222,8 @@ impl PgService {
     /// not by those of the labelled records it names (an incident's note by its incident; one
     /// naming no labelled record is about none of them) - or, beside permissions limited to owned
     /// records, one its creator or those permissions' teams own; and a block with labels on one
-    /// of the model's create permissions refuses a record carrying one of its labels. The
+    /// of the model's create permissions refuses a record carrying one of its labels. `pending`,
+    /// the record the row names that is not saved yet, carries the labels it is created with. The
     /// grants limited to owned records alone are `check_owned_create`'s. Root and master admin
     /// callers are left alone.
     pub(crate) async fn check_label_create_scope(
@@ -218,7 +231,7 @@ impl PgService {
         table: &PgTableDescriptor,
         row: &Map<String, Value>,
         props: &InteractionProps,
-        owned_parent_ids: &[String],
+        (owned_parent_ids, pending): (&[String], Option<&PendingRecord>),
     ) -> Result<(), DbError> {
         if props.is_root || props.is_master_admin {
             return Ok(());
@@ -227,7 +240,7 @@ impl PgService {
         if scope.granted_label_ids.is_empty() && scope.labelled_blocks.is_empty() {
             return Ok(());
         }
-        let record_labels = self.record_label_ids(table, row).await?;
+        let record_labels = self.record_label_ids(table, row, pending).await?;
         for block in &scope.labelled_blocks {
             let blocked: Vec<String> = block
                 .label_ids
@@ -335,11 +348,13 @@ impl PgService {
     /// Node's `CreateScopePermission.getRecordLabelIds`: the labels the record carries, in lower
     /// case - a model that carries labels by the labels it is created with; one that does not by
     /// those of the labelled records it names (its parents through a list among them), read as
-    /// OneUptime - or `None` when it names no labelled record at all.
-    async fn record_label_ids(
+    /// OneUptime, `pending` by the labels it is created with - or `None` when it names no labelled
+    /// record at all.
+    pub(crate) async fn record_label_ids(
         &self,
         table: &PgTableDescriptor,
         row: &Map<String, Value>,
+        pending: Option<&PendingRecord>,
     ) -> Result<Option<HashSet<String>>, DbError> {
         if let Some(column) = table.access_control_column {
             let labels = row
@@ -353,86 +368,31 @@ impl PgService {
                     .collect(),
             ));
         }
-        // The ids each labelled table is named by.
-        let mut named: Vec<(&'static PgTableDescriptor, Vec<String>)> = Vec::new();
-        let mut names_a_record = false;
-        let mut name = |target: &str, value: &Value| {
-            let Some(id) = resolve_reference_id(value).filter(|id| !id.trim().is_empty()) else {
-                return;
-            };
-            names_a_record = true;
-            let id = id.trim().to_lowercase();
-            // A malformed id names no record that could carry a label.
-            let Some(target) = Uuid::parse_str(&id).ok().and(find_table(target)) else {
-                return;
-            };
-            match named
-                .iter_mut()
-                .find(|(table, _)| table.table_name == target.table_name)
-            {
-                Some((_, ids)) if !ids.contains(&id) => ids.push(id),
-                Some(_) => {}
-                None => named.push((target, vec![id])),
-            }
-        };
-        for (column, target, ..) in labelled_fk_references(table) {
-            if let Some(value) = row.get(&column) {
-                name(&target, value);
-            }
-        }
-        if let Some(list) = parent_list_rule(table) {
-            let labelled = find_table(&list.parent_table)
-                .is_some_and(|parent| parent.access_control_column.is_some());
-            if labelled {
-                for value in row
-                    .get(&list.parent_relation)
-                    .map(|value| match value {
-                        Value::Array(items) => items.clone(),
-                        other => vec![other.clone()],
-                    })
-                    .unwrap_or_default()
-                {
-                    name(&list.parent_table, &value);
-                }
-            }
-        }
-        if !names_a_record {
+        let Some(named) = labelled_records_named(table, row) else {
             return Ok(None);
-        }
+        };
         let mut labels = HashSet::new();
-        let root = InteractionProps::root();
-        for (target, ids) in named {
-            let Some(column) = target.access_control_column else {
-                continue;
-            };
-            let mut query = Map::new();
-            query.insert(
-                "_id".to_string(),
-                json!({ "_type": "Includes", "value": ids }),
-            );
-            let mut select = Map::new();
-            select.insert("_id".to_string(), Value::Bool(true));
-            select.insert(column.to_string(), json!({ "_id": true }));
-            let limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
-            let found = self
-                .find_by(target, query, Some(&select), None, 0, limit, &root, false)
-                .await?;
-            for record in found.rows {
-                for label in record
-                    .get(column)
-                    .map(resolve_reference_ids)
-                    .unwrap_or_default()
-                {
-                    labels.insert(label.trim().to_lowercase());
-                }
+        for (kind, mut ids) in named {
+            // The record not saved yet carries the labels it is created with.
+            let unsaved = pending.filter(|pending| {
+                ids.contains(&pending.id)
+                    && find_table(pending.table_name).and_then(LabelJoin::of) == Some(kind.clone())
+            });
+            if let Some(pending) = unsaved {
+                ids.retain(|id| *id != pending.id);
+                labels.extend(pending.label_ids.iter().map(Uuid::to_string));
             }
+            let pairs = self
+                .linked_ids(&kind.join_table, &kind.source_fk, &kind.target_fk, &ids)
+                .await?;
+            labels.extend(pairs.into_iter().map(|(_, label)| label.to_string()));
         }
         Ok(Some(labels))
     }
 
     /// The names of `label_ids` in the request's project, as the project wrote them, in their
     /// order (Node's `DatabaseService.findLabelNames`); a label not found is named by its id.
-    async fn label_names(
+    pub(crate) async fn label_names(
         &self,
         label_ids: &[String],
         props: &InteractionProps,
@@ -475,6 +435,53 @@ impl PgService {
             })
             .collect())
     }
+}
+
+/// The labelled records a row of a model without labels of its own names, by the kind of record
+/// and where that kind holds its labels (Node's `getLabelledRecordsNamed`) - `None` when it names no
+/// record at all. A malformed id names a record, but none that could carry a label.
+fn labelled_records_named(
+    table: &PgTableDescriptor,
+    row: &Map<String, Value>,
+) -> Option<Vec<(LabelJoin, Vec<Uuid>)>> {
+    let mut named: Vec<(LabelJoin, Vec<Uuid>)> = Vec::new();
+    let mut names_a_record = false;
+    let mut name = |kinds: &[LabelJoin], id: &str| {
+        let id = id.trim();
+        if id.is_empty() {
+            return;
+        }
+        names_a_record = true;
+        let Ok(id) = Uuid::parse_str(id) else {
+            return;
+        };
+        for kind in kinds {
+            match named.iter_mut().find(|(of, _)| of == kind) {
+                Some((_, ids)) if !ids.contains(&id) => ids.push(id),
+                Some(_) => {}
+                None => named.push((kind.clone(), vec![id])),
+            }
+        }
+    };
+    for reference in labelled_references(table) {
+        if let Some(id) = row.get(reference.column).and_then(resolve_reference_id) {
+            name(&reference.kinds, &id);
+        }
+    }
+    let list = parent_list_rule(table).and_then(|list| {
+        let labels = LabelJoin::of(find_table(&list.parent_table)?)?;
+        Some((list.parent_relation, labels))
+    });
+    if let Some((relation, labels)) = list {
+        let parents = row
+            .get(&relation)
+            .map(resolve_reference_ids)
+            .unwrap_or_default();
+        for parent in parents {
+            name(std::slice::from_ref(&labels), &parent);
+        }
+    }
+    names_a_record.then_some(named)
 }
 
 #[cfg(test)]

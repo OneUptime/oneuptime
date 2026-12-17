@@ -4,7 +4,8 @@
 //! announcements on a status page they read, none on a page their block on reading pages takes
 //! away, and none at all without a read of status pages - as Node's `BasePermission`
 //! (`isHeldToParentRead`, `addParentAccessToQuery`) and `ReadPermission` hold them. A grant on
-//! announcements limited to labels reaches those on a page carrying one.
+//! announcements limited to labels reaches those on a page carrying one, and those on no page,
+//! which are about none of them (`ReadPermission.getGrantedLabelsCondition`).
 
 use ou_db_pg::{
     DbError, InteractionProps, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
@@ -28,6 +29,7 @@ const PAGE_OF_PRODUCTION: &str = "d4000000-0000-4000-8000-000000000001";
 const PAGE_OF_SECRET: &str = "d4000000-0000-4000-8000-000000000002";
 const PAGE_UNLABELLED: &str = "d4000000-0000-4000-8000-000000000003";
 const PAGE_DELETED: &str = "d4000000-0000-4000-8000-000000000004";
+const SECRET_PAGE_DELETED: &str = "d4000000-0000-4000-8000-000000000005";
 
 // The announcements, on the pages their names say.
 const ON_PRODUCTION: &str = "e4000000-0000-4000-8000-000000000001";
@@ -36,6 +38,7 @@ const ON_BOTH: &str = "e4000000-0000-4000-8000-000000000003";
 const ON_UNLABELLED: &str = "e4000000-0000-4000-8000-000000000004";
 const ON_NO_PAGE: &str = "e4000000-0000-4000-8000-000000000005";
 const ON_DELETED_PRODUCTION: &str = "e4000000-0000-4000-8000-000000000006";
+const ON_DELETED_SECRET: &str = "e4000000-0000-4000-8000-000000000007";
 
 fn table(name: &str) -> Result<&'static PgTableDescriptor, String> {
     find_pg_table(name).ok_or_else(|| format!("no table {name}"))
@@ -52,6 +55,7 @@ async fn seed(pool: &PgPool) -> Result<(), sqlx::Error> {
         ON_UNLABELLED,
         ON_NO_PAGE,
         ON_DELETED_PRODUCTION,
+        ON_DELETED_SECRET,
     ]
     .map(announcement)
     .join(", ");
@@ -60,10 +64,10 @@ async fn seed(pool: &PgPool) -> Result<(), sqlx::Error> {
         format!("INSERT INTO \"User\" (_id, version, email, slug) VALUES ('{CALLER}', 1, 'caller@example.com', 'caller')"),
         format!("INSERT INTO \"Label\" (_id, version, \"projectId\", name, slug, color) VALUES ('{PRODUCTION}', 1, '{PROJECT}', 'Production', 'production', '#0000ff'), ('{SECRET}', 1, '{PROJECT}', 'Secret', 'secret', '#ff0000')"),
         format!("INSERT INTO \"StatusPage\" (_id, version, \"projectId\", name, slug) VALUES ('{PAGE_OF_PRODUCTION}', 1, '{PROJECT}', 'Production', 'production'), ('{PAGE_OF_SECRET}', 1, '{PROJECT}', 'Secret', 'secret'), ('{PAGE_UNLABELLED}', 1, '{PROJECT}', 'Plain', 'plain')"),
-        format!("INSERT INTO \"StatusPage\" (_id, version, \"projectId\", name, slug, \"deletedAt\") VALUES ('{PAGE_DELETED}', 1, '{PROJECT}', 'Gone', 'gone', now())"),
-        format!("INSERT INTO \"StatusPageLabel\" (\"statusPageId\", \"labelId\") VALUES ('{PAGE_OF_PRODUCTION}', '{PRODUCTION}'), ('{PAGE_OF_SECRET}', '{SECRET}'), ('{PAGE_DELETED}', '{PRODUCTION}')"),
+        format!("INSERT INTO \"StatusPage\" (_id, version, \"projectId\", name, slug, \"deletedAt\") VALUES ('{PAGE_DELETED}', 1, '{PROJECT}', 'Gone', 'gone', now()), ('{SECRET_PAGE_DELETED}', 1, '{PROJECT}', 'Secret, gone', 'secret-gone', now())"),
+        format!("INSERT INTO \"StatusPageLabel\" (\"statusPageId\", \"labelId\") VALUES ('{PAGE_OF_PRODUCTION}', '{PRODUCTION}'), ('{PAGE_OF_SECRET}', '{SECRET}'), ('{PAGE_DELETED}', '{PRODUCTION}'), ('{SECRET_PAGE_DELETED}', '{SECRET}')"),
         format!("INSERT INTO \"StatusPageAnnouncement\" (_id, version, \"projectId\", title, description, \"showAnnouncementAt\") VALUES {announcements}"),
-        format!("INSERT INTO \"AnnouncementStatusPage\" (\"announcementId\", \"statusPageId\") VALUES ('{ON_PRODUCTION}', '{PAGE_OF_PRODUCTION}'), ('{ON_SECRET}', '{PAGE_OF_SECRET}'), ('{ON_BOTH}', '{PAGE_OF_PRODUCTION}'), ('{ON_BOTH}', '{PAGE_OF_SECRET}'), ('{ON_UNLABELLED}', '{PAGE_UNLABELLED}'), ('{ON_DELETED_PRODUCTION}', '{PAGE_DELETED}')"),
+        format!("INSERT INTO \"AnnouncementStatusPage\" (\"announcementId\", \"statusPageId\") VALUES ('{ON_PRODUCTION}', '{PAGE_OF_PRODUCTION}'), ('{ON_SECRET}', '{PAGE_OF_SECRET}'), ('{ON_BOTH}', '{PAGE_OF_PRODUCTION}'), ('{ON_BOTH}', '{PAGE_OF_SECRET}'), ('{ON_UNLABELLED}', '{PAGE_UNLABELLED}'), ('{ON_DELETED_PRODUCTION}', '{PAGE_DELETED}'), ('{ON_DELETED_SECRET}', '{SECRET_PAGE_DELETED}')"),
     ];
     for sql in statements {
         sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
@@ -139,7 +143,7 @@ async fn announcements_are_read_through_the_status_pages_they_are_on_in_postgres
         ids(&[ON_PRODUCTION, ON_BOTH])
     );
 
-    // Every page but those a block takes away: no announcement on one of them.
+    // Every page but those a block takes away: no announcement on one of them, deleted or not.
     let not_secret = caller(vec![
         announcements(),
         UserPermission::allow("ReadProjectStatusPage"),
@@ -155,14 +159,15 @@ async fn announcements_are_read_through_the_status_pages_they_are_on_in_postgres
         ])
     );
 
-    // Announcements read by a label, every page read: those on a live page carrying it.
+    // Announcements read by a label, every page read: those on a page carrying it, deleted or
+    // not, and the one on no page.
     let production_announcements = caller(vec![
         announcements().with_labels([PRODUCTION]),
         UserPermission::allow("ReadProjectStatusPage"),
     ]);
     assert_eq!(
         read_ids(&service, &production_announcements).await?,
-        ids(&[ON_PRODUCTION, ON_BOTH])
+        ids(&[ON_PRODUCTION, ON_BOTH, ON_NO_PAGE, ON_DELETED_PRODUCTION])
     );
 
     // No read of status pages: refused.
