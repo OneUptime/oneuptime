@@ -1,0 +1,317 @@
+//! Send Test SMS and Send Test Call on a project's own Twilio configuration, through the router
+//! against a real PostgreSQL and a local server in Twilio's place: which number a test goes out
+//! from, what the person who sent it is told, what the project's log keeps, and who may send one.
+
+mod router_support;
+mod support;
+
+use axum::http::StatusCode;
+use axum::Router;
+use ou_db_pg::{InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_notifications::router::NotificationRouterState;
+use ou_schema_ir::find_pg_table;
+use ou_testkit::TestPgDatabase;
+use router_support::{post_json_with_headers, router, TestAuthFixture, TestResult};
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+use support::{Answer, FakeServer};
+use uuid::Uuid;
+
+type BoxError = Box<dyn std::error::Error>;
+
+const US: &str = "+14155550100";
+const UK: &str = "+447700900123";
+const UK_SMS: &str = "+447700900999";
+const NOT_AUTHORIZED: &str = "You are not authorized to access this project's data.";
+
+struct Project {
+    _database: TestPgDatabase,
+    pool: PgPool,
+    service: Arc<PgService>,
+    app: Router,
+    auth: TestAuthFixture,
+    twilio: FakeServer,
+}
+
+impl Project {
+    /// A project with SMS and calls turned on, whose Twilio is `script`.
+    async fn start(script: Vec<Answer>) -> Result<Option<Self>, BoxError> {
+        let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(None);
+        };
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig::default(),
+        ));
+        let auth = TestAuthFixture::build()?;
+        let twilio = FakeServer::start(script).await?;
+        let state = NotificationRouterState {
+            twilio_public_base_url: "https://oneuptime.example.com".to_owned(),
+            twilio_api_base_url_override: Some(twilio.base.clone()),
+            ..NotificationRouterState::default()
+        }
+        .with_auth_resolver(auth.resolver.clone())
+        .with_pg_stores(pool.clone(), Arc::clone(&service), None);
+        let project = Self {
+            _database: database,
+            pool,
+            service,
+            app: router(state),
+            auth,
+            twilio,
+        };
+        project.add_project(&project.auth.project_id).await?;
+        Ok(Some(project))
+    }
+
+    async fn add_project(&self, id: &str) -> TestResult {
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "enableSmsNotifications", "enableCallNotifications", "version")
+               VALUES ($1::uuid, 'Acme', $1, TRUE, TRUE, 1)"#,
+        )
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// A configuration of `project`, with `fields` beside its account and primary number.
+    async fn config_of(&self, project: &str, fields: Value) -> Result<String, BoxError> {
+        let mut row = json!({
+            "projectId": project, "name": "Twilio", "twilioAccountSID": "AC1",
+            "twilioAuthToken": "token", "twilioPrimaryPhoneNumber": US,
+        });
+        for (column, value) in fields.as_object().into_iter().flatten() {
+            row[column] = value.clone();
+        }
+        let row: PgRow = row.as_object().cloned().unwrap_or_default();
+        let table = find_pg_table("ProjectCallSMSConfig").ok_or("no table")?;
+        let mut root = InteractionProps::root();
+        root.ignore_hooks = true;
+        let created = self.service.create(table, row, &root, Vec::new()).await?;
+        let id = created.record.get("_id").and_then(Value::as_str);
+        Ok(id.ok_or("no id")?.to_owned())
+    }
+
+    async fn config(&self, fields: Value) -> Result<String, BoxError> {
+        self.config_of(&self.auth.project_id, fields).await
+    }
+
+    async fn test_as(
+        &self,
+        headers: Vec<(&'static str, String)>,
+        channel: &str,
+        body: Value,
+    ) -> Result<(StatusCode, Value), BoxError> {
+        let headers: Vec<(&str, &str)> = headers
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        let path = format!("/api/notification/{channel}/test");
+        let reply = post_json_with_headers(&self.app, &path, &headers, &body).await?;
+        Ok((reply.status, reply.json()?))
+    }
+
+    /// What the project's owner is told of a test to `to`.
+    async fn test(
+        &self,
+        channel: &str,
+        config: &str,
+        to: &str,
+    ) -> Result<(StatusCode, Value), BoxError> {
+        let body = json!({ "callSMSConfigId": config, "toPhone": to });
+        self.test_as(self.auth.owner_headers(), channel, body).await
+    }
+
+    /// Each SMS in the project's log: where from and to, its status, and what was said of it.
+    async fn sms_log(&self) -> Result<Vec<(String, String, String, Option<String>)>, BoxError> {
+        Ok(sqlx::query_as(
+            r#"SELECT "fromNumber", "toNumber", "status", "statusMessage" FROM "SmsLog"
+               WHERE "projectId" = $1::uuid ORDER BY "createdAt""#,
+        )
+        .bind(&self.auth.project_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+}
+
+fn taken() -> Answer {
+    Answer::json(201, &json!({ "sid": "SM1", "status": "queued" }))
+}
+
+fn bad_request(message: &str) -> (StatusCode, Value) {
+    (StatusCode::BAD_REQUEST, json!({ "error": message }))
+}
+
+/// What `Response.sendErrorResponse` answers.
+fn lacking(message: &str) -> (StatusCode, Value) {
+    (StatusCode::BAD_REQUEST, json!({ "message": message }))
+}
+
+#[tokio::test]
+async fn a_test_sms_goes_out_from_the_number_of_the_recipients_country() -> TestResult {
+    let project = ou_testkit::or_skip!(Project::start(vec![taken()]).await?);
+    let config = project
+        .config(json!({ "twilioSmsPhoneNumbers": format!("{US}, {UK_SMS}") }))
+        .await?;
+    let answer = project.test("sms", &config, "+44 7911 123456").await?;
+    assert_eq!(
+        answer,
+        (StatusCode::OK, json!({ "fromPhoneNumber": UK_SMS }))
+    );
+    let sent = project.twilio.request(0)?;
+    assert_eq!(sent.path, "/2010-04-01/Accounts/AC1/Messages.json");
+    assert_eq!(sent.form_field("From"), UK_SMS);
+    assert_eq!(sent.form_field("To"), "+447911123456");
+    assert_eq!(
+        sent.form_field("Body"),
+        "This is a test SMS from OneUptime."
+    );
+    assert!(sent
+        .form_field("StatusCallback")
+        .starts_with("https://oneuptime.example.com/notification/sms/status-callback/"));
+    assert_eq!(
+        project.sms_log().await?,
+        [(
+            UK_SMS.to_owned(),
+            "+447911123456".to_owned(),
+            "Sent".to_owned(),
+            None
+        )]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_test_call_says_so_from_the_number_calls_come_from() -> TestResult {
+    let project = ou_testkit::or_skip!(Project::start(vec![taken()]).await?);
+    let config = project
+        .config(json!({ "twilioSecondaryPhoneNumbers": UK, "twilioSmsPhoneNumbers": UK_SMS }))
+        .await?;
+    let answer = project.test("call", &config, "+447911123456").await?;
+    // Never a number that is listed for SMS.
+    assert_eq!(answer, (StatusCode::OK, json!({ "fromPhoneNumber": UK })));
+    let placed = project.twilio.request(0)?;
+    assert_eq!(placed.path, "/2010-04-01/Accounts/AC1/Calls.json");
+    assert_eq!(placed.form_field("From"), UK);
+    assert!(placed
+        .form_field("Twiml")
+        .contains("This is a test call from OneUptime."));
+    let log: (String, String) = sqlx::query_as(
+        r#"SELECT "fromNumber", "status" FROM "CallLog" WHERE "projectId" = $1::uuid"#,
+    )
+    .bind(&project.auth.project_id)
+    .fetch_one(&project.pool)
+    .await?;
+    assert_eq!(log, (UK.to_owned(), "Success".to_owned()));
+    Ok(())
+}
+
+/// Twilio's refusal is told in its words, and an outage is not told as the configuration's.
+#[tokio::test]
+async fn a_test_twilio_does_not_take_is_never_said_to_be_sent() -> TestResult {
+    let refusal = json!({ "code": 21408, "message": "Permission to send an SMS has not been enabled for this region.", "status": 400 });
+    let script = vec![Answer::json(400, &refusal), Answer::new(503, "down")];
+    let project = ou_testkit::or_skip!(Project::start(script).await?);
+    let config = project.config(json!({})).await?;
+    assert_eq!(
+        project.test("sms", &config, US).await?,
+        bad_request("Twilio could not send this SMS: Permission to send an SMS has not been enabled for this region (Twilio error 21408).")
+    );
+    assert_eq!(
+        project.test("sms", &config, US).await?,
+        bad_request("Failed to send test SMS. Please check the Twilio logs for more details.")
+    );
+    let log = project.sms_log().await?;
+    let statuses: Vec<&str> = log
+        .iter()
+        .map(|(_, _, status, _)| status.as_str())
+        .collect();
+    assert_eq!(statuses, ["Error", "Error"]);
+    assert_eq!(
+        log.first().and_then(|(_, _, _, why)| why.as_deref()),
+        Some("Permission to send an SMS has not been enabled for this region.")
+    );
+    Ok(())
+}
+
+/// A configuration that cannot send one, and a project that has them turned off, say why.
+#[tokio::test]
+async fn a_test_that_cannot_go_out_says_why() -> TestResult {
+    let project = ou_testkit::or_skip!(Project::start(vec![taken()]).await?);
+    let calls_only = project.config(json!({ "usedFor": "Calls only" })).await?;
+    let sms_only = project
+        .config(json!({ "usedFor": "SMS only", "twilioPrimaryPhoneNumber": null, "twilioSmsPhoneNumbers": UK_SMS }))
+        .await?;
+    let no_account = project.config(json!({ "twilioAccountSID": null })).await?;
+    for (channel, config, message) in [
+        (
+            "sms",
+            &calls_only,
+            "This Twilio config is used for calls only, so it sends no SMS.",
+        ),
+        (
+            "call",
+            &sms_only,
+            "This Twilio config is used for SMS only, so it makes no calls.",
+        ),
+        ("sms", &no_account, "twilioAccountSID is required"),
+    ] {
+        let answer = project.test(channel, config, US).await?;
+        assert_eq!(answer, lacking(message), "{channel}");
+    }
+    assert_eq!(
+        project.test("sms", &sms_only, "call me").await?,
+        bad_request("Phone is not in valid format: call me")
+    );
+    sqlx::query(r#"UPDATE "Project" SET "enableSmsNotifications" = FALSE"#)
+        .execute(&project.pool)
+        .await?;
+    assert_eq!(
+        project.test("sms", &sms_only, UK).await?,
+        bad_request("SMS not sent: SMS is off in this project. A Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings > Notifications > Notification Channels.")
+    );
+    assert_eq!(project.twilio.hits(), 0);
+    assert_eq!(project.sms_log().await?, Vec::new());
+    Ok(())
+}
+
+/// A test is sent by someone who could add the configuration, and through one of their project's.
+#[tokio::test]
+async fn a_test_is_sent_by_who_could_add_the_configuration() -> TestResult {
+    let project = ou_testkit::or_skip!(Project::start(vec![taken()]).await?);
+    let config = project.config(json!({})).await?;
+    let elsewhere = Uuid::new_v4().to_string();
+    project.add_project(&elsewhere).await?;
+    let theirs = project.config_of(&elsewhere, json!({})).await?;
+    let refused = |message: &str| {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({ "error": message }),
+        )
+    };
+    for id in [theirs, Uuid::new_v4().to_string(), "not an id".to_owned()] {
+        assert_eq!(
+            project.test("sms", &id, US).await?,
+            refused(NOT_AUTHORIZED),
+            "{id}"
+        );
+    }
+    let body = || json!({ "callSMSConfigId": config, "toPhone": US });
+    let viewer = vec![
+        (
+            "authorization",
+            format!("Bearer {}", project.auth.viewer_token),
+        ),
+        ("tenantid", project.auth.project_id.clone()),
+    ];
+    assert_eq!(
+        project.test_as(viewer, "call", body()).await?,
+        refused("You do not have permission to send test notifications in this project.")
+    );
+    let nobody = project.test_as(Vec::new(), "sms", body()).await?;
+    assert_eq!(nobody.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(project.twilio.hits(), 0);
+    Ok(())
+}
