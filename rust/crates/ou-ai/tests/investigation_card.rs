@@ -389,16 +389,22 @@ async fn the_card_shows_the_run_the_runner_wrote_and_its_verdict_and_evidence_wo
     )
     .await?;
     run_agentic_investigation(
-        &pool,
-        None,
-        Arc::new(ToolCallingLlm::calling("query_monitors")),
-        Arc::new(PgAiRunLimitsReader::new(pool.clone())),
-        provider(),
-        run,
-        f.project,
-        "incident",
-        incident,
-        None,
+        &InvestigationServices {
+            pool: pool.clone(),
+            clickhouse: None,
+            llm: Arc::new(ToolCallingLlm::calling("query_monitors")),
+            provider_config: provider(),
+            project_llm: None,
+            run_limits: Arc::new(PgAiRunLimitsReader::new(pool.clone())),
+        },
+        InvestigationToRun {
+            run_id: run,
+            project_id: f.project,
+            subject_kind: "incident",
+            subject_id: incident,
+            user_id: None,
+            llm_provider_id: None,
+        },
     )
     .await?;
     let app = f.app(Some(with_a_provider()), "");

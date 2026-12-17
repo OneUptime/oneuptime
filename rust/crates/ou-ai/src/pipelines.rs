@@ -5959,6 +5959,7 @@ async fn code_fix_run_telemetry_tool(
                 ai_run_id: run.as_ref().and_then(|r| Uuid::parse_str(&r.id).ok()),
                 allow_mutations: false,
                 allowed_label_ids: Vec::new(),
+                shared_report_of: None,
             },
         );
         exec.execute_observability_tool(&project_id, tool_name, &arguments)
