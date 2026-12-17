@@ -1789,13 +1789,8 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
             .await?;
     assert_eq!(case_count, 1);
 
-    // 6. DataMigrations markers (NOT "DataMigration")
-    run_job(
-        &deps,
-        "CredentialsAtRest:EncryptInPlace",
-        JobDeadline::none(),
-    )
-    .await?;
+    // 6. DataMigrations markers (NOT "DataMigration"); CredentialsAtRest:EncryptInPlace, whose
+    //    markers wait a day here, is tested in credentials_at_rest.rs.
     run_job(
         &deps,
         "ShownImages:RecordMissedDuringUpgrade",
@@ -1804,14 +1799,11 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
     .await?;
     let migration_markers: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "DataMigrations"
-           WHERE name IN (
-               'CredentialsAtRest:EncryptGlobalConfigCredentials',
-               'ShownImages:RecordMissedDuringUpgrade:FirstRun'
-           ) AND executed = TRUE"#,
+           WHERE name = 'ShownImages:RecordMissedDuringUpgrade:FirstRun' AND executed = TRUE"#,
     )
     .fetch_one(&pool)
     .await?;
-    assert_eq!(migration_markers, 2);
+    assert_eq!(migration_markers, 1);
 
     // 7. Status literal fixes: AIAgent, Runner, ToolImportRun, IncidentVideoCall, MessageQueue
     let agent_id: Uuid = sqlx::query_scalar(
