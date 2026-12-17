@@ -21,6 +21,7 @@ use ou_db_pg::{
     SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, PgCoreStore};
+use ou_i18n::dates::{Clock, DateShape};
 use ou_jobs::PgJobQueue;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -36,6 +37,7 @@ use ou_workers::executors::sign_in_settings_cleared::{
     send_sign_in_settings_cleared_email, SignInSettingsClearedEmail, EMAIL_JOB_ATTEMPTS,
     EMAIL_JOB_PRIORITY, SIGN_IN_SETTINGS_CLEARED_EMAIL_JOB,
 };
+use ou_workers::node_dates::date_in_timezone;
 use ou_workers::queues::QueueName;
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
@@ -670,7 +672,8 @@ async fn an_owner_clears_only_their_organization_s_people_and_each_is_emailed_on
         ]
     );
 
-    // A worker sends each once: the member's in German, on their clock and in their zone.
+    // A worker sends each once: the member's in German, its date on their clock and in their
+    // zone ("4. Dez. 2026, 15:45 IST").
     for (payload, ..) in &jobs {
         assert_eq!(run(&h.worker, payload, 1).await?, 1);
         assert_eq!(run(&h.worker, payload, 1).await?, 0, "sent once");
@@ -682,11 +685,19 @@ async fn an_owner_clears_only_their_organization_s_people_and_each_is_emailed_on
         "Ihre OneUptime-Anmeldeeinstellungen wurden gelöscht"
     );
     let html = &member[0].html;
+    let cleared = SignInSettingsClearedEmail::read_job_data(&jobs[0].0["data"]).ok_or("no data")?;
+    let cleared_at = date_in_timezone(
+        cleared.cleared_at,
+        "Asia/Kolkata",
+        DateShape::day_and_time(Clock::TwentyFourHour),
+        "de",
+    );
+    assert!(cleared_at.ends_with(" IST"), "{cleared_at}");
     for said in [
         "Alpha",
         "Acme Okta",
         "https://status.example.com/accounts/sso",
-        " IST",
+        cleared_at.as_str(),
     ] {
         assert!(html.contains(said), "{said} missing from {html}");
     }

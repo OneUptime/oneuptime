@@ -34,6 +34,8 @@ use crate::agentic::ObservabilityToolExecutor;
 use crate::ai_rules::{picked_llm_provider_id, RuleEntity};
 use crate::ask_ai::store::ThreadSubject;
 use crate::ask_ai::tools::offered_tool_names;
+use crate::insights_api::summary_section;
+use crate::investigation_references::resolve_references;
 use crate::investigation_report::{
     build_investigation_evidence, collect_investigation_tool_calls, did_not_finish,
     invalid_id_message, investigation_wait_minutes, is_analysis_pending,
@@ -1007,6 +1009,13 @@ async fn investigation_card(
         .map(|markdown| build_investigation_evidence(&events, markdown))
         .unwrap_or_default();
 
+    let references = match analysis_markdown.as_deref() {
+        Some(markdown) => {
+            resolve_references(&service, viewer.tenant, kind, markdown, &viewer.props).await
+        }
+        None => Vec::new(),
+    };
+
     let mut answer = Map::new();
     answer.insert("run".to_string(), run.to_json(analysis_tldr.as_deref()));
     answer.insert("notInvestigatedReason".to_string(), Value::Null);
@@ -1045,8 +1054,7 @@ async fn investigation_card(
             analysis_markdown.map_or(Value::Null, Value::String),
         );
         answer.insert("evidence".to_string(), Value::Array(evidence));
-        // The report's incident and alert numbers are not linked by this server (#14462).
-        answer.insert("references".to_string(), Value::Array(Vec::new()));
+        answer.insert("references".to_string(), Value::Array(references));
     }
     // The Kubernetes clusters' AI access is not read by this server (#14462).
     answer.insert("clusterAccess".to_string(), Value::Array(Vec::new()));
@@ -1121,9 +1129,12 @@ async fn investigation_summary(
     if holds_report {
         answer.insert("isReportUnchanged".to_string(), Value::Bool(true));
     } else {
-        // A report without a TL;DR shows its own Summary in Node; this server does not parse
-        // reports into their sections yet (#14462).
-        answer.insert("reportSummary".to_string(), Value::Null);
+        // A report without a TL;DR shows its own Summary.
+        let summary = match answer.get("analysisTldr") {
+            Some(Value::Null) => summary_section(&analysis_markdown),
+            _ => None,
+        };
+        answer.insert("reportSummary".to_string(), json!(summary));
     }
     Ok(Json(Value::Object(answer)))
 }
