@@ -2979,8 +2979,7 @@ async fn blocklist_feed_secret_uses_encryption_secret_keyed_hash_and_rotation() 
 /// `SecurityPlaybookRunAPI` and `SecurityBlocklistFeedService`): a member who may only work status
 /// pages is refused each, with Node's words, and changes nothing; a Security Admin is let through.
 #[tokio::test]
-async fn security_cases_runs_and_feed_secrets_answer_only_roles_that_may_work_them() -> TestResult
-{
+async fn security_cases_runs_and_feed_secrets_answer_only_roles_that_may_work_them() -> TestResult {
     let (state, _) = common::platform();
     let project_id = Uuid::new_v4().to_string();
     let case_id = Uuid::new_v4().to_string();

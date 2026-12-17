@@ -400,7 +400,11 @@ impl RegistrationSurface {
     /// Why `key` may not register this agent, if it may not (`TelemetryIngest`): a browser key,
     /// which stands in public web pages, a mobile key, which a mobile app's SDK sends, and a key
     /// pinned to one service are refused, in Node's words.
-    pub fn refusal_of(self, key_type: Option<&str>, pinned_service_name: Option<&str>) -> Option<String> {
+    pub fn refusal_of(
+        self,
+        key_type: Option<&str>,
+        pinned_service_name: Option<&str>,
+    ) -> Option<String> {
         let name = self.readable_name();
         match key_type {
             Some("Browser") => {
@@ -902,8 +906,8 @@ impl RunbookServerState {
                 .resolve_telemetry_ingest_key(&presented, Utc::now())
                 .await
             {
-                if let Some(refusal) = surface
-                    .refusal_of(key.key_type.as_deref(), key.pinned_service_name.as_deref())
+                if let Some(refusal) =
+                    surface.refusal_of(key.key_type.as_deref(), key.pinned_service_name.as_deref())
                 {
                     return Err(json_error(StatusCode::UNPROCESSABLE_ENTITY, &refusal));
                 }

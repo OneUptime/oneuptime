@@ -582,7 +582,11 @@ fn a_default_run_writes_nothing_a_repositorys_runner_runs() {
     )
     .is_some_and(|refused| refused.contains("this step can't change a code repository's")));
     assert_eq!(
-        refusal(StepWrite::Create, &default, &data(json!({ "name": "api", "testCommand": "" }))),
+        refusal(
+            StepWrite::Create,
+            &default,
+            &data(json!({ "name": "api", "testCommand": "" }))
+        ),
         None
     );
     assert_eq!(
@@ -590,7 +594,11 @@ fn a_default_run_writes_nothing_a_repositorys_runner_runs() {
         None
     );
     assert_eq!(
-        refusal(StepWrite::Create, &owner, &data(json!({ "buildCommand": "make" }))),
+        refusal(
+            StepWrite::Create,
+            &owner,
+            &data(json!({ "buildCommand": "make" }))
+        ),
         None
     );
     assert_eq!(

@@ -37,17 +37,21 @@ fn creates_runner_work(data: &Map<String, Value>) -> bool {
     let set = |value: Option<&Value>| match value {
         None | Some(Value::Null) => false,
         Some(Value::String(text)) => !text.trim().is_empty(),
-        Some(Value::Object(record))
-            if record.contains_key("_id") || record.contains_key("id") =>
-        {
+        Some(Value::Object(record)) if record.contains_key("_id") || record.contains_key("id") => {
             ou_db_pg::relation_id::read(&Value::Object(record.clone()))
                 .is_some_and(|id| !id.trim().is_empty())
         }
         Some(_) => true,
     };
-    ["setupCommand", "buildCommand", "testCommand", "runnerId", "runner"]
-        .iter()
-        .any(|column| set(data.get(*column)))
+    [
+        "setupCommand",
+        "buildCommand",
+        "testCommand",
+        "runnerId",
+        "runner",
+    ]
+    .iter()
+    .any(|column| set(data.get(*column)))
 }
 
 /// The tables of who is in which team with which permissions (`TEAM_ACCESS_TABLES`).

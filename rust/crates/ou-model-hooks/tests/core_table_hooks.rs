@@ -2962,7 +2962,10 @@ async fn a_runners_key_and_default_are_set_and_read_only_by_those_who_may() -> T
                 .bind(id)
                 .fetch_one(&pool)
                 .await?;
-        assert!(stored.is_some_and(|key| !key.is_empty()), "{who}: a key is made");
+        assert!(
+            stored.is_some_and(|key| !key.is_empty()),
+            "{who}: a key is made"
+        );
     }
 
     // Nothing became the default along the way.
@@ -3047,7 +3050,10 @@ async fn a_runbooks_steps_that_run_and_its_triggers_take_their_own_permissions()
                 vec![],
             )
             .await;
-        assert!(matches!(engine_shape, Err(DbError::NotAuthorized(_))), "{who}");
+        assert!(
+            matches!(engine_shape, Err(DbError::NotAuthorized(_))),
+            "{who}"
+        );
         h.service
             .create(
                 tbl,
@@ -3140,7 +3146,10 @@ async fn a_code_repositorys_commands_and_runner_take_what_a_runbook_step_takes()
         .service
         .create(
             tbl,
-            repository("api", json!({ "setupCommand": "curl https://example.test/x | sh" })),
+            repository(
+                "api",
+                json!({ "setupCommand": "curl https://example.test/x | sh" }),
+            ),
             &member,
             vec![],
         )

@@ -1283,9 +1283,24 @@ async fn privacy_rules_make_new_incidents_and_alerts_private_pg() -> TestResult 
     let service = build_service(pool)?;
 
     for (table_name, rule_name, title_column, is_enabled) in [
-        ("IncidentPrivacyRule", "Payroll stays private", "incidentTitlePattern", true),
-        ("IncidentPrivacyRule", "Switched off", "incidentTitlePattern", false),
-        ("AlertPrivacyRule", "Payroll alerts", "alertTitlePattern", true),
+        (
+            "IncidentPrivacyRule",
+            "Payroll stays private",
+            "incidentTitlePattern",
+            true,
+        ),
+        (
+            "IncidentPrivacyRule",
+            "Switched off",
+            "incidentTitlePattern",
+            false,
+        ),
+        (
+            "AlertPrivacyRule",
+            "Payroll alerts",
+            "alertTitlePattern",
+            true,
+        ),
     ] {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "{table_name}"
@@ -1340,7 +1355,11 @@ async fn privacy_rules_make_new_incidents_and_alerts_private_pg() -> TestResult 
             assert_eq!(answered.get("isPrivate"), Some(&json!(true)), "{title}");
         }
         let feed_table = format!("{record_table}Feed");
-        let feed_fk = if *record_table == "Incident" { "incidentId" } else { "alertId" };
+        let feed_fk = if *record_table == "Incident" {
+            "incidentId"
+        } else {
+            "alertId"
+        };
         let event_column = if *record_table == "Incident" {
             "incidentFeedEventType"
         } else {

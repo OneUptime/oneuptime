@@ -1196,7 +1196,11 @@ async fn agents_register_only_with_an_unpinned_server_ingestion_key() -> TestRes
                 body.clone(),
             )
             .await?;
-            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{route}: {answer}");
+            assert_eq!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{route}: {answer}"
+            );
             let message = answer["message"].as_str().unwrap_or_default();
             assert!(message.starts_with(refusal.as_str()), "{route}: {message}");
         }
@@ -1301,13 +1305,13 @@ async fn a_step_runs_only_on_its_own_projects_runner_at_dispatch_and_at_claim() 
             Utc::now(),
         )
     };
-    assert!(claim().await?.is_none(), "another project's job is not claimed");
+    assert!(
+        claim().await?.is_none(),
+        "another project's job is not claimed"
+    );
     let own_job = Uuid::new_v4();
     job(own_job, owner).await?;
-    assert_eq!(
-        claim().await?.map(|claimed| claimed.job_id),
-        Some(own_job)
-    );
+    assert_eq!(claim().await?.map(|claimed| claimed.job_id), Some(own_job));
     Ok(())
 }
 

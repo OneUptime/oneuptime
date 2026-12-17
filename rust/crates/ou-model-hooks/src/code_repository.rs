@@ -19,7 +19,8 @@ use ou_db_pg::{
 use serde_json::Value;
 
 /// The columns whose value a Runner of the project's own runs (`CODE_REPOSITORY_COMMAND_COLUMNS`).
-pub const CODE_REPOSITORY_COMMAND_COLUMNS: &[&str] = &["setupCommand", "buildCommand", "testCommand"];
+pub const CODE_REPOSITORY_COMMAND_COLUMNS: &[&str] =
+    &["setupCommand", "buildCommand", "testCommand"];
 
 /// The columns that pick the Runner AI works in a repository on (`CODE_REPOSITORY_RUNNER_COLUMNS`).
 pub const CODE_REPOSITORY_RUNNER_COLUMNS: &[&str] = &["runnerId", "runner", "isGlobalRunnerPicked"];
@@ -59,7 +60,11 @@ pub fn picks_runner(data: &PgRow) -> bool {
 }
 
 /// What a refused create says (`getRunnerWorkRefusal`).
-pub fn runner_work_refusal(sets_command: bool, picks_runner: bool, permission_titles: &str) -> String {
+pub fn runner_work_refusal(
+    sets_command: bool,
+    picks_runner: bool,
+    permission_titles: &str,
+) -> String {
     let who = format!("You need one of these permissions: {permission_titles}.");
     if sets_command && picks_runner {
         return format!(
@@ -127,7 +132,11 @@ impl ModelHooks for CodeRepositoryHooks {
             .get("projectId")
             .and_then(relation_id::read)
             .or_else(|| create_by.props.normalized_tenant_id());
-        assert_may_write_what_runners_run(&create_by.data, &create_by.props, project_id.as_deref())?;
+        assert_may_write_what_runners_run(
+            &create_by.data,
+            &create_by.props,
+            project_id.as_deref(),
+        )?;
         Ok(OnCreate::new(create_by))
     }
 }

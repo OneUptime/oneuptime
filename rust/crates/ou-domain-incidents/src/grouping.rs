@@ -7,8 +7,7 @@ use crate::record_locks::RecordLocks;
 use crate::record_on_call::schedule_on_call_policies_for_record;
 use crate::rules::{
     advisory_lock_key, apply_label_rules, apply_privacy_rules, load_rule_subject,
-    load_state_definitions, matches_rule,
-    LegacyRuleFilter, RuleRecordKind,
+    load_state_definitions, matches_rule, LegacyRuleFilter, RuleRecordKind,
 };
 use crate::state::{
     is_resolved_among, DomainClock, DomainError, EpisodeKind, EpisodeMemberRecord, EpisodeRecord,

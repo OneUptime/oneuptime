@@ -184,7 +184,13 @@ async fn clear_sibling_project_defaults(
 /// list, Project Owner, Project Admin and Runbook Admin. OneUptime's own creates - a Kubernetes
 /// agent's registration, the bundled global Runner - and a master admin may.
 pub fn may_read_runner_key(props: &InteractionProps, project_id: Option<&str>) -> bool {
-    holds_column_permission(props, project_id, "Runner", "key", DatabaseRequestType::Read)
+    holds_column_permission(
+        props,
+        project_id,
+        "Runner",
+        "key",
+        DatabaseRequestType::Read,
+    )
 }
 
 /// A Runner created with a key its creator chose is created by somebody who may read a Runner's
