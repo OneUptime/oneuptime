@@ -3,7 +3,7 @@
 //! [`JsValue`]: an object's keys and a table's columns come in the order the server sent them,
 //! or the CLI wrote them, as `JSON.parse` and object literals kept them for Node's CLI.
 
-use crate::js_value::{JsObject, JsValue};
+use crate::js_value::{number_text, JsObject, JsValue};
 use std::collections::HashMap;
 
 /// Supported output formats.
@@ -121,28 +121,39 @@ pub fn format_json(value: &JsValue) -> String {
 /// Formats quiet (`-q`) output: extracts `_id`, `id`, or `name` per item, one per line.
 pub fn format_quiet(value: &JsValue) -> String {
     match value {
-        JsValue::Null => String::new(),
         JsValue::Array(items) => items
             .iter()
-            .filter_map(extract_quiet_item)
+            .map(extract_quiet_id)
+            .filter(|id| !id.is_empty())
             .collect::<Vec<_>>()
             .join("\n"),
-        other => extract_quiet_item(other).unwrap_or_default(),
+        other => extract_quiet_id(other),
     }
 }
 
-fn extract_quiet_item(item: &JsValue) -> Option<String> {
+/// `extractQuietId`: an answer that is no object or list, as `String(item)` writes it; of a
+/// record, its first `_id`, `id` or `name` that is text, or that holds some text in `value`
+/// (as `{_type, value}` does); else nothing. A number or a true/false there is passed over.
+fn extract_quiet_id(item: &JsValue) -> String {
     match item {
-        JsValue::Null => None,
-        JsValue::String(s) if !s.is_empty() => Some(s.clone()),
-        JsValue::Number(n) => Some(n.to_string()),
-        JsValue::Bool(b) => Some(b.to_string()),
+        JsValue::Null | JsValue::Array(_) => String::new(),
+        JsValue::String(text) => text.clone(),
+        JsValue::Number(number) => number_text(number),
+        JsValue::Bool(flag) => flag.to_string(),
         JsValue::Object(map) => ["_id", "id", "name"]
             .into_iter()
             .filter_map(|key| map.get(key))
-            .filter_map(|v| scalar_to_string(unwrap_wire_value(v)))
-            .find(|s| !s.is_empty()),
-        _ => None,
+            .find_map(|raw| match raw {
+                // Text is the ID, even an empty one, which leaves the record out.
+                JsValue::String(text) => Some(text.clone()),
+                JsValue::Object(inner) => inner
+                    .get("value")
+                    .and_then(JsValue::as_str)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string),
+                _ => None,
+            })
+            .unwrap_or_default(),
     }
 }
 
@@ -158,7 +169,7 @@ fn write_yaml(out: &mut String, value: &JsValue, indent: usize) {
     match value {
         JsValue::Null => out.push_str("null"),
         JsValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        JsValue::Number(n) => out.push_str(&n.to_string()),
+        JsValue::Number(n) => out.push_str(&number_text(n)),
         JsValue::String(s) => write_yaml_string(out, s, indent),
         JsValue::Array(items) => {
             if items.is_empty() {
@@ -332,7 +343,7 @@ pub fn format_table(value: &JsValue, wide: bool, use_color: bool) -> String {
         JsValue::Null => "No data returned.".to_string(),
         JsValue::String(s) if s.is_empty() => "No data returned.".to_string(),
         JsValue::String(s) => s.clone(),
-        JsValue::Number(n) => n.to_string(),
+        JsValue::Number(n) => number_text(n),
         JsValue::Bool(b) => b.to_string(),
         JsValue::Object(map) => {
             // `formatSingleObject`: each field and its value, whole.
@@ -581,13 +592,13 @@ fn format_single_value(value: &JsValue) -> String {
 fn unwrap_primitive(value: &JsValue) -> Option<String> {
     match value {
         JsValue::String(s) => Some(format_iso_timestamp_for_table(s)),
-        JsValue::Number(n) => Some(n.to_string()),
+        JsValue::Number(n) => Some(number_text(n)),
         JsValue::Bool(b) => Some(b.to_string()),
         JsValue::Object(map) if map.get("_type").and_then(JsValue::as_str).is_some() => {
             match map.get("value")? {
                 JsValue::Null => Some(String::new()),
                 JsValue::String(s) => Some(format_iso_timestamp_for_table(s)),
-                JsValue::Number(n) => Some(n.to_string()),
+                JsValue::Number(n) => Some(number_text(n)),
                 JsValue::Bool(b) => Some(b.to_string()),
                 _ => None,
             }
@@ -659,18 +670,10 @@ fn format_iso_timestamp_for_table(text: &str) -> String {
     }
 }
 
-/// The value inside OneUptime's `{_type, value}`, or the value itself.
-fn unwrap_wire_value(v: &JsValue) -> &JsValue {
-    v.as_object()
-        .filter(|map| map.contains_key("_type"))
-        .and_then(|map| map.get("value"))
-        .unwrap_or(v)
-}
-
 fn scalar_to_string(v: &JsValue) -> Option<String> {
     match v {
         JsValue::String(s) => Some(s.clone()),
-        JsValue::Number(n) => Some(n.to_string()),
+        JsValue::Number(n) => Some(number_text(n)),
         JsValue::Bool(b) => Some(b.to_string()),
         _ => None,
     }
@@ -853,10 +856,23 @@ mod tests {
         Ok(())
     }
 
+    /// `extractQuietId` takes a record's ID only when it is text: a number or a true/false is
+    /// passed over for the next of `_id`, `id` and `name` (#14781).
     #[test]
-    fn quiet_prints_numeric_and_boolean_identifiers() {
-        assert_eq!(format_quiet(&js(json!({"_id": 42}))), "42");
-        assert_eq!(format_quiet(&js(json!({"id": true}))), "true");
+    fn quiet_passes_over_numeric_and_boolean_identifiers() {
+        assert_eq!(format_quiet(&js(json!({"_id": 42}))), "");
+        assert_eq!(format_quiet(&js(json!({"id": true}))), "");
+        assert_eq!(
+            format_quiet(&js(json!({"_id": 42, "id": true, "name": "svc"}))),
+            "svc"
+        );
+        // An empty text ID is the record's ID: the record is left out, and `id` is not read.
+        assert_eq!(
+            format_quiet(&js(json!([{"_id": "", "id": "i2"}, {"_id": "i3"}]))),
+            "i3"
+        );
+        // Text in `value` is read without `_type` too, as Node read it.
+        assert_eq!(format_quiet(&js(json!({"_id": {"value": "v1"}}))), "v1");
     }
 
     // The YAML expectations below are what `formatYaml` in `OutputFormatter.ts` prints.

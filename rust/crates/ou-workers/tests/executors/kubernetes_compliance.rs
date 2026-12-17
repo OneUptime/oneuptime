@@ -6,7 +6,7 @@
 use crate::fixtures::{deps, run_job, TestResult};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_kubernetes::compliance::cluster_compliance::KubernetesComplianceCluster;
-use ou_workers::execution::JobDeadline;
+use ou_workers::execution::{DeadlineReason, JobDeadline};
 use ou_workers::kubernetes_compliance::{read_change_mark, read_compliance, store_summary};
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -183,8 +183,9 @@ async fn a_run_past_its_deadline_leaves_what_is_due_for_the_next_one() -> TestRe
     let cluster = create_cluster(&pool, project_id, "due", due_at, false).await?;
     let before = summary_of(&pool, cluster).await?;
 
-    let ended = JobDeadline::new(Some(Utc::now() - ChronoDuration::seconds(1)));
-    let ran = run_job(&deps, JOB, ended).await?;
+    let deadline = JobDeadline::none();
+    deadline.end(DeadlineReason::Timeout("time is up".to_string()));
+    let ran = run_job(&deps, JOB, deadline).await?;
     assert_eq!(ran.records_processed, 0);
     assert!(
         ran.summary.contains("1 left for the next run"),
