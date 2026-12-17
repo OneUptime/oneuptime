@@ -34,6 +34,7 @@ pub struct World {
 
 /// Somebody signed in, and the one team they are in.
 pub struct Member {
+    pub user: Uuid,
     pub team: Uuid,
     token: String,
 }
@@ -188,7 +189,59 @@ impl World {
             now.timestamp() - 1,
             900,
         );
-        Ok(Member { team, token })
+        Ok(Member { user, team, token })
+    }
+
+    /// Links two records in the join table `table`: each by its column and its id.
+    pub async fn link(
+        &self,
+        table: &str,
+        (first, first_id): (&str, Uuid),
+        (second, second_id): (&str, Uuid),
+    ) -> TestResult {
+        let sql = format!(r#"INSERT INTO "{table}" ("{first}", "{second}") VALUES ($1, $2)"#);
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(first_id)
+            .bind(second_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// A label of the project.
+    pub async fn label(&self, name: &str) -> TestResult<Uuid> {
+        self.row(
+            "Label",
+            json!({ "projectId": self.project, "name": name, "slug": name, "color": "#000000" }),
+        )
+        .await
+    }
+
+    /// Gives `who`'s team `permission` on the records carrying `label` alone.
+    pub async fn grant_on_label(&self, who: &Member, permission: &str, label: Uuid) -> TestResult {
+        let row = self
+            .row(
+                "TeamPermission",
+                json!({
+                    "projectId": self.project, "teamId": who.team, "permission": permission,
+                    "isBlockPermission": false, "scope": "Labels",
+                }),
+            )
+            .await?;
+        self.link(
+            "TeamPermissionLabel",
+            ("teamPermissionId", row),
+            ("labelId", label),
+        )
+        .await
+    }
+
+    /// How many rows `table` holds.
+    pub async fn count(&self, table: &str) -> TestResult<i64> {
+        let sql = format!(r#"SELECT count(*) FROM "{table}" WHERE "deletedAt" IS NULL"#);
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .fetch_one(&self.pool)
+            .await?)
     }
 
     /// What the API answers `who`, asked in the project.
