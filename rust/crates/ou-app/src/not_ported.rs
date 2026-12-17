@@ -924,13 +924,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Lower-cased and de-duplicated Azure resource IDs in events created through the API.",
     },
     NotPortedHook {
-        table: "SecurityPlaybook",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14521,
-        missing: "Read a playbook's steps into their clean shape (each action's settings, the steps a step waits on, blocks that expire, a webhook's CA certificate) and refused a name, trigger or detection source Node refused.",
-    },
-    NotPortedHook {
         table: "SecurityProtectedEntity",
         when: &[When::Create, When::Update],
         gap: Gap::NotRun,
