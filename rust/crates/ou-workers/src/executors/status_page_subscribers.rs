@@ -1748,7 +1748,10 @@ async fn load_event_payload(
             .bind(id)
             .fetch_all(pool)
             .await?;
-            if pages.is_empty() && monitors.is_empty() {
+            // A maintenance event is announced only on the status pages picked on it
+            // (`getStatusPagesToSendNotification(event.statusPages)`): with none picked, on none,
+            // though its monitors stand on pages.
+            if pages.is_empty() {
                 return Ok(None);
             }
             let title: String = r.try_get("title").unwrap_or_default();
@@ -1781,7 +1784,7 @@ async fn load_event_payload(
                 incident_custom_fields: IncidentCustomFieldsPayload::default(),
                 monitor_ids: monitors,
                 incident_reaches: None,
-                explicit_page_ids: (!pages.is_empty()).then_some(pages),
+                explicit_page_ids: Some(pages),
                 already_notified_pages: HashSet::new(),
                 incident_id: None,
                 episode_id: None,
@@ -7967,6 +7970,139 @@ mod tests {
         log.clear();
         to.sort();
         to
+    }
+
+    /// A maintenance event, its notes and its state changes reach only the status pages picked on
+    /// it, as Node's `getStatusPagesToSendNotification(event.statusPages)` did: with none picked,
+    /// no page is told, though its monitors stand on pages.
+    #[tokio::test]
+    async fn live_pg_a_maintenance_event_reaches_only_the_pages_picked_on_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let now = Utc::now();
+        let project_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ($1, 1, 'Maintenance Scope Co', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("sm-scope-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        let operational = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus"
+               ("_id", "version", "projectId", "name", "slug", "color", "isOperationalState", "priority")
+               VALUES ($1, 1, $2, 'Operational', 'op', '#00ff00', TRUE, 1)"#,
+        )
+        .bind(operational)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        let monitor = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Monitor"
+               ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId")
+               VALUES ($1, 1, $2, 'Checkout', $3, 'Website', $4)"#,
+        )
+        .bind(monitor)
+        .bind(project_id)
+        .bind(format!("m-{}", monitor.simple()))
+        .bind(operational)
+        .execute(&pool)
+        .await?;
+        let page = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "StatusPage"
+               ("_id", "version", "projectId", "name", "slug", "isPublicStatusPage",
+                "enableEmailSubscribers", "sendSubscriberNotifications")
+               VALUES ($1, 1, $2, 'Customers', $3, TRUE, TRUE, TRUE)"#,
+        )
+        .bind(page)
+        .bind(project_id)
+        .bind(format!("sp-{}", page.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "StatusPageResource"
+               ("_id", "version", "projectId", "statusPageId", "monitorId", "displayName", "order")
+               VALUES ($1, 1, $2, $3, $4, 'Checkout', 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(page)
+        .bind(monitor)
+        .execute(&pool)
+        .await?;
+        let state = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceState"
+               ("_id", "version", "projectId", "name", "slug", "color", "isScheduledState", "order")
+               VALUES ($1, 1, $2, 'Scheduled', 'sched', '#3b82f6', TRUE, 1)"#,
+        )
+        .bind(state)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        let event = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenance"
+               ("_id", "version", "projectId", "title", "description", "slug",
+                "currentScheduledMaintenanceStateId", "startsAt", "endsAt", "isVisibleOnStatusPage")
+               VALUES ($1, 1, $2, 'Database upgrade', 'Kept off the status pages', $3,
+                       $4, $5, $6, TRUE)"#,
+        )
+        .bind(event)
+        .bind(project_id)
+        .bind(format!("sm-{}", event.simple()))
+        .bind(state)
+        .bind(now + ChronoDuration::hours(4))
+        .bind(now + ChronoDuration::hours(5))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceMonitor" ("scheduledMaintenanceId", "monitorId")
+               VALUES ($1, $2)"#,
+        )
+        .bind(event)
+        .bind(monitor)
+        .execute(&pool)
+        .await?;
+
+        let kept_off = load_event_payload(
+            &pool,
+            SubscriberNotificationJobKind::ScheduledMaintenanceCreated,
+            event,
+            project_id,
+            now,
+        )
+        .await?;
+        assert!(
+            kept_off.is_none(),
+            "no page picked: nobody is told, though the monitor stands on a page"
+        );
+
+        sqlx::query(
+            r#"INSERT INTO "ScheduledMaintenanceStatusPage" ("scheduledMaintenanceId", "statusPageId")
+               VALUES ($1, $2)"#,
+        )
+        .bind(event)
+        .bind(page)
+        .execute(&pool)
+        .await?;
+        let picked = load_event_payload(
+            &pool,
+            SubscriberNotificationJobKind::ScheduledMaintenanceCreated,
+            event,
+            project_id,
+            now,
+        )
+        .await?
+        .ok_or("the picked page is told")?;
+        assert_eq!(picked.explicit_page_ids, Some(vec![page]));
+        Ok(())
     }
 
     /// An episode reaches the status pages each of its incidents reaches through
