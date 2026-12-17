@@ -2929,10 +2929,11 @@ mod tests {
         let schemas = &spec.document["components"]["schemas"];
         let paths = spec.document["paths"].as_object().ok_or("paths")?;
 
-        // A model's columns, by their declared types.
+        // A model's columns, by their declared types. The database holds a list place NOT NULL,
+        // so no read of one is ever null.
         assert_eq!(
             schemas["AlertSeverity"]["properties"]["order"]["type"],
-            json!(["integer", "null"])
+            json!("integer")
         );
         assert_eq!(
             schemas["DataAsset"]["properties"]["rowCount"]["type"],

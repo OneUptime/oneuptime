@@ -5,6 +5,8 @@
 pub mod ai_activity;
 pub mod call_keypad;
 pub mod domain_jobs;
+pub mod draft_context;
+pub mod draft_prompts;
 pub mod escalation;
 pub mod fire_drill;
 pub mod grouping;
@@ -21,6 +23,7 @@ pub mod oncall_api;
 pub mod owner_reminders;
 pub mod owner_rule_preview;
 pub mod page_links;
+pub mod paging_feed;
 pub mod pg;
 pub mod policy_runs;
 pub mod postmortem;

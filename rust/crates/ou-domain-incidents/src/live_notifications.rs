@@ -11,6 +11,7 @@ use crate::page_links::{
     acknowledge_page_url, call_gather_input_url, pass_on_page_url, short_link_url,
     sign_page_link_token,
 };
+use crate::paging_feed::PagingFeed;
 use crate::schedule_math::HolidayDates;
 use crate::state::{
     DispatchPageOutcome, DomainError, HolidayCalendarRecord, NotificationDispatcher,
@@ -54,7 +55,7 @@ use ou_notifications::telephony_config::load_server_telephony_config_with_pool;
 use ou_notifications::voice_sms::{get_call_voice_for_language, get_spoken_call_voice, TwimlStep};
 use ou_notifications::whatsapp_templates::{build_on_call_whatsapp_page, WhatsAppTemplateId};
 use ou_workers::user_notifications::{
-    record_timeline_send_result, ChannelDispatcher, NotificationAbout,
+    record_timeline_send_result_from, ChannelDispatcher, NotificationAbout, SendResultObserver,
 };
 use rand::Rng;
 use serde_json::{json, Map};
@@ -345,6 +346,20 @@ pub struct LiveNotificationDispatcher {
     signing_key: String,
     env: Option<EnvSource>,
     cache: Option<Arc<dyn CacheBackend>>,
+    paging_feed: Option<PagingFeed>,
+}
+
+/// Tells the feed of a run's pages of each send result a [`ChannelDispatcher`] writes.
+#[derive(Debug)]
+struct FeedOfSendResults(PagingFeed);
+
+#[async_trait]
+impl SendResultObserver for FeedOfSendResults {
+    async fn send_result_written(&self, timeline_id: Uuid, status: &str, status_before: &str) {
+        self.0
+            .notification_status_written(timeline_id, status, Some(status_before))
+            .await;
+    }
 }
 
 impl fmt::Debug for LiveNotificationDispatcher {
@@ -402,7 +417,21 @@ impl LiveNotificationDispatcher {
             signing_key,
             env: None,
             cache: None,
+            paging_feed: None,
         }
+    }
+
+    /// What this dispatcher tells of the steps and notifications it writes, when it tells.
+    pub fn paging_feed(&self) -> Option<&PagingFeed> {
+        self.paging_feed.as_ref()
+    }
+
+    /// Tells `feed` of each notification of a page this dispatcher writes and of what became
+    /// of it, and of each step it marks sent, as the tables' hooks tell of a write through the
+    /// records' service ([`crate::paging_feed`]).
+    pub fn with_paging_feed(mut self, feed: PagingFeed) -> Self {
+        self.paging_feed = Some(feed);
+        self
     }
 
     /// Configures a shared cache (Valkey) used to enqueue pending Expo push receipts (`#14453`).
@@ -525,6 +554,10 @@ impl LiveNotificationDispatcher {
         }
         if let Some(ref base) = self.twilio_base_url {
             dispatcher = dispatcher.with_twilio_base_url(base.clone());
+        }
+        if let Some(feed) = &self.paging_feed {
+            dispatcher =
+                dispatcher.with_send_result_observer(Arc::new(FeedOfSendResults(feed.clone())));
         }
         dispatcher
     }
@@ -2594,6 +2627,9 @@ impl LiveNotificationDispatcher {
         .execute(&self.pool)
         .await
         .map_err(db_unavailable)?;
+        if let Some(feed) = &self.paging_feed {
+            feed.notifications_created(&[timeline_id]).await;
+        }
 
         let delivery_res = self
             .deliver_to_method(
@@ -2615,9 +2651,40 @@ impl LiveNotificationDispatcher {
 
         // Ensure timeline row transitions via Node's 3-attempt optimistic CAS
         // (no-op if ChannelDispatcher / MailService already settled it).
-        let _ =
-            record_timeline_send_result(&self.pool, timeline_id, final_status, &final_msg).await;
+        let written =
+            record_timeline_send_result_from(&self.pool, timeline_id, final_status, &final_msg)
+                .await;
+        if let (Some(feed), Ok(Some(before))) = (&self.paging_feed, written) {
+            feed.notification_status_written(timeline_id, final_status, Some(&before))
+                .await;
+        }
         Ok(succeeded)
+    }
+
+    /// Marks the run's line that paged the person as sent, once its page went out - only
+    /// while it still says it is paging them (`Executing`), as `UserOnCallLogService` marks it
+    /// - and tells the feed of the run's pages.
+    async fn mark_step_sent(&self, step_id: Uuid) -> Result<(), DomainError> {
+        let marked: Option<Uuid> = sqlx::query_scalar(
+            r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline"
+               SET "status" = 'Notification Sent',
+                   "statusMessage" = $2,
+                   "version" = "version" + 1,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1
+                 AND "status" = 'Executing'
+                 AND "deletedAt" IS NULL
+               RETURNING "_id""#,
+        )
+        .bind(step_id)
+        .bind(ON_CALL_PAGE_SENT_STATUS_MESSAGE)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_unavailable)?;
+        if let (Some(feed), Some(step_id)) = (&self.paging_feed, marked) {
+            feed.step_status_written(step_id, Some("Executing")).await;
+        }
+        Ok(())
     }
 
     /// Loads eligible methods and delivers a single due rule or fallback execution
@@ -3004,21 +3071,7 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
                 .execute(&self.pool)
                 .await
                 .map_err(db_unavailable)?;
-                sqlx::query(
-                    r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline"
-                       SET "status" = 'Notification Sent',
-                           "statusMessage" = $2,
-                           "version" = "version" + 1,
-                           "updatedAt" = NOW()
-                       WHERE "_id" = $1
-                         AND "status" = 'Executing'
-                         AND "deletedAt" IS NULL"#,
-                )
-                .bind(page.execution_log_timeline_id)
-                .bind(ON_CALL_PAGE_SENT_STATUS_MESSAGE)
-                .execute(&self.pool)
-                .await
-                .map_err(db_unavailable)?;
+                self.mark_step_sent(page.execution_log_timeline_id).await?;
                 return Ok(DispatchPageOutcome::WaitingForDelayedRules);
             }
             return Ok(DispatchPageOutcome::Failed);
@@ -3075,21 +3128,7 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
         .await
         .map_err(db_unavailable)?;
 
-        sqlx::query(
-            r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline"
-               SET "status" = 'Notification Sent',
-                   "statusMessage" = $2,
-                   "version" = "version" + 1,
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1
-                 AND "status" = 'Executing'
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(page.execution_log_timeline_id)
-        .bind(ON_CALL_PAGE_SENT_STATUS_MESSAGE)
-        .execute(&self.pool)
-        .await
-        .map_err(db_unavailable)?;
+        self.mark_step_sent(page.execution_log_timeline_id).await?;
 
         Ok(DispatchPageOutcome::Sent)
     }

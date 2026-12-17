@@ -157,7 +157,15 @@ ALTER ROLE db_datareader ADD MEMBER oneuptime_ro;
 
 ### Windows 整合式驗證
 
-對於 Microsoft SQL Server，**驗證** 提供 **Windows Integrated Authentication**，它以探測器程序的身分而不是使用者名稱與密碼開啟受信任的連線。此版本的探測器還不能以這種方式登入：檢查會因 `Windows Integrated Authentication is not available in this probe build` 而失敗；探測器沒有 Kerberos 票證時，會因 `Windows Integrated Authentication requires a valid Kerberos ticket on the probe` 而失敗。在此之前，請在 **使用者名稱與密碼** 下為監測器設定一個唯讀的 SQL Server 登入。
+對於 Microsoft SQL Server，在 **驗證** 下選擇 **Windows Integrated Authentication**，即可使用探測器程序的身分開啟受信任的連線。表單隨後會隱藏 **使用者名稱** 和 **密碼**，兩者都不會傳給驅動程式。由於探測器需要一個受你的網域信任的身分，請為這種驗證模式使用自行託管的探測器。
+
+探測器使用 Kerberos 登入，只有官方探測器映像檔（`oneuptime/probe`）包含 Kerberos。它需要：
+
+1. **一個帳戶**：供探測器使用的網域帳戶，擁有唯讀的 SQL Server 登入。
+2. **Kerberos 設定**：SQL Server 所在網域的設定。把它以 `/etc/krb5.conf` 掛載到容器中，或把 `KRB5_CONFIG` 設為它的位置。探測器必須能連到網域控制站的連接埠 `88`。
+3. **一個 keytab**：該帳戶的 keytab。把它掛載到容器中，讓以使用者 `65532` 執行的探測器程序可以讀取，並把 `KRB5_CLIENT_KTNAME` 設為它的路徑。之後探測器會自行取得並更新 Kerberos 票證。如果你自己維護票證快取，請改為把 `KRB5CCNAME` 設為該快取。
+
+SQL Server 必須有適當的 `MSSQLSvc` 服務主體名稱，探測器與網域控制站的時鐘必須同步，而且探測器必須能透過該服務主體名稱涵蓋的主機名稱解析並連到 SQL Server。只授予受信任的身分監控查詢所需的資料庫權限。
 
 ## 撰寫查詢
 
@@ -265,7 +273,7 @@ OneUptime 會在把設定交給探測器之前，於伺服器端解析密鑰。O
 :::
 
 :::details Windows 整合式驗證失敗
-此版本的探測器還不能用 Windows 帳戶登入 SQL Server：請參閱 [Windows 整合式驗證](#windows-整合式驗證)。請在 **使用者名稱與密碼** 下為監測器設定一個唯讀的 SQL Server 登入。
+探測器需要官方探測器映像檔，以及一個受你的網域信任的身分。檢查的錯誤會說明 Kerberos 拒絕的原因，例如探測器沒有票證，或網域中沒有這個服務主體名稱。請依照 [Windows 整合式驗證](#windows-整合式驗證) 檢查設定。
 :::
 
 ## 後續步驟
