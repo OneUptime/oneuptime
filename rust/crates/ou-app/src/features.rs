@@ -1766,7 +1766,7 @@ const CODE_CONNECTION_ROUTER: &str = "ou_ai::code_connect::build_code_connection
 const AI_ROUTER: &str = "ou_ai::build_router (AI daily usage, AI credits, the global and chat LLM providers, investigation rules' retired route; under /api) on PgAiStore and AppCache, telling callers apart with the shared PgAuthResolver";
 
 /// The AI pipeline routes' name in the report.
-const AI_PIPELINES_ROUTER: &str = "ou_ai::build_app_pipelines_router (Ask AI chat, investigations, insights, auto remediation, security AI, code-fix server APIs, external MCP and LLM provider tests; under /api) on PgAiPipelinesStore";
+const AI_PIPELINES_ROUTER: &str = "ou_ai::build_app_pipelines_router (Ask AI chat, investigations, insights, auto remediation, security AI, code-fix server APIs, external MCP and LLM provider tests; under /api) on PgAiPipelinesStore and ServerProducts";
 
 /// What charging for AI credits lacks when no payment provider is configured.
 const AI_CHARGES_LACK: &str = "an ou_ai::billing::AiCreditCharger: this edition has no payment provider to charge (requires Enterprise Edition with BILLING_ENABLED=true)";
@@ -1875,7 +1875,7 @@ fn ai(
         Arc::clone(&resolver),
         context.database.service(),
         block_private,
-        products,
+        products.clone(),
         billing_enabled,
     );
     builder.mount(
@@ -1910,6 +1910,12 @@ fn ai(
         ),
     );
     let log_store = ai_core.store.clone() as Arc<dyn ou_ai::store::AiLogStore>;
+    let mut warnings = Vec::new();
+    let external_mcp_settings =
+        ou_ai::external_mcp::check::ExternalMcpSettings::from_env(context.env, &mut warnings);
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
     let mut state_builder = ou_ai::AiState::with_pipeline_store(
         default_provider,
         pipeline_billing,
@@ -1930,6 +1936,17 @@ fn ai(
     .with_first_responder_hold_releaser(Arc::new(DomainAiFirstResponderHoldReleaser(
         context.datastores.postgres.clone(),
     )))
+    // Test connection reaches the projects' own MCP servers, directly or through their
+    // Runners (#14466).
+    .with_external_mcp_servers(
+        Arc::new(ou_ai::external_mcp::store::PgExternalMcpServerStore::new(
+            context.datastores.postgres.clone(),
+            context.database.service(),
+            keys::encryption_secret(context.env),
+            context.env.previous_encryption_secret(),
+        )),
+        external_mcp_settings,
+    )
     // Code fixes' merge and pull requests on GitLab, Forgejo and Gitea are opened through
     // each repository's connection, its server reached through the egress guard. A Runner
     // too old for a repository is told to update to the release this server runs.
@@ -1945,6 +1962,10 @@ fn ai(
                 .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string()),
         )),
     );
+    // Ask AI's routes and the investigation card's buttons refuse while their product is
+    // switched off on this server (Admin Dashboard > Settings > Products), as Node's
+    // `ServerProductRoutes` refuse them (#14462).
+    state_builder = state_builder.with_server_products(products);
     if let Some(ch_client) =
         ai_clickhouse_query_client(context.env, context.datastores.clickhouse.database())
     {

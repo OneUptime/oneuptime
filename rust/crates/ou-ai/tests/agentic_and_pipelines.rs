@@ -336,188 +336,69 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
     let (st, body) = send_json(
         &app,
         Method::POST,
-        "/ai-chat/send-message",
-        Some(json!({"projectId": "proj-off", "message": "hello"})),
+        "/ai-investigation/code-fix-suggestion",
+        Some(json!({"projectId": "proj-off", "context": "hello"})),
     )
     .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(body["message"], json!(AI_DISABLED_MESSAGE));
 
-    // 1. Ask AI Chat
-    let (st, chat_resp) = send_json(
-        &app,
-        Method::POST,
-        "/ai-chat/send-message",
-        Some(json!({"projectId": "proj-1", "message": "Why is latency high?"})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    let conv_id = chat_resp["conversationId"]
-        .as_str()
-        .ok_or("convId")?
-        .to_string();
-    let run_id = chat_resp["runId"].as_str().ok_or("runId")?.to_string();
-
+    // 1. Ask AI's providers (its other routes are covered by tests/ask_ai.rs, on PostgreSQL,
+    //    with a signed-in person).
     assert_eq!(
         send_json(&app, Method::POST, "/ai-chat/providers", Some(json!({})))
             .await?
             .0,
         StatusCode::OK
     );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/ai-chat/respond-to-approval",
-            Some(json!({"approvalId": "ap-1", "decision": "approve"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/ai-chat/respond-to-approval",
-            Some(json!({"approvalId": "ap-1", "decision": "invalid"}))
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/ai-chat/cancel-run",
-            Some(json!({"runId": run_id}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/ai-chat/message-feedback",
-            Some(json!({"messageId": "m-1", "rating": "up"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/ai-chat/message-test-page",
-            Some(json!({"path": "/incidents"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/ai-chat/rename-conversation",
-            Some(json!({"conversationId": conv_id, "title": "Latency RCA"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
 
-    // 2. SRE Investigations + CAS RemediationHandoff + SubjectLock + Grader + ConfidenceSignal
-    let (st, inv_resp) = send_json(
-        &app,
-        Method::POST,
-        "/ai-investigation/investigate-now",
-        Some(json!({"projectId": "proj-1", "incidentId": "inc-1", "title": "DB pool exhausted"})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(inv_resp["remediationHandoffSettled"], json!(true));
-    let inv_id = inv_resp["investigation"]["id"]
-        .as_str()
-        .ok_or("inv id")?
-        .to_string();
+    // 2. SRE Investigations. The investigation card and its buttons read and queue the runs
+    // the investigation runner writes in PostgreSQL, as the signed-in person asking
+    // (`tests/investigation_card.rs`): on this harness, with no one signed in, each says so.
+    for (path, body) in [
+        (
+            "/ai-investigation/investigate-now",
+            json!({"subjectType": "incident", "subjectId": "inc-1"}),
+        ),
+        (
+            "/ai-investigation/try-again",
+            json!({"subjectType": "alert", "subjectId": "al-1"}),
+        ),
+        ("/ai-investigation/incident", json!({"incidentId": "inc-1"})),
+        ("/ai-investigation/alert", json!({"alertId": "al-1"})),
+        (
+            "/ai-investigation/evidence",
+            json!({"subjectType": "incident", "subjectId": "inc-1", "investigationRunId": "r", "citationId": "C1"}),
+        ),
+        (
+            "/ai-investigation/verdict",
+            json!({"subjectType": "incident", "subjectId": "inc-1", "investigationRunId": "r", "verdict": "Confirmed"}),
+        ),
+        (
+            "/ai-investigation/conversation",
+            json!({"subjectType": "incident", "subjectId": "inc-1"}),
+        ),
+    ] {
+        let (status, answer) = send_json(&app, Method::POST, path, Some(body)).await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: {answer}");
+        assert_eq!(
+            answer["message"],
+            json!("A logged-in user session is required."),
+            "{path}"
+        );
+    }
 
-    // CAS settle-once: second settle attempt returns false
-    let handoff = state.remediation_handoff_for(&inv_id);
+    // CAS settle-once: a run's remediation hand-off settles once.
+    let handoff = state.remediation_handoff_for("inv-1");
+    assert!(handoff.try_settle(RemediationHandoffState::HandedOff, None));
     assert!(!handoff.try_settle(RemediationHandoffState::Skipped, None));
     assert_eq!(handoff.snapshot().0, RemediationHandoffState::HandedOff);
 
-    // Subject lock prevents concurrent duplicate investigation
+    // The subject lock holds one investigation of a subject at a time.
     assert!(state.subject_lock.try_acquire("incident", "inc-busy"));
-    let (st_conflict, _) = send_json(
-        &app,
-        Method::POST,
-        "/ai-investigation/investigate-now",
-        Some(json!({"projectId": "proj-1", "incidentId": "inc-busy"})),
-    )
-    .await?;
-    assert_eq!(st_conflict, StatusCode::CONFLICT);
+    assert!(!state.subject_lock.try_acquire("incident", "inc-busy"));
     state.subject_lock.release("incident", "inc-busy");
 
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/ai-investigation/incident",
-            Some(json!({"incidentId": "inc-1"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/ai-investigation/try-again",
-            Some(json!({"projectId": "proj-1", "alertId": "al-1"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/ai-investigation/alert",
-            Some(json!({"alertId": "al-1"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/ai-investigation/evidence",
-            Some(json!({"investigationId": inv_id}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/ai-investigation/verdict",
-            Some(json!({"investigationId": inv_id, "verdict": "helpful"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
     assert_eq!(
         send_json(
             &app,
@@ -534,18 +415,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
             &app,
             Method::POST,
             "/ai-investigation/create-fix-task",
-            Some(json!({"projectId": "proj-1", "investigationId": inv_id}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/ai-investigation/conversation",
-            Some(json!({"conversationId": conv_id}))
+            Some(json!({"projectId": "proj-1", "investigationId": "inv-1"}))
         )
         .await?
         .0,
@@ -1062,23 +932,14 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         .0,
         StatusCode::BAD_REQUEST
     );
+    // Test connection names a saved MCP server, never one described in the body; Node has no
+    // route that discovers one.
     assert_eq!(
         send_json(
             &app,
             Method::POST,
             "/external-mcp-server/test",
             Some(json!({"projectId": "proj-1", "url": "https://mcp.example.com/mcp"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/external-mcp-server/test",
-            Some(json!({"projectId": "proj-1", "url": "http://169.254.169.254/latest"}))
         )
         .await?
         .0,
@@ -1095,7 +956,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         )
         .await?
         .0,
-        StatusCode::OK
+        StatusCode::NOT_FOUND
     );
 
     // Verify LlmLogStore recorded autonomous calls
