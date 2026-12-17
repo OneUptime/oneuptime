@@ -996,14 +996,18 @@ async fn pg_code_fix_runner_auth_encrypted_keys_k8s_exclusion_and_fk_safe_prs() 
     .await?;
 
     // The Kubernetes agent chart's Runner, told by the name it registers with, and one that
-    // was given another name, told by the posture it reports.
-    let k8s_runner_key = "k8s-agent-ingestion-key-0123456789abcdef";
-    let mut k8s_runner_ids = Vec::new();
-    for (name, host_info) in [
-        ("kubernetes-agent/prod", json!({})),
+    // was given another name, told by the posture it reports. Each has a key of its own.
+    let mut k8s_runners = Vec::new();
+    for (name, host_info, k8s_runner_key) in [
+        (
+            "kubernetes-agent/prod",
+            json!({}),
+            "k8s-agent-ingestion-key-0123456789abcdef",
+        ),
         (
             "prod-cluster",
             json!({ "kubernetes": { "inCluster": true, "clusterIdentifier": "prod" } }),
+            "k8s-agent-ingestion-key-fedcba9876543210",
         ),
     ] {
         let k8s_runner_id = Uuid::new_v4();
@@ -1019,7 +1023,7 @@ async fn pg_code_fix_runner_auth_encrypted_keys_k8s_exclusion_and_fk_safe_prs() 
         .bind(host_info)
         .execute(&pool)
         .await?;
-        k8s_runner_ids.push(k8s_runner_id);
+        k8s_runners.push((k8s_runner_id, k8s_runner_key));
     }
 
     let repo_id = Uuid::new_v4();
@@ -1064,7 +1068,7 @@ async fn pg_code_fix_runner_auth_encrypted_keys_k8s_exclusion_and_fk_safe_prs() 
     let app = build_app_pipelines_router(state);
 
     // 1. Kubernetes-agent Runner MUST be rejected even with a matching key!
-    for k8s_runner_id in k8s_runner_ids {
+    for (k8s_runner_id, k8s_runner_key) in k8s_runners {
         let (st, _) = post_json(
             &app,
             "/api/ai-agent/alive",
