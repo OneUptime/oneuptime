@@ -197,9 +197,7 @@ async fn send(request: RequestBuilder) -> Result<ProviderAnswer, String> {
             return format!("no answer within {} seconds", REQUEST_TIMEOUT.as_secs());
         }
         let unanswered = UnansweredRequest::of("", &error);
-        unanswered
-            .code
-            .map_or(unanswered.message, ToString::to_string)
+        unanswered.code.unwrap_or(unanswered.message)
     };
     let response = request.send().await.map_err(reason)?;
     let status = response.status().as_u16();
