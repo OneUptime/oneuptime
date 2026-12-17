@@ -5795,12 +5795,13 @@ async fn code_fix_run_provider(
         .as_deref()
         .and_then(|id| Uuid::parse_str(id.trim()).ok());
     let choice = project_llm.decide_llm_provider(project_id, picked).await;
-    if choice.llm_provider_id.is_some() {
-        return Ok(choice.llm_provider_id);
-    }
-    let used = match &state.llm_provider_store {
-        Some(store) => provider_for_metered_agent_path(store.as_ref(), project_id).await?,
-        None => None,
+    let used = if choice.llm_provider_id.is_some() {
+        choice.provider_row.clone()
+    } else {
+        match &state.llm_provider_store {
+            Some(store) => provider_for_metered_agent_path(store.as_ref(), project_id).await?,
+            None => None,
+        }
     };
     let is_first_call = hold.is_some_and(|hold| hold.usage.completion_calls == 0);
     if let Some(activity) = choice
@@ -5827,7 +5828,9 @@ async fn code_fix_run_provider(
             );
         }
     }
-    Ok(used.map(|provider| provider.id))
+    Ok(choice
+        .llm_provider_id
+        .or_else(|| used.map(|provider| provider.id)))
 }
 
 /// A run a model call is about, held to its limits (`CodeFixAgentCompletion.execute`): what its

@@ -306,7 +306,8 @@ impl RuleLlmProviderChoice {
             rows.iter()
                 .flatten()
                 .find(|row| row.id == id)
-                .map(|row| (*row).clone())
+                .copied()
+                .cloned()
         });
         let llm_provider_id = decided_id.filter(|_| decision.source == Some(LlmProviderSource::RulePick));
         let activity = LlmProviderActivity::of(picked_provider_id, &decision);
