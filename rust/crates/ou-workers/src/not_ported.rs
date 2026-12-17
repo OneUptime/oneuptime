@@ -113,11 +113,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14464,
         "Ran the due AI reviews of pull requests against production and posted them; nothing here runs them.",
     ),
-    not_run(
-        "AIAgent:RevokeMintedRepositoryTokens",
-        14464,
-        "Revoked GitLab project access tokens no longer needed, marking them revoked only when GitLab confirmed; here they would be marked revoked without asking GitLab.",
-    ),
     partial(
         "AIAgent:SyncPullRequestStates",
         14464,
@@ -753,10 +748,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14399,
         "Checks the Twilio, Telegram and WhatsApp credentials only, every run; Node also checked each email provider, when due, and kept the results apart from sends.",
     ),
-    not_run(
+    partial(
         "SignInSettingsCleared:SendEmail",
-        14508,
-        "Emailed each person when their sign-in settings were cleared; nothing here queues it, and its email is not Node's.",
+        14752,
+        "Sends Node's email to each person whose sign-in settings were cleared, but writes when they were cleared the English way for every reader, where Node wrote it in the reader's language.",
     ),
     partial(
         "Slo:EvaluateSlos",
@@ -806,7 +801,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "UserOnCallLogTimeline:SettleStuckNotifications",
         14513,
-        "Marks stuck notifications as errors only; Node also wrote the feed entry, refreshed the run's message and escalated early when a whole level went undelivered.",
+        "Settles stuck notifications and tells the record's feed and the run's message; Node also moved the run on at once when a whole level went undelivered.",
     ),
     partial(
         "VideoCall:DeleteTranscriptsOfRemovedSignIns",
