@@ -11,7 +11,7 @@ pub mod network;
 pub(crate) mod online_check;
 pub(crate) mod ping;
 pub(crate) mod probe_egress;
-pub(crate) mod revocation_cache;
+pub(crate) mod revocation;
 pub mod snmp;
 pub(crate) mod snmp_des;
 pub(crate) mod sql;
@@ -40,6 +40,7 @@ use crate::monitors::network::{
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::ping::{ping, PingCheck, PingProgram, PingTarget};
 use crate::monitors::probe_egress::{CheckTarget, EgressReport};
+use crate::monitors::revocation::RevocationEgress;
 use crate::monitors::snmp::{poll_snmp_monitor, SnmpPollConfig};
 use crate::monitors::sql::js_truthy;
 use crate::monitors::sql::query::{execute_sql_query, SqlQueryConfig};
@@ -126,7 +127,7 @@ pub struct MonitorExecutor {
 impl MonitorExecutor {
     /// Constructs a `MonitorExecutor` configured from `ProbeConfig`.
     pub fn from_config(config: &ProbeConfig) -> Self {
-        revocation_cache::caches().set_max_mb(config.crl_cache_max_mb);
+        revocation::cache::caches().set_max_mb(config.crl_cache_max_mb);
         let ssrf_policy = SsrfPolicy {
             allow_private_networks: config.allow_private_network_monitors,
             opaque_errors: !config.allow_private_network_monitors,
@@ -440,6 +441,18 @@ impl MonitorExecutor {
     /// Runs a traceroute path diagnostic using the executor's bounded `NetworkPathMonitor`.
     pub async fn trace_network_path(&self, host: &str, timeout: Duration) -> NetworkPathTrace {
         self.path_monitor.diagnose(host, true, timeout).await
+    }
+
+    /// How an SSL Certificate check asks a certificate's issuer whether it has revoked it;
+    /// `None` when the probe is set not to ask (`PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED`).
+    fn revocation_egress(&self) -> Option<RevocationEgress> {
+        self.certificate_revocation_check_enabled
+            .then(|| RevocationEgress {
+                ssrf_policy: self.ssrf_policy.clone(),
+                private_network_hint: self.private_network_hint.clone(),
+                proxy: self.proxy.clone(),
+                trusted_cas: self.trusted_cas.clone(),
+            })
     }
 
     /// Returns `(playwrightReady, playwrightError)` from the configured browser runner client.
@@ -800,7 +813,7 @@ impl MonitorExecutor {
                     retries,
                     &self.trusted_cas,
                     &self.proxy,
-                    self.certificate_revocation_check_enabled,
+                    self.revocation_egress().as_ref(),
                 )
                 .await;
                 resp.is_online = Some(out.is_online);
@@ -1856,7 +1869,7 @@ mod tests {
     async fn the_crls_kept_are_held_to_the_megabytes_the_probe_is_set_to(
     ) -> Result<(), crate::test_support::BoxError> {
         executor_with(&[("PROBE_CRL_CACHE_MAX_MB", "256")])?;
-        assert_eq!(revocation_cache::caches().max_mb(), 256);
+        assert_eq!(revocation::cache::caches().max_mb(), 256);
         Ok(())
     }
 

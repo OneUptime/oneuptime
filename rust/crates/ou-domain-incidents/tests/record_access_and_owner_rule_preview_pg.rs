@@ -811,7 +811,7 @@ async fn a_permission_limited_to_labels() -> TestResult {
     // On an incident labelled Search: refused, because their permission is limited to the
     // incidents labelled Payments.
     let answer = w.incident_answer(w.seed(Kind::Search).await?).await?;
-    for operation in ["update", "delete"] {
+    for operation in ["create", "update", "delete"] {
         assert_eq!(
             answer["tables"]["IncidentMember"][operation],
             refused("Labels", &["Payments"], &[]),
@@ -939,6 +939,61 @@ async fn a_private_incident_is_changed_only_through_the_teams_that_own_it() -> T
         .await?;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     assert_eq!(body["message"], "Incident not found.");
+    Ok(())
+}
+
+/// A team's block with labels on a part's permission is weighed by the labels of its record.
+#[tokio::test]
+async fn a_teams_block_on_one_label_of_a_parts_permission() -> TestResult {
+    let Some((_database, w)) = world().await? else {
+        return Ok(());
+    };
+    let block = UserPermission::block("EditIncidentMember")
+        .with_labels(vec![w.payments.to_string()])
+        .with_team(w.team_a.to_string(), Some("Team A"));
+    w.set_permissions(vec![grant("ProjectMember", w.team_a, "Team A"), block]);
+
+    // On an incident carrying the label: handing a role on is refused, because a team blocks
+    // it there; what the block does not name stays theirs.
+    let answer = w.incident_answer(w.seed(Kind::Payments).await?).await?;
+    assert_eq!(
+        answer["tables"]["IncidentMember"]["update"],
+        refused("BlockedLabels", &["Payments"], &[])
+    );
+    assert_eq!(answer["tables"]["IncidentMember"]["create"], allowed());
+    assert_eq!(answer["tables"]["Incident"]["update"], allowed());
+
+    // On an incident without it: allowed.
+    let answer = w.incident_answer(w.seed(Kind::Search).await?).await?;
+    assert_eq!(answer["tables"]["IncidentMember"]["update"], allowed());
+
+    for kind in [Kind::Payments, Kind::Search] {
+        w.expect_answer_held_to_writes(kind).await?;
+    }
+    Ok(())
+}
+
+/// Changing a part keeps to the records whose own change is theirs.
+#[tokio::test]
+async fn a_parts_change_keeps_to_the_records_the_reader_may_change() -> TestResult {
+    let Some((_database, w)) = world().await? else {
+        return Ok(());
+    };
+    w.set_permissions(vec![
+        grant("Viewer", w.team_a, "Team A"),
+        grant("EditProjectIncident", w.team_a, "Team A").with_labels(vec![w.payments.to_string()]),
+        grant("EditIncidentMember", w.team_a, "Team A"),
+    ]);
+    let answer = w.incident_answer(w.seed(Kind::Payments).await?).await?;
+    assert_eq!(answer["tables"]["IncidentMember"]["update"], allowed());
+    let answer = w.incident_answer(w.seed(Kind::Search).await?).await?;
+    assert_eq!(
+        answer["tables"]["IncidentMember"]["update"],
+        refused("Labels", &["Payments"], &[])
+    );
+    for kind in [Kind::Payments, Kind::Search] {
+        w.expect_answer_held_to_writes(kind).await?;
+    }
     Ok(())
 }
 

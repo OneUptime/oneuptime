@@ -106,11 +106,12 @@ pub(crate) async fn enqueue_due_run(
 }
 
 /// Takes back queue `$1`'s running jobs whose lease lapsed: each counts a
-/// stall and goes back to the queue, or past `$2` stalls fails with `$3`.
-/// It reads `ou-jobs`' `idx_ou_jobs_running`: the queue's running jobs alone,
-/// by when their lease lapses.
+/// stall and goes back to the queue, or past `$2` stalls fails with `$3`,
+/// into its dead letter with what it kept of its attempts and the worker
+/// whose lease lapsed. It reads `ou-jobs`' `idx_ou_jobs_running`: the
+/// queue's running jobs alone, by when their lease lapses.
 const RECLAIM_STALLED_SQL: &str = r#"WITH "lapsed" AS (
-       SELECT "id",
+       SELECT "id", "locked_by",
               COALESCE(("payload"->>'stalledCounter')::int, 0) + 1 AS "stalls"
        FROM "ou_jobs"
        WHERE "queue" = $1 AND "status" = 'running' AND "lease_expires_at" < NOW()
@@ -131,11 +132,14 @@ const RECLAIM_STALLED_SQL: &str = r#"WITH "lapsed" AS (
            "updated_at" = NOW()
        FROM "lapsed" l
        WHERE j."id" = l."id"
-       RETURNING j."id", j."queue", j."payload", j."attempts", j."status", j."last_error"
+       RETURNING j."id", j."queue", j."payload", j."attempts", j."status", j."last_error",
+                 j."created_at", j."processed_at", l."locked_by", j."stack_trace", j."logs"
    ),
    "failed" AS (
-       INSERT INTO "ou_job_dead_letters" ("original_job_id", "queue", "payload", "attempts", "last_error")
-       SELECT "id", "queue", "payload", "attempts", "last_error"
+       INSERT INTO "ou_job_dead_letters" ("original_job_id", "queue", "payload", "attempts", "last_error",
+                                          "created_at", "processed_at", "processed_by", "stack_trace", "logs")
+       SELECT "id", "queue", "payload", "attempts", "last_error",
+              "created_at", "processed_at", "locked_by", "stack_trace", "logs"
        FROM "moved"
        WHERE "status" = 'dead_letter'
    )

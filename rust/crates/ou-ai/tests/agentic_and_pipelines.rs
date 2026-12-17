@@ -900,6 +900,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         .0,
         StatusCode::BAD_REQUEST
     );
+    // A record that names no repository records nothing (Node's `readFields`).
     assert_eq!(
         send_json(
             &app,
@@ -909,7 +910,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         )
         .await?
         .0,
-        StatusCode::OK
+        StatusCode::BAD_REQUEST
     );
     assert_eq!(
         send_json(
