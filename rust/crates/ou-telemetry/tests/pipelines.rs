@@ -3168,10 +3168,12 @@ fn a_rule_finds_in_a_text_what_ingest_scrubs_of_it() {
     assert!(does_scrub_rule_find(&ip[0], "203.0.113.7"));
     assert!(does_scrub_rule_find(&ip[0], "2001:db8::1"));
     assert!(!does_scrub_rule_find(&ip[0], "10.0.0.1"));
-    // A card number that fails Luhn is no card number.
+    // A card number written in groups is one; a bare run of digits must pass Luhn and start as a
+    // card's does, so an order id is no card number.
     let card = rule(ScrubPatternType::CreditCard, None);
-    assert!(does_scrub_rule_find(&card[0], "4111 1111 1111 1111"));
-    assert!(!does_scrub_rule_find(&card[0], "4111 1111 1111 1112"));
+    assert!(does_scrub_rule_find(&card[0], "4111 1111 1111 1112"));
+    assert!(does_scrub_rule_find(&card[0], "4111111111111111"));
+    assert!(!does_scrub_rule_find(&card[0], "4111111111111112"));
     let custom = rule(ScrubPatternType::Custom, Some("ord-[0-9]+"));
     assert!(does_scrub_rule_find(&custom[0], "paid ord-1234"));
     assert!(!does_scrub_rule_find(&custom[0], "paid"));
