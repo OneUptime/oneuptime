@@ -27,7 +27,7 @@ use crate::query::{
     ScopePredicate, ScopedQueryBranch, SelectPlan, SelectedRelation, SortDirection, SortItem,
     SqlParam, COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID,
 };
-use crate::rbac::{ColumnWithholdingPlan, RbacEngine};
+use crate::rbac::{effective_column_permissions, ColumnWithholdingPlan, RbacEngine};
 use crate::record_privacy::{
     narrows_writes, private_parent_write_reason, private_record_columns, read_through,
     relation_conditions, service_narrowing, write_narrowing, write_reach, PrivateRecordColumn,
@@ -53,6 +53,7 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
@@ -2495,6 +2496,26 @@ fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePredicate) ->
                         .all(|pp| eval_scope_pred(state, pr, pp))
             })
         }
+        ScopePredicate::LinkedToNothing { join_table, .. } => {
+            let links = state.m2m.get(join_table);
+            !links.is_some_and(|links| links.iter().any(|(source, _)| Some(*source) == row_id))
+        }
+        ScopePredicate::ProjectHasRecord {
+            table,
+            project_id,
+            predicates,
+        } => state.tables.get(table).is_some_and(|records| {
+            records.iter().any(|record| {
+                record.get("deletedAt").is_none_or(Value::is_null)
+                    && record
+                        .get("projectId")
+                        .and_then(|id| extract_uuid(id).ok())
+                        .is_some_and(|id| id == *project_id)
+                    && predicates
+                        .iter()
+                        .all(|pred| eval_scope_pred(state, record, pred))
+            })
+        }),
         ScopePredicate::PrivateRecord(condition) => eval_private_record(state, row, condition),
         // The rows in memory are not read as an AI run's rule reads them, in SQL: a rule on AI
         // runs keeps every row from the reader it narrows.
@@ -3839,6 +3860,20 @@ struct SwitchAttributionStamp {
     stamped_columns: Vec<&'static str>,
 }
 
+/// The columns a read selects: the ones it names, and always the record's `_id`. A read
+/// that names none reads the `_id` alone, as Node's `_findBy` has it - never every column:
+/// only the columns a select names are checked against what the caller may read, and some
+/// of a table's columns nobody may read. OneUptime's own reads (root) may leave the select
+/// out to read whole rows.
+fn select_of_a_read(find_by: &FindBy) -> Option<Cow<'_, Map<String, Value>>> {
+    if find_by.props.is_root {
+        return find_by.select.as_ref().map(Cow::Borrowed);
+    }
+    let mut select = find_by.select.clone().unwrap_or_default();
+    select.insert("_id".to_string(), Value::Bool(true));
+    Some(Cow::Owned(select))
+}
+
 fn hold_query_to_rows(query: &mut Map<String, Value>, rows: &[PgRow]) -> u32 {
     let ids: Vec<Uuid> = rows
         .iter()
@@ -4288,8 +4323,9 @@ impl PgService {
     }
 
     /// Node's `checkCreatePermissionsOnRecord`, of what `on_before_create` wrote: a column the
-    /// hook set or changed is one the create's props must be able to set, unless OneUptime
-    /// sets it (a server-owned column) or the props are OneUptime's or a master admin's.
+    /// hook set or changed is one the create's props must be able to set, unless it is
+    /// OneUptime's to set (a server-owned column, or one whose create list is empty: no caller's
+    /// own value got this far) or the props are OneUptime's or a master admin's.
     fn check_columns_hook_wrote(
         &self,
         table: &PgTableDescriptor,
@@ -4304,7 +4340,11 @@ impl PgService {
             .iter()
             .filter(|(column, value)| checked.get(*column) != Some(*value))
             .filter(|(column, _)| {
-                find_column(table, column).is_some_and(|col| !is_server_owned_on_create(col))
+                find_column(table, column).is_some_and(|col| {
+                    let may_set =
+                        effective_column_permissions(table, col, DatabaseRequestType::Create);
+                    !is_server_owned_on_create(col) && !may_set.is_empty()
+                })
             })
             .map(|(column, value)| (column.clone(), value.clone()))
             .collect();
@@ -4396,13 +4436,15 @@ impl PgService {
         })
     }
 
-    /// The rows `find_by` asks for, as its props may read them.
+    /// The rows `find_by` asks for, as its props may read them: only the columns it names,
+    /// each of which the caller must be allowed to read (see [`select_of_a_read`]).
     async fn read_permitted(
         &self,
         table: &'static PgTableDescriptor,
         find_by: &FindBy,
     ) -> Result<(Vec<PgRow>, PagedFindPlan), DbError> {
-        let select = find_by.select.as_ref();
+        let select = select_of_a_read(find_by);
+        let select = select.as_deref();
         let sort = find_by.sort.as_ref();
         let props = &find_by.props;
         let rbac_res = self.config.rbac.check_query_permissions(
@@ -5150,6 +5192,12 @@ impl PgService {
             DatabaseRequestType::Update,
             &mut Vec::new(),
         );
+        if let Some(changes) = &update_by.list_changes {
+            let lists = changes.keys().map(String::as_str);
+            self.config
+                .rbac
+                .check_list_changes(table, lists, &update_by.props)?;
+        }
         // Node's ProjectReferencesService.onBeforeUpdate runs as the table's hooks do.
         let checks_references =
             !update_by.props.ignore_hooks && project_references::checks_references(table);
@@ -10079,19 +10127,25 @@ mod tests {
                 .cloned()
                 .ok_or("obj")?,
         );
+        let root = InteractionProps::root();
         let got_rot = service
-            .find_one_by_id(code_repo, legacy_repo_id, None, &owner)
+            .find_one_by_id(code_repo, legacy_repo_id, None, &root)
             .await?
             .ok_or("rotated")?;
         assert_eq!(got_rot["secretToken"], json!("from-old-key"));
         let got_plain = service
-            .find_one_by_id(code_repo, plain_repo_id, None, &owner)
+            .find_one_by_id(code_repo, plain_repo_id, None, &root)
             .await?
             .ok_or("plain")?;
         assert_eq!(got_plain["secretToken"], json!("unencrypted-legacy"));
+        // Only OneUptime reads it, and only OneUptime's reads may leave the columns out.
+        let unnamed = service
+            .find_one_by_id(code_repo, plain_repo_id, None, &owner)
+            .await?
+            .ok_or("plain")?;
+        assert_eq!(unnamed.keys().collect::<Vec<_>>(), ["_id"]);
 
         // Hashed column on User hashes password on write
-        let root = InteractionProps::root();
         let created_user = service
             .create(
                 user_tbl,
@@ -11913,7 +11967,7 @@ mod tests {
         let repo = Uuid::new_v4();
         exec.seed_row("CodeRepository", row_of(json!({"_id": repo.to_string(), "projectId": P1, "name": "r", "secretToken": garbled})));
         let found = service
-            .find_one_by_id(repo_tbl, repo, None, &owner)
+            .find_one_by_id(repo_tbl, repo, None, &root)
             .await?
             .ok_or("repo")?;
         assert_eq!(found.get("secretToken"), Some(&json!(garbled)));
