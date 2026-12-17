@@ -1373,6 +1373,7 @@ async fn otlp_http_decompressed_bomb_and_grpc_deflate_zstd_encodings() -> TestRe
             requests_per_minute_limit: None,
         },
         resolved_client_origin: None,
+        counted: ou_telemetry::auth::BatchCount::default(),
     };
     let sec_stats = h
         .service
@@ -1521,6 +1522,7 @@ async fn otlp_grpc_oversized_frame_percent_encoding_and_budget_rate_limit() -> T
             requests_per_minute_limit: None,
         },
         resolved_client_origin: None,
+        counted: ou_telemetry::auth::BatchCount::default(),
     };
     let sec_stats = h
         .service

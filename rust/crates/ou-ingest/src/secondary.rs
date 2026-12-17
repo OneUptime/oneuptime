@@ -15,9 +15,9 @@ use crate::dbt::{read_dbt_manifest, DATA_CHECK_METRIC_DESCRIPTION, DATA_CHECK_ME
 use crate::dsym::{self, DsymStoreBackend, DsymUpload, UploadedDsymPart};
 use crate::host_collector;
 use crate::otlp_bridge::{
-    check_ingestion_budget, datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_logs_raw,
+    budget_gate, count_batch, datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_logs_raw,
     ingest_otlp_metrics_raw, ingest_otlp_profiles, kv_str, materialize_otlp_logs_to_json,
-    materialize_otlp_metrics_to_json,
+    materialize_otlp_metrics_to_json, OverBudget,
 };
 use crate::secondary_decoders::{
     build_kubernetes_cost_rows_and_metrics, cloudwatch_json_metric_to_otlp,
@@ -64,6 +64,7 @@ use ou_security::event_normalizer::{
     DEFAULT_SECURITY_EVENT_RETENTION_DAYS,
 };
 use ou_telemetry::auth::{BudgetSignal, RpmDecision};
+use ou_telemetry::billable::estimate_row_bytes;
 use ou_telemetry::ingestion_keys::{is_uuid, secret_digest, secret_digests_match};
 use ou_telemetry::metric_catalog::MetricTypeEntry;
 use ou_telemetry::otlp_codec::{
@@ -288,7 +289,15 @@ async fn fluent_ingest(
         .collect();
     if !resource_logs.is_empty() {
         let req = OtlpLogsRequest { resource_logs };
-        ingest_otlp_logs(&state, &policy, &headers, &req, decoded.len() as u64).await?;
+        ingest_otlp_logs(
+            &state,
+            &policy,
+            &headers,
+            &req,
+            decoded.len() as u64,
+            OverBudget::Refused,
+        )
+        .await?;
     }
 
     Ok((StatusCode::OK, Json(json!({ "ingested": total_records }))).into_response())
@@ -1167,7 +1176,15 @@ async fn syslog_http_ingest(
 
     if !resource_logs.is_empty() {
         let req = OtlpLogsRequest { resource_logs };
-        ingest_otlp_logs(&state, &policy, &headers, &req, decoded.len() as u64).await?;
+        ingest_otlp_logs(
+            &state,
+            &policy,
+            &headers,
+            &req,
+            decoded.len() as u64,
+            OverBudget::Refused,
+        )
+        .await?;
     }
     Ok((StatusCode::OK, Json(json!({ "ingested": total }))).into_response())
 }
@@ -2154,6 +2171,7 @@ impl MqttBroker {
             None,
             &otlp_req,
             false,
+            payload.len() as u64,
         )
         .await
         .is_ok();
@@ -3083,6 +3101,7 @@ async fn handle_firehose(
             (!service_name.is_empty()).then_some(service_name.as_str()),
             &req,
             false,
+            total_decoded as u64,
         )
         .await
         {
@@ -3108,6 +3127,7 @@ async fn handle_firehose(
             &conn.connection_id,
             (!service_name.is_empty()).then_some(service_name.as_str()),
             &req,
+            total_decoded as u64,
         )
         .await
         {
@@ -3531,6 +3551,7 @@ async fn gcp_pubsub_ingest(
         &conn.connection_id,
         (!service_name.is_empty()).then_some(service_name.as_str()),
         &req,
+        decoded_data.len() as u64,
     )
     .await
     .is_err()
@@ -3893,7 +3914,15 @@ async fn vercel_log_drain_ingest(
         .collect();
     if !resource_logs.is_empty() {
         let req = OtlpLogsRequest { resource_logs };
-        ingest_otlp_logs(&state, &policy, &headers, &req, decoded.len() as u64).await?;
+        ingest_otlp_logs(
+            &state,
+            &policy,
+            &headers,
+            &req,
+            decoded.len() as u64,
+            OverBudget::Refused,
+        )
+        .await?;
     }
 
     Ok((StatusCode::OK, Json(json!({ "ingested": total }))).into_response())
@@ -4021,6 +4050,7 @@ async fn pyroscope_ingest(
         &headers,
         &otlp_profiles,
         raw_profile.len() as u64,
+        OverBudget::Refused,
     )
     .await?;
 
@@ -4078,6 +4108,7 @@ async fn pyroscope_push_ingest(
                 &headers,
                 &otlp_req,
                 raw_profile.len() as u64,
+                OverBudget::Refused,
             )
             .await?;
         }
@@ -4382,12 +4413,13 @@ async fn security_events_ingest(
     )?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
-    check_ingestion_budget(
-        &state,
+    let counted = count_batch(
+        budget_gate(&state),
         &policy.project_id,
         &policy.id,
-        BudgetSignal::Logs,
+        BudgetSignal::SecurityEvents,
         decoded.len() as u64,
+        OverBudget::Refused,
     )
     .await?;
     let explicit_format_raw = query
@@ -4436,7 +4468,21 @@ async fn security_events_ingest(
         })
         .collect();
 
-    write_rows_http(state.ingest_buffer.as_ref(), "SecurityEventItemV1", &rows).await?;
+    let written = write_rows_http(state.ingest_buffer.as_ref(), "SecurityEventItemV1", &rows).await;
+    // Counted at the rows it stored, as Security Events usage is; a batch that
+    // could not be stored, and is sent again, counts nothing.
+    if let (Some(gate), Some(charge)) = (
+        budget_gate(&state),
+        counted.and_then(|counted| counted.charge),
+    ) {
+        let stored_bytes = if written.is_ok() {
+            rows.iter().map(estimate_row_bytes).sum::<u64>()
+        } else {
+            0
+        };
+        gate.settle_charge(&charge, stored_bytes).await;
+    }
+    written?;
 
     Ok((StatusCode::OK, Json(json!({ "ingested": rows.len() }))).into_response())
 }
@@ -4743,6 +4789,7 @@ async fn kubernetes_cost_ingest(
             None,
             &metrics_req,
             true,
+            0,
         )
         .await
         .map_err(map_wire_codec_error)?;
