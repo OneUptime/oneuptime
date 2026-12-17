@@ -1,0 +1,656 @@
+//! What a hand-off tells the on-call policies it moves (Node's `Utils/OnCall/OnCallHandoffPosts`):
+//! one entry in each policy's feed, and one line in each of its Slack, Microsoft Teams,
+//! Mattermost and Matrix channels.
+//!
+//! A channel hears a hand-off once, in the words its notification rules chose: "now on call,
+//! then Bob" where a rule posts both who is on call now and who is next, "now on call" or "next
+//! on call" where one posts only that, and the gap - nobody on call, or somebody nothing pages -
+//! where one posts Nobody on Call. Where a rule mentions who comes on call, the line mentions
+//! them.
+//!
+//! Best-effort: what goes wrong is logged, and the hand-off is told and stored all the same.
+
+use crate::node_dates::dates_in_timezones;
+use crate::policy_runs::chat_people::{with_moments_in, PolicyChannels};
+use crate::policy_runs::chat_text::{self, MomentText, NextPerson, NotPagedPerson};
+use chrono::{DateTime, Utc};
+use ou_db_pg::workspace_messaging::{
+    WorkspaceEventType, WorkspaceMention, WorkspaceMessage, WorkspaceRecord, WorkspaceType,
+    WorkspaceUpdateKind,
+};
+use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_model_hooks::feed::{
+    create_feed_item, FeedItem, GRAY_500, GREEN_500, ON_CALL_DUTY_POLICY_FEED, RED_500, YELLOW_500,
+};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+/// A change of who is on call in a schedule, for one policy that pages it (`OnCallHandoff`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Handoff {
+    /// The project.
+    pub project_id: Uuid,
+    /// The policy.
+    pub policy_id: Uuid,
+    /// Its name.
+    pub policy_name: String,
+    /// The schedule whose roster changed.
+    pub schedule_id: Uuid,
+    /// Its name.
+    pub schedule_name: String,
+    /// The zone its hand-offs are set in.
+    pub schedule_timezone: Option<String>,
+    /// Who was on call.
+    pub previous_user_id: Option<Uuid>,
+    /// Who was next.
+    pub previous_next_user_id: Option<Uuid>,
+    /// Who is on call now.
+    pub current_user_id: Option<Uuid>,
+    /// Until when.
+    pub handoff_at: Option<DateTime<Utc>>,
+    /// Who is next.
+    pub next_user_id: Option<Uuid>,
+    /// When their shift starts.
+    pub next_starts_at: Option<DateTime<Utc>>,
+    /// Whether whoever is on call is a member of the project: nothing pages them otherwise.
+    pub is_current_member: bool,
+    /// Whether whoever is next is.
+    pub is_next_member: bool,
+    /// Nobody on call in the schedule's off hours, until then.
+    pub off_hours_until: Option<DateTime<Utc>>,
+}
+
+/// What a hand-off is to a policy (`OnCallHandoffChange`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    NowOnCall,
+    NextOnCall,
+    NobodyOnCall,
+    OffHours,
+    NobodyPaged,
+}
+
+/// One line of a hand-off (`OnCallChatLine`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Line {
+    NowOnCall,
+    NowOnCallThenNext,
+    NextOnCall,
+    NobodyOnCall,
+    NobodyPaged,
+    OffHours,
+}
+
+/// A line, and the channels it is for (`OnCallChatPost`): where a rule wants one of `wanted`,
+/// and also one of `also_wanted` when there are any, and none of `not_wanted`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Post {
+    line: Line,
+    wanted: WorkspaceUpdateKind,
+    also_wanted: Option<WorkspaceUpdateKind>,
+    not_wanted: Option<WorkspaceUpdateKind>,
+}
+
+impl Post {
+    const fn new(line: Line, wanted: WorkspaceUpdateKind) -> Self {
+        Self {
+            line,
+            wanted,
+            also_wanted: None,
+            not_wanted: None,
+        }
+    }
+}
+
+impl Handoff {
+    /// Who is next, when a line names them: not whoever is on call already.
+    fn next_to_name(&self) -> Option<Uuid> {
+        self.next_user_id
+            .filter(|next| self.current_user_id != Some(*next))
+    }
+
+    /// What the roster's change is to the policy; `None` when it is nothing to tell
+    /// (`getChange`).
+    fn change(&self, now: DateTime<Utc>) -> Option<Change> {
+        if self.previous_user_id != self.current_user_id {
+            if self.current_user_id.is_some() {
+                return Some(if self.is_current_member {
+                    Change::NowOnCall
+                } else {
+                    Change::NobodyPaged
+                });
+            }
+            return Some(if self.off_hours_until.is_some_and(|until| until > now) {
+                Change::OffHours
+            } else {
+                Change::NobodyOnCall
+            });
+        }
+        (self.next_to_name().is_some() && self.previous_next_user_id != self.next_user_id)
+            .then_some(Change::NextOnCall)
+    }
+
+    /// The lines of `change`, each for the channels that want it said that way
+    /// (`getChatPosts`).
+    fn posts(&self, change: Change) -> Vec<Post> {
+        use WorkspaceUpdateKind::{NobodyOnCall, OnCallNext, OnCallNow};
+        match change {
+            Change::NobodyOnCall => vec![Post::new(Line::NobodyOnCall, NobodyOnCall)],
+            Change::OffHours => vec![Post::new(Line::OffHours, NobodyOnCall)],
+            Change::NobodyPaged => vec![Post::new(Line::NobodyPaged, NobodyOnCall)],
+            Change::NextOnCall => vec![Post::new(Line::NextOnCall, OnCallNext)],
+            Change::NowOnCall if self.next_to_name().is_none() => {
+                vec![Post::new(Line::NowOnCall, OnCallNow)]
+            }
+            Change::NowOnCall => {
+                let mut posts = vec![
+                    Post {
+                        also_wanted: Some(OnCallNext),
+                        ..Post::new(Line::NowOnCallThenNext, OnCallNow)
+                    },
+                    Post {
+                        not_wanted: Some(OnCallNext),
+                        ..Post::new(Line::NowOnCall, OnCallNow)
+                    },
+                ];
+                // A channel told only who is next hears it when that changed.
+                if self.previous_next_user_id != self.next_user_id {
+                    posts.push(Post {
+                        not_wanted: Some(OnCallNow),
+                        ..Post::new(Line::NextOnCall, OnCallNext)
+                    });
+                }
+                posts
+            }
+        }
+    }
+}
+
+/// The people of a hand-off, as one place names them.
+#[derive(Debug, Clone, Default)]
+struct Named {
+    /// Whoever is on call, when they are paged.
+    current: MarkdownText,
+    /// Whoever is next.
+    next: NextPerson,
+    /// Whoever is on call, when nothing pages them.
+    not_paged: NotPagedPerson,
+}
+
+/// The policy as a line links it: with the schedule's name when the policy pages others too,
+/// and without it, for a line that names the schedule itself.
+#[derive(Debug, Clone, Default)]
+struct PolicyNamed {
+    with_schedule: MarkdownText,
+    alone: MarkdownText,
+}
+
+/// `line` of `handoff` (`getLine`); empty when there is nobody to say it of.
+fn say(
+    line: Line,
+    handoff: &Handoff,
+    policy: &PolicyNamed,
+    named: &Named,
+    moment: MomentText<'_>,
+) -> MarkdownText {
+    match line {
+        Line::NobodyOnCall => chat_text::nobody_on_call(
+            &policy.with_schedule,
+            &named.next,
+            handoff.next_starts_at,
+            moment,
+        ),
+        Line::OffHours => chat_text::off_hours(
+            &policy.with_schedule,
+            handoff.off_hours_until,
+            &named.next,
+            moment,
+        ),
+        Line::NobodyPaged => chat_text::nobody_paged(
+            &policy.alone,
+            &handoff.schedule_name,
+            &named.not_paged,
+            handoff.handoff_at,
+            &named.next,
+            moment,
+        ),
+        Line::NextOnCall => {
+            if matches!(named.next, NextPerson::Nobody) {
+                return MarkdownText::default();
+            }
+            let policy = if matches!(named.next, NextPerson::NotPaged(_)) {
+                &policy.alone
+            } else {
+                &policy.with_schedule
+            };
+            chat_text::next_on_call(
+                &named.next,
+                policy,
+                handoff.next_starts_at,
+                &handoff.schedule_name,
+                false,
+                moment,
+            )
+        }
+        Line::NowOnCall | Line::NowOnCallThenNext => {
+            let next = if line == Line::NowOnCallThenNext {
+                named.next.clone()
+            } else {
+                NextPerson::Nobody
+            };
+            chat_text::now_on_call(
+                &named.current,
+                &policy.with_schedule,
+                handoff.handoff_at,
+                &next,
+                false,
+                moment,
+            )
+        }
+    }
+}
+
+/// Tells `handoff` to the policy's feed and channels (`OnCallHandoffPosts.post`).
+pub async fn post(channels: &PolicyChannels, pool: &PgPool, handoff: &Handoff, now: DateTime<Utc>) {
+    let Some(change) = handoff.change(now) else {
+        return;
+    };
+    let link = channels.dashboard_url.add_route(&format!(
+        "/{}/on-call-duty/policies/{}",
+        handoff.project_id, handoff.policy_id
+    ));
+    let named_with =
+        |schedule: Option<&str>| chat_text::policy(&handoff.policy_name, &link, schedule);
+    let alone = named_with(None);
+    let policy = PolicyNamed {
+        with_schedule: if pages_other_schedules(pool, handoff).await {
+            named_with(Some(&handoff.schedule_name))
+        } else {
+            alone.clone()
+        },
+        alone,
+    };
+    // Whom nothing pages is named by the name typed for them, wherever the line goes.
+    let next = handoff.next_to_name();
+    let not_paged = match handoff
+        .current_user_id
+        .filter(|_| !handoff.is_current_member)
+    {
+        Some(user_id) => channels.not_paged(handoff.project_id, user_id).await,
+        None => NotPagedPerson::default(),
+    };
+    let next_not_paged = match next.filter(|_| !handoff.is_next_member) {
+        Some(user_id) => Some(channels.not_paged(handoff.project_id, user_id).await),
+        None => None,
+    };
+    let people = People {
+        channels,
+        handoff,
+        next,
+        not_paged,
+        next_not_paged,
+    };
+    write_feed_entry(&people, change, &policy).await;
+    post_to_channels(&people, change, &policy, now).await;
+}
+
+/// Whether the policy pages another schedule as well (`pagesOtherSchedules`): its lines then
+/// name the one whose roster changed.
+async fn pages_other_schedules(pool: &PgPool, handoff: &Handoff) -> bool {
+    let others: Result<Option<i32>, sqlx::Error> = sqlx::query_scalar(
+        r#"SELECT 1 FROM "OnCallDutyPolicyEscalationRuleSchedule"
+           WHERE "onCallDutyPolicyId" = $1 AND "onCallDutyPolicyScheduleId" <> $2
+             AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(handoff.policy_id)
+    .bind(handoff.schedule_id)
+    .fetch_optional(pool)
+    .await;
+    match others {
+        Ok(other) => other.is_some(),
+        Err(error) => {
+            tracing::error!(policy_id = %handoff.policy_id, %error, "Could not read whether an on-call policy pages other schedules");
+            false
+        }
+    }
+}
+
+/// The people of a hand-off, to be named in each place it is told.
+struct People<'a> {
+    channels: &'a PolicyChannels,
+    handoff: &'a Handoff,
+    next: Option<Uuid>,
+    not_paged: NotPagedPerson,
+    next_not_paged: Option<NotPagedPerson>,
+}
+
+impl People<'_> {
+    /// As `named` names each of them: whoever is on call, and whoever is next.
+    fn named(&self, current: MarkdownText, next: MarkdownText) -> Named {
+        Named {
+            current,
+            next: match (&self.next_not_paged, self.next) {
+                (Some(not_paged), _) => NextPerson::NotPaged(not_paged.clone()),
+                (None, Some(_)) => NextPerson::Paged(next),
+                (None, None) => NextPerson::Nobody,
+            },
+            not_paged: self.not_paged.clone(),
+        }
+    }
+
+    /// Whoever is on call and whoever is next, when they are paged: the ones named by name.
+    fn paged(&self) -> (Option<Uuid>, Option<Uuid>) {
+        (
+            self.handoff
+                .current_user_id
+                .filter(|_| self.handoff.is_current_member),
+            self.next.filter(|_| self.handoff.is_next_member),
+        )
+    }
+
+    async fn name_in_feed(&self, user_id: Option<Uuid>) -> MarkdownText {
+        match user_id {
+            Some(user_id) => {
+                self.channels
+                    .name_in_feed(self.handoff.project_id, user_id)
+                    .await
+            }
+            None => MarkdownText::default(),
+        }
+    }
+
+    async fn person_in(
+        &self,
+        workspace: WorkspaceType,
+        user_id: Option<Uuid>,
+    ) -> (MarkdownText, Option<WorkspaceMention>) {
+        match user_id {
+            Some(user_id) => {
+                self.channels
+                    .person_in(workspace, self.handoff.project_id, user_id)
+                    .await
+            }
+            None => (MarkdownText::default(), None),
+        }
+    }
+}
+
+/// The policy's feed entry (`writeFeedEntry`): the whole hand-off in one sentence, each person
+/// a link in bold, each moment in the schedule's zone.
+async fn write_feed_entry(people: &People<'_>, change: Change, policy: &PolicyNamed) {
+    let handoff = people.handoff;
+    let line = match change {
+        Change::NobodyOnCall => Line::NobodyOnCall,
+        Change::NobodyPaged => Line::NobodyPaged,
+        Change::OffHours => Line::OffHours,
+        Change::NextOnCall => Line::NextOnCall,
+        Change::NowOnCall => Line::NowOnCallThenNext,
+    };
+    let bold =
+        |name: &MarkdownText| FeedMarkdown::template(&["**", "**"], &[MarkdownArg::Markdown(name)]);
+    let (current, next) = people.paged();
+    let named = people.named(
+        bold(&people.name_in_feed(current).await),
+        bold(&people.name_in_feed(next).await),
+    );
+    let zone = handoff.schedule_timezone.as_deref().unwrap_or("UTC");
+    let says = say(line, handoff, policy, &named, &|at| {
+        let moment = dates_in_timezones(at, &[zone], true).join("");
+        FeedMarkdown::template(&["", ""], &[MarkdownArg::Text(&moment)])
+    });
+    if says.is_empty() {
+        return;
+    }
+    let is_gap = matches!(change, Change::NobodyOnCall | Change::NobodyPaged);
+    let is_gap_ahead = matches!(change, Change::NextOnCall | Change::OffHours)
+        && handoff.next_user_id.is_some()
+        && !handoff.is_next_member;
+    let color = if is_gap {
+        RED_500
+    } else if is_gap_ahead {
+        YELLOW_500
+    } else if change == Change::OffHours {
+        GRAY_500
+    } else {
+        GREEN_500
+    };
+    let about = match change {
+        Change::NowOnCall => handoff.current_user_id,
+        Change::NextOnCall => handoff.next_user_id,
+        _ => None,
+    };
+    create_feed_item(
+        &people.channels.service,
+        ON_CALL_DUTY_POLICY_FEED,
+        FeedItem {
+            record_id: handoff.policy_id.to_string(),
+            project_id: handoff.project_id.to_string(),
+            event_type: if is_gap {
+                "CoverageGapStarted"
+            } else {
+                "RosterHandoff"
+            }
+            .to_string(),
+            feed_info_in_markdown: says.into_string(),
+            display_color: Some(color.to_string()),
+            user_id: about.map(|user_id| user_id.to_string()),
+            ..FeedItem::default()
+        },
+    )
+    .await;
+}
+
+/// One workspace's people, and whoever is on call mentioned there.
+struct Audience {
+    workspace: WorkspaceType,
+    named: Named,
+    mention: Option<WorkspaceMention>,
+}
+
+/// The policy's channels (`postToChannels`): each hears the hand-off once, in the words its
+/// rules chose, each person by their account there and each moment in its readers' zones.
+async fn post_to_channels(
+    people: &People<'_>,
+    change: Change,
+    policy: &PolicyNamed,
+    now: DateTime<Utc>,
+) {
+    let handoff = people.handoff;
+    let project_id = handoff.project_id.to_string();
+    let workspaces = people
+        .channels
+        .workspaces
+        .connected_workspaces(&project_id)
+        .await;
+    if workspaces.is_empty() {
+        return;
+    }
+    let (current, next) = people.paged();
+    let mut audiences = Vec::with_capacity(workspaces.len());
+    for workspace in workspaces {
+        let (current_named, mention) = people.person_in(workspace, current).await;
+        let (next_named, _) = people.person_in(workspace, next).await;
+        audiences.push(Audience {
+            workspace,
+            named: people.named(current_named, next_named),
+            mention,
+        });
+    }
+    let in_feed = people.named(
+        people.name_in_feed(current).await,
+        people.name_in_feed(next).await,
+    );
+    let zone = handoff.schedule_timezone.as_deref();
+    let record = WorkspaceRecord::new(
+        project_id,
+        WorkspaceEventType::OnCallDutyPolicy,
+        handoff.policy_id.to_string(),
+    );
+
+    for post in handoff.posts(change) {
+        let words = |workspace: Option<WorkspaceType>, named: &Named| {
+            with_moments_in(workspace, zone, now, |moment| {
+                say(post.line, handoff, policy, named, moment)
+            })
+        };
+        let anywhere = words(None, &in_feed);
+        if anywhere.is_empty() {
+            continue;
+        }
+        let mut message = WorkspaceMessage::new(record.clone(), anywhere.into_string());
+        message.update_kinds = Some(vec![post.wanted]);
+        message.also_wanted_update_kinds = post.also_wanted.map(|kind| vec![kind]);
+        message.not_wanted_update_kinds = post.not_wanted.map(|kind| vec![kind]);
+        message.markdown_by_workspace_type = audiences
+            .iter()
+            .map(|audience| {
+                let line = words(Some(audience.workspace), &audience.named);
+                (audience.workspace, line.into_string())
+            })
+            .collect();
+
+        // The line where a rule mentions who comes on call, then the line everywhere else.
+        let mut mentioning = message.clone();
+        if matches!(post.line, Line::NowOnCall | Line::NowOnCallThenNext) {
+            for audience in &audiences {
+                let Some(mention) = &audience.mention else {
+                    continue;
+                };
+                let named = Named {
+                    current: FeedMarkdown::template(&[mention.text.as_str()], &[]),
+                    ..audience.named.clone()
+                };
+                let line = words(Some(audience.workspace), &named).into_string();
+                for (workspace, says) in &mut mentioning.markdown_by_workspace_type {
+                    if *workspace == audience.workspace {
+                        says.clone_from(&line);
+                    }
+                }
+                mentioning
+                    .mentions_by_workspace_type
+                    .push((audience.workspace, vec![mention.clone()]));
+            }
+        }
+        if !mentioning.mentions_by_workspace_type.is_empty() {
+            mentioning.mentioning = Some(true);
+            people.channels.workspaces.post_message(&mentioning).await;
+            message.mentioning = Some(false);
+        }
+        people.channels.workspaces.post_message(&message).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{Duration, TimeZone};
+
+    fn now() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 12, 17, 9, 0, 0)
+            .single()
+            .unwrap_or_default()
+    }
+
+    fn id(n: u128) -> Option<Uuid> {
+        Some(Uuid::from_u128(n))
+    }
+
+    /// Ana (1) hands off to Bob (2), and Cy (3) is next after him.
+    fn handoff() -> Handoff {
+        Handoff {
+            project_id: Uuid::nil(),
+            policy_id: Uuid::nil(),
+            policy_name: "Payments".to_string(),
+            schedule_id: Uuid::nil(),
+            schedule_name: "Primary".to_string(),
+            schedule_timezone: None,
+            previous_user_id: id(1),
+            previous_next_user_id: id(2),
+            current_user_id: id(2),
+            handoff_at: Some(now() + Duration::hours(8)),
+            next_user_id: id(3),
+            next_starts_at: Some(now() + Duration::hours(8)),
+            is_current_member: true,
+            is_next_member: true,
+            off_hours_until: None,
+        }
+    }
+
+    #[test]
+    fn a_roster_change_is_one_thing_to_a_policy() {
+        let change = |handoff: Handoff| handoff.change(now());
+        assert_eq!(change(handoff()), Some(Change::NowOnCall));
+        assert_eq!(
+            change(Handoff {
+                is_current_member: false,
+                ..handoff()
+            }),
+            Some(Change::NobodyPaged)
+        );
+        let nobody = Handoff {
+            current_user_id: None,
+            ..handoff()
+        };
+        assert_eq!(change(nobody.clone()), Some(Change::NobodyOnCall));
+        assert_eq!(
+            change(Handoff {
+                off_hours_until: Some(now() + Duration::hours(1)),
+                ..nobody
+            }),
+            Some(Change::OffHours)
+        );
+        // The same person on call: only a new next one is told.
+        let same = Handoff {
+            previous_user_id: id(2),
+            ..handoff()
+        };
+        assert_eq!(change(same.clone()), Some(Change::NextOnCall));
+        assert_eq!(
+            change(Handoff {
+                previous_next_user_id: id(3),
+                ..same.clone()
+            }),
+            None
+        );
+        // Nor the person on call as their own next.
+        assert_eq!(
+            change(Handoff {
+                next_user_id: id(2),
+                ..same
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn a_channel_hears_a_hand_off_once_in_the_words_its_rules_chose() {
+        use WorkspaceUpdateKind::{OnCallNext, OnCallNow};
+        let lines = |handoff: Handoff| {
+            handoff
+                .posts(Change::NowOnCall)
+                .into_iter()
+                .map(|post| (post.line, post.wanted, post.also_wanted, post.not_wanted))
+                .collect::<Vec<_>>()
+        };
+        let both = (Line::NowOnCallThenNext, OnCallNow, Some(OnCallNext), None);
+        let now_only = (Line::NowOnCall, OnCallNow, None, Some(OnCallNext));
+        let next_only = (Line::NextOnCall, OnCallNext, None, Some(OnCallNow));
+        assert_eq!(lines(handoff()), vec![both, now_only, next_only]);
+        // Who is next did not change: a channel told only that hears nothing.
+        assert_eq!(
+            lines(Handoff {
+                previous_next_user_id: id(3),
+                ..handoff()
+            }),
+            vec![both, now_only]
+        );
+        assert_eq!(
+            lines(Handoff {
+                next_user_id: None,
+                ..handoff()
+            }),
+            vec![(Line::NowOnCall, OnCallNow, None, None)]
+        );
+    }
+}

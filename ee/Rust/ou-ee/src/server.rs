@@ -872,6 +872,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
                 billing_provider,
             )
             .with_cache(cache)
+            .with_clickhouse(datastores.clickhouse.clone())
             .with_semaphore(semaphore)
             .with_billing_mailer(Some(mailer))
             .with_dashboard_url(dashboard_url),
