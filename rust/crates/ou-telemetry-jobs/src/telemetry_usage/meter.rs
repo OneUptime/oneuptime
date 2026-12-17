@@ -17,8 +17,10 @@
 //!   Staging a day is read-then-write, so two runs over the same days could
 //!   count a project's usage twice.
 //!
-//! Where billing is off, the rows cost nothing. Where it is on, they are
-//! staged at their product's price for the billing report to charge.
+//! Where billing is off, the rows cost nothing. Where it is on, this does
+//! nothing: the Enterprise billing report stages usage itself
+//! (`MeteredPlan:ReportTelemetryMeteredPlan`), at its price, for the projects
+//! that pay for it and from the day they do.
 
 use crate::clock::{JobClock, SystemClock};
 use crate::telemetry_usage::billed::UsageProduct;
@@ -91,11 +93,10 @@ pub struct MeterSummary {
     pub rows_written: u64,
 }
 
-/// Counts every project's usage of every product (`meterAllProjects`), at
-/// `cost`, until `should_stop` answers why it should stop.
+/// Counts every project's usage of every product (`meterAllProjects`), until
+/// `should_stop` answers why it should stop.
 pub async fn meter_all_projects(
     staging: &UsageStaging<'_>,
-    cost: UsageCost,
     now: DateTime<Utc>,
     should_stop: &(dyn Fn() -> Option<MeterStopReason> + Send + Sync),
 ) -> Result<MeterSummary, sqlx::Error> {
@@ -116,7 +117,7 @@ pub async fn meter_all_projects(
                 return Ok(summary);
             }
             match staging
-                .stage_unstaged_days(project_id, product, None, cost, now)
+                .stage_unstaged_days(project_id, product, None, UsageCost::Free, now)
                 .await
             {
                 Ok(rows) => summary.rows_written += rows,
@@ -195,6 +196,16 @@ impl DomainJobExecutor for MeterTelemetryUsage {
         _spec: &'static JobSpec,
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
+        if self.billing_enabled {
+            let summary = format!(
+                "{METER_TELEMETRY_USAGE}: billing is on, and billing stages telemetry usage. Skipping."
+            );
+            tracing::debug!("{summary}");
+            return Ok(JobExecutionResult {
+                records_processed: 0,
+                summary,
+            });
+        }
         let Some(clickhouse) = self.clickhouse.as_ref() else {
             return Err(HandlerError::Failed(format!(
                 "{METER_TELEMETRY_USAGE} needs ClickHouse, where the telemetry it counts is, and this server has none."
@@ -229,12 +240,7 @@ impl DomainJobExecutor for MeterTelemetryUsage {
             pool: &self.pool,
             clickhouse,
         };
-        let cost = if self.billing_enabled {
-            UsageCost::Billed
-        } else {
-            UsageCost::Free
-        };
-        let outcome = meter_all_projects(&staging, cost, now, &should_stop).await;
+        let outcome = meter_all_projects(&staging, now, &should_stop).await;
         if let Err(error) = self.semaphore.release(&lock).await {
             // A failed release only means the lock expires on its own timeout.
             tracing::error!("{METER_TELEMETRY_USAGE}: could not release the run's lock: {error}");

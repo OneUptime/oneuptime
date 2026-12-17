@@ -869,11 +869,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Posts the total budget from ClickHouse size guesses under its own metric names; Node posted every budget scope from the ingest gate's counters and told owners.",
     ),
     partial(
-        "TelemetryUsage:MeterTelemetryUsage",
-        14517,
-        "With billing on it stages every project's usage at its price for the billing report to charge; Node left that to the billing report, which staged only the projects that may pay as they go, from the day their billing starts.",
-    ),
-    partial(
         "TelemetryUsage:PublishTelemetryUsageMetrics",
         14517,
         "Posts per-project estimates for logs, traces and metrics; Node posted usage per resource from the ingest counters.",

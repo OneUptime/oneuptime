@@ -6,7 +6,7 @@
 //! [`StripeApi::read`], writes it wraps in `writePaymentProvider` through
 //! [`StripeApi::write`], and the rest hand Stripe's refusal on as Node's do.
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use serde_json::Value;
 
 use crate::billing::{
@@ -56,6 +56,9 @@ pub struct StripeInvoiceEmailDetails {
 /// The payment method types a customer's methods are listed by, in Node's
 /// order (`PAYMENT_METHOD_TYPES`).
 pub const PAYMENT_METHOD_TYPES: [&str; 4] = ["card", "sepa_debit", "us_bank_account", "bacs_debit"];
+/// The customer metadata that keeps when its metered usage starts to be
+/// billed (`METERED_BILLING_START_METADATA_KEY`).
+pub const METERED_BILLING_START_METADATA_KEY: &str = "oneuptime_pay_as_you_go_started_at";
 /// Subscription statuses that are over: their payment method is never
 /// touched (`FINISHED_SUBSCRIPTION_STATUSES`).
 const FINISHED_SUBSCRIPTION_STATUSES: [&str; 2] = ["canceled", "incomplete_expired"];
@@ -598,6 +601,39 @@ impl StripeApi<'_> {
             }
         }
         Ok(false)
+    }
+
+    /// Node's `getMeteredBillingStartDate`: the moment stamped on the
+    /// customer at its first authorized billing pass, or `now`, stamped. Never
+    /// read off the subscription: signing up makes one with no payment method.
+    pub(crate) async fn metered_billing_start(
+        &self,
+        customer_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<DateTime<Utc>, BillingError> {
+        let path = customer_path(customer_id);
+        let customer = self.read(|| self.get(&path, &[])).await?;
+        if customer["deleted"].as_bool() == Some(true) {
+            return Err(BillingError::InvalidInput(
+                "Customer not found.".to_string(),
+            ));
+        }
+        let stamped = customer["metadata"][METERED_BILLING_START_METADATA_KEY]
+            .as_str()
+            .and_then(|stamped| DateTime::parse_from_rfc3339(stamped).ok());
+        if let Some(stamped) = stamped {
+            return Ok(stamped.with_timezone(&Utc));
+        }
+        self.post(
+            &path,
+            &[(
+                format!("metadata[{METERED_BILLING_START_METADATA_KEY}]").as_str(),
+                now.to_rfc3339_opts(SecondsFormat::Millis, true).as_str(),
+            )],
+            None,
+        )
+        .await?;
+        Ok(now)
     }
 
     /// Node's `setDefaultPaymentMethod`, a write.

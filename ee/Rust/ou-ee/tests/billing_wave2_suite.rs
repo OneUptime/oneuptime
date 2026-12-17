@@ -221,6 +221,14 @@ async fn insert_project(
     .bind(marketplace)
     .execute(pool)
     .await?;
+    // A project with a metered subscription has been billed for its telemetry for a while.
+    sqlx::query(
+        r#"UPDATE "Project" SET "meteredBillingStartsAt" = NOW() - INTERVAL '30 days'
+           WHERE _id = $1 AND "paymentProviderMeteredSubscriptionId" IS NOT NULL"#,
+    )
+    .bind(id)
+    .execute(pool)
+    .await?;
     Ok(id)
 }
 
@@ -4017,7 +4025,7 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
         "TelErr",
         Some("cus_telerr"),
         Some("price_growth_m"),
-        Some("sub_te_p"),
+        None,
         Some("sub_te_m"),
         Some("active"),
         Some("active"),
@@ -4081,6 +4089,12 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     .fetch_one(&pool)
     .await?;
     assert!(is_rep_after_500);
+    sqlx::query(
+        r#"UPDATE "Project" SET "paymentProviderSubscriptionId" = 'sub_te_p' WHERE _id = $1"#,
+    )
+    .bind(p_tel)
+    .execute(&pool)
+    .await?;
     // Active monitor report with project_id = None and provider enabled (unauthorized PAYG skipped cleanly):
     let _ = store
         .report_active_monitor_usage_with_provider(None, &bs_bad, &payg_local, now)

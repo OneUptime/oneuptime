@@ -542,10 +542,10 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
             "paymentProviderMeteredSubscriptionId", "paymentProviderSubscriptionStatus",
             "paymentProviderMeteredSubscriptionStatus", "paymentProviderHasPaymentMethod",
             "paymentProviderSubscriptionSeats", "smsOrCallCurrentBalanceInUSDCents",
-            "aiCurrentBalanceInUSDCents", "isBlocked")
+            "aiCurrentBalanceInUSDCents", "isBlocked", "meteredBillingStartsAt")
            VALUES ($1, 1, 'Acme', 'acme', 'Scale', 'plan_scale_m',
                    'cus_acme', 'sub_acme', 'sub_acme_met', 'active', 'active', true,
-                   3, 500, 100, false)"#,
+                   3, 500, 100, false, NOW() - INTERVAL '30 days')"#,
     )
     .bind(proj)
     .execute(&pool)
@@ -2281,10 +2281,12 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
             "paymentProviderCustomerId", "paymentProviderSubscriptionId", "paymentProviderMeteredSubscriptionId",
             "paymentProviderSubscriptionStatus", "paymentProviderMeteredSubscriptionStatus",
             "paymentProviderHasPaymentMethod", "paymentProviderPaymentMethodReadAt",
-            "financeAccountingEmail", "trialEndsAt", "aiCurrentBalanceInUSDCents")
+            "financeAccountingEmail", "trialEndsAt", "meteredBillingStartsAt",
+            "aiCurrentBalanceInUSDCents")
            VALUES ($1, 1, 'SpikeCo', 'spikeco', 'Growth', 'plan_growth_m',
                    'cus_spike', 'sub_spike', 'sub_spike_met', 'canceled', 'canceled',
-                   true, NOW(), 'fin@spike.test, promo-ok@w3f.test', $2, 0)"#,
+                   true, NOW(), 'fin@spike.test, promo-ok@w3f.test', $2,
+                   NOW() - INTERVAL '2 days', 0)"#,
     )
     .bind(sp_proj)
     .bind(now - ChronoDuration::hours(1))
