@@ -27,14 +27,19 @@ router.post(
         throw new BadDataException("Reseller ID not found");
       }
 
-      const username: string = req.body["username"];
-      const password: string = req.body["password"];
+      const body: Record<string, unknown> =
+        req.body && typeof req.body === "object" && !Array.isArray(req.body)
+          ? (req.body as Record<string, unknown>)
+          : {};
 
-      if (!username) {
+      const username: unknown = body["username"];
+      const password: unknown = body["password"];
+
+      if (typeof username !== "string" || username.trim().length === 0) {
         throw new BadDataException("Username not found");
       }
 
-      if (!password) {
+      if (typeof password !== "string" || password.trim().length === 0) {
         throw new BadDataException("Password not found");
       }
 
