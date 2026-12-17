@@ -286,29 +286,12 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             }
 
             // Network (13)
-            "NetworkControllerConnection:ReadDueConnections" => {
-                advance_due_connections(
-                    &self.deps,
-                    "NetworkControllerConnection",
-                    15,
-                    &ctx.deadline,
-                )
-                .await?
-            }
-            "NetworkControllerConnection:Read" => {
-                mark_single_connection_read(
-                    &self.deps,
-                    "NetworkControllerConnection",
-                    ctx,
-                    "networkControllerConnectionId",
-                )
-                .await?
-            }
             "NetworkDeviceMonitor:CheckStalePolls" => {
                 check_stale_network_device_polls(&self.deps, &ctx.deadline).await?
             }
-            // Network sites' rollups and discovery's jobs roll up, import and write what Node's
-            // did: they are `ou_domain_core::infra_jobs`'s, which the server registers over this.
+            // Network sites' rollups, discovery's jobs and network controllers' reads roll up,
+            // import, read and write what Node's did: they are `ou_domain_core::infra_jobs`'s,
+            // which the server registers over this.
             "NetworkSite:RecomputeStaleRollups"
             | "NetworkSite:RecomputeDueRollups"
             | "NetworkDeviceDiscovery:AgeOutDiscoveredDevices"
@@ -318,7 +301,9 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             | "NetworkDeviceDiscovery:SweepDiscoveryImports"
             | "NetworkDeviceDiscovery:SyncDiscoveredDeviceInventory"
             | "NetworkAlertPolicy:ReconcilePolicies"
-            | "NetworkControllerConnection:AddDevices" => {
+            | "NetworkControllerConnection:AddDevices"
+            | "NetworkControllerConnection:Read"
+            | "NetworkControllerConnection:ReadDueConnections" => {
                 return Err(HandlerError::Failed(format!(
                     "{} is run by the network jobs' executors (ou_domain_core::infra_jobs), which this process did not register.",
                     spec.name

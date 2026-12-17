@@ -543,6 +543,8 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "IncidentOwner:SendUnresolvedReminderNotification",
     "NetworkAlertPolicy:ReconcilePolicies",
     "NetworkControllerConnection:AddDevices",
+    "NetworkControllerConnection:Read",
+    "NetworkControllerConnection:ReadDueConnections",
     "NetworkDeviceDiscovery:AgeOutDiscoveredDevices",
     "NetworkDeviceDiscovery:ProcessAutoImportRules",
     "NetworkDeviceDiscovery:RequeueRecurringScans",

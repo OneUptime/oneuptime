@@ -367,7 +367,10 @@ async fn an_import_makes_each_hosts_device_and_monitor_as_the_person_who_asked()
     assert_eq!(view["progress"]["devicesAlreadyAdded"], json!(3));
     assert_eq!(view["progress"]["monitorsAlreadyThere"], json!(3));
     assert_eq!(
-        (fleet.count("NetworkDevice").await?, fleet.count("Monitor").await?),
+        (
+            fleet.count("NetworkDevice").await?,
+            fleet.count("Monitor").await?
+        ),
         (3, 3)
     );
     Ok(())
@@ -428,10 +431,7 @@ async fn an_import_goes_on_where_it_stopped_hands_over_and_is_stopped_at_its_nex
         fleet.view(retried).await?["progress"]["devicesCreated"],
         json!(3)
     );
-    let nothing_left = fleet
-        .asker()
-        .retry(&fleet.import(retried).await?)
-        .await;
+    let nothing_left = fleet.asker().retry(&fleet.import(retried).await?).await;
     assert!(
         matches!(nothing_left, Err(ImportError::BadData(message)) if message.contains("nothing to try again"))
     );
@@ -460,10 +460,12 @@ async fn an_import_is_run_as_what_its_person_may_do_now() -> TestResult {
         .map_err(|err| err.message().to_string())?;
     let mut conn = keyless(&db).await?;
     // They may make devices and no monitors by the time it runs.
-    sqlx::query(r#"UPDATE "TeamPermission" SET "permission" = 'CreateNetworkDevice' WHERE "teamId" = $1"#)
-        .bind(fleet.team)
-        .execute(&mut conn)
-        .await?;
+    sqlx::query(
+        r#"UPDATE "TeamPermission" SET "permission" = 'CreateNetworkDevice' WHERE "teamId" = $1"#,
+    )
+    .bind(fleet.team)
+    .execute(&mut conn)
+    .await?;
     fleet.run().await?;
     let view = fleet.view(id).await?;
     assert_eq!(view["status"], json!("Failed"), "{view}");
@@ -579,7 +581,10 @@ async fn discovered_devices_are_imported_by_their_rules_names_and_devices_given_
     }
 
     // Devices already there are given the template's monitor; one that is gone is not.
-    let ids = [switch.to_string(), device["_id"].as_str().unwrap_or_default().to_string()];
+    let ids = [
+        switch.to_string(),
+        device["_id"].as_str().unwrap_or_default().to_string(),
+    ];
     let body = json!({ "deviceIds": ids, "monitorTemplateId": fleet.template.to_string() });
     let id = fleet
         .asker()

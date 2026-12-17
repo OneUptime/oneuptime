@@ -12,7 +12,7 @@ use super::names::{
     normalize_dns_name, normalize_netbios_name, normalize_system_name, DeviceNameSource,
 };
 use crate::infra_jobs::discovered_inventory::{clean_discovered_text, DiscoveredDetailsPatch};
-use crate::network_controller_device_add::normalize_mac;
+use crate::network_controller::meraki::normalize_mac;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_model_hooks::js;
 use serde_json::{json, Map, Value};

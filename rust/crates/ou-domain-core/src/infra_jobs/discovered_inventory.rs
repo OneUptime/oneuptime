@@ -30,6 +30,7 @@ use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
+use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -392,18 +393,78 @@ async fn matched_devices_page(
         .collect()
 }
 
-/// Writes `patches` into the project's live devices as `(details - unset) || set`, leaving a
-/// device another writer holds for the next run (`mergeDiscoveredDetails` with
-/// `skipLockedDevices`), and works out again who made those whose details say so. Returns how
-/// many it wrote.
+/// What a merge does with a device another writer holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhenHeld {
+    /// Leaves it for the next run (`skipLockedDevices`).
+    Leave,
+    /// Waits for it, as long as the database lets a statement wait for a lock.
+    Wait,
+}
+
+/// Writes `patches` into the project's live devices as `(details - unset) || set`
+/// (`mergeDiscoveredDetails`), and works out again who made those whose details say so. Returns
+/// how many it wrote.
 pub async fn merge_discovered_details(
     pool: &PgPool,
     project_id: Uuid,
     patches: &[DiscoveredDetailsPatch],
+    when_held: WhenHeld,
 ) -> Result<u64, sqlx::Error> {
     if patches.is_empty() {
         return Ok(0);
     }
+    let mut written: HashSet<Uuid> = HashSet::new();
+    for chunk in patches.chunks(500) {
+        written.extend(merge_rows(pool, project_id, chunk, WhenHeld::Leave).await?);
+    }
+    if when_held == WhenHeld::Wait {
+        for patch in patches
+            .iter()
+            .filter(|patch| !written.contains(&patch.device_id))
+        {
+            match merge_rows(pool, project_id, std::slice::from_ref(patch), when_held).await {
+                Ok(merged) => written.extend(merged),
+                Err(error) if is_lock_contention(&error) => tracing::warn!(
+                    "Discovered details of network device {} were not merged: another writer held the device past the lock timeout. The next reading records them.",
+                    patch.device_id
+                ),
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    let says_maker: Vec<Uuid> = patches
+        .iter()
+        .filter(|patch| written.contains(&patch.device_id))
+        .filter(|patch| changes_manufacturer(patch.set.keys().chain(&patch.unset)))
+        .map(|patch| patch.device_id)
+        .collect();
+    if let Err(err) = refresh_manufacturer(pool, &says_maker).await {
+        tracing::error!(
+            "The maker of {} network device(s) was not worked out again after their discovered details were merged: {err}",
+            says_maker.len()
+        );
+    }
+    Ok(written.len() as u64)
+}
+
+/// Whether a statement failed only because of another writer's row lock
+/// (`isPostgresLockContentionError`): it waited past the lock timeout, or it was this side of a
+/// deadlock.
+pub fn is_lock_contention(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|error| error.code())
+        .is_some_and(|code| matches!(code.as_ref(), "55P03" | "40P01"))
+}
+
+/// `mergeDiscoveredDetailsRows`: the devices written.
+async fn merge_rows(
+    pool: &PgPool,
+    project_id: Uuid,
+    patches: &[DiscoveredDetailsPatch],
+    when_held: WhenHeld,
+) -> Result<Vec<Uuid>, sqlx::Error> {
     let rows: Vec<Value> = patches
         .iter()
         .map(|patch| {
@@ -414,45 +475,32 @@ pub async fn merge_discovered_details(
             })
         })
         .collect();
-    let says_maker: Vec<Uuid> = patches
-        .iter()
-        .filter(|patch| changes_manufacturer(patch.set.keys().chain(&patch.unset)))
-        .map(|patch| patch.device_id)
-        .collect();
-    let mut refreshed: Vec<Uuid> = Vec::new();
-    let mut written = 0u64;
-    for chunk in rows.chunks(500) {
-        let merged: Vec<Uuid> = sqlx::query_scalar(
-            r#"WITH "locked" AS (
-                 SELECT device."_id" FROM "NetworkDevice" AS device
-                 WHERE device."_id" IN (SELECT "id" FROM jsonb_to_recordset($1::jsonb) AS target("id" uuid))
-                   AND device."projectId" = $2 AND device."deletedAt" IS NULL
-                 FOR NO KEY UPDATE OF device SKIP LOCKED
-               ),
-               "merged" AS (
-                 UPDATE "NetworkDevice" AS nd
-                 SET "discoveredDetails" = (COALESCE(nd."discoveredDetails", '{}'::jsonb) - patch."unset") || patch."set"
-                 FROM jsonb_to_recordset($1::jsonb) AS patch("id" uuid, "set" jsonb, "unset" text[])
-                 WHERE nd."_id" = patch."id" AND nd."projectId" = $2 AND nd."deletedAt" IS NULL
-                   AND nd."_id" IN (SELECT "_id" FROM "locked")
-                 RETURNING nd."_id"
-               )
-               SELECT "_id" FROM "merged""#,
-        )
-        .bind(Value::Array(chunk.to_vec()))
+    let skip_locked = match when_held {
+        WhenHeld::Leave => " SKIP LOCKED",
+        WhenHeld::Wait => "",
+    };
+    let sql = format!(
+        r#"WITH "locked" AS (
+             SELECT device."_id" FROM "NetworkDevice" AS device
+             WHERE device."_id" IN (SELECT "id" FROM jsonb_to_recordset($1::jsonb) AS target("id" uuid))
+               AND device."projectId" = $2 AND device."deletedAt" IS NULL
+             FOR NO KEY UPDATE OF device{skip_locked}
+           ),
+           "merged" AS (
+             UPDATE "NetworkDevice" AS nd
+             SET "discoveredDetails" = (COALESCE(nd."discoveredDetails", '{{}}'::jsonb) - patch."unset") || patch."set"
+             FROM jsonb_to_recordset($1::jsonb) AS patch("id" uuid, "set" jsonb, "unset" text[])
+             WHERE nd."_id" = patch."id" AND nd."projectId" = $2 AND nd."deletedAt" IS NULL
+               AND nd."_id" IN (SELECT "_id" FROM "locked")
+             RETURNING nd."_id"
+           )
+           SELECT "_id" FROM "merged""#
+    );
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(Value::Array(rows))
         .bind(project_id)
         .fetch_all(pool)
-        .await?;
-        written += merged.len() as u64;
-        refreshed.extend(merged.into_iter().filter(|id| says_maker.contains(id)));
-    }
-    if let Err(err) = refresh_manufacturer(pool, &refreshed).await {
-        tracing::error!(
-            "The maker of {} network device(s) was not worked out again after their discovered details were merged: {err}",
-            refreshed.len()
-        );
-    }
-    Ok(written)
+        .await
 }
 
 /// What a run did (`DiscoveredDeviceInventorySyncSummary`).
@@ -494,7 +542,8 @@ async fn sync_project(
             .iter()
             .filter_map(|row| plan_discovered_list_patch(row, at))
             .collect();
-        summary.updated_devices += merge_discovered_details(pool, project_id, &patches).await?;
+        summary.updated_devices +=
+            merge_discovered_details(pool, project_id, &patches, WhenHeld::Leave).await?;
         if (rows.len() as i64) < INVENTORY_SYNC_PAGE_SIZE {
             return Ok(None);
         }

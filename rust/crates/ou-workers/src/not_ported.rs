@@ -650,11 +650,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14514,
         "Re-queues waiting template changes, but fails running ones after 30 minutes where Node resumed them.",
     ),
-    partial(
-        "NetworkControllerConnection:Read",
-        14515,
-        "Makes one Meraki call and records counts and status; Node read traffic, devices, topology and clients.",
-    ),
     not_run(
         "OnCallDutyPolicy:BackfillNotificationRulesForNewSeverities",
         14513,

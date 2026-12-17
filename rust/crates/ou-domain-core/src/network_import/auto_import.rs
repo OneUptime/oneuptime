@@ -27,7 +27,7 @@ use crate::device_monitors::{
     find_duplicate, load_device_templates, monitors_of_device, DeviceMonitor, DeviceTemplate,
     NETWORK_DEVICE_MONITOR_TYPE,
 };
-use crate::infra_jobs::discovered_inventory::merge_discovered_details;
+use crate::infra_jobs::discovered_inventory::{merge_discovered_details, WhenHeld};
 use crate::infra_jobs::discovery_scans::DISCOVERY_SCAN_STARTED_MESSAGE;
 use crate::network_alert_policy_engine::MonitorPlanCheck;
 use crate::network_naming::{load_context, NamingContext};
@@ -463,7 +463,7 @@ impl AutoImporter<'_> {
             }
         }
         let patches = plan_details(&scan.details(scan.completed_at), &findings, &devices);
-        merge_discovered_details(self.pool, scan.project_id, &patches).await
+        merge_discovered_details(self.pool, scan.project_id, &patches, WhenHeld::Leave).await
     }
 
     /// Runs one rule over its project's scans, the latest first, for the person who asked

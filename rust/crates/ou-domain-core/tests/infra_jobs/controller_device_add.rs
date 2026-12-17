@@ -13,9 +13,10 @@ use chrono::Utc;
 use ou_config::EnvSource;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::infra_jobs::controller_device_add::ADD_DEVICES;
+use ou_domain_core::network_controller::meraki::MerakiEndpoint;
 use ou_domain_core::network_controller_device_add::{
     ask, DeviceAddOutcome, DeviceAddRequest, DeviceAddRunner, DeviceAddState, DeviceAddStatus,
-    MerakiEndpoint, PgPersonProps, DEVICE_ADD_NAME_TAKEN_REASON, DEVICE_ADD_UNDER_WAY,
+    PgPersonProps, DEVICE_ADD_NAME_TAKEN_REASON, DEVICE_ADD_UNDER_WAY,
     NOT_A_PROJECT_MEMBER_MESSAGE,
 };
 use ou_model_hooks::ModelHookDeps;

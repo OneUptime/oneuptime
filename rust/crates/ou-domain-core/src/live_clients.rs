@@ -245,12 +245,32 @@ fn payload_internal_str<'a>(payload: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
-fn minute_bucket_key(prefix: &str, connection_id: &str) -> String {
-    let bucket = Utc::now().timestamp() / 60;
-    format!(
-        "{prefix}:{}:{bucket}",
+/// The queue job that reads one connection (the schedulers' `jobOf`): its payload is ids only,
+/// and it is tried once - the next read is the retry. At most one read of a connection waits or
+/// runs, whether the schedule or a person asked, so none is read twice at once.
+///
+/// `id_field` is the name the connection's id has in the payload beside `connectionId`.
+pub fn connection_read_job(
+    job_name: &str,
+    id_field: &str,
+    connection_id: &str,
+    project_id: &str,
+) -> EnqueueJob {
+    let mut data = serde_json::Map::new();
+    data.insert("connectionId".to_string(), json!(connection_id));
+    data.insert(id_field.to_string(), json!(connection_id));
+    data.insert("projectId".to_string(), json!(project_id));
+    let mut job = EnqueueJob::new(
+        WORKER_QUEUE_NAME,
+        json!({ "jobName": job_name, "data": data }),
+    );
+    job.max_attempts = 1;
+    job.idempotency_key = Some(format!(
+        "{}:{}",
+        job_name.to_ascii_lowercase(),
         connection_id.trim().to_ascii_lowercase()
-    )
+    ));
+    job
 }
 
 /// The external id a project's AWS roles trust OneUptime with (Node's
@@ -975,18 +995,12 @@ impl ControllerProber for LiveControllerProber {
 
         self.ensure_jobs_schema().await?;
         let queue = PgJobQueue::new(self.pool.clone());
-        let mut job = EnqueueJob::new(
-            WORKER_QUEUE_NAME,
-            json!({
-                "jobName": NETWORK_CONTROLLER_READ_QUEUE,
-                "data": {
-                    "connectionId": connection_id,
-                    "networkControllerConnectionId": connection_id,
-                    "projectId": project_id,
-                },
-            }),
+        let job = connection_read_job(
+            NETWORK_CONTROLLER_READ_QUEUE,
+            "networkControllerConnectionId",
+            connection_id,
+            project_id,
         );
-        job.idempotency_key = Some(minute_bucket_key("network-controller-read", connection_id));
         let job_id = queue.enqueue(&job).await.map_err(|e| {
             DomainError::ServiceUnavailable(format!("Could not queue network controller read: {e}"))
         })?;
@@ -2238,18 +2252,12 @@ impl CloudConnectionClient for LiveCloudConnectionClient {
 
         self.ensure_jobs_schema().await?;
         let queue = PgJobQueue::new(self.pool.clone());
-        let mut job = EnqueueJob::new(
-            WORKER_QUEUE_NAME,
-            json!({
-                "jobName": CLOUD_CONNECTION_READ_QUEUE,
-                "data": {
-                    "connectionId": connection_id,
-                    "cloudConnectionId": connection_id,
-                    "projectId": project_id,
-                },
-            }),
+        let job = connection_read_job(
+            CLOUD_CONNECTION_READ_QUEUE,
+            "cloudConnectionId",
+            connection_id,
+            project_id,
         );
-        job.idempotency_key = Some(minute_bucket_key("cloud-connection-read", connection_id));
         let job_id = queue.enqueue(&job).await.map_err(|e| {
             DomainError::ServiceUnavailable(format!("Could not queue cloud connection read: {e}"))
         })?;
@@ -3163,18 +3171,12 @@ pub async fn enqueue_device_management_read_now(
     queue.ensure_schema().await.map_err(|e| {
         DomainError::ServiceUnavailable(format!("Could not initialize job queue schema: {e}"))
     })?;
-    let mut job = EnqueueJob::new(
-        WORKER_QUEUE_NAME,
-        json!({
-            "jobName": DEVICE_MANAGEMENT_READ_QUEUE,
-            "data": {
-                "connectionId": connection_id,
-                "deviceManagementConnectionId": connection_id,
-                "projectId": project_id,
-            },
-        }),
+    let job = connection_read_job(
+        DEVICE_MANAGEMENT_READ_QUEUE,
+        "deviceManagementConnectionId",
+        connection_id,
+        project_id,
     );
-    job.idempotency_key = Some(minute_bucket_key("device-management-read", connection_id));
     let job_id = queue.enqueue(&job).await.map_err(|e| {
         DomainError::ServiceUnavailable(format!("Could not queue device management read: {e}"))
     })?;
