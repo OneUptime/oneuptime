@@ -4,6 +4,8 @@
 //! Docker Swarm, Proxmox, VMware, Ceph, Storage Array, XCP-ng & IoT Device inventory summaries;
 //! `CloudResourceAPI`, `CloudConnectionAPI`, and `ResourceAiAccessAPI`.
 
+use crate::app_platforms::app_service_activity::read_app_service_site_activity;
+use crate::app_platforms::summary::{app_platforms_summary, read_app_platforms_summary_windows};
 use crate::cloud_parity::{
     add_cloud_added_metric, build_cloud_added_metric_from_context,
     extract_gcp_push_service_account, generate_cloud_stream_key,
@@ -30,8 +32,8 @@ use crate::state::{CoreDomainState, NetworkDiscoveryImportRecord, ResourceAiAgen
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_authenticated_user, assert_credential_can_write, assert_permitted_in_project,
-    assert_tenant_scoped, authenticate, no_store_json, parse_json_object, parse_uuid, refused_as,
-    secret_hint, DomainError,
+    assert_reads_project_records, assert_tenant_scoped, authenticate, no_store_json,
+    parse_json_object, parse_uuid, refused_as, secret_hint, DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -8173,17 +8175,25 @@ async fn iot_device_summary(
 // CloudResourceAPI, CloudConnectionAPI & ResourceAiAccessAPI
 // ============================================================================
 
+/// `POST /cloud-resource/app-platforms-summary` (Node's `CloudResourceAPI`): App Platforms at
+/// a glance, each table counted as the caller may read it (`app_platforms::summary`). The
+/// windows are read first - a request that names one wrongly is refused before anything is -
+/// then the caller, who reads a project's records: any principal of the project, a master
+/// admin among them, as Node's `assertTenantScoped` and the ORM let them.
 async fn cloud_app_platforms_summary(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    Ok(Json(json!({
-        "projectId": project_id,
-        "platforms": [],
-    })))
+    let payload = parse_json_object(&body)?;
+    let windows = read_app_platforms_summary_windows(&payload)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload)).await?;
+    let project_id = assert_tenant_scoped(&props)?;
+    assert_reads_project_records(&props, &project_id)?;
+    Ok(Json(
+        app_platforms_summary(&state, &project_id, &props, windows).await?,
+    ))
 }
 
 async fn cloud_connection_test(
@@ -8657,6 +8667,10 @@ async fn cloud_aws_role_setup(
     }))
 }
 
+/// `GET /cloud-connection/app-service-site/:cloudResourceId/activity` (Node's
+/// `CloudConnectionAPI`): an Azure App Service app's instances, deployments and image, asked
+/// of Azure now through the site's connection, for a person of the project who may read the
+/// site (`app_platforms::app_service_activity`).
 async fn cloud_app_service_site_activity(
     State(state): State<Arc<CoreDomainState>>,
     Path(rid_raw): Path<String>,
@@ -8667,12 +8681,9 @@ async fn cloud_app_service_site_activity(
     let (project_id, props, _) =
         auth_person_request(&state, &headers, qp, &Bytes::new(), false).await?;
     assert_can_read_cloud_resource(&props, &project_id)?;
-    Ok(Json(json!({
-        "projectId": project_id,
-        "cloudResourceId": rid,
-        "instances": [],
-        "deployments": [],
-    })))
+    Ok(Json(
+        read_app_service_site_activity(&state, &project_id, &rid, &props).await?,
+    ))
 }
 
 fn extract_resource_ai_target(
