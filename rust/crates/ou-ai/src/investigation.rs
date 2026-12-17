@@ -1,17 +1,15 @@
-//! AI investigations of incidents and alerts: which new ones are investigated, and when
-//! (`InvestigationEligibility`, the project's switches, rules, severity floor, cooldown and
-//! waits), a queued run investigated to its end on [`crate::investigation_engine`], and the
-//! AI First Responder's hold on a page and its release (#14463, #14462).
+//! AI investigations of incidents and alerts: a queued run investigated to its end on
+//! [`crate::investigation_engine`], and the AI First Responder's hold on a page and its
+//! release (#14463, #14462). Which new records are investigated, and when, is
+//! [`crate::investigation_start`]'s; what becomes of a failed attempt,
+//! [`crate::run_attempts`]'.
 
 use crate::agentic::{
     AgenticStepRunRequest, AgenticStepRunResult, AgenticStepRunner, CancellationProbe,
     LlmCompletionBackend, ObservabilityToolExecutor,
 };
 use crate::ai_context::AiContextActivity;
-use crate::ai_rules::{
-    ai_context_rules, investigation_rules, investigation_scope, mcp_server_allowance,
-    InvestigationScope, RuleEntity, RuleSubject,
-};
+use crate::ai_rules::{ai_context_rules, mcp_server_allowance, RuleEntity};
 use crate::ask_ai::history::strip_fabricated_citation_markers;
 use crate::ask_ai::prompt::build_run_system_prompt;
 use crate::external_mcp::toolkit::{
@@ -19,25 +17,24 @@ use crate::external_mcp::toolkit::{
 };
 use crate::governance::{
     AIRunLane, AI_ALERT_INVESTIGATION_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE,
-    AI_SECURITY_CASE_TRIAGE_FEATURE,
+    AI_INSIGHT_TRIAGE_FEATURE, AI_SECURITY_CASE_TRIAGE_FEATURE,
 };
+use crate::insight_triage::{insight_summary, keep_triage};
 use crate::investigation_engine::{
     has_command_targets, offered_tools, record_summary, ActivityEvent, Confidence, EngineLlm,
     EngineTools, ReportReader, RunActivity, COMMAND_ACCESS_ADDENDUM, INVESTIGATION_PERSONA,
     INVESTIGATION_QUESTION,
 };
 use crate::investigation_impact::take_impact_numbers;
-use crate::investigation_report::{
-    build_branded_report, not_started_reason, ReasonSource, ReportCitation,
-};
+use crate::investigation_report::{build_branded_report, ReportCitation};
 use crate::llm::{LLMMessage, LLMProviderConfig, LlmType};
 use crate::pipelines::InvestigationTldr;
 use crate::project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 use crate::prompt_text::{field, MAX_PROMPT_FIELD_LENGTH};
-use crate::remediation::{
-    enqueue_ou_job, evaluate_rules_for_alert, evaluate_rules_for_incident, post_remediation_feed,
-};
+use crate::remediation::post_remediation_feed;
+use crate::run_attempts::{fail_or_requeue, FailedAttemptOutcome};
 use crate::run_limits::AiRunLimitsSource;
+use crate::run_queue::hand_off_settled_investigation;
 use crate::service::ProjectLlm;
 use crate::toolbox::{ClickHouseQueryClient, PgClickHouseToolExecutor, ToolCallerContext};
 use async_trait::async_trait;
@@ -211,6 +208,8 @@ pub fn investigation_feature(subject_kind: &str) -> &'static str {
         AI_ALERT_INVESTIGATION_FEATURE
     } else if subject_kind.eq_ignore_ascii_case("security_case") {
         AI_SECURITY_CASE_TRIAGE_FEATURE
+    } else if subject_kind.eq_ignore_ascii_case("insight") {
+        AI_INSIGHT_TRIAGE_FEATURE
     } else {
         AI_INCIDENT_INVESTIGATION_FEATURE
     }
@@ -270,7 +269,7 @@ pub struct InvestigationToRun {
     pub run_id: Uuid,
     /// The project.
     pub project_id: Uuid,
-    /// `"incident"`, `"alert"` or `"security_case"`.
+    /// `"incident"`, `"alert"`, `"security_case"` or `"insight"`.
     pub subject_kind: &'static str,
     /// The incident, alert or security case.
     pub subject_id: Uuid,
@@ -289,24 +288,117 @@ const ATTEMPT_SUPERSEDED: &str =
 /// (`AI_RUN_ATTEMPT_SEQUENCE_STRIDE`), so two attempts are never drawn in among each other.
 const ATTEMPT_SEQUENCE_STRIDE: i32 = 1_000_000;
 
-/// Where this attempt's activity starts.
-async fn attempt_sequence_base(pool: &PgPool, run_id: Uuid) -> i32 {
-    let last: Option<i32> = sqlx::query_scalar(
-        r#"SELECT MAX("sequence") FROM "AIRunEvent" WHERE "aiRunId" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(run_id)
-    .fetch_one(pool)
-    .await
-    .unwrap_or_else(|error| {
-        tracing::error!(%run_id, "AI: could not read the run's last activity; numbering it from 0: {error}");
-        None
-    });
-    match last {
-        None => 0,
-        Some(last) => (last / ATTEMPT_SEQUENCE_STRIDE)
-            .checked_add(1)
-            .and_then(|block| block.checked_mul(ATTEMPT_SEQUENCE_STRIDE))
-            .unwrap_or_else(|| last.saturating_add(1)),
+/// One attempt of a run, as its claim numbered it. Only the attempt that still holds the run
+/// says it is alive, completes it or fails it.
+#[derive(Debug, Clone, Copy, Default)]
+struct Attempt {
+    run_id: Uuid,
+    /// Which claim of the run it is.
+    number: i32,
+    /// How many of the claims a server shutting down gave back.
+    handed_back: i32,
+    /// Where its activity starts.
+    first_event: i32,
+}
+
+impl Attempt {
+    async fn load(pool: &PgPool, run_id: Uuid) -> Self {
+        let read = async {
+            let row = sqlx::query(
+                r#"SELECT COALESCE("attemptCount", 0) AS "number",
+                          COALESCE("handedBackCount", 0) AS "handedBack",
+                          (SELECT MAX("sequence") FROM "AIRunEvent"
+                            WHERE "aiRunId" = $1 AND "deletedAt" IS NULL) AS "lastEvent"
+                     FROM "AIRun" WHERE "_id" = $1"#,
+            )
+            .bind(run_id)
+            .fetch_one(pool)
+            .await?;
+            let last_event: Option<i32> = row.try_get("lastEvent")?;
+            Ok::<_, sqlx::Error>(Self {
+                run_id,
+                number: row.try_get("number")?,
+                handed_back: row.try_get("handedBack")?,
+                first_event: last_event.map_or(0, |last| {
+                    (last / ATTEMPT_SEQUENCE_STRIDE)
+                        .checked_add(1)
+                        .and_then(|block| block.checked_mul(ATTEMPT_SEQUENCE_STRIDE))
+                        .unwrap_or_else(|| last.saturating_add(1))
+                }),
+            })
+        };
+        read.await.unwrap_or_else(|error| {
+            tracing::error!(%run_id, "AI: could not read which attempt of a run this is: {error}");
+            Self {
+                run_id,
+                ..Self::default()
+            }
+        })
+    }
+
+    /// Ends the attempt as failed (`failOrRequeue`): the run is queued again for later when a
+    /// repeat could fix it, else it is over, and the rules that fix what it investigated go on.
+    /// What a repeat cannot fix - the record is gone - `may_not_be_repeated`.
+    async fn fail(
+        self,
+        pool: &PgPool,
+        activity: &RunActivity,
+        error: &str,
+        may_not_be_repeated: bool,
+    ) {
+        let run_id = self.run_id;
+        let failed = match fail_or_requeue(
+            pool,
+            run_id,
+            self.number,
+            self.handed_back,
+            error,
+            may_not_be_repeated,
+        )
+        .await
+        {
+            Ok(failed) => failed,
+            Err(error) => {
+                tracing::error!(%run_id, "AI: could not end a failed attempt; the stale sweep settles its run: {error}");
+                return;
+            }
+        };
+        let Some(event_type) = failed.outcome.event_type() else {
+            return;
+        };
+        activity
+            .emit(ActivityEvent {
+                event_type,
+                result_summary: Some(json!({
+                    "attemptEnd": failed.attempt_end,
+                    "errorMessage": error.chars().take(400).collect::<String>(),
+                })),
+                ..ActivityEvent::default()
+            })
+            .await;
+        if failed.outcome == FailedAttemptOutcome::Finalized {
+            hand_off_settled_investigation(pool, run_id).await;
+        }
+    }
+
+    /// Says the run is alive every minute, between its steps too: one slow model call can
+    /// outlast the stale sweep.
+    fn keep_alive(self, pool: PgPool) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(60));
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                let _ = sqlx::query(
+                    r#"UPDATE "AIRun" SET "lastHeartbeatAt" = now(), "updatedAt" = now()
+                        WHERE "_id" = $1 AND "status" = 'Running' AND COALESCE("attemptCount", 0) = $2"#,
+                )
+                .bind(self.run_id)
+                .bind(self.number)
+                .execute(&pool)
+                .await;
+            }
+        })
     }
 }
 
@@ -314,37 +406,23 @@ async fn attempt_sequence_base(pool: &PgPool, run_id: Uuid) -> i32 {
 #[derive(Debug)]
 struct RunTaken {
     pool: PgPool,
-    run_id: Uuid,
+    attempt: Attempt,
 }
 
 #[async_trait]
 impl CancellationProbe for RunTaken {
     async fn is_cancelled(&self) -> Result<bool, String> {
-        sqlx::query_scalar::<_, String>(r#"SELECT "status" FROM "AIRun" WHERE "_id" = $1"#)
-            .bind(self.run_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map(|status| status.as_deref() != Some("Running"))
-            .map_err(|error| error.to_string())
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT "status" = 'Running' AND COALESCE("attemptCount", 0) = $2
+                 FROM "AIRun" WHERE "_id" = $1"#,
+        )
+        .bind(self.attempt.run_id)
+        .bind(self.attempt.number)
+        .fetch_optional(&self.pool)
+        .await
+        .map(|is_ours| is_ours != Some(true))
+        .map_err(|error| error.to_string())
     }
-}
-
-/// Says the run is alive every minute, between its steps too: one slow model call can outlast
-/// the stale sweep.
-fn keep_alive(pool: PgPool, run_id: Uuid) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(Duration::from_secs(60));
-        ticker.tick().await;
-        loop {
-            ticker.tick().await;
-            let _ = sqlx::query(
-                r#"UPDATE "AIRun" SET "lastHeartbeatAt" = NOW(), "updatedAt" = NOW() WHERE "_id" = $1 AND "status" = 'Running'"#,
-            )
-            .bind(run_id)
-            .execute(&pool)
-            .await;
-        }
-    })
 }
 
 /// What a run is told before it starts: its system prompt's own part and its question.
@@ -355,16 +433,19 @@ struct Briefing {
 }
 
 /// The briefing of an incident's or alert's investigation, or of a security case's response,
-/// with what the starting context left out written to the run's activity.
+/// with what the starting context left out written to the run's activity. `Ok(None)` when the
+/// record is gone.
 async fn brief(
     services: &InvestigationServices,
     run: &InvestigationToRun,
     activity: &RunActivity,
     mcp: Option<&McpRunToolkit>,
-) -> Result<Briefing, String> {
+) -> Result<Option<Briefing>, String> {
+    let is_triage = run.subject_kind == "insight";
     let mut offered_tools = offered_tools(
         services.clickhouse.is_some(),
-        has_command_targets(&services.pool, run.project_id).await,
+        // Nobody asked for an insight's triage: it runs no command on a cluster or a host.
+        !is_triage && has_command_targets(&services.pool, run.project_id).await,
     );
     let can_run_commands = offered_tools.iter().any(|tool| tool == "run_kubectl");
     if mcp.is_some() {
@@ -373,19 +454,31 @@ async fn brief(
     let (persona, context) = if run.subject_kind == "security_case" {
         let context = load_security_case(&services.pool, run.project_id, run.subject_id)
             .await
-            .map_err(|error| format!("Failed to build security case context: {error}"))?
-            .ok_or_else(|| "The security case no longer exists.".to_string())?;
+            .map_err(|error| format!("Failed to build security case context: {error}"))?;
+        let Some(context) = context else {
+            return Ok(None);
+        };
         (SECURITY_CASE_PERSONA, context)
+    } else if is_triage {
+        let context = insight_summary(&services.pool, run.project_id, run.subject_id)
+            .await
+            .map_err(|error| format!("Failed to build insight context: {error}"))?;
+        let Some(context) = context else {
+            return Ok(None);
+        };
+        (INVESTIGATION_PERSONA, context)
     } else {
-        let (context, omissions) = record_summary(
+        let summary = record_summary(
             &services.pool,
             run.project_id,
             run.subject_kind,
             run.subject_id,
         )
         .await
-        .map_err(|error| format!("Failed to build {} context: {error}", run.subject_kind))?
-        .ok_or_else(|| format!("The {} no longer exists.", run.subject_kind))?;
+        .map_err(|error| format!("Failed to build {} context: {error}", run.subject_kind))?;
+        let Some((context, omissions)) = summary else {
+            return Ok(None);
+        };
         if omissions.has_omissions() {
             activity
                 .emit(ActivityEvent {
@@ -414,11 +507,11 @@ async fn brief(
         system.push_str("\n\n");
         system.push_str(&mcp.addendum());
     }
-    Ok(Briefing {
+    Ok(Some(Briefing {
         system,
         question: format!("{INVESTIGATION_QUESTION}\n\n{context}"),
         offered_tools,
-    })
+    }))
 }
 
 /// The project's MCP servers the run may use (`McpInvestigationTools`): those the rules that
@@ -433,6 +526,8 @@ async fn mcp_servers(
         Some(entity) => {
             mcp_server_allowance(&services.pool, run.project_id, entity, run.subject_id).await
         }
+        // An insight's triage uses none: which it may is its AI rules' to say (#14466).
+        None if run.subject_kind == "insight" => return None,
         None => McpServerAllowance::Every,
     };
     McpRunToolkit::for_run(access, run.project_id, &allowance, McpPurpose::Investigation)
@@ -466,11 +561,12 @@ pub async fn run_agentic_investigation(
         subject_id,
         ..
     } = run;
+    let attempt = Attempt::load(pool, run_id).await;
     let activity = Arc::new(RunActivity::new(
         pool.clone(),
         project_id,
         run_id,
-        attempt_sequence_base(pool, run_id).await,
+        attempt.first_event,
     ));
     activity
         .emit(ActivityEvent {
@@ -498,9 +594,14 @@ pub async fn run_agentic_investigation(
     }
     let mcp = mcp_servers(services, &run).await;
     let briefing = match brief(services, &run, &activity, mcp.as_ref()).await {
-        Ok(briefing) => briefing,
+        Ok(Some(briefing)) => briefing,
+        Ok(None) => {
+            let gone = format!("The {} no longer exists.", subject_kind.replace('_', " "));
+            attempt.fail(pool, &activity, &gone, true).await;
+            return Err(gone);
+        }
         Err(error) => {
-            mark_run_failed(pool, &activity, run_id, &error).await;
+            attempt.fail(pool, &activity, &error, false).await;
             return Err(error);
         }
     };
@@ -549,10 +650,10 @@ pub async fn run_agentic_investigation(
     step.run_lane = AIRunLane::of_subject(subject_kind);
     step.is_cancelled = Some(Arc::new(RunTaken {
         pool: pool.clone(),
-        run_id,
+        attempt,
     }));
 
-    let heartbeat = keep_alive(pool.clone(), run_id);
+    let heartbeat = attempt.keep_alive(pool.clone());
     let answered = AgenticStepRunner::new(
         Arc::new(EngineLlm {
             activity: Arc::clone(&activity),
@@ -572,12 +673,12 @@ pub async fn run_agentic_investigation(
             let error = result
                 .error_message
                 .unwrap_or_else(|| "Investigation produced no analysis text.".to_string());
-            mark_run_failed(pool, &activity, run_id, &error).await;
+            attempt.fail(pool, &activity, &error, false).await;
             return Err(error);
         }
         Err(error) => {
             let error = format!("Investigation failed: {error}");
-            mark_run_failed(pool, &activity, run_id, &error).await;
+            attempt.fail(pool, &activity, &error, false).await;
             return Err(error);
         }
     };
@@ -605,7 +706,8 @@ pub async fn run_agentic_investigation(
                "lastHeartbeatAt" = $6,
                "updatedAt" = $6,
                "version" = "version" + 1
-           WHERE "_id" = $1 AND "status" = 'Running' AND "deletedAt" IS NULL"#,
+           WHERE "_id" = $1 AND "status" = 'Running' AND COALESCE("attemptCount", 0) = $7
+             AND "deletedAt" IS NULL"#,
     )
     .bind(run_id)
     .bind(i32::try_from(result.llm_call_count).unwrap_or(i32::MAX))
@@ -620,6 +722,7 @@ pub async fn run_agentic_investigation(
             .collect::<String>(),
     )
     .bind(completed_at)
+    .bind(attempt.number)
     .execute(pool)
     .await
     .map_err(|error| format!("could not complete the run: {error}"))?;
@@ -696,6 +799,11 @@ pub async fn run_agentic_investigation(
         "alert" => Some(InvestigationSubject::Alert(subject_id)),
         _ => None,
     };
+    if subject_kind == "insight" {
+        if let Err(error) = keep_triage(pool, subject_id, &report).await {
+            tracing::error!(%run_id, "AI insights: could not keep a triage on its insight: {error}");
+        }
+    }
     if let Some(subject) = subject {
         post_root_cause_feed(pool, project_id, subject, run_id, &posted, completed_at).await;
         post_internal_note(pool, project_id, subject, &posted).await;
@@ -716,32 +824,9 @@ pub async fn run_agentic_investigation(
         .await;
 
     // The record waited for its investigation: the rules that fix it are asked now.
-    let handed_off = match subject {
-        Some(InvestigationSubject::Incident(id)) => {
-            evaluate_rules_for_incident(pool, project_id, id).await
-        }
-        Some(InvestigationSubject::Alert(id)) => {
-            evaluate_rules_for_alert(pool, project_id, id).await
-        }
-        None => {
-            return Ok(executed(
-                run_id,
-                report,
-                summary,
-                citations,
-                ruled_out_causes,
-                &result,
-                false,
-            ))
-        }
-    };
-    let settled = match handed_off {
-        Ok(outcome) => outcome.settled_waiting_decision,
-        Err(error) => {
-            tracing::error!(%run_id, "AI: could not ask the rules that fix what was investigated: {error}");
-            false
-        }
-    };
+    let settled = hand_off_settled_investigation(pool, run_id)
+        .await
+        .is_some_and(|outcome| outcome.settled_waiting_decision);
     Ok(executed(
         run_id,
         report,
@@ -786,6 +871,18 @@ fn executed(
     }
 }
 
+/// Why a run that was to work out a fix ends at once.
+const FIXES_NOT_WORKED_OUT: &str =
+    "OneUptime AI does not work out fixes by itself on this server yet, so nothing was changed.";
+
+/// Ends a claimed run that cannot be run, for good, with why.
+async fn refuse_run(pool: &PgPool, project_id: Uuid, run_id: Uuid, why: &str) -> String {
+    let attempt = Attempt::load(pool, run_id).await;
+    let activity = RunActivity::new(pool.clone(), project_id, run_id, attempt.first_event);
+    attempt.fail(pool, &activity, why, true).await;
+    why.to_string()
+}
+
 /// What the queue's worker runs an investigation with.
 #[derive(Debug, Clone)]
 pub struct QueuedRunServices {
@@ -820,8 +917,8 @@ pub async fn execute_queued_ai_run(
     ) = run_id
     {
         let row = sqlx::query(
-            r#"SELECT "projectId", "llmProviderId",
-                          "triggeredByIncidentId", "triggeredByAlertId", "triggeredBySecurityCaseId"
+            r#"SELECT "projectId", "llmProviderId", "runType", "triggeredByIncidentId",
+                          "triggeredByAlertId", "triggeredBySecurityCaseId", "triggeredByAiInsightId"
                    FROM "AIRun"
                    WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
@@ -835,18 +932,24 @@ pub async fn execute_queued_ai_run(
         let inc: Option<Uuid> = row.try_get("triggeredByIncidentId").ok().flatten();
         let al: Option<Uuid> = row.try_get("triggeredByAlertId").ok().flatten();
         let sc: Option<Uuid> = row.try_get("triggeredBySecurityCaseId").ok().flatten();
-        let (kind, sid) = if let Some(id) = inc {
+        let insight: Option<Uuid> = row.try_get("triggeredByAiInsightId").ok().flatten();
+        let run_type: Option<String> = row.try_get("runType").ok().flatten();
+        // A run that was to work out a fix is no investigation: it ends saying so, and posts
+        // nothing (#14876).
+        let is_fix = run_type.is_some_and(|run_type| run_type.starts_with("Remediation"));
+        let (kind, sid) = if is_fix {
+            return Err(refuse_run(pool, pid, rid, FIXES_NOT_WORKED_OUT).await);
+        } else if let Some(id) = inc {
             ("incident", id)
         } else if let Some(id) = al {
             ("alert", id)
         } else if let Some(id) = sc {
             ("security_case", id)
+        } else if let Some(id) = insight {
+            ("insight", id)
         } else {
-            let msg = "Queued AIRun has no incident, alert, or security case subject.";
-            let base = attempt_sequence_base(pool, rid).await;
-            let activity = RunActivity::new(pool.clone(), pid, rid, base);
-            mark_run_failed(pool, &activity, rid, msg).await;
-            return Err(msg.to_string());
+            let gone = "The run names nothing to investigate: what it was about may be deleted.";
+            return Err(refuse_run(pool, pid, rid, gone).await);
         };
         (rid, pid, kind, sid, pref)
     } else if let Some(sc_id) = security_case_id {
@@ -952,38 +1055,6 @@ async fn load_security_case(
         }
     }
     Ok(Some(lines.join("\n")))
-}
-
-/// Ends a run that is still this attempt's as failed, with why.
-async fn mark_run_failed(pool: &PgPool, activity: &RunActivity, run_id: Uuid, reason: &str) {
-    let clipped: String = reason.chars().take(500).collect();
-    let failed = sqlx::query(
-        r#"UPDATE "AIRun"
-           SET "status" = 'Error',
-               "errorMessage" = $2,
-               "completedAt" = now(),
-               "lastHeartbeatAt" = now(),
-               "updatedAt" = now(),
-               "version" = "version" + 1
-           WHERE "_id" = $1 AND "status" = 'Running' AND "deletedAt" IS NULL"#,
-    )
-    .bind(run_id)
-    .bind(&clipped)
-    .execute(pool)
-    .await;
-    match failed {
-        Ok(done) if done.rows_affected() == 0 => {}
-        Ok(_) => {
-            activity
-                .emit(ActivityEvent {
-                    event_type: "RunFailed",
-                    result_summary: Some(json!({ "errorMessage": clipped })),
-                    ..ActivityEvent::default()
-                })
-                .await;
-        }
-        Err(error) => tracing::error!(%run_id, "AI: could not mark the run as failed: {error}"),
-    }
 }
 
 /// Files the report as an internal note too, where responders work together: without the
@@ -1094,370 +1165,6 @@ pub fn extract_ruled_out_causes(markdown: &str, max_items: usize) -> Vec<String>
         }
     }
     out
-}
-
-// ============================================================================
-// Create-Path Automatic Investigation Trigger (`IncidentInvestigationRunner` / `AlertInvestigationRunner`)
-// ============================================================================
-
-/// Outcome of evaluating automatic investigation eligibility on incident/alert creation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum InvestigationTriggerOutcome {
-    /// Queued a new `AIRun` (`status = 'Queued'`) and dispatched onto `AIInvestigation`.
-    Queued { run_id: Uuid },
-    /// Deferred until `wait_until` per matching rule's `onlyIfOpenAfterMinutes`.
-    Waiting { wait_until: DateTime<Utc> },
-    /// Skipped with a structured decision code persisted on `aiInvestigationDecision`.
-    Skipped { code: String, reason: String },
-}
-
-/// Evaluates project switches, `"AutoRemediationRule"` rows where `investigates = TRUE`,
-/// severity floor, monitor cooldown, and `onlyIfOpenAfterMinutes` wait rules when a new
-/// Incident or Alert is created (ready for parent to wire in incident/alert create hooks,
-/// `#14463` Finding 1). Before anything is queued, `admission` (the project's AI service,
-/// where the server has handed it over) answers the cost gates of Node's
-/// `InvestigationQueue.enqueue`. If the lane's daily budget is used up, or the project has
-/// reached its own daily AI limit, nothing is queued and the record says why.
-pub async fn trigger_investigation_on_create(
-    pool: &PgPool,
-    admission: Option<&dyn ProjectLlm>,
-    project_id: Uuid,
-    subject_kind: &str,
-    subject_id: Uuid,
-) -> Result<InvestigationTriggerOutcome, String> {
-    let is_incident = subject_kind.eq_ignore_ascii_case("incident");
-    let entity = if is_incident {
-        RuleEntity::Incident
-    } else {
-        RuleEntity::Alert
-    };
-    let now = Utc::now();
-
-    let proj = sqlx::query(
-        r#"SELECT COALESCE("enableAi", TRUE) AS "enableAi",
-                  COALESCE("enableAutomaticIncidentInvestigation", FALSE) AS "autoInc",
-                  COALESCE("enableAutomaticAlertInvestigation", FALSE) AS "autoAlert",
-                  "incidentInvestigationMinimumSeverityId",
-                  "alertInvestigationMinimumSeverityId",
-                  "incidentInvestigationDedupeWindowMinutes",
-                  "alertInvestigationDedupeWindowMinutes"
-           FROM "Project"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| format!("failed to load project investigation settings: {e}"))?
-    .ok_or_else(|| "Project not found.".to_string())?;
-
-    if !proj.try_get::<bool, _>("enableAi").unwrap_or(true) {
-        return skip_with_decision(
-            pool,
-            is_incident,
-            subject_id,
-            "ai_disabled",
-            "OneUptime AI is disabled for this project.",
-            now,
-        )
-        .await;
-    }
-
-    let auto_on = if is_incident {
-        proj.try_get::<bool, _>("autoInc").unwrap_or(false)
-    } else {
-        proj.try_get::<bool, _>("autoAlert").unwrap_or(false)
-    };
-    if !auto_on {
-        return skip_with_decision(
-            pool,
-            is_incident,
-            subject_id,
-            "automatic_investigation_disabled",
-            "Automatic investigation is turned off for this project.",
-            now,
-        )
-        .await;
-    }
-
-    // Load subject metadata (severity order, resolved flag, monitorId).
-    let (is_resolved, sev_order, monitor_id) = if is_incident {
-        let r = sqlx::query(
-            r#"SELECT COALESCE(s."isResolvedState", FALSE) AS "isResolved",
-                      sev."order" AS "sevOrder"
-               FROM "Incident" i
-               LEFT JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId"
-               LEFT JOIN "IncidentSeverity" sev ON sev."_id" = i."incidentSeverityId"
-               WHERE i."_id" = $1 AND i."projectId" = $2 AND i."deletedAt" IS NULL"#,
-        )
-        .bind(subject_id)
-        .bind(project_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "Incident not found.".to_string())?;
-        let mon: Option<Uuid> = sqlx::query_scalar(
-            r#"SELECT "monitorId" FROM "IncidentMonitor" WHERE "incidentId" = $1 LIMIT 1"#,
-        )
-        .bind(subject_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten();
-        (
-            r.try_get::<bool, _>("isResolved").unwrap_or(false),
-            r.try_get::<Option<i32>, _>("sevOrder").ok().flatten(),
-            mon,
-        )
-    } else {
-        let r = sqlx::query(
-            r#"SELECT a."monitorId",
-                      COALESCE(s."isResolvedState", FALSE) AS "isResolved",
-                      sev."order" AS "sevOrder"
-               FROM "Alert" a
-               LEFT JOIN "AlertState" s ON s."_id" = a."currentAlertStateId"
-               LEFT JOIN "AlertSeverity" sev ON sev."_id" = a."alertSeverityId"
-               WHERE a."_id" = $1 AND a."projectId" = $2 AND a."deletedAt" IS NULL"#,
-        )
-        .bind(subject_id)
-        .bind(project_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "Alert not found.".to_string())?;
-        (
-            r.try_get::<bool, _>("isResolved").unwrap_or(false),
-            r.try_get::<Option<i32>, _>("sevOrder").ok().flatten(),
-            r.try_get::<Option<Uuid>, _>("monitorId").ok().flatten(),
-        )
-    };
-
-    if is_resolved {
-        return skip_with_decision(
-            pool,
-            is_incident,
-            subject_id,
-            "resolved_before_investigation",
-            "Record was already resolved before investigation started.",
-            now,
-        )
-        .await;
-    }
-
-    // Check severity floor (lower order = higher severity in OneUptime).
-    let min_sev_id: Option<Uuid> = if is_incident {
-        proj.try_get("incidentInvestigationMinimumSeverityId")
-            .ok()
-            .flatten()
-    } else {
-        proj.try_get("alertInvestigationMinimumSeverityId")
-            .ok()
-            .flatten()
-    };
-    if let (Some(floor_id), Some(actual_order)) = (min_sev_id, sev_order) {
-        let sev_table = if is_incident {
-            "IncidentSeverity"
-        } else {
-            "AlertSeverity"
-        };
-        let sql = format!(
-            r#"SELECT "order" FROM "{sev_table}" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
-        );
-        if let Ok(Some(floor_order)) =
-            sqlx::query_scalar::<_, i32>(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(floor_id)
-                .fetch_optional(pool)
-                .await
-        {
-            if actual_order > floor_order {
-                return skip_with_decision(
-                    pool,
-                    is_incident,
-                    subject_id,
-                    "severity_below_threshold",
-                    "Severity is below the project's automatic investigation minimum severity.",
-                    now,
-                )
-                .await;
-            }
-        }
-    }
-
-    // The project's AI rules that investigate say which incidents (or alerts) OneUptime AI
-    // works on, after how long, and with which provider. Investigating only reads, so rules
-    // that cannot be read leave the record in scope.
-    let scope = match investigation_rules(pool, project_id, entity).await {
-        Ok(rules) => match RuleSubject::load(pool, project_id, entity, subject_id).await {
-            Ok(Some(subject)) => investigation_scope(&rules, &subject),
-            Ok(None) => return Err(format!("{} not found.", entity.name())),
-            Err(error) => {
-                tracing::error!(%project_id, "AI: could not read what the AI rules match on; investigating as if there were none: {error}");
-                InvestigationScope::without_rules()
-            }
-        },
-        Err(error) => {
-            tracing::error!(%project_id, "AI: could not read the AI rules that investigate; investigating as if there were none: {error}");
-            InvestigationScope::without_rules()
-        }
-    };
-    if !scope.is_in_scope {
-        return skip_with_decision(
-            pool,
-            is_incident,
-            subject_id,
-            "no_investigation_rule_matched",
-            "Did not match any enabled AI investigation rule.",
-            now,
-        )
-        .await;
-    }
-    let chosen_provider_id = scope.llm_provider_id;
-
-    // Check per-monitor cooldown.
-    let dedupe_mins: i64 = if is_incident {
-        proj.try_get::<Option<i32>, _>("incidentInvestigationDedupeWindowMinutes")
-            .ok()
-            .flatten()
-            .map(i64::from)
-            .unwrap_or(0)
-    } else {
-        proj.try_get::<Option<i32>, _>("alertInvestigationDedupeWindowMinutes")
-            .ok()
-            .flatten()
-            .map(i64::from)
-            .unwrap_or(0)
-    };
-    if dedupe_mins > 0 {
-        if let Some(mon_id) = monitor_id {
-            let recent: i64 = sqlx::query_scalar(
-                r#"SELECT COUNT(*) FROM "AIRun"
-                   WHERE "projectId" = $1
-                     AND "monitorId" = $2
-                     AND "runType" = 'Investigation'
-                     AND "createdAt" >= $3
-                     AND "deletedAt" IS NULL"#,
-            )
-            .bind(project_id)
-            .bind(mon_id)
-            .bind(now - ChronoDuration::minutes(dedupe_mins))
-            .fetch_one(pool)
-            .await
-            .unwrap_or(0);
-            if recent > 0 {
-                return skip_with_decision(
-                    pool,
-                    is_incident,
-                    subject_id,
-                    "monitor_cooldown",
-                    "Another AI investigation ran recently for this monitor within the cooldown window.",
-                    now,
-                )
-                .await;
-            }
-        }
-    }
-
-    // Handle rule wait (`onlyIfOpenAfterMinutes > 0`).
-    if scope.wait_minutes > 0 {
-        let wait_until = now + ChronoDuration::minutes(i64::from(scope.wait_minutes));
-        let table = if is_incident { "Incident" } else { "Alert" };
-        let sql = format!(
-            r#"UPDATE "{table}" SET "aiInvestigationWaitUntil" = $1, "updatedAt" = $2 WHERE "_id" = $3 AND "aiInvestigationWaitUntil" IS NULL AND "deletedAt" IS NULL"#
-        );
-        let _ = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(wait_until)
-            .bind(now)
-            .bind(subject_id)
-            .execute(pool)
-            .await;
-        return Ok(InvestigationTriggerOutcome::Waiting { wait_until });
-    }
-
-    // The cost gates of Node's `InvestigationQueue.enqueue`: what would only wait for a budget
-    // used up today is not queued, and the record says why.
-    if let Some(admission) = admission {
-        let (incident_id, alert_id) = if is_incident {
-            (Some(subject_id), None)
-        } else {
-            (None, Some(subject_id))
-        };
-        if let Some(skip) = admission
-            .queueing_must_skip(project_id, incident_id, alert_id)
-            .await
-        {
-            return skip_with_decision(pool, is_incident, subject_id, skip.code, &skip.reason, now)
-                .await;
-        }
-    }
-
-    // Queue AIRun & dispatch on AIInvestigation queue.
-    let run_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "AIRun" (
-               "_id", "createdAt", "updatedAt", "version", "projectId",
-               "runType", "status", "attemptCount", "handedBackCount",
-               "triggeredByIncidentId", "triggeredByAlertId", "monitorId", "llmProviderId"
-           )
-           VALUES ($1, $2, $2, 1, $3, 'Investigation', 'Queued', 0, 0, $4, $5, $6, $7)"#,
-    )
-    .bind(run_id)
-    .bind(now)
-    .bind(project_id)
-    .bind(is_incident.then_some(subject_id))
-    .bind((!is_incident).then_some(subject_id))
-    .bind(monitor_id)
-    .bind(chosen_provider_id)
-    .execute(pool)
-    .await
-    .map_err(|e| format!("failed to insert queued Investigation AIRun: {e}"))?;
-
-    enqueue_ou_job(
-        pool,
-        "AIInvestigation",
-        &format!("ai-investigation:{run_id}"),
-        json!({
-            "jobName": "RunAIInvestigation",
-            "runId": run_id.to_string(),
-            "aiRunId": run_id.to_string(),
-            "projectId": project_id.to_string(),
-            "runType": "Investigation",
-        }),
-    )
-    .await?;
-
-    Ok(InvestigationTriggerOutcome::Queued { run_id })
-}
-
-async fn skip_with_decision(
-    pool: &PgPool,
-    is_incident: bool,
-    subject_id: Uuid,
-    code: &str,
-    reason: &str,
-    now: DateTime<Utc>,
-) -> Result<InvestigationTriggerOutcome, String> {
-    let (table, kind) = if is_incident {
-        ("Incident", "incident")
-    } else {
-        ("Alert", "alert")
-    };
-    // Recorded as Node records it (`InvestigationEligibility.recordSkipped`): the reason the
-    // investigation card shows, never over the first decision, and without touching when the
-    // record was last updated.
-    let decision = not_started_reason(code, kind, ReasonSource::Recorded, now);
-    let sql = format!(
-        r#"UPDATE "{table}" SET "aiInvestigationDecision" = $1
-            WHERE "_id" = $2 AND "aiInvestigationDecision" IS NULL AND "deletedAt" IS NULL"#
-    );
-    let _ = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(&decision)
-        .bind(subject_id)
-        .execute(pool)
-        .await;
-    Ok(InvestigationTriggerOutcome::Skipped {
-        code: code.to_string(),
-        reason: reason.to_string(),
-    })
 }
 
 // ============================================================================
