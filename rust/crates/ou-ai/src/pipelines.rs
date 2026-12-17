@@ -39,6 +39,7 @@ use crate::external_mcp::access::server_to_test as external_mcp_server_to_test;
 use crate::external_mcp::check::{record_connection, run_connection_check, ExternalMcpSettings};
 use crate::external_mcp::store::ExternalMcpServerStore;
 use crate::external_mcp::toolkit::ExternalMcpAccess;
+use crate::fix_rules::{evaluate_rules_for_alert, evaluate_rules_for_incident};
 use crate::governance::{
     frame_memory_reference, get_daily_usage_lanes, untrusted_line, AIBillingService,
     AIRunPrivacyFilter, AiDailyUsageCounter, AlwaysSucceedCharger, AutoRechargeCharger,
@@ -67,8 +68,7 @@ use crate::provider_test::{
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::remediation::{
     approve_and_execute_suggestion_pg, compute_remediation_plan_fingerprint,
-    evaluate_rules_for_alert, evaluate_rules_for_incident, is_valid_plan_fingerprint,
-    post_remediation_feed, PLAN_CHANGED_MESSAGE,
+    is_valid_plan_fingerprint, post_remediation_feed, PLAN_CHANGED_MESSAGE,
 };
 use crate::run_limits::{AiRunLimitsSource, PgAiRunLimitsReader};
 use crate::run_transcript::{clamp_payload, is_truthy};

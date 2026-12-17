@@ -4,8 +4,8 @@
 //! were saved with before.
 
 use ou_ai::ai_rules::{picked_llm_provider_id, RuleEntity};
-use ou_ai::investigation::{trigger_investigation_on_create, InvestigationTriggerOutcome};
-use ou_ai::remediation::evaluate_rules_for_incident;
+use ou_ai::fix_rules::evaluate_rules_for_incident;
+use ou_ai::investigation_start::{trigger_investigation_on_create, InvestigationTriggerOutcome};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;

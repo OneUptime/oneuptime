@@ -109,9 +109,9 @@ use ou_workers::owner_dispatch::{
 use ou_workers::queues::QueueName;
 use ou_workers::{
     register_executors, register_queue_consumers, BrandingSource, CacheServerAlertsCheckStore,
-    DriverSettings, ExecutorDeps, InvestigationAdmission, OneUptimeBranding, PgProcessRegistry,
-    PgQueueBackend, RecordOnCallPolicyStarter, ValkeyRunRecorder, WorkerConfig, WorkerError,
-    WorkerQueueBackend, WorkerRunReport, WorkerRuntime,
+    DriverSettings, ExecutorDeps, OneUptimeBranding, PgProcessRegistry, PgQueueBackend,
+    RecordOnCallPolicyStarter, ValkeyRunRecorder, WorkerConfig, WorkerError, WorkerQueueBackend,
+    WorkerRunReport, WorkerRuntime,
 };
 use ou_workflow::WorkflowJobExecutor;
 use serde_json::{json, Value};
@@ -365,10 +365,7 @@ pub async fn start_with_auth(
         pg_runbook.store(),
     ));
 
-    // The jobs that queue an automatic investigation ask the project's AI service first.
-    let deps = executor_deps(composition, announces).with_investigation_admission(Arc::new(
-        AiInvestigationAdmission(Arc::clone(&ai_service) as Arc<dyn ou_ai::ProjectLlm>),
-    ));
+    let deps = executor_deps(composition, announces);
     let mut executors = DomainExecutorRegistry::ported_only();
     register_executors(&mut executors, &deps);
     ou_domain_incidents::register_executors(&mut executors, &deps);
@@ -388,6 +385,15 @@ pub async fn start_with_auth(
             cache: Arc::clone(&cache),
         }),
     );
+    // The queue of OneUptime AI's runs, and what waits for its turn in it.
+    let run_queue: Arc<dyn DomainJobExecutor> = Arc::new(AiRunQueueExecutor {
+        pool: pool.clone(),
+        project_llm: Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
+        server_products: server_products.clone(),
+    });
+    for job in AI_RUN_QUEUE_JOBS {
+        executors.register_job(job, Arc::clone(&run_queue));
+    }
     executors.register_job(
         AI_INSIGHT_SCAN_JOB_NAME,
         Arc::new(AiInsightScanExecutor {
@@ -638,25 +644,6 @@ pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps
         deps.with_pubsub(composition.datastores.pubsub_backend())
     } else {
         deps
-    }
-}
-
-/// Answers the worker jobs' question before they queue an automatic investigation (the cost
-/// gates of Node's `InvestigationQueue.enqueue`) through the project's AI service.
-struct AiInvestigationAdmission(Arc<dyn ou_ai::ProjectLlm>);
-
-#[async_trait]
-impl InvestigationAdmission for AiInvestigationAdmission {
-    async fn queueing_must_skip(
-        &self,
-        project_id: Uuid,
-        incident_id: Option<Uuid>,
-        alert_id: Option<Uuid>,
-    ) -> Option<(String, String)> {
-        self.0
-            .queueing_must_skip(project_id, incident_id, alert_id)
-            .await
-            .map(|skip| (skip.code.to_string(), skip.reason))
     }
 }
 
@@ -1091,6 +1078,69 @@ impl DomainJobExecutor for AdaptiveAutonomyExecutor {
         Ok(JobExecutionResult {
             records_processed: demoted,
             summary: format!("{}: demoted {demoted} FullAuto rule(s)", spec.name),
+        })
+    }
+}
+
+/// The jobs of the queue of OneUptime AI's runs (#14466).
+const AI_RUN_QUEUE_JOBS: [&str; 4] = [
+    "AIChat:InvestigateAfterDailyLimitReset",
+    "AIChat:InvestigateAfterRuleWait",
+    "AIChat:ProcessQueuedInvestigations",
+    "AIChat:TimeoutStuckRuns",
+];
+
+/// The queue of OneUptime AI's runs, every minute: due runs are sent to the workers and late
+/// ones expire, runs whose server or Runner went silent are tried again or ended, and the
+/// records that waited - for an AI rule's wait, or for the project's daily limit - are
+/// investigated after the checks a new one gets (`ou_ai::run_queue`,
+/// `ou_ai::investigation_start`).
+#[derive(Debug)]
+struct AiRunQueueExecutor {
+    pool: PgPool,
+    project_llm: Arc<dyn ProjectLlm>,
+    server_products: ServerProducts,
+}
+
+#[async_trait]
+impl DomainJobExecutor for AiRunQueueExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        _ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let starter = ou_ai::InvestigationStarter {
+            pool: &self.pool,
+            project_llm: Some(self.project_llm.as_ref()),
+            server_products: Some(&self.server_products),
+        };
+        let done = match spec.name {
+            "AIChat:TimeoutStuckRuns" => {
+                let now = Utc::now();
+                let silent_since =
+                    now - ChronoDuration::minutes(ou_ai::run_queue::HEARTBEAT_TIMEOUT_MINUTES);
+                // A code fix's Runner settles on its own terms: a branch may be pushed.
+                let code_fixes = ou_workers::executors::code_fix_queue::settle_stale_runs(
+                    &self.pool,
+                    now,
+                    silent_since,
+                )
+                .await?;
+                ou_ai::settle_stale_runs(&self.pool)
+                    .await
+                    .map(|settled| settled + code_fixes)
+            }
+            "AIChat:ProcessQueuedInvestigations" => ou_ai::process_queued_runs(&self.pool).await,
+            "AIChat:InvestigateAfterRuleWait" => ou_ai::end_rule_waits(&starter).await,
+            "AIChat:InvestigateAfterDailyLimitReset" => {
+                ou_ai::catch_up_after_daily_limit(&starter).await
+            }
+            other => Err(format!("{other} is no job of the AI run queue.")),
+        }
+        .map_err(HandlerError::Failed)?;
+        Ok(JobExecutionResult {
+            records_processed: done,
+            summary: format!("{}: {done} record(s)", spec.name),
         })
     }
 }
