@@ -966,6 +966,77 @@ pub enum HandlerError {
     /// General job failure.
     #[error("job failed: {0}")]
     Failed(String),
+    /// A failure for an error that had causes of its own
+    /// ([`HandlerError::caused_by`]): what the failed job keeps in place of
+    /// the stack trace Node kept of a JavaScript error.
+    #[error("job failed: {message}")]
+    Caused {
+        /// What the job failed with, as [`HandlerError::Failed`] says it.
+        message: String,
+        /// The errors that caused it, outermost first, each in its own words.
+        causes: Vec<String>,
+    },
+}
+
+/// The most causes a [`HandlerError::Caused`] keeps.
+const MAX_CAUSES: usize = 16;
+
+impl HandlerError {
+    /// A failure for `err`, keeping the errors that caused it (its
+    /// `source()`s): [`HandlerError::Caused`], or [`HandlerError::Failed`]
+    /// where it has no cause its own words do not already say.
+    pub fn caused_by(err: &(dyn std::error::Error + 'static)) -> Self {
+        Self::failed_because(err.to_string(), err)
+    }
+
+    /// A failure said in `message`, caused by `err`: `err` and the errors
+    /// that caused it are kept, but for those `message` or a cause before
+    /// already says; [`HandlerError::Failed`] where none is left.
+    pub fn failed_because(
+        message: impl Into<String>,
+        err: &(dyn std::error::Error + 'static),
+    ) -> Self {
+        let message = message.into();
+        let mut said = message.clone();
+        let mut causes = Vec::new();
+        let mut next = Some(err);
+        while let Some(cause) = next {
+            if causes.len() == MAX_CAUSES {
+                break;
+            }
+            let words = cause.to_string();
+            let words = words.trim();
+            if !words.is_empty() && !said.contains(words) {
+                said.push('\n');
+                said.push_str(words);
+                causes.push(words.to_string());
+            }
+            next = cause.source();
+        }
+        if causes.is_empty() {
+            Self::Failed(message)
+        } else {
+            Self::Caused { message, causes }
+        }
+    }
+
+    /// What the job failed with, without the words saying how
+    /// (Node's `error.message`).
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Timeout(message) | Self::Failed(message) | Self::Caused { message, .. } => {
+                message
+            }
+        }
+    }
+
+    /// The errors that caused it, outermost first; none where it kept none.
+    pub fn causes(&self) -> &[String] {
+        match self {
+            Self::Caused { causes, .. } => causes,
+            Self::Timeout(_) | Self::Failed(_) => &[],
+        }
+    }
 }
 
 /// Asynchronous handler trait stored inside [`JobDictionary`].
