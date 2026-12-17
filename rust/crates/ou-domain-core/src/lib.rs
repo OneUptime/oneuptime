@@ -34,6 +34,7 @@ pub mod projects;
 pub mod reauthentication;
 pub mod server_config;
 pub mod shown_image_access;
+pub(crate) mod sign_in_clearing;
 pub mod state;
 pub mod telemetry_ingestion_budget;
 pub mod telemetry_usage;
