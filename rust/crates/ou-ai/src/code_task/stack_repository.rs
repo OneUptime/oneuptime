@@ -1,0 +1,280 @@
+//! Which repository an exception's code is in, from its stack trace (Node's
+//! `StackTraceRepoResolver`, its first method): the files its frames name, looked for in the
+//! files of each repository the project has.
+//!
+//! The repository most of them are found in wins, by how much of each path matches when two
+//! find as many. A file's bare name is weak evidence, and counts only where no other repository
+//! has one of that name and this one has it once. Two that match alike are a tie, and a tie is
+//! not guessed at.
+
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
+
+use super::source_links::{normalize_path, STRONG_MATCH_MIN_SEGMENTS};
+
+/// How many of a trace's files are looked for, from its top (`MAX_CANDIDATE_PATHS`).
+const MAX_CANDIDATE_PATHS: usize = 10;
+
+/// The longest extension a file in a frame has.
+const MAX_EXTENSION_LENGTH: usize = 10;
+
+/// A character of a path, as `[\w.\-/\\@+~]` matches it.
+fn is_path_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"_.-/\\@+~".contains(&byte)
+}
+
+fn path_run_end(line: &[u8], from: usize) -> usize {
+    from + line.get(from..).map_or(0, |rest| {
+        rest.iter().take_while(|byte| is_path_byte(**byte)).count()
+    })
+}
+
+/// Where `.<extension>:<digits>` ends, for a run of path characters that ends at `run_end` and
+/// starts no later than `first_dot`; none when the run names no line of a file.
+fn location_end(line: &[u8], first_dot: usize, run_end: usize) -> Option<usize> {
+    let digits = line.get(run_end + 1..).map_or(0, |rest| {
+        rest.iter().take_while(|byte| byte.is_ascii_digit()).count()
+    });
+    if line.get(run_end) != Some(&b':') || digits == 0 {
+        return None;
+    }
+    let dot = line
+        .get(first_dot..run_end)?
+        .iter()
+        .rposition(|byte| *byte == b'.')?
+        + first_dot;
+    let extension = line.get(dot + 1..run_end)?;
+    let is_extension = (1..=MAX_EXTENSION_LENGTH).contains(&extension.len())
+        && extension.first().is_some_and(u8::is_ascii_alphabetic)
+        && extension.iter().all(u8::is_ascii_alphanumeric);
+    is_extension.then_some(run_end + 1 + digits)
+}
+
+/// The paths a line names with a line number after them (`findPathsWithLineNumber`):
+/// `/app/src/x.ts:12`, as Node, Ruby, Go and Java write a frame.
+fn paths_with_line_number(line: &str) -> Vec<&str> {
+    let bytes = line.as_bytes();
+    let mut paths = Vec::new();
+    let mut position = 0usize;
+    while let Some(start) = bytes
+        .get(position..)
+        .and_then(|rest| rest.iter().position(|byte| is_path_byte(*byte)))
+        .map(|offset| position + offset)
+    {
+        let run_end = path_run_end(bytes, start);
+        if let Some(end) = location_end(bytes, start + 1, run_end) {
+            paths.extend(line.get(start..run_end));
+            position = end;
+            continue;
+        }
+        // A drive letter ("C:") ends the run: the path is the one after the ":".
+        let drive = run_end - 1;
+        let has_drive = bytes.get(drive).is_some_and(u8::is_ascii_alphabetic)
+            && bytes.get(run_end) == Some(&b':');
+        if has_drive {
+            let path_end = path_run_end(bytes, run_end + 1);
+            if let Some(end) = location_end(bytes, run_end + 2, path_end) {
+                paths.extend(line.get(drive..path_end));
+                position = end;
+                continue;
+            }
+        }
+        position = run_end;
+    }
+    paths
+}
+
+/// The files a line of a Python traceback names: `File "/app/src/x.py", line 1`.
+fn python_files(line: &str) -> Vec<&str> {
+    let mut files = Vec::new();
+    let mut rest = line;
+    while let Some((_, after)) = rest.split_once("File") {
+        rest = after;
+        let trimmed = after.trim_start();
+        if trimmed.len() == after.len() {
+            continue;
+        }
+        let Some((file, after)) = trimmed
+            .strip_prefix('"')
+            .and_then(|quoted| quoted.split_once('"'))
+        else {
+            continue;
+        };
+        let names_a_line = after
+            .trim_start()
+            .strip_prefix(',')
+            .and_then(|after| after.trim_start().strip_prefix("line"))
+            .is_some_and(|after| {
+                let number = after.trim_start();
+                number.len() < after.len() && number.starts_with(|c: char| c.is_ascii_digit())
+            });
+        if names_a_line && !file.is_empty() {
+            files.push(file);
+        }
+        rest = after;
+    }
+    files
+}
+
+/// The files a stack trace's frames name, as paths in a repository, from its top
+/// (`extractCandidatePathsFromStackTrace`): no library's, each once.
+pub(crate) fn candidate_paths(stack_trace: &str) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut candidates = Vec::new();
+    for line in stack_trace.lines() {
+        for raw in python_files(line)
+            .into_iter()
+            .chain(paths_with_line_number(line))
+        {
+            let Some(path) = normalize_path(raw) else {
+                continue;
+            };
+            if seen.insert(path.clone()) {
+                candidates.push(path);
+            }
+            if candidates.len() >= MAX_CANDIDATE_PATHS {
+                return candidates;
+            }
+        }
+    }
+    candidates
+}
+
+/// A repository's files by the name each ends with.
+struct Files<'a> {
+    by_name: HashMap<&'a str, Vec<&'a str>>,
+}
+
+impl<'a> Files<'a> {
+    fn of(paths: &'a [String]) -> Self {
+        let mut by_name: HashMap<&str, Vec<&str>> = HashMap::new();
+        for path in paths {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            by_name.entry(name).or_default().push(path);
+        }
+        Self { by_name }
+    }
+
+    fn count_named(&self, name: &str) -> usize {
+        self.by_name.get(name).map_or(0, Vec::len)
+    }
+
+    /// How many segments the longest end of `path` found here has
+    /// (`matchCandidateAgainstRepository`).
+    fn matched_segments(&self, path: &str) -> Option<usize> {
+        let segments: Vec<&str> = path.split('/').collect();
+        let named = self.by_name.get(segments.last()?)?;
+        (0..segments.len()).find_map(|start| {
+            let suffix = segments.get(start..)?.join("/");
+            let within = format!("/{suffix}");
+            named
+                .iter()
+                .any(|known| **known == suffix || known.ends_with(&within))
+                .then_some(segments.len() - start)
+        })
+    }
+}
+
+/// The repository `candidates` are in (`resolveViaStackTrace`), by its place among
+/// `repositories` - each one's files; none when they are in none of them, or in two alike.
+pub(crate) fn repository_of(candidates: &[String], repositories: &[&[String]]) -> Option<usize> {
+    let files: Vec<Files<'_>> = repositories.iter().map(|paths| Files::of(paths)).collect();
+    let mut scored: Vec<(usize, usize, usize)> = files
+        .iter()
+        .enumerate()
+        .filter_map(|(index, own)| {
+            let matches: Vec<usize> = candidates
+                .iter()
+                .filter_map(|path| {
+                    let segments = own.matched_segments(path)?;
+                    if segments >= STRONG_MATCH_MIN_SEGMENTS {
+                        return Some(segments);
+                    }
+                    let name = path.rsplit('/').next().unwrap_or(path);
+                    let is_only_here = own.count_named(name) == 1
+                        && files
+                            .iter()
+                            .enumerate()
+                            .all(|(other, files)| other == index || files.count_named(name) == 0);
+                    is_only_here.then_some(segments)
+                })
+                .collect();
+            (!matches.is_empty()).then(|| (matches.len(), matches.iter().sum(), index))
+        })
+        .collect();
+    scored.sort_by_key(|&(count, depth, _)| Reverse((count, depth)));
+    match scored.as_slice() {
+        [(found, depth, _), (next, next_depth, _), ..] if (found, depth) == (next, next_depth) => {
+            None
+        }
+        [(_, _, index), ..] => Some(*index),
+        [] => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn files(paths: &[&str]) -> Vec<String> {
+        paths.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn the_files_of_a_trace_are_read_in_every_languages_frames() {
+        let trace = "Error: boom\n    at charge (/app/src/billing/charge.ts:12:5)\n    at run (/app/node_modules/express/lib/router.js:3:1)\n    at /app/src/billing/charge.ts:99:1\n  File \"/usr/src/app/worker/tasks.py\", line 41, in run\n  File \"<frozen importlib._bootstrap>\", line 1\n\t/app/pkg/queue/queue.go:88 +0x1b\n    at com.acme.Cart.total(Cart.java:12)\n    from C:\\app\\lib\\cart.rb:7\nno file here: 12";
+        assert_eq!(
+            candidate_paths(trace),
+            [
+                "src/billing/charge.ts",
+                "worker/tasks.py",
+                "pkg/queue/queue.go",
+                "Cart.java",
+                "lib/cart.rb",
+            ]
+        );
+        let long: String = (0..40)
+            .map(|n| format!("at /app/src/f{n}.ts:1\n"))
+            .collect();
+        assert_eq!(candidate_paths(&long).len(), MAX_CANDIDATE_PATHS);
+        assert!(candidate_paths("TypeError: x is undefined").is_empty());
+    }
+
+    #[test]
+    fn the_repository_most_of_the_files_are_in_is_the_one() {
+        let api = files(&[
+            "services/pay/src/billing/charge.ts",
+            "src/index.ts",
+            "README.md",
+        ]);
+        let web = files(&["src/index.ts", "src/cart.ts"]);
+        let repositories = [api.as_slice(), web.as_slice()];
+        let candidates = |paths: &[&str]| files(paths);
+        assert_eq!(
+            repository_of(
+                &candidates(&["src/billing/charge.ts", "src/index.ts"]),
+                &repositories
+            ),
+            Some(0)
+        );
+        // Found alike in both: not guessed at.
+        assert_eq!(
+            repository_of(&candidates(&["src/index.ts"]), &repositories),
+            None
+        );
+        // A bare name counts only where no other repository has one.
+        assert_eq!(
+            repository_of(&candidates(&["dist/cart.ts"]), &repositories),
+            Some(1)
+        );
+        assert_eq!(
+            repository_of(&candidates(&["dist/index.ts"]), &repositories),
+            None
+        );
+        assert_eq!(
+            repository_of(&candidates(&["gone.ts"]), &repositories),
+            None
+        );
+        assert_eq!(repository_of(&[], &repositories), None);
+    }
+}

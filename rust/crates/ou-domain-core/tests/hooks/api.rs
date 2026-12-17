@@ -35,13 +35,12 @@ pub struct Api {
     _db: TestPgDatabase,
 }
 
-/// Registers what the hooks every table inherits, and the test's own, need.
-pub type Register = fn(&mut PgHookRegistry) -> Result<(), HookRegistryError>;
-
 impl Api {
     /// The API with the hooks of every crate's base classes (`ou_model_hooks`) and `register`'s,
     /// or `None` when no PostgreSQL is configured for tests.
-    pub async fn start(register: Register) -> Res<Option<Self>> {
+    pub async fn start(
+        register: impl FnOnce(&mut PgHookRegistry) -> Result<(), HookRegistryError>,
+    ) -> Res<Option<Self>> {
         let Some((db, pool)) = fresh_pool().await? else {
             return Ok(None);
         };

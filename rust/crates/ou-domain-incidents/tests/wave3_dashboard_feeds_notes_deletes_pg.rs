@@ -2100,12 +2100,61 @@ async fn delete_hooks_state_timelines_records_monitors_policies_schedules_live_p
     .execute(&pool)
     .await?;
 
+    // The on-call user groups that follow the schedule - one only it, one it
+    // and another - are due once it is gone, though their links cascade away.
+    let other_sched_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicySchedule" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Secondary Rotation', $3, NOW(), NOW())"#,
+    )
+    .bind(other_sched_id)
+    .bind(project_id)
+    .bind(format!("secondary-{other_sched_id}"))
+    .execute(&pool)
+    .await?;
+    let mut user_groups = Vec::new();
+    for (group_id, schedules) in [
+        ("S0ONLY", vec![sched_id.clone()]),
+        ("S0BOTH", vec![sched_id.clone(), other_sched_id.to_string()]),
+    ] {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceUserGroup" ("_id", "version", "projectId", "workspaceType", "workspaceGroupId",
+                   "nextSyncAt", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Slack', $3, NOW() + INTERVAL '10 minutes', NOW(), NOW())"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(group_id)
+        .execute(&pool)
+        .await?;
+        for schedule in schedules {
+            sqlx::query(
+                r#"INSERT INTO "WorkspaceUserGroupOnCallDutyPolicySchedule" ("workspaceUserGroupId", "onCallDutyPolicyScheduleId")
+                   VALUES ($1, $2::uuid)"#,
+            )
+            .bind(id)
+            .bind(schedule)
+            .execute(&pool)
+            .await?;
+        }
+        user_groups.push(id);
+    }
+
     service
         .delete_by(
             table("OnCallDutyPolicySchedule")?,
             DeleteBy::new(obj(json!({ "_id": &sched_id })), props),
         )
         .await?;
+
+    let due: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "WorkspaceUserGroup" WHERE "_id" = ANY($1) AND "nextSyncAt" <= NOW()"#,
+    )
+    .bind(&user_groups)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(due, 2, "the user groups that followed the schedule are due");
 
     let tlog_end: Option<chrono::DateTime<Utc>> =
         sqlx::query_scalar(r#"SELECT "endsAt" FROM "OnCallDutyPolicyTimeLog" WHERE "_id" = $1"#)
