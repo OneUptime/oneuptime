@@ -9,6 +9,8 @@ use crate::receivers::{
 };
 use crate::wire::SyslogMessage;
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use ou_network_events::syslog::normalizer::normalize as normalize_syslog;
+use ou_network_events::syslog::vendor::SyslogParseInput;
 use ou_runtime::ShutdownSignal;
 use parking_lot::Mutex;
 use socket2::{SockRef, TcpKeepalive};
@@ -359,6 +361,36 @@ impl SyslogBuffer {
     }
 }
 
+/// What the receiver says, once a minute, of what its limit dropped, in Node's words.
+fn dropped_warning(dropped: u64, limit_per_minute: u32, kept_past_limit: u32) -> String {
+    let past = if kept_past_limit > 0 {
+        format!("; forwarded {kept_past_limit} past the limit because they are network events")
+    } else {
+        String::new()
+    };
+    format!(
+        "Syslog receiver dropped {dropped} messages in the last minute (rate limit: {limit_per_minute}/min){past}"
+    )
+}
+
+/// Whether a vendor parser reads the line as something that happened (`isNetworkEvent`). The
+/// parser split "tag: text" into the app name and the message; a vendor whose format starts at
+/// the tag reads them together again.
+fn is_network_event(msg: &SyslogMessage) -> bool {
+    let app_name = msg.app_name.as_deref().filter(|name| !name.is_empty());
+    let content = app_name.map(|name| format!("{name}: {}", msg.message));
+    normalize_syslog(
+        &SyslogParseInput {
+            message: &msg.message,
+            content: content.as_deref(),
+            hostname: msg.hostname.as_deref(),
+            app_name,
+        },
+        None,
+    )
+    .is_network_event()
+}
+
 /// Characters a buffered message counts against `MAX_BUFFERED_SYSLOG_CHARS`.
 fn char_cost(msg: &SyslogMessage) -> usize {
     msg.raw.as_deref().map_or(msg.message.len(), str::len)
@@ -429,12 +461,18 @@ impl SyslogReceiver {
             tracing::debug!("Syslog receiver skipped malformed message from {src}");
             return false;
         };
-        let admission = self.limiter.take();
+        // Past the limit the probe still forwards what it reads as a network event, on an
+        // allowance of the same size: the link that just went down is not shed as readily as
+        // the thousand connection lines a firewall logs beside it.
+        let admission = self.limiter.take_or_past_limit(|| is_network_event(&msg));
         if admission.dropped_last_minute > 0 {
             tracing::warn!(
-                "Syslog receiver dropped {} messages in the last minute (rate limit: {}/min)",
-                admission.dropped_last_minute,
-                self.limiter.limit_per_minute()
+                "{}",
+                dropped_warning(
+                    admission.dropped_last_minute,
+                    self.limiter.limit_per_minute(),
+                    admission.kept_past_limit_last_minute,
+                )
             );
         }
         if !admission.allowed {
@@ -1023,6 +1061,77 @@ mod tests {
             .collect();
         senders.sort();
         assert_eq!(senders, vec!["127.0.0.1", "::1", "::1"]);
+        Ok(())
+    }
+
+    #[test]
+    fn the_dropped_warning_says_what_passed_as_network_events_in_nodes_words() {
+        assert_eq!(
+            dropped_warning(12, 600, 0),
+            "Syslog receiver dropped 12 messages in the last minute (rate limit: 600/min)"
+        );
+        assert_eq!(
+            dropped_warning(12, 600, 3),
+            "Syslog receiver dropped 12 messages in the last minute (rate limit: 600/min); forwarded 3 past the limit because they are network events"
+        );
+    }
+
+    #[tokio::test]
+    async fn past_its_limit_the_receiver_still_forwards_network_events_as_many_again(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, received) =
+            spawn_ingest_collector(SYSLOG_ROUTE, "syslogMessages", StatusCode::OK).await?;
+        let receiver = SyslogReceiver::new(probe_client(&base_url)?, 2);
+        let limiter = Arc::clone(&receiver.limiter);
+        let udp = UdpSocket::bind("127.0.0.1:0").await?;
+        let address = udp.local_addr()?;
+        let tcp = TcpListener::bind("127.0.0.1:0").await?;
+        let shutdown = ShutdownController::new();
+        let sig = shutdown.subscribe();
+        let task = tokio::spawn(async move {
+            receiver
+                .run_udp_and_tcp(udp, tcp, Duration::from_millis(40), sig)
+                .await;
+        });
+
+        let sender = UdpSocket::bind("127.0.0.1:0").await?;
+        let link_down = |port: u8| {
+            format!("<187>Dec 11 22:00:01 core-sw-1 %LINK-3-UPDOWN: Interface Gi0/{port}, changed state to down")
+        };
+        for line in [
+            "<14>Dec 11 22:00:00 app-1 billing: invoice 1 sent".to_string(),
+            "<14>Dec 11 22:00:00 app-1 billing: invoice 2 sent".to_string(),
+            // The limit is spent: an ordinary line is dropped...
+            "<14>Dec 11 22:00:00 app-1 billing: invoice 3 sent".to_string(),
+            // ...and network events pass, as many again as the limit,
+            link_down(1),
+            link_down(2),
+            // and no more.
+            link_down(3),
+            "<14>Dec 11 22:00:00 app-1 billing: invoice 4 sent".to_string(),
+        ] {
+            sender.send_to(line.as_bytes(), address).await?;
+            // One at a time, so the receiver reads them in this order.
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        wait_until(&|| limiter.dropped_total() == 3 && received.lock().len() == 4).await?;
+        shutdown.trigger(&ou_runtime::StartupGate::new("OneUptime", "done"));
+        joined(task).await?;
+
+        let messages: Vec<String> = received
+            .lock()
+            .iter()
+            .map(|message| message["message"].as_str().unwrap_or("").to_string())
+            .collect();
+        assert_eq!(
+            messages,
+            vec![
+                "invoice 1 sent",
+                "invoice 2 sent",
+                "Interface Gi0/1, changed state to down",
+                "Interface Gi0/2, changed state to down",
+            ]
+        );
         Ok(())
     }
 

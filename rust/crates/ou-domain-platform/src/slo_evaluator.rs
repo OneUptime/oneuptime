@@ -37,18 +37,19 @@ use crate::dashboards_integrations::resolve_in_progress_maintenance_state_ids;
 use crate::slo::{
     calendar_month_window, compute_burn_rate, compute_counter_metric_sli, compute_error_budget,
     compute_event_sli, compute_histogram_metric_sli, compute_slo_policy_tier, compute_slo_status,
-    compute_time_sli, evaluate_deploy_gate, is_good_request_span, matches_metric_filter,
-    plan_request_counting, rolling_compliance_window, validate_metric_query_config,
-    CounterSeriesSample, HistogramBucket, TimeSliInput, SLO_REQUEST_STEP_MINUTES,
+    compute_time_sli, evaluate_deploy_gate, floor_to_request_step, matches_metric_filter,
+    plan_request_counting, rolling_compliance_window, settled_request_step_end,
+    validate_metric_query_config, CounterSeriesSample, HistogramBucket, TimeSliInput,
+    SLO_REQUEST_STEP_MINUTES,
 };
 use crate::slo_feed::{
-    deployment_gate_changed_feed_parts, deployment_gate_color, format_policy_tier_threshold,
-    is_unmeasured_status, js_round, policy_tier_changed_feed_parts, policy_tier_color,
-    post_slo_feed_item, read_policy_tier_threshold, slo_feed_chat_markdown, slo_markdown_link,
-    slo_status_color, status_changed_feed_parts, text, to_slo_feed_markdown, SloFeedDeploymentGate,
-    SloFeedPolicyTier, SloFeedRequestBudget, SloFeedStatusMeasurement, AT_RISK, BUDGET_EXHAUSTED,
-    BURN_RATE_ALERT_RAISED, BURN_RATE_ALERT_RESOLVED, BURN_RATE_INCIDENT_DECLARED,
-    BURN_RATE_INCIDENT_RESOLVED, ERROR_BUDGET_POLICY_ALERT_RAISED,
+    deployment_gate_changed_feed_parts, deployment_gate_color, format_js_number,
+    format_policy_tier_threshold, is_unmeasured_status, js_round, policy_tier_changed_feed_parts,
+    policy_tier_color, post_slo_feed_item, read_policy_tier_threshold, slo_feed_chat_markdown,
+    slo_markdown_link, slo_status_color, status_changed_feed_parts, text, to_slo_feed_markdown,
+    SloFeedDeploymentGate, SloFeedPolicyTier, SloFeedRequestBudget, SloFeedStatusMeasurement,
+    AT_RISK, BUDGET_EXHAUSTED, BURN_RATE_ALERT_RAISED, BURN_RATE_ALERT_RESOLVED,
+    BURN_RATE_INCIDENT_DECLARED, BURN_RATE_INCIDENT_RESOLVED, ERROR_BUDGET_POLICY_ALERT_RAISED,
     ERROR_BUDGET_POLICY_ALERT_RESOLVED, ERROR_BUDGET_POLICY_DEPLOYMENTS_ALLOWED,
     ERROR_BUDGET_POLICY_DEPLOYMENTS_FROZEN, ERROR_BUDGET_POLICY_INCIDENT_DECLARED,
     ERROR_BUDGET_POLICY_INCIDENT_RESOLVED, ERROR_BUDGET_POLICY_TIER_CHANGED, GREEN_500, HEALTHY,
@@ -62,6 +63,10 @@ use crate::slo_notifications::{
     error_budget_policy_changes, post_slo_policy_change, post_slo_status_change,
     send_slo_status_change_notification, DeploymentGateTransition, SloStatusChangeNotice,
 };
+use crate::slo_request_filter::{
+    normalize_slo_request_filter, parse_slo_request_filter, request_filter_statement,
+    SloRequestFilterTerm,
+};
 use crate::slo_templates::{
     burn_rate_description_template, SloBuiltInTemplates, SloRecordCopy, SloTemplateBurnRate,
     SloTemplateContext, SloTemplatePolicyTier, SloTemplateVariables,
@@ -74,19 +79,21 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::{
     format_clickhouse_datetime, format_clickhouse_datetime64, parse_datetime_value, to_array_text,
-    wire_value_to_f64, ChParamType, ClickHouseClient, QuerySettings, Statement,
+    wire_value_to_f64, ChParamType, ClickHouseClient, QuerySettings, Statement, StatementGenerator,
+    TimeoutOverflowMode,
 };
 use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
-use ou_model_hooks::{state_order, DashboardUrl};
+use ou_model_hooks::{js, state_order, DashboardUrl};
 use ou_monitor::probe_store::ACTIVE_SUBSCRIPTION_STATUSES;
 use ou_monitor::records::RecordKind;
-use ou_schema_ir::PgTableDescriptor;
+use ou_schema_ir::{find_ch_table, PgTableDescriptor};
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::owner_notifications::resolve_resource_owners;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
@@ -249,7 +256,7 @@ pub async fn evaluate_single_slo(
                   "deploymentsAllowed", "deploymentsFrozenAt", "statusChangeNotificationSentAt",
                   "latencyThresholdInMilliseconds"::float8 AS "latencyThresholdInMilliseconds",
                   "requestFilter", "lastAccumulatedBucketEndAt", "firstAccumulatedBucketStartAt",
-                  "isEnabled", "isArchived"
+                  "eventAccumulationFingerprint", "isEnabled", "isArchived"
            FROM "ServiceLevelObjective"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
@@ -345,9 +352,14 @@ pub async fn evaluate_single_slo(
         row.try_get("lastAccumulatedBucketEndAt").unwrap_or(None);
     let first_accumulated: Option<DateTime<Utc>> =
         row.try_get("firstAccumulatedBucketStartAt").unwrap_or(None);
+    // What the counts were counted for (`eventAccumulationFingerprint`).
+    let stored_fingerprint: Option<String> =
+        row.try_get("eventAccumulationFingerprint").unwrap_or(None);
 
     // The cadence first: an evaluation that fails below is not retried every tick.
     stamp_cadence(&deps.pool, slo_id, now).await?;
+    // The enabled burn rate rules: a request SLO counts back to their longest lookback.
+    let rules = load_enabled_burn_rate_rules(&deps.pool, slo_id).await?;
 
     // The SLO's labels, stamped as `oneuptime.label.*` on its metrics.
     let label_names = load_slo_label_names(&deps.pool, slo_id).await?;
@@ -480,6 +492,12 @@ pub async fn evaluate_single_slo(
         let metric_cfg: Option<SloMetricQueryConfig> = metric_cfg_val
             .clone()
             .and_then(|v| serde_json::from_value::<SloMetricQueryConfig>(v).ok());
+        // A request filter reads spans: a Metric SLO has none to read.
+        let filter = if is_metric {
+            Ok(Vec::new())
+        } else {
+            parse_slo_request_filter(request_filter.as_deref())
+        };
         let metric_error = if is_metric {
             match metric_cfg.as_ref() {
                 None => Some(
@@ -503,6 +521,12 @@ pub async fn evaluate_single_slo(
             Some(format!(
                 "This SLO's metric cannot be counted: {error} Fix it in Settings, What It Measures."
             ))
+        } else if let Err(error) = &filter {
+            // Counting every request while the SLO says it counts some would be a wrong SLI.
+            Some(format!(
+                "This SLO's request filter cannot be read: {} Fix it in Settings, What It Measures.",
+                error.message()
+            ))
         } else if sli_type == SliType::RequestLatency && latency_threshold_ms.is_none() {
             Some("This SLO has no latency threshold, so no request can be measured as fast enough. Set the latency threshold in its settings.".to_string())
         } else if !target_is_valid {
@@ -515,54 +539,72 @@ pub async fn evaluate_single_slo(
             guard.apply(MISCONFIGURED, &reason).await?;
             return Ok(summary);
         }
-        let new_acc = match (deps.clickhouse.as_ref(), metric_cfg.as_ref()) {
-            (Some(ch), Some(cfg)) if is_metric => {
-                accumulate_metric_buckets(
-                    ch,
-                    project_id,
-                    slo_id,
-                    cfg,
-                    window_start,
-                    first_accumulated,
-                    last_accumulated,
-                    now,
-                )
-                .await?
-            }
-            (Some(ch), _) if !is_metric => {
-                accumulate_request_buckets(
-                    ch,
-                    project_id,
-                    slo_id,
-                    &service_ids,
-                    sli_type,
-                    latency_threshold_ms,
-                    request_filter.as_deref(),
-                    window_start,
-                    first_accumulated,
-                    last_accumulated,
-                    now,
-                )
-                .await?
-            }
-            _ => last_accumulated,
+        let filter = filter.unwrap_or_default();
+        let counter = match metric_cfg.as_ref().filter(|_| is_metric) {
+            Some(config) => EventCounter::Metric(config),
+            None => EventCounter::Requests {
+                service_ids: &service_ids,
+                sli_type,
+                latency_threshold_ms,
+                filter: &filter,
+            },
         };
-        // What the counts now cover, at once: the next evaluation carries on from here
-        // whatever happens to this one.
-        if new_acc != last_accumulated {
-            sqlx::query(
-                r#"UPDATE "ServiceLevelObjective"
-                   SET "lastAccumulatedBucketEndAt" = $2
-                   WHERE "_id" = $1"#,
-            )
-            .bind(slo_id)
-            .bind(new_acc)
-            .execute(&deps.pool)
-            .await
-            .map_err(|err| format!("Failed to save what SLO {slo_id} has counted: {err}"))?;
-        }
+        // What the counts are counted for: another starts the counting again.
+        let fingerprint = event_accumulation_fingerprint(
+            &sli_type_raw,
+            &service_ids,
+            latency_threshold_ms,
+            request_filter.as_deref().filter(|_| !is_metric),
+            metric_cfg_val.as_ref().filter(|_| is_metric),
+        );
+        // The oldest time this evaluation needs counts for: the window's start, or the
+        // longest burn rate rule's lookback when that is older.
+        let longest_lookback = rules
+            .iter()
+            .map(|rule| i64::from(rule.long_window_minutes))
+            .fold(SLO_CURRENT_BURN_RATE_WINDOW_MINUTES, i64::max);
+        let needed_from =
+            window_start.min(settled_request_step_end(now) - Duration::minutes(longest_lookback));
+        let counted = match deps.clickhouse.as_ref() {
+            Some(ch) => {
+                let counted = measure_events(
+                    ch,
+                    project_id,
+                    slo_id,
+                    &counter,
+                    needed_from,
+                    first_accumulated,
+                    last_accumulated,
+                    stored_fingerprint.as_deref() == Some(fingerprint.as_str()),
+                    now,
+                )
+                .await?;
+                // What the counts now cover, at once and without hooks: they are kept
+                // already, so the next evaluation carries on from here whatever happens to
+                // this one.
+                sqlx::query(
+                    r#"UPDATE "ServiceLevelObjective"
+                       SET "firstAccumulatedBucketStartAt" = $2,
+                           "lastAccumulatedBucketEndAt" = $3,
+                           "eventAccumulationFingerprint" = $4
+                       WHERE "_id" = $1"#,
+                )
+                .bind(slo_id)
+                .bind(counted.first)
+                .bind(counted.last)
+                .bind(&fingerprint)
+                .execute(&deps.pool)
+                .await
+                .map_err(|err| format!("Failed to save what SLO {slo_id} has counted: {err}"))?;
+                Some(counted)
+            }
+            None => None,
+        };
+        // The steps of this counting only: what one before it counted, before its services
+        // or its filter changed, is not read (`getCountedWindowStart`).
+        let read_from = counted.map_or(window_start, |counted| window_start.max(counted.first));
         let buckets = if let Some(ch) = deps.clickhouse.as_ref() {
-            load_slo_event_buckets_from_ch(ch, project_id, slo_id, window_start, window_end).await?
+            load_slo_event_buckets_from_ch(ch, project_id, slo_id, read_from, window_end).await?
         } else {
             Vec::new()
         };
@@ -588,7 +630,9 @@ pub async fn evaluate_single_slo(
         let budget =
             compute_error_budget(Some(bad), ev_res.sli_percentage, total_f, target_percentage)
                 .map_err(|e| e.to_string())?;
-        let earliest_data = buckets.iter().map(|b| b.bucket_start).min();
+        let earliest_data = counted
+            .map(|counted| counted.first)
+            .or_else(|| buckets.iter().map(|b| b.bucket_start).min());
         MeasuredSli {
             sli_percentage: sli_pct,
             budget_remaining_pct: budget.budget_remaining_percentage,
@@ -893,7 +937,6 @@ pub async fn evaluate_single_slo(
         },
         now,
     };
-    let rules = load_enabled_burn_rate_rules(&deps.pool, slo_id).await?;
     for rule in &rules {
         match evaluate_burn_rate_rule(
             &record_ctx,
@@ -3145,277 +3188,475 @@ async fn load_slo_service_ids(pool: &PgPool, slo_id: Uuid) -> Result<Vec<String>
         .collect())
 }
 
+/// How long one count of a range may run (`SLO_REQUEST_COUNT_TIME_LIMIT_SECONDS`).
+const SLO_REQUEST_COUNT_TIME_LIMIT_SECONDS: u32 = 45;
+
+/// How long older pieces are counted in one evaluation, at most
+/// (`SLO_REQUEST_BACKFILL_TIME_BUDGET_MILLISECONDS`): the worker measures every SLO in turn,
+/// so a busy project's history is filled in over several evaluations rather than in one.
+const SLO_REQUEST_BACKFILL_TIME_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The good and total events of each 5-minute step of what was counted.
+type StepCounts = BTreeMap<DateTime<Utc>, (u64, u64)>;
+
+/// What an evaluation's counting covers now (`SloRequestMeasurement`): from its first counted
+/// step to the end of its last.
+#[derive(Debug, Clone, Copy)]
+struct CountedSteps {
+    first: DateTime<Utc>,
+    last: DateTime<Utc>,
+}
+
+/// What counts an event SLO's events over a range of steps.
+enum EventCounter<'a> {
+    /// A request SLO's entry spans of its services, those its filter keeps.
+    Requests {
+        service_ids: &'a [String],
+        sli_type: SliType,
+        latency_threshold_ms: Option<f64>,
+        filter: &'a [SloRequestFilterTerm],
+    },
+    /// A Metric SLO's metric.
+    Metric(&'a SloMetricQueryConfig),
+}
+
+/// What a request or metric SLO's counts are counted for (`SloRequestCounting.getFingerprint`):
+/// its SLI type, its services, a Request Latency SLO's threshold, its request filter when it
+/// has one, and a Metric SLO's metric; another starts the counting again. Written as Node's
+/// `JSON.stringify` writes the same object, key by key, so a fingerprint Node kept matches.
+pub fn event_accumulation_fingerprint(
+    sli_type: &str,
+    service_ids: &[String],
+    latency_threshold_ms: Option<f64>,
+    request_filter: Option<&str>,
+    metric_query_config: Option<&Value>,
+) -> String {
+    let mut service_ids: Vec<&str> = service_ids.iter().map(String::as_str).collect();
+    service_ids.sort_unstable();
+    service_ids.dedup();
+    let text = |value: &str| Value::String(value.to_string()).to_string();
+    let threshold = latency_threshold_ms
+        .filter(|threshold| {
+            sli_type == "Request Latency" && threshold.is_finite() && *threshold != 0.0
+        })
+        .map_or_else(|| "null".to_string(), format_js_number);
+    let mut json = format!(
+        r#"{{"version":1,"sliType":{},"serviceIds":[{}],"latencyThresholdInMilliseconds":{threshold}"#,
+        text(sli_type),
+        service_ids
+            .iter()
+            .copied()
+            .map(text)
+            .collect::<Vec<_>>()
+            .join(","),
+    );
+    if let Some(filter) = normalize_slo_request_filter(request_filter) {
+        json.push_str(&format!(r#","requestFilter":{}"#, text(filter)));
+    }
+    if sli_type == "Metric" {
+        if let Some(parts) = metric_query_config.and_then(metric_fingerprint_parts) {
+            json.push_str(&format!(r#","metric":{parts}"#));
+        }
+    }
+    json.push('}');
+    hex::encode(Sha256::digest(json.as_bytes()))
+}
+
+/// A Metric SLO's metric as its fingerprint reads it (`getSloMetricQueryFingerprintParts` of
+/// `normalizeSloMetricQueryConfig`), as JSON; `None` for a configuration that is no object.
+fn metric_fingerprint_parts(config: &Value) -> Option<String> {
+    let config = config.as_object()?;
+    let trimmed = |key: &str| {
+        config
+            .get(key)
+            .and_then(Value::as_str)
+            .map(js::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let text = |value: &str| Value::String(value.to_string()).to_string();
+    let kind = config
+        .get("kind")
+        .and_then(Value::as_str)
+        .filter(|kind| matches!(*kind, "Counter" | "Histogram"));
+    // `positiveNumberOrUndefined`: any finite number, despite its name.
+    let number = |key: &str| -> Option<f64> {
+        let number = match config.get(key)? {
+            Value::Number(number) => number.as_f64()?,
+            Value::String(text) if !text.is_empty() => js::string_to_number(text),
+            Value::Bool(flag) => f64::from(u8::from(*flag)),
+            _ => return None,
+        };
+        number.is_finite().then_some(number)
+    };
+    let or_null = |value: Option<String>| value.unwrap_or_else(|| "null".to_string());
+    let mut parts = format!(
+        r#"{{"metricName":{}"#,
+        text(trimmed("metricName").unwrap_or(""))
+    );
+    if let Some(kind) = kind {
+        parts.push_str(&format!(r#","kind":{}"#, text(kind)));
+    }
+    let good_filter = (kind == Some("Counter"))
+        .then(|| trimmed("goodFilter").map(text))
+        .flatten();
+    let good_at_or_under = (kind == Some("Histogram"))
+        .then(|| number("goodAtOrUnder").map(format_js_number))
+        .flatten();
+    parts.push_str(&format!(
+        r#","goodFilter":{},"goodAtOrUnder":{},"filter":{}}}"#,
+        or_null(good_filter),
+        or_null(good_at_or_under),
+        or_null(trimmed("filter").map(text)),
+    ));
+    Some(parts)
+}
+
+/// The start of every step of `[from, to)` (`listRequestStepStarts`).
+fn step_starts((from, to): (DateTime<Utc>, DateTime<Utc>)) -> Vec<DateTime<Utc>> {
+    let mut starts = Vec::new();
+    let mut at = floor_to_request_step(from);
+    while at < to {
+        starts.push(at);
+        at += Duration::minutes(SLO_REQUEST_STEP_MINUTES);
+    }
+    starts
+}
+
+/// A count ClickHouse answered, which may arrive as text; anything else is none (`toCount`).
+fn to_count(value: Option<&Value>) -> u64 {
+    let count = value
+        .and_then(|value| wire_value_to_f64(value, "count").ok())
+        .unwrap_or(0.0);
+    if count.is_finite() && count > 0.0 {
+        count.round() as u64
+    } else {
+        0
+    }
+}
+
+/// The good and total requests of every step of `range` (`buildCountStatement`, `countRange`):
+/// counted in ClickHouse from the entry spans of the SLO's services in the range, within their
+/// retention, that its filter keeps; bad when their status is Error (Request Success) or when
+/// they took longer than the threshold (Request Latency). A step without requests counts zero.
 #[allow(clippy::too_many_arguments)]
-async fn accumulate_request_buckets(
+async fn count_request_range(
     ch: &ClickHouseClient,
     project_id: Uuid,
-    slo_id: Uuid,
     service_ids: &[String],
     sli_type: SliType,
     latency_threshold_ms: Option<f64>,
-    request_filter: Option<&str>,
-    window_start: DateTime<Utc>,
-    first_accumulated: Option<DateTime<Utc>>,
-    last_accumulated: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
-) -> Result<Option<DateTime<Utc>>, String> {
-    let plan = plan_request_counting(now, window_start, first_accumulated, last_accumulated, true);
-    let mut chunks: Vec<(DateTime<Utc>, DateTime<Utc>)> = Vec::new();
-    if let Some(fwd) = plan.forward {
-        chunks.push(fwd);
+    filter: &[SloRequestFilterTerm],
+    range: (DateTime<Utc>, DateTime<Utc>),
+) -> Result<StepCounts, String> {
+    let mut counts: StepCounts = step_starts(range)
+        .into_iter()
+        .map(|step| (step, (0, 0)))
+        .collect();
+    if counts.is_empty() {
+        return Ok(counts);
     }
-    chunks.extend(plan.backfill);
-    if chunks.is_empty() {
-        return Ok(last_accumulated);
+    let span_table = find_ch_table("SpanItemV3").ok_or("The SpanItemV3 table is not known.")?;
+    let generator = StatementGenerator::new(span_table, ch.database());
+    let step_seconds = SLO_REQUEST_STEP_MINUTES * 60;
+    let mut stmt = Statement::from_sql(format!(
+        "SELECT intDiv(toUnixTimestamp(startTime), {step_seconds}) * {step_seconds} AS stepStart, count() AS totalCount, "
+    ));
+    if sli_type == SliType::RequestLatency {
+        let threshold_ns = js_round(latency_threshold_ms.unwrap_or(0.0) * 1_000_000.0);
+        stmt.push_sql("countIf(durationUnixNano > ");
+        stmt.push_param(ChParamType::Int64, format!("{}", threshold_ns as i64));
+        stmt.push_sql(") AS badCount");
+    } else {
+        // `statusCode = 2` reads an Unset span as good, as OpenTelemetry means it.
+        stmt.push_sql("countIf(statusCode = 2) AS badCount");
     }
-    let project_id_str = project_id.to_string();
-    let mut max_end = last_accumulated;
-    let mut history_points: Vec<(&'static str, DateTime<Utc>, f64)> = Vec::new();
-
-    for (chunk_start, chunk_end) in chunks {
-        let mut stmt = Statement::from_sql(
-            "SELECT toStartOfInterval(startTime, INTERVAL 5 MINUTE) AS bucketStart, \
-             statusCode, durationUnixNano, attributes \
-             FROM ",
-        );
-        stmt.push_identifier(ch.database());
-        stmt.push_sql(".SpanItemV3 WHERE projectId = ");
-        stmt.push_param(ChParamType::String, project_id_str.clone());
-        stmt.push_sql(" AND primaryEntityId IN ");
-        stmt.push_param(ChParamType::ArrayString, to_array_text(service_ids));
-        stmt.push_sql(" AND isEntrySpan = true AND startTime >= ");
-        stmt.push_param(
-            ChParamType::DateTime64,
-            format_clickhouse_datetime64(chunk_start),
-        );
-        stmt.push_sql(" AND startTime < ");
-        stmt.push_param(
-            ChParamType::DateTime64,
-            format_clickhouse_datetime64(chunk_end),
-        );
-        stmt.push_sql(" LIMIT 200000");
-
-        let rows = ch
-            .query_statement_json_values(&stmt, &QuerySettings::background())
-            .await
-            .map_err(|err| format!("Failed to query SpanItemV3 for SLO {slo_id}: {err}"))?;
-
-        let mut counts_by_bucket: BTreeMap<DateTime<Utc>, (u64, u64)> = BTreeMap::new();
-        for r in rows {
-            let Some(bucket) = r
-                .get("bucketStart")
-                .and_then(|v| parse_datetime_value(v).ok())
-            else {
-                continue;
-            };
-            let attrs = extract_ch_map(r.get("attributes"));
-            if let Some(filter) = request_filter.filter(|f| !f.trim().is_empty()) {
-                if !matches_metric_filter(&attrs, filter) {
-                    continue;
-                }
-            }
-            let status_code = r
-                .get("statusCode")
-                .and_then(|v| {
-                    v.as_i64()
-                        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-                })
-                .unwrap_or(0) as i32;
-            let duration_ns = r
-                .get("durationUnixNano")
-                .and_then(|v| {
-                    v.as_i64()
-                        .map(|n| n as f64)
-                        .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
-                })
-                .unwrap_or(0.0);
-            let duration_ms = duration_ns / 1_000_000.0;
-            let is_error = status_code == 2;
-            let good = is_good_request_span(
-                sli_type,
-                is_error,
-                duration_ms,
-                latency_threshold_ms.unwrap_or(f64::INFINITY),
-            );
-            let entry = counts_by_bucket.entry(bucket).or_insert((0, 0));
-            entry.1 += 1;
-            if good {
-                entry.0 += 1;
-            }
-        }
-
-        // Write settled 5-minute buckets to SloHistoryLocal
-        let mut cur = chunk_start;
-        while cur < chunk_end {
-            if let Some((good, total)) = counts_by_bucket.get(&cur) {
-                history_points.push(("good.count", cur, *good as f64));
-                history_points.push(("total.count", cur, *total as f64));
-            }
-            cur += Duration::minutes(SLO_REQUEST_STEP_MINUTES);
-        }
-        max_end = Some(match max_end {
-            Some(prev) => prev.max(chunk_end),
-            None => chunk_end,
-        });
+    stmt.push_sql(" FROM ");
+    stmt.push_identifier(ch.database());
+    stmt.push_sql(".SpanItemV3 WHERE projectId = ");
+    stmt.push_param(ChParamType::String, project_id.to_string());
+    stmt.push_sql(" AND startTime >= ");
+    stmt.push_param(
+        ChParamType::DateTime64,
+        format_clickhouse_datetime64(range.0),
+    );
+    stmt.push_sql(" AND startTime < ");
+    stmt.push_param(
+        ChParamType::DateTime64,
+        format_clickhouse_datetime64(range.1),
+    );
+    stmt.push_sql(" AND isEntrySpan = 1 AND primaryEntityId IN ");
+    stmt.push_param(ChParamType::ArrayString, to_array_text(service_ids));
+    stmt.push_sql(" AND retentionDate >= now()");
+    stmt.append(
+        &request_filter_statement(&generator, filter)
+            .map_err(|err| format!("The request filter could not be compiled: {err}"))?,
+    );
+    stmt.push_sql(" GROUP BY stepStart");
+    let settings = QuerySettings {
+        max_execution_time_secs: Some(SLO_REQUEST_COUNT_TIME_LIMIT_SECONDS),
+        timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),
+        bound_scan_memory: true,
+        ..QuerySettings::default()
+    };
+    let rows = ch
+        .query_statement_json_values(&stmt, &settings)
+        .await
+        .map_err(|err| format!("Failed to count the requests: {err}"))?;
+    for row in rows {
+        let step = row
+            .get("stepStart")
+            .and_then(|value| wire_value_to_f64(value, "stepStart").ok())
+            .and_then(|seconds| DateTime::<Utc>::from_timestamp(seconds as i64, 0));
+        // A span outside the range cannot be in it: a step is never invented.
+        let Some(entry) = step.and_then(|step| counts.get_mut(&step)) else {
+            continue;
+        };
+        let total = to_count(row.get("totalCount"));
+        let bad = to_count(row.get("badCount")).min(total);
+        *entry = (total - bad, total);
     }
-
-    if !history_points.is_empty() {
-        write_slo_history_points(ch, project_id, slo_id, &history_points, now).await?;
-    }
-    Ok(max_end)
+    Ok(counts)
 }
 
+/// The good and total events of every step of `range`, by `counter`.
+async fn count_event_range(
+    ch: &ClickHouseClient,
+    project_id: Uuid,
+    slo_id: Uuid,
+    counter: &EventCounter<'_>,
+    range: (DateTime<Utc>, DateTime<Utc>),
+) -> Result<StepCounts, String> {
+    match counter {
+        EventCounter::Requests {
+            service_ids,
+            sli_type,
+            latency_threshold_ms,
+            filter,
+        } => {
+            count_request_range(
+                ch,
+                project_id,
+                service_ids,
+                *sli_type,
+                *latency_threshold_ms,
+                filter,
+                range,
+            )
+            .await
+        }
+        EventCounter::Metric(config) => {
+            count_metric_range(ch, project_id, slo_id, config, range).await
+        }
+    }
+}
+
+/// One evaluation's counting, start to finish (`SloRequestCounting.measure`): the plan, the
+/// newest steps counted - a failure is the evaluation's, measured again on its next cadence
+/// with its cursors where they were - then older pieces while time allows, a failure of
+/// which only stops them, and the counts kept in `SloHistory`, zeros included, so a step
+/// counted again replaces what was there.
 #[allow(clippy::too_many_arguments)]
-async fn accumulate_metric_buckets(
+async fn measure_events(
+    ch: &ClickHouseClient,
+    project_id: Uuid,
+    slo_id: Uuid,
+    counter: &EventCounter<'_>,
+    needed_from: DateTime<Utc>,
+    stored_first: Option<DateTime<Utc>>,
+    stored_last: Option<DateTime<Utc>>,
+    is_same_counting: bool,
+    now: DateTime<Utc>,
+) -> Result<CountedSteps, String> {
+    let plan = plan_request_counting(
+        now,
+        needed_from,
+        stored_first,
+        stored_last,
+        is_same_counting,
+    );
+    let mut counted = StepCounts::new();
+    if let Some(forward) = plan.forward {
+        counted.extend(count_event_range(ch, project_id, slo_id, counter, forward).await?);
+    }
+    let mut first = plan.first_accumulated_bucket_start_at;
+    let backfill_started = std::time::Instant::now();
+    for piece in plan.backfill {
+        if backfill_started.elapsed() >= SLO_REQUEST_BACKFILL_TIME_BUDGET {
+            break;
+        }
+        match count_event_range(ch, project_id, slo_id, counter, piece).await {
+            Ok(counts) => {
+                counted.extend(counts);
+                first = piece.0;
+            }
+            Err(err) => {
+                tracing::error!(
+                    slo_id = %slo_id,
+                    project_id = %project_id,
+                    "SloRequestCounting - Could not count the requests of SLO {slo_id} from {} to {}; the next evaluation counts them: {err}",
+                    piece.0.to_rfc3339(),
+                    piece.1.to_rfc3339()
+                );
+                break;
+            }
+        }
+    }
+    if !counted.is_empty() {
+        let points: Vec<(&str, DateTime<Utc>, f64)> = counted
+            .iter()
+            .flat_map(|(step, (good, total))| {
+                [
+                    ("good.count", *step, *good as f64),
+                    ("total.count", *step, *total as f64),
+                ]
+            })
+            .collect();
+        write_slo_history_points(ch, project_id, slo_id, &points, now).await?;
+    }
+    Ok(CountedSteps {
+        first,
+        last: plan.last_accumulated_bucket_end_at,
+    })
+}
+
+/// A Metric SLO's good and total events of every step of `range`, a step without points
+/// counting zero: from its metric's points read into memory - at most 200,000 of them, and of
+/// every service of the project - rather than their increases counted in ClickHouse for its
+/// services, as Node's `SloMetricCounting` counted them.
+async fn count_metric_range(
     ch: &ClickHouseClient,
     project_id: Uuid,
     slo_id: Uuid,
     cfg: &SloMetricQueryConfig,
-    window_start: DateTime<Utc>,
-    first_accumulated: Option<DateTime<Utc>>,
-    last_accumulated: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
-) -> Result<Option<DateTime<Utc>>, String> {
-    let plan = plan_request_counting(now, window_start, first_accumulated, last_accumulated, true);
-    let mut chunks: Vec<(DateTime<Utc>, DateTime<Utc>)> = Vec::new();
-    if let Some(fwd) = plan.forward {
-        chunks.push(fwd);
-    }
-    chunks.extend(plan.backfill);
-    if chunks.is_empty() {
-        return Ok(last_accumulated);
+    (chunk_start, chunk_end): (DateTime<Utc>, DateTime<Utc>),
+) -> Result<StepCounts, String> {
+    let mut counts: StepCounts = step_starts((chunk_start, chunk_end))
+        .into_iter()
+        .map(|step| (step, (0, 0)))
+        .collect();
+    if counts.is_empty() {
+        return Ok(counts);
     }
     let project_id_str = project_id.to_string();
-    let mut max_end = last_accumulated;
-    let mut history_points: Vec<(&'static str, DateTime<Utc>, f64)> = Vec::new();
-
-    for (chunk_start, chunk_end) in chunks {
-        let mut stmt = Statement::from_sql(
-            "SELECT toStartOfInterval(time, INTERVAL 5 MINUTE) AS bucketStart, \
+    let mut stmt = Statement::from_sql(
+        "SELECT toStartOfInterval(time, INTERVAL 5 MINUTE) AS bucketStart, \
              name, value, count, bucketCounts, explicitBounds, attributes \
              FROM ",
-        );
-        stmt.push_identifier(ch.database());
-        stmt.push_sql(".MetricItemV3 WHERE projectId = ");
-        stmt.push_param(ChParamType::String, project_id_str.clone());
-        stmt.push_sql(" AND name = ");
-        stmt.push_param(ChParamType::String, cfg.metric_name.clone());
-        stmt.push_sql(" AND time >= ");
-        stmt.push_param(
-            ChParamType::DateTime64,
-            format_clickhouse_datetime64(chunk_start),
-        );
-        stmt.push_sql(" AND time < ");
-        stmt.push_param(
-            ChParamType::DateTime64,
-            format_clickhouse_datetime64(chunk_end),
-        );
-        stmt.push_sql(" LIMIT 200000");
+    );
+    stmt.push_identifier(ch.database());
+    stmt.push_sql(".MetricItemV3 WHERE projectId = ");
+    stmt.push_param(ChParamType::String, project_id_str.clone());
+    stmt.push_sql(" AND name = ");
+    stmt.push_param(ChParamType::String, cfg.metric_name.clone());
+    stmt.push_sql(" AND time >= ");
+    stmt.push_param(
+        ChParamType::DateTime64,
+        format_clickhouse_datetime64(chunk_start),
+    );
+    stmt.push_sql(" AND time < ");
+    stmt.push_param(
+        ChParamType::DateTime64,
+        format_clickhouse_datetime64(chunk_end),
+    );
+    stmt.push_sql(" LIMIT 200000");
 
-        let rows = ch
-            .query_statement_json_values(&stmt, &QuerySettings::background())
-            .await
-            .map_err(|err| format!("Failed to query MetricItemV3 for SLO {slo_id}: {err}"))?;
+    let rows = ch
+        .query_statement_json_values(&stmt, &QuerySettings::background())
+        .await
+        .map_err(|err| format!("Failed to query MetricItemV3 for SLO {slo_id}: {err}"))?;
 
-        let mut counter_by_bucket: BTreeMap<DateTime<Utc>, Vec<CounterSeriesSample>> =
-            BTreeMap::new();
-        let mut hist_by_bucket: BTreeMap<DateTime<Utc>, Vec<HistogramBucket>> = BTreeMap::new();
+    let mut counter_by_bucket: BTreeMap<DateTime<Utc>, Vec<CounterSeriesSample>> = BTreeMap::new();
+    let mut hist_by_bucket: BTreeMap<DateTime<Utc>, Vec<HistogramBucket>> = BTreeMap::new();
 
-        for r in rows {
-            let Some(bucket) = r
-                .get("bucketStart")
-                .and_then(|v| parse_datetime_value(v).ok())
-            else {
-                continue;
-            };
-            let attrs = extract_ch_map(r.get("attributes"));
-
-            match cfg.kind {
-                SloMetricKind::Counter => {
-                    let v = r
-                        .get("value")
-                        .and_then(|val| wire_value_to_f64(val, "value").ok())
-                        .or_else(|| {
-                            r.get("count")
-                                .and_then(|val| wire_value_to_f64(val, "count").ok())
-                        })
-                        .unwrap_or(0.0);
-                    if v <= 0.0 {
-                        continue;
-                    }
-                    counter_by_bucket
-                        .entry(bucket)
-                        .or_default()
-                        .push(CounterSeriesSample {
-                            attributes: attrs,
-                            delta: v.round() as u64,
-                        });
-                }
-                SloMetricKind::Histogram => {
-                    if let Some(ref f) = cfg.filter {
-                        if !f.trim().is_empty() && !matches_metric_filter(&attrs, f) {
-                            continue;
-                        }
-                    }
-                    let bounds: Vec<f64> = r
-                        .get("explicitBounds")
-                        .and_then(Value::as_array)
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|x| wire_value_to_f64(x, "bound").ok())
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let bcounts: Vec<u64> = r
-                        .get("bucketCounts")
-                        .and_then(Value::as_array)
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|x| {
-                                    wire_value_to_f64(x, "bucketCount")
-                                        .ok()
-                                        .map(|v| v.max(0.0).round() as u64)
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let entry = hist_by_bucket.entry(bucket).or_default();
-                    for (idx, count) in bcounts.into_iter().enumerate() {
-                        let le = bounds.get(idx).copied().unwrap_or(f64::INFINITY);
-                        entry.push(HistogramBucket { le, count });
-                    }
-                }
-            }
-        }
+    for r in rows {
+        let Some(bucket) = r
+            .get("bucketStart")
+            .and_then(|v| parse_datetime_value(v).ok())
+        else {
+            continue;
+        };
+        let attrs = extract_ch_map(r.get("attributes"));
 
         match cfg.kind {
             SloMetricKind::Counter => {
-                for (bucket, samples) in counter_by_bucket {
-                    if let Ok(res) = compute_counter_metric_sli(cfg, &samples) {
-                        history_points.push(("good.count", bucket, res.good_count as f64));
-                        history_points.push(("total.count", bucket, res.total_count as f64));
-                    }
+                let v = r
+                    .get("value")
+                    .and_then(|val| wire_value_to_f64(val, "value").ok())
+                    .or_else(|| {
+                        r.get("count")
+                            .and_then(|val| wire_value_to_f64(val, "count").ok())
+                    })
+                    .unwrap_or(0.0);
+                if v <= 0.0 {
+                    continue;
                 }
+                counter_by_bucket
+                    .entry(bucket)
+                    .or_default()
+                    .push(CounterSeriesSample {
+                        attributes: attrs,
+                        delta: v.round() as u64,
+                    });
             }
             SloMetricKind::Histogram => {
-                for (bucket, buckets) in hist_by_bucket {
-                    if let Ok(res) = compute_histogram_metric_sli(cfg, &buckets) {
-                        history_points.push(("good.count", bucket, res.good_count as f64));
-                        history_points.push(("total.count", bucket, res.total_count as f64));
+                if let Some(ref f) = cfg.filter {
+                    if !f.trim().is_empty() && !matches_metric_filter(&attrs, f) {
+                        continue;
                     }
+                }
+                let bounds: Vec<f64> = r
+                    .get("explicitBounds")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| wire_value_to_f64(x, "bound").ok())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let bcounts: Vec<u64> = r
+                    .get("bucketCounts")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| {
+                                wire_value_to_f64(x, "bucketCount")
+                                    .ok()
+                                    .map(|v| v.max(0.0).round() as u64)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let entry = hist_by_bucket.entry(bucket).or_default();
+                for (idx, count) in bcounts.into_iter().enumerate() {
+                    let le = bounds.get(idx).copied().unwrap_or(f64::INFINITY);
+                    entry.push(HistogramBucket { le, count });
                 }
             }
         }
-        max_end = Some(match max_end {
-            Some(prev) => prev.max(chunk_end),
-            None => chunk_end,
-        });
     }
 
-    if !history_points.is_empty() {
-        write_slo_history_points(ch, project_id, slo_id, &history_points, now).await?;
+    let mut count = |bucket: DateTime<Utc>, good: u64, total: u64| {
+        if let Some(entry) = counts.get_mut(&bucket) {
+            *entry = (good, total);
+        }
+    };
+    match cfg.kind {
+        SloMetricKind::Counter => {
+            for (bucket, samples) in counter_by_bucket {
+                if let Ok(res) = compute_counter_metric_sli(cfg, &samples) {
+                    count(bucket, res.good_count, res.total_count);
+                }
+            }
+        }
+        SloMetricKind::Histogram => {
+            for (bucket, buckets) in hist_by_bucket {
+                if let Ok(res) = compute_histogram_metric_sli(cfg, &buckets) {
+                    count(bucket, res.good_count, res.total_count);
+                }
+            }
+        }
     }
-    Ok(max_end)
+    Ok(counts)
 }
 
 async fn load_slo_event_buckets_from_ch(
@@ -3449,7 +3690,7 @@ async fn load_slo_event_buckets_from_ch(
         .await
         .map_err(|err| format!("Failed to read SloHistory buckets: {err}"))?;
 
-    let mut by_bucket: BTreeMap<DateTime<Utc>, (u64, u64)> = BTreeMap::new();
+    let mut by_bucket: BTreeMap<DateTime<Utc>, (Option<u64>, Option<u64>)> = BTreeMap::new();
     for r in rows {
         let Some(bucket) = r
             .get("bucketStart")
@@ -3464,20 +3705,25 @@ async fn load_slo_event_buckets_from_ch(
             .unwrap_or(0.0)
             .max(0.0)
             .round() as u64;
-        let entry = by_bucket.entry(bucket).or_insert((0, 0));
+        let entry = by_bucket.entry(bucket).or_insert((None, None));
         match metric {
-            "good.count" => entry.0 = val,
-            "total.count" => entry.1 = val,
+            "good.count" => entry.0 = Some(val),
+            "total.count" => entry.1 = Some(val),
             _ => {}
         }
     }
+    // A step missing one of its two rows is left out, rather than read as all good or all
+    // bad (`appendCountedSteps`).
     Ok(by_bucket
         .into_iter()
-        .map(|(bucket_start, (good_count, total_count))| SloEventBucket {
-            bucket_start,
-            good_count,
-            total_count,
-            service_version: None,
+        .filter_map(|(bucket_start, counts)| match counts {
+            (Some(good_count), Some(total_count)) => Some(SloEventBucket {
+                bucket_start,
+                good_count,
+                total_count,
+                service_version: None,
+            }),
+            _ => None,
         })
         .collect())
 }
@@ -3762,5 +4008,89 @@ impl DomainJobExecutor for SloEvaluateExecutor {
                 summary.misconfigured
             ),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SERVICE: &str = "a0000000-0000-4000-8000-000000000001";
+
+    /// Each expected value is Node's own: `crypto.createHash("sha256")` of `JSON.stringify` of
+    /// the object `SloRequestCounting.getFingerprint` builds, so a fingerprint Node kept on an
+    /// SLO still matches and its counts are not counted again.
+    #[test]
+    fn the_counting_fingerprint_is_the_one_node_kept() {
+        let services = [SERVICE.to_string()];
+        let success =
+            event_accumulation_fingerprint("Request Success", &services, None, None, None);
+        assert_eq!(
+            success,
+            "6b8de2351b9bed38a70c9dc875e13ed31c1876de5565b403fa90b5edd789f26c"
+        );
+        // A Request Success SLO's threshold plays no part, nor does a blank filter.
+        assert_eq!(
+            event_accumulation_fingerprint(
+                "Request Success",
+                &services,
+                Some(250.0),
+                Some("  "),
+                None
+            ),
+            success
+        );
+        assert_eq!(
+            event_accumulation_fingerprint(
+                "Request Latency",
+                &[
+                    SERVICE.to_string(),
+                    "0b6b2c8e-1b38-4c5e-9b1a-6f1b2a3c4d5e".to_string(),
+                    SERVICE.to_string(),
+                ],
+                Some(250.0),
+                Some("  @http.route:/checkout* name:\"POST /checkout\" "),
+                None,
+            ),
+            "8b02e277697ceea43846b2086f8ec4fc5597ea46f24188ae81ecaf081b046d0d"
+        );
+        let histogram = json!({
+            "metricName": " http.server.request.duration ",
+            "kind": "Histogram",
+            "goodAtOrUnder": "0.5",
+            "goodFilter": "a counter's only",
+        });
+        assert_eq!(
+            event_accumulation_fingerprint("Metric", &services, None, None, Some(&histogram)),
+            "793d2528e773145b299aa5faa73148a4ee996cef28ede8b1792c99314b10d946"
+        );
+        let no_kind = json!({ "filter": " @k:v " });
+        assert_eq!(
+            event_accumulation_fingerprint("Metric", &services, None, None, Some(&no_kind)),
+            "44aa881114ec754cad6b71fa4c4067da9927396edba17e5cb1df30f10e09c1d2"
+        );
+    }
+
+    #[test]
+    fn a_range_is_its_five_minute_steps() -> Result<(), &'static str> {
+        let at = |minutes: i64| {
+            DateTime::<Utc>::from_timestamp(1_700_000_100 + minutes * 60, 0).ok_or("a time")
+        };
+        assert_eq!(
+            step_starts((at(0)?, at(15)?)),
+            vec![at(0)?, at(5)?, at(10)?]
+        );
+        assert_eq!(step_starts((at(2)?, at(7)?)), vec![at(0)?, at(5)?]);
+        assert!(step_starts((at(5)?, at(5)?)).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_count_clickhouse_answers_is_read_as_node_reads_it() {
+        assert_eq!(to_count(Some(&json!("12"))), 12);
+        assert_eq!(to_count(Some(&json!(7))), 7);
+        assert_eq!(to_count(Some(&json!(-3))), 0);
+        assert_eq!(to_count(Some(&json!("none"))), 0);
+        assert_eq!(to_count(None), 0);
     }
 }

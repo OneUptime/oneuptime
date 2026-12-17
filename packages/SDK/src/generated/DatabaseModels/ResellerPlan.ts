@@ -3,7 +3,7 @@
 import type { DatabaseModelDescriptor, PermissionList } from "../../runtime/Descriptor";
 
 /**
- * Reseller Plan: a record of the Postgres table `Reseller Plan`, with the API at `/api/reseller-plan`.
+ * Reseller Plan: a record of the Postgres table `ResellerPlan`, with the API at `/api/reseller-plan`.
  *
  * Every field is optional: a read returns the fields it selected, and a write sends the
  * fields it sets. A field that can hold null says so. A column no permission may set, read
@@ -49,7 +49,7 @@ const TABLE_READ: PermissionList = ["ProjectOwner"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 
-/** How the `Reseller Plan` table is stored, read and written. */
+/** How the `ResellerPlan` table is stored, read and written. */
 export const ResellerPlanDescriptor: DatabaseModelDescriptor<
   ResellerPlan,
   ResellerPlanColumn,
@@ -57,7 +57,7 @@ export const ResellerPlanDescriptor: DatabaseModelDescriptor<
 > = {
   kind: "Database",
   className: "ResellerPlan",
-  tableName: "Reseller Plan",
+  tableName: "ResellerPlan",
   singularName: "Reseller Plan",
   pluralName: "Reseller Plans",
   crudApiPath: "/reseller-plan",

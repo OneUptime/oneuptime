@@ -30,6 +30,7 @@ pub mod service_resolution;
 pub mod span_repair;
 pub mod special_logs;
 pub mod stack_trace_parser;
+pub mod team_label_budget;
 pub mod telemetry_config;
 pub mod ttl_cache;
 pub mod validation;
@@ -114,10 +115,11 @@ pub use otlp_codec::{
     TABLE_SECURITY_USER_VAULT_V1, TABLE_SPAN_V3,
 };
 pub use otlp_grpc::{
-    decode_grpc_frame, encode_grpc_frame, handle_grpc_request, map_auth_refusal_to_grpc,
-    signal_for_grpc_path, spawn_otlp_grpc_server, OtlpGrpcServerHandle, DEFAULT_OTLP_GRPC_PORT,
-    GRPC_PATH_LOGS, GRPC_PATH_METRICS, GRPC_PATH_PROFILES, GRPC_PATH_TRACES,
-    GRPC_STATUS_INVALID_ARGUMENT, GRPC_STATUS_OK, GRPC_STATUS_PERMISSION_DENIED,
+    decode_grpc_frame, encode_grpc_frame, grpc_max_concurrent_streams, handle_grpc_request,
+    map_auth_refusal_to_grpc, signal_for_grpc_path, spawn_otlp_grpc_server,
+    spawn_otlp_grpc_server_with_streams, OtlpGrpcServerHandle, DEFAULT_GRPC_MAX_CONCURRENT_STREAMS,
+    DEFAULT_OTLP_GRPC_PORT, GRPC_PATH_LOGS, GRPC_PATH_METRICS, GRPC_PATH_PROFILES,
+    GRPC_PATH_TRACES, GRPC_STATUS_INVALID_ARGUMENT, GRPC_STATUS_OK, GRPC_STATUS_PERMISSION_DENIED,
     GRPC_STATUS_RESOURCE_EXHAUSTED, GRPC_STATUS_UNAUTHENTICATED, GRPC_STATUS_UNAVAILABLE,
     GRPC_STATUS_UNIMPLEMENTED, MAX_GRPC_MESSAGE_BYTES,
 };

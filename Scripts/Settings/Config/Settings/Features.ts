@@ -401,7 +401,6 @@ const FeaturesSettings: SettingGroupDefinition = {
       defaultValue: "1000",
       min: 0,
       isMinExcluded: true,
-      isAnyNumberForm: true,
       helm: "sourceMaps.maxMapsPerRelease",
       template: {
         value: "1000",
@@ -415,9 +414,9 @@ const FeaturesSettings: SettingGroupDefinition = {
           "hundreds. It is a storage-shape limit only: resolution is bounded by",
           "SOURCE_MAP_MAX_BYTES_PER_RESOLVE, so anything that fits the ceiling resolves.",
           "",
-          "The two request-shaped limits can only be LOWERED. The multipart body is",
-          "parsed before authentication, so the shared 50-file / 50 MiB ceilings are",
-          "what an unauthenticated caller is held to; values above them are narrowed.",
+          "The two request-shaped limits can only be LOWERED: values above the shared",
+          "50-file / 50 MiB ceilings of a multipart upload are narrowed to them. The",
+          "file limit holds dSYM uploads too.",
         ],
       },
     },
@@ -427,7 +426,6 @@ const FeaturesSettings: SettingGroupDefinition = {
       defaultValue: "50",
       min: 0,
       isMinExcluded: true,
-      isAnyNumberForm: true,
       helm: "sourceMaps.maxFilesPerRequest",
       template: {
         value: "50",
@@ -439,7 +437,6 @@ const FeaturesSettings: SettingGroupDefinition = {
       defaultValue: "52428800",
       min: 0,
       isMinExcluded: true,
-      isAnyNumberForm: true,
       helm: "sourceMaps.maxFileSizeBytes",
       template: {
         value: "52428800",
