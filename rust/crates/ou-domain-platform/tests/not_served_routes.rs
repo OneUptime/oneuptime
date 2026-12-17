@@ -1242,30 +1242,6 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
     Ok(())
 }
 
-/// `ScheduledMaintenanceAPI`'s and `ScheduledMaintenanceExternalCalendarAPI`'s routes.
-#[tokio::test]
-async fn the_maintenance_routes_refuse_as_node_then_as_not_served() -> TestResult {
-    let (state, _) = common::platform();
-    let router = common::router(state);
-    let who = callers();
-
-    let routes = vec![Route::post(format!(
-        "/api/scheduled-maintenance-external-calendar/{}/read-now",
-        Uuid::new_v4()
-    ))
-    .answers(
-        not_served("Reading an external calendar now is not served by this OneUptime server yet."),
-        credentials_required(),
-        not_served("Reading an external calendar now is not served by this OneUptime server yet."),
-        not_served("Reading an external calendar now is not served by this OneUptime server yet."),
-    )];
-    assert_routes(&router, &who, &routes).await?;
-
-    // (`/api/scheduled-maintenance/generate-note-from-ai/:id` is served by
-    // `ou-domain-incidents`, with the other "Generate with AI" routes.)
-    Ok(())
-}
-
 /// `WorkspaceNotificationRuleAPI`'s and `WorkspaceNotificationSummaryAPI`'s
 /// test sends and `WorkspaceAskToConnectAPI`'s ask. `WorkspaceUserGroupAPI`
 /// is served (`tests/workspace_user_group_routes.rs`).

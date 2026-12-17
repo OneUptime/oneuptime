@@ -469,11 +469,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Told probe owners, or else project owners, about custom probes a major release behind; the job here only counted probes.",
     ),
     partial(
-        "ScheduledMaintenance:RefreshExternalCalendars",
-        14514,
-        "Stores each calendar event once; Node expanded repeating events and exceptions from 90 days back to 365 ahead, keeping the 2000 nearest now.",
-    ),
-    partial(
         "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
         14513,
         "Reminds the owners and the event's channels; moving a reminder on starts none of the workflows that watch it.",

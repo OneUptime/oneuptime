@@ -2815,6 +2815,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-ical"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "ou-tz",
+]
+
+[[package]]
 name = "ou-ingest"
 version = "18.8.0"
 dependencies = [
@@ -3479,6 +3487,7 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-i18n",
+ "ou-ical",
  "ou-jobs",
  "ou-kubernetes",
  "ou-log-redaction",

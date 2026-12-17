@@ -363,13 +363,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Reading an external calendar now is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/scheduled-maintenance-external-calendar/:id/read-now",
-        ],
-        issue: 14518,
-    },
-    NotPortedRoute {
         answer: "Reading an incident's security cases is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/incident-security",

@@ -39,6 +39,7 @@ use ou_security::{
     PublicDashboardRateLimitConfig, RateLimitStore,
 };
 use ou_wire::ExceptionCode;
+use ou_workers::external_calendars::{ExternalCalendarReader, LinkAccess, LinkSecrets};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -4270,6 +4271,9 @@ pub struct PlatformDomainState {
     /// composed it; those routes then refuse as they did before they were
     /// served.
     pub hooked_service: Option<Arc<PgService>>,
+    /// Reads a calendar drawn on the maintenance calendar at once (Read now on Calendar
+    /// Settings), as the scheduled reads do; `None` without a PostgreSQL database.
+    pub external_calendar_reader: Option<ExternalCalendarReader>,
     /// What runs and tests the project's connections to security products; `None` where no server
     /// composed it, whose routes then refuse.
     pub security_connections: Option<Arc<SecurityConnections>>,
@@ -4353,6 +4357,7 @@ impl PlatformDomainState {
             workspace_cache: Arc::clone(&workspace_cache) as Arc<dyn CacheBackend>,
             workspace_lock_cache: workspace_cache,
             hooked_service: None,
+            external_calendar_reader: None,
             security_connections: None,
             receiving_coverage,
             import_query_converter: None,
@@ -4397,6 +4402,14 @@ impl PlatformDomainState {
             &host,
         ));
         let mail_service = notifier.mail_service();
+        let external_calendar_reader = store.pg_pool().map(|pool| {
+            let secrets = LinkSecrets {
+                current: config.encryption_secret.clone(),
+                previous: config.previous_encryption_secret.clone(),
+            };
+            let access = LinkAccess::from_env(env, is_billing_enabled);
+            ExternalCalendarReader::new(pool.clone(), secrets, access)
+        });
         let mut state = Self::with_components(
             config,
             store.clone(),
@@ -4407,6 +4420,7 @@ impl PlatformDomainState {
         .with_rate_limits(rate_limits, env)
         .with_subscriber_notifier(notifier);
         state.mail_service = mail_service;
+        state.external_calendar_reader = external_calendar_reader;
         state.oauth_states_in_valkey = oauth_states.as_valkey().is_some();
         state.oauth_state_cache = oauth_states;
         let ModelEventEmitters {
@@ -4472,6 +4486,12 @@ impl PlatformDomainState {
     /// every table's hooks.
     pub fn with_hooked_service(mut self, service: Arc<PgService>) -> Self {
         self.hooked_service = Some(service);
+        self
+    }
+
+    /// Reads calendars now through `reader` (a test's, whose server is on this machine).
+    pub fn with_external_calendar_reader(mut self, reader: ExternalCalendarReader) -> Self {
+        self.external_calendar_reader = Some(reader);
         self
     }
 
