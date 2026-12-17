@@ -94,7 +94,16 @@ async fn read(
 ) -> Result<BTreeSet<String>, Box<dyn std::error::Error>> {
     let select = object(json!({ column: true }));
     let found = service
-        .find_by(table(name)?, Map::new(), Some(&select), None, 0, 100, props, false)
+        .find_by(
+            table(name)?,
+            Map::new(),
+            Some(&select),
+            None,
+            0,
+            100,
+            props,
+            false,
+        )
         .await?;
     Ok(found
         .rows
@@ -132,7 +141,11 @@ async fn a_permission_limited_to_labels_reads_the_columns_of_what_carries_none()
         ("IncidentState", "name", "Identified"),
         ("IncidentSeverity", "name", "Critical"),
         // Read by the incident it is on, whose label it is.
-        ("IncidentInternalNote", "note", "Rolled back the payments deploy"),
+        (
+            "IncidentInternalNote",
+            "note",
+            "Rolled back the payments deploy",
+        ),
         ("Incident", "title", "Checkout is down"),
     ] {
         assert_eq!(
@@ -157,9 +170,8 @@ async fn a_permission_scoped_to_owned_reads_every_runner_and_the_keys_of_its_own
         format!("INSERT INTO \"IncidentState\" (_id, version, \"projectId\", name, slug, color, \"order\") VALUES ('{STATE}', 1, '{PROJECT}', 'Identified', 'identified', '#ff0000', 1)"),
     ])
     .await?;
-    let owned = |permission: &str| {
-        UserPermission::allow(permission).with_scope(PermissionScope::Owned)
-    };
+    let owned =
+        |permission: &str| UserPermission::allow(permission).with_scope(PermissionScope::Owned);
     let admin = caller(vec![owned("RunbookAdmin"), owned("ProjectMember")]);
     assert_eq!(
         read(&service, "Runner", "name", &admin).await?,
@@ -211,7 +223,13 @@ async fn an_exception_is_reached_by_the_labels_of_what_sent_it() -> TestResult {
         of_payments
     );
     let counted = service
-        .count_by(table("TelemetryException")?, Map::new(), None, &member, false)
+        .count_by(
+            table("TelemetryException")?,
+            Map::new(),
+            None,
+            &member,
+            false,
+        )
         .await?;
     assert_eq!(counted.count, 2, "a count is of what the list reads");
 
@@ -222,7 +240,12 @@ async fn an_exception_is_reached_by_the_labels_of_what_sent_it() -> TestResult {
     ]);
     assert_eq!(
         read(&service, "TelemetryException", "message", &kept_out).await?,
-        texts(&["Card declined", "Till is offline", "Index missing", "Sent by nobody"])
+        texts(&[
+            "Card declined",
+            "Till is offline",
+            "Index missing",
+            "Sent by nobody"
+        ])
     );
 
     // A change reaches what its own permission reaches, of what is read.
@@ -230,11 +253,7 @@ async fn an_exception_is_reached_by_the_labels_of_what_sent_it() -> TestResult {
         UserPermission::allow("Viewer"),
         UserPermission::allow("EditTelemetryException").with_labels([PAYMENTS]),
     ]);
-    let resolve = UpdateBy::new(
-        Map::new(),
-        object(json!({ "isResolved": true })),
-        editor,
-    );
+    let resolve = UpdateBy::new(Map::new(), object(json!({ "isResolved": true })), editor);
     service
         .update_by(table("TelemetryException")?, resolve)
         .await?;
@@ -295,6 +314,9 @@ async fn the_metric_catalogue_follows_the_services_that_report_it() -> TestResul
         format!("INSERT INTO \"HostLabel\" (\"hostId\", \"labelId\") VALUES ('{HOST_OF_PAYMENTS}', '{PAYMENTS}')"),
     ])
     .await?;
-    assert_eq!(read(&service, "MetricType", "name", &labelled).await?, every);
+    assert_eq!(
+        read(&service, "MetricType", "name", &labelled).await?,
+        every
+    );
     Ok(())
 }

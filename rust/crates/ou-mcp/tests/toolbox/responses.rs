@@ -87,11 +87,7 @@ async fn seed_responses(pool: &PgPool) -> TestResult {
     insert_row(
         pool,
         "Team",
-        with(
-            PROJECT_A,
-            "payments team",
-            json!({ "name": "Payments" }),
-        ),
+        with(PROJECT_A, "payments team", json!({ "name": "Payments" })),
     )
     .await?;
     insert_row(

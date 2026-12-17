@@ -90,12 +90,13 @@ pub(crate) fn derived_target(name: &str, arguments: &Map<String, Value>) -> Opti
             .map(js_trim)
             .filter(|text| !text.is_empty())
     };
-    let record_or = |key: &str, param: &'static str, record: &'static str, list: &'static str| {
-        match given(key).filter(|id| parse_node_uuid(id).is_some()) {
+    let record_or =
+        |key: &str, param: &'static str, record: &'static str, list: &'static str| match given(key)
+            .filter(|id| parse_node_uuid(id).is_some())
+        {
             Some(id) => CitationTarget::page(record).with(param, id),
             None => CitationTarget::page(list),
-        }
-    };
+        };
     Some(match name {
         "query_incidents" | "get_incident_timeline" => {
             record_or("incidentId", "incidentId", "IncidentView", "Incidents")

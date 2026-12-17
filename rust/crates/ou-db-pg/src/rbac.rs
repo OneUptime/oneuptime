@@ -863,11 +863,7 @@ impl<'a> ColumnReach<'a> {
     ///   ones only those who may change the record read (a probe's key), which keep to its owners;
     /// - a record without labels of its own has none to weigh a grant by: it is read by the records
     ///   it names, and every grant that reads it there reads the column too.
-    fn reads_wherever_the_record_is(
-        &self,
-        readers: &[&str],
-        granting: &[&UserPermission],
-    ) -> bool {
+    fn reads_wherever_the_record_is(&self, readers: &[&str], granting: &[&UserPermission]) -> bool {
         let is_kept_to_owners = self.owned_reads_every_record
             && granting.iter().all(|row| row.is_owned_scoped())
             && !self.owners_change_by.is_empty()
