@@ -2567,7 +2567,7 @@ async fn a_custom_domain_opens_only_under_a_verified_domain() -> TestResult {
             .bind(verified)
             .execute(&pool)
             .await?;
-            Ok::<_, Box<dyn std::error::Error>>(id)
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(id)
         }
     };
     let proved = domain("acme.test", true).await?;
@@ -2604,7 +2604,7 @@ async fn a_custom_domain_opens_only_under_a_verified_domain() -> TestResult {
             .bind(age)
             .execute(&pool)
             .await?;
-            Ok::<_, Box<dyn std::error::Error>>(id.to_string())
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(id.to_string())
         }
     };
     let ours = page("Ours", proved, "status.acme.test", "1 hour").await?;
