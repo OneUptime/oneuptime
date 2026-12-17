@@ -23,9 +23,10 @@ use crate::state::{
     assert_authenticated_project_principal, assert_authenticated_user, assert_credential_can_write,
     assert_credentials_present, assert_tenant_scoped, authenticate_http, holds_any_permission,
     json_no_cache, parse_uuid, AffectedResourceEntry, AiActivityLogEntry, CallSummaryStatus,
-    DomainError, EpisodeKind, EpisodeMemberRecord, IncidentsDomainState, MonitorSummary, NoteKind,
-    OnCallPolicyRecord, OnCallRuleKind, PostmortemActionItemRecord, PrivacyScope,
-    ProviderTranscriptResult, RootCauseSuggestionStatus, StateTimelineRecordKind, WhoWasToldEntry,
+    DomainError, DraftKind, DraftRequest, EpisodeKind, EpisodeMemberRecord, IncidentsDomainState,
+    MonitorSummary, NoteAudience, NoteKind, OnCallPolicyRecord, OnCallRuleKind,
+    PostmortemActionItemRecord, PrivacyScope, ProviderTranscriptResult, RootCauseSuggestionStatus,
+    StateTimelineRecordKind, WhoWasToldEntry,
 };
 use crate::state_timeline::can_access_related_record;
 use axum::extract::{Path, Query, State};
@@ -171,6 +172,11 @@ pub fn router(state: Arc<IncidentsDomainState>) -> Router {
         .route(
             "/alert/generate-note-from-ai/{alertId}",
             post(generate_alert_note_from_ai),
+        )
+        // ScheduledMaintenanceAPI
+        .route(
+            "/scheduled-maintenance/generate-note-from-ai/{scheduledMaintenanceId}",
+            post(generate_scheduled_maintenance_note_from_ai),
         )
         .route(
             "/alert-episode-member/add-alerts",
@@ -895,10 +901,16 @@ async fn generate_incident_postmortem_from_ai(
     }
 
     assert_project_ai_enabled(&state, &project_id).await?;
-    let template = body_map.get("template").and_then(Value::as_str);
     let draft = state
         .ai_provider
-        .generate_postmortem(&project_id, &incident.title, template)
+        .generate_draft(&DraftRequest {
+            project_id,
+            kind: DraftKind::IncidentPostmortem,
+            record_id: incident_id,
+            record_title: incident.title,
+            template: template_in(&body_map),
+            reader: props,
+        })
         .await?;
 
     Ok(json_no_cache(&json!({ "postmortemNote": draft })))
@@ -941,20 +953,7 @@ async fn generate_incident_note_from_ai(
         ));
     }
 
-    // `(noteType as string) || "internal"`: every value JavaScript counts as false means
-    // no type was sent, and any other value that is not text is no valid type.
-    let note_type = match body_map.get("noteType") {
-        None | Some(Value::Null | Value::Bool(false)) => "internal",
-        Some(Value::Number(n)) if n.as_f64() == Some(0.0) => "internal",
-        Some(Value::String(s)) if s.is_empty() => "internal",
-        Some(Value::String(s)) => s.as_str(),
-        Some(_) => "",
-    };
-    if note_type != "public" && note_type != "internal" {
-        return Err(DomainError::BadData(
-            "Note type must be 'public' or 'internal'".to_string(),
-        ));
-    }
+    let audience = note_audience_in(&body_map)?;
 
     // `findOneById` with the caller's props.
     INCIDENT_READ.assert_held(&props, &project_id, "read")?;
@@ -971,13 +970,47 @@ async fn generate_incident_note_from_ai(
     }
 
     assert_project_ai_enabled(&state, &project_id).await?;
-    let template = body_map.get("template").and_then(Value::as_str);
     let note = state
         .ai_provider
-        .generate_note(&project_id, &incident.title, note_type, template)
+        .generate_draft(&DraftRequest {
+            project_id,
+            kind: DraftKind::IncidentNote(audience),
+            record_id: incident_id,
+            record_title: incident.title,
+            template: template_in(&body_map),
+            reader: props,
+        })
         .await?;
 
     Ok(json_no_cache(&json!({ "note": note })))
+}
+
+/// The template the Dashboard sent (`template`), as text.
+fn template_in(body_map: &Map<String, Value>) -> Option<String> {
+    body_map
+        .get("template")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+/// The note type the Dashboard sent, as Node reads it: `(noteType as string) || "internal"`.
+/// Every value JavaScript counts as false means no type was sent, and any other value that
+/// is not "public" or "internal" is refused.
+fn note_audience_in(body_map: &Map<String, Value>) -> Result<NoteAudience, DomainError> {
+    let note_type = match body_map.get("noteType") {
+        None | Some(Value::Null | Value::Bool(false)) => "internal",
+        Some(Value::Number(n)) if n.as_f64() == Some(0.0) => "internal",
+        Some(Value::String(s)) if s.is_empty() => "internal",
+        Some(Value::String(s)) => s.as_str(),
+        Some(_) => "",
+    };
+    match note_type {
+        "public" => Ok(NoteAudience::Public),
+        "internal" => Ok(NoteAudience::Internal),
+        _ => Err(DomainError::BadData(
+            "Note type must be 'public' or 'internal'".to_string(),
+        )),
+    }
 }
 
 async fn get_subscriber_audience(
@@ -1850,10 +1883,16 @@ async fn generate_episode_postmortem_from_ai(
     }
 
     assert_project_ai_enabled(&state, &project_id).await?;
-    let template = body_map.get("template").and_then(Value::as_str);
     let draft = state
         .ai_provider
-        .generate_postmortem(&project_id, &episode.title, template)
+        .generate_draft(&DraftRequest {
+            project_id,
+            kind: DraftKind::EpisodePostmortem,
+            record_id: episode_id,
+            record_title: episode.title,
+            template: template_in(&body_map),
+            reader: props,
+        })
         .await?;
 
     Ok(json_no_cache(&json!({ "postmortemNote": draft })))
@@ -2277,10 +2316,104 @@ async fn generate_alert_note_from_ai(
     }
 
     assert_project_ai_enabled(&state, &project_id).await?;
-    let template = body_map.get("template").and_then(Value::as_str);
     let note = state
         .ai_provider
-        .generate_note(&project_id, &alert.title, "internal", template)
+        .generate_draft(&DraftRequest {
+            project_id,
+            kind: DraftKind::AlertNote,
+            record_id: alert_id,
+            record_title: alert.title,
+            template: template_in(&body_map),
+            reader: props,
+        })
+        .await?;
+
+    Ok(json_no_cache(&json!({ "note": note })))
+}
+
+/// `ScheduledMaintenanceAPI.generateNoteFromAI`: a public or internal note of a scheduled
+/// maintenance event, drafted by OneUptime AI from the event, its state timeline and its notes,
+/// for whoever may write one.
+async fn generate_scheduled_maintenance_note_from_ai(
+    State(state): State<Arc<IncidentsDomainState>>,
+    headers: HeaderMap,
+    Path(scheduled_maintenance_id_raw): Path<String>,
+    body: Option<Json<Value>>,
+) -> Result<Response, DomainError> {
+    let body_map = parse_body_obj(body);
+    let props = authenticate_http(
+        state.auth_resolver.as_ref(),
+        &headers,
+        HashMap::new(),
+        HashMap::new(),
+        Some(body_map.clone()),
+    )
+    .await?;
+    require_credentials_while_on(&state, &props, "ScheduledMaintenance").await?;
+    let scheduled_maintenance_id = parse_uuid(
+        &scheduled_maintenance_id_raw,
+        "Invalid Scheduled Maintenance ID",
+    )?;
+    let project_id = assert_tenant_scoped(&props)?;
+
+    if !holds_any_permission(
+        &props,
+        &project_id,
+        &[
+            "ProjectOwner",
+            "ProjectAdmin",
+            "EditProjectScheduledMaintenance",
+            "CreateScheduledMaintenanceInternalNote",
+            "CreateScheduledMaintenancePublicNote",
+        ],
+    ) {
+        return Err(DomainError::BadData(
+            "You do not have permission to generate notes for this scheduled maintenance."
+                .to_string(),
+        ));
+    }
+
+    let audience = note_audience_in(&body_map)?;
+
+    // `findOneById` with the caller's props: their permissions, labels and ownership.
+    let not_found = || DomainError::NotFound("Scheduled Maintenance not found".to_string());
+    let pool = state.incidents_store.pg_pool().ok_or_else(not_found)?;
+    let table = find_table("ScheduledMaintenance").ok_or_else(|| {
+        DomainError::Internal("ScheduledMaintenance table metadata missing".to_string())
+    })?;
+    let mut query = Map::new();
+    query.insert("_id".to_string(), json!(scheduled_maintenance_id));
+    let mut select = Map::new();
+    select.insert("_id".to_string(), json!(true));
+    select.insert("projectId".to_string(), json!(true));
+    select.insert("title".to_string(), json!(true));
+    let found = active_incidents_pg_service(pool, &state)
+        .find_by(table, query, Some(&select), None, 0, 1, &props, false)
+        .await
+        .map_err(DomainError::from)?;
+    let maintenance = found.rows.first().ok_or_else(not_found)?;
+    let record_project_id = maintenance
+        .get("projectId")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(not_found)?;
+    let title = maintenance
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+
+    assert_project_ai_enabled(&state, &record_project_id).await?;
+    let note = state
+        .ai_provider
+        .generate_draft(&DraftRequest {
+            project_id: record_project_id,
+            kind: DraftKind::ScheduledMaintenanceNote(audience),
+            record_id: scheduled_maintenance_id,
+            record_title: title,
+            template: template_in(&body_map),
+            reader: props,
+        })
         .await?;
 
     Ok(json_no_cache(&json!({ "note": note })))
