@@ -53,6 +53,7 @@ pub mod runbook_execution;
 pub mod runner;
 pub mod runner_job;
 pub mod security_playbook;
+pub mod security_playbook_steps;
 pub mod service_references;
 pub mod settings;
 pub mod settings_changes;
@@ -61,6 +62,7 @@ pub mod state_lists;
 pub mod state_order;
 pub mod state_order_guard;
 pub mod subscriber_templates;
+pub mod team_owned_rules;
 pub mod telemetry_exception;
 pub mod telemetry_exception_activity;
 pub mod telemetry_source_map;
@@ -351,6 +353,7 @@ pub fn register_model_hooks(
     resource_defaults::register_subscriber_notification_hooks(registry)?;
     owner_feeds::register_owner_feed_hooks(registry, deps)?;
     data_pipeline_owner_rules::register_data_pipeline_hooks(registry)?;
+    team_owned_rules::register_team_owned_rule_hooks(registry)?;
     Ok(())
 }
 
@@ -447,6 +450,9 @@ mod tests {
         tables.extend(resource_defaults::SUBSCRIBER_NOTIFICATION_HOOK_TABLES);
         tables.extend(owner_feeds::owner_hook_tables());
         tables.extend(data_pipeline_owner_rules::DATA_PIPELINE_HOOK_TABLES);
+        for kind in &team_owned_rules::TEAM_OWNED_RULE_KINDS {
+            tables.extend([kind.table, kind.owning_team_table]);
+        }
         tables.sort_unstable();
         tables.dedup();
         assert_eq!(registry.table_names(), tables);

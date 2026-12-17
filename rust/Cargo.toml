@@ -10,6 +10,7 @@ members = [
     "crates/ou-ical",
     "crates/ou-geoip",
     "crates/ou-tz",
+    "crates/ou-network-events",
     "crates/ou-http-kit",
     "crates/ou-auth",
     "crates/ou-billing",
@@ -207,6 +208,7 @@ ou-setup = { version = "18.8.0", path = "crates/ou-setup" }
 ou-telemetry = { version = "18.8.0", path = "crates/ou-telemetry" }
 ou-testkit = { version = "18.8.0", path = "crates/ou-testkit" }
 ou-tz = { version = "18.8.0", path = "crates/ou-tz" }
+ou-network-events = { version = "18.8.0", path = "crates/ou-network-events" }
 ou-wire = { version = "18.8.0", path = "crates/ou-wire" }
 
 [profile.dev]

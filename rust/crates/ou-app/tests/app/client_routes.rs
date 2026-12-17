@@ -66,13 +66,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/notification/whatsapp/templates-status", "#14411"),
     ("POST", "/api/notification/whatsapp/test", "#14411"),
     ("POST", "/api/notification/whatsapp/verify-connection", "#14411"),
-    ("POST", "/api/product-feedback", "#14411"),
-    ("DELETE", "/api/product-feedback/admin/answer/{}", "#14411"),
-    ("ANY", "/api/product-feedback/admin/list", "#14411"),
-    ("ANY", "/api/product-feedback/admin/summary", "#14411"),
-    ("POST", "/api/product-feedback/ask", "#14411"),
-    ("POST", "/api/product-feedback/details", "#14411"),
-    ("GET", "/api/product-feedback/settings", "#14411"),
     ("POST", "/api/telemetry/logs/drop-filter-impact", "#14411"),
     ("POST", "/api/telemetry/scrub-rule-hash-instead", "#14411"),
     ("POST", "/api/telemetry/scrub-rule-readers", "#14411"),
@@ -106,7 +99,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/telemetry-ai/logs", "#14411"),
     ("POST", "/api/telemetry-ai/readiness", "#14411"),
     // #14462: OneUptime AI's answers and drafts.
-    ("POST", "/api/ai-insight/triage-try-again", "#14462"),
     // #14464: the Code product.
     ("POST", "/api/ai-agent-task-pull-request/retry-regressed-fix", "#14464"),
     ("POST", "/api/ai-agent-task-pull-request/revert-pull-request", "#14464"),
@@ -256,8 +248,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/security-case/{}/exposure-assessment/held-for", "#14516"),
     ("POST", "/api/security-case/{}/exposure-assessment/people", "#14516"),
     ("POST", "/api/security-case/{}/exposure-assessment/read-logs", "#14516"),
-    // #14503: Kubernetes clusters (ou_app::not_ported).
-    ("POST", "/api/kubernetes-resource/compliance/{}", "#14503"),
     // #14672: Setup Health, which refuses an answer a check it does not work
     // out yet would change (ou_app::not_ported).
     ("ANY", "/api/setup-health", "#14672"),

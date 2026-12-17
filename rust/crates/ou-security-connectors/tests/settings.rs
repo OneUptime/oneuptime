@@ -176,12 +176,12 @@ fn a_requests_objects_provider_and_interval_are_read_as_a_save_reads_them() {
 
 #[test]
 fn a_product_this_server_does_not_read_says_so() {
-    let unread = connector(Provider::MicrosoftSentinel, nobody())
+    let unread = connector(Provider::GoogleSecOps, nobody())
         .err()
         .map(|e| e.to_string());
     assert_eq!(
         unread.as_deref(),
-        Some("Microsoft Sentinel is not read by this OneUptime server yet. The connection keeps its place, and is read from there once it is.")
+        Some("Google SecOps is not read by this OneUptime server yet. The connection keeps its place, and is read from there once it is.")
     );
     // A product that sends its alerts has no place to keep: only its test is asked here.
     let untested = connector(Provider::CrowdSec, nobody())
@@ -191,5 +191,12 @@ fn a_product_this_server_does_not_read_says_so() {
         untested.as_deref(),
         Some("CrowdSec connections are not tested by this OneUptime server yet.")
     );
-    assert!(connector(Provider::OktaSystemLog, nobody()).is_ok());
+    for read in [
+        Provider::OktaSystemLog,
+        Provider::CrowdStrikeFalcon,
+        Provider::MicrosoftDefenderXdr,
+        Provider::MicrosoftSentinel,
+    ] {
+        assert!(connector(read, nobody()).is_ok(), "{read:?}");
+    }
 }

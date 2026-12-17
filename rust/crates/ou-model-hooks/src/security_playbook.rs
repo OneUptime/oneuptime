@@ -14,11 +14,17 @@
 //!   status every case starts in, a status that closes a case with a verdict, and none on one that
 //!   does not.
 //!
-//! The steps are read as Node reads them for this rule (`parseSecurityPlaybookSteps`): a list, of
-//! at most [`SECURITY_PLAYBOOK_MAX_STEPS`] steps, each of an action a playbook can run, with an id
-//! of its own, and whether it waits for approval as its action says. What else Node's parser
-//! cleans in a step's settings is not done here.
+//! Before any of it a playbook's own fields are cleaned, so the project check reads the ids a run
+//! will act on: its steps into their clean shape ([`crate::security_playbook_steps`]), its name
+//! trimmed, and its trigger, its detection source and the rules it is limited to held to their
+//! values.
 
+use crate::js;
+use crate::security_playbook_steps::{
+    assert_blocks_expire, assert_step_conditions, assert_webhook_certificates_parse, is_valid_uuid,
+    parse_steps, read_ids, read_text, step_label, PlaybookAction, PlaybookStep,
+    SECURITY_CASE_VERDICTS,
+};
 use crate::state_order::{
     built_in_row, reached_built_in, to_state_list_row, StateListRow, SECURITY_CASE_PRIORITY,
     SECURITY_CASE_STATUS,
@@ -31,28 +37,11 @@ use ou_db_pg::{
 };
 use ou_wire::LIMIT_PER_PROJECT;
 use serde_json::{json, Map, Value};
-use uuid::Uuid;
-
-/// The most steps a playbook may have (`SECURITY_PLAYBOOK_MAX_STEPS`).
-pub const SECURITY_PLAYBOOK_MAX_STEPS: usize = 25;
 
 /// Who may let a containment step run without approval
 /// (`TURN_OFF_CONTAINMENT_APPROVAL_PERMISSIONS`).
 pub const TURN_OFF_CONTAINMENT_APPROVAL_PERMISSIONS: [&str; 3] =
     ["ProjectOwner", "ProjectAdmin", "SecurityAdmin"];
-
-/// What a playbook's action is to the rule (`SecurityPlaybookActionDefinition`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PlaybookAction {
-    /// Its type, as a step names it.
-    pub action: &'static str,
-    /// What the step list calls it.
-    pub title: &'static str,
-    /// Whether it cuts somebody or something off, and so waits for approval.
-    pub is_disruptive: bool,
-    /// The connected product it acts through, for those that act on one.
-    pub connection_provider: Option<&'static str>,
-}
 
 const fn action(
     action: &'static str,
@@ -232,168 +221,14 @@ pub fn playbook_action(name: &str) -> Option<&'static PlaybookAction> {
     PLAYBOOK_ACTIONS.iter().find(|known| known.action == name)
 }
 
-/// The verdicts a closed case takes (`SecurityCaseVerdict`).
-const SECURITY_CASE_VERDICTS: [&str; 4] = [
-    "True Positive",
-    "Benign Positive",
-    "False Positive",
-    "Undetermined",
-];
-
-/// `Step <n> (<title>)`, as a refusal names a step (`stepLabel`).
-fn step_label(index: usize, action: &str) -> String {
-    let title = playbook_action(action).map_or(action, |known| known.title);
-    format!("Step {} ({title})", index + 1)
-}
-
-/// Whether `id` is an id as Node takes one (`ObjectID.isValidUUID`).
-fn is_valid_uuid(id: &str) -> bool {
-    let bytes = id.as_bytes();
-    bytes.len() == 36
-        && bytes.iter().enumerate().all(|(at, byte)| match at {
-            8 | 13 | 18 | 23 => *byte == b'-',
-            _ => byte.is_ascii_hexdigit(),
-        })
-}
-
-/// `readObject`: `value` when it is an object, else an empty one.
-fn read_object(value: Option<&Value>) -> Map<String, Value> {
-    value
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default()
-}
-
-/// A step's id, its action and settings, and what the rule reads of it.
-#[derive(Debug, Clone, PartialEq)]
-struct Step {
-    /// The step as written, with its id, its approval and its stamp as the rule leaves them.
-    raw: Map<String, Value>,
-    id: String,
-    action: &'static PlaybookAction,
-    config: Map<String, Value>,
-    requires_approval: bool,
-    approval_turned_off: Option<Map<String, Value>>,
-}
-
-/// `readApprovalTurnedOff`: who let a step run without approval, and when, as a step holds it.
-fn read_approval_turned_off(value: Option<&Value>) -> Option<Map<String, Value>> {
-    let record = read_object(value);
-    let at = record
-        .get("at")
-        .and_then(Value::as_str)
-        .filter(|at| !at.is_empty())?;
-    let mut stamp = Map::new();
-    if let Some(by) = record
-        .get("byUserId")
-        .and_then(Value::as_str)
-        .filter(|by| is_valid_uuid(by))
-    {
-        stamp.insert("byUserId".to_string(), json!(by));
-    }
-    stamp.insert("at".to_string(), json!(at));
-    Some(stamp)
-}
-
-/// `parseSecurityPlaybookSteps`, as far as this rule reads a step: a list of at most
-/// [`SECURITY_PLAYBOOK_MAX_STEPS`] steps, each of an action a playbook can run, each with an id
-/// of its own (a new one for a step with none, or one an earlier step has), waiting for approval
-/// as its action says - a containment step unless it says not, any other only when it says so, a
-/// step that stops the run never - and carrying who let it run without approval only when it is
-/// a containment step that does.
-fn parse_steps(value: Option<&Value>) -> Result<Vec<Step>, DbError> {
-    let parsed;
-    let raw = match value {
-        None | Some(Value::Null) => return Ok(Vec::new()),
-        Some(Value::String(text)) => {
-            let text = text.trim();
-            if text.is_empty() {
-                return Ok(Vec::new());
-            }
-            parsed = serde_json::from_str::<Value>(text)
-                .map_err(|_| DbError::BadData("Playbook steps are not valid JSON.".to_string()))?;
-            &parsed
-        }
-        Some(other) => other,
-    };
-    let items = match raw {
-        Value::Null => return Ok(Vec::new()),
-        Value::Array(items) => items,
-        _ => {
-            return Err(DbError::BadData(
-                "Playbook steps must be a list.".to_string(),
-            ))
-        }
-    };
-    if items.len() > SECURITY_PLAYBOOK_MAX_STEPS {
-        return Err(DbError::BadData(format!(
-            "A playbook can have at most {SECURITY_PLAYBOOK_MAX_STEPS} steps."
-        )));
-    }
-    let mut seen: Vec<String> = Vec::new();
-    items
-        .iter()
-        .enumerate()
-        .map(|(index, item)| {
-            let mut step = read_object(Some(item));
-            let named = step.get("action").and_then(Value::as_str);
-            let Some(action) = named.and_then(playbook_action) else {
-                let named = match step.get("action") {
-                    Some(Value::String(text)) => text.clone(),
-                    None | Some(Value::Null) => String::new(),
-                    Some(other) => other.to_string(),
-                };
-                return Err(DbError::BadData(format!(
-                    "Step {}: \"{named}\" is not an action a playbook can run.",
-                    index + 1
-                )));
-            };
-            let mut id = step
-                .get("id")
-                .and_then(Value::as_str)
-                .map(|id| id.trim().to_string())
-                .unwrap_or_default();
-            if id.is_empty() || seen.contains(&id) {
-                id = Uuid::new_v4().to_string();
-            }
-            seen.push(id.clone());
-            let stops_the_run = action.action == "Stop Run";
-            let requires_approval = if stops_the_run {
-                false
-            } else if action.is_disruptive {
-                step.get("requiresApproval") != Some(&Value::Bool(false))
-            } else {
-                step.get("requiresApproval") == Some(&Value::Bool(true))
-            };
-            let approval_turned_off = (action.is_disruptive && !requires_approval)
-                .then(|| read_approval_turned_off(step.get("approvalTurnedOff")))
-                .flatten();
-            let config = read_object(step.get("config"));
-            step.insert("id".to_string(), json!(id));
-            step.insert("config".to_string(), Value::Object(config.clone()));
-            step.insert("requiresApproval".to_string(), json!(requires_approval));
-            step.remove("approvalTurnedOff");
-            if let Some(stamp) = &approval_turned_off {
-                step.insert(
-                    "approvalTurnedOff".to_string(),
-                    Value::Object(stamp.clone()),
-                );
-            }
-            Ok(Step {
-                raw: step,
-                id,
-                action,
-                config,
-                requires_approval,
-                approval_turned_off,
-            })
-        })
-        .collect()
+/// A playbook's steps, read into their clean shape.
+fn steps_of(value: Option<&Value>) -> Result<Vec<PlaybookStep>, DbError> {
+    parse_steps(value, playbook_action)
 }
 
 /// A row's stored steps; steps that no longer read count as none (`readStoredSteps`).
-fn stored_steps(value: Option<&Value>) -> Vec<Step> {
-    parse_steps(value).unwrap_or_default()
+fn stored_steps(value: Option<&Value>) -> Vec<PlaybookStep> {
+    steps_of(value).unwrap_or_default()
 }
 
 /// `mayTurnOffContainmentApproval`: OneUptime, a master admin, or a caller holding one of
@@ -413,8 +248,8 @@ fn may_turn_off_containment_approval(props: &InteractionProps) -> bool {
 /// approval keeping the stamp it has when it is as it was, stamped for a caller who may turn
 /// approval off, and refused for anyone else; every stamp a write sends of its own taken off.
 fn apply_containment_approval_rule(
-    steps: &[Step],
-    stored: &[Step],
+    steps: &[PlaybookStep],
+    stored: &[PlaybookStep],
     props: &InteractionProps,
 ) -> Result<Vec<Value>, DbError> {
     let may_turn_off = may_turn_off_containment_approval(props);
@@ -423,10 +258,10 @@ fn apply_containment_approval_rule(
         .iter()
         .enumerate()
         .map(|(index, step)| {
-            let mut unstamped = step.raw.clone();
-            unstamped.remove("approvalTurnedOff");
+            let mut ruled = step.clone();
+            ruled.approval_turned_off = None;
             if !step.action.is_disruptive || step.requires_approval {
-                return Ok(Value::Object(unstamped));
+                return Ok(ruled.to_value());
             }
             let kept = stored.iter().find(|candidate| candidate.id == step.id).filter(|was| {
                 was.approval_turned_off.is_some()
@@ -434,15 +269,14 @@ fn apply_containment_approval_rule(
                     && was.action.action == step.action.action
                     && was.config == step.config
             });
-            if let Some(stamp) = kept.and_then(|was| was.approval_turned_off.clone()) {
-                unstamped.insert("approvalTurnedOff".to_string(), Value::Object(stamp));
-                return Ok(Value::Object(unstamped));
+            if let Some(was) = kept {
+                ruled.approval_turned_off = was.approval_turned_off.clone();
+                return Ok(ruled.to_value());
             }
             if !may_turn_off {
                 return Err(DbError::BadData(format!(
-                    "Step {} ({}): a containment step waits for approval. Only a Security Admin can let it run without one.",
-                    index + 1,
-                    step.action.title
+                    "{}: a containment step waits for approval. Only a Security Admin can let it run without one.",
+                    step_label(index, step.action)
                 )));
             }
             let mut stamp = Map::new();
@@ -450,8 +284,8 @@ fn apply_containment_approval_rule(
                 stamp.insert("byUserId".to_string(), json!(user));
             }
             stamp.insert("at".to_string(), json!(now));
-            unstamped.insert("approvalTurnedOff".to_string(), Value::Object(stamp));
-            Ok(Value::Object(unstamped))
+            ruled.approval_turned_off = Some(stamp);
+            Ok(ruled.to_value())
         })
         .collect()
 }
@@ -494,7 +328,7 @@ async fn project_rows(
 async fn assert_connections_fit_steps(
     ctx: &HookContext<'_>,
     project: &str,
-    steps: &[Step],
+    steps: &[PlaybookStep],
 ) -> Result<(), DbError> {
     let named: Vec<&str> = steps
         .iter()
@@ -545,21 +379,12 @@ async fn assert_connections_fit_steps(
                     .unwrap_or_default();
                 return Err(DbError::BadData(format!(
                     "{}: the connection \"{name}\" is not a connection to the product this step acts through. Choose another.",
-                    step_label(index, step.action.action)
+                    step_label(index, step.action)
                 )));
             }
         }
     }
     Ok(())
-}
-
-/// A setting of a step's, trimmed text (`readText`).
-fn config_text(config: &Map<String, Value>, key: &str) -> String {
-    config
-        .get(key)
-        .and_then(Value::as_str)
-        .map(|text| text.trim().to_string())
-        .unwrap_or_default()
 }
 
 /// The row of `rows` whose id is `id`, whatever its case.
@@ -586,7 +411,7 @@ fn stage_of(statuses: &[StateListRow], id: &str) -> Option<&'static str> {
 async fn check_step_values(
     ctx: &HookContext<'_>,
     project: &str,
-    steps: &mut [Step],
+    steps: &mut [PlaybookStep],
 ) -> Result<(), DbError> {
     let names_a_value = steps.iter().any(|step| {
         ["priorityId", "statusId", "raisePriorityToId"]
@@ -628,17 +453,17 @@ async fn check_step_values(
         &SECURITY_CASE_STATUS,
     );
     for (index, step) in steps.iter_mut().enumerate() {
-        let label = step_label(index, step.action.action);
+        let label = step_label(index, step.action);
         match step.action.action {
             "Set Case Priority" => {
-                if row_with_id(&priorities, &config_text(&step.config, "priorityId")).is_none() {
+                if row_with_id(&priorities, &read_text(&step.config, "priorityId")).is_none() {
                     return Err(DbError::BadData(format!(
                         "{label}: choose one of this project's case priorities."
                     )));
                 }
             }
             "Set Case Status" => {
-                let status_id = config_text(&step.config, "statusId");
+                let status_id = read_text(&step.config, "statusId");
                 let Some(stage) = stage_of(&statuses, &status_id) else {
                     return Err(DbError::BadData(format!(
                         "{label}: choose one of this project's case statuses."
@@ -653,10 +478,8 @@ async fn check_step_values(
                 // Only a status that closes the case takes a verdict.
                 if stage != "isClosedStatus" {
                     step.config.remove("verdict");
-                    step.raw
-                        .insert("config".to_string(), Value::Object(step.config.clone()));
                 } else if !SECURITY_CASE_VERDICTS
-                    .contains(&config_text(&step.config, "verdict").as_str())
+                    .contains(&read_text(&step.config, "verdict").as_str())
                 {
                     return Err(DbError::BadData(format!(
                         "{label}: a case is closed with a verdict - choose one."
@@ -664,7 +487,7 @@ async fn check_step_values(
                 }
             }
             "Check Threat Intel" => {
-                let raise_to = config_text(&step.config, "raisePriorityToId");
+                let raise_to = read_text(&step.config, "raisePriorityToId");
                 if !raise_to.is_empty() && row_with_id(&priorities, &raise_to).is_none() {
                     return Err(DbError::BadData(format!(
                         "{label}: choose one of this project's case priorities to raise the case to, or none."
@@ -673,6 +496,84 @@ async fn check_step_values(
             }
             _ => {}
         }
+    }
+    Ok(())
+}
+
+/// What may start a playbook (`SECURITY_PLAYBOOK_TRIGGERS`).
+const TRIGGERS: [&str; 4] = [
+    "Case Opened",
+    "Detection Added",
+    "Triaged as Likely Malicious",
+    "Manual",
+];
+
+/// What a case's first detection may have come from (`SECURITY_DETECTION_SOURCES`).
+const DETECTION_SOURCES: [&str; 6] = [
+    "Detection Rule",
+    "Threat Intel",
+    "Connected Product",
+    "Manual",
+    "Entity Risk",
+    "Data Security",
+];
+
+/// The cleaning that needs no other record (`SecurityPlaybookService.normalizeWrite`), before the
+/// records a playbook names are held to its project: the name trimmed, the steps read into their
+/// clean shape and held to the rules across the list, and the trigger and the conditions held to
+/// their values. An empty choice is none.
+fn normalize_write(data: &mut Map<String, Value>) -> Result<(), DbError> {
+    if let Some(name) = data.get("name").filter(|name| !name.is_null()) {
+        let name = match name {
+            Value::String(name) => js::trim(name).to_string(),
+            other => other.to_string(),
+        };
+        if name.is_empty() {
+            return Err(DbError::BadData("A playbook needs a name.".to_string()));
+        }
+        data.insert("name".to_string(), Value::String(name));
+    }
+    if let Some(steps) = data.get("steps").filter(|steps| !steps.is_null()) {
+        let steps = steps_of(Some(steps))?;
+        assert_step_conditions(&steps)?;
+        assert_blocks_expire(&steps)?;
+        assert_webhook_certificates_parse(&steps)?;
+        let clean = steps.iter().map(PlaybookStep::to_value).collect();
+        data.insert("steps".to_string(), Value::Array(clean));
+    }
+    let is_one_of =
+        |value: &Value, known: &[&str]| value.as_str().is_some_and(|value| known.contains(&value));
+    if data
+        .get("trigger")
+        .is_some_and(|trigger| !trigger.is_null() && !is_one_of(trigger, &TRIGGERS))
+    {
+        return Err(DbError::BadData(
+            "Trigger must be Case Opened, Detection Added or Manual.".to_string(),
+        ));
+    }
+    for choice in ["minimumSecurityCasePriorityId", "detectionSource"] {
+        if data.get(choice) == Some(&json!("")) {
+            data.insert(choice.to_string(), Value::Null);
+        }
+    }
+    if let Some(rules) = data
+        .get("detectionRuleIds")
+        .filter(|rules| !rules.is_null())
+    {
+        let parsed = rules
+            .as_str()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok());
+        let rules = read_ids(Some(parsed.as_ref().unwrap_or(rules)));
+        data.insert("detectionRuleIds".to_string(), json!(rules));
+    }
+    if data
+        .get("detectionSource")
+        .is_some_and(|source| !source.is_null() && !is_one_of(source, &DETECTION_SOURCES))
+    {
+        return Err(DbError::BadData(
+            "Detection source must be Detection Rule, Threat Intel, Connected Product or Manual."
+                .to_string(),
+        ));
     }
     Ok(())
 }
@@ -688,6 +589,22 @@ pub struct SecurityPlaybookHooks;
 
 #[async_trait]
 impl ModelHooks for SecurityPlaybookHooks {
+    async fn check_create_before_references(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: &mut CreateBy,
+    ) -> Result<(), DbError> {
+        normalize_write(&mut create_by.data)
+    }
+
+    async fn check_update_before_references(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        normalize_write(&mut update_by.data)
+    }
+
     async fn on_before_create(
         &self,
         ctx: HookContext<'_>,
@@ -696,7 +613,7 @@ impl ModelHooks for SecurityPlaybookHooks {
         let Some(project) = project_of(&create_by.data) else {
             return Err(DbError::BadData("A playbook needs a project.".to_string()));
         };
-        let mut steps = parse_steps(create_by.data.get("steps"))?;
+        let mut steps = steps_of(create_by.data.get("steps"))?;
         assert_connections_fit_steps(&ctx, &project, &steps).await?;
         let writes_steps = !matches!(create_by.data.get("steps"), None | Some(Value::Null));
         if writes_steps {
@@ -726,7 +643,7 @@ impl ModelHooks for SecurityPlaybookHooks {
             .service
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
             .await?;
-        let mut steps = parse_steps(update_by.data.get("steps"))?;
+        let mut steps = steps_of(update_by.data.get("steps"))?;
         for project in rows.iter().filter_map(project_of) {
             assert_connections_fit_steps(&ctx, &project, &steps).await?;
         }

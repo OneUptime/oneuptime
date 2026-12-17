@@ -2139,6 +2139,7 @@ dependencies = [
  "chrono",
  "futures",
  "hex",
+ "hmac 0.12.1",
  "http",
  "http-body-util",
  "log",
@@ -2189,6 +2190,7 @@ dependencies = [
  "http",
  "http-body-util",
  "ou-config",
+ "ou-database-agent",
  "ou-db-ch",
  "ou-kubectl-policy",
  "parking_lot",
@@ -2237,7 +2239,9 @@ dependencies = [
  "ou-db-ch",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-jobs",
  "ou-kubectl-policy",
+ "ou-log-redaction",
  "ou-markdown",
  "ou-model-hooks",
  "ou-runbook",
@@ -2311,6 +2315,7 @@ dependencies = [
  "hex",
  "http-body-util",
  "ou-admin",
+ "ou-agent",
  "ou-ai",
  "ou-analytics-api",
  "ou-auth",
@@ -2847,6 +2852,8 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",
+ "rcgen",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2855,6 +2862,7 @@ dependencies = [
  "thiserror",
  "tiberius",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "tower",
  "tracing",
@@ -3018,6 +3026,7 @@ dependencies = [
 name = "ou-i18n"
 version = "18.8.0"
 dependencies = [
+ "chrono",
  "serde",
  "serde_json",
 ]
@@ -3058,6 +3067,7 @@ dependencies = [
  "ou-security",
  "ou-telemetry",
  "ou-testkit",
+ "ou-tz",
  "ou-workers",
  "parking_lot",
  "percent-encoding",
@@ -3182,14 +3192,18 @@ dependencies = [
  "ou-db-pg",
  "ou-domain-incidents",
  "ou-http-kit",
+ "ou-model-hooks",
+ "ou-monitor",
  "ou-sandbox",
  "ou-schema-ir",
  "ou-security",
+ "ou-telemetry",
  "ou-testkit",
  "ou-wire",
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",
+ "regex-automata",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3224,6 +3238,7 @@ dependencies = [
  "ou-http-kit",
  "ou-markdown",
  "ou-schema-ir",
+ "ou-security",
  "ou-testkit",
  "ou-tz",
  "ou-wire",
@@ -3260,6 +3275,7 @@ dependencies = [
  "ou-jobs",
  "ou-log-redaction",
  "ou-markdown",
+ "ou-network-events",
  "ou-runtime",
  "ou-sandbox",
  "ou-testkit",
@@ -3277,6 +3293,13 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "ou-network-events"
+version = "18.8.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -3479,6 +3502,7 @@ dependencies = [
  "ou-code-host",
  "ou-config",
  "ou-crypto",
+ "ou-database-agent",
  "ou-db-pg",
  "ou-http-kit",
  "ou-jobs",
@@ -3611,6 +3635,7 @@ version = "18.8.0"
 dependencies = [
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "http",
@@ -3780,6 +3805,7 @@ dependencies = [
  "ou-i18n",
  "ou-ical",
  "ou-jobs",
+ "ou-kubernetes",
  "ou-log-redaction",
  "ou-markdown",
  "ou-model-hooks",
