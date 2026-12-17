@@ -594,10 +594,10 @@ impl AzureSaasApi {
 
     async fn access_token(&self) -> Result<String, MarketplaceApiError> {
         let now_ms = Utc::now().timestamp_millis();
-        if let Some((token, expires_at_ms)) = self.token.lock().clone() {
-            if now_ms < expires_at_ms - TOKEN_EXPIRY_SLACK_MS {
-                return Ok(token);
-            }
+        let kept = self.token.lock().clone();
+        let fresh = kept.filter(|(_, ends_at_ms)| now_ms < ends_at_ms - TOKEN_EXPIRY_SLACK_MS);
+        if let Some((token, _)) = fresh {
+            return Ok(token);
         }
         let form = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("grant_type", "client_credentials")

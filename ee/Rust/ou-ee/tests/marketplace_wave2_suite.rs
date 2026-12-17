@@ -9,7 +9,6 @@
 #[path = "support/identity.rs"]
 mod identity;
 
-use async_trait::async_trait;
 use aws_lc_rs::encoding::AsDer;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
@@ -20,14 +19,14 @@ use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use identity::{Header, Identities};
 use ou_config::EnvSource;
 use ou_ee::marketplace::{
     build_cloud_marketplace_api_router, build_pg_cloud_marketplace_api_router,
     parse_gcp_pubsub_event, sign_vercel_webhook_payload, CloudMarketplaceKind,
-    CloudMarketplaceState, CompleteClaimError, HttpMarketplacePurchaseResolver, MarketplaceError,
+    CloudMarketplaceState, CompleteClaimError, HttpMarketplacePurchaseResolver,
     MarketplacePurchaseResolver, MarketplaceTokenRefusal, OidcJwtVerifier, OidcVerifyError,
     PgCloudMarketplaceState, PgMarketplaceStore, ResolvedMarketplacePurchase, SelfHostedUsageStore,
     AWS_EVENTS_SECRET_HEADER, AZURE_MARKETPLACE_API_RESOURCE_ID, MARKETPLACE_CLAIM_COOKIE,

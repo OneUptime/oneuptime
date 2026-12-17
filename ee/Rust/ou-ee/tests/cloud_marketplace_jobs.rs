@@ -2,27 +2,37 @@
 //! runs them (`ee/Server/CloudMarketplace/MarketplaceUsageReporter.ts`,
 //! `MarketplacePurchaseSync.ts`): purchases, projects, their people, staged
 //! telemetry and top-ups as the server writes them, and stand-ins for AWS
-//! Marketplace's Metering and Agreement services and for Microsoft Entra and
-//! Microsoft Marketplace. The effects are the requests each marketplace is sent
-//! and the rows written: the report, what it claimed, the purchase's billed
-//! period, and the status of the purchase and of its project.
+//! Marketplace's Metering and Agreement services, for Microsoft Entra and
+//! Microsoft Marketplace, and for Google's token endpoint, Procurement API and
+//! Service Control. The effects are the requests each marketplace is sent and the
+//! rows written: the report, what it claimed, the purchase's billed period, and
+//! the status of the purchase and of its project.
 
 #[path = "support/fake_marketplace.rs"]
 mod fake_marketplace;
+#[path = "support/google_service_account.rs"]
+mod google_service_account;
 
+use aws_lc_rs::rsa::KeySize;
+use aws_lc_rs::signature::RsaKeyPair;
 use chrono::{DateTime, Duration as ChronoDuration, Timelike, Utc};
 use fake_marketplace::{FakeMarketplace, Seen};
+use fred::prelude::ClientLike;
+use google_service_account::service_account_key;
 use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_ee::cloud_marketplace_adapters::{
     AwsMarketplaceAdapter, AzureMarketplaceAdapter, CloudMarketplaceAdapters,
-    VercelMarketplaceAdapter,
+    GoogleCloudMarketplaceAdapter, VercelMarketplaceAdapter,
 };
 use ou_ee::cloud_marketplace_apis::{AwsSellerApi, AzureSaasApi};
 use ou_ee::cloud_marketplace_usage::months_in_period;
 use ou_ee::governance::{PgAuditLogRecorder, PgGovernanceStore};
 use ou_ee::license::{LicenseProvider, TrustedLicenseKeyRing};
-use ou_ee::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
+use ou_ee::marketplace_api::{
+    marketplace_http_client, GoogleCloudEndpoints, GoogleCloudMarketplaceApi,
+    GoogleServiceAccountKey, MARKETPLACE_HTTP_TIMEOUT,
+};
 use ou_ee::pg_license::PgLicenseStore;
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
 use ou_ee::workers::{enterprise_job_catalog, EnterpriseJobContext, EnterpriseJobExecutor};
@@ -44,6 +54,9 @@ const AZURE_SUBSCRIPTION: &str = "37f9dea2-4345-438f-b0bd-03d40d28c7e0";
 const AZURE_PLAN: &str = "pay-as-you-go";
 const GROWTH_MONTHLY: &str = "price_growth_monthly";
 const ENTRA_TOKEN: &str = "entra-access-token-for-the-marketplace-api";
+const GOOGLE_ACCOUNT: &str = "E-1234-ABCD-5678";
+const GOOGLE_CONSUMER: &str = "project_number:998877665544";
+const GOOGLE_SERVICE: &str = "oneuptime-cloud.endpoints.oneuptime-marketplace.cloud.goog";
 
 /// OneUptime Cloud's settings: billing on, and Growth at 22 dollars per user a month.
 fn cloud_env() -> EnvSource {
@@ -56,12 +69,13 @@ fn cloud_env() -> EnvSource {
     ])
 }
 
-/// Stand-ins for AWS Marketplace, Microsoft Marketplace and Microsoft Entra, and
-/// the adapters this server would make from its settings, sending to them.
+/// Stand-ins for AWS Marketplace, Microsoft Marketplace, Microsoft Entra and Google
+/// Cloud, and the adapters this server would make from its settings, sending to them.
 struct Marketplaces {
     aws: FakeMarketplace,
     microsoft: FakeMarketplace,
     entra: FakeMarketplace,
+    google: FakeMarketplace,
     adapters: Option<CloudMarketplaceAdapters>,
 }
 
@@ -69,8 +83,29 @@ async fn marketplaces() -> Fallible<Marketplaces> {
     let aws = FakeMarketplace::default();
     let microsoft = FakeMarketplace::default();
     let entra = FakeMarketplace::default();
+    let google = FakeMarketplace::default();
     let http = marketplace_http_client(MARKETPLACE_HTTP_TIMEOUT);
+    let google_key = service_account_key(
+        &RsaKeyPair::generate(KeySize::Rsa2048)?,
+        "marketplace@oneuptime-marketplace.iam.gserviceaccount.com",
+    )?;
+    let google_origin = google.serve().await?;
     let adapters = CloudMarketplaceAdapters {
+        google_cloud: Some(GoogleCloudMarketplaceAdapter::new(
+            GoogleCloudMarketplaceApi::new(
+                http.clone(),
+                "oneuptime-marketplace",
+                GoogleServiceAccountKey::parse(&google_key).ok_or("a key")?,
+                Some(GOOGLE_SERVICE.to_string()),
+            )
+            .with_endpoints(GoogleCloudEndpoints {
+                token_url: format!("{google_origin}/token"),
+                procurement_base_url: format!("{google_origin}/procurement/v1"),
+                service_control_base_url: format!("{google_origin}/control/v1"),
+            }),
+            GOOGLE_SERVICE,
+            format!("{GOOGLE_SERVICE}/usage_units"),
+        )),
         aws: Some(AwsMarketplaceAdapter::new(
             AwsSellerApi::new(http.clone(), "AKIAOUSELLER", "seller-secret-access-key")
                 .with_origin(aws.serve().await?),
@@ -85,6 +120,7 @@ async fn marketplaces() -> Fallible<Marketplaces> {
         aws,
         microsoft,
         entra,
+        google,
         adapters: Some(adapters),
     })
 }
@@ -94,6 +130,13 @@ impl Marketplaces {
         self.entra.answer_json(
             200,
             json!({ "token_type": "Bearer", "expires_in": 3599, "access_token": ENTRA_TOKEN }),
+        );
+    }
+
+    fn google_answers_a_token(&self) {
+        self.google.answer_json(
+            200,
+            json!({ "access_token": "ya29.token", "expires_in": 3599 }),
         );
     }
 
@@ -141,13 +184,22 @@ async fn run(
     executor: &EnterpriseJobExecutor,
     job: &str,
 ) -> Result<(JobExecutionResult, WorkerJobContext), HandlerError> {
+    run_until(executor, job, JobDeadline::none()).await
+}
+
+/// [`run`], with the time the job has.
+async fn run_until(
+    executor: &EnterpriseJobExecutor,
+    job: &str,
+    deadline: JobDeadline,
+) -> Result<(JobExecutionResult, WorkerJobContext), HandlerError> {
     // Every log line on, so what each one says is worked out as in production.
     ou_testkit::trace_everything();
     let spec = enterprise_job_catalog()
         .iter()
         .find(|spec| spec.name == job)
         .ok_or_else(|| HandlerError::Failed("no such job".to_string()))?;
-    let context = WorkerJobContext::new(spec.name, spec.queue, json!({}), JobDeadline::none());
+    let context = WorkerJobContext::new(spec.name, spec.queue, json!({}), deadline);
     let result = executor.execute(spec, &context).await?;
     Ok((result, context))
 }
@@ -314,6 +366,7 @@ struct Purchase<'a> {
     external_id: &'a str,
     customer: Option<&'a str>,
     entitlement: Option<&'a str>,
+    reporting_id: Option<&'a str>,
     plan: Option<&'a str>,
     status: &'a str,
     project: Option<Uuid>,
@@ -327,9 +380,10 @@ async fn seed_purchase(pool: &PgPool, purchase: Purchase<'_>) -> Fallible<Uuid> 
         r#"INSERT INTO "MarketplaceSubscription" (
                _id, version, marketplace, "externalSubscriptionId", "externalCustomerId",
                "externalEntitlementId", "externalPlanId", status, "projectId", "linkedAt",
-               "usageReportedUntil", "unreportedUsageInUSD", "isUsageMetered"
+               "usageReportedUntil", "unreportedUsageInUSD", "isUsageMetered",
+               "usageReportingId"
            )
-           VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 0, $11)"#,
+           VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 0, $11, $12)"#,
     )
     .bind(id)
     .bind(purchase.marketplace)
@@ -346,6 +400,7 @@ async fn seed_purchase(pool: &PgPool, purchase: Purchase<'_>) -> Fallible<Uuid> 
     )
     .bind(purchase.reported_until)
     .bind(purchase.is_usage_metered)
+    .bind(purchase.reporting_id)
     .execute(pool)
     .await?;
     Ok(id)
@@ -358,12 +413,41 @@ fn aws_purchase(project: Uuid) -> Purchase<'static> {
         external_id: LICENSE_ARN,
         customer: Some(BUYER_ACCOUNT),
         entitlement: Some(AGREEMENT),
+        reporting_id: None,
         plan: None,
         status: "Active",
         project: Some(project),
         reported_until: Some(start_of_hour(Utc::now()) - ChronoDuration::hours(1)),
         is_usage_metered: true,
     }
+}
+
+/// A Google Cloud purchase - a buyer's procurement account - billing `project` through
+/// its order in force.
+fn google_purchase(project: Uuid) -> Purchase<'static> {
+    Purchase {
+        marketplace: "GoogleCloud",
+        external_id: GOOGLE_ACCOUNT,
+        customer: Some(GOOGLE_ACCOUNT),
+        entitlement: Some("ent-1"),
+        reporting_id: Some(GOOGLE_CONSUMER),
+        plan: Some("pay-as-you-go"),
+        ..aws_purchase(project)
+    }
+}
+
+/// One order of the buyer's account, as the Procurement API lists it.
+fn google_orders(state: &str) -> Value {
+    json!({ "entitlements": [{
+        "name": "providers/oneuptime-marketplace/entitlements/ent-1",
+        "account": format!("providers/oneuptime-marketplace/accounts/{GOOGLE_ACCOUNT}"),
+        "state": state,
+        "plan": "pay-as-you-go",
+        "productExternalName": GOOGLE_SERVICE,
+        "usageReportingId": GOOGLE_CONSUMER,
+        "createTime": "2026-12-01T00:00:00Z",
+        "updateTime": "2026-12-17T00:00:00Z",
+    }] })
 }
 
 /// A report as it is stored.
@@ -888,38 +972,24 @@ async fn an_event_microsoft_already_has_for_the_hour_is_billed_once() -> TestRes
 }
 
 #[tokio::test]
-async fn a_vercel_purchase_is_reported_at_once_and_a_google_cloud_one_is_left_alone() -> TestResult
-{
+async fn a_vercel_purchase_is_reported_at_once() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    let vercel_project = seed_project(&pool, "Vercel", 1, Some(1)).await?;
+    let project = seed_project(&pool, "Vercel", 1, Some(1)).await?;
     let vercel = seed_purchase(
         &pool,
         Purchase {
             marketplace: "Vercel",
-            external_id: "icfg_vercel_installation:resource-1",
+            external_id: "5f3b1c52-7f0e-4f0f-9a55-0b5f8f0f3c11",
             customer: Some("icfg_vercel_installation"),
             entitlement: None,
             plan: None,
-            ..aws_purchase(vercel_project)
+            ..aws_purchase(project)
         },
     )
     .await?;
-    seed_telemetry(&pool, vercel_project, &staged_day(Utc::now()), 0.4, false).await?;
-    let google_project = seed_project(&pool, "GoogleCloud", 1, Some(1)).await?;
-    let google = seed_purchase(
-        &pool,
-        Purchase {
-            marketplace: "GoogleCloud",
-            external_id: "providers/oneuptime/accounts/E-1234",
-            customer: None,
-            entitlement: Some("entitlement-1"),
-            plan: None,
-            ..aws_purchase(google_project)
-        },
-    )
-    .await?;
+    seed_telemetry(&pool, project, &staged_day(Utc::now()), 0.4, false).await?;
     let mut marketplaces = marketplaces().await?;
 
     let (result, context) = run(
@@ -933,14 +1003,122 @@ async fn a_vercel_purchase_is_reported_at_once_and_a_google_cloud_one_is_left_al
     let report = only_report(&pool, vercel).await?;
     assert_eq!(report.status, "Reported");
     assert_eq!(report.external_report_id, Some(report.id.to_string()));
-    assert!(reports(&pool, google).await?.is_empty());
-    let row = purchase_row(&pool, google).await?;
+    for other in [
+        &marketplaces.aws,
+        &marketplaces.microsoft,
+        &marketplaces.google,
+    ] {
+        assert!(other.seen().is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn google_cloud_is_checked_then_reported_the_hour_against_the_order() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project = seed_project(&pool, "GoogleCloud", 3, Some(2)).await?;
+    let purchase = seed_purchase(&pool, google_purchase(project)).await?;
+    seed_telemetry(&pool, project, &staged_day(Utc::now()), 1.5, false).await?;
+    let mut marketplaces = marketplaces().await?;
+    marketplaces.google_answers_a_token();
+    marketplaces.google.answer_json(200, json!({}));
+    marketplaces.google.answer_json(200, json!({}));
+
+    let (result, context) = run(
+        &marketplaces.executor(&pool, cloud_env())?,
+        "Marketplace:ReportUsage",
+    )
+    .await?;
+    assert!(!context.report.has_failed());
+    assert_eq!(result.records_processed, 1);
+    let report = only_report(&pool, purchase).await?;
+    let units = expected_units(&report, 3.0, 2.0, 1.5);
+    assert_eq!(i64::from(report.quantity), units);
+    assert_eq!(report.status, "Reported");
+    // Google counts the report by its own ID.
+    assert_eq!(report.external_report_id, Some(report.id.to_string()));
+    let seen = marketplaces.google.seen();
+    let asked: Vec<&str> = seen.iter().map(|request| request.uri.as_str()).collect();
     assert_eq!(
-        row.get::<Option<DateTime<Utc>>, _>("usageReportedUntil"),
-        Some(start_of_hour(Utc::now()) - ChronoDuration::hours(1))
+        asked,
+        vec![
+            "/token".to_string(),
+            format!("/control/v1/services/{GOOGLE_SERVICE}:check"),
+            format!("/control/v1/services/{GOOGLE_SERVICE}:report"),
+        ]
     );
-    assert!(marketplaces.aws.seen().is_empty());
-    assert!(marketplaces.microsoft.seen().is_empty());
+    let operation = &seen[2].json()["operations"][0];
+    assert_eq!(operation["operationId"], json!(report.id));
+    assert_eq!(operation["consumerId"], json!(GOOGLE_CONSUMER));
+    assert_eq!(
+        operation["metricValueSets"],
+        json!([{
+            "metricName": format!("{GOOGLE_SERVICE}/usage_units"),
+            "metricValues": [{ "int64Value": units.to_string() }],
+        }])
+    );
+    assert_eq!(
+        operation["userLabels"],
+        json!({ "cloudmarketplace.googleapis.com/resource_name": project })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_google_cloud_order_that_ended_is_billed_to_now_and_ends_its_project() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project = seed_project(&pool, "GoogleCloud", 1, Some(0)).await?;
+    seed_telemetry(&pool, project, &staged_day(Utc::now()), 2.0, false).await?;
+    let purchase = seed_purchase(
+        &pool,
+        Purchase {
+            reported_until: Some(start_of_hour(Utc::now())),
+            ..google_purchase(project)
+        },
+    )
+    .await?;
+    let mut marketplaces = marketplaces().await?;
+    marketplaces.google_answers_a_token();
+    marketplaces
+        .google
+        .answer_json(200, google_orders("ENTITLEMENT_CANCELLED"));
+    marketplaces.google.answer_json(200, json!({}));
+    marketplaces.google.answer_json(200, json!({}));
+
+    let (result, context) = run(
+        &marketplaces.executor(&pool, cloud_env())?,
+        "Marketplace:SyncPurchases",
+    )
+    .await?;
+    assert!(!context.report.has_failed());
+    assert_eq!(result.records_processed, 1);
+    let read = &marketplaces.google.seen()[1];
+    assert_eq!(read.method, "GET");
+    assert_eq!(
+        read.uri,
+        format!("/procurement/v1/providers/oneuptime-marketplace/entitlements?filter=account%3D{GOOGLE_ACCOUNT}")
+    );
+    let report = only_report(&pool, purchase).await?;
+    assert_eq!(report.status, "Reported");
+    assert_eq!(report.breakdown["isFinal"], json!(true));
+    let row = purchase_row(&pool, purchase).await?;
+    assert_eq!(row.get::<String, _>("status"), "Cancelled");
+    assert_eq!(
+        row.get::<Option<String>, _>("externalState").as_deref(),
+        Some("ENTITLEMENT_CANCELLED")
+    );
+    assert_eq!(
+        row.get::<Option<String>, _>("externalOfferId").as_deref(),
+        Some(GOOGLE_SERVICE)
+    );
+    assert_eq!(
+        project_statuses(&pool, project).await?,
+        ("canceled".to_string(), "canceled".to_string())
+    );
     Ok(())
 }
 
@@ -1029,6 +1207,279 @@ async fn a_token_microsoft_refuses_fails_the_report_and_says_why() -> TestResult
         Some("Could not get a Microsoft Entra access token (HTTP 401): invalid_client AADSTS7000215: Invalid client secret provided.")
     );
     assert!(!context.report.has_failed());
+    Ok(())
+}
+
+#[tokio::test]
+async fn telemetry_staged_in_the_trial_is_waived_and_seats_are_free_until_it_ends() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project = seed_project(&pool, "AWS", 4, Some(2)).await?;
+    sqlx::query(r#"UPDATE "Project" SET "trialEndsAt" = $2 WHERE _id = $1"#)
+        .bind(project)
+        .bind(Utc::now() + ChronoDuration::days(3))
+        .execute(&pool)
+        .await?;
+    let purchase = seed_purchase(&pool, aws_purchase(project)).await?;
+    let telemetry = seed_telemetry(&pool, project, &staged_day(Utc::now()), 9.0, false).await?;
+    let mut marketplaces = marketplaces().await?;
+
+    let (result, context) = run(
+        &marketplaces.executor(&pool, cloud_env())?,
+        "Marketplace:ReportUsage",
+    )
+    .await?;
+    assert!(!context.report.has_failed());
+    assert_eq!(result.records_processed, 1);
+    // Nothing to bill: no report, and none sent.
+    assert!(reports(&pool, purchase).await?.is_empty());
+    assert!(marketplaces.aws.seen().is_empty());
+    // The hour is done with, and the telemetry is never billed.
+    let row = purchase_row(&pool, purchase).await?;
+    assert_eq!(
+        row.get::<Option<DateTime<Utc>>, _>("usageReportedUntil"),
+        Some(start_of_hour(Utc::now()))
+    );
+    let claimed: bool = sqlx::query_scalar(
+        r#"SELECT "isReportedToBillingProvider" FROM "TelemetryUsageBilling" WHERE _id = $1"#,
+    )
+    .bind(telemetry)
+    .fetch_one(&pool)
+    .await?;
+    assert!(claimed);
+    Ok(())
+}
+
+/// A usage report of `purchase` ended at `period_end`, in `status`.
+async fn seed_report(
+    pool: &PgPool,
+    purchase: Uuid,
+    project: Uuid,
+    period_end: DateTime<Utc>,
+    status: &str,
+) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "MarketplaceUsageReport" (
+               _id, version, "marketplaceSubscriptionId", "projectId", marketplace,
+               "periodStart", "periodEnd", quantity, status, attempts
+           )
+           VALUES ($1, 1, $2, $3, 'AWS', $4, $5, 120, $6, 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(purchase)
+    .bind(project)
+    .bind(period_end - ChronoDuration::minutes(30))
+    .bind(period_end)
+    .bind(status)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_report_waiting_for_a_purchase_that_ended_is_still_sent() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project = seed_project(&pool, "AWS", 1, Some(0)).await?;
+    let ended = seed_purchase(
+        &pool,
+        Purchase {
+            status: "Cancelled",
+            ..aws_purchase(project)
+        },
+    )
+    .await?;
+    let hour = start_of_hour(Utc::now());
+    seed_report(&pool, ended, project, hour, "Pending").await?;
+    // Another one waits for a purchase deleted since: nobody is billed for it.
+    let deleted = seed_purchase(
+        &pool,
+        Purchase {
+            external_id: "arn:aws:license-manager::294406891311:license:l-deleted",
+            ..aws_purchase(project)
+        },
+    )
+    .await?;
+    seed_report(&pool, deleted, project, hour, "Pending").await?;
+    sqlx::query(r#"UPDATE "MarketplaceSubscription" SET "deletedAt" = NOW() WHERE _id = $1"#)
+        .bind(deleted)
+        .execute(&pool)
+        .await?;
+    let mut marketplaces = marketplaces().await?;
+    marketplaces.aws.answer_json(
+        200,
+        json!({ "Results": [{ "Status": "Success", "MeteringRecordId": "mr-late" }] }),
+    );
+
+    let (result, context) = run(
+        &marketplaces.executor(&pool, cloud_env())?,
+        "Marketplace:ReportUsage",
+    )
+    .await?;
+    assert!(!context.report.has_failed());
+    assert_eq!(result.records_processed, 1);
+    let sent = only_report(&pool, ended).await?;
+    assert_eq!(sent.status, "Reported");
+    assert_eq!(sent.external_report_id.as_deref(), Some("mr-late"));
+    assert_eq!(only_report(&pool, deleted).await?.status, "Pending");
+    assert_eq!(marketplaces.aws.seen().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn aws_gets_one_report_an_hour_and_the_next_one_waits() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    // Billed to half past the last hour, when it was suspended, then resumed.
+    let half_past = start_of_hour(Utc::now()) - ChronoDuration::minutes(30);
+    let project = seed_project(&pool, "AWS", 5, Some(0)).await?;
+    let purchase = seed_purchase(
+        &pool,
+        Purchase {
+            reported_until: Some(half_past),
+            ..aws_purchase(project)
+        },
+    )
+    .await?;
+    seed_report(&pool, purchase, project, half_past, "Reported").await?;
+    let mut marketplaces = marketplaces().await?;
+
+    let (result, context) = run(
+        &marketplaces.executor(&pool, cloud_env())?,
+        "Marketplace:ReportUsage",
+    )
+    .await?;
+    assert!(!context.report.has_failed());
+    assert_eq!(result.records_processed, 1);
+    // A second record of the hour would be refused as a duplicate: the next hour's bills it.
+    assert_eq!(reports(&pool, purchase).await?.len(), 1);
+    assert!(marketplaces.aws.seen().is_empty());
+    let row = purchase_row(&pool, purchase).await?;
+    assert_eq!(
+        row.get::<Option<DateTime<Utc>>, _>("usageReportedUntil"),
+        Some(half_past)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_out_of_time_leaves_the_rest_to_the_next_one() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project = seed_project(&pool, "AWS", 1, Some(0)).await?;
+    let purchase = seed_purchase(&pool, aws_purchase(project)).await?;
+    let mut marketplaces = marketplaces().await?;
+    let over = JobDeadline::new(Some(Utc::now() - ChronoDuration::seconds(1)));
+    let (result, context) = run_until(
+        &marketplaces.executor(&pool, cloud_env())?,
+        "Marketplace:ReportUsage",
+        over,
+    )
+    .await?;
+    assert!(!context.report.has_failed());
+    assert_eq!(result.records_processed, 0);
+    assert!(reports(&pool, purchase).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_purchase_of_a_marketplace_not_set_up_here_is_left_as_it_is() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project = seed_project(&pool, "AWS", 1, Some(0)).await?;
+    let purchase = seed_purchase(&pool, aws_purchase(project)).await?;
+    // This server's own settings name no marketplace.
+    let executor = executor(&pool, cloud_env(), None)?;
+    for job in ["Marketplace:ReportUsage", "Marketplace:SyncPurchases"] {
+        let (result, context) = run(&executor, job).await?;
+        assert!(!context.report.has_failed());
+        assert_eq!(result.records_processed, 1);
+    }
+    assert!(reports(&pool, purchase).await?.is_empty());
+    let row = purchase_row(&pool, purchase).await?;
+    assert_eq!(row.get::<String, _>("status"), "Active");
+    assert!(row
+        .get::<Option<DateTime<Utc>>, _>("lastSyncedAt")
+        .is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_purchase_or_a_project_deleted_meanwhile_is_not_billed() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let mut purchases = Vec::new();
+    for external_id in [
+        LICENSE_ARN,
+        "arn:aws:license-manager::294406891311:license:l-second",
+    ] {
+        let project = seed_project(&pool, "AWS", 1, Some(0)).await?;
+        seed_telemetry(&pool, project, &staged_day(Utc::now()), 1.0, false).await?;
+        purchases.push(
+            seed_purchase(
+                &pool,
+                Purchase {
+                    external_id,
+                    ..aws_purchase(project)
+                },
+            )
+            .await?,
+        );
+    }
+    // Whichever purchase is reported first, the other is deleted while it is.
+    sqlx::query(
+        r#"CREATE FUNCTION delete_the_other() RETURNS trigger AS $$
+           BEGIN
+             UPDATE "MarketplaceSubscription" SET "deletedAt" = NOW()
+             WHERE marketplace = 'AWS' AND _id <> NEW."marketplaceSubscriptionId";
+             RETURN NULL;
+           END $$ LANGUAGE plpgsql"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TRIGGER delete_the_other AFTER INSERT ON "MarketplaceUsageReport"
+           FOR EACH ROW EXECUTE FUNCTION delete_the_other()"#,
+    )
+    .execute(&pool)
+    .await?;
+    // A third one's project is gone.
+    let gone = seed_project(&pool, "Vercel", 1, Some(0)).await?;
+    let without_project = seed_purchase(
+        &pool,
+        Purchase {
+            marketplace: "Vercel",
+            external_id: "5f3b1c52-7f0e-4f0f-9a55-0b5f8f0f3c11",
+            ..aws_purchase(gone)
+        },
+    )
+    .await?;
+    sqlx::query(r#"UPDATE "Project" SET "deletedAt" = NOW() WHERE _id = $1"#)
+        .bind(gone)
+        .execute(&pool)
+        .await?;
+    let mut marketplaces = marketplaces().await?;
+
+    let (result, context) = run(
+        &marketplaces.executor(&pool, cloud_env())?,
+        "Marketplace:ReportUsage",
+    )
+    .await?;
+    assert!(!context.report.has_failed());
+    assert_eq!(result.records_processed, 3);
+    let mut written = Vec::new();
+    for purchase in purchases {
+        written.push(reports(&pool, purchase).await?.len());
+    }
+    written.sort_unstable();
+    assert_eq!(written, vec![0, 1]);
+    assert!(reports(&pool, without_project).await?.is_empty());
     Ok(())
 }
 
@@ -1255,18 +1706,159 @@ async fn a_purchase_that_cannot_be_read_back_is_logged_and_the_others_are_read()
     Ok(())
 }
 
+#[tokio::test]
+async fn a_purchase_read_back_unchanged_changes_nothing_but_when_it_was_read() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project = seed_project(&pool, "AWS", 1, Some(0)).await?;
+    let purchase = seed_purchase(&pool, aws_purchase(project)).await?;
+    let mut marketplaces = marketplaces().await?;
+    let active = json!({ "agreementId": AGREEMENT, "status": "ACTIVE" });
+    marketplaces.aws.answer_json(200, active);
+    let executor = marketplaces.executor(&pool, cloud_env())?;
+    run(&executor, "Marketplace:SyncPurchases").await?;
+    let row = purchase_row(&pool, purchase).await?;
+    assert_eq!(row.get::<String, _>("status"), "Active");
+    assert!(row
+        .get::<Option<DateTime<Utc>>, _>("lastSyncedAt")
+        .is_some());
+    assert_eq!(
+        project_statuses(&pool, project).await?,
+        ("active".to_string(), "active".to_string())
+    );
+
+    // The project pays Stripe since: its purchase ending does not end it.
+    sqlx::query(r#"UPDATE "Project" SET "billingMarketplace" = NULL WHERE _id = $1"#)
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    let cancelled = json!({ "agreementId": AGREEMENT, "status": "CANCELLED" });
+    marketplaces.aws.answer_json(200, cancelled);
+    run(&executor, "Marketplace:SyncPurchases").await?;
+    let row = purchase_row(&pool, purchase).await?;
+    assert_eq!(row.get::<String, _>("status"), "Cancelled");
+    assert_eq!(
+        project_statuses(&pool, project).await?,
+        ("active".to_string(), "active".to_string())
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_purchase_ends_even_when_its_last_usage_cannot_be_billed() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cancelled = json!({ "agreementId": AGREEMENT, "status": "CANCELLED" });
+    // Its hour has a report already: what it used since cannot have another.
+    // The hour a report is filed in turns a minute past the clock's: not during this test.
+    while Utc::now().minute() == 0 && Utc::now().second() > 40 {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    let moment = Utc::now() - ChronoDuration::seconds(1);
+    let project = seed_project(&pool, "AWS", 1, Some(0)).await?;
+    let purchase = seed_purchase(
+        &pool,
+        Purchase {
+            reported_until: Some(moment),
+            ..aws_purchase(project)
+        },
+    )
+    .await?;
+    seed_report(&pool, purchase, project, moment, "Reported").await?;
+    let mut marketplaces = marketplaces().await?;
+    marketplaces.aws.answer_json(200, cancelled.clone());
+    let executor = marketplaces.executor(&pool, cloud_env())?;
+    let (_, context) = run(&executor, "Marketplace:SyncPurchases").await?;
+    assert!(!context.report.has_failed());
+    assert_eq!(reports(&pool, purchase).await?.len(), 1);
+    let row = purchase_row(&pool, purchase).await?;
+    assert_eq!(row.get::<String, _>("status"), "Cancelled");
+
+    // Another one's last report cannot be written.
+    let project = seed_project(&pool, "AWS", 1, Some(0)).await?;
+    seed_telemetry(&pool, project, &staged_day(Utc::now()), 1.0, false).await?;
+    let purchase = seed_purchase(
+        &pool,
+        Purchase {
+            external_id: "arn:aws:license-manager::294406891311:license:l-second",
+            ..aws_purchase(project)
+        },
+    )
+    .await?;
+    refuse(
+        &pool,
+        "MarketplaceUsageReport",
+        "INSERT",
+        "the disk is full",
+    )
+    .await?;
+    marketplaces.aws.answer_json(200, cancelled);
+    let (_, context) = run(&executor, "Marketplace:SyncPurchases").await?;
+    assert!(!context.report.has_failed());
+    assert!(reports(&pool, purchase).await?.is_empty());
+    let row = purchase_row(&pool, purchase).await?;
+    assert_eq!(row.get::<String, _>("status"), "Cancelled");
+    assert_eq!(
+        project_statuses(&pool, project).await?,
+        ("canceled".to_string(), "canceled".to_string())
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_buyer_aws_no_longer_bills_stays_as_it_is_until_the_purchase_can_be_read() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    // One whose agreement AWS does not tell, and one bought without any.
+    for (entitlement, answer) in [(Some(AGREEMENT), Some(500)), (None, None)] {
+        let project = seed_project(&pool, "AWS", 1, Some(0)).await?;
+        seed_telemetry(&pool, project, &staged_day(Utc::now()), 2.0, false).await?;
+        let external_id = format!("arn:aws:license-manager::294406891311:license:l-{project}");
+        let purchase = seed_purchase(
+            &pool,
+            Purchase {
+                external_id: &external_id,
+                entitlement,
+                ..aws_purchase(project)
+            },
+        )
+        .await?;
+        let mut marketplaces = marketplaces().await?;
+        marketplaces.aws.answer_json(
+            200,
+            json!({ "Results": [{ "Status": "CustomerNotSubscribed" }] }),
+        );
+        if let Some(status) = answer {
+            marketplaces.aws.answer(status, "Internal error");
+        }
+        let (_, context) = run(
+            &marketplaces.executor(&pool, cloud_env())?,
+            "Marketplace:ReportUsage",
+        )
+        .await?;
+        assert!(!context.report.has_failed());
+        assert_eq!(only_report(&pool, purchase).await?.status, "Failed");
+        let row = purchase_row(&pool, purchase).await?;
+        assert_eq!(row.get::<String, _>("status"), "Active");
+    }
+    Ok(())
+}
+
 /// Makes the database refuse every `statement` on `table` (a trigger raising `words`).
 async fn refuse(pool: &PgPool, table: &str, statement: &str, words: &str) -> TestResult {
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"CREATE FUNCTION refuse_{statement}() RETURNS trigger AS $$
            BEGIN RAISE EXCEPTION '{words}'; END $$ LANGUAGE plpgsql"#
-    ))
+    )))
     .execute(pool)
     .await?;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"CREATE TRIGGER refuse_{statement} BEFORE {statement} ON "{table}"
            FOR EACH ROW EXECUTE FUNCTION refuse_{statement}()"#
-    ))
+    )))
     .execute(pool)
     .await?;
     Ok(())

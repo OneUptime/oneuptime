@@ -1,25 +1,37 @@
 //! What each cloud marketplace's adapter makes of each answer its marketplace
 //! gives (`ee/Server/CloudMarketplace/AWS/AwsMarketplaceAdapter.ts`,
-//! `Azure/AzureMarketplaceAdapter.ts`, `Vercel/VercelMarketplaceAdapter.ts`), and
-//! which adapters a server's settings make (`MarketplaceConfig`): a purchase as
-//! the database holds it, one record of usage, and stand-ins for AWS Marketplace,
-//! Microsoft Entra and Microsoft Marketplace that answer as each documents.
+//! `Azure/AzureMarketplaceAdapter.ts`, `GoogleCloud/GoogleCloudMarketplaceAdapter.ts`,
+//! `Vercel/VercelMarketplaceAdapter.ts`), and which adapters a server's settings
+//! make (`MarketplaceConfig`): a purchase as the database holds it, one record of
+//! usage, and stand-ins for AWS Marketplace, Microsoft Entra and Microsoft
+//! Marketplace, and Google's token endpoint, Procurement API and Service Control,
+//! that answer as each documents.
 
 #[path = "support/fake_marketplace.rs"]
 mod fake_marketplace;
+#[path = "support/google_service_account.rs"]
+mod google_service_account;
 
+use aws_lc_rs::rsa::KeySize;
+use aws_lc_rs::signature::RsaKeyPair;
 use chrono::{DateTime, Utc};
 use fake_marketplace::{closed_origin, FakeMarketplace};
+use google_service_account::service_account_key;
 use ou_config::EnvSource;
 use ou_ee::cloud_marketplace_adapters::{
     aws_agreement_status, azure_subscription_facts, azure_subscription_status,
+    current_google_entitlement, google_entitlement_status, is_google_entitlement_for,
     AwsMarketplaceAdapter, AzureMarketplaceAdapter, CloudMarketplaceAdapters,
-    CloudMarketplaceSettings, MarketplaceAdapter, MarketplacePurchase, MarketplaceUsageRecord,
-    MarketplaceUsageResult, PurchaseStatus, UsageOutcome, VercelMarketplaceAdapter,
+    CloudMarketplaceSettings, GoogleCloudMarketplaceAdapter, MarketplaceAdapter,
+    MarketplacePurchase, MarketplaceUsageRecord, MarketplaceUsageResult, PurchaseStatus,
+    UsageOutcome, VercelMarketplaceAdapter,
 };
 use ou_ee::cloud_marketplace_apis::{AwsSellerApi, AzureSaasApi};
 use ou_ee::marketplace::CloudMarketplaceKind;
-use ou_ee::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
+use ou_ee::marketplace_api::{
+    marketplace_http_client, GoogleCloudEndpoints, GoogleCloudEntitlement,
+    GoogleCloudMarketplaceApi, GoogleServiceAccountKey, MARKETPLACE_HTTP_TIMEOUT,
+};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -105,7 +117,8 @@ async fn azure(
 async fn each_answer_aws_gives_a_usage_record_is_its_outcome() -> TestResult {
     let fake = FakeMarketplace::default();
     let adapter = aws(&fake).await?;
-    let not_billed = "AWS already billed another record for this license in this hour (DuplicateRecord).";
+    let not_billed =
+        "AWS already billed another record for this license in this hour (DuplicateRecord).";
     let cases: Vec<(u16, Value, (UsageOutcome, Option<&str>, Option<&str>, bool))> = vec![
         (
             200,
@@ -235,7 +248,10 @@ async fn an_aws_agreement_is_read_into_where_its_purchase_stands() -> TestResult
     // An agreement AWS does not have.
     fake.answer_json(404, json!({ "__type": "ResourceNotFoundException" }));
     assert_eq!(adapter.fetch_status(&aws_purchase).await?, None);
-    fake.answer_json(400, json!({ "__type": "ResourceNotFoundException", "message": "no agreement" }));
+    fake.answer_json(
+        400,
+        json!({ "__type": "ResourceNotFoundException", "message": "no agreement" }),
+    );
     assert_eq!(adapter.fetch_status(&aws_purchase).await?, None);
     fake.answer_json(403, json!({ "__type": "AccessDeniedException" }));
     let denied = adapter.fetch_status(&aws_purchase).await;
@@ -285,10 +301,9 @@ async fn aws_not_reached_is_a_record_sent_again_later() -> TestResult {
         .await;
     assert_eq!(result.outcome, UsageOutcome::Retry);
     assert!(
-        result
-            .error
-            .as_deref()
-            .is_some_and(|error| error.starts_with("AWS Marketplace BatchMeterUsage request failed: ")),
+        result.error.as_deref().is_some_and(
+            |error| error.starts_with("AWS Marketplace BatchMeterUsage request failed: ")
+        ),
         "{result:?}"
     );
     Ok(())
@@ -450,7 +465,10 @@ async fn a_saas_subscription_is_read_into_where_its_purchase_stands() -> TestRes
     let (api, entra) = (FakeMarketplace::default(), FakeMarketplace::default());
     let (adapter, _) = azure(&api, &entra).await?;
     // A token without a lifetime is good for an hour.
-    entra.answer_json(200, json!({ "access_token": "entra-token", "expires_in": "soon" }));
+    entra.answer_json(
+        200,
+        json!({ "access_token": "entra-token", "expires_in": "soon" }),
+    );
     let azure_purchase = purchase(CloudMarketplaceKind::Azure);
     api.answer_json(
         200,
@@ -474,7 +492,10 @@ async fn a_saas_subscription_is_read_into_where_its_purchase_stands() -> TestRes
     assert_eq!(status.status, PurchaseStatus::Active);
     let facts = status.facts;
     // The purchaser's tenant and email when the beneficiary names none.
-    assert_eq!(facts.external_customer_id.as_deref(), Some("purchaser-tenant"));
+    assert_eq!(
+        facts.external_customer_id.as_deref(),
+        Some("purchaser-tenant")
+    );
     assert_eq!(facts.purchaser_email.as_deref(), Some("buyer@acme.test"));
     assert_eq!(facts.external_offer_id.as_deref(), Some("oneuptime-cloud"));
     assert_eq!(facts.quantity, Some(5));
@@ -485,7 +506,10 @@ async fn a_saas_subscription_is_read_into_where_its_purchase_stands() -> TestRes
     assert_eq!(details["termUnit"], Value::Null);
 
     // A status OneUptime has no word for, and a subscription Microsoft does not have.
-    api.answer_json(200, json!({ "id": "purchase-1", "saasSubscriptionStatus": "NotStarted" }));
+    api.answer_json(
+        200,
+        json!({ "id": "purchase-1", "saasSubscriptionStatus": "NotStarted" }),
+    );
     assert_eq!(adapter.fetch_status(&azure_purchase).await?, None);
     api.answer_json(200, json!({ "saasSubscriptionStatus": "Subscribed" }));
     assert_eq!(adapter.fetch_status(&azure_purchase).await?, None);
@@ -522,7 +546,10 @@ async fn a_saas_subscription_is_read_into_where_its_purchase_stands() -> TestRes
     assert_eq!(parsed.term_end_date, None);
     assert_eq!(parsed.auto_renew, Some(false));
     let facts = azure_subscription_facts(&parsed);
-    assert_eq!(facts.external_customer_id.as_deref(), Some("beneficiary-tenant"));
+    assert_eq!(
+        facts.external_customer_id.as_deref(),
+        Some("beneficiary-tenant")
+    );
     assert_eq!(facts.purchaser_email.as_deref(), Some("b@acme.test"));
     Ok(())
 }
@@ -561,13 +588,15 @@ async fn an_entra_token_that_cannot_be_had_is_said_plainly() -> TestResult {
     let result = unreachable.report_usage(&azure_purchase, &record()).await;
     assert_eq!(result.outcome, UsageOutcome::Retry);
     assert!(
-        result
-            .error
-            .as_deref()
-            .is_some_and(|error| error.starts_with("Could not get a Microsoft Entra access token: ")),
+        result.error.as_deref().is_some_and(
+            |error| error.starts_with("Could not get a Microsoft Entra access token: ")
+        ),
         "{result:?}"
     );
-    entra.answer_json(200, json!({ "access_token": "entra-token", "expires_in": 3600 }));
+    entra.answer_json(
+        200,
+        json!({ "access_token": "entra-token", "expires_in": 3600 }),
+    );
     let unreached_api = AzureMarketplaceAdapter::new(
         AzureSaasApi::new(
             marketplace_http_client(MARKETPLACE_HTTP_TIMEOUT),
@@ -580,11 +609,446 @@ async fn an_entra_token_that_cannot_be_had_is_said_plainly() -> TestResult {
     let result = unreached_api.report_usage(&azure_purchase, &record()).await;
     assert_eq!(result.outcome, UsageOutcome::Retry);
     assert!(
-        result.error.as_deref().is_some_and(|error| error
-            .starts_with("Microsoft Marketplace API request failed (POST ")),
+        result.error.as_deref().is_some_and(
+            |error| error.starts_with("Microsoft Marketplace API request failed (POST ")
+        ),
         "{result:?}"
     );
     Ok(())
+}
+
+/// The product's Service Control service, and its usage metric.
+const GOOGLE_SERVICE: &str = "oneuptime-cloud.endpoints.oneuptime-marketplace.cloud.goog";
+const GOOGLE_METRIC: &str =
+    "oneuptime-cloud.endpoints.oneuptime-marketplace.cloud.goog/usage_units";
+
+/// The adapter, as provider `provider_id` with a service account key of its own, sending
+/// everything to `fake`.
+async fn google(
+    fake: &FakeMarketplace,
+    provider_id: &str,
+) -> Result<GoogleCloudMarketplaceAdapter, Box<dyn std::error::Error>> {
+    let key = RsaKeyPair::generate(KeySize::Rsa2048)?;
+    let key = service_account_key(
+        &key,
+        "marketplace@oneuptime-marketplace.iam.gserviceaccount.com",
+    )?;
+    let origin = fake.serve().await?;
+    let api = GoogleCloudMarketplaceApi::new(
+        marketplace_http_client(MARKETPLACE_HTTP_TIMEOUT),
+        provider_id,
+        GoogleServiceAccountKey::parse(&key).ok_or("a key")?,
+        Some(GOOGLE_SERVICE.to_string()),
+    )
+    .with_endpoints(GoogleCloudEndpoints {
+        token_url: format!("{origin}/token"),
+        procurement_base_url: format!("{origin}/procurement/v1"),
+        service_control_base_url: format!("{origin}/control/v1"),
+    });
+    Ok(GoogleCloudMarketplaceAdapter::new(
+        api,
+        GOOGLE_SERVICE,
+        GOOGLE_METRIC,
+    ))
+}
+
+/// A purchase through the buyer's procurement account, metered against its entitlement.
+fn google_purchase() -> MarketplacePurchase {
+    MarketplacePurchase {
+        external_subscription_id: "E-1234-ABCD".to_string(),
+        external_customer_id: Some("E-1234-ABCD".to_string()),
+        external_entitlement_id: Some("ent-current".to_string()),
+        usage_reporting_id: Some("project_number:998877665544".to_string()),
+        ..purchase(CloudMarketplaceKind::GoogleCloud)
+    }
+}
+
+#[tokio::test]
+async fn google_is_checked_then_reported_one_operation_under_the_reports_own_id() -> TestResult {
+    let fake = FakeMarketplace::default();
+    let adapter = google(&fake, "oneuptime-marketplace").await?;
+    let usage = record();
+    fake.answer_json(
+        200,
+        json!({ "access_token": "ya29.token", "expires_in": 3599 }),
+    );
+    fake.answer_json(200, json!({ "operationId": usage.report_id }));
+    fake.answer_json(200, json!({}));
+    let result = adapter.report_usage(&google_purchase(), &usage).await;
+    assert_eq!(
+        outcome(&result),
+        (
+            UsageOutcome::Accepted,
+            Some(usage.report_id.to_string().as_str()),
+            None,
+            false
+        )
+    );
+    let seen = fake.seen();
+    assert_eq!(seen.len(), 3);
+    assert_eq!(seen[0].uri, "/token");
+    let operation = json!({
+        "operationId": usage.report_id,
+        "operationName": "OneUptime usage",
+        "consumerId": "project_number:998877665544",
+        "startTime": "2026-12-10T09:00:00.000Z",
+        "endTime": "2026-12-10T10:00:00.000Z",
+        "metricValueSets": [{
+            "metricName": GOOGLE_METRIC,
+            "metricValues": [{ "int64Value": "250" }],
+        }],
+    });
+    assert_eq!(
+        seen[1].uri,
+        format!("/control/v1/services/{GOOGLE_SERVICE}:check")
+    );
+    assert_eq!(seen[1].header("authorization"), "Bearer ya29.token");
+    assert_eq!(seen[1].json(), json!({ "operation": operation }));
+    // The labels Cloud Billing is passed go on the report alone: a check with them is refused.
+    let mut labelled = operation;
+    labelled["userLabels"] =
+        json!({ "cloudmarketplace.googleapis.com/resource_name": usage.project_id });
+    assert_eq!(
+        seen[2].uri,
+        format!("/control/v1/services/{GOOGLE_SERVICE}:report")
+    );
+    assert_eq!(seen[2].json(), json!({ "operations": [labelled] }));
+    // Service Control counts each report by its operation ID, whatever its hour.
+    assert!(!adapter.keeps_one_report_per_hour());
+    assert_eq!(adapter.marketplace(), CloudMarketplaceKind::GoogleCloud);
+    Ok(())
+}
+
+#[tokio::test]
+async fn each_answer_service_control_gives_is_its_outcome() -> TestResult {
+    let fake = FakeMarketplace::default();
+    let adapter = google(&fake, "oneuptime-marketplace").await?;
+    fake.answer_json(
+        200,
+        json!({ "access_token": "ya29.token", "expires_in": 3599 }),
+    );
+    let checks: Vec<(u16, Value, (UsageOutcome, Option<&str>, bool))> = vec![
+        // A buyer who can no longer be billed: the purchase is read again.
+        (
+            200,
+            json!({ "checkErrors": [
+                { "code": "SERVICE_NOT_ACTIVATED", "detail": "Not enabled" },
+                { "code": "BILLING_DISABLED" },
+            ] }),
+            (
+                UsageOutcome::Rejected,
+                Some("SERVICE_NOT_ACTIVATED: Not enabled; BILLING_DISABLED"),
+                true,
+            ),
+        ),
+        (
+            200,
+            json!({ "checkErrors": [{ "code": "PERMISSION_DENIED", "detail": "no" }] }),
+            (UsageOutcome::Rejected, Some("PERMISSION_DENIED: no"), false),
+        ),
+        (
+            503,
+            json!({ "error": { "code": 503 } }),
+            (
+                UsageOutcome::Retry,
+                Some("Google Cloud API request failed (POST {origin}/control/v1/services/{service}:check, HTTP 503): {\"error\":{\"code\":503}}"),
+                false,
+            ),
+        ),
+        (
+            400,
+            json!({}),
+            (
+                UsageOutcome::Rejected,
+                Some("Google Cloud API request failed (POST {origin}/control/v1/services/{service}:check, HTTP 400): {}"),
+                false,
+            ),
+        ),
+    ];
+    for (status, body, (expected, error, inactive)) in checks {
+        fake.answer_json(status, body.clone());
+        let result = adapter.report_usage(&google_purchase(), &record()).await;
+        let origin = result
+            .error
+            .as_deref()
+            .and_then(|said| said.split_once("(POST "))
+            .and_then(|(_, rest)| rest.split_once("/control"))
+            .map(|(origin, _)| origin.to_string())
+            .unwrap_or_default();
+        let error = error.map(|error| {
+            error
+                .replace("{origin}", &origin)
+                .replace("{service}", GOOGLE_SERVICE)
+        });
+        assert_eq!(
+            outcome(&result),
+            (expected, None, error.as_deref(), inactive),
+            "{body}"
+        );
+    }
+    // A check that passes, and a report that does not: the buyer is still a buyer.
+    fake.answer_json(200, json!({}));
+    fake.answer_json(
+        200,
+        json!({ "reportErrors": [{ "status": { "code": 3, "message": "CONSUMER_INVALID" } }] }),
+    );
+    let result = adapter.report_usage(&google_purchase(), &record()).await;
+    assert_eq!(
+        outcome(&result),
+        (
+            UsageOutcome::Rejected,
+            None,
+            Some("3: CONSUMER_INVALID"),
+            false
+        )
+    );
+    // An entitlement whose reporting ID is not known yet waits for the next read-back.
+    let sent = fake.seen().len();
+    let unknown = MarketplacePurchase {
+        usage_reporting_id: None,
+        ..google_purchase()
+    };
+    let result = adapter.report_usage(&unknown, &record()).await;
+    assert_eq!(
+        outcome(&result),
+        (
+            UsageOutcome::Retry,
+            None,
+            Some("The entitlement's usage reporting ID is not known yet."),
+            false
+        )
+    );
+    assert_eq!(fake.seen().len(), sent);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_google_account_is_read_into_the_order_that_bills_it() -> TestResult {
+    let fake = FakeMarketplace::default();
+    let adapter = google(&fake, "oneuptime-marketplace").await?;
+    fake.answer_json(
+        200,
+        json!({ "access_token": "ya29.token", "expires_in": 3599 }),
+    );
+    let entitlement = |id: &str, state: &str, product: &str, created: &str| {
+        json!({
+            "name": format!("providers/oneuptime-marketplace/entitlements/{id}"),
+            "account": "providers/oneuptime-marketplace/accounts/E-1234-ABCD",
+            "state": state,
+            "plan": "pay-as-you-go",
+            "product": product,
+            "usageReportingId": format!("project_number:{id}"),
+            "createTime": created,
+            "updateTime": "2026-12-09T00:00:00Z",
+        })
+    };
+    // Two pages: an old order that ended, the Kubernetes app's order - Google bills that one
+    // on its own - somebody else's, one with no name, and the order in force.
+    fake.answer_json(
+        200,
+        json!({
+            "entitlements": [
+                entitlement("ent-old", "ENTITLEMENT_CANCELLED", "oneuptime-cloud", "2026-10-01T00:00:00Z"),
+                entitlement("ent-app", "ENTITLEMENT_ACTIVE", "oneuptime-enterprise", "2026-12-05T00:00:00Z"),
+                { "name": "providers/oneuptime-marketplace/entitlements/ent-other",
+                  "account": "providers/oneuptime-marketplace/accounts/E-9999", "state": "ENTITLEMENT_ACTIVE" },
+                { "account": "providers/oneuptime-marketplace/accounts/E-1234-ABCD" },
+                "not an entitlement",
+            ],
+            "nextPageToken": "page 2",
+        }),
+    );
+    fake.answer_json(
+        200,
+        json!({ "entitlements": [
+            entitlement("ent-current", "ENTITLEMENT_PENDING_CANCELLATION", GOOGLE_SERVICE, "2026-11-01T00:00:00Z"),
+        ] }),
+    );
+    let status = adapter
+        .fetch_status(&google_purchase())
+        .await?
+        .ok_or("a status")?;
+    // In force until the cancellation lands.
+    assert_eq!(status.status, PurchaseStatus::Active);
+    let facts = status.facts;
+    assert_eq!(
+        facts.external_entitlement_id.as_deref(),
+        Some("ent-current")
+    );
+    assert_eq!(facts.external_customer_id.as_deref(), Some("E-1234-ABCD"));
+    assert_eq!(facts.external_plan_id.as_deref(), Some("pay-as-you-go"));
+    assert_eq!(facts.external_offer_id.as_deref(), Some(GOOGLE_SERVICE));
+    assert_eq!(
+        facts.usage_reporting_id.as_deref(),
+        Some("project_number:ent-current")
+    );
+    assert_eq!(
+        facts.external_state.as_deref(),
+        Some("ENTITLEMENT_PENDING_CANCELLATION")
+    );
+    assert_eq!(
+        facts.details,
+        Some(json!({
+            "entitlement": "providers/oneuptime-marketplace/entitlements/ent-current",
+            "plan": "pay-as-you-go",
+            "newPendingPlan": null,
+            "product": GOOGLE_SERVICE,
+            "state": "ENTITLEMENT_PENDING_CANCELLATION",
+            "updateTime": "2026-12-09T00:00:00Z",
+        }))
+    );
+    let seen = fake.seen();
+    let asked: Vec<(&str, &str)> = seen[1..]
+        .iter()
+        .map(|request| (request.method.as_str(), request.uri.as_str()))
+        .collect();
+    assert_eq!(
+        asked,
+        vec![
+            (
+                "GET",
+                "/procurement/v1/providers/oneuptime-marketplace/entitlements?filter=account%3DE-1234-ABCD"
+            ),
+            (
+                "GET",
+                "/procurement/v1/providers/oneuptime-marketplace/entitlements?filter=account%3DE-1234-ABCD&pageToken=page+2"
+            ),
+        ]
+    );
+    assert_eq!(seen[1].body, "");
+    assert_eq!(seen[1].header("content-type"), "");
+
+    // No order of this product, and one in a state OneUptime has no word for.
+    fake.answer_json(200, json!({}));
+    assert_eq!(adapter.fetch_status(&google_purchase()).await?, None);
+    fake.answer_json(
+        200,
+        json!({ "entitlements": [entitlement("ent-new", "", "", "2026-12-01T00:00:00Z")] }),
+    );
+    assert_eq!(adapter.fetch_status(&google_purchase()).await?, None);
+    fake.answer_json(500, json!({}));
+    assert!(adapter
+        .fetch_status(&google_purchase())
+        .await
+        .is_err_and(|err| err.is_retryable));
+    // No ID reaches another path of the API than the account it names.
+    let sent = fake.seen().len();
+    for id in ["", "../accounts", "E 1", "-E-1", "E-1/../2"] {
+        let stray = MarketplacePurchase {
+            external_subscription_id: id.to_string(),
+            ..google_purchase()
+        };
+        let refused = adapter.fetch_status(&stray).await;
+        assert!(
+            refused.as_ref().is_err_and(|err| !err.is_retryable
+                && err.message == "Not a Google Cloud Marketplace account ID."),
+            "{id}: {refused:?}"
+        );
+    }
+    let elsewhere = google(&fake, "oneuptime/../other").await?;
+    assert!(elsewhere
+        .fetch_status(&google_purchase())
+        .await
+        .is_err_and(|err| err.message == "Not a Google Cloud Marketplace provider ID."));
+    assert_eq!(fake.seen().len(), sent);
+    Ok(())
+}
+
+#[test]
+fn the_order_in_force_bills_a_google_account_and_then_the_newest_one() {
+    let entitlement = |id: &str, state: &str, created: Option<&str>| GoogleCloudEntitlement {
+        name: format!("providers/p/entitlements/{id}"),
+        id: id.to_string(),
+        account_id: "E-1".to_string(),
+        state: state.to_string(),
+        plan: None,
+        new_pending_plan: None,
+        product: Some("OneUptime-Cloud".to_string()),
+        usage_reporting_id: None,
+        create_time: created.map(str::to_string),
+        update_time: None,
+    };
+    let picked = |entitlements: Vec<GoogleCloudEntitlement>| {
+        current_google_entitlement(entitlements).map(|entitlement| entitlement.id)
+    };
+    let (old, newer, newest) = (
+        Some("2026-01-01T00:00:00Z"),
+        Some("2026-06-01T00:00:00Z"),
+        Some("2026-12-01T00:00:00Z"),
+    );
+    assert_eq!(
+        picked(vec![
+            entitlement("cancelled", "ENTITLEMENT_CANCELLED", newest),
+            entitlement("active", "ENTITLEMENT_ACTIVE", old),
+            entitlement(
+                "changing",
+                "ENTITLEMENT_PENDING_PLAN_CHANGE_APPROVAL",
+                newer
+            ),
+            entitlement("requested", "ENTITLEMENT_ACTIVATION_REQUESTED", newest),
+        ])
+        .as_deref(),
+        Some("changing")
+    );
+    assert_eq!(
+        picked(vec![
+            entitlement("cancelled", "ENTITLEMENT_CANCELLED", newest),
+            entitlement("requested", "ENTITLEMENT_ACTIVATION_REQUESTED", old),
+        ])
+        .as_deref(),
+        Some("requested")
+    );
+    assert_eq!(
+        picked(vec![
+            entitlement("undated", "ENTITLEMENT_CANCELLED", None),
+            entitlement("cancelled", "ENTITLEMENT_CANCELLED", old),
+            entitlement("suspended", "ENTITLEMENT_SUSPENDED", newer),
+        ])
+        .as_deref(),
+        Some("suspended")
+    );
+    assert_eq!(picked(Vec::new()), None);
+
+    let order = entitlement("order", "ENTITLEMENT_ACTIVE", old);
+    let named = |product: Option<&str>| GoogleCloudEntitlement {
+        product: product.map(str::to_string),
+        ..order.clone()
+    };
+    for (product, service, is_ours) in [
+        (Some(GOOGLE_SERVICE), GOOGLE_SERVICE, true),
+        (Some("oneuptime-cloud"), GOOGLE_SERVICE, true),
+        (Some("OneUptime-Cloud"), GOOGLE_SERVICE, true),
+        (Some("oneuptime-enterprise"), GOOGLE_SERVICE, false),
+        // Nothing to tell it by: taken as this product's.
+        (None, GOOGLE_SERVICE, true),
+        (Some("oneuptime-enterprise"), "", true),
+    ] {
+        assert_eq!(
+            is_google_entitlement_for(&named(product), service),
+            is_ours,
+            "{product:?} {service}"
+        );
+    }
+    for (state, expected) in [
+        (
+            "ENTITLEMENT_ACTIVATION_REQUESTED",
+            Some(PurchaseStatus::Pending),
+        ),
+        ("ENTITLEMENT_ACTIVE", Some(PurchaseStatus::Active)),
+        (
+            "ENTITLEMENT_PENDING_CANCELLATION",
+            Some(PurchaseStatus::Active),
+        ),
+        (
+            "ENTITLEMENT_PENDING_PLAN_CHANGE",
+            Some(PurchaseStatus::Active),
+        ),
+        ("ENTITLEMENT_SUSPENDED", Some(PurchaseStatus::Suspended)),
+        ("ENTITLEMENT_CANCELLED", Some(PurchaseStatus::Cancelled)),
+        ("ENTITLEMENT_STATE_UNSPECIFIED", None),
+    ] {
+        assert_eq!(google_entitlement_status(state), expected, "{state}");
+    }
 }
 
 #[tokio::test]
@@ -595,10 +1059,7 @@ async fn a_vercel_report_is_taken_as_written() -> TestResult {
         .report_usage(&purchase(CloudMarketplaceKind::Vercel), &usage)
         .await;
     assert_eq!(result.outcome, UsageOutcome::Accepted);
-    assert_eq!(
-        result.external_report_id,
-        Some(usage.report_id.to_string())
-    );
+    assert_eq!(result.external_report_id, Some(usage.report_id.to_string()));
     assert_eq!(
         adapter
             .fetch_status(&purchase(CloudMarketplaceKind::Vercel))
@@ -610,9 +1071,27 @@ async fn a_vercel_report_is_taken_as_written() -> TestResult {
 }
 
 #[test]
-fn a_server_sells_through_the_marketplaces_it_has_every_setting_for() {
+fn a_server_sells_through_the_marketplaces_it_has_every_setting_for() -> TestResult {
+    let google_key = service_account_key(
+        &RsaKeyPair::generate(KeySize::Rsa2048)?,
+        "marketplace@oneuptime-marketplace.iam.gserviceaccount.com",
+    )?;
     let full = EnvSource::from_pairs([
         ("BILLING_ENABLED", "true"),
+        (
+            "GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID",
+            "oneuptime-marketplace",
+        ),
+        (
+            "GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY",
+            google_key.as_str(),
+        ),
+        ("GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME", GOOGLE_SERVICE),
+        ("GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC", GOOGLE_METRIC),
+        (
+            "GOOGLE_CLOUD_MARKETPLACE_PUBSUB_SERVICE_ACCOUNT_EMAIL",
+            "marketplace-pubsub-push@oneuptime-marketplace.iam.gserviceaccount.com",
+        ),
         ("AWS_MARKETPLACE_ACCESS_KEY_ID", "AKIAOUSELLER"),
         ("AWS_MARKETPLACE_SECRET_ACCESS_KEY", "seller-secret"),
         ("AWS_MARKETPLACE_PRODUCT_CODE", "prod-oneuptime"),
@@ -625,21 +1104,24 @@ fn a_server_sells_through_the_marketplaces_it_has_every_setting_for() {
     ]);
     let settings = CloudMarketplaceSettings::from_env(&full);
     let described = format!("{settings:?}");
-    for secret in ["seller-secret", "azure-secret", "vercel-secret"] {
+    for secret in [
+        "seller-secret",
+        "azure-secret",
+        "vercel-secret",
+        "PRIVATE KEY",
+    ] {
         assert!(!described.contains(secret), "{described}");
     }
     let adapters = CloudMarketplaceAdapters::from_settings(&settings);
-    for (kind, sold) in [
-        (CloudMarketplaceKind::Aws, true),
-        (CloudMarketplaceKind::Azure, true),
-        (CloudMarketplaceKind::Vercel, true),
-        // Its settings are retired until it is reported to (#14512).
-        (CloudMarketplaceKind::GoogleCloud, false),
+    for kind in [
+        CloudMarketplaceKind::Aws,
+        CloudMarketplaceKind::Azure,
+        CloudMarketplaceKind::Vercel,
+        CloudMarketplaceKind::GoogleCloud,
     ] {
         assert_eq!(
             adapters.get(kind).map(|adapter| adapter.marketplace()),
-            sold.then_some(kind),
-            "{kind:?}"
+            Some(kind)
         );
     }
 
@@ -650,6 +1132,17 @@ fn a_server_sells_through_the_marketplaces_it_has_every_setting_for() {
         ("AWS_MARKETPLACE_SECRET_ACCESS_KEY", "seller-secret"),
         ("AWS_MARKETPLACE_PRODUCT_CODE", "prod-oneuptime"),
         ("AZURE_MARKETPLACE_TENANT_ID", "tenant"),
+        (
+            "GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID",
+            "oneuptime-marketplace",
+        ),
+        ("GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY", "not a key"),
+        ("GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME", GOOGLE_SERVICE),
+        ("GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC", GOOGLE_METRIC),
+        (
+            "GOOGLE_CLOUD_MARKETPLACE_PUBSUB_SERVICE_ACCOUNT_EMAIL",
+            "push@oneuptime.test",
+        ),
         ("VERCEL_MARKETPLACE_CLIENT_ID", "oac_client"),
     ]);
     let self_hosted = EnvSource::from_pairs([
@@ -670,6 +1163,7 @@ fn a_server_sells_through_the_marketplaces_it_has_every_setting_for() {
             assert!(adapters.get(kind).is_none(), "{kind:?}");
         }
     }
+    Ok(())
 }
 
 #[test]
@@ -685,7 +1179,13 @@ fn a_purchase_status_is_stored_and_reaches_its_project_in_node_s_words() {
         assert_eq!(status.project_subscription_status(), project);
     }
     // As earlier Rust builds wrote them.
-    assert_eq!(PurchaseStatus::parse(" active "), Some(PurchaseStatus::Active));
-    assert_eq!(PurchaseStatus::parse("canceled"), Some(PurchaseStatus::Cancelled));
+    assert_eq!(
+        PurchaseStatus::parse(" active "),
+        Some(PurchaseStatus::Active)
+    );
+    assert_eq!(
+        PurchaseStatus::parse("canceled"),
+        Some(PurchaseStatus::Cancelled)
+    );
     assert_eq!(PurchaseStatus::parse("Refunded"), None);
 }

@@ -76,6 +76,11 @@ pub struct UsageCharge {
     pub breakdown: Map<String, Value>,
 }
 
+/// An error, in its own words.
+fn said(err: impl fmt::Display) -> String {
+    err.to_string()
+}
+
 fn non_negative(value: f64) -> f64 {
     if value.is_finite() && value > 0.0 {
         value
@@ -369,20 +374,12 @@ fn start_of_hour(moment: DateTime<Utc>) -> DateTime<Utc> {
 
 /// OneUptime Cloud's marketplace billing: the hourly usage report and the daily
 /// read-back of purchases.
-pub struct CloudMarketplaceBilling<'a> {
+pub(crate) struct CloudMarketplaceBilling<'a> {
     pub pool: &'a PgPool,
     pub adapters: &'a CloudMarketplaceAdapters,
     pub plans: &'a SubscriptionPlans,
     pub semaphore: &'a Semaphore,
     pub cache: &'a dyn CacheBackend,
-}
-
-impl fmt::Debug for CloudMarketplaceBilling<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CloudMarketplaceBilling")
-            .field("adapters", self.adapters)
-            .finish_non_exhaustive()
-    }
 }
 
 impl CloudMarketplaceBilling<'_> {
@@ -393,7 +390,7 @@ impl CloudMarketplaceBilling<'_> {
         let rows = sqlx::query(query)
             .fetch_all(self.pool)
             .await
-            .map_err(|err| err.to_string())?;
+            .map_err(said)?;
         Ok(rows.iter().filter_map(purchase_of).collect())
     }
 
@@ -402,7 +399,7 @@ impl CloudMarketplaceBilling<'_> {
             .bind(id)
             .fetch_optional(self.pool)
             .await
-            .map_err(|err| err.to_string())?;
+            .map_err(said)?;
         Ok(row.as_ref().and_then(purchase_of))
     }
 
@@ -471,7 +468,7 @@ impl CloudMarketplaceBilling<'_> {
         )
         .fetch_all(self.pool)
         .await
-        .map_err(|err| err.to_string())?;
+        .map_err(said)?;
         for id in waiting {
             if purchases.iter().any(|purchase| purchase.id == id) {
                 continue;
@@ -503,14 +500,17 @@ impl CloudMarketplaceBilling<'_> {
         };
         let result = async {
             self.resend_pending_reports(&current, adapter).await?;
-            if current.project_id.is_none() || current.status != Some(PurchaseStatus::Active) {
+            let billed = current
+                .project_id
+                .filter(|_| current.status == Some(PurchaseStatus::Active));
+            let Some(project_id) = billed else {
                 return Ok(());
-            }
+            };
             // A deal whose fee the marketplace charges in full meters no usage; a
             // balance top-up bought on top of it is still billed.
             let charges_only = !current.is_usage_metered;
             if let Some(report) = self
-                .write_next_report(&current, adapter, is_final, charges_only)
+                .write_next_report(&current, project_id, adapter, is_final, charges_only)
                 .await?
             {
                 self.send(&current, &report, adapter).await?;
@@ -575,21 +575,22 @@ impl CloudMarketplaceBilling<'_> {
         };
         match self.purchase_by_id(purchase.id).await {
             Ok(Some(current)) => Ok(Some((lock, current, adapter))),
-            Ok(None) => {
+            gone => {
                 self.release(lock).await;
-                Ok(None)
-            }
-            Err(err) => {
-                self.release(lock).await;
-                Err(err)
+                gone.map(|_| None)
             }
         }
     }
 
     async fn release(&self, lock: ou_cache::redis_semaphore::HeldLock) {
-        if let Err(err) = self.semaphore.release(&lock).await {
-            tracing::error!("A marketplace usage report lock was not released: {err}");
-        }
+        report_unreleased(self.semaphore.release(&lock).await.err());
+    }
+}
+
+/// Says that a report lock was not given back: the purchase's next report waits until it expires.
+fn report_unreleased(err: Option<impl fmt::Display>) {
+    if let Some(err) = err {
+        tracing::error!("A marketplace usage report lock was not released: {err}");
     }
 }
 
@@ -646,7 +647,7 @@ impl CloudMarketplaceBilling<'_> {
         .bind(purchase.id)
         .fetch_optional(self.pool)
         .await
-        .map_err(|err| err.to_string())?;
+        .map_err(said)?;
         Ok(last.is_some_and(|last| marketplace_usage_hour(last) == hour))
     }
 }
@@ -659,6 +660,7 @@ impl CloudMarketplaceBilling<'_> {
     async fn write_next_report(
         &self,
         purchase: &MarketplacePurchase,
+        project_id: Uuid,
         adapter: &dyn MarketplaceAdapter,
         is_final: bool,
         charges_only: bool,
@@ -681,8 +683,8 @@ impl CloudMarketplaceBilling<'_> {
         {
             if is_final {
                 tracing::error!(
-                    "Marketplace usage of purchase {} ({marketplace}, project {:?}) for {} - {} was NOT billed: another report of the purchase is filed in the same hour, and {marketplace} keeps one report per hour.",
-                    purchase.id, purchase.project_id, iso(period_start), iso(period_end)
+                    "Marketplace usage of purchase {} ({marketplace}, project {project_id}) for {} - {} was NOT billed: another report of the purchase is filed in the same hour, and {marketplace} keeps one report per hour.",
+                    purchase.id, iso(period_start), iso(period_end)
                 );
             } else {
                 tracing::debug!(
@@ -692,9 +694,6 @@ impl CloudMarketplaceBilling<'_> {
             }
             return Ok(None);
         }
-        let Some(project_id) = purchase.project_id else {
-            return Ok(None);
-        };
         let project = sqlx::query(
             r#"SELECT "paymentProviderPlanId", "trialEndsAt", "currentActiveMonitorsCount"
                FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -702,7 +701,7 @@ impl CloudMarketplaceBilling<'_> {
         .bind(project_id)
         .fetch_optional(self.pool)
         .await
-        .map_err(|err| err.to_string())?
+        .map_err(said)?
         .map(|row| PricedProject {
             plan_id: row.get("paymentProviderPlanId"),
             trial_ends_at: row.get("trialEndsAt"),
@@ -721,7 +720,7 @@ impl CloudMarketplaceBilling<'_> {
             .bind(project_id)
             .fetch_one(self.pool)
             .await
-            .map_err(|err| err.to_string())?;
+            .map_err(said)?;
             let monitors = match project.active_monitors {
                 Some(count) => count,
                 None => self.refresh_active_monitor_count(project_id).await?,
@@ -734,7 +733,7 @@ impl CloudMarketplaceBilling<'_> {
             .bind(project_id)
             .fetch_all(self.pool)
             .await
-            .map_err(|err| err.to_string())?;
+            .map_err(said)?;
             (seats, monitors, rows)
         };
         let charges: Vec<Uuid> = sqlx::query_scalar(
@@ -746,7 +745,7 @@ impl CloudMarketplaceBilling<'_> {
         .bind(purchase.id)
         .fetch_all(self.pool)
         .await
-        .map_err(|err| err.to_string())?;
+        .map_err(said)?;
         // The report's id, given before anything is claimed for it.
         let report_id = Uuid::new_v4();
         let seat_price = if charges_only {
@@ -798,7 +797,7 @@ impl CloudMarketplaceBilling<'_> {
             .bind(seats)
             .execute(self.pool)
             .await
-            .map_err(|err| err.to_string())?;
+            .map_err(said)?;
         }
         Ok(report)
     }
@@ -813,7 +812,7 @@ impl CloudMarketplaceBilling<'_> {
         .bind(project_id)
         .fetch_one(self.pool)
         .await
-        .map_err(|err| err.to_string())?;
+        .map_err(said)?;
         sqlx::query(
             r#"UPDATE "Project" SET "currentActiveMonitorsCount" = $1
                WHERE "_id" = $2 AND "currentActiveMonitorsCount" IS DISTINCT FROM $1"#,
@@ -822,7 +821,7 @@ impl CloudMarketplaceBilling<'_> {
         .bind(project_id)
         .execute(self.pool)
         .await
-        .map_err(|err| err.to_string())?;
+        .map_err(said)?;
         Ok(count)
     }
 }
@@ -852,8 +851,7 @@ impl CloudMarketplaceBilling<'_> {
         data: ReportToWrite<'_>,
     ) -> Result<Option<WrittenReport>, String> {
         let now = Utc::now();
-        let mut tx: Transaction<'_, Postgres> =
-            self.pool.begin().await.map_err(|err| err.to_string())?;
+        let mut tx: Transaction<'_, Postgres> = self.pool.begin().await.map_err(said)?;
         let row_ids: Vec<Uuid> = data.telemetry_rows.iter().map(|(id, _)| *id).collect();
         let claimed_rows: Vec<(Uuid, f64)> = if row_ids.is_empty() {
             Vec::new()
@@ -865,7 +863,7 @@ impl CloudMarketplaceBilling<'_> {
                 .bind(data.project_id)
                 .fetch_all(&mut *tx)
                 .await
-                .map_err(|err| err.to_string())?
+                .map_err(said)?
         };
         let claimed_charges: Vec<(Uuid, String, f64)> = if data.charges.is_empty() {
             Vec::new()
@@ -877,14 +875,12 @@ impl CloudMarketplaceBilling<'_> {
                 .bind(data.purchase.id)
                 .fetch_all(&mut *tx)
                 .await
-                .map_err(|err| err.to_string())?
+                .map_err(said)?
         };
         // Each row's cost is the claim's answer; its day is the read's.
         let (mut telemetry_in_usd, mut trial_in_usd) = (0.0, 0.0);
         for (id, cost) in &claimed_rows {
-            if !cost.is_finite() || *cost <= 0.0 {
-                continue;
-            }
+            let cost = non_negative(*cost);
             let day = data
                 .telemetry_rows
                 .iter()
@@ -898,9 +894,7 @@ impl CloudMarketplaceBilling<'_> {
         }
         let (mut sms_or_call_in_usd, mut ai_in_usd) = (0.0, 0.0);
         for (_, balance_type, amount) in &claimed_charges {
-            if !amount.is_finite() || *amount <= 0.0 {
-                continue;
-            }
+            let amount = non_negative(*amount);
             if balance_type == "AI" {
                 ai_in_usd += amount;
             } else {
@@ -926,7 +920,7 @@ impl CloudMarketplaceBilling<'_> {
             .bind(data.purchase.id)
             .fetch_optional(&mut *tx)
             .await
-            .map_err(|err| err.to_string())?;
+            .map_err(said)?;
         if moved.is_none() {
             return Err(format!(
                 "Marketplace purchase {} is gone, so its billed period was not moved on.",
@@ -934,7 +928,7 @@ impl CloudMarketplaceBilling<'_> {
             ));
         }
         if charge.quantity <= 0 {
-            tx.commit().await.map_err(|err| err.to_string())?;
+            tx.commit().await.map_err(said)?;
             return Ok(None);
         }
         let mut breakdown = charge.breakdown;
@@ -971,8 +965,8 @@ impl CloudMarketplaceBilling<'_> {
         .bind(Value::Object(breakdown))
         .execute(&mut *tx)
         .await
-        .map_err(|err| err.to_string())?;
-        tx.commit().await.map_err(|err| err.to_string())?;
+        .map_err(said)?;
+        tx.commit().await.map_err(said)?;
         Ok(Some(WrittenReport {
             id: data.report_id,
             project_id: data.project_id,
@@ -999,7 +993,7 @@ impl CloudMarketplaceBilling<'_> {
         .bind(purchase.id)
         .fetch_all(self.pool)
         .await
-        .map_err(|err| err.to_string())?;
+        .map_err(said)?;
         for (id, project_id, period_start, period_end, quantity, attempts) in pending {
             let report = WrittenReport {
                 id,
@@ -1058,7 +1052,7 @@ impl CloudMarketplaceBilling<'_> {
                 .bind(attempts)
                 .execute(self.pool)
                 .await
-                .map_err(|err| err.to_string())?;
+                .map_err(said)?;
             }
             UsageOutcome::Retry => {
                 sqlx::query(
@@ -1071,7 +1065,7 @@ impl CloudMarketplaceBilling<'_> {
                 .bind(clip(result.error.as_deref().unwrap_or_default()))
                 .execute(self.pool)
                 .await
-                .map_err(|err| err.to_string())?;
+                .map_err(said)?;
             }
             UsageOutcome::Rejected => {
                 let error = result
@@ -1117,7 +1111,7 @@ impl CloudMarketplaceBilling<'_> {
         .bind(attempts)
         .execute(self.pool)
         .await
-        .map_err(|err| err.to_string())?;
+        .map_err(said)?;
         Ok(())
     }
 
@@ -1259,7 +1253,7 @@ impl CloudMarketplaceBilling<'_> {
         .bind(new_status.map(PurchaseStatus::as_str))
         .execute(self.pool)
         .await
-        .map_err(|err| err.to_string())?;
+        .map_err(said)?;
         if let (Some(status), Some(project_id)) = (new_status, purchase.project_id) {
             self.set_marketplace_billing_status(project_id, status)
                 .await?;
@@ -1279,7 +1273,7 @@ impl CloudMarketplaceBilling<'_> {
         let served_before = billing
             .read_served_projects(&[project_id])
             .await
-            .map_err(|err| err.to_string())?;
+            .map_err(said)?;
         let updated = sqlx::query(
             r#"UPDATE "Project"
                SET "paymentProviderSubscriptionStatus" = $2,
@@ -1291,12 +1285,12 @@ impl CloudMarketplaceBilling<'_> {
         .bind(status.project_subscription_status())
         .execute(self.pool)
         .await
-        .map_err(|err| err.to_string())?;
+        .map_err(said)?;
         if updated.rows_affected() > 0 {
             billing
                 .resume_served_projects(&[project_id], &served_before, Utc::now())
                 .await
-                .map_err(|err| err.to_string())?;
+                .map_err(said)?;
         }
         Ok(())
     }
@@ -1305,6 +1299,13 @@ impl CloudMarketplaceBilling<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lock_not_given_back_is_said_and_costs_the_run_nothing() {
+        ou_testkit::trace_everything();
+        report_unreleased(Some("Valkey is gone"));
+        report_unreleased(None::<&str>);
+    }
 
     fn at(text: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(text)
@@ -1335,12 +1336,20 @@ mod tests {
         // Nothing before the trial ends.
         let trial_ends = Some(at("2026-12-10T09:30:00Z"));
         assert!(close(
-            months_in_period(at("2026-12-10T09:00:00Z"), at("2026-12-10T10:00:00Z"), trial_ends),
+            months_in_period(
+                at("2026-12-10T09:00:00Z"),
+                at("2026-12-10T10:00:00Z"),
+                trial_ends
+            ),
             december_hour / 2.0
         ));
         let later = Some(at("2026-12-11T00:00:00Z"));
         assert_eq!(
-            months_in_period(at("2026-12-10T09:00:00Z"), at("2026-12-10T10:00:00Z"), later),
+            months_in_period(
+                at("2026-12-10T09:00:00Z"),
+                at("2026-12-10T10:00:00Z"),
+                later
+            ),
             0.0
         );
         // At most 93 days at once.
@@ -1458,7 +1467,10 @@ mod tests {
             started: 2,
             ..MarketplaceRunResult::default()
         };
-        assert_eq!(clean.sync_summary(), "read back 2 of 2 marketplace purchase(s)");
+        assert_eq!(
+            clean.sync_summary(),
+            "read back 2 of 2 marketplace purchase(s)"
+        );
         let failed = MarketplaceRunResult {
             started: 3,
             failed: 1,
@@ -1471,6 +1483,9 @@ mod tests {
         // What a report's error column holds.
         assert_eq!(clip("short"), "short");
         assert_eq!(clip(&"x".repeat(600)).chars().count(), MAX_ERROR_LENGTH + 3);
-        assert_eq!(start_of_hour(at("2026-12-10T09:59:59Z")), at("2026-12-10T09:00:00Z"));
+        assert_eq!(
+            start_of_hour(at("2026-12-10T09:59:59Z")),
+            at("2026-12-10T09:00:00Z")
+        );
     }
 }

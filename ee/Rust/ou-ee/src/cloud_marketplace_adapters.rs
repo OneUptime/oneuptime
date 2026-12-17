@@ -10,13 +10,16 @@ use crate::cloud_marketplace_apis::{
 };
 use crate::marketplace::{marketplace_usage_hour, CloudMarketplaceKind};
 use crate::marketplace_api::{
-    marketplace_http_client, MarketplaceApiError, MARKETPLACE_HTTP_TIMEOUT,
+    marketplace_http_client, GoogleCloudEntitlement, GoogleCloudMarketplaceApi,
+    GoogleCloudServiceControlError, GoogleCloudUsageOperation, GoogleServiceAccountKey,
+    MarketplaceApiError, MARKETPLACE_HTTP_TIMEOUT,
 };
 use crate::server::is_billing_enabled;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_config::EnvSource;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::fmt;
 use uuid::Uuid;
 
@@ -233,7 +236,17 @@ pub trait MarketplaceAdapter: Send + Sync + fmt::Debug {
 pub struct CloudMarketplaceSettings {
     aws: Option<(String, String)>,
     azure: Option<(String, String, String)>,
+    google_cloud: Option<GoogleCloudMarketplaceSettings>,
     vercel: bool,
+}
+
+/// The Google Cloud Marketplace product's settings.
+#[derive(Debug, Clone)]
+struct GoogleCloudMarketplaceSettings {
+    provider_id: String,
+    key: GoogleServiceAccountKey,
+    service_name: String,
+    usage_metric: String,
 }
 
 /// Never prints a key or a secret.
@@ -242,6 +255,7 @@ impl fmt::Debug for CloudMarketplaceSettings {
         f.debug_struct("CloudMarketplaceSettings")
             .field("aws", &self.aws.is_some())
             .field("azure", &self.azure.is_some())
+            .field("google_cloud", &self.google_cloud.is_some())
             .field("vercel", &self.vercel)
             .finish()
     }
@@ -272,9 +286,28 @@ impl CloudMarketplaceSettings {
             (Some(tenant), Some(client), Some(secret)) => Some((tenant, client, secret)),
             _ => None,
         };
+        let google_cloud = match (
+            read("GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID"),
+            read("GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY")
+                .and_then(|key| GoogleServiceAccountKey::parse(&key)),
+            read("GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME"),
+            read("GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC"),
+            read("GOOGLE_CLOUD_MARKETPLACE_PUBSUB_SERVICE_ACCOUNT_EMAIL"),
+        ) {
+            (Some(provider_id), Some(key), Some(service_name), Some(usage_metric), Some(_)) => {
+                Some(GoogleCloudMarketplaceSettings {
+                    provider_id,
+                    key,
+                    service_name,
+                    usage_metric,
+                })
+            }
+            _ => None,
+        };
         Self {
             aws,
             azure,
+            google_cloud,
             vercel: read("VERCEL_MARKETPLACE_CLIENT_ID").is_some()
                 && read("VERCEL_MARKETPLACE_CLIENT_SECRET").is_some(),
         }
@@ -572,6 +605,227 @@ fn azure_duplicate(
 }
 
 // ============================================================================
+// Google Cloud Marketplace (`GoogleCloudMarketplaceAdapter`)
+// ============================================================================
+
+/// Service Control's refusals that mean the buyer can no longer be billed
+/// (`INACTIVE_CONSUMER_CODES`).
+const GOOGLE_INACTIVE_CONSUMER_CODES: [&str; 5] = [
+    "SERVICE_NOT_ACTIVATED",
+    "BILLING_DISABLED",
+    "PROJECT_DELETED",
+    "PROJECT_INVALID",
+    "CONSUMER_INVALID",
+];
+
+/// An entitlement's state in OneUptime's words (`GoogleCloudEntitlementState.toStatus`):
+/// one waiting for approval is not billed yet; one pending a cancellation or a plan
+/// change is still in force until the change lands.
+pub fn google_entitlement_status(state: &str) -> Option<PurchaseStatus> {
+    match state {
+        "ENTITLEMENT_ACTIVATION_REQUESTED" => Some(PurchaseStatus::Pending),
+        "ENTITLEMENT_ACTIVE"
+        | "ENTITLEMENT_PENDING_CANCELLATION"
+        | "ENTITLEMENT_PENDING_PLAN_CHANGE"
+        | "ENTITLEMENT_PENDING_PLAN_CHANGE_APPROVAL" => Some(PurchaseStatus::Active),
+        "ENTITLEMENT_SUSPENDED" => Some(PurchaseStatus::Suspended),
+        "ENTITLEMENT_CANCELLED" => Some(PurchaseStatus::Cancelled),
+        _ => None,
+    }
+}
+
+/// Whether an entitlement is an order of the product whose service is `service_name`
+/// (`isForProduct`). Google names an order's product by that service name, or by the
+/// product ID it begins with; an order naming no product, or a server with no service
+/// name, has nothing to tell it by, and the order is taken as this product's.
+pub fn is_google_entitlement_for(entitlement: &GoogleCloudEntitlement, service_name: &str) -> bool {
+    let (Some(product), false) = (&entitlement.product, service_name.is_empty()) else {
+        return true;
+    };
+    let product = product.to_lowercase();
+    let service = service_name.to_lowercase();
+    product == service || Some(product.as_str()) == service.split('.').next()
+}
+
+/// The entitlement that bills an account (`pickCurrent`): the newest one in force;
+/// failing that, the newest waiting for approval; failing that, the newest of all. One
+/// account normally has one at a time; a buyer who cancels and buys again has an old,
+/// cancelled one beside the new one.
+pub fn current_google_entitlement(
+    entitlements: Vec<GoogleCloudEntitlement>,
+) -> Option<GoogleCloudEntitlement> {
+    let mut newest_first = entitlements;
+    newest_first.sort_by(|a, b| b.create_time.cmp(&a.create_time));
+    let is = |status: PurchaseStatus| {
+        newest_first
+            .iter()
+            .position(|entitlement| google_entitlement_status(&entitlement.state) == Some(status))
+    };
+    let index = is(PurchaseStatus::Active)
+        .or_else(|| is(PurchaseStatus::Pending))
+        .unwrap_or(0);
+    newest_first.into_iter().nth(index)
+}
+
+/// What an entitlement says of the purchase (`GoogleCloudEntitlementState.toFacts`).
+pub fn google_entitlement_facts(entitlement: &GoogleCloudEntitlement) -> MarketplacePurchaseFacts {
+    MarketplacePurchaseFacts {
+        external_customer_id: Some(entitlement.account_id.clone()),
+        external_entitlement_id: Some(entitlement.id.clone()),
+        external_plan_id: entitlement.plan.clone(),
+        external_offer_id: entitlement.product.clone(),
+        usage_reporting_id: entitlement.usage_reporting_id.clone(),
+        external_state: Some(entitlement.state.clone()),
+        details: Some(json!({
+            "entitlement": entitlement.name,
+            "plan": entitlement.plan,
+            "newPendingPlan": entitlement.new_pending_plan,
+            "product": entitlement.product,
+            "state": entitlement.state,
+            "updateTime": entitlement.update_time,
+        })),
+        ..MarketplacePurchaseFacts::default()
+    }
+}
+
+fn describe_google_errors(errors: &[GoogleCloudServiceControlError]) -> String {
+    errors
+        .iter()
+        .map(|error| {
+            if error.detail.is_empty() {
+                error.code.clone()
+            } else {
+                format!("{}: {}", error.code, error.detail)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Google Cloud Marketplace, integrated SaaS: a purchase is the buyer's procurement
+/// account, billed through its entitlement - order - in force, metered with Service
+/// Control (`GoogleCloudMarketplaceAdapter`). The account also holds the buyer's orders
+/// of the provider's other products (OneUptime Enterprise's Kubernetes app), which
+/// Google bills on its own: only this product's orders are read.
+#[derive(Debug)]
+pub struct GoogleCloudMarketplaceAdapter {
+    api: GoogleCloudMarketplaceApi,
+    service_name: String,
+    usage_metric: String,
+}
+
+impl GoogleCloudMarketplaceAdapter {
+    /// The adapter: the linked service account's client, the product's Service Control
+    /// service and the full name of its usage metric.
+    pub fn new(
+        api: GoogleCloudMarketplaceApi,
+        service_name: impl Into<String>,
+        usage_metric: impl Into<String>,
+    ) -> Self {
+        Self {
+            api,
+            service_name: service_name.into(),
+            usage_metric: usage_metric.into(),
+        }
+    }
+
+    /// The account's orders of this product, leaving out its other products'
+    /// (`listProductEntitlements`).
+    async fn product_entitlements(
+        &self,
+        account_id: &str,
+    ) -> Result<Vec<GoogleCloudEntitlement>, MarketplaceApiError> {
+        let mut entitlements = self.api.list_entitlements(account_id, Utc::now()).await?;
+        entitlements
+            .retain(|entitlement| is_google_entitlement_for(entitlement, &self.service_name));
+        Ok(entitlements)
+    }
+
+    /// The check, then the report, of one operation: `Err` when a call did not succeed.
+    async fn check_and_report(
+        &self,
+        operation: &GoogleCloudUsageOperation,
+        report_id: Uuid,
+    ) -> Result<MarketplaceUsageResult, MarketplaceApiError> {
+        let refused = self.api.check_usage(operation, Utc::now()).await?;
+        if !refused.is_empty() {
+            let is_inactive = refused
+                .iter()
+                .any(|error| GOOGLE_INACTIVE_CONSUMER_CODES.contains(&error.code.as_str()));
+            return Ok(MarketplaceUsageResult::rejected(
+                describe_google_errors(&refused),
+                is_inactive,
+            ));
+        }
+        let refused = self.api.report_usage(operation, Utc::now()).await?;
+        if !refused.is_empty() {
+            return Ok(MarketplaceUsageResult::rejected(
+                describe_google_errors(&refused),
+                false,
+            ));
+        }
+        Ok(MarketplaceUsageResult::accepted(Some(
+            report_id.to_string(),
+        )))
+    }
+}
+
+#[async_trait]
+impl MarketplaceAdapter for GoogleCloudMarketplaceAdapter {
+    fn marketplace(&self) -> CloudMarketplaceKind {
+        CloudMarketplaceKind::GoogleCloud
+    }
+
+    async fn fetch_status(
+        &self,
+        purchase: &MarketplacePurchase,
+    ) -> Result<Option<MarketplaceStatus>, MarketplaceApiError> {
+        let entitlements = self
+            .product_entitlements(&purchase.external_subscription_id)
+            .await?;
+        Ok(
+            current_google_entitlement(entitlements).and_then(|entitlement| {
+                google_entitlement_status(&entitlement.state).map(|status| MarketplaceStatus {
+                    status,
+                    facts: google_entitlement_facts(&entitlement),
+                })
+            }),
+        )
+    }
+
+    /// One operation per report, under the report's own ID: the same on every retry,
+    /// so Service Control counts it once, whatever its hour.
+    async fn report_usage(
+        &self,
+        purchase: &MarketplacePurchase,
+        record: &MarketplaceUsageRecord,
+    ) -> MarketplaceUsageResult {
+        let Some(consumer_id) = &purchase.usage_reporting_id else {
+            // Filled in from the entitlement by the next event or the daily read-back.
+            return MarketplaceUsageResult::retry(
+                "The entitlement's usage reporting ID is not known yet.",
+            );
+        };
+        let operation = GoogleCloudUsageOperation {
+            operation_id: record.report_id.to_string(),
+            operation_name: "OneUptime usage".to_string(),
+            consumer_id: consumer_id.clone(),
+            start_time: record.period_start,
+            end_time: record.period_end,
+            metric_name: self.usage_metric.clone(),
+            quantity: record.quantity,
+            labels: Some(BTreeMap::from([(
+                "cloudmarketplace.googleapis.com/resource_name".to_string(),
+                record.project_id.to_string(),
+            )])),
+        };
+        self.check_and_report(&operation, record.report_id)
+            .await
+            .unwrap_or_else(MarketplaceUsageResult::failed)
+    }
+}
+
+// ============================================================================
 // Vercel Marketplace (`VercelMarketplaceAdapter`)
 // ============================================================================
 
@@ -613,6 +867,7 @@ impl MarketplaceAdapter for VercelMarketplaceAdapter {
 pub struct CloudMarketplaceAdapters {
     pub aws: Option<AwsMarketplaceAdapter>,
     pub azure: Option<AzureMarketplaceAdapter>,
+    pub google_cloud: Option<GoogleCloudMarketplaceAdapter>,
     pub vercel: Option<VercelMarketplaceAdapter>,
 }
 
@@ -632,6 +887,18 @@ impl CloudMarketplaceAdapters {
                     secret,
                 ))
             }),
+            google_cloud: settings.google_cloud.as_ref().map(|google| {
+                GoogleCloudMarketplaceAdapter::new(
+                    GoogleCloudMarketplaceApi::new(
+                        http,
+                        &google.provider_id,
+                        google.key.clone(),
+                        Some(google.service_name.clone()),
+                    ),
+                    &google.service_name,
+                    &google.usage_metric,
+                )
+            }),
             vercel: settings.vercel.then_some(VercelMarketplaceAdapter),
         }
     }
@@ -643,8 +910,10 @@ impl CloudMarketplaceAdapters {
             CloudMarketplaceKind::Azure => {
                 self.azure.as_ref().map(|a| a as &dyn MarketplaceAdapter)
             }
-            // Not reported to yet: its settings are retired until it is (#14512).
-            CloudMarketplaceKind::GoogleCloud => None,
+            CloudMarketplaceKind::GoogleCloud => self
+                .google_cloud
+                .as_ref()
+                .map(|a| a as &dyn MarketplaceAdapter),
             CloudMarketplaceKind::Vercel => {
                 self.vercel.as_ref().map(|a| a as &dyn MarketplaceAdapter)
             }

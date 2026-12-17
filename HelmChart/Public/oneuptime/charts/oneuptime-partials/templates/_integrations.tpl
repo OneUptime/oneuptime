@@ -106,6 +106,8 @@ and the valueFrom below in its env entry.
 {{- $credentials = append $credentials (list "AWS_MARKETPLACE_EVENTS_SECRET" $aws.eventsSecret false $own) -}}
 {{- $azure := $marketplace.azure | default dict -}}
 {{- $credentials = append $credentials (list "AZURE_MARKETPLACE_CLIENT_SECRET" $azure.clientSecret false (include "oneuptime.integrations.present" $azure.existingSecret)) -}}
+{{- $googleCloud := $marketplace.googleCloud | default dict -}}
+{{- $credentials = append $credentials (list "GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY" $googleCloud.serviceAccountKey false (include "oneuptime.integrations.present" $googleCloud.existingSecret)) -}}
 {{- $vercel := $marketplace.vercel | default dict -}}
 {{- $credentials = append $credentials (list "VERCEL_MARKETPLACE_CLIENT_SECRET" $vercel.clientSecret false (include "oneuptime.integrations.present" $vercel.existingSecret)) -}}
 

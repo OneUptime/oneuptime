@@ -777,6 +777,19 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
         .0,
         StatusCode::FORBIDDEN
     );
+    sqlx::query(
+        r#"INSERT INTO "MarketplaceUsageReport"
+           (_id, version, "marketplaceSubscriptionId", "projectId", marketplace, "periodStart",
+            "periodEnd", quantity, status, "externalReportId")
+           VALUES ($1, 1, $2, $3, 'AWS', $4, $5, 42, 'Reported', 'record-1')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(sub_id)
+    .bind(project_id)
+    .bind(now - ChronoDuration::hours(1))
+    .bind(now)
+    .execute(&pool)
+    .await?;
     let (st, _, usage) = send(
         &api_app,
         "GET",
@@ -788,6 +801,8 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(usage["items"].as_array().map(Vec::len), Some(1));
+    assert_eq!(usage["items"][0]["quantity"], json!(42));
+    assert_eq!(usage["items"][0]["externalReportId"], json!("record-1"));
 
     // Vercel Provider API v1 full CRUD + Idempotency + Secret Rotation + Webhook + SSO!
     let v_auth: Header = ("authorization", "Bearer vercel-oidc-123");
