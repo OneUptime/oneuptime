@@ -19,6 +19,7 @@
 //! yet: `ou_workers::not_ported`), and OneUptime AI's triage of a new case (Node's
 //! `SecurityCaseTriage`, which the AI triage route of this server refuses too).
 
+use crate::security_case_values::CaseValues;
 use crate::security_data_hooks::common::table;
 use crate::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem,
@@ -32,8 +33,7 @@ use crate::security_signals::matched_events::{
 use crate::security_signals::mitre::{normalize_mitre_ids, MitreIdKind};
 use crate::security_signals::{
     cut_short_detection_text, has_taken_firing, security_case_grouping_key, take_firing,
-    worse_severity, SEVERITY_CRITICAL, SEVERITY_FATAL, SEVERITY_HIGH, SEVERITY_INFORMATIONAL,
-    SEVERITY_LOW,
+    worse_severity,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
@@ -128,177 +128,6 @@ pub struct SecurityCaseIngestResult {
     pub detections_repeated: u64,
     /// Signals whose firing their detection had taken already.
     pub detections_already_taken: u64,
-}
-
-/// A row of a project's case priorities or statuses, as Node's `StateOrder` reads it.
-#[derive(Debug, Clone)]
-struct StateRow {
-    id: Uuid,
-    order: Option<f64>,
-    created_at: Option<DateTime<Utc>>,
-    flags: Vec<&'static str>,
-}
-
-const STATUS_FLAGS: [&str; 4] = [
-    "isNewStatus",
-    "isAcknowledgedStatus",
-    "isContainedStatus",
-    "isClosedStatus",
-];
-const PRIORITY_FLAGS: [&str; 5] = [
-    "isCriticalPriority",
-    "isHighPriority",
-    "isMediumPriority",
-    "isLowPriority",
-    "isInformationalPriority",
-];
-
-/// A project's case priorities and statuses, read once for a batch (`SecurityCaseValues`).
-#[derive(Debug, Clone, Default)]
-struct CaseValues {
-    priorities: Vec<StateRow>,
-    statuses: Vec<StateRow>,
-}
-
-fn sorted(rows: &[StateRow]) -> Vec<StateRow> {
-    let mut rows = rows.to_vec();
-    rows.sort_by(|a, b| {
-        let order = |row: &StateRow| row.order.unwrap_or(f64::INFINITY);
-        order(a)
-            .partial_cmp(&order(b))
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(a.created_at.cmp(&b.created_at))
-            .then(a.id.cmp(&b.id))
-    });
-    rows
-}
-
-/// The first row, in order, of each built-in flag (`getStateListBuiltInRows`).
-fn built_in_rows(rows: &[StateRow], flags: &[&'static str]) -> BTreeMap<&'static str, StateRow> {
-    let mut built_in = BTreeMap::new();
-    for row in sorted(rows) {
-        for flag in flags {
-            if row.flags.contains(flag) && !built_in.contains_key(flag) {
-                built_in.insert(*flag, row.clone());
-            }
-        }
-    }
-    built_in
-}
-
-impl CaseValues {
-    async fn read(pool: &PgPool, project_id: Uuid) -> Result<Self, String> {
-        let read = |table_name: &'static str, flags: &'static [&'static str]| async move {
-            let columns: Vec<String> = flags.iter().map(|f| format!(r#""{f}""#)).collect();
-            let sql = format!(
-                r#"SELECT "_id", "order"::float8 AS "order", "createdAt", {}
-                   FROM "{table_name}"
-                   WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                   LIMIT {LIMIT_PER_PROJECT}"#,
-                columns.join(", ")
-            );
-            let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(project_id)
-                .fetch_all(pool)
-                .await
-                .map_err(|e| format!("{table_name} could not be read: {e}"))?;
-            Ok::<Vec<StateRow>, String>(
-                rows.iter()
-                    .filter_map(|row| {
-                        let id: Uuid = row.try_get("_id").ok()?;
-                        let flags_held = flags
-                            .iter()
-                            .copied()
-                            .filter(|flag| {
-                                row.try_get::<Option<bool>, _>(*flag)
-                                    .ok()
-                                    .flatten()
-                                    .unwrap_or(false)
-                            })
-                            .collect();
-                        Some(StateRow {
-                            id,
-                            order: row.try_get::<Option<f64>, _>("order").ok().flatten(),
-                            created_at: row.try_get("createdAt").ok().flatten(),
-                            flags: flags_held,
-                        })
-                    })
-                    .collect(),
-            )
-        };
-        Ok(Self {
-            priorities: read("SecurityCasePriority", &PRIORITY_FLAGS).await?,
-            statuses: read("SecurityCaseStatus", &STATUS_FLAGS).await?,
-        })
-    }
-
-    /// The priority of `severity`'s level (`getPriorityForSeverity`).
-    fn priority_for_severity(&self, severity: &str) -> Option<Uuid> {
-        let flag = match severity {
-            SEVERITY_FATAL | SEVERITY_CRITICAL => "isCriticalPriority",
-            SEVERITY_HIGH => "isHighPriority",
-            SEVERITY_LOW => "isLowPriority",
-            SEVERITY_INFORMATIONAL => "isInformationalPriority",
-            _ => "isMediumPriority",
-        };
-        built_in_rows(&self.priorities, &PRIORITY_FLAGS)
-            .get(flag)
-            .map(|row| row.id)
-    }
-
-    fn priority_rank(&self, id: Option<Uuid>) -> Option<usize> {
-        let id = id?;
-        sorted(&self.priorities).iter().position(|row| row.id == id)
-    }
-
-    /// Whether `priority` ranks above `than` (`isMoreUrgent`).
-    fn is_more_urgent(&self, priority: Option<Uuid>, than: Option<Uuid>) -> bool {
-        let Some(rank) = self.priority_rank(priority) else {
-            return false;
-        };
-        self.priority_rank(than).is_none_or(|than| rank < than)
-    }
-
-    /// Whether `priority` is at least `minimum` (`isAtLeast`): any is, when there is no minimum.
-    fn is_at_least(&self, priority: Option<Uuid>, minimum: Option<Uuid>) -> bool {
-        let Some(minimum_rank) = self.priority_rank(minimum) else {
-            return true;
-        };
-        self.priority_rank(priority)
-            .is_some_and(|rank| rank <= minimum_rank)
-    }
-
-    /// The project's new status (`getStatusOfStage(New)`).
-    fn new_status(&self) -> Option<Uuid> {
-        built_in_rows(&self.statuses, &STATUS_FLAGS)
-            .get("isNewStatus")
-            .map(|row| row.id)
-    }
-
-    /// The statuses a case is open in: those that have not reached the closed one
-    /// (`getOpenStatusIds`).
-    fn open_status_ids(&self) -> Vec<Uuid> {
-        let built_in = built_in_rows(&self.statuses, &STATUS_FLAGS);
-        sorted(&self.statuses)
-            .into_iter()
-            .filter(|row| {
-                let reached = row.order.and_then(|order| {
-                    STATUS_FLAGS.iter().rev().find(|flag| {
-                        built_in
-                            .get(*flag)
-                            .and_then(|b| b.order)
-                            .is_some_and(|b_order| order >= b_order)
-                    })
-                });
-                let stage = reached
-                    .copied()
-                    .or_else(|| row.flags.first().copied())
-                    .unwrap_or("isNewStatus");
-                stage != "isClosedStatus"
-            })
-            .map(|row| row.id)
-            .collect()
-    }
 }
 
 /// An open case a signal can land in.
@@ -1165,58 +994,6 @@ pub async fn launch_playbooks_for_case(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn row(order: f64, flags: &[&'static str]) -> StateRow {
-        StateRow {
-            id: Uuid::new_v4(),
-            order: Some(order),
-            created_at: None,
-            flags: flags.to_vec(),
-        }
-    }
-
-    #[test]
-    fn a_severity_opens_its_case_at_the_priority_of_its_level() {
-        let critical = row(1.0, &["isCriticalPriority"]);
-        let high = row(2.0, &["isHighPriority"]);
-        let medium = row(3.0, &["isMediumPriority"]);
-        let values = CaseValues {
-            priorities: vec![medium.clone(), critical.clone(), high.clone()],
-            statuses: Vec::new(),
-        };
-        assert_eq!(values.priority_for_severity("Fatal"), Some(critical.id));
-        assert_eq!(values.priority_for_severity("High"), Some(high.id));
-        assert_eq!(values.priority_for_severity("Unknown"), Some(medium.id));
-        assert_eq!(values.priority_for_severity("Low"), None);
-        assert!(values.is_more_urgent(Some(critical.id), Some(high.id)));
-        assert!(!values.is_more_urgent(Some(medium.id), Some(high.id)));
-        assert!(values.is_more_urgent(Some(medium.id), None));
-        assert!(values.is_at_least(Some(critical.id), Some(high.id)));
-        assert!(!values.is_at_least(Some(medium.id), Some(high.id)));
-        assert!(values.is_at_least(None, None));
-    }
-
-    #[test]
-    fn a_case_is_open_until_its_status_reaches_the_closed_one() {
-        let new = row(1.0, &["isNewStatus"]);
-        let investigating = row(2.0, &["isAcknowledgedStatus"]);
-        let custom = row(2.5, &[]);
-        let closed = row(4.0, &["isClosedStatus"]);
-        let after_closed = row(5.0, &[]);
-        let values = CaseValues {
-            priorities: Vec::new(),
-            statuses: vec![
-                closed.clone(),
-                new.clone(),
-                investigating.clone(),
-                custom.clone(),
-                after_closed.clone(),
-            ],
-        };
-        assert_eq!(values.new_status(), Some(new.id));
-        let open = values.open_status_ids();
-        assert_eq!(open, vec![new.id, investigating.id, custom.id]);
-    }
 
     #[test]
     fn the_feed_lines_escape_what_the_detection_wrote() {
