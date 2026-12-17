@@ -182,6 +182,7 @@ export default class SqlServerConnector implements DataSourceConnector {
 
   private buildPoolConfig(
     settings: DataSourceConnectionSettings,
+    pinnedAddress: string,
   ): mssql.config {
     const isSslEnabled: boolean =
       settings.additionalOptions?.["sslEnabled"] === true;
@@ -197,8 +198,17 @@ export default class SqlServerConnector implements DataSourceConnector {
       ? settings.additionalOptions?.["sslRejectUnauthorized"] === false
       : true;
 
+    /*
+     * The pool dials the address the egress guard approved, never the host
+     * name again (DNS rebinding). With TLS, tedious checks the certificate
+     * against options.serverName: the name the user typed.
+     */
+    const serverName: string | undefined = DataSourceEgressGuard.tlsServername(
+      settings.databaseHost,
+    );
+
     return {
-      server: settings.databaseHost!,
+      server: pinnedAddress,
       port: settings.databasePort ?? 1433,
       database: settings.databaseName,
       user: settings.username,
@@ -210,6 +220,7 @@ export default class SqlServerConnector implements DataSourceConnector {
         encrypt: isSslEnabled,
         trustServerCertificate: trustServerCertificate,
         appName: "OneUptime-DataSource",
+        ...(serverName ? { serverName } : {}),
       },
     };
   }
@@ -260,10 +271,12 @@ export default class SqlServerConnector implements DataSourceConnector {
      * SSRF guard — must pass BEFORE any socket is opened towards the
      * configured host.
      */
-    await DataSourceEgressGuard.assertHostnameAllowed(settings.databaseHost);
+    const pinnedAddress: string = DataSourceEgressGuard.pinnedAddressFor(
+      await DataSourceEgressGuard.assertHostnameAllowed(settings.databaseHost),
+    );
 
     const pool: SqlServerPoolLike = this.poolFactory(
-      this.buildPoolConfig(settings),
+      this.buildPoolConfig(settings, pinnedAddress),
     );
 
     let transaction: SqlServerTransactionLike | undefined = undefined;

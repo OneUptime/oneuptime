@@ -80,10 +80,10 @@ export default class PostgresConnector implements DataSourceConnector {
   public async testConnection(
     settings: DataSourceConnectionSettings,
   ): Promise<void> {
-    await this.assertEgressAllowed(settings);
+    const pinnedAddress: string = await this.assertEgressAllowed(settings);
 
     const client: PgClientLike = this.clientFactory(
-      this.buildClientConfig(settings),
+      this.buildClientConfig(settings, pinnedAddress),
     );
 
     try {
@@ -136,30 +136,45 @@ export default class PostgresConnector implements DataSourceConnector {
 
   /*
    * Validate the target host through the SSRF egress guard. MUST run before
-   * any connection is opened (test and query alike).
+   * any connection is opened (test and query alike). Returns the address
+   * the guard approved: the driver dials that address, never the host name
+   * again, so a name that resolves to a public address for the check and to
+   * an internal one a moment later (DNS rebinding) is never reached.
    */
   private async assertEgressAllowed(
     settings: DataSourceConnectionSettings,
-  ): Promise<void> {
+  ): Promise<string> {
     if (!settings.databaseHost) {
       throw new BadDataException(
         "Database host is required for a PostgreSQL data source.",
       );
     }
 
-    await DataSourceEgressGuard.assertHostnameAllowed(settings.databaseHost);
+    return DataSourceEgressGuard.pinnedAddressFor(
+      await DataSourceEgressGuard.assertHostnameAllowed(settings.databaseHost),
+    );
   }
 
   private buildClientConfig(
     settings: DataSourceConnectionSettings,
+    pinnedAddress: string,
   ): ClientConfig {
     const sslEnabled: boolean =
       settings.additionalOptions?.["sslEnabled"] === true;
     const sslRejectUnauthorized: boolean =
       settings.additionalOptions?.["sslRejectUnauthorized"] !== false;
 
+    /*
+     * The approved address is dialled; with TLS, the certificate is still
+     * checked against the host name the user typed (pg keeps a servername
+     * it is given when its host is an IP address).
+     */
+    const servername: string | undefined = DataSourceEgressGuard.tlsServername(
+      settings.databaseHost,
+    );
+
     return {
-      host: settings.databaseHost,
+      host: pinnedAddress,
       port: settings.databasePort ?? 5432,
       database: settings.databaseName ?? "postgres",
       user: settings.username,
@@ -170,7 +185,12 @@ export default class PostgresConnector implements DataSourceConnector {
       // Client-side backstop in case the server ignores statement_timeout.
       query_timeout: DATA_SOURCE_QUERY_TIMEOUT_IN_MS + 2000,
       application_name: "OneUptime-DataSource",
-      ssl: sslEnabled ? { rejectUnauthorized: sslRejectUnauthorized } : false,
+      ssl: sslEnabled
+        ? {
+            rejectUnauthorized: sslRejectUnauthorized,
+            ...(servername ? { servername } : {}),
+          }
+        : false,
     };
   }
 
@@ -204,7 +224,7 @@ export default class PostgresConnector implements DataSourceConnector {
     window: DataSourceQueryWindow,
     maxRows: number,
   ): Promise<Array<Record<string, unknown>>> {
-    await this.assertEgressAllowed(settings);
+    const pinnedAddress: string = await this.assertEgressAllowed(settings);
 
     const finalSql: string = SqlQueryGuard.applyTimeMacros(
       query,
@@ -218,7 +238,7 @@ export default class PostgresConnector implements DataSourceConnector {
       withoutTrailingStatementTerminators(finalSql).trim();
 
     const client: PgClientLike = this.clientFactory(
-      this.buildClientConfig(settings),
+      this.buildClientConfig(settings, pinnedAddress),
     );
 
     try {

@@ -1191,6 +1191,45 @@ export default class DataSourceEgressGuard {
   }
 
   /*
+   * The one address a database driver dials, out of the addresses
+   * assertHostnameAllowed approved: the first, as dns.lookup would answer.
+   * Handing the driver this address instead of the host name is what stops
+   * DNS rebinding - the driver never looks the name up again, so it cannot
+   * be answered with an internal address after the check said public.
+   */
+  public static pinnedAddressFor(addresses: Array<ResolvedAddress>): string {
+    const first: ResolvedAddress | undefined = addresses[0];
+
+    if (!first) {
+      throw new EgressGuardException(
+        `${DEFAULT_TARGET_LABEL} host could not be reached.`,
+        EgressFailureReason.Unreachable,
+      );
+    }
+
+    return first.address;
+  }
+
+  /*
+   * The name a TLS connection to a pinned address checks the certificate
+   * against: the host name the user typed, or nothing for an IP address
+   * (which a certificate names in its IP SANs and SNI never carries).
+   */
+  public static tlsServername(
+    hostname: string | undefined,
+  ): string | undefined {
+    const bareHostname: string = (hostname || "")
+      .trim()
+      .replace(/^\[|\]$/g, "");
+
+    if (!bareHostname || net.isIP(bareHostname) !== 0) {
+      return undefined;
+    }
+
+    return bareHostname;
+  }
+
+  /*
    * Validate a full HTTP(S) URL: scheme must be http/https and the host
    * must pass address validation. Returns the parsed URL plus the pinned
    * addresses for the HTTP client.

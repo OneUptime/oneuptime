@@ -643,7 +643,11 @@ describe("SqlServerConnector", () => {
       );
 
       const config: mssql.config = harness.configs[0]!;
-      expect(config.server).toBe(HOST);
+      // The pool dials the approved address; TLS checks the typed name.
+      expect(config.server).toBe("203.0.113.10");
+      expect(
+        (config.options as Record<string, unknown> | undefined)?.["serverName"],
+      ).toBe(HOST);
       expect(config.port).toBe(14330);
       expect(config.database).toBe("metrics");
       expect(config.user).toBe("readonly_login");

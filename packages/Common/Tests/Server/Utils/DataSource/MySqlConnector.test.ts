@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "@jest/globals";
+import net from "net";
 import { ConnectionOptions } from "mysql2/promise";
 import MySqlConnector, {
   MySqlConnectionFactory,
@@ -303,6 +304,67 @@ describe("MySqlConnector", () => {
       expect(options.connectTimeout).toBe(DATA_SOURCE_CONNECT_TIMEOUT_IN_MS);
       expect(options.multipleStatements).toBe(false);
       expect(options.ssl).toBeUndefined();
+      expect(typeof options.stream).toBe("function");
+    });
+
+    /*
+     * DNS rebinding (#14865): the egress guard approved one address, and the
+     * socket must go there - mysql2 must never look the name up again. host
+     * stays the typed name, so TLS checks the certificate against it.
+     */
+    test("opens its socket to the address the egress guard approved, not to the host name", async () => {
+      const server: net.Server = net.createServer();
+      await new Promise<void>((resolve: () => void) => {
+        server.listen(0, "127.0.0.1", resolve);
+      });
+      const port: number = (server.address() as net.AddressInfo).port;
+      const connected: Promise<boolean> = new Promise<boolean>(
+        (resolve: (value: boolean) => void) => {
+          server.once("connection", (socket: net.Socket) => {
+            socket.destroy();
+            resolve(true);
+          });
+        },
+      );
+
+      jest
+        .spyOn(DataSourceEgressGuard, "assertHostnameAllowed")
+        .mockResolvedValue([{ address: "127.0.0.1", family: 4 }]);
+      const harness: FakeConnectionHarness = createFakeConnection();
+      const factoryHarness: FakeFactoryHarness = createFactory(harness);
+      const connector: MySqlConnector = new MySqlConnector(
+        factoryHarness.factory,
+      );
+
+      try {
+        await connector.testConnection(
+          buildSettings({
+            // Never resolvable: only the pinned address can be reached.
+            databaseHost: "rebind.invalid",
+            databasePort: port,
+          }),
+        );
+
+        const options: ConnectionOptions = factoryHarness.calls[0]!;
+        expect(options.host).toBe("rebind.invalid");
+
+        const socket: net.Socket = (
+          options.stream as (opts: unknown) => net.Socket
+        )({});
+        socket.on("error", () => {
+          // The server hangs up at once; only the connection matters.
+        });
+
+        // rebind.invalid never resolves: only the pinned address is reached.
+        await expect(connected).resolves.toBe(true);
+        socket.destroy();
+      } finally {
+        await new Promise<void>((resolve: () => void) => {
+          server.close(() => {
+            resolve();
+          });
+        });
+      }
     });
 
     test("defaults the port to 3306 when none is configured", async () => {

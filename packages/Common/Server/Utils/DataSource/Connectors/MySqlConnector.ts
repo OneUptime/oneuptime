@@ -3,6 +3,7 @@ import {
   createConnection,
   Connection,
 } from "mysql2/promise";
+import net from "net";
 import AggregatedResult from "../../../../Types/BaseDatabase/AggregatedResult";
 import {
   DATA_SOURCE_CONNECT_TIMEOUT_IN_MS,
@@ -139,10 +140,27 @@ export default class MySqlConnector implements DataSourceConnector {
 
   private buildConnectionOptions(
     settings: DataSourceConnectionSettings,
+    pinnedAddress: string,
   ): ConnectionOptions {
+    const port: number = settings.databasePort ?? 3306;
+
     const options: ConnectionOptions = {
+      /*
+       * host stays the name the user typed, so TLS checks the certificate
+       * against it (mysql2 uses host as the servername). The socket itself
+       * goes to the address the egress guard approved - mysql2 never looks
+       * the name up again, so DNS rebinding cannot swap in an internal one.
+       */
       host: settings.databaseHost!,
-      port: settings.databasePort ?? 3306,
+      port: port,
+      stream: (): net.Socket => {
+        const socket: net.Socket = net.connect({
+          host: pinnedAddress,
+          port: port,
+        });
+        socket.setNoDelay(true);
+        return socket;
+      },
       connectTimeout: DATA_SOURCE_CONNECT_TIMEOUT_IN_MS,
       /*
        * NEVER true: stacked statements ("SELECT 1; DROP TABLE x") must be
@@ -194,9 +212,14 @@ export default class MySqlConnector implements DataSourceConnector {
      * SSRF guard — must pass BEFORE any socket is opened towards the
      * configured host.
      */
-    await DataSourceEgressGuard.assertHostnameAllowed(settings.databaseHost);
+    const pinnedAddress: string = DataSourceEgressGuard.pinnedAddressFor(
+      await DataSourceEgressGuard.assertHostnameAllowed(settings.databaseHost),
+    );
 
-    const options: ConnectionOptions = this.buildConnectionOptions(settings);
+    const options: ConnectionOptions = this.buildConnectionOptions(
+      settings,
+      pinnedAddress,
+    );
 
     try {
       return await this.connectionFactory(options);
