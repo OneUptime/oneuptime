@@ -263,6 +263,7 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
             ai_run_id: None,
             allow_mutations: false,
             allowed_label_ids: Vec::new(),
+            shared_report_of: None,
         },
     );
     let mon_out = ro_exec
@@ -542,24 +543,31 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
     .fetch_one(&pool)
     .await?;
     let investigated = run_agentic_investigation(
-        &pool,
-        None,
-        Arc::new(ToolCallingLlm::calling("query_monitors")),
-        Arc::new(ou_ai::PgAiRunLimitsReader::new(pool.clone())),
-        LLMProviderConfig {
-            llm_type: LlmType::OpenAI,
-            api_key: Some("test-key".to_string()),
-            base_url: None,
-            model_name: Some("gpt-4o-mini".to_string()),
-            is_global_provider: false,
-            request_timeout_in_seconds: None,
-            azure_api_version: None,
+        &ou_ai::InvestigationServices {
+            pool: pool.clone(),
+            clickhouse: None,
+            llm: Arc::new(ToolCallingLlm::calling("query_monitors")),
+            provider_config: LLMProviderConfig {
+                llm_type: LlmType::OpenAI,
+                api_key: Some("test-key".to_string()),
+                base_url: None,
+                model_name: Some("gpt-4o-mini".to_string()),
+                is_global_provider: false,
+                request_timeout_in_seconds: None,
+                azure_api_version: None,
+            },
+            project_llm: None,
+            run_limits: Arc::new(ou_ai::PgAiRunLimitsReader::new(pool.clone())),
+            external_mcp: None,
         },
-        inv_run_id,
-        project_id,
-        "incident",
-        incident_id,
-        None,
+        ou_ai::InvestigationToRun {
+            run_id: inv_run_id,
+            project_id,
+            subject_kind: "incident",
+            subject_id: incident_id,
+            user_id: None,
+            llm_provider_id: None,
+        },
     )
     .await?;
     assert_eq!(investigated.ruled_out_causes.len(), 2);
@@ -609,16 +617,14 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
     .fetch_one(&pool)
     .await?;
     // The run asks the project's provider through `AiService`, which finds none.
-    let err_res = execute_queued_ai_run(
-        &pool,
-        None,
-        ai_service_on(&pool, Arc::new(ToolCallingLlm::calling("query_monitors"))),
-        Arc::new(ou_ai::PgAiRunLimitsReader::new(pool.clone())),
-        Some(no_prov_run),
-        None,
-        None,
-    )
-    .await;
+    let services = QueuedRunServices {
+        pool: pool.clone(),
+        clickhouse: None,
+        project_llm: ai_service_on(&pool, Arc::new(ToolCallingLlm::calling("query_monitors"))),
+        run_limits: Arc::new(ou_ai::PgAiRunLimitsReader::new(pool.clone())),
+        external_mcp: None,
+    };
+    let err_res = execute_queued_ai_run(&services, Some(no_prov_run), None, None).await;
     let err_message = err_res.err().ok_or("a run with no provider must fail")?;
     assert!(
         err_message.contains("LLM provider"),

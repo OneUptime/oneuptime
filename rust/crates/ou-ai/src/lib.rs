@@ -32,8 +32,10 @@
 //! - `service`: one way for any crate to call a project's configured LLM provider, as Node's
 //!   `AIService.executeWithLogging` does: [`ProjectLlm`], and [`AiService`] over the stores.
 
+pub(crate) mod agent_command;
 pub mod agentic;
 pub mod ai_context;
+pub mod ai_rules;
 pub mod api;
 pub mod ask_ai;
 pub mod ask_ai_ratings;
@@ -55,7 +57,10 @@ pub mod insight_scan;
 pub mod insights_api;
 pub mod investigation;
 pub mod investigation_card;
+pub(crate) mod investigation_engine;
+pub mod investigation_impact;
 pub mod investigation_report;
+pub mod investigation_thread;
 pub mod llm;
 pub mod notifications;
 pub mod pipelines;
@@ -73,6 +78,7 @@ pub mod store;
 pub mod telemetry;
 pub mod telemetry_ai;
 pub mod tokens;
+pub(crate) mod tool_frame;
 pub mod toolbox;
 pub mod unified_approval;
 pub mod usage;
@@ -140,7 +146,8 @@ pub use investigation::{
     decide_ai_first_responder_hold, execute_queued_ai_run, extract_ruled_out_causes,
     release_first_responder_holds_in_pg, resolve_project_llm_provider_config,
     run_agentic_investigation, trigger_investigation_on_create, AiFirstResponderHoldDecision,
-    ExecutedInvestigationResult, InvestigationTriggerOutcome, AI_HOLD_OUTAGE_RECORD_COUNT,
+    ExecutedInvestigationResult, InvestigationServices, InvestigationToRun,
+    InvestigationTriggerOutcome, QueuedRunServices, AI_HOLD_OUTAGE_RECORD_COUNT,
     AI_HOLD_OUTAGE_WINDOW_MINUTES, AI_HOLD_PAGE_NOW_PRESSED, AI_HOLD_RECURRENCE_WINDOW_HOURS,
     DEFAULT_AI_HOLD_MINUTES, MAX_AI_HOLD_MINUTES, MIN_AI_HOLD_MINUTES,
 };
