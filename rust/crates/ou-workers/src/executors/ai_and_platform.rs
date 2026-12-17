@@ -43,9 +43,6 @@ const RUNBOOK_LOST_QUEUE_MINUTES: i64 = 10;
 const RUNBOOK_STUCK_GRACE_MINUTES: i64 = 15;
 const RUNBOOK_MAX_TIMEOUT_EXECUTIONS_PER_RUN: i64 = 100;
 const RUNNER_JOB_CLAIMED_UNLEASED_GRACE_MINUTES: i64 = 10;
-const AUTO_REM_UNLINKED_GRACE_MINUTES: i64 = 5;
-const AUTO_REM_STRANDED_MINUTES: i64 = 30;
-const DEFAULT_VERIFICATION_WINDOW_MINUTES: i64 = 15;
 const EXPIRED_CERT_GRACE_DAYS: i64 = 30;
 const TOOL_IMPORT_STALE_MINUTES: i64 = 30;
 const TOOL_IMPORT_REVIEW_EXPIRES_HOURS: i64 = 24;
@@ -170,8 +167,14 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 ));
             }
             // Auto-Remediation
+            // What a stranded fix's run left undone is read from its plan and said on its
+            // incident's or alert's feed: it is `ou_ai::auto_remediation::stranded`'s, which the
+            // server registers over this one.
             "AutoRemediation:SettleStrandedSuggestions" => {
-                settle_stranded_remediations(&self.deps, &ctx.deadline).await?
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the sweep over OneUptime AI's fixes (ou_ai::auto_remediation::stranded), which this process did not register.",
+                    spec.name
+                )));
             }
             "AutoRemediation:VerifyRemediations" => {
                 verify_remediations(&self.deps, &ctx.deadline).await?
@@ -496,161 +499,6 @@ async fn verify_fixes_in_production(
     .await
     .map_err(failed)?;
     Ok(u64::try_from(count.max(0)).unwrap_or(0))
-}
-
-fn command_plan_has_executed_commands(plan: Option<&Value>) -> bool {
-    let Some(plan) = plan else {
-        return false;
-    };
-    if plan
-        .get("executionStatus")
-        .and_then(Value::as_str)
-        .is_some_and(|s| matches!(s, "Running" | "Completed" | "Failed"))
-    {
-        return true;
-    }
-    plan.get("commands")
-        .and_then(Value::as_array)
-        .is_some_and(|cmds| {
-            cmds.iter().any(|c| {
-                c.get("status")
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| !matches!(s, "Pending" | "Proposed" | ""))
-                    || c.get("runnerJobId")
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| !s.is_empty())
-                    || c.get("executedAt").and_then(Value::as_str).is_some()
-            })
-        })
-}
-
-fn mcp_plan_has_sent_calls(plan: Option<&Value>) -> bool {
-    let Some(plan) = plan else {
-        return false;
-    };
-    let calls = plan
-        .get("calls")
-        .or_else(|| plan.get("toolCalls"))
-        .and_then(Value::as_array);
-    calls.is_some_and(|arr| {
-        arr.iter().any(|c| {
-            c.get("status").and_then(Value::as_str).is_some_and(|s| {
-                matches!(s, "Sent" | "Running" | "Succeeded" | "Completed" | "Failed")
-            }) || c.get("calledAt").and_then(Value::as_str).is_some()
-                || c.get("completedAt").and_then(Value::as_str).is_some()
-        })
-    })
-}
-
-/// Settles stranded `AutoRemediationSuggestion` rows stuck in `'Planning'`:
-/// - `CommandPlan` with already-executed commands or `McpToolCalls` with already-sent calls
-///   are settled to `'AutoExecuted'` with a pending verification window (never discarded).
-/// - All other stranded `'Planning'` rows are moved to `'NoneApplicable'`
-///   (matching Node's `RemediationPlanRunner.settleStrandedPlanningSuggestions`).
-async fn settle_stranded_remediations(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let grace_cutoff = now - ChronoDuration::minutes(AUTO_REM_UNLINKED_GRACE_MINUTES);
-    let stale_cutoff = now - ChronoDuration::minutes(AUTO_REM_STRANDED_MINUTES);
-
-    let stranded = sqlx::query(
-        r#"SELECT s."_id", s."suggestionType", s."commandPlan", s."mcpToolCallPlan",
-                  s."verificationWindowMinutes"
-           FROM "AutoRemediationSuggestion" s
-           LEFT JOIN "AIRun" r
-             ON r."_id" = s."aiRunId" AND r."deletedAt" IS NULL
-           WHERE s."deletedAt" IS NULL
-             AND s."status" = 'Planning'
-             AND (
-                 (s."aiRunId" IS NULL AND s."createdAt" < $1)
-                 OR (s."aiRunId" IS NOT NULL AND r."_id" IS NULL AND s."updatedAt" < $1)
-                 OR r."status" IN ('Error', 'Cancelled', 'Stale', 'NoFixFound')
-                 OR (r."status" = 'Completed' AND r."completedAt" IS NOT NULL AND r."completedAt" < $1)
-                 OR (s."updatedAt" < $2 AND (r."status" IS NULL OR r."status" NOT IN ('Queued', 'Running', 'WaitingForApproval')))
-             )
-           ORDER BY s."_id" ASC
-           LIMIT $3"#,
-    )
-    .bind(grace_cutoff)
-    .bind(stale_cutoff)
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let mut settled: u64 = 0;
-    for row in stranded {
-        if deadline.has_passed() {
-            break;
-        }
-        let id: Uuid = row.try_get("_id").map_err(failed)?;
-        let suggestion_type: Option<String> = row.try_get("suggestionType").map_err(failed)?;
-        let command_plan: Option<Value> = row.try_get("commandPlan").map_err(failed)?;
-        let mcp_plan: Option<Value> = row.try_get("mcpToolCallPlan").map_err(failed)?;
-        let window_mins: Option<i32> = row.try_get("verificationWindowMinutes").map_err(failed)?;
-
-        let interrupted_execution = match suggestion_type.as_deref() {
-            Some("CommandPlan") => command_plan_has_executed_commands(command_plan.as_ref()),
-            Some("McpToolCalls") => mcp_plan_has_sent_calls(mcp_plan.as_ref()),
-            _ => false,
-        };
-
-        let res = if interrupted_execution {
-            let mins = window_mins
-                .map(i64::from)
-                .unwrap_or(DEFAULT_VERIFICATION_WINDOW_MINUTES)
-                .max(1);
-            let verify_deadline = now + ChronoDuration::minutes(mins);
-            sqlx::query(
-                r#"UPDATE "AutoRemediationSuggestion"
-                   SET "status" = 'AutoExecuted',
-                       "verificationStatus" = 'Pending',
-                       "verificationDeadlineAt" = COALESCE("verificationDeadlineAt", $2),
-                       "rationaleMarkdown" = COALESCE(
-                           "rationaleMarkdown",
-                           'Auto-remediation was interrupted after executing actions; verification is pending.'
-                       ),
-                       "updatedAt" = $1,
-                       "version" = "version" + 1
-                   WHERE "_id" = $3
-                     AND "status" = 'Planning'
-                     AND "deletedAt" IS NULL"#,
-            )
-            .bind(now)
-            .bind(verify_deadline)
-            .bind(id)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?
-        } else {
-            sqlx::query(
-                r#"UPDATE "AutoRemediationSuggestion"
-                   SET "status" = 'NoneApplicable',
-                       "rationaleMarkdown" = COALESCE(
-                           "rationaleMarkdown",
-                           'Auto-remediation planning did not finish before timing out.'
-                       ),
-                       "updatedAt" = $1,
-                       "version" = "version" + 1
-                   WHERE "_id" = $2
-                     AND "status" = 'Planning'
-                     AND "deletedAt" IS NULL"#,
-            )
-            .bind(now)
-            .bind(id)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?
-        };
-        settled = settled.saturating_add(res.rows_affected());
-    }
-
-    Ok(settled)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3252,32 +3100,6 @@ mod tests {
             .await?,
             "disconnected"
         );
-
-        // 4. Stranded Planning CommandPlan with executed command settles to AutoExecuted + Pending verification.
-        let stranded_exec: Uuid = sqlx::query_scalar(
-            r#"INSERT INTO "AutoRemediationSuggestion" (
-                   version, "projectId", status, "executionMode", "suggestionType",
-                   "commandPlan", "createdAt", "updatedAt"
-               )
-               VALUES (
-                   1, $1, 'Planning', 'FullAuto', 'CommandPlan',
-                   '{"executionStatus":"Running","commands":[{"sequence":1,"command":"kubectl rollout restart deploy/api","status":"Running"}]}'::jsonb,
-                   $2, $2
-               ) RETURNING "_id""#,
-        )
-        .bind(project_id)
-        .bind(now - ChronoDuration::minutes(40))
-        .fetch_one(&pool)
-        .await?;
-        run_spec(&deps, "AutoRemediation:SettleStrandedSuggestions").await?;
-        let (s_status, s_verify): (String, Option<String>) = sqlx::query_as(
-            r#"SELECT status, "verificationStatus" FROM "AutoRemediationSuggestion" WHERE "_id" = $1"#,
-        )
-        .bind(stranded_exec)
-        .fetch_one(&pool)
-        .await?;
-        assert_eq!(s_status, "AutoExecuted");
-        assert_eq!(s_verify.as_deref(), Some("Pending"));
 
         Ok(())
     }

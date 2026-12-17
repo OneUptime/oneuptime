@@ -139,11 +139,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Reminds the owners and the alert's channels; moving a reminder on starts none of the workflows that watch it.",
     ),
     partial(
-        "AutoRemediation:SettleStrandedSuggestions",
-        14507,
-        "Settles stranded suggestions with a generic reason and posts no incident or alert feed item as Node did.",
-    ),
-    partial(
         "AutoRemediation:VerifyRemediations",
         14507,
         "Settles verifications from execution only; no rollback on failure, no GitOps fix on success, and no telemetry or SLO recovery check.",
