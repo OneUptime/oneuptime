@@ -70,6 +70,7 @@ use ou_monitor::ingest_jobs::{IngestJob, ProbeCheckJob};
 use ou_monitor::monitor_keys::{KeySecrets, MonitorKeyColumn, MonitorKeys, PresentedKey};
 use ou_monitor::network_device_stale::run_stale_poll_sweep;
 use ou_monitor::network_device_walk::process_network_device_poll;
+use ou_monitor::probe_behind::{register_probe_behind_executor, ProbeBehindExecutor};
 use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_monitor::records::MonitorRecords;
 use ou_monitor::snmp_trap_routing::process_snmp_trap;
@@ -107,9 +108,9 @@ use ou_workers::owner_dispatch::{
 use ou_workers::queues::QueueName;
 use ou_workers::{
     register_executors, register_queue_consumers, BrandingSource, CacheServerAlertsCheckStore,
-    DriverSettings, ExecutorDeps, OneUptimeBranding, PgProcessRegistry, PgQueueBackend,
-    RecordOnCallPolicyStarter, ValkeyRunRecorder, WorkerConfig, WorkerError, WorkerQueueBackend,
-    WorkerRunReport, WorkerRuntime,
+    DriverSettings, ExecutorDeps, InvestigationAdmission, OneUptimeBranding, PgProcessRegistry,
+    PgQueueBackend, RecordOnCallPolicyStarter, ValkeyRunRecorder, WorkerConfig, WorkerError,
+    WorkerQueueBackend, WorkerRunReport, WorkerRuntime,
 };
 use ou_workflow::WorkflowJobExecutor;
 use serde_json::{json, Value};
@@ -363,7 +364,10 @@ pub async fn start_with_auth(
         pg_runbook.store(),
     ));
 
-    let deps = executor_deps(composition, announces);
+    // The jobs that queue an automatic investigation ask the project's AI service first.
+    let deps = executor_deps(composition, announces).with_investigation_admission(Arc::new(
+        AiInvestigationAdmission(Arc::clone(&ai_service) as Arc<dyn ou_ai::ProjectLlm>),
+    ));
     let mut executors = DomainExecutorRegistry::ported_only();
     register_executors(&mut executors, &deps);
     ou_domain_incidents::register_executors(&mut executors, &deps);
@@ -407,6 +411,13 @@ pub async fn start_with_auth(
     );
     ou_monitor::incoming_jobs::register_executors(&mut executors, check_heartbeat);
     register_server_monitor_executor(&mut executors, server_monitor_executor);
+    register_probe_behind_executor(
+        &mut executors,
+        Arc::new(ProbeBehindExecutor::new(
+            pool.clone(),
+            Arc::clone(&probe_status_evaluator),
+        )),
+    );
     register_probe_status_monitor_executor(&mut executors, probe_status_evaluator);
     executors.register_job(
         "IncomingEmailMonitor:CheckOnlineStatus",
@@ -583,6 +594,25 @@ pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps
         deps.with_pubsub(composition.datastores.pubsub_backend())
     } else {
         deps
+    }
+}
+
+/// Answers the worker jobs' question before they queue an automatic investigation (the cost
+/// gates of Node's `InvestigationQueue.enqueue`) through the project's AI service.
+struct AiInvestigationAdmission(Arc<dyn ou_ai::ProjectLlm>);
+
+#[async_trait]
+impl InvestigationAdmission for AiInvestigationAdmission {
+    async fn queueing_must_skip(
+        &self,
+        project_id: Uuid,
+        incident_id: Option<Uuid>,
+        alert_id: Option<Uuid>,
+    ) -> Option<(String, String)> {
+        self.0
+            .queueing_must_skip(project_id, incident_id, alert_id)
+            .await
+            .map(|skip| (skip.code.to_string(), skip.reason))
     }
 }
 

@@ -264,7 +264,8 @@ impl DeleteBy {
     }
 }
 
-fn id_query(id: Uuid) -> Map<String, Value> {
+/// The query naming the one row `id`.
+pub(crate) fn id_query(id: Uuid) -> Map<String, Value> {
     let mut query = Map::new();
     query.insert("_id".to_string(), Value::String(id.to_string()));
     query

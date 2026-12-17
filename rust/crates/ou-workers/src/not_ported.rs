@@ -96,18 +96,6 @@ pub const fn partial(job: &'static str, issue: u32, missing: &'static str) -> No
     }
 }
 
-/// The owner notifications, but the unresolved reminders, tell the owners in words of their own
-/// (#14567): Node built each SMS with `buildNotificationSms`, saying how to turn them off, and
-/// each call ended saying how to unsubscribe.
-const OWNERS_TOLD_IN_WORDS_OF_ITS_OWN: &str =
-    "Tells the owners, but its SMS and call are not worded as Node's, which said how to turn them off.";
-/// ... and their feed item counts whom they told (`OwnerNotificationFeedText`).
-const OWNERS_TOLD_COUNTED_NOT_NAMED: &str = "Tells the owners, but its SMS and call are not worded as Node's, which said how to turn them off, and its feed item counts the owners told where Node's named them.";
-/// ... nor names those the record's on-call page reached (`reachedByPageMarkdown`).
-const OWNERS_TOLD_COUNTED_NOT_NAMED_NOR_THOSE_PAGED: &str = "Tells the owners, but its SMS and call are not worded as Node's, which said how to turn them off, and its feed item counts the owners told where Node's named them and those the on-call page had reached.";
-/// ... and they write a monitor feed item Node did not (`writesFeedItem: false`).
-const OWNERS_TOLD_ON_A_MONITOR_FEED_NODE_DID_NOT_WRITE: &str = "Tells the owners, but its SMS and call are not worded as Node's, which said how to turn them off, and it writes a feed item on the monitor, which Node did not.";
-
 /// The jobs this server does less of than Node did, sorted by name.
 pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
@@ -148,12 +136,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIChat:InvestigateAfterDailyLimitReset",
         14466,
-        "Nothing records an investigation skipped for the daily limit, so nothing is queued when the limit resets; the eligibility and budget checks are missing too.",
+        "Queues the open records the daily limit skipped, asking today's budget and limit first; Node ran each through the new-record checks again (rules, severity floor, monitor cooldown) and left a lane's records waiting while its own token limit stopped it.",
     ),
     partial(
         "AIChat:InvestigateAfterRuleWait",
         14466,
-        "Ends due rule waits and queues the run on project switches only; Node re-checked the rule, severity and budget and kept the rule's wait and LLM provider.",
+        "Ends due rule waits and queues the run on the project switches and today's budget and limit; Node also re-checked the rule and severity and kept the rule's wait and LLM provider.",
     ),
     partial(
         "AIChat:ProcessQueuedInvestigations",
@@ -171,44 +159,9 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Ran about 20 detectors over exceptions, logs, traces, metrics, RUM and LLM data with triage; the one rule here counted lifetime exceptions as if from the last day.",
     ),
     partial(
-        "AlertEpisodeOwner:SendAlertAddedEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED,
-    ),
-    partial(
-        "AlertEpisodeOwner:SendCreatedResourceEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED_NOR_THOSE_PAGED,
-    ),
-    partial(
-        "AlertEpisodeOwner:SendStateChangeEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED,
-    ),
-    partial(
-        "AlertEpisodeOwner:SendsNotePostedEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED,
-    ),
-    partial(
-        "AlertOwner:SendCreatedResourceEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED_NOR_THOSE_PAGED,
-    ),
-    partial(
-        "AlertOwner:SendStateChangeEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED,
-    ),
-    partial(
         "AlertOwner:SendUnresolvedReminderNotification",
         14513,
         "Reminds the owners and the alert's channels; moving a reminder on starts none of the workflows that watch it.",
-    ),
-    partial(
-        "AlertOwner:SendsNotePostedEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED,
     ),
     partial(
         "AuditLogExport:ExportAuditLogs",
@@ -516,44 +469,9 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Checked unverified form domains' CNAME and verification URL on a back-off and ordered their certificate; until ported, a domain is verified with Check now on its page.",
     ),
     partial(
-        "IncidentEpisodeOwner:SendCreatedResourceEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED_NOR_THOSE_PAGED,
-    ),
-    partial(
-        "IncidentEpisodeOwner:SendIncidentAddedEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED,
-    ),
-    partial(
-        "IncidentEpisodeOwner:SendStateChangeEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED,
-    ),
-    partial(
-        "IncidentEpisodeOwner:SendsNotePostedEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED,
-    ),
-    partial(
-        "IncidentOwner:SendCreatedResourceEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED_NOR_THOSE_PAGED,
-    ),
-    partial(
-        "IncidentOwner:SendStateChangeEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED,
-    ),
-    partial(
         "IncidentOwner:SendUnresolvedReminderNotification",
         14513,
         "Reminds the owners and the incident's channels as each rule asks; the card in the channels has no Join call, Add Note or View Incident buttons and names only the monitors among the resources affected, and moving a reminder on starts none of the workflows that watch it.",
-    ),
-    partial(
-        "IncidentOwner:SendsNotePostedEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED,
     ),
     not_run(
         "IncomingEmailMonitor:CheckOnlineStatus",
@@ -629,16 +547,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Monitor:KeepCurrentStateConsistent",
         14514,
         "Syncs each monitor's current status with its latest timeline row only; Node also closed stale open timeline rows and restored missing timelines.",
-    ),
-    partial(
-        "MonitorOwner:SendCreatedResourceEmail",
-        14567,
-        OWNERS_TOLD_ON_A_MONITOR_FEED_NODE_DID_NOT_WRITE,
-    ),
-    partial(
-        "MonitorOwner:SendStatusChangeEmail",
-        14567,
-        OWNERS_TOLD_ON_A_MONITOR_FEED_NODE_DID_NOT_WRITE,
     ),
     partial(
         "MonitorStatusTimeline:FollowUpStatusChanges",
@@ -735,16 +643,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14514,
         "Told probe owners, or else project owners, about custom probes a major release behind; the job here only counted probes.",
     ),
-    not_run(
-        "Probe:UpdateBehind",
-        14514,
-        "Wrote how late each connected probe is and re-checked Probe Status monitors when one fell behind or caught up; the job here only cleared the columns.",
-    ),
-    partial(
-        "ProbeStatusMonitor:CheckProbeStatus",
-        14514,
-        "Judges the first criteria step only, never sees a probe behind, and judges a step naming no probes on all of them; Node judged each step on its own probes.",
-    ),
     partial(
         "Rum:FinalizeEndedSessions",
         14517,
@@ -771,34 +669,14 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Seals abandoned sessions, but labels those with recordings with a seal reason Node did not use.",
     ),
     partial(
-        "Runner:UpdateLiveStatus",
-        14508,
-        "Flips runners connected or offline, but tells no runner or project owner, and does not allow for OneUptime's own downtime as Node did.",
-    ),
-    partial(
         "ScheduledMaintenance:RefreshExternalCalendars",
         14514,
         "Stores each calendar event once; Node expanded repeating events and exceptions from 90 days back to 365 ahead, keeping the 2000 nearest now.",
     ),
     partial(
-        "ScheduledMaintenanceOwner:SendCreatedResourceEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED,
-    ),
-    partial(
-        "ScheduledMaintenanceOwner:SendStateChangeEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED,
-    ),
-    partial(
         "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
         14513,
         "Reminds the owners and the event's channels; moving a reminder on starts none of the workflows that watch it.",
-    ),
-    partial(
-        "ScheduledMaintenanceOwner:SendsNotePostedEmail",
-        14567,
-        OWNERS_TOLD_COUNTED_NOT_NAMED,
     ),
     not_run(
         "SecurityAutomaticResponse:Decide",
@@ -999,16 +877,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "StatusPageCerts:VerifyCnameWhoseCnameisNotVerified",
         14509,
         "Checked unverified status page domains' CNAME and verification URL on a back-off and ordered their certificate; until ported, a domain is verified with Check now on its page.",
-    ),
-    partial(
-        "StatusPageOwner:SendAnnouncementCreatedEmail",
-        14567,
-        OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
-    ),
-    partial(
-        "StatusPageOwner:SendCreatedResourceEmail",
-        14567,
-        OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
     ),
     partial(
         "TelemetryEntity:ComputeServiceDependencies",
