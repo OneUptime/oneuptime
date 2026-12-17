@@ -25,7 +25,7 @@ use ou_db_pg::{
 };
 use ou_domain_core::cloud_parity::{
     register_connection_and_credential_hooks, repair_host_credential_profile_flags,
-    repair_project_call_sms_defaults,
+    repair_project_call_sms_defaults, ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB,
 };
 use ou_domain_core::infra_jobs::connection_reads::{
     enqueue_due_azure_event_hubs, enqueue_due_connection_reads, read_single_cloud_connection,
@@ -280,6 +280,23 @@ async fn finding3_and_4_hooks_preserve_secrets_and_enforce_defaults_and_flags() 
             .as_str()
             .is_some_and(|s| s.len() == 64),
         "auto-generated secret should be 64 hex chars"
+    );
+    // A new channel pages everyone: the job that adds it to everybody's rules is queued, by
+    // the name the Enterprise worker runs it under.
+    let queued_for_channel: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "payload"->>'jobName' FROM "ou_jobs"
+           WHERE "payload"->'data'->>'customNotificationChannelId' = $1"#,
+    )
+    .bind(created_cnc["_id"].as_str().ok_or("no channel _id")?)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        queued_for_channel,
+        vec![ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB.to_string()]
+    );
+    assert_eq!(
+        ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB,
+        "OnCallDutyPolicy:AddCustomChannelToEveryonesRules"
     );
 
     // 7. One-off repair helpers run cleanly.

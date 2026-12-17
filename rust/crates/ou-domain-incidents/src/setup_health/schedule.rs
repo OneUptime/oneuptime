@@ -350,18 +350,18 @@ pub(super) fn expansion_window(
     for layer in layers {
         let rotation = layer.config.rotation;
         let back = step_rotation(
-            step_rotation(window_start, rotation, chrono_tz::UTC, -1),
+            step_rotation(window_start, rotation, ou_tz::UTC, -1),
             rotation,
-            chrono_tz::UTC,
+            ou_tz::UTC,
             -1,
         );
         if is_before(back, start) {
             start = back;
         }
         let forward = step_rotation(
-            step_rotation(window_end, rotation, chrono_tz::UTC, 1),
+            step_rotation(window_end, rotation, ou_tz::UTC, 1),
             rotation,
-            chrono_tz::UTC,
+            ou_tz::UTC,
             1,
         );
         if is_after(forward, end) {

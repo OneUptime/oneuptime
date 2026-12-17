@@ -2055,16 +2055,8 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
             post(exception_ai_explanation),
         )
         .route(
-            "/telemetry-exception/similar-ai-check/{id}",
-            post(exception_ai_explanation),
-        )
-        .route(
             "/telemetry-exception/get-ai-agent-task/{id}",
             get(exception_get_task),
-        )
-        .route(
-            "/telemetry-exception/ai-fix-readiness/{id}",
-            get(exception_fix_readiness),
         )
         .route("/telemetry-exception/ai-digest", post(exception_summary))
         // Auto-Remediation (all 10 Node AutoRemediationAPI routes)
@@ -2130,7 +2122,7 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
             post(security_case_action_decision),
         )
         .route("/detection-rule/draft-with-ai", post(detection_rule_draft))
-        // Code-Fix Server APIs (17 /api/ai-agent* + readiness)
+        // Code-Fix Server APIs (17 /api/ai-agent*)
         .route("/api/ai-agent/alive", post(code_fix_alive))
         .route(
             "/api/ai-agent-task/get-pending-task-count",
@@ -2196,7 +2188,6 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
             "/api/ai-agent-data/run-telemetry-tool",
             post(code_fix_run_telemetry_tool),
         )
-        .route("/ai-readiness/code-fix", post(code_fix_readiness))
         // Billing, Usage & Provider / External MCP Config
         .route("/ai/recharge", post(ai_recharge))
         .route("/ai/daily-usage", post(ai_daily_usage))
@@ -2331,16 +2322,8 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
             post(exception_ai_explanation),
         )
         .route(
-            "/telemetry-exception/similar-ai-check/{id}",
-            post(exception_ai_explanation),
-        )
-        .route(
             "/telemetry-exception/get-ai-agent-task/{id}",
             get(exception_get_task),
-        )
-        .route(
-            "/telemetry-exception/ai-fix-readiness/{id}",
-            get(exception_fix_readiness),
         )
         .route("/telemetry-exception/ai-digest", post(exception_summary))
         // Auto-Remediation (all 10 Node AutoRemediationAPI routes)
@@ -2372,8 +2355,7 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
             "/auto-remediation/declared-code-changes",
             post(auto_remediation_declared_code_changes),
         )
-        // Code-Fix readiness & provider / external MCP tests
-        .route("/ai-readiness/code-fix", post(code_fix_readiness))
+        // Provider / external MCP tests
         .route("/llm-provider/test", post(llm_provider_test))
         .route(
             "/llm-observability-connection/test",
@@ -3740,16 +3722,6 @@ async fn exception_get_task(
         )?;
     }
     Ok(Json(json!({ "exceptionId": id, "task": found })))
-}
-
-async fn exception_fix_readiness(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, None).await?;
-    authorize_optional_project(None, caller.as_ref(), PipelineAccess::Read)?;
-    Ok(Json(json!({ "exceptionId": id, "ready": true })))
 }
 
 async fn exception_summary(
@@ -6602,31 +6574,6 @@ async fn code_fix_run_telemetry_tool(
         "citationLabel": format!("telemetry:{tool_name}"),
         "isTruncated": is_truncated,
     })))
-}
-
-async fn code_fix_readiness(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Read)?;
-    let decision = AutoMergeEligibilityGate::evaluate(
-        body.get("ciPassed")
-            .and_then(Value::as_bool)
-            .unwrap_or(true),
-        body.get("reproductionVerified")
-            .and_then(Value::as_bool)
-            .unwrap_or(true),
-        body.get("changedFiles")
-            .and_then(Value::as_u64)
-            .and_then(|n| usize::try_from(n).ok())
-            .unwrap_or(2),
-        body.get("hasSecuritySensitivePath")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-    );
-    Ok(Json(json!({ "ready": true, "autoMerge": decision })))
 }
 
 // --- Billing, Usage & Provider / External MCP Config handlers ---

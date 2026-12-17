@@ -5,7 +5,7 @@
 //! start's to its end's, both included (`CloudCost.day` is a day's start).
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Utc};
-use chrono_tz::Tz;
+use ou_tz::Tz;
 
 /// The longest window a cost read covers: as far back as costs are kept
 /// (`CLOUD_COST_ALLOCATION_MAX_DAYS`).

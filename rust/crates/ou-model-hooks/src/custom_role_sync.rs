@@ -22,9 +22,9 @@ use crate::cache_generations::{bump_cache_generation, DEFAULT_GENERATION_TTL};
 use crate::deps::{HookCache, ModelHookDeps};
 use async_trait::async_trait;
 use ou_db_pg::{
-    relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError,
-    ModelHooks, OnCreate, OnDelete, OnUpdate, PermissionRefreshRelay, PermissionRefresher,
-    PgHookRegistry, PgRow, UpdateBy,
+    grant_ceiling, relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext,
+    HookRegistryError, ModelHooks, OnCreate, OnDelete, OnUpdate, PermissionRefreshRelay,
+    PermissionRefresher, PgHookRegistry, PgRow, UpdateBy,
 };
 use serde_json::{Map, Value};
 use sqlx::PgPool;
@@ -50,13 +50,12 @@ pub struct CustomRoleSyncOutcome {
     pub changed_api_key_ids: Vec<Uuid>,
 }
 
-/// Permissions that are never assignable to a project tenant (matching Node's
-/// `PermissionHelper.isAssignableToTenant`).
+/// Whether a team or an API key may hold `permission` at all (Node's
+/// `PermissionHelper.isAssignableToTenant`): a role's permission that no picker offers - one
+/// written before the role's checks, or straight into the database - is copied to no team and
+/// no key.
 fn is_assignable_to_tenant(permission: &str) -> bool {
-    !matches!(
-        permission,
-        "" | "Public" | "CurrentUser" | "User" | "MasterAdmin"
-    )
+    grant_ceiling::is_assignable_to_tenant(permission)
 }
 
 fn project_advisory_lock_key(project_id: Uuid) -> i64 {
@@ -935,66 +934,153 @@ pub struct ApiKeyCustomRoleHooks {
 
 #[async_trait]
 impl ModelHooks for ApiKeyCustomRoleHooks {
+    /// Node's `ApiKeyCustomRoleService.onBeforeCreate`: the key and the role are the request's
+    /// project's, read with the project, and the giver could give the key each permission of
+    /// the role it would hold (`assertCanGiveRole`); then the same role is given to a key once.
     async fn on_before_create(
         &self,
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        let project_id = read_uuid_field(&create_by.data, "projectId").or_else(|| {
-            create_by
-                .props
-                .normalized_tenant_id()
-                .and_then(|s| Uuid::parse_str(&s).ok())
-        });
-        if !create_by.props.is_root && !create_by.props.is_master_admin {
-            if let (Some(pid), Some(tid)) = (
-                project_id,
-                create_by
-                    .props
-                    .normalized_tenant_id()
-                    .and_then(|s| Uuid::parse_str(&s).ok()),
-            ) {
-                if pid != tid {
-                    return Err(DbError::NotAuthorized(
-                        "Custom roles can only be given to API keys inside the current project."
-                            .to_string(),
-                    ));
-                }
-            }
+        let is_oneuptime = create_by.props.is_root || create_by.props.is_master_admin;
+        let tenant = create_by.props.normalized_tenant_id();
+        let data_project =
+            relation_id::read_consistent(&create_by.data, &["projectId", "project"], "Project")?;
+        let project_id = if is_oneuptime {
+            data_project.or(tenant.clone())
+        } else {
+            tenant.clone().or(data_project)
         }
-        if let Some(pid) = project_id {
-            create_by
-                .data
-                .insert("projectId".to_string(), Value::String(pid.to_string()));
+        .ok_or_else(|| {
+            DbError::BadData(
+                "Project ID is required to give a custom role to an API key.".to_string(),
+            )
+        })?;
+        if !is_oneuptime
+            && !tenant
+                .as_deref()
+                .is_some_and(|tenant| tenant.eq_ignore_ascii_case(project_id.trim()))
+        {
+            return Err(DbError::NotAuthorized(
+                "Custom roles can only be given to API keys inside the current project."
+                    .to_string(),
+            ));
         }
-        if let (Some(pool), Some(pid), Some(key_id), Some(role_id)) = (
-            resolve_pool(&self.deps.pool, &ctx),
-            project_id,
-            read_uuid_field(&create_by.data, "apiKeyId")
-                .or_else(|| read_uuid_field(&create_by.data, "apiKey")),
-            read_uuid_field(&create_by.data, "customRoleId")
-                .or_else(|| read_uuid_field(&create_by.data, "customRole")),
-        ) {
+        let api_key_id =
+            relation_id::read_consistent(&create_by.data, &["apiKeyId", "apiKey"], "API Key")?
+                .ok_or_else(|| {
+                    DbError::BadData(
+                        "API Key ID is required to give a custom role to an API key.".to_string(),
+                    )
+                })?;
+        let role_id = relation_id::read_consistent(
+            &create_by.data,
+            &["customRoleId", "customRole"],
+            "Custom Role",
+        )?
+        .ok_or_else(|| {
+            DbError::BadData(
+                "Custom Role ID is required to give a custom role to an API key.".to_string(),
+            )
+        })?;
+        // The validated ids are the ones written.
+        relation_id::stamp(
+            &mut create_by.data,
+            &["projectId", "project"],
+            Some(&project_id),
+        );
+        relation_id::stamp(
+            &mut create_by.data,
+            &["apiKeyId", "apiKey"],
+            Some(&api_key_id),
+        );
+        relation_id::stamp(
+            &mut create_by.data,
+            &["customRoleId", "customRole"],
+            Some(&role_id),
+        );
+
+        // The key is read together with the project: an id from another project is never
+        // enough to give anything.
+        let (Ok(project_uuid), Ok(key_uuid), Ok(role_uuid)) = (
+            Uuid::parse_str(project_id.trim()),
+            Uuid::parse_str(api_key_id.trim()),
+            Uuid::parse_str(role_id.trim()),
+        ) else {
+            return Err(DbError::BadData(
+                "Invalid API Key ID for this project".to_string(),
+            ));
+        };
+        let keys = ou_db_pg::find_table("ApiKey").ok_or_else(|| {
+            DbError::Database("The ApiKey table is not in the schema.".to_string())
+        })?;
+        let mut in_project = Map::new();
+        in_project.insert("_id".to_string(), Value::String(key_uuid.to_string()));
+        in_project.insert(
+            "projectId".to_string(),
+            Value::String(project_uuid.to_string()),
+        );
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        let key = ctx
+            .service
+            .find_by(
+                keys,
+                in_project,
+                Some(&select),
+                None,
+                0,
+                1,
+                &ou_db_pg::InteractionProps::root(),
+                false,
+            )
+            .await?;
+        if key.rows.is_empty() {
+            return Err(DbError::BadData(
+                "Invalid API Key ID for this project".to_string(),
+            ));
+        }
+        grant_ceiling::assert_can_give_role_to_api_key(
+            ctx.service,
+            &role_uuid.to_string(),
+            &project_uuid.to_string(),
+            &create_by.props,
+        )
+        .await?;
+
+        // The same role is given to a key once (`@UniqueColumnsTogether`), in its words.
+        if let Some(pool) = resolve_pool(&self.deps.pool, &ctx) {
             let exists: i64 = sqlx::query_scalar(
                 r#"SELECT COUNT(*) FROM "ApiKeyCustomRole"
                    WHERE "projectId" = $1 AND "apiKeyId" = $2 AND "customRoleId" = $3
                      AND "deletedAt" IS NULL"#,
             )
-            .bind(pid)
-            .bind(key_id)
-            .bind(role_id)
+            .bind(project_uuid)
+            .bind(key_uuid)
+            .bind(role_uuid)
             .fetch_one(pool)
             .await
             .map_err(|e| DbError::Database(e.to_string()))?;
             if exists > 0 {
-                return Err(DbError::BadData(
-                    "This API key already has this custom role.".to_string(),
-                ));
+                return Err(DbError::ValueTaken {
+                    message: grant_ceiling::API_KEY_ALREADY_HAS_ROLE_MESSAGE.to_string(),
+                    key_columns: vec![
+                        "apiKeyId".to_string(),
+                        "customRoleId".to_string(),
+                        "projectId".to_string(),
+                    ],
+                    constraint: None,
+                    field: None,
+                });
             }
         }
         Ok(OnCreate::new(create_by))
     }
 
+    /// Node's `ApiKeyCustomRoleService.onCreateSuccess`: the key's copies of the role's
+    /// permissions are made; when they cannot be, the role is taken from the key again, every
+    /// server forgets the key's permissions, and the give is refused - so a role the key was
+    /// refused never reaches it through a later sync.
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
@@ -1006,14 +1092,29 @@ impl ModelHooks for ApiKeyCustomRoleHooks {
             read_uuid_field(&created, "projectId"),
             read_uuid_field(&created, "customRoleId"),
         ) {
-            sync_and_refresh(
+            if let Err(err) = sync_and_refresh(
                 pool,
                 self.deps.cache.as_ref(),
                 &self.deps.permissions,
                 pid,
                 rid,
             )
-            .await?;
+            .await
+            {
+                warn!(error = %err, project_id = %pid, "the API key could not be given the custom role's permissions; the role is taken from it again");
+                if let Some(given) = read_uuid_field(&created, "_id") {
+                    sqlx::query(
+                        r#"DELETE FROM "ApiKeyCustomRole" WHERE _id = $1 AND "projectId" = $2"#,
+                    )
+                    .bind(given)
+                    .bind(pid)
+                    .execute(pool)
+                    .await
+                    .map_err(|e| DbError::Database(e.to_string()))?;
+                }
+                bump_api_key_permissions_generation(self.deps.cache.as_ref(), pid).await;
+                return Err(err);
+            }
         }
         Ok(created)
     }

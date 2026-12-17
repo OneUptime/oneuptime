@@ -17,6 +17,8 @@
 //!   Runner online).
 //! - `POST /code-fix-run/get/:runId` and `/logs/:runId`: a run, its events and LLM calls.
 //! - `GET /ai-agent-task-pull-request/outcome-stats`: how AI's pull requests fared.
+//! - `POST /ai-readiness/code-fix` ([`readiness::build_ai_readiness_router`], a router of its
+//!   own): whether OneUptime AI can fix code in the project at all.
 //!
 //! Every route is a member's: the caller is resolved as Node's `UserMiddleware` resolves it,
 //! then must be a person in the project (`CommonAPI.assertAuthenticatedProjectMember`); a
@@ -26,15 +28,17 @@
 
 mod access;
 pub(crate) mod brief;
-mod context;
+pub(crate) mod context;
 mod filter;
 mod fix_runs;
 mod gate;
 mod present;
 mod pull_requests;
+pub mod readiness;
 mod reads;
 mod routes;
 mod runner;
+mod runners;
 mod writes;
 
 use std::collections::HashMap;
@@ -291,6 +295,17 @@ async fn caller(
     path_params: HashMap<String, String>,
     body: &Map<String, Value>,
 ) -> Result<InteractionProps, Response> {
+    resolve(state.resolver.as_ref(), headers, path_params, body).await
+}
+
+/// [`caller`], told apart by `resolver`: for the routes of this module with a state of their
+/// own.
+async fn resolve(
+    resolver: &dyn AuthResolver,
+    headers: HeaderMap,
+    path_params: HashMap<String, String>,
+    body: &Map<String, Value>,
+) -> Result<InteractionProps, Response> {
     let request_id = request_id_of(&headers);
     let input = AuthRequestInput {
         path_params,
@@ -298,14 +313,15 @@ async fn caller(
         headers,
         body: Some(body.clone()),
     };
-    let mut props = resolve_caller(state.resolver.as_ref(), &input)
-        .await
-        .map_err(|AuthRefusal { error, refused_by }| {
-            wire(match refused_by {
-                RefusedBy::Middleware => middleware_error_answer(&error, request_id.as_deref()),
-                RefusedBy::ErrorHandler => route_error_answer(&error, request_id.as_deref()),
-            })
-        })?;
+    let mut props =
+        resolve_caller(resolver, &input)
+            .await
+            .map_err(|AuthRefusal { error, refused_by }| {
+                wire(match refused_by {
+                    RefusedBy::Middleware => middleware_error_answer(&error, request_id.as_deref()),
+                    RefusedBy::ErrorHandler => route_error_answer(&error, request_id.as_deref()),
+                })
+            })?;
     if props.request_id.is_none() {
         props.request_id = request_id;
     }

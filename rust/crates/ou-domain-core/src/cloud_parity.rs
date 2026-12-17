@@ -4000,13 +4000,20 @@ fn validate_custom_channel_transport(
     Ok(())
 }
 
+/// The Enterprise job that adds a channel that pages everyone to everybody's on-call rules:
+/// queued the moment a channel starts paging everyone, and run every five minutes besides.
+pub const ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB: &str =
+    "OnCallDutyPolicy:AddCustomChannelToEveryonesRules";
+
 async fn enqueue_add_channel_to_rules(pool: &PgPool, channel_id: Uuid) {
     let queue = PgJobQueue::new(pool.clone());
     if queue.ensure_schema().await.is_ok() {
         let mut job = EnqueueJob::new(
             WORKER_QUEUE_NAME,
             json!({
-                "jobName": "CustomNotificationChannel:AddToEveryonesRules",
+                // The job that adds the channel to everybody's on-call rules, as Node queued it
+                // (CustomNotificationChannelService's ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB_NAME).
+                "jobName": ADD_CUSTOM_CHANNEL_TO_EVERYONES_RULES_JOB,
                 "data": { "customNotificationChannelId": channel_id.to_string() },
             }),
         );

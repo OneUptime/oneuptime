@@ -603,16 +603,10 @@ async fn unauthenticated_and_spoofed_header_calls_to_ai_pipelines_return_401() -
             None,
         ),
         (
-            Method::GET,
-            "/api/telemetry-exception/ai-fix-readiness/ex1",
-            None,
-        ),
-        (
             Method::POST,
             "/api/auto-remediation/approve",
             Some(json!({"projectId": f.project_a})),
         ),
-        (Method::POST, "/api/ai-readiness/code-fix", Some(json!({}))),
         (
             Method::POST,
             "/api/llm-provider/test",

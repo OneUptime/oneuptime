@@ -514,7 +514,7 @@ pub(crate) struct FindingsHistoryQuery {
 async fn read_findings_history(
     state: &AdminState,
     days: i64,
-    timezone: (String, chrono_tz::Tz),
+    timezone: (String, ou_tz::Tz),
     with_actor_names: bool,
 ) -> Result<crate::health_history::HistoryAnswer, String> {
     let pool = state

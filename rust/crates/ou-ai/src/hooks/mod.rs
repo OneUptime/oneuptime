@@ -10,6 +10,9 @@
 //! - `ExternalMcpServer` (`ExternalMcpServerService`): see [`external_mcp_server`].
 //! - `ExternalMcpToolReadOnlyMark` (`ExternalMcpToolReadOnlyMarkService`): see
 //!   [`external_mcp_tool_read_only_mark`].
+//! - `AIRun` and `AIAgentTaskPullRequest` (`AIRunService`, `AIAgentTaskPullRequestService`):
+//!   who reads OneUptime AI's runs and the pull requests they opened, and what a run created
+//!   through the API carries; see [`ai_run`].
 //!
 //! [`register_model_hooks`] registers them into the registry the server hands every
 //! `PgService`.
@@ -18,6 +21,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use ou_db_pg::server_products::ServerProductsSource;
 use ou_db_pg::{
     operational_wildcard_for, CreateBy, DatabaseRequestType, DbError, DeleteBy, FindBy,
     HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete, OnFind,
@@ -29,9 +33,14 @@ use uuid::Uuid;
 
 use crate::daily_limits::apply_ai_daily_limit_rules;
 
+pub mod ai_run;
 pub mod external_mcp_server;
 pub mod external_mcp_tool_read_only_mark;
 
+pub use ai_run::{
+    AiAgentTaskPullRequestHooks, AiRunHooks, AI_RUNS_ARE_PERSONAL_MESSAGE,
+    PULL_REQUEST_AI_RUN_NOT_FOUND_MESSAGE,
+};
 pub use external_mcp_server::ExternalMcpServerHooks;
 pub use external_mcp_tool_read_only_mark::ExternalMcpToolReadOnlyMarkHooks;
 
@@ -380,10 +389,19 @@ fn model_hooks() -> [(&'static str, Arc<dyn ModelHooks>); 6] {
     ]
 }
 
-/// Registers the hooks of the AI models into `registry`.
-pub fn register_model_hooks(registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
+/// Registers the hooks of the AI models into `registry`: an AI run created through the API is
+/// refused while a product it works on is off, as `server_products` and what an admin saved say.
+pub fn register_model_hooks(
+    registry: &mut PgHookRegistry,
+    server_products: &ServerProductsSource,
+) -> Result<(), HookRegistryError> {
     for (table, hooks) in model_hooks() {
         registry.register(table, hooks)?;
     }
+    registry.register("AIRun", Arc::new(AiRunHooks::new(server_products.clone())))?;
+    registry.register(
+        "AIAgentTaskPullRequest",
+        Arc::new(AiAgentTaskPullRequestHooks),
+    )?;
     Ok(())
 }
