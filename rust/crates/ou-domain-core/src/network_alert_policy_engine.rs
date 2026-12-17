@@ -21,7 +21,7 @@
 //! stamped on the policy: when it synced, the first thing that went wrong, and how many devices
 //! it covers.
 
-use crate::monitors_parity::rebind_network_device_monitor_steps;
+use crate::device_monitors::{load_device_templates, DeviceTemplate, NETWORK_DEVICE_MONITOR_TYPE};
 use crate::network_parity::NormalizedAlertPolicyScope;
 use ou_billing::{
     active_monitor_limit_refusal_message, ActiveMonitorLimitKind, ActiveMonitorPlanLimit,
@@ -42,12 +42,6 @@ pub const MAX_POLICIES_PER_RUN: i64 = 500;
 
 /// Failures a run keeps (`MAX_RECORDED_FAILURES_PER_RUN`).
 const MAX_RECORDED_FAILURES_PER_RUN: usize = 20;
-
-/// The longest name a provisioned monitor takes (`MAX_PROVISIONED_MONITOR_NAME_LENGTH`).
-pub const MAX_PROVISIONED_MONITOR_NAME_LENGTH: usize = 88;
-
-/// The one monitor type a policy provisions.
-pub const NETWORK_DEVICE_MONITOR_TYPE: &str = "Network Device";
 
 /// What a project whose subscription is unpaid is told (`stopIfPlanRefusesAnotherMonitor`).
 pub const UNPAID_SUBSCRIPTION_MESSAGE: &str = "This project's subscription is unpaid, so no monitors can be provisioned. Update the payment method and settle the outstanding invoices, and the next sync will provision them.";
@@ -222,7 +216,7 @@ pub struct PolicyRunContext {
     pub is_truncated: bool,
     /// What went wrong, in order.
     pub failures: Vec<String>,
-    templates: HashMap<Uuid, Option<PolicyTemplate>>,
+    templates: HashMap<Uuid, Option<DeviceTemplate>>,
 }
 
 impl PolicyRunContext {
@@ -277,20 +271,6 @@ impl PolicyRunContext {
     }
 }
 
-/// A template a policy provisions from (`getMonitorTemplate`): the project's own Network Device
-/// template, with the labels of the project it carries.
-#[derive(Debug, Clone)]
-struct PolicyTemplate {
-    id: Uuid,
-    monitor_name: Option<String>,
-    monitor_description: Option<String>,
-    monitor_steps: Option<Value>,
-    monitoring_interval: Option<String>,
-    minimum_probe_agreement: Option<i32>,
-    custom_fields: Option<Value>,
-    label_ids: Vec<Uuid>,
-}
-
 /// What the engine writes through, and asks the plan of.
 #[derive(Clone, Copy)]
 pub struct PolicyEngine<'a> {
@@ -327,92 +307,6 @@ fn policy_scope(raw: Option<&Value>) -> (NormalizedAlertPolicyScope, bool) {
         || (given(&["networkDeviceRoleIds", "roleIds"]) && scope.role_ids.is_empty())
         || (given(&["labelIds"]) && scope.label_ids.is_empty());
     (scope, unmatchable)
-}
-
-/// The name of a device's monitor from a template (`buildDeviceIdentifiableName`): the device,
-/// then the template's monitor name, cut at [`MAX_PROVISIONED_MONITOR_NAME_LENGTH`] UTF-16 units
-/// without splitting a pair.
-pub fn device_monitor_name(
-    device_id: Uuid,
-    device_name: Option<&str>,
-    hostname: Option<&str>,
-    template_monitor_name: Option<&str>,
-) -> String {
-    let identity = device_name
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .or_else(|| hostname.map(str::trim).filter(|host| !host.is_empty()))
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("Network Device {device_id}"));
-    let template_name = template_monitor_name.map(str::trim).unwrap_or("");
-    let composed = if template_name.is_empty() {
-        identity.clone()
-    } else {
-        format!("{identity} - {template_name}")
-    };
-    let units: Vec<u16> = composed.encode_utf16().collect();
-    let truncated = if units.len() <= MAX_PROVISIONED_MONITOR_NAME_LENGTH {
-        composed
-    } else {
-        let mut cut = &units[..MAX_PROVISIONED_MONITOR_NAME_LENGTH];
-        if cut
-            .last()
-            .is_some_and(|unit| (0xd800..=0xdbff).contains(unit))
-        {
-            cut = &cut[..cut.len() - 1];
-        }
-        String::from_utf16_lossy(cut)
-    };
-    let identity_len = identity.encode_utf16().count();
-    let truncated_len = truncated.encode_utf16().count();
-    if truncated_len > identity_len && truncated_len <= identity_len + 3 {
-        return identity;
-    }
-    truncated
-}
-
-async fn load_template(
-    pool: &PgPool,
-    project_id: Uuid,
-    template_id: Uuid,
-) -> Result<Option<PolicyTemplate>, DbError> {
-    let row = sqlx::query(
-        r#"SELECT "_id", "monitorName", "monitorDescription", "monitorSteps", "monitoringInterval",
-                  "minimumProbeAgreement", "customFields"
-           FROM "MonitorTemplate"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "monitorType" = $3 AND "deletedAt" IS NULL"#,
-    )
-    .bind(template_id)
-    .bind(project_id)
-    .bind(NETWORK_DEVICE_MONITOR_TYPE)
-    .fetch_optional(pool)
-    .await
-    .map_err(db)?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    // Only the labels of the project: a label of another one is no label of this monitor.
-    let label_ids: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT l."_id" FROM "MonitorTemplateLabel" tl
-           JOIN "Label" l ON l."_id" = tl."labelId"
-           WHERE tl."monitorTemplateId" = $1 AND l."projectId" = $2 AND l."deletedAt" IS NULL
-           ORDER BY l."_id""#,
-    )
-    .bind(template_id)
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .map_err(db)?;
-    Ok(Some(PolicyTemplate {
-        id: row.try_get("_id").map_err(db)?,
-        monitor_name: row.try_get("monitorName").map_err(db)?,
-        monitor_description: row.try_get("monitorDescription").map_err(db)?,
-        monitor_steps: row.try_get("monitorSteps").map_err(db)?,
-        monitoring_interval: row.try_get("monitoringInterval").map_err(db)?,
-        minimum_probe_agreement: row.try_get("minimumProbeAgreement").map_err(db)?,
-        custom_fields: row.try_get("customFields").map_err(db)?,
-        label_ids,
-    }))
 }
 
 /// A device the scope covers.
@@ -480,15 +374,21 @@ impl<'a> PolicyEngine<'a> {
         }
     }
 
+    /// The template a policy provisions from (`getMonitorTemplate`): the project's own Network
+    /// Device template.
     async fn template(
         &self,
         ctx: &mut PolicyRunContext,
         template_id: Uuid,
-    ) -> Result<Option<PolicyTemplate>, DbError> {
+    ) -> Result<Option<DeviceTemplate>, DbError> {
         if let Some(template) = ctx.templates.get(&template_id) {
             return Ok(template.clone());
         }
-        let template = load_template(self.pool, ctx.project_id, template_id).await?;
+        let template = load_device_templates(self.pool, ctx.project_id, &[template_id])
+            .await
+            .map_err(db)?
+            .into_iter()
+            .find(|template| template.monitor_type == NETWORK_DEVICE_MONITOR_TYPE);
         ctx.templates.insert(template_id, template.clone());
         Ok(template)
     }
@@ -746,68 +646,22 @@ impl<'a> PolicyEngine<'a> {
         Ok(())
     }
 
-    /// The monitor `template` makes for `device` (`NetworkDeviceMonitorTemplateUtil.buildMonitor`),
-    /// stamped with the policy that owns it.
+    /// The monitor `template` makes for `device`, stamped with the policy that owns it.
     fn monitor_data(
         &self,
-        template: &PolicyTemplate,
+        template: &DeviceTemplate,
         device: &CoveredDevice,
         policy_id: Uuid,
         project_id: Uuid,
     ) -> Result<Map<String, Value>, DbError> {
-        let steps = rebind_network_device_monitor_steps(
-            template.monitor_steps.as_ref(),
-            &device.id.to_string(),
-        )
-        .map_err(|err| DbError::BadData(err.to_string()))?;
-        let mut data = Map::new();
-        data.insert("projectId".to_string(), json!(project_id.to_string()));
-        data.insert(
-            "name".to_string(),
-            json!(device_monitor_name(
+        let mut data = template
+            .monitor_for(
+                project_id,
                 device.id,
                 device.name.as_deref(),
                 device.hostname.as_deref(),
-                template.monitor_name.as_deref(),
-            )),
-        );
-        if let Some(description) = &template.monitor_description {
-            data.insert("description".to_string(), json!(description));
-        }
-        data.insert(
-            "monitorType".to_string(),
-            json!(NETWORK_DEVICE_MONITOR_TYPE),
-        );
-        data.insert("monitorSteps".to_string(), steps);
-        if let Some(interval) = &template.monitoring_interval {
-            data.insert("monitoringInterval".to_string(), json!(interval));
-        }
-        if let Some(agreement) = template.minimum_probe_agreement {
-            data.insert("minimumProbeAgreement".to_string(), json!(agreement));
-        }
-        if let Some(fields) = &template.custom_fields {
-            data.insert("customFields".to_string(), fields.clone());
-        }
-        if !template.label_ids.is_empty() {
-            data.insert(
-                "labels".to_string(),
-                Value::Array(
-                    template
-                        .label_ids
-                        .iter()
-                        .map(|id| json!({ "_id": id.to_string() }))
-                        .collect(),
-                ),
-            );
-        }
-        data.insert(
-            "monitorTemplateId".to_string(),
-            json!(template.id.to_string()),
-        );
-        data.insert(
-            "autoProvisionedNetworkDeviceId".to_string(),
-            json!(device.id.to_string()),
-        );
+            )
+            .map_err(DbError::BadData)?;
         data.insert(
             "networkAlertPolicyId".to_string(),
             json!(policy_id.to_string()),
@@ -1038,34 +892,6 @@ pub async fn policies_to_sync(pool: &PgPool) -> Result<Vec<(Uuid, Uuid)>, DbErro
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_device_monitor_is_named_by_its_device_then_its_template() {
-        let id = Uuid::from_u128(7);
-        assert_eq!(
-            device_monitor_name(id, Some(" core-1 "), Some("10.0.0.1"), Some("Health")),
-            "core-1 - Health"
-        );
-        assert_eq!(
-            device_monitor_name(id, None, Some("10.0.0.1"), None),
-            "10.0.0.1"
-        );
-        assert_eq!(
-            device_monitor_name(id, None, None, Some(" ")),
-            format!("Network Device {id}")
-        );
-        let long = "d".repeat(86);
-        // Cut inside the separator: the device's name alone.
-        assert_eq!(
-            device_monitor_name(id, Some(&long), None, Some("Health")),
-            long
-        );
-        let longer = "d".repeat(80);
-        assert_eq!(
-            device_monitor_name(id, Some(&longer), None, Some("Health checks")),
-            format!("{longer} - Healt")
-        );
-    }
 
     #[test]
     fn a_scope_kind_of_unusable_ids_matches_nothing() {
