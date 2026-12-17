@@ -57,6 +57,7 @@ pub mod probe_secrets;
 pub mod probe_step_gate;
 pub mod probe_store;
 pub mod receiving_coverage;
+pub mod receiving_heartbeat;
 pub mod record_text;
 pub mod records;
 pub mod retry_hints;
