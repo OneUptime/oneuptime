@@ -15,6 +15,8 @@
 //!   model is given, each a note saying what it was, and a field held to its length.
 //! - `external_mcp_tools`: an external MCP server's tools as its row keeps them, and whether
 //!   OneUptime AI calls one without asking (Node's `ExternalMcpServerTool`).
+//! - `auto_remediation`: what follows a fix OneUptime AI proposes or makes, worked every minute by
+//!   the background jobs: a fix its run left undone is settled, saying why.
 //! - `agentic`: Reusable `AgenticStepRunner` with bounded 22-tool read-only observability toolbox,
 //!   external read-only MCP tool dispatch, and JSON Schema structured output extraction + repair.
 //! - `pipelines`: Axum HTTP router and domain services for Ask AI Chat, SRE Investigations,
@@ -37,6 +39,7 @@ pub mod ai_rules;
 pub mod api;
 pub mod ask_ai;
 pub mod ask_ai_ratings;
+pub mod auto_remediation;
 pub mod billing;
 pub mod closed_loop;
 pub mod code_connect;
@@ -67,6 +70,7 @@ pub mod notifications;
 pub mod pipelines;
 pub mod project_llm_backend;
 pub mod prompt_text;
+pub mod provider_exchanges;
 pub mod provider_test;
 pub mod redaction;
 pub mod rejected_parameter;

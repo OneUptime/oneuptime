@@ -1310,16 +1310,26 @@ fn register_model_hooks_inner(
 /// What the model hooks need beside the service, read from `env` and taken
 /// from `datastores` once, as Node reads its settings when it starts:
 /// whether the server bills its projects (`BILLING_ENABLED`), the app's pool
-/// and its Valkey, where the dashboard is (`HTTP_PROTOCOL` and `HOST`), and
-/// the relay the hooks announce access changes through, which the
-/// composition fills with its session checks' resolver
-/// ([`AppDatabase::access_changes`]).
+/// and its Valkey, where the dashboard is (`HTTP_PROTOCOL` and `HOST`), what
+/// a source map (`SOURCE_MAP_*`) and a project on the Free plan
+/// (`ALLOWED_*_IN_FREE_PLAN`) are held to, and the relay the hooks announce
+/// access changes through, which the composition fills with its session
+/// checks' resolver ([`AppDatabase::access_changes`]).
 pub fn model_hook_deps(env: &EnvSource, datastores: &Datastores) -> ModelHookDeps {
+    let mut warnings = Vec::new();
+    let free_plan = ou_config::FreePlanLimits::from_env(env, &mut warnings);
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    // The source map upload routes say what is wrong with these settings.
+    let source_map_limits = ou_config::SourceMapLimits::from_env(env, &mut Vec::new());
     ModelHookDeps::new()
         .with_billing_enabled(crate::billing_enabled(env))
         .with_postgres(datastores.postgres.clone())
         .with_dashboard_url(DashboardUrl::from_env(env))
         .with_cache(datastores.app_cache())
+        .with_source_map_limits(source_map_limits)
+        .with_free_plan_limits(free_plan)
         .with_app_version(env.app_version())
         .with_server_products(ou_db_pg::server_products::ServerProductsSource::from_env(
             env,
