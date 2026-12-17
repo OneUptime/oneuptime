@@ -44,7 +44,6 @@ use ou_domain_core::network_parity::{
 };
 use ou_domain_incidents::call_transcripts::CallTranscripts;
 use ou_domain_incidents::escalation::TriggeredRecordKind;
-use ou_domain_incidents::live_transcripts::PgTranscriptProvider;
 use ou_domain_incidents::record_on_call::schedule_on_call_policies_for_record;
 use ou_domain_incidents::state::DomainError;
 use ou_domain_platform::data_observability::bi_refresh_check::check_all_bi_refreshes;
@@ -102,7 +101,7 @@ use ou_workers::{
 };
 use ou_workflow::WorkflowJobExecutor;
 use serde_json::{json, Value};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
