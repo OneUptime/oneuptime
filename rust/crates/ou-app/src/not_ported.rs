@@ -588,25 +588,11 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
 /// or read that this server does not do, wholly or in part, sorted by table.
 pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
     NotPortedHook {
-        table: "AIAgentTaskPullRequest",
-        when: &[When::Update, When::Delete, When::Read],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Showed, changed or deleted an AI pull request only for people who may see the AI run that opened it, or the private incident or alert behind it.",
-    },
-    NotPortedHook {
         table: "AIRun",
-        when: &[When::Create, When::Read],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Refused runs while AI is off, linked the incidents and alerts a run names, numbered code-fix tasks, and showed people only code-fix runs or their own, never those of private incidents.",
-    },
-    NotPortedHook {
-        table: "ApiKeyPermission",
-        when: &[When::Create, When::Update, When::Delete],
+        when: &[When::Create],
         gap: Gap::Partial,
         issue: 14521,
-        missing: "Refused grants the person does not hold themselves, permissions API keys may never have and allow and block label clashes, locked role-copied rows, and refreshed the key's permissions at once.",
+        missing: "Wrote a fix's run created through the API only while no fix of the same problem was queued or running (CodeFixOnItsWay's create limit).",
     },
     NotPortedHook {
         table: "CloudAccount",
@@ -670,13 +656,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::NotRun,
         issue: 14524,
         missing: "Checked the issue, the pull request address and its connected repository, refused duplicates and closed pull requests, stored their details and wrote issue timeline entries.",
-    },
-    NotPortedHook {
-        table: "DetectionRuleException",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Required a rule, checked each exception's kind, value, dates and expiry, tidied text, cleared fields of other kinds, and capped exceptions per rule.",
     },
     NotPortedHook {
         table: "ExceptionSavedView",
@@ -950,13 +929,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14524,
         missing: "Lower-cased and de-duplicated Azure resource IDs in events created through the API.",
-    },
-    NotPortedHook {
-        table: "SecurityLogSource",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Allowed one log source per project, started scanning from now on create and when turned back on, and cleared the last error.",
     },
     NotPortedHook {
         table: "SecurityPlaybook",
