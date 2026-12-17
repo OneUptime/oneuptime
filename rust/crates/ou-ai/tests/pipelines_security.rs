@@ -584,16 +584,41 @@ async fn cross_tenant_and_rbac_violations_return_403() -> TestResult {
     let run_id = chat["runId"].as_str().ok_or("run_id")?;
     let msg_id = chat["messageId"].as_str().ok_or("msg_id")?;
 
-    let (st, inv) = send(
-        &f.app,
-        Method::POST,
-        "/api/ai-investigation/investigate-now",
-        &owner_a,
-        Some(json!({"projectId": f.project_a, "incidentId": "inc-a-1"})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "{inv}");
-    let inv_id = inv["investigation"]["id"].as_str().ok_or("inv_id")?;
+    // The investigation card is read and its buttons pressed by a signed-in person, as in
+    // Node (`getLoggedInProps`): an API key is told so (`tests/investigation_card.rs` covers
+    // people of another project and private incidents).
+    for (uri, body) in [
+        (
+            "/api/ai-investigation/investigate-now",
+            json!({"subjectType": "incident", "subjectId": "inc-a-1"}),
+        ),
+        (
+            "/api/ai-investigation/conversation",
+            json!({"subjectType": "incident", "subjectId": "inc-a-1"}),
+        ),
+        (
+            "/api/ai-investigation/incident",
+            json!({"incidentId": "inc-a-1"}),
+        ),
+        (
+            "/api/ai-investigation/evidence",
+            json!({"subjectType": "incident", "subjectId": "inc-a-1", "investigationRunId": "r", "citationId": "C1"}),
+        ),
+        (
+            "/api/ai-investigation/verdict",
+            json!({"subjectType": "incident", "subjectId": "inc-a-1", "investigationRunId": "r", "verdict": "Rejected"}),
+        ),
+    ] {
+        for caller in [&owner_a, &owner_b] {
+            let (st, resp) = send(&f.app, Method::POST, uri, caller, Some(body.clone())).await?;
+            assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {resp}");
+            assert_eq!(
+                resp["message"],
+                json!("A logged-in user session is required."),
+                "{uri}"
+            );
+        }
+    }
 
     // 2. Project B owner CANNOT call Project A routes directly or access Project A resources by ID!
     let cross_tenant_calls = [
@@ -609,22 +634,6 @@ async fn cross_tenant_and_rbac_violations_return_403() -> TestResult {
         (
             "/api/ai-chat/message-feedback",
             json!({"messageId": msg_id, "rating": "down"}),
-        ),
-        (
-            "/api/ai-investigation/conversation",
-            json!({"conversationId": conv_id}),
-        ),
-        (
-            "/api/ai-investigation/incident",
-            json!({"incidentId": "inc-a-1"}),
-        ),
-        (
-            "/api/ai-investigation/evidence",
-            json!({"investigationId": inv_id}),
-        ),
-        (
-            "/api/ai-investigation/verdict",
-            json!({"investigationId": inv_id, "verdict": "not_helpful"}),
         ),
         (
             "/api/auto-remediation/approve",
@@ -648,17 +657,7 @@ async fn cross_tenant_and_rbac_violations_return_403() -> TestResult {
         );
     }
 
-    // 3. Viewer in Project A can read investigation evidence, but CANNOT mutate/execute writes.
-    let (st, _) = send(
-        &f.app,
-        Method::POST,
-        "/api/ai-investigation/evidence",
-        &viewer_a,
-        Some(json!({"investigationId": inv_id})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-
+    // 3. Viewer in Project A CANNOT mutate/execute writes.
     for (uri, body) in [
         (
             "/api/ai-chat/send-message",
@@ -933,7 +932,7 @@ async fn ai_agent_routes_enforce_constant_time_key_auth_and_project_scope() -> T
     .await?;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
-    let (st, _) = send(
+    let (st, refused) = send(
         &f.app,
         Method::POST,
         "/api/ai-agent-task/update-task-status",
@@ -946,7 +945,9 @@ async fn ai_agent_routes_enforce_constant_time_key_auth_and_project_scope() -> T
         })),
     )
     .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    // Said as for a run that is not there, so a key that probes cannot tell them apart.
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["message"], json!("Task not found"));
 
     // 5. Project A agent calling get-pending-task without projectId is pinned to Project A
     //    and MUST NOT receive Project B's task!
@@ -1402,20 +1403,25 @@ async fn investigation_start_cannot_settle_other_projects_remediation_decision()
         })
         .await?;
 
-    // 2. Project A owner starts an investigation in Project A and passes Project B's decisionId.
-    let (st, resp) = send(
-        &f.app,
-        Method::POST,
-        "/api/ai-investigation/investigate-now",
-        &owner_a,
-        Some(json!({
-            "projectId": f.project_a,
-            "incidentId": "inc-a-cross-decision",
-            "decisionId": decision_b_id
-        })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "{resp}");
+    // 2. Investigate now takes no decision: a run settles its own subject's hand-off when the
+    // queue has run it (Node's `RemediationHandoff.runForSettledInvestigation`), so a body's
+    // decisionId settles nothing, whoever sends it.
+    for (caller, project) in [(&owner_a, &f.project_a), (&owner_b, &f.project_b)] {
+        let (st, resp) = send(
+            &f.app,
+            Method::POST,
+            "/api/ai-investigation/investigate-now",
+            caller,
+            Some(json!({
+                "projectId": project,
+                "subjectType": "incident",
+                "subjectId": Uuid::new_v4().to_string(),
+                "decisionId": decision_b_id
+            })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{resp}");
+    }
 
     // Project B's decision MUST remain untouched in WaitingForInvestigation!
     let dec_after_attack = f
@@ -1439,20 +1445,12 @@ async fn investigation_start_cannot_settle_other_projects_remediation_decision()
             .await?
     );
 
-    // 3. Project B owner CAN legitimately settle its own decision.
-    let (st, resp) = send(
-        &f.app,
-        Method::POST,
-        "/api/ai-investigation/investigate-now",
-        &owner_b,
-        Some(json!({
-            "projectId": f.project_b,
-            "incidentId": "inc-b-secret",
-            "decisionId": decision_b_id
-        })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK, "{resp}");
+    // 3. Project B CAN legitimately settle its own decision.
+    assert!(
+        f.store
+            .try_settle_remediation_decision(&decision_b_id, &f.project_b, None)
+            .await?
+    );
     let dec_after_legit = f
         .store
         .get_remediation_decision(&decision_b_id)
@@ -1575,11 +1573,20 @@ async fn chat_respond_to_approval_blocks_cross_tenant_message_id_idor() -> TestR
             ] {
                 let (st, resp) =
                     send(&f.app, Method::POST, endpoint, headers, Some(body.clone())).await?;
-                assert_eq!(
-                    st,
-                    StatusCode::FORBIDDEN,
-                    "{label} cross-tenant messageId IDOR on {endpoint} with {body} must get 403: {resp}"
-                );
+                if endpoint == "/api/ai-chat/respond-to-approval" {
+                    assert_eq!(
+                        st,
+                        StatusCode::FORBIDDEN,
+                        "{label} cross-tenant messageId IDOR on {endpoint} with {body} must get 403: {resp}"
+                    );
+                } else {
+                    // An investigation's thread is answered by no one here: refused before any
+                    // message is read.
+                    assert!(
+                        st.is_client_error(),
+                        "{label} on {endpoint} with {body} must be refused: {resp}"
+                    );
+                }
             }
         }
     }
@@ -1816,7 +1823,7 @@ async fn ai_connection_test_and_read_now_refuse_after_checking_the_caller() -> T
     assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
     assert_eq!(
         resp["message"],
-        json!("Testing OpenAI connections is not available on this server yet, so these settings were not checked.")
+        json!("Testing OpenAI connections is not served by this OneUptime server yet. These settings were not checked.")
     );
     assert!(
         resp.get("status").is_none(),
@@ -1954,7 +1961,7 @@ async fn ai_connection_routes_merge_with_the_generic_crud_routes() -> TestResult
     assert_eq!(st, StatusCode::BAD_REQUEST, "{resp}");
     assert_eq!(
         resp["message"],
-        json!("Testing Anthropic connections is not available on this server yet, so these settings were not checked.")
+        json!("Testing Anthropic connections is not served by this OneUptime server yet. These settings were not checked.")
     );
 
     let (st, resp) = send(
