@@ -28,21 +28,25 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const SECRET: &str = concat!("user-", "session-", "ends-", "secret");
 
-/// Every change the hooks announce.
-#[derive(Default)]
-struct Heard(Mutex<Vec<AccessChange>>);
+/// Every change the hooks announce, handed on to the API's sign-in checks as the app hands them
+/// on (`features.rs` relays the changes to the resolver).
+struct Heard {
+    changes: Mutex<Vec<AccessChange>>,
+    then: Arc<dyn AccessChangeAnnouncer>,
+}
 
 #[async_trait]
 impl AccessChangeAnnouncer for Heard {
     async fn announce(&self, change: AccessChange) {
-        self.0.lock().push(change);
+        self.changes.lock().push(change.clone());
+        self.then.announce(change).await;
     }
 }
 
 impl Heard {
     /// The sessions announced as ended since the last ask.
     fn ended(&self) -> Vec<String> {
-        std::mem::take(&mut *self.0.lock())
+        std::mem::take(&mut *self.changes.lock())
             .into_iter()
             .filter_map(|change| match change {
                 AccessChange::SessionsEnded { session_ids, .. } => session_ids,
@@ -117,7 +121,22 @@ async fn a_session_ended_by_a_write_ends_at_once_everywhere() -> TestResult {
     .bind(&user)
     .execute(&pool)
     .await?;
-    let heard = Arc::new(Heard::default());
+    let resolver = Arc::new(PgAuthResolver::with_signing_key(
+        pool.clone(),
+        PgAuthSettings {
+            encryption_secret: Some(SECRET.to_string()),
+            previous_encryption_secret: None,
+            billing_enabled: false,
+            subscription_plans: Vec::new(),
+            mcp_oauth_enabled: false,
+            enterprise_edition: false,
+        },
+        SECRET.to_string(),
+    ));
+    let heard = Arc::new(Heard {
+        changes: Mutex::default(),
+        then: resolver.clone(),
+    });
     let relay = AccessChangeRelay::new();
     relay.relay_to(heard.clone());
     let mut hooks = PgHookRegistry::new();
@@ -137,18 +156,7 @@ async fn a_session_ended_by_a_write_ends_at_once_everywhere() -> TestResult {
     let service = PgService::new(executor(), config());
     let app = BaseApiRouter::build(BaseApiConfig {
         executor: executor(),
-        auth_resolver: Arc::new(PgAuthResolver::with_signing_key(
-            pool.clone(),
-            PgAuthSettings {
-                encryption_secret: Some(SECRET.to_string()),
-                previous_encryption_secret: None,
-                billing_enabled: false,
-                subscription_plans: Vec::new(),
-                mcp_oauth_enabled: false,
-                enterprise_edition: false,
-            },
-            SECRET.to_string(),
-        )),
+        auth_resolver: resolver,
         service_config: config(),
         hooks: HashMap::new(),
         markdown_files_resolver: None,
