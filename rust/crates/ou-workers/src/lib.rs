@@ -53,10 +53,12 @@ pub mod executors {
     pub mod runner_status;
     pub mod scheduled_maintenance;
     pub mod served_certificate;
+    pub mod server_alert_card;
     pub mod server_alert_destinations;
     pub mod server_alert_subjects;
     pub mod server_alert_test;
     pub mod server_sending_states;
+    pub mod shown_images;
     pub mod sign_in_settings_cleared;
     pub mod status_page_subscribers;
     pub mod status_pages;
