@@ -17,7 +17,7 @@ use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
-use ou_model_hooks::{register_base_model_hooks, ModelHookDeps};
+use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_user_groups::TeamsAppCredentials;
@@ -272,16 +272,22 @@ async fn world() -> TestResult<Option<(ou_testkit::TestPgDatabase, World)>> {
         let lower = kind.to_lowercase();
         let (state, severity, record) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         for (table, id) in [("State", state), ("Severity", severity)] {
+            // An alert's state has no slug.
+            let slug = if (kind, table) == ("Alert", "State") {
+                ""
+            } else {
+                r#", "slug""#
+            };
             let sql = format!(
-                r#"INSERT INTO "{kind}{table}" ("_id", "projectId", "name", "slug", "color", "order", "version")
-                   VALUES ($1, $2, 'Open', $3, '#000000', 1, 1)"#
+                r#"INSERT INTO "{kind}{table}" ("_id", "projectId", "name", "color", "order", "version"{slug})
+                   VALUES ($1, $2, 'Open', '#000000', 1, 1{value})"#,
+                value = if slug.is_empty() { "" } else { ", $3" },
             );
-            sqlx::query(sqlx::AssertSqlSafe(sql))
-                .bind(id)
-                .bind(project)
-                .bind(id.simple().to_string())
-                .execute(&pool)
-                .await?;
+            let mut insert = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(id).bind(project);
+            if !slug.is_empty() {
+                insert = insert.bind(id.simple().to_string());
+            }
+            insert.execute(&pool).await?;
         }
         let sql = format!(
             r#"INSERT INTO "{kind}" ("_id", "projectId", "title", "description", "{lower}Number",
