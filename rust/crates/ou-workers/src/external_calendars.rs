@@ -369,37 +369,37 @@ fn next_read_at(read_at: DateTime<Utc>, minutes: Option<i32>, has_failed: bool) 
     read_at + Span::minutes(i64::from(wait))
 }
 
-/// A calendar due, or asked, to be read.
-#[derive(Debug, sqlx::FromRow)]
-struct DueCalendar {
-    #[sqlx(rename = "_id")]
-    id: Uuid,
-    #[sqlx(rename = "nextReadAt")]
-    next_read_at: Option<DateTime<Utc>>,
-}
+/// A calendar that is due, and when its next read was to be: what a claim compares.
+type DueCalendar = (Uuid, Option<DateTime<Utc>>);
 
-/// A calendar as Read now finds it.
-#[derive(Debug, sqlx::FromRow)]
-struct AskedCalendar {
-    #[sqlx(rename = "isEnabled")]
-    is_enabled: Option<bool>,
-    #[sqlx(rename = "nextReadAt")]
-    next_read_at: Option<DateTime<Utc>>,
-    #[sqlx(rename = "lastReadAttemptAt")]
-    last_read_attempt_at: Option<DateTime<Utc>>,
-}
+/// A calendar as Read now finds it: whether it is on, its next read and its last attempt.
+type AskedCalendar = (Option<bool>, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
 
 /// A calendar being read.
-#[derive(Debug, sqlx::FromRow)]
+#[derive(Debug)]
 struct ReadCalendar {
-    #[sqlx(rename = "projectId")]
     project_id: Uuid,
-    #[sqlx(rename = "calendarUrl")]
     link: Option<String>,
-    #[sqlx(rename = "refreshIntervalInMinutes")]
     refresh_interval: Option<i32>,
-    #[sqlx(rename = "contentDigest")]
     content_digest: Option<String>,
+}
+
+impl From<(Uuid, Option<String>, Option<i32>, Option<String>)> for ReadCalendar {
+    fn from(
+        (project_id, link, refresh_interval, content_digest): (
+            Uuid,
+            Option<String>,
+            Option<i32>,
+            Option<String>,
+        ),
+    ) -> Self {
+        Self {
+            project_id,
+            link,
+            refresh_interval,
+            content_digest,
+        }
+    }
 }
 
 /// What the links, stored encrypted, are read with: the server's encryption secret, and the one
@@ -480,26 +480,23 @@ impl ExternalCalendarReader {
             let is_last_batch = due.len() < READ_BATCH_SIZE;
             let untried: Vec<DueCalendar> = due
                 .into_iter()
-                .filter(|calendar| !tried.contains(&calendar.id))
+                .filter(|(id, _)| !tried.contains(id))
                 .collect();
             // One with nothing new in it holds only calendars this run tried.
             let has_nothing_new = untried.is_empty();
-            for calendar in untried {
+            for (id, next_read_at) in untried {
                 if started_at.elapsed() >= READ_RUN_BUDGET || deadline.has_passed() {
                     return Ok(read);
                 }
-                tried.insert(calendar.id);
-                if !self
-                    .claim(calendar.id, calendar.next_read_at, Utc::now())
-                    .await?
-                {
+                tried.insert(id);
+                if !self.claim(id, next_read_at, Utc::now()).await? {
                     continue;
                 }
                 // One calendar that fails to be read never stops the rest.
-                match self.read_calendar(calendar.id).await {
+                match self.read_calendar(id).await {
                     Ok(()) => read += 1,
                     Err(error) => tracing::error!(
-                        calendar_id = %calendar.id,
+                        calendar_id = %id,
                         %error,
                         "an external calendar could not be read"
                     ),
@@ -515,7 +512,7 @@ impl ExternalCalendarReader {
     /// first). What the read found is written on the calendar.
     pub async fn read_now(&self, id: Uuid) -> Result<(), ReadNowError> {
         let now = Utc::now();
-        let calendar: AskedCalendar = sqlx::query_as(
+        let asked: AskedCalendar = sqlx::query_as(
             r#"SELECT "isEnabled", "nextReadAt", "lastReadAttemptAt"
                FROM "ScheduledMaintenanceExternalCalendar"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -524,14 +521,13 @@ impl ExternalCalendarReader {
         .fetch_optional(&self.pool)
         .await?
         .ok_or(ReadNowError::NotFound)?;
-        if calendar.is_enabled == Some(false) {
+        let (is_enabled, next_read_at, last_read_attempt_at) = asked;
+        if is_enabled == Some(false) {
             return Err(ReadNowError::TurnedOff);
         }
         let cooldown = Span::seconds(READ_NOW_COOLDOWN_SECONDS);
-        let was_just_read = calendar
-            .last_read_attempt_at
-            .is_some_and(|attempt| now - attempt < cooldown);
-        if was_just_read || !self.claim(id, calendar.next_read_at, now).await? {
+        let was_just_read = last_read_attempt_at.is_some_and(|attempt| now - attempt < cooldown);
+        if was_just_read || !self.claim(id, next_read_at, now).await? {
             return Err(ReadNowError::TooSoon);
         }
         Ok(self.read_calendar(id).await?)
@@ -564,7 +560,7 @@ impl ExternalCalendarReader {
 
     /// Reads one claimed calendar and writes what happened.
     async fn read_calendar(&self, id: Uuid) -> Result<(), sqlx::Error> {
-        let calendar: Option<ReadCalendar> = sqlx::query_as(
+        let calendar: Option<(Uuid, Option<String>, Option<i32>, Option<String>)> = sqlx::query_as(
             r#"SELECT "projectId", "calendarUrl", "refreshIntervalInMinutes", "contentDigest"
                FROM "ScheduledMaintenanceExternalCalendar"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -572,7 +568,7 @@ impl ExternalCalendarReader {
         .bind(id)
         .fetch_optional(&self.pool)
         .await?;
-        let Some(calendar) = calendar else {
+        let Some(calendar) = calendar.map(ReadCalendar::from) else {
             return Ok(());
         };
         let link = self.secrets.link(calendar.link.as_deref());
