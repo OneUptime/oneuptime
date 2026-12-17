@@ -1,11 +1,14 @@
-//! The fix pull request of an incident's investigation, from its AI card (#14464), over live
-//! PostgreSQL: what the Remediation step offers (`/api/ai-investigation/code-fix-suggestion`),
-//! the click that queues it (`create-fix-task`) - checked by the run written, its repository,
-//! its task number and the analysis it carries - what the Runner that takes it is told
-//! (`/api/ai-agent-data/get-instrumentation-task-details`), and the refusals: a stale click, an
-//! investigation that did not recommend a change, a second fix while one is on its way, a pick
-//! the person may not use and a private incident's fix for an older Runner.
+//! The fix pull request of an incident's investigation, from its AI card, and a trace's
+//! performance fix (#14464), over live PostgreSQL: what the page offers
+//! (`/api/ai-investigation/code-fix-suggestion`, `performance-fix-suggestion`), the click that
+//! queues it (`create-fix-task`, `create-performance-fix-task`) - checked by the run written, its
+//! repository, its task number and the evidence it carries - what the Runner that takes it is
+//! told (`/api/ai-agent-data/get-instrumentation-task-details`), and the refusals: a stale click,
+//! an investigation that did not recommend a change, a trace with nothing worth fixing, a second
+//! fix while one is on its way or after one did its work, a pick the person may not use and a
+//! private incident's fix for an older Runner.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -21,7 +24,11 @@ use ou_ai::code_fix::start_gate::{
     PICKED_REPOSITORY_NOT_ASKABLE_MESSAGE, PICKED_REPOSITORY_NOT_FOUND_MESSAGE,
 };
 use ou_ai::code_fix::suggested_fixes::SuggestedFixes;
+use ou_ai::code_fix::fix_performance::{
+    PERFORMANCE_FIX_ALREADY_DONE_MESSAGE, TRACE_NOT_WORTH_FIXING_MESSAGE,
+};
 use ou_ai::code_task::readiness::CodeFixReadiness;
+use ou_ai::code_task::telemetry::{LogLine, LogSearch, TelemetryReads, TraceSpan};
 use ou_ai::code_task::CodeTaskApiState;
 use ou_ai::daily_usage::AiDailyUsageCounter;
 use ou_ai::store::pg::PgAiStore;
@@ -36,8 +43,8 @@ use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEA
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::server_products::{ServerProducts, ServerProductsSource};
 use ou_db_pg::{
-    PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
-    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+    DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
+    SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
@@ -57,10 +64,87 @@ const RUNNER: &str = "f1a00000-0000-4000-8000-0000000000e1";
 const MONITOR: &str = "f1a00000-0000-4000-8000-0000000000d3";
 const INCIDENT: &str = "f1a00000-0000-4000-8000-0000000000f1";
 const INVESTIGATION: &str = "f1a00000-0000-4000-8000-0000000000c1";
+const SERVICE: &str = "f1a00000-0000-4000-8000-0000000000e2";
+/// A trace whose six queries, one per item, are most of the request.
+const SLOW_TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
+/// A trace with nothing worth fixing.
+const FAST_TRACE: &str = "00f067aa0ba902b700f067aa0ba902b7";
 const SECRET: &str = "investigation-fix-live-secret";
 const ENCRYPTION_SECRET: &str = "investigation-fix-live-encryption";
 const RUNNER_KEY: &str = "investigation-fix-runner-key-0123456789";
 const REPORT: &str = "## OneUptime AI root cause\n\nThe checkout pool leaks a connection on every failed payment [C1].";
+
+/// The traces a person reads: the slow one and the fast one, to everyone.
+#[derive(Debug, Default)]
+struct Traces;
+
+impl Traces {
+    fn span(id: &str, parent: &str, name: &str, from_ms: u64, to_ms: u64) -> TraceSpan {
+        let at = |ms: u64| (1_700_000_000_000 + ms) as f64 * 1_000_000.0;
+        TraceSpan {
+            span_id: id.to_string(),
+            parent_span_id: parent.to_string(),
+            name: name.to_string(),
+            start_time_unix_nano: at(from_ms),
+            end_time_unix_nano: at(to_ms),
+            duration_unix_nano: (to_ms - from_ms) as f64 * 1_000_000.0,
+            primary_entity_id: Uuid::parse_str(SERVICE).ok(),
+            ..TraceSpan::default()
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl TelemetryReads for Traces {
+    async fn trace_spans(
+        &self,
+        _props: &InteractionProps,
+        _project_id: Uuid,
+        trace_id: &str,
+        _limit: u32,
+    ) -> Result<Vec<TraceSpan>, DbError> {
+        let mut spans = Vec::new();
+        match trace_id {
+            SLOW_TRACE => {
+                spans.push(Self::span("root", "", "GET /orders", 0, 1000));
+                for item in 0..6u64 {
+                    let from = 50 + item * 150;
+                    let mut query = Self::span(
+                        &format!("q{item}"),
+                        "root",
+                        &format!("SELECT user {item}"),
+                        from,
+                        from + 120,
+                    );
+                    query.attributes = HashMap::from([
+                        (
+                            "db.statement".to_string(),
+                            format!("SELECT * FROM users WHERE id = {item}"),
+                        ),
+                        ("code.filepath".to_string(), "src/orders/list.ts".to_string()),
+                        ("code.lineno".to_string(), "42".to_string()),
+                    ]);
+                    spans.push(query);
+                }
+            }
+            FAST_TRACE => {
+                spans.push(Self::span("root", "", "GET /health", 0, 20));
+                spans.push(Self::span("db", "root", "SELECT 1", 2, 4));
+            }
+            _ => {}
+        }
+        Ok(spans)
+    }
+
+    async fn log_lines(
+        &self,
+        _props: &InteractionProps,
+        _project_id: Uuid,
+        _search: &LogSearch,
+    ) -> Result<Vec<LogLine>, DbError> {
+        Ok(Vec::new())
+    }
+}
 
 /// A model that is never asked: nothing here calls one.
 #[derive(Debug)]
@@ -109,7 +193,9 @@ async fn seed(pool: &PgPool) -> TestResult {
            VALUES ('f1a00000-0000-4000-8000-0000000000d2', 1, '{PROJ}', 'Sev1', 'sev1-fix', '#ef4444', 1);
            INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "incidentNumber")
            VALUES ('{INCIDENT}', 1, '{PROJ}', 'Checkout is down', 'checkout-down-fix', 'f1a00000-0000-4000-8000-0000000000d1', 'f1a00000-0000-4000-8000-0000000000d2', 7);
-           INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ('{INCIDENT}', '{MONITOR}');"#
+           INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ('{INCIDENT}', '{MONITOR}');
+           INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+           VALUES ('{SERVICE}', 1, '{PROJ}', 'checkout', 'checkout-service-fix');"#
     )))
     .execute(pool)
     .await?;
@@ -222,15 +308,18 @@ async fn harness() -> Result<Option<Harness>, Failure> {
         })
     };
     let (owner, viewer) = (token(OWNER)?, token(VIEWER)?);
-    let code = Arc::new(CodeTaskApiState::new(
-        auth.clone(),
-        Arc::clone(&service),
-        pool.clone(),
-        store.clone(),
-        store.clone(),
-        usage,
-        billing.clone(),
-    ));
+    let code = Arc::new(
+        CodeTaskApiState::new(
+            auth.clone(),
+            Arc::clone(&service),
+            pool.clone(),
+            store.clone(),
+            store.clone(),
+            usage,
+            billing.clone(),
+        )
+        .with_telemetry(Arc::new(Traces)),
+    );
     let readiness = Arc::new(CodeFixReadiness::new(
         Arc::clone(&service),
         pool.clone(),
@@ -326,6 +415,27 @@ impl Harness {
         }
         self.post("/api/ai-investigation/create-fix-task", token, body)
             .await
+    }
+
+    async fn trace_suggestion(&self, trace_id: &str) -> Result<Value, Failure> {
+        let (status, body) = self
+            .post(
+                "/api/ai-investigation/performance-fix-suggestion",
+                &self.owner,
+                json!({ "traceId": trace_id }),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        Ok(body)
+    }
+
+    async fn fix_trace(&self, trace_id: &str) -> Result<(StatusCode, Value), Failure> {
+        self.post(
+            "/api/ai-investigation/create-performance-fix-task",
+            &self.owner,
+            json!({ "traceId": trace_id }),
+        )
+        .await
     }
 
     /// What the Runner is told of the run `run_id`, saying it can do `capabilities`.
@@ -660,6 +770,235 @@ async fn without_a_connected_repository_the_step_asks_for_one() -> TestResult {
     assert_eq!(
         body["message"],
         json!(NO_CONNECTED_REPOSITORY_FOR_CODE_FIX_MESSAGE)
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_trace_offers_its_performance_fix_and_a_click_queues_it_once() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    // Offered with the finding it fixes: six queries, one per item.
+    let offered = h.trace_suggestion(SLOW_TRACE).await?;
+    assert_eq!(offered["offer"], json!("Act"), "{offered}");
+    assert_eq!(offered["findingCount"], json!(1));
+    assert_eq!(offered["finding"]["findingType"], json!("NPlusOneQuery"));
+    assert_eq!(
+        offered["finding"]["headline"],
+        json!("N+1: 6× \"SELECT user {n}\" under \"GET /orders\"")
+    );
+    assert_eq!(offered["repositories"], json!([]));
+
+    let (status, body) = h.fix_trace(SLOW_TRACE).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let run_id = body["aiRunId"].as_str().ok_or("aiRunId")?.to_string();
+    let run = sqlx::query(
+        r#"SELECT "codeFixTaskType", "status", "userId", "codeRepositoryId", "taskContext", "taskNumber"
+             FROM "AIRun" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&run_id)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(
+        run.try_get::<Option<String>, _>("codeFixTaskType")?
+            .as_deref(),
+        Some("FixPerformance")
+    );
+    assert_eq!(run.try_get::<String, _>("status")?, "Queued");
+    // In the repository named like the trace's service, with the evidence kept.
+    assert_eq!(
+        run.try_get::<Option<Uuid>, _>("codeRepositoryId")?
+            .map(|id| id.to_string()),
+        Some(REPO_CHECKOUT.to_string())
+    );
+    let context = run
+        .try_get::<Option<Value>, _>("taskContext")?
+        .unwrap_or_default();
+    assert_eq!(context["traceId"], json!(SLOW_TRACE));
+    assert_eq!(context["serviceName"], json!("checkout"));
+    assert_eq!(context["pickedCodeRepositoryId"], json!(REPO_CHECKOUT));
+    assert_eq!(
+        context["codeLocations"],
+        json!([{ "filePath": "src/orders/list.ts", "lineNumber": 42 }])
+    );
+    assert_eq!(
+        context["performanceFindings"][0]["normalizedDbStatement"],
+        json!("SELECT * FROM users WHERE id = ?")
+    );
+    assert!(run.try_get::<Option<i32>, _>("taskNumber")?.is_some());
+
+    // On its way: linked, and not asked twice.
+    let working = h.trace_suggestion(SLOW_TRACE).await?;
+    assert_eq!(
+        (&working["offer"], &working["aiRunId"]),
+        (&json!("InProgress"), &json!(run_id))
+    );
+    let (status, body) = h.fix_trace(SLOW_TRACE).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["message"],
+        json!("A performance fix task is already queued or running for this trace. Track its progress in Code.")
+    );
+
+    // What the Runner that takes it is told: the evidence, rendered once.
+    sqlx::query(
+        r#"UPDATE "AIRun" SET "status" = 'Running', "aiAgentId" = $2::uuid WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&run_id)
+    .bind(RUNNER)
+    .execute(&h.pool)
+    .await?;
+    let (status, details) = h.details(&run_id, json!([])).await?;
+    assert_eq!(status, StatusCode::OK, "{details}");
+    assert_eq!(details["subjectType"], json!("trace"));
+    assert_eq!(details["subjectTitle"], offered["finding"]["headline"]);
+    assert!(details["analysisMarkdown"]
+        .as_str()
+        .unwrap_or_default()
+        .starts_with("### Finding 1: N+1: 6×"));
+    assert_eq!(details["traceId"], json!(SLOW_TRACE));
+    assert_eq!(details["repositories"][0]["id"], json!(REPO_CHECKOUT));
+    assert_eq!(details["spanSummaries"].as_array().map(Vec::len), Some(6));
+
+    // Done: linked as done, and a second fix of the trace is refused.
+    sqlx::query(r#"UPDATE "AIRun" SET "status" = 'Completed' WHERE "_id" = $1::uuid"#)
+        .bind(&run_id)
+        .execute(&h.pool)
+        .await?;
+    let done = h.trace_suggestion(SLOW_TRACE).await?;
+    assert_eq!(
+        (&done["offer"], &done["fixOutcome"]),
+        (&json!("Done"), &json!("Fixed"))
+    );
+    let (status, body) = h.fix_trace(SLOW_TRACE).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["message"], json!(PERFORMANCE_FIX_ALREADY_DONE_MESSAGE));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_trace_with_nothing_worth_fixing_offers_nothing() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    assert_eq!(h.trace_suggestion(FAST_TRACE).await?["offer"], json!("None"));
+    let (status, body) = h.fix_trace(FAST_TRACE).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["message"], json!(TRACE_NOT_WORTH_FIXING_MESSAGE));
+    // A trace the person may not read, or that is not there.
+    let missing = "0123456789abcdef0123456789abcdef";
+    assert_eq!(h.trace_suggestion(missing).await?["offer"], json!("None"));
+    let (status, body) = h.fix_trace(missing).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["message"],
+        json!("Trace not found (or you do not have access to it).")
+    );
+    // AI off: nothing is offered, nothing read.
+    sqlx::query(r#"UPDATE "Project" SET "enableAi" = FALSE WHERE "_id" = $1::uuid"#)
+        .bind(PROJ)
+        .execute(&h.pool)
+        .await?;
+    assert_eq!(h.trace_suggestion(SLOW_TRACE).await?["offer"], json!("None"));
+    assert!(h.fixes().await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_services_logging_is_improved_once_in_the_repository_named_like_it() -> TestResult {
+    let Some(h) = harness().await? else {
+        return Ok(());
+    };
+    let ask = |path: &'static str, task_type: &'static str| {
+        let h = &h;
+        async move {
+            h.post(
+                path,
+                &h.owner,
+                json!({ "telemetryServiceId": SERVICE, "taskType": task_type }),
+            )
+            .await
+        }
+    };
+    let offer = "/api/ai-investigation/telemetry-improvement-suggestion";
+    let create = "/api/ai-investigation/create-telemetry-improvement-task";
+    let (status, offered) = ask(offer, "ImproveLogging").await?;
+    assert_eq!(status, StatusCode::OK, "{offered}");
+    assert_eq!(
+        offered,
+        json!({ "offer": "Act", "aiRunId": null, "repositories": [] })
+    );
+
+    let (status, body) = ask(create, "ImproveLogging").await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let run_id = body["aiRunId"].as_str().ok_or("aiRunId")?.to_string();
+    let (recipe, repository, context): (Option<String>, Option<Uuid>, Option<Value>) =
+        sqlx::query_as(
+            r#"SELECT "codeFixTaskType", "codeRepositoryId", "taskContext" FROM "AIRun" WHERE "_id" = $1::uuid"#,
+        )
+        .bind(&run_id)
+        .fetch_one(&h.pool)
+        .await?;
+    assert_eq!(recipe.as_deref(), Some("ImproveLogging"));
+    assert_eq!(repository.map(|id| id.to_string()), Some(REPO_CHECKOUT.to_string()));
+    assert_eq!(
+        context,
+        Some(json!({
+            "telemetryServiceId": SERVICE,
+            "serviceName": "checkout",
+            "pickedCodeRepositoryId": REPO_CHECKOUT,
+        }))
+    );
+
+    // On its way: linked, and not asked twice - while tracing is other work.
+    let (_, working) = ask(offer, "ImproveLogging").await?;
+    assert_eq!(
+        (&working["offer"], &working["aiRunId"]),
+        (&json!("InProgress"), &json!(run_id))
+    );
+    let (status, body) = ask(create, "ImproveLogging").await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["message"],
+        json!("An improve-logging task is already queued or running for this service. Track its progress in Code.")
+    );
+    let (_, tracing) = ask(offer, "ImproveTracing").await?;
+    assert_eq!(tracing["offer"], json!("Act"));
+
+    // What the Runner is told.
+    sqlx::query(
+        r#"UPDATE "AIRun" SET "status" = 'Running', "aiAgentId" = $2::uuid WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&run_id)
+    .bind(RUNNER)
+    .execute(&h.pool)
+    .await?;
+    let (status, details) = h.details(&run_id, json!([])).await?;
+    assert_eq!(status, StatusCode::OK, "{details}");
+    assert_eq!(details["subjectType"], json!("service"));
+    assert_eq!(details["subjectTitle"], json!("Improve logging for checkout"));
+    assert_eq!(details["repositories"][0]["id"], json!(REPO_CHECKOUT));
+    assert_eq!(details["repositories"][0]["resolutionMethod"], json!("name-match"));
+
+    // A service that is not there, or a recipe of no service's telemetry.
+    let (status, body) = h
+        .post(
+            create,
+            &h.owner,
+            json!({ "telemetryServiceId": "f1a00000-0000-4000-8000-0000000000e9", "taskType": "ImproveLogging" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["message"],
+        json!("Telemetry service not found (or you do not have access to it).")
+    );
+    let (status, body) = ask(create, "FixPerformance").await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["message"],
+        json!("taskType must be ImproveLogging or ImproveTracing.")
     );
     Ok(())
 }
