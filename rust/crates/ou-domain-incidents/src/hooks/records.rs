@@ -1014,8 +1014,18 @@ impl ModelHooks for RecordHooks {
             let now = Utc::now();
             if self.record == Record::Incident {
                 let starts_at = created.get("declaredAt").and_then(moment_of).unwrap_or(now);
+                let declared_at = created.get("declaredAt").and_then(moment_of);
+                let declared_by = follow_on_props(&create_by.props);
+                let applied = apply_monitors_on_incident_create(
+                    ctx.service,
+                    pool,
+                    proj_uuid,
+                    rec_uuid,
+                    declared_at,
+                    &declared_by,
+                );
                 or_logged(
-                    apply_monitors_on_incident_create(pool, proj_uuid, rec_uuid, starts_at).await,
+                    applied.await,
                     (),
                     "Applying monitor pause/status failed in IncidentService.onCreateSuccess",
                 );
@@ -4594,12 +4604,9 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
                 Uuid::parse_str(&maint_id),
                 Uuid::parse_str(&state_id),
             ) {
+                let moved_by = follow_on_props(&on_create.create_by.props);
                 lifecycle::run_maintenance_state_change_follow_ups(
-                    pool,
-                    proj_uuid,
-                    maint_uuid,
-                    state_uuid,
-                    lifecycle::created_starts_at(&created),
+                    ctx, pool, proj_uuid, maint_uuid, state_uuid, &moved_by,
                 )
                 .await;
             }

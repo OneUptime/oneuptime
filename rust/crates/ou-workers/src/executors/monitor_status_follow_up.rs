@@ -36,7 +36,7 @@ use ou_db_pg::workspace_messaging::{
     WorkspaceEventType, WorkspaceMessage, WorkspaceMessageOfMany, WorkspaceRecord,
     WorkspaceSaidOfMany,
 };
-use ou_jobs::EnqueueJob;
+use ou_jobs::{EnqueueJob, JobError, PgJobQueue};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::{create_feed_item, FeedItem, FeedTable};
 use ou_model_hooks::DashboardUrl;
@@ -67,6 +67,19 @@ const TOGETHER_KEY_PREFIX: &str = "monitor-status-followup-together:";
 /// What a create of a status change says beside it when others made with it are followed up
 /// with it: its own follow-up is then left to them ([`follow_up_together_job`]).
 pub const FOLLOWED_UP_TOGETHER: &str = "followedUpTogether";
+
+/// What a create of a status event says beside it when a pause, rather than the monitor's
+/// own switch, leaves its time out of uptime or counts it again: `{"isOff", "pausedBy"}`
+/// (`recordMonitoringSwitch` with a root cause).
+pub const MARKS_MONITORING: &str = "marksMonitoring";
+
+/// What a status event equal to the one before it is refused with.
+pub const MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE: &str =
+    "Monitor Status cannot be same as previous status.";
+
+/// What a status event is refused with while the monitor's status lock cannot be taken.
+pub const MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE: &str =
+    "Could not acquire the monitor status timeline lock for this monitor.";
 
 /// How often a status change's follow-up is tried before it is left out
 /// (`MonitorStatusChangeFollowUp.JOB_ATTEMPTS`): the first retry waits 5 seconds and the
@@ -133,6 +146,18 @@ pub fn follow_up_together_job(
     job.idempotency_key = Some(format!("{TOGETHER_KEY_PREFIX}{first}"));
     job.max_attempts = JOB_ATTEMPTS;
     Some(job)
+}
+
+/// Queues the follow-up of the status changes one change made ([`follow_up_together_job`]).
+pub async fn queue_follow_up_together(
+    pool: &PgPool,
+    project_id: Uuid,
+    status_changes: &[(Uuid, Uuid)],
+) -> Result<(), JobError> {
+    if let Some(job) = follow_up_together_job(project_id, status_changes) {
+        PgJobQueue::new(pool.clone()).enqueue(&job).await?;
+    }
+    Ok(())
 }
 
 /// A status change, as its follow-up reads it.

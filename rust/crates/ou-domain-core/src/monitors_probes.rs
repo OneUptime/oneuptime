@@ -51,9 +51,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
-/// Exact duplicate-status refusal matched by Probe ingest as an idempotent no-op.
-pub const MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE: &str =
-    "Monitor Status cannot be same as previous status.";
+pub use ou_workers::executors::monitor_status_follow_up::{
+    MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE, MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE,
+};
 
 /// Node's refusal when deleting the monitor's sole status event (`MonitorStatusEventDelete`).
 pub const MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE: &str = "The monitor's only status event can't be deleted: the monitor would have no status, and status pages would show it gray. To change its status, add a new status event.";
@@ -275,11 +275,6 @@ pub const AUTO_IMPORT_RULE_NOT_FOUND_MESSAGE: &str =
 
 /// Active template change statuses matching Node's `ACTIVE_MONITOR_TEMPLATE_CHANGE_STATUSES`.
 const ACTIVE_TEMPLATE_CHANGE_STATUSES: &[&str] = &["Queued", "Running"];
-
-/// Node's refusal when a monitor's status lock cannot be taken
-/// (`MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE`).
-pub const MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE: &str =
-    "Could not acquire the monitor status timeline lock for this monitor.";
 
 /// How long a monitor's status lock lasts at most (`Semaphore.lock`'s
 /// `lockTimeout` when its caller gives none).

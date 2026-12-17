@@ -149,9 +149,35 @@ fn is_monitoring_off(row: &PgRow) -> bool {
 
 /// What paused the monitor for an event's time (`MonitorPausedByUtil.fromValue`).
 fn paused_by(row: &PgRow) -> Option<&str> {
-    row.get("pausedBy")
-        .and_then(Value::as_str)
-        .filter(|paused_by| matches!(*paused_by, "ManualIncident" | "ScheduledMaintenance"))
+    read_paused_by(row.get("pausedBy"))
+}
+
+/// A `MonitorPausedBy`, or none for anything else.
+fn read_paused_by(value: Option<&Value>) -> Option<&str> {
+    value.and_then(Value::as_str).filter(|paused_by| {
+        matches!(
+            *paused_by,
+            "Incident" | "ScheduledMaintenance" | "IncidentAndScheduledMaintenance"
+        )
+    })
+}
+
+/// What OneUptime's own mark says of the time from an event on, when a pause rather than the
+/// monitor's switch leaves it out, or counts it again
+/// ([`monitor_status_follow_up::MARKS_MONITORING`]): whether it is left out, and what
+/// paused the monitor.
+fn marked(create_by: &CreateBy) -> Option<(bool, Option<String>)> {
+    if !create_by.props.is_root {
+        return None;
+    }
+    let mark = create_by
+        .misc_data_props
+        .get(monitor_status_follow_up::MARKS_MONITORING)?;
+    let is_off = mark.get("isOff").and_then(Value::as_bool)?;
+    let paused_by = read_paused_by(mark.get("pausedBy"))
+        .filter(|_| is_off)
+        .map(str::to_string);
+    Some((is_off, paused_by))
 }
 
 /// The one status event `query` finds first in `direction` of when they start, read as
@@ -254,6 +280,7 @@ impl MonitorStatusChangeHooks {
         status_id: &str,
     ) -> Result<(Option<PgRow>, Option<PgRow>, bool), DbError> {
         let props = create_by.props.clone();
+        let mark = marked(create_by);
         let data = &mut create_by.data;
         if !is_set(data.get("startsAt")) {
             data.insert("startsAt".to_string(), json!(now_text()));
@@ -310,16 +337,21 @@ impl MonitorStatusChangeHooks {
         }
 
         // An event written into the past covers time the one before it did, so it takes that
-        // one's switch, and what paused it; one with none after it, the monitor's switch now.
-        let covered = after.as_ref().map(|after| before.as_ref().unwrap_or(after));
-        let is_off = match covered {
-            Some(covered) => is_monitoring_off(covered),
-            None => is_monitor_switched_off(ctx.service, monitor_id).await?,
+        // one's switch, and what paused it; one with none after it, the monitor's switch now,
+        // or what a pause that marks it says.
+        let (is_off, paused) = match (&after, mark) {
+            (Some(after), _) => {
+                let covered = before.as_ref().unwrap_or(after);
+                let is_off = is_monitoring_off(covered);
+                let paused = paused_by(covered).filter(|_| is_off).map(str::to_string);
+                (is_off, paused)
+            }
+            (None, Some(mark)) => mark,
+            (None, None) => (
+                is_monitor_switched_off(ctx.service, monitor_id).await?,
+                None,
+            ),
         };
-        let paused = covered
-            .filter(|_| is_off)
-            .and_then(paused_by)
-            .map(str::to_string);
         data.insert("isMonitoringOff".to_string(), json!(is_off));
         data.insert("pausedBy".to_string(), json!(paused));
 

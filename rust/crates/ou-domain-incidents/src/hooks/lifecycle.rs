@@ -409,8 +409,14 @@ pub(crate) async fn run_incident_state_change_follow_ups(
 
     // 4. Release monitors held by this incident when transitioning to a resolved state.
     if is_resolved {
-        if let Err(err) =
-            release_monitors_on_incident_resolve(pool, project_id, incident_id, starts_at).await
+        if let Err(err) = release_monitors_on_incident_resolve(
+            ctx.service,
+            pool,
+            project_id,
+            incident_id,
+            starts_at,
+        )
+        .await
         {
             tracing::error!(
                 project_id = %project_id,
@@ -629,11 +635,12 @@ pub(crate) async fn cascade_episode_state_to_members(
 ///   restores operational / most-severe remaining held status.
 /// - Refreshes unresolved reminder schedule (`nextReminderNotificationAt`).
 pub(crate) async fn run_maintenance_state_change_follow_ups(
+    ctx: HookContext<'_>,
     pool: &PgPool,
     project_id: Uuid,
     event_id: Uuid,
     new_state_id: Uuid,
-    starts_at: DateTime<Utc>,
+    moved_by: &InteractionProps,
 ) {
     let states = match load_maintenance_states(pool, project_id).await {
         Ok(s) => s,
@@ -687,7 +694,8 @@ pub(crate) async fn run_maintenance_state_change_follow_ups(
 
     if is_in_progress {
         if let Err(err) =
-            pause_monitors_on_maintenance_start(pool, project_id, event_id, starts_at).await
+            pause_monitors_on_maintenance_start(ctx.service, pool, project_id, event_id, moved_by)
+                .await
         {
             tracing::error!(
                 event_id = %event_id,
@@ -698,7 +706,7 @@ pub(crate) async fn run_maintenance_state_change_follow_ups(
         }
     } else if has_ended {
         if let Err(err) =
-            release_monitors_on_maintenance_end(pool, project_id, event_id, starts_at).await
+            release_monitors_on_maintenance_end(ctx.service, pool, project_id, event_id).await
         {
             tracing::error!(
                 event_id = %event_id,
