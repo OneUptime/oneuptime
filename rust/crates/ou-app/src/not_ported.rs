@@ -105,6 +105,14 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14597,
     },
     NotPortedRoute {
+        // The SLOs' list widget is served.
+        answer: "A list widget of a public dashboard is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/dashboard/resource-list/:dashboardId/:resourceType",
+        ],
+        issue: 14394,
+    },
+    NotPortedRoute {
         answer: "A report of a cost view or a cost group is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/cloud-cost-report/:id/preview",

@@ -26,8 +26,8 @@ pub use auth_middleware::{
 };
 pub use client_ip::{
     canonicalize_ip, get_embedded_ipv4, get_ipv6_network_64, get_ipv6_network_rate_limit,
-    is_private_network_address, normalize_ip_candidate, resolve_client_ip, ClientIp,
-    ClientIpResolver, RateLimitClient, DEFAULT_TRUSTED_PROXY_HOPS,
+    ip_allowlist_allows, is_private_network_address, normalize_ip_candidate, resolve_client_ip,
+    ClientIp, ClientIpResolver, RateLimitClient, DEFAULT_TRUSTED_PROXY_HOPS,
     IPV6_NETWORK_RATE_LIMIT_ROOM_IN_ADDRESSES, MAX_IP_CANDIDATE_LENGTH,
 };
 pub use http_guards::{

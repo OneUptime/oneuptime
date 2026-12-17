@@ -130,7 +130,7 @@ use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_config::{js, EnvSource};
 use ou_db_pg::{PermissionRefreshRelay, PermissionRefresher};
-use ou_security::{IdentityRateLimitBucket, SameOriginRequest};
+use ou_security::{ip_allowlist_allows, IdentityRateLimitBucket, SameOriginRequest};
 use ou_wire::pagination::{DEFAULT_LIMIT, LIMIT_PER_PROJECT};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -2983,6 +2983,7 @@ async fn handle_logout(
     meta: RequestMeta,
 ) -> Result<Response, AuthError> {
     let cookies = request_cookies(&headers);
+    let mut ended = Ok(());
 
     // 1. Prefer user-sign-out cookie (purpose: user-session-sign-out)
     if let Some(so_tok) = cookies.get(cookie_names::USER_SIGN_OUT) {
@@ -2992,10 +2993,11 @@ async fn handle_logout(
             JsonWebTokenPurpose::UserSessionSignOut,
             DecodeOptions::default(),
         ) {
-            let _ = state
+            ended = state
                 .store
                 .revoke_session(&claims.session_id, Some(&claims.user_id))
-                .await;
+                .await
+                .map(drop);
         }
     }
 
@@ -3015,19 +3017,16 @@ async fn handle_logout(
                 now: None,
             },
         ) {
-            let _ = state
+            let by_token = state
                 .store
                 .revoke_session(&claims.session_id, Some(&claims.user_id))
                 .await;
+            ended = ended.and(by_token.map(drop));
         }
     }
 
     let clear = build_user_logout_cookies(meta.cookie_protocol);
-    Ok(json_with_cookies(
-        StatusCode::OK,
-        json!({ "loggedOut": true }),
-        &clear,
-    ))
+    Ok(signed_out(ended, &clear))
 }
 
 fn primary_method_of(data: &Value) -> SignInMethod {
@@ -7312,6 +7311,7 @@ async fn sign_in_resource(
     state: &IdentityAppState,
     kind: PrivateResourceKind,
     resource_id: &str,
+    meta: &RequestMeta,
 ) -> Result<PrivateResourceDetails, AuthError> {
     let details = state
         .store
@@ -7319,6 +7319,19 @@ async fn sign_in_resource(
         .await?
         .filter(|d| !d.is_archived)
         .ok_or_else(|| private_resource_not_found(kind))?;
+    // Before an address is looked at: a visitor the page itself is closed to signs in nowhere.
+    let client_ip = meta.client_ip.as_deref();
+    if !ip_allowlist_allows(&details.ip_allowlist, client_ip) {
+        return Err(AuthError::Forbidden(match (kind, client_ip) {
+            (PrivateResourceKind::Dashboard, Some(ip)) => {
+                format!("Your IP address {ip} is blocked from accessing this dashboard.")
+            }
+            (PrivateResourceKind::Dashboard, None) => {
+                "Unable to verify IP address for dashboard access.".to_string()
+            }
+            _ => "This form can only be opened from an allowed network.".to_string(),
+        }));
+    }
     if !details.config.require_sign_in || details.has_master_password {
         let message = match kind {
             PrivateResourceKind::StatusPage => {
@@ -7341,8 +7354,9 @@ async fn password_resource(
     state: &IdentityAppState,
     kind: PrivateResourceKind,
     resource_id: &str,
+    meta: &RequestMeta,
 ) -> Result<PrivateResourceDetails, AuthError> {
-    let details = sign_in_resource(state, kind, resource_id).await?;
+    let details = sign_in_resource(state, kind, resource_id, meta).await?;
     if !details.config.allow_password_sign_in {
         let message = match kind {
             PrivateResourceKind::StatusPage => {
@@ -7365,9 +7379,9 @@ async fn private_login_common(
     kind: PrivateResourceKind,
     resource_id: &str,
     data: &Value,
-    cookie_protocol: HttpProtocol,
+    meta: &RequestMeta,
 ) -> Result<Response, AuthError> {
-    password_resource(state, kind, resource_id).await?;
+    password_resource(state, kind, resource_id, meta).await?;
     let email = CredentialGuard::assert_present(
         private_field(kind, data, "email", TextType::Email),
         "Email",
@@ -7424,8 +7438,16 @@ async fn private_login_common(
         })
         .await;
     }
-    issue_private_session_response(state, kind, resource_id, &user, None, true, cookie_protocol)
-        .await
+    issue_private_session_response(
+        state,
+        kind,
+        resource_id,
+        &user,
+        None,
+        true,
+        meta.cookie_protocol,
+    )
+    .await
 }
 
 /// Signs `user` in to `kind`'s `resource_id`: a new session, its cookies,
@@ -7836,15 +7858,22 @@ async fn private_logout_common(
                 .map(|c| c.session_id)
             }),
     };
-    if let Some(sid) = session_id {
-        let _ = state.store.revoke_private_session(&sid).await;
-    }
+    let ended = match session_id {
+        Some(session) => state.store.revoke_private_session(&session).await.map(drop),
+        None => Ok(()),
+    };
     let removed = private_session_removal_cookies(kind, resource_id, cookie_protocol);
-    Ok(json_with_cookies(
-        StatusCode::OK,
-        json!({ "loggedOut": true }),
-        &removed,
-    ))
+    Ok(signed_out(ended, &removed))
+}
+
+/// What a sign-out answers. The browser keeps no cookie of the session either way, so it holds
+/// no token of it any more; a session that could not be ended - the database could not be
+/// reached, say - is still answered as the failure it is, never as a sign-out.
+fn signed_out(ended: Result<(), AuthError>, removed: &[BuiltCookie]) -> Response {
+    match ended {
+        Ok(()) => json_with_cookies(StatusCode::OK, json!({ "loggedOut": true }), removed),
+        Err(error) => attach_cookies(error.into_thrown_response(), removed),
+    }
 }
 
 /// A reset link for the private user of `kind`'s `resource_id` at the
@@ -7864,7 +7893,7 @@ async fn private_forgot_password_common(
         "Email",
         None,
     )?;
-    let details = password_resource(state, kind, resource_id).await?;
+    let details = password_resource(state, kind, resource_id, meta).await?;
     let resource = &details.config;
     // Counted before the token is replaced, so the link in the latest email
     // still works, and before the address is looked up, so a refusal says
@@ -7890,14 +7919,12 @@ async fn private_forgot_password_common(
         user.reset_password_expires_at = Some(Utc::now() + lifetime);
         let user = state.store.upsert_private_user(user).await?;
         let base = resource.public_url.trim_end_matches('/');
-        let (mail_kind, ext_kind, link) = match kind {
+        let (mail_kind, link) = match kind {
             PrivateResourceKind::StatusPage => (
-                AccountMailKind::StatusPageForgotPassword,
                 ExtendedAccountMailKind::StatusPageForgotPassword,
                 format!("{base}/reset-password/{token}"),
             ),
             PrivateResourceKind::Dashboard => (
-                AccountMailKind::PrivateUserForgotPassword,
                 ExtendedAccountMailKind::PrivateUserForgotPassword,
                 format!("{base}/reset-password/{token}"),
             ),
@@ -7910,27 +7937,14 @@ async fn private_forgot_password_common(
                 let url = &resource.public_url;
                 let token = encode_uri_component(&token);
                 let link = format!("{url}{separator}resetPasswordToken={token}");
-                (
-                    AccountMailKind::PrivateUserForgotPassword,
-                    ExtendedAccountMailKind::PrivateUserForgotPassword,
-                    link,
-                )
+                (ExtendedAccountMailKind::PrivateUserForgotPassword, link)
             }
         };
         let subject = format!("Password Reset Request for {}", resource.name);
-        state
-            .mailer
-            .send(AccountMail {
+        send_after_the_answer(
+            state,
+            ExtendedAccountMail {
                 kind: mail_kind,
-                to: user.email.clone(),
-                subject: subject.clone(),
-                link: Some(link.clone()),
-            })
-            .await;
-        state
-            .mailer
-            .send_extended(ExtendedAccountMail {
-                kind: ext_kind,
                 to: user.email,
                 subject,
                 link: Some(link),
@@ -7941,10 +7955,19 @@ async fn private_forgot_password_common(
                 status_page_delivery: status_page_delivery(&details),
                 sso_projects: Vec::new(),
                 has_more_sso_projects: false,
-            })
-            .await;
+            },
+        );
     }
     Ok(empty_success())
+}
+
+/// Sends `mail` without the answer waiting for the mail server, as Node sends it: how long an
+/// answer takes says nothing of whether the address is a private user's.
+fn send_after_the_answer(state: &IdentityAppState, mail: ExtendedAccountMail) {
+    let mailer = Arc::clone(&state.mailer);
+    state
+        .after_answer
+        .run(async move { mailer.send_extended(mail).await });
 }
 
 /// A new password from a reset link of `kind`'s `resource_id`, while the
@@ -7969,7 +7992,7 @@ async fn private_reset_password_common(
         "password",
         TextType::HashedString,
     ))?;
-    let details = password_resource(state, kind, resource_id).await?;
+    let details = password_resource(state, kind, resource_id, meta).await?;
     let resource = &details.config;
     let token_hash = hash_link_token(token, &state.config.encryption_secret);
     let mut user = state
@@ -8078,8 +8101,9 @@ async fn private_sign_in_methods_common(
     state: &IdentityAppState,
     kind: PrivateResourceKind,
     resource_id: &str,
+    meta: &RequestMeta,
 ) -> Result<Response, AuthError> {
-    let details = sign_in_resource(state, kind, resource_id).await?;
+    let details = sign_in_resource(state, kind, resource_id, meta).await?;
     let res = details.config;
     let saml = state.store.list_scoped_saml_providers(resource_id).await?;
     let oidc = state.store.list_scoped_oidc_providers(resource_id).await?;
@@ -8102,14 +8126,7 @@ async fn handle_sp_login(
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let sp_id = status_page_id(data)?;
-    private_login_common(
-        &state,
-        PrivateResourceKind::StatusPage,
-        sp_id,
-        data,
-        meta.cookie_protocol,
-    )
-    .await
+    private_login_common(&state, PrivateResourceKind::StatusPage, sp_id, data, &meta).await
 }
 
 async fn handle_sp_logout(
@@ -8221,18 +8238,9 @@ async fn handle_sp_send_magic_link(
         let base = page.public_url.trim_end_matches('/');
         let link = format!("{base}/magic-link-login/{token}");
         let subject = format!("Sign in to {}", page.name);
-        state
-            .mailer
-            .send(AccountMail {
-                kind: AccountMailKind::StatusPageMagicLink,
-                to: user.email.clone(),
-                subject: subject.clone(),
-                link: Some(link.clone()),
-            })
-            .await;
-        state
-            .mailer
-            .send_extended(ExtendedAccountMail {
+        send_after_the_answer(
+            &state,
+            ExtendedAccountMail {
                 kind: ExtendedAccountMailKind::StatusPageMagicLink,
                 to: user.email,
                 subject,
@@ -8244,8 +8252,8 @@ async fn handle_sp_send_magic_link(
                 status_page_delivery: status_page_delivery(&details),
                 sso_projects: Vec::new(),
                 has_more_sso_projects: false,
-            })
-            .await;
+            },
+        );
     }
     Ok(empty_success())
 }
@@ -8315,7 +8323,7 @@ async fn handle_dash_login(
         PrivateResourceKind::Dashboard,
         &dash_id,
         payload_data(&body),
-        meta.cookie_protocol,
+        &meta,
     )
     .await
 }
@@ -8399,9 +8407,10 @@ async fn handle_dash_exchange_code(
 
 async fn handle_dash_sign_in_methods(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path(dash_id): Path<String>,
 ) -> Result<Response, AuthError> {
-    private_sign_in_methods_common(&state, PrivateResourceKind::Dashboard, &dash_id).await
+    private_sign_in_methods_common(&state, PrivateResourceKind::Dashboard, &dash_id, &meta).await
 }
 
 // Form Private User routes
@@ -8416,7 +8425,7 @@ async fn handle_form_login(
         PrivateResourceKind::Form,
         &form_id,
         payload_data(&body),
-        meta.cookie_protocol,
+        &meta,
     )
     .await
 }
@@ -8493,9 +8502,10 @@ async fn handle_form_exchange_code(
 
 async fn handle_form_sign_in_methods(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path(form_id): Path<String>,
 ) -> Result<Response, AuthError> {
-    private_sign_in_methods_common(&state, PrivateResourceKind::Form, &form_id).await
+    private_sign_in_methods_common(&state, PrivateResourceKind::Form, &form_id, &meta).await
 }
 
 // ============================================================================

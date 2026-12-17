@@ -20,8 +20,8 @@ use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::*;
 use ou_domain_platform::status_page_subscribers::{
     unsubscribe_token_matches, ALREADY_SUBSCRIBED_MESSAGE, CONFIRMATION_LINK_EXPIRED_MESSAGE,
-    EMAIL_ONLY_PRIVATE_USERS_MESSAGE, NOT_PRIVATE_USER_MESSAGE, ONE_CONTACT_PER_SIGN_UP_MESSAGE,
-    UNSUPPORTED_SUBSCRIBER_LANGUAGE_MESSAGE,
+    EMAIL_ONLY_PRIVATE_USERS_MESSAGE, NOT_OWN_EMAIL_MESSAGE, NOT_SIGNED_IN_READER_MESSAGE,
+    ONE_CONTACT_PER_SIGN_UP_MESSAGE, UNSUPPORTED_SUBSCRIBER_LANGUAGE_MESSAGE,
 };
 use parking_lot::Mutex;
 use serde_json::json;
@@ -295,7 +295,8 @@ async fn subscriber_validation_duplicates_confirmation_manage_and_hooks_in_memor
     assert_eq!(manage_unknown.status, StatusCode::OK);
     assert_eq!(notifier.messages().len(), 4);
 
-    // 10. Private-user restriction: non-email and non-private-user refused, private user allowed!
+    // 10. A page that takes only its private users subscribes the reader who is signed in to
+    //     it, with the address they sign in with, and tells nobody else who its readers are.
     let priv_page_id = Uuid::new_v4().to_string();
     store.seed_status_page(StatusPageRecord {
         id: priv_page_id.clone(),
@@ -312,7 +313,22 @@ async fn subscriber_validation_duplicates_confirmation_manage_and_hooks_in_memor
         limit_subscribers_to_private_users: true,
         ..StatusPageSubscriberPolicy::default()
     });
-    store.seed_status_page_private_user(&priv_page_id, "vip@acme.test");
+    let (session_id, reader_id) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+    store.seed_status_page_private_session(&priv_page_id, &session_id, &reader_id, "vip@acme.test");
+    let now = state.config.now().timestamp();
+    let session = ou_crypto::sign_hs256_jwt(
+        &json!({
+            "userId": reader_id,
+            "statusPageId": priv_page_id,
+            "sessionId": session_id,
+            "purpose": "status-page-session",
+            "iat": now,
+            "exp": now + 900,
+        }),
+        &state.config.token_signing_key,
+    )?;
+    let session_cookie = format!("user-token-{priv_page_id}={session}");
+    let as_reader = [("cookie", session_cookie.as_str())];
 
     let priv_sms = send_json(
         &router,
@@ -328,26 +344,37 @@ async fn subscriber_validation_duplicates_confirmation_manage_and_hooks_in_memor
         EMAIL_ONLY_PRIVATE_USERS_MESSAGE
     );
 
-    let priv_outsider = send_json(
-        &router,
-        Method::POST,
-        &format!("/api/status-page/subscribe/{priv_page_id}"),
-        &[],
-        &json!({ "subscriberEmail": "outsider@acme.test" }),
-    )
-    .await?;
-    assert_eq!(priv_outsider.status, StatusCode::BAD_REQUEST);
-    assert_eq!(priv_outsider.json()?["message"], NOT_PRIVATE_USER_MESSAGE);
-
-    let priv_vip = send_json(
-        &router,
-        Method::POST,
-        &format!("/api/status-page/subscribe/{priv_page_id}"),
-        &[],
-        &json!({ "subscriberEmail": "vip@acme.test" }),
-    )
-    .await?;
-    assert_eq!(priv_vip.status, StatusCode::OK);
+    for (headers, address, refused) in [
+        (
+            &[][..],
+            "outsider@acme.test",
+            Some(NOT_SIGNED_IN_READER_MESSAGE),
+        ),
+        // The same words for an address that is a private user's.
+        (&[][..], "vip@acme.test", Some(NOT_SIGNED_IN_READER_MESSAGE)),
+        (
+            &as_reader[..],
+            "somebody-else@acme.test",
+            Some(NOT_OWN_EMAIL_MESSAGE),
+        ),
+        (&as_reader[..], "VIP@acme.test", None),
+    ] {
+        let answer = send_json(
+            &router,
+            Method::POST,
+            &format!("/api/status-page/subscribe/{priv_page_id}"),
+            headers,
+            &json!({ "subscriberEmail": address }),
+        )
+        .await?;
+        match refused {
+            Some(message) => {
+                assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{address}");
+                assert_eq!(answer.json()?["message"], message, "{address}");
+            }
+            None => assert_eq!(answer.status, StatusCode::OK, "{}", answer.text()?),
+        }
+    }
 
     // 11. Expired unconfirmed confirmation link (>24h) refused with 400!
     let expired_id = Uuid::new_v4().to_string();

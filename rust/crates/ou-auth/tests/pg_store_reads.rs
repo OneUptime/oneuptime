@@ -4,10 +4,12 @@
 //! sign-in left - and the IDs Node's tables cannot hold, which it refuses
 //! to write.
 
+use chrono::Utc;
 use ou_auth::pg_store::{PgIdentityStore, IDENTITY_STORE_UNAVAILABLE_MESSAGE};
 use ou_auth::router::{
     IdentityStore, OidcProviderConfig, PrivateResourceConfig, PrivateResourceKind,
-    PrivateSsoBinding, PrivateSsoMethod, PrivateUserRecord, SamlProviderConfig, UserRecord,
+    PrivateSessionRecord, PrivateSsoBinding, PrivateSsoMethod, PrivateUserRecord,
+    SamlProviderConfig, UserRecord,
 };
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
 use ou_testkit::or_skip;
@@ -548,7 +550,7 @@ async fn private_sso_session_binding_enforces_provider_lifecycle_and_sso_only_in
         .await?
         .is_some());
     sqlx::query(
-        r#"UPDATE "StatusPage" SET "requireSsoForLogin" = true, "enableMagicLinkLogin" = false WHERE "_id" = $1::uuid"#,
+        r#"UPDATE "StatusPage" SET "requireSsoForLogin" = true, "enableMagicLinkLogin" = true WHERE "_id" = $1::uuid"#,
     )
     .bind(&sp_id)
     .execute(&pool)
@@ -558,7 +560,89 @@ async fn private_sso_session_binding_enforces_provider_lifecycle_and_sso_only_in
             .find_live_private_session(kind, &pw_sess.refresh_token)
             .await?
             .is_none(),
-        "non-SSO session must be invalidated when StatusPage switches to SSO-only"
+        "a session no provider signed in must end when the page asks for single sign-on, its emailed links on or not"
     );
+    Ok(())
+}
+
+/// Sign Readers Out After: a session is over when the page says, however lately it was used,
+/// and its refresh token never outlives that.
+#[tokio::test]
+async fn a_status_page_signs_its_readers_out_when_it_says() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgIdentityStore::new(pool.clone(), &config());
+    let kind = PrivateResourceKind::StatusPage;
+    let sp_id = Uuid::new_v4().to_string();
+    store.seed_private_resource(&page(kind, &sp_id)).await?;
+    let reader = store
+        .upsert_private_user(PrivateUserRecord {
+            id: Uuid::new_v4().to_string(),
+            kind,
+            resource_id: sp_id.clone(),
+            project_id: sp_id.clone(),
+            email: "reader@example.com".to_string(),
+            password_hash: String::new(),
+            password_salt: None,
+            reset_password_token: None,
+            reset_password_expires_at: None,
+            magic_link_token: None,
+            magic_link_expires_at: None,
+        })
+        .await?;
+    let sign_out_after = |hours: Option<i32>| {
+        sqlx::query(
+            r#"UPDATE "StatusPage" SET "privateUserSessionLengthInHours" = $2 WHERE "_id" = $1::uuid"#,
+        )
+        .bind(sp_id.clone())
+        .bind(hours)
+        .execute(&pool)
+    };
+    let started = |session: String, hours_ago: i32| {
+        sqlx::query(
+            r#"UPDATE "StatusPagePrivateUserSession"
+               SET "createdAt" = now() - make_interval(hours => $2) WHERE "_id" = $1::uuid"#,
+        )
+        .bind(session)
+        .bind(hours_ago)
+        .execute(&pool)
+    };
+    let hours_left = |session: &PrivateSessionRecord| {
+        (session.expires_at - Utc::now()).num_minutes() as f64 / 60.0
+    };
+
+    // Without a limit, or with a number nobody can write there, thirty days from the last use.
+    for limit in [None, Some(0), Some(9000)] {
+        sign_out_after(limit).await?;
+        let session = store
+            .create_private_session(kind, &sp_id, &reader.id)
+            .await?;
+        assert!(hours_left(&session) > 29.0 * 24.0, "{limit:?}");
+        started(session.id.clone(), 200).await?;
+        let renewed = store.renew_private_session(kind, &session.id).await?;
+        let renewed = renewed.ok_or("a session without a limit ended")?;
+        assert!(hours_left(&renewed) > 29.0 * 24.0, "{limit:?}");
+    }
+
+    sign_out_after(Some(8)).await?;
+    let session = store
+        .create_private_session(kind, &sp_id, &reader.id)
+        .await?;
+    assert!((7.5..=8.0).contains(&hours_left(&session)));
+    // Renewed while it lasts, for what is left of it.
+    started(session.id.clone(), 6).await?;
+    let renewed = store.renew_private_session(kind, &session.id).await?;
+    let renewed = renewed.ok_or("a session within its length ended")?;
+    assert!((1.5..=2.0).contains(&hours_left(&renewed)));
+    // And over after that, for good.
+    started(session.id.clone(), 9).await?;
+    assert!(store
+        .renew_private_session(kind, &session.id)
+        .await?
+        .is_none());
+    sign_out_after(None).await?;
+    assert!(store
+        .renew_private_session(kind, &session.id)
+        .await?
+        .is_none());
     Ok(())
 }

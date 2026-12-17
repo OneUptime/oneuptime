@@ -16,7 +16,9 @@ use crate::state::{
     StatusPageSubscriberRecord, SubscriberNotificationKind, SubscriberNotificationMessage,
     SubscriberNotifier, TeamUnsubscribeNotice,
 };
-use crate::status_pages_forms::{is_uuid, resolve_readable_status_page};
+use crate::status_pages_forms::{
+    is_uuid, resolve_readable_status_page, signed_in_status_page_reader,
+};
 use crate::PlatformError;
 use async_trait::async_trait;
 use axum::extract::{Path, Query, State};
@@ -99,8 +101,11 @@ pub const CONFIRMATION_LINK_EXPIRED_MESSAGE: &str =
 pub const CONFIRMATION_NOT_FOUND_MESSAGE: &str =
     "Subscriber not found or confirmation token is invalid";
 pub const EMAIL_ONLY_PRIVATE_USERS_MESSAGE: &str =
-    "Only private users with an email address can subscribe to this status page.";
-pub const NOT_PRIVATE_USER_MESSAGE: &str = "Only private users of this status page can subscribe.";
+    "This status page only takes email subscriptions.";
+pub const NOT_SIGNED_IN_READER_MESSAGE: &str = "Sign in to this status page to subscribe to it.";
+/// `SubscriberRestrictionMessages.notOwnEmail`.
+pub const NOT_OWN_EMAIL_MESSAGE: &str =
+    "Subscribe with the email address you sign in to this status page with.";
 pub const ARCHIVED_PAGE_NO_SUBSCRIBERS_MESSAGE: &str =
     "This status page is archived and cannot accept new subscribers.";
 pub const BLOCKED_PROJECT_NO_SUBSCRIBERS_MESSAGE: &str =
@@ -798,8 +803,9 @@ fn describe_subscriber_contact(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let display = if mask_phone && phone.len() > 4 {
-            format!("****{}", &phone[phone.len() - 4..])
+        let hidden = phone.chars().count().saturating_sub(4);
+        let display = if mask_phone && hidden > 0 {
+            format!("****{}", phone.chars().skip(hidden).collect::<String>())
         } else {
             phone.to_string()
         };
@@ -1150,6 +1156,28 @@ fn is_email_at_allowed_domain(email: &str, allowed_domains: &[String]) -> bool {
 // HTTP Handlers
 // ============================================================================
 
+/// A sign-up on a page that takes only its private users (`assertSignUpIsSignedInReader`): by
+/// email, and with the address the reader is signed in to the page with, which comes from
+/// their private user and not from anything the request says. Nobody else learns who the
+/// page's private users are.
+async fn assert_sign_up_is_the_readers(
+    state: &PlatformDomainState,
+    headers: &HeaderMap,
+    status_page_id: &str,
+    contact: &SubscriberContact,
+) -> Result<(), PlatformError> {
+    let refused = |message: &str| Err(PlatformError::BadData(message.to_string()));
+    let SubscriberContact::Email(address) = contact else {
+        return refused(EMAIL_ONLY_PRIVATE_USERS_MESSAGE);
+    };
+    match signed_in_status_page_reader(state, headers, status_page_id).await? {
+        Some(reader) if reader.trim().is_empty() => refused(NOT_SIGNED_IN_READER_MESSAGE),
+        Some(reader) if reader.trim().to_lowercase() == address.trim().to_lowercase() => Ok(()),
+        Some(_) => refused(NOT_OWN_EMAIL_MESSAGE),
+        None => refused(NOT_SIGNED_IN_READER_MESSAGE),
+    }
+}
+
 /// `POST /status-page/subscribe/{statusPageId}`: full `StatusPageSubscriberService`
 /// `onBeforeCreate` + `onCreateSuccess` parity.
 pub(crate) async fn subscribe(
@@ -1245,6 +1273,9 @@ pub(crate) async fn subscribe(
         .into_iter()
         .next()
         .ok_or_else(|| PlatformError::BadData("Subscriber contact is required.".to_string()))?;
+    if policy.limit_subscribers_to_private_users {
+        assert_sign_up_is_the_readers(&state, &headers, &page.id, &contact).await?;
+    }
 
     // Channel enablement & contact format / SSRF checks.
     match &contact {
@@ -1302,25 +1333,6 @@ pub(crate) async fn subscribe(
         }
     }
 
-    // `assertSubscriberAllowedOnPage`: private-user restriction & allowed email domains.
-    if policy.limit_subscribers_to_private_users {
-        match &contact {
-            SubscriberContact::Email(addr) => {
-                if !state
-                    .store
-                    .is_status_page_private_user_email(&page.id, addr)
-                    .await?
-                {
-                    return Err(PlatformError::BadData(NOT_PRIVATE_USER_MESSAGE.to_string()));
-                }
-            }
-            _ => {
-                return Err(PlatformError::BadData(
-                    EMAIL_ONLY_PRIVATE_USERS_MESSAGE.to_string(),
-                ));
-            }
-        }
-    }
     if let SubscriberContact::Email(ref addr) = contact {
         if !policy.allowed_subscriber_email_domains.is_empty()
             && !is_email_at_allowed_domain(addr, &policy.allowed_subscriber_email_domains)
@@ -1721,20 +1733,20 @@ pub(crate) async fn confirm_subscription(
         .await?
         .ok_or_else(|| PlatformError::NotFound(CONFIRMATION_NOT_FOUND_MESSAGE.to_string()))?;
 
-    if let Some(ref stored_code) = sub.subscription_confirmation_token {
-        let presented = query.verification_token.as_deref().unwrap_or_default();
-        if !unsubscribe_token_matches(Some(stored_code.as_str()), presented) {
-            return Err(PlatformError::NotFound(
-                CONFIRMATION_NOT_FOUND_MESSAGE.to_string(),
-            ));
-        }
-        if !sub.record.is_confirmed {
-            if let Some(created_at) = sub.created_at {
-                if created_at + Duration::hours(CONFIRMATION_LINK_TTL_HOURS) <= state.config.now() {
-                    return Err(PlatformError::BadData(
-                        CONFIRMATION_LINK_EXPIRED_MESSAGE.to_string(),
-                    ));
-                }
+    // Only with the code its email carries: a subscription that keeps none is confirmed by
+    // nobody who knows its ID.
+    let presented = query.verification_token.as_deref().unwrap_or_default();
+    if !unsubscribe_token_matches(sub.subscription_confirmation_token.as_deref(), presented) {
+        return Err(PlatformError::NotFound(
+            CONFIRMATION_NOT_FOUND_MESSAGE.to_string(),
+        ));
+    }
+    if !sub.record.is_confirmed {
+        if let Some(created_at) = sub.created_at {
+            if created_at + Duration::hours(CONFIRMATION_LINK_TTL_HOURS) <= state.config.now() {
+                return Err(PlatformError::BadData(
+                    CONFIRMATION_LINK_EXPIRED_MESSAGE.to_string(),
+                ));
             }
         }
     }

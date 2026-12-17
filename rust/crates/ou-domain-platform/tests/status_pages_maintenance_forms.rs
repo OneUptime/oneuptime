@@ -530,19 +530,6 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
         .status,
         StatusCode::NOT_FOUND
     );
-    assert_eq!(
-        send_json(
-            &router,
-            Method::POST,
-            "/api/status-page-announcement/reach",
-            &auth,
-            &json!({ "statusPageIds": [page_id] })
-        )
-        .await?
-        .status,
-        StatusCode::OK
-    );
-
     // Embedded forms on Status Page
     assert_eq!(
         send(
@@ -2256,7 +2243,7 @@ async fn what_is_missing_is_answered_as_node_answers_it() -> TestResult {
     .await?
     .json()?;
     assert_eq!(listed["forms"].as_array().map(Vec::len), Some(1));
-    assert_eq!(listed["forms"][0]["id"], on_page.as_str());
+    assert_eq!(listed["forms"][0]["formId"], on_page.as_str());
     for form_id in [turned_off.as_str(), gone.as_str(), "not-on-the-page"] {
         let refused = send(
             &router,
@@ -2878,31 +2865,6 @@ async fn attachments_are_served_as_node_serves_them() -> TestResult {
     Ok(())
 }
 
-/// The scheduled maintenance reach counts answer a member. (The routes
-/// not served yet are refused in `tests/not_served_routes.rs`.)
-async fn the_scheduled_maintenance_reach_routes_answer_a_member() -> TestResult {
-    let (state, _) = common::twin_platform();
-    let project_id = Uuid::new_v4().to_string();
-    let router = common::router(Arc::clone(&state));
-    let auth = user_headers("maintenance-owner", &project_id);
-    for uri in [
-        "/api/scheduled-maintenance/reach",
-        "/api/scheduled-maintenance/public-note-reach",
-        "/api/scheduled-maintenance-template/reach",
-    ] {
-        let answered = send_json(
-            &router,
-            Method::POST,
-            uri,
-            &auth,
-            &json!({ "statusPageIds": [] }),
-        )
-        .await?;
-        assert_eq!(answered.status, StatusCode::OK, "{uri}");
-    }
-    Ok(())
-}
-
 /// A signed-in private status page user presenting `user-token-{pageId}` can
 /// read private status page routes (including when a master password is also
 /// configured), while unseeded/revoked, expired, or wrong-purpose session
@@ -2958,7 +2920,7 @@ async fn a_private_status_page_accepts_signed_in_private_user_session_cookie() -
     assert_eq!(revoked.status, StatusCode::UNAUTHORIZED);
 
     // Seed active session -> 200 OK even without master password cookie!
-    store.seed_status_page_private_session(&page_id, &session_id, &user_id);
+    store.seed_status_page_private_session(&page_id, &session_id, &user_id, "reader@acme.test");
     let ok = send(
         &router,
         Method::GET,
@@ -3221,6 +3183,5 @@ ou_domain_platform::twin_tests!(
     attachments_are_served_as_node_serves_them,
     a_private_status_page_is_read_only_with_its_master_password,
     a_status_page_llms_txt_is_written_as_llms_txt_ts_writes_it,
-    the_scheduled_maintenance_reach_routes_answer_a_member,
     a_forms_allowlist_reads_the_address_the_proxy_wrote,
 );

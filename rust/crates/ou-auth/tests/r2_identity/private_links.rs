@@ -8,7 +8,7 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use chrono::{DateTime, Duration, Utc};
 use ou_auth::account_links::hash_link_token;
-use ou_auth::account_mail::{AccountMail, AccountMailKind, ExtendedAccountMailKind};
+use ou_auth::account_mail::{ExtendedAccountMail, ExtendedAccountMailKind};
 use ou_auth::crypto_tokens::PasswordHash;
 use ou_auth::invitation_email_window::{
     InvitationEmailWindow, DEFAULT_INVITATION_EMAIL_WINDOW_SECONDS,
@@ -109,9 +109,10 @@ async fn kept(
     Ok(found.await?.ok_or("no such private user")?)
 }
 
-/// The newest email.
-async fn last_mail(app: &App) -> Result<AccountMail, Box<dyn std::error::Error>> {
-    Ok(app.outbox().await?.pop().ok_or("no email")?)
+/// The newest email, and the only one its request sent.
+async fn last_mail(app: &App) -> Result<ExtendedAccountMail, Box<dyn std::error::Error>> {
+    assert!(app.outbox().await?.is_empty());
+    Ok(app.extended_outbox().await?.pop().ok_or("no email")?)
 }
 
 /// Whether `at` is `lifetime` from now, give or take a minute.
@@ -125,7 +126,7 @@ async fn ask_for_reset(
     app: &App,
     kind: PrivateResourceKind,
     resource_id: &str,
-) -> Result<(String, AccountMail), Box<dyn std::error::Error>> {
+) -> Result<(String, ExtendedAccountMail), Box<dyn std::error::Error>> {
     let ask = body(kind, resource_id, json!({ "email": ADA }));
     let (status, _, answer) = app
         .post(&route(kind, "forgot-password", resource_id), ask)
@@ -173,15 +174,15 @@ async fn a_reset_link_is_emailed_and_kept_only_as_its_hash() -> TestResult {
         assert!(uuid::Uuid::parse_str(&token).is_ok(), "{kind:?}");
         let (mail_kind, link) = match kind {
             PrivateResourceKind::StatusPage => (
-                AccountMailKind::StatusPageForgotPassword,
+                ExtendedAccountMailKind::StatusPageForgotPassword,
                 format!("https://status.example.com/reset-password/{token}"),
             ),
             PrivateResourceKind::Dashboard => (
-                AccountMailKind::PrivateUserForgotPassword,
+                ExtendedAccountMailKind::PrivateUserForgotPassword,
                 format!("{DASHBOARD_URL}/reset-password/{token}"),
             ),
             PrivateResourceKind::Form => (
-                AccountMailKind::PrivateUserForgotPassword,
+                ExtendedAccountMailKind::PrivateUserForgotPassword,
                 format!("{FORM_URL}&resetPasswordToken={token}"),
             ),
         };
@@ -198,7 +199,7 @@ async fn a_reset_link_is_emailed_and_kept_only_as_its_hash() -> TestResult {
     }
 
     // An address with no private user is answered alike, and sent nothing.
-    let sent = app.outbox().await?.len();
+    let sent = app.extended_outbox().await?.len();
     let ask = json!({ "data": { "email": "nobody@example.com" } });
     let (status, _, answer) = app
         .post(
@@ -207,7 +208,7 @@ async fn a_reset_link_is_emailed_and_kept_only_as_its_hash() -> TestResult {
         )
         .await?;
     assert_eq!((status, answer), (StatusCode::OK, json!({})));
-    assert_eq!(app.outbox().await?.len(), sent);
+    assert_eq!(app.extended_outbox().await?.len(), sent);
     Ok(())
 }
 
@@ -308,7 +309,7 @@ async fn a_status_page_sign_in_link_is_kept_as_its_hash_and_works_once() -> Test
     assert_eq!((status, answer), (StatusCode::OK, json!({})));
 
     let mail = last_mail(&app).await?;
-    assert_eq!(mail.kind, AccountMailKind::StatusPageMagicLink);
+    assert_eq!(mail.kind, ExtendedAccountMailKind::StatusPageMagicLink);
     assert_eq!(
         (mail.to.as_str(), mail.subject.as_str()),
         (ADA, "Sign in to Acme Status")
@@ -554,6 +555,85 @@ async fn an_http2_request_names_its_host_in_its_authority() -> TestResult {
     Ok(())
 }
 
+/// A dashboard's and a form's sign-in routes answer only the addresses their page is open to,
+/// before they look at who is asked for; one that is not shared has no sign-in page.
+async fn a_sign_in_page_answers_the_addresses_its_page_is_open_to() -> TestResult {
+    let limits = MessageLimits::new(
+        Arc::new(InMemoryRateLimitStore::new()),
+        MessageLimitConfig::default(),
+        ClientIpResolver::new(1),
+    );
+    let app = App::with_message_limits(AuthConfig::new(HOST, HttpProtocol::Https, SECRET), limits)?;
+    for (kind, resource_id, public_url, blocked) in [
+        (
+            PrivateResourceKind::Dashboard,
+            DASHBOARD,
+            DASHBOARD_URL,
+            "Your IP address 198.51.100.42 is blocked from accessing this dashboard.",
+        ),
+        (
+            PrivateResourceKind::Form,
+            FORM,
+            FORM_URL,
+            "This form can only be opened from an allowed network.",
+        ),
+    ] {
+        seed(&app, kind, resource_id, public_url, false).await?;
+        let mut details = PrivateResourceDetails {
+            config: PrivateResourceConfig {
+                kind,
+                resource_id: resource_id.to_string(),
+                project_id: resource_id.to_string(),
+                require_sign_in: true,
+                allow_password_sign_in: true,
+                allow_magic_link_sign_in: false,
+                public_url: public_url.to_string(),
+                name: "Acme".to_string(),
+            },
+            is_archived: false,
+            has_master_password: false,
+            ip_allowlist: vec!["203.0.113.0/24".to_string()],
+            logo_url: None,
+            smtp_config_id: None,
+        };
+        app.store.seed_private_resource_details(details.clone());
+        let ask = |name: &str, address: &str| {
+            Request::builder()
+                .method(Method::POST)
+                .uri(route(kind, name, resource_id))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-forwarded-for", address)
+                .body(Body::from(
+                    json!({ "data": { "email": ADA, "password": password() } }).to_string(),
+                ))
+        };
+        for name in ["login", "forgot-password", "sign-in-methods"] {
+            let (status, _, answer) = app.send(ask(name, "198.51.100.42")?).await?;
+            assert_eq!(
+                (status, answer),
+                (StatusCode::FORBIDDEN, message(blocked)),
+                "{kind:?} {name}"
+            );
+            let (status, _, answer) = app.send(ask(name, "203.0.113.9")?).await?;
+            assert_eq!(status, StatusCode::OK, "{kind:?} {name} {answer}");
+        }
+        // Nobody was mailed from the address that was refused.
+        assert_eq!(
+            app.extended_outbox().await?.len(),
+            if kind == PrivateResourceKind::Dashboard {
+                1
+            } else {
+                2
+            }
+        );
+        details.is_archived = true;
+        app.store.seed_private_resource_details(details);
+        let (status, _, _) = app.send(ask("login", "203.0.113.9")?).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{kind:?}");
+    }
+    Ok(())
+}
+
 async fn private_password_reset_enforces_rule_revokes_sessions_ends_window_and_emails_password_changed(
 ) -> TestResult {
     let limits = MessageLimits::new(
@@ -603,6 +683,7 @@ async fn private_password_reset_enforces_rule_revokes_sessions_ends_window_and_e
             },
             is_archived: false,
             has_master_password: false,
+            ip_allowlist: Vec::new(),
             logo_url: (kind == PrivateResourceKind::StatusPage).then(|| expected_logo.clone()),
             smtp_config_id: (kind == PrivateResourceKind::StatusPage).then(|| smtp_id.to_string()),
         };
@@ -863,6 +944,7 @@ async fn private_resource_refusals_match_node_for_archived_master_password_and_s
                 config: sp_base.clone(),
                 is_archived: true,
                 has_master_password: false,
+                ip_allowlist: Vec::new(),
                 logo_url: None,
                 smtp_config_id: None,
             },
@@ -875,6 +957,7 @@ async fn private_resource_refusals_match_node_for_archived_master_password_and_s
                 config: sp_base.clone(),
                 is_archived: false,
                 has_master_password: true,
+                ip_allowlist: Vec::new(),
                 logo_url: None,
                 smtp_config_id: None,
             },
@@ -890,6 +973,7 @@ async fn private_resource_refusals_match_node_for_archived_master_password_and_s
                 },
                 is_archived: false,
                 has_master_password: false,
+                ip_allowlist: Vec::new(),
                 logo_url: None,
                 smtp_config_id: None,
             },
@@ -930,6 +1014,7 @@ async fn private_resource_refusals_match_node_for_archived_master_password_and_s
                 config: dash_base.clone(),
                 is_archived: true,
                 has_master_password: false,
+                ip_allowlist: Vec::new(),
                 logo_url: None,
                 smtp_config_id: None,
             },
@@ -941,6 +1026,7 @@ async fn private_resource_refusals_match_node_for_archived_master_password_and_s
                 config: dash_base.clone(),
                 is_archived: false,
                 has_master_password: true,
+                ip_allowlist: Vec::new(),
                 logo_url: None,
                 smtp_config_id: None,
             },
@@ -955,6 +1041,7 @@ async fn private_resource_refusals_match_node_for_archived_master_password_and_s
                 },
                 is_archived: false,
                 has_master_password: false,
+                ip_allowlist: Vec::new(),
                 logo_url: None,
                 smtp_config_id: None,
             },
@@ -995,6 +1082,7 @@ async fn private_resource_refusals_match_node_for_archived_master_password_and_s
                 config: form_base.clone(),
                 is_archived: true,
                 has_master_password: false,
+                ip_allowlist: Vec::new(),
                 logo_url: None,
                 smtp_config_id: None,
             },
@@ -1009,6 +1097,7 @@ async fn private_resource_refusals_match_node_for_archived_master_password_and_s
                 },
                 is_archived: false,
                 has_master_password: false,
+                ip_allowlist: Vec::new(),
                 logo_url: None,
                 smtp_config_id: None,
             },
@@ -1023,6 +1112,7 @@ async fn private_resource_refusals_match_node_for_archived_master_password_and_s
                 },
                 is_archived: false,
                 has_master_password: false,
+                ip_allowlist: Vec::new(),
                 logo_url: None,
                 smtp_config_id: None,
             },
@@ -1052,6 +1142,7 @@ ou_auth::twin_tests!(
     a_status_page_offers_sign_in_links_only_when_turned_on,
     dashboard_and_form_sign_ins_refuse_what_their_own_page_did_not_send,
     an_http2_request_names_its_host_in_its_authority,
+    a_sign_in_page_answers_the_addresses_its_page_is_open_to,
     private_password_reset_enforces_rule_revokes_sessions_ends_window_and_emails_password_changed,
     private_resource_refusals_match_node_for_archived_master_password_and_sso_only,
 );

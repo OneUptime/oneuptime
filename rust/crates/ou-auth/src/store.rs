@@ -602,6 +602,9 @@ pub struct PrivateResourceDetails {
     /// Whether the resource uses master-password protection
     /// (`enableMasterPassword && masterPassword` set).
     pub has_master_password: bool,
+    /// The addresses a dashboard's or a form's visitors sign in from (`ipWhitelist`); none
+    /// lets every address in.
+    pub ip_allowlist: Vec<String>,
     /// Public status-page email logo URL (`StatusPageEmailLogo.getLogoUrl`),
     /// set only when the page is active and its `logoFile` belongs to the page's project.
     pub logo_url: Option<String>,
@@ -1182,6 +1185,7 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
                 config,
                 is_archived: false,
                 has_master_password: false,
+                ip_allowlist: Vec::new(),
                 logo_url: None,
                 smtp_config_id: None,
             }))
@@ -1430,9 +1434,7 @@ impl InMemoryIdentityStore {
                     .private_resources
                     .get(&(session.kind, session.resource_id.clone()))
                 {
-                    if !details.config.allow_password_sign_in
-                        && !details.config.allow_magic_link_sign_in
-                    {
+                    if !details.config.allow_password_sign_in {
                         return false;
                     }
                 }
@@ -1577,6 +1579,7 @@ impl InMemoryIdentityStore {
             config: cfg,
             is_archived: false,
             has_master_password: false,
+            ip_allowlist: Vec::new(),
             logo_url: None,
             smtp_config_id: None,
         });
