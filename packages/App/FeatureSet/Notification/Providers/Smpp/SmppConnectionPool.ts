@@ -246,7 +246,6 @@ export class SmppSession {
             host: canonicalHost,
             port: this.config.port,
             lookup: pinnedLookup as never,
-            autoSelectFamily: true,
             rejectUnauthorized: this.config.rejectUnauthorized !== false,
           };
 

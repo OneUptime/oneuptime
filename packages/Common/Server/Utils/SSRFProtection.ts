@@ -1053,7 +1053,7 @@ export default class SSRFProtection {
       return WebhookAddressTier.Forbidden;
     }
 
-    const [first, second] = octets as [number, number, number, number];
+    const [first, second, third] = octets as [number, number, number, number];
 
     /*
      * Cloud-platform service addresses that are outside ordinary link-local
@@ -1114,7 +1114,7 @@ export default class SSRFProtection {
     ) {
       return WebhookAddressTier.Private; // RFC 5737 documentation ranges
     }
-    if (first === 34 && second === 118 && (octets[2] & 0xf0) === 224) {
+    if (first === 34 && second === 118 && (third & 0xf0) === 224) {
       // GKE Autopilot / VPC-native default internal Services CIDR (34.118.224.0/20).
       return WebhookAddressTier.Private;
     }

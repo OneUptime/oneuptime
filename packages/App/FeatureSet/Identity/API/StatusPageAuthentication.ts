@@ -695,6 +695,9 @@ router.post(
         "Status Page ID",
         "Status Page ID is required.",
       );
+      if (!user.statusPageId) {
+        throw new BadDataException("Status Page ID is required.");
+      }
 
       /*
        * The `data["email"]` check above reads the raw body; re-check the deserialized value so
@@ -863,6 +866,9 @@ router.post(
         "Status Page ID",
         "Status Page ID is required.",
       );
+      if (!user.statusPageId) {
+        throw new BadDataException("Status Page ID is required.");
+      }
 
       /*
        * The `|| ""` below already stops the token predicate from being dropped, but an absent
@@ -1101,6 +1107,9 @@ router.post(
         "Status Page ID",
         "Status Page ID is required.",
       );
+      if (!user.statusPageId) {
+        throw new BadDataException("Status Page ID is required.");
+      }
 
       /*
        * The check above reads the raw body; re-check the deserialized value,
@@ -1345,6 +1354,9 @@ router.post(
         "Status Page ID",
         "Status Page ID not found",
       );
+      if (!user.statusPageId) {
+        throw new BadDataException("Status Page ID not found");
+      }
 
       /*
        * statusPageId alone is not a secret, and the guard above is the only one an empty

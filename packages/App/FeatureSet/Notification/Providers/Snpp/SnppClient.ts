@@ -489,7 +489,6 @@ export default class SnppClient {
             host: canonicalHost,
             port,
             lookup: pinnedLookup as never,
-            autoSelectFamily: true,
             rejectUnauthorized: options.rejectUnauthorized !== false,
           };
 

@@ -22,10 +22,17 @@ type BeforeCreateHarness = {
   ) => Promise<unknown>;
 };
 
+type LookupSpy = SpyInstance<
+  (
+    hostname: string,
+    options: { all: true },
+  ) => Promise<Array<{ address: string; family: number }>>
+>;
+
 describe("ProjectCallSMSConfigService - SSRF validation on create", () => {
   let prevAllow: string | undefined;
   let prevAllowlist: string | undefined;
-  let lookupSpy: SpyInstance<typeof dns.promises.lookup>;
+  let lookupSpy: LookupSpy;
   let countBySpy: SpyInstance<typeof ProjectCallSMSConfigService.countBy>;
 
   beforeEach(() => {
@@ -34,10 +41,8 @@ describe("ProjectCallSMSConfigService - SSRF validation on create", () => {
     delete process.env["ALLOW_PRIVATE_NETWORK_WEBHOOKS"];
     delete process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"];
 
-    lookupSpy = jest.spyOn(dns.promises, "lookup");
-    lookupSpy.mockResolvedValue([
-      { address: "93.184.216.34", family: 4 },
-    ] as never);
+    lookupSpy = jest.spyOn(dns.promises, "lookup") as unknown as LookupSpy;
+    lookupSpy.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
 
     countBySpy = jest.spyOn(ProjectCallSMSConfigService, "countBy");
     countBySpy.mockResolvedValue(new PositiveNumber(1));
@@ -124,9 +129,7 @@ describe("ProjectCallSMSConfigService - SSRF validation on create", () => {
   );
 
   test("refuses HTTP Template config targeting single-label K8s service oneuptime-nginx", async () => {
-    lookupSpy.mockResolvedValue([
-      { address: "34.118.237.221", family: 4 },
-    ] as never);
+    lookupSpy.mockResolvedValue([{ address: "34.118.237.221", family: 4 }]);
 
     await expect(
       callBeforeCreate({

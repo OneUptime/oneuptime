@@ -245,9 +245,11 @@ describe("VMRunner sandbox axios bridge — SSRF guard", () => {
   ];
 
   test("refuses a single-label internal Kubernetes hostname inside the sandbox even if DNS resolves", async () => {
-    jest
-      .spyOn(dns.promises, "lookup")
-      .mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
+    const lookupSpy: ValidationLookupSpy = jest.spyOn(
+      dns.promises,
+      "lookup",
+    ) as unknown as ValidationLookupSpy;
+    lookupSpy.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
 
     const message: string = await errorFromSandbox(
       `return await axios.get('http://oneuptime-clickhouse:9009/ping');`,

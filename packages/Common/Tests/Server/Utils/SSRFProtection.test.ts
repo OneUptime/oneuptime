@@ -309,7 +309,7 @@ describe("SSRFProtection with a ':' or '~' in the path", () => {
 });
 
 describe("SSRFProtection — GKE Services CIDR, Kubernetes hostnames, and TCP targets", () => {
-  let lookupSpy: SpyInstance<typeof dns.promises.lookup>;
+  let lookupSpy: LookupSpy;
   let prevKubeHost: string | undefined;
   let prevAllow: string | undefined;
   let prevAllowlist: string | undefined;
@@ -322,10 +322,8 @@ describe("SSRFProtection — GKE Services CIDR, Kubernetes hostnames, and TCP ta
     delete process.env["ALLOW_PRIVATE_NETWORK_WEBHOOKS"];
     delete process.env["PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"];
 
-    lookupSpy = jest.spyOn(dns.promises, "lookup");
-    lookupSpy.mockResolvedValue([
-      { address: "93.184.216.34", family: 4 },
-    ] as never);
+    lookupSpy = jest.spyOn(dns.promises, "lookup") as unknown as LookupSpy;
+    lookupSpy.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
   });
 
   afterEach(() => {
@@ -402,9 +400,7 @@ describe("SSRFProtection — GKE Services CIDR, Kubernetes hostnames, and TCP ta
   );
 
   test("blocks single-label internal hostname (oneuptime-nginx) even if DNS returns a non-RFC1918 cluster IP", async () => {
-    lookupSpy.mockResolvedValue([
-      { address: "34.118.237.221", family: 4 },
-    ] as never);
+    lookupSpy.mockResolvedValue([{ address: "34.118.237.221", family: 4 }]);
 
     await expect(
       SSRFProtection.validateWebhookTargetIsSafe("http://oneuptime-nginx/", {
@@ -413,9 +409,7 @@ describe("SSRFProtection — GKE Services CIDR, Kubernetes hostnames, and TCP ta
     ).rejects.toThrow();
 
     // Even with a custom cluster IP outside 34.118.224.0/20, single-label hosts stay blocked by default.
-    lookupSpy.mockResolvedValue([
-      { address: "198.51.101.5", family: 4 },
-    ] as never);
+    lookupSpy.mockResolvedValue([{ address: "198.51.101.5", family: 4 }]);
 
     await expect(
       SSRFProtection.validateWebhookTargetIsSafe("http://oneuptime-nginx/", {
