@@ -501,12 +501,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEvents:PollSecurityEventConnections",
         14511,
-        "Polls Okta, CrowdStrike Falcon, Microsoft Defender XDR, Microsoft Sentinel, Microsoft Entra ID (with the Microsoft 365 audit log), Splunk Enterprise Security, Elastic Security, AWS Security Hub, Google Workspace and Cloudflare only; a poll of Google SecOps fails saying it is not read here yet and keeps its place, and the alerts CrowdSec and NeuVector send (never polled, as in Node) are stored without their connection, again when sent again, opening no case and telling no ban of the project's own addresses.",
+        "The alerts CrowdSec and NeuVector send (never polled, as in Node) are stored without their connection, again when sent again, opening no case and telling no ban of the project's own addresses.",
     ),
     partial(
         "SecurityEvents:RunSecurityEventConnection",
         14511,
-        "Runs a test, preview, import or poll of an Okta, CrowdStrike Falcon, Microsoft Defender XDR, Microsoft Sentinel, Microsoft Entra ID, Splunk Enterprise Security, Elastic Security, AWS Security Hub, Google Workspace or Cloudflare connection, and the test of a CrowdSec or NeuVector one, only; one of Google SecOps fails saying so, and what it stores is neither stamped with threat intel nor screened by the real-time rules.",
+        "What a preview, import or poll stores is neither stamped with threat intel nor screened by the real-time rules.",
     ),
     partial(
         "SecurityEvents:ScanLogsForSecurityEvents",
