@@ -429,6 +429,29 @@ async fn change_membership(
     .await
 }
 
+/// `PUT /api/team-member/<id>` of `data` across the person's projects, as the Dashboard's list
+/// of invitations accepts one (`is-multi-tenant-query`, no project named).
+async fn change_membership_across_projects(
+    world: &World,
+    token: &str,
+    id: &str,
+    data: Value,
+) -> TestResult<Answer> {
+    let request = Request::builder()
+        .method(Method::PUT)
+        .uri(format!("/api/team-member/{id}"))
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {token}"))
+        .header("is-multi-tenant-query", "true")
+        .body(Body::from(serde_json::to_vec(&json!({ "data": data }))?))?;
+    let response =
+        tokio::time::timeout(Duration::from_secs(60), world.app.clone().oneshot(request)).await??;
+    let status = response.status();
+    let bytes = response.into_body().collect().await?.to_bytes();
+    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Ok(Answer { status, body })
+}
+
 /// A custom role of the scene's project holding `rows`: its id.
 async fn role(world: &World, name: &str, rows: &[Row]) -> TestResult<String> {
     let id = Uuid::new_v4().to_string();
@@ -803,11 +826,15 @@ async fn an_invitation_is_accepted_only_by_the_person_invited(world: &World) -> 
     )
     .await?;
     assert!(!is_accepted(world, &invitation).await?);
-    let accepted = change_membership(
+    // The invitee accepts it from their list of invitations.
+    let accepted = change_membership_across_projects(
         world,
         &invitee_token,
         &invitation,
-        json!({"hasAcceptedInvitation": true, "invitationAcceptedAt": "2026-12-18T00:00:00.000Z"}),
+        json!({
+            "hasAcceptedInvitation": true,
+            "invitationAcceptedAt": {"_type": "DateTime", "value": "2026-12-18T00:00:00.000Z"},
+        }),
     )
     .await?;
     assert_eq!(accepted.status, StatusCode::OK, "{}", accepted.body);
