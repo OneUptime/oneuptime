@@ -175,12 +175,7 @@ impl Tenant {
         if !page.is_empty() {
             body.insert(key.to_owned(), json!(page));
         }
-        if self.endless && key == "detections" {
-            body.insert(
-                "nextPageToken".to_owned(),
-                json!(format!("page-{}", offset + size)),
-            );
-        } else if offset + size < matched.len() {
+        if (self.endless && key == "detections") || offset + size < matched.len() {
             body.insert(
                 "nextPageToken".to_owned(),
                 json!(format!("page-{}", offset + size)),
