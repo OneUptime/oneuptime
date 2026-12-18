@@ -1343,7 +1343,7 @@ async fn security_data_and_dashboard_edge_and_error_branches() -> TestResult {
         )
         .await?
         .status,
-        StatusCode::NOT_FOUND
+        StatusCode::BAD_REQUEST
     );
 
     // Playbook run error branches: Running status, readout for Running/missing, undo while Running, missing fields, empty block addresses

@@ -19,8 +19,17 @@ use chrono::{DateTime, Duration as ChronoDuration, Timelike, Utc};
 use fake_marketplace::{FakeMarketplace, Seen};
 use fred::prelude::ClientLike;
 use google_service_account::service_account_key;
+use ou_cache::redis_semaphore::{LockRequest, Semaphore};
+use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+use ou_db_pg::{
+    find_table, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
+    SqlxPgExecutor,
+};
+use ou_ee::billing_hooks::{
+    register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell,
+};
 use ou_ee::cloud_marketplace_adapters::{
     AwsMarketplaceAdapter, AzureMarketplaceAdapter, CloudMarketplaceAdapters,
     GoogleCloudMarketplaceAdapter, VercelMarketplaceAdapter,
@@ -33,6 +42,7 @@ use ou_ee::marketplace_api::{
     marketplace_http_client, GoogleCloudEndpoints, GoogleCloudMarketplaceApi,
     GoogleServiceAccountKey, MARKETPLACE_HTTP_TIMEOUT,
 };
+use ou_ee::pg_billing::subscription_plans_from_env;
 use ou_ee::pg_license::PgLicenseStore;
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
 use ou_ee::workers::{enterprise_job_catalog, EnterpriseJobContext, EnterpriseJobExecutor};
@@ -2096,5 +2106,369 @@ async fn a_purchase_another_run_is_reporting_is_left_to_it() -> TestResult {
     assert!(reports(&pool, purchase).await?.is_empty());
     assert!(marketplaces.aws.seen().is_empty());
     semaphore.release(&held).await?;
+    Ok(())
+}
+
+// ============================================================================
+// A project deleted while a marketplace bills it (`ProjectBillingHooks`)
+// ============================================================================
+
+/// The records' service of OneUptime Cloud, selling through the marketplaces of `adapters`,
+/// with its billing hooks and report locks in `semaphore`.
+fn billing_service(
+    pool: &PgPool,
+    adapters: CloudMarketplaceAdapters,
+    semaphore: Arc<Semaphore>,
+) -> Fallible<PgService> {
+    let runtime = Arc::new(BillingHookRuntimeCell::new(BillingHookRuntime {
+        is_billing_enabled: true,
+        pool: Some(pool.clone()),
+        provider: None,
+        cache: Some(Arc::new(LocalCacheBackend::new(64))),
+        semaphore,
+        plans: subscription_plans_from_env(&cloud_env()),
+        marketplace_adapters: Arc::new(adapters),
+        vercel: None,
+    }));
+    let mut hooks = PgHookRegistry::new();
+    register_billing_model_hooks(&mut hooks, runtime)?;
+    Ok(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ))
+}
+
+/// Deletes `project` as the Dashboard's delete reaches the records' service.
+async fn delete_project(service: &PgService, pool: &PgPool, project: Uuid) -> TestResult {
+    let table = find_table("Project").ok_or("the Project table")?;
+    let mut query = serde_json::Map::new();
+    query.insert("_id".to_string(), json!(project.to_string()));
+    service
+        .delete_by(table, DeleteBy::new(query, InteractionProps::root()))
+        .await?;
+    let left: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "Project" WHERE _id = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(left, 0, "the project is deleted");
+    Ok(())
+}
+
+/// The project the purchase pays for now, and its status.
+async fn purchase_link(pool: &PgPool, purchase: Uuid) -> Fallible<(Option<Uuid>, String)> {
+    Ok(sqlx::query_as(
+        r#"SELECT "projectId", status FROM "MarketplaceSubscription" WHERE _id = $1"#,
+    )
+    .bind(purchase)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Waits, a few seconds at most, until AWS has been sent `count` requests.
+async fn aws_sent(marketplaces: &Marketplaces, count: usize) -> Fallible<Vec<Seen>> {
+    for _ in 0..100 {
+        let seen = marketplaces.aws.seen();
+        if seen.len() >= count {
+            return Ok(seen);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    Err(format!("AWS was sent {:?}", marketplaces.aws.seen()).into())
+}
+
+/// Deleting a project AWS bills writes down what it used since the last hourly report - its
+/// people and monitors for the part of the hour, its staged telemetry and its top-ups - in
+/// one final report before the project goes, sends it once the delete has moved on, and
+/// frees the purchase: still active on AWS, linked to no project, billed no more
+/// (`MarketplaceUsageReporter.reportFinalUsageOfProject`, `MarketplacePurchases.unlinkProject`).
+#[tokio::test]
+async fn a_deleted_projects_last_usage_is_billed_and_its_purchase_freed() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project = seed_project(&pool, "AWS", 2, None).await?;
+    seed_monitors(&pool, project).await?;
+    let purchase = seed_purchase(&pool, aws_purchase(project)).await?;
+    seed_telemetry(&pool, project, &staged_day(Utc::now()), 0.5, false).await?;
+    let top_up = seed_top_up(&pool, purchase, project, "AWS", "SMSOrCall", 5.0).await?;
+    let mut marketplaces = marketplaces().await?;
+    marketplaces.aws.answer_json(
+        200,
+        json!({ "Results": [{ "Status": "Success", "MeteringRecordId": "mr-final" }] }),
+    );
+    let service = billing_service(
+        &pool,
+        marketplaces.adapters.take().ok_or("adapters")?,
+        Arc::new(Semaphore::in_process()),
+    )?;
+    let before = Utc::now();
+
+    delete_project(&service, &pool, project).await?;
+
+    // Written before the project went: the part of the hour so far, and what was bought.
+    let report = only_report(&pool, purchase).await?;
+    assert_eq!(
+        report.breakdown["isFinal"],
+        json!(true),
+        "{}",
+        report.breakdown
+    );
+    assert_eq!(report.breakdown["seats"], json!(2.0));
+    assert_eq!(report.breakdown["activeMonitors"], json!(2.0));
+    assert_eq!(report.breakdown["telemetryRows"], json!(1));
+    assert_eq!(report.breakdown["charges"], json!(1));
+    assert!(report.period_end >= before && report.period_end <= Utc::now());
+    assert_eq!(
+        i64::from(report.quantity),
+        expected_units(&report, 2.0, 2.0, 5.5)
+    );
+    let charged: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "marketplaceUsageReportId" FROM "MarketplaceCharge" WHERE _id = $1"#,
+    )
+    .bind(top_up)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(charged, Some(report.id));
+    // Freed: still active on AWS, linked to nothing, billed up to the delete.
+    assert_eq!(
+        purchase_link(&pool, purchase).await?,
+        (None, "Active".to_string())
+    );
+    let row = purchase_row(&pool, purchase).await?;
+    assert_eq!(
+        row.get::<Option<DateTime<Utc>>, _>("usageReportedUntil"),
+        Some(report.period_end)
+    );
+    // Sent after: one record, filed in the hour the report ends in.
+    let seen = aws_sent(&marketplaces, 1).await?;
+    assert_eq!(seen.len(), 1);
+    assert_eq!(aws_record(&seen[0])["Quantity"], json!(report.quantity));
+    assert_eq!(
+        aws_record(&seen[0])["Timestamp"],
+        json!((report.period_end - ChronoDuration::seconds(60)).timestamp())
+    );
+    for _ in 0..100 {
+        if only_report(&pool, purchase).await?.status == "Reported" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let sent = only_report(&pool, purchase).await?;
+    assert_eq!(
+        (sent.status.as_str(), sent.external_report_id.as_deref()),
+        ("Reported", Some("mr-final"))
+    );
+
+    // The hourly report bills the purchase no more.
+    let (result, _) = run(
+        &executor(&pool, cloud_env(), None)?,
+        "Marketplace:ReportUsage",
+    )
+    .await?;
+    assert_eq!(result.records_processed, 0);
+    assert_eq!(reports(&pool, purchase).await?.len(), 1);
+    Ok(())
+}
+
+/// Nothing is reported for a project paid by card, for one whose purchase does not bill it
+/// now, or for one billed by a marketplace this server does not sell through; every deleted
+/// project's purchase is freed all the same.
+#[tokio::test]
+async fn a_deleted_project_no_marketplace_bills_now_is_reported_for_nothing() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let card = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" (_id, version, name, slug) VALUES ($1, 1, 'Card', 'card')"#,
+    )
+    .bind(card)
+    .execute(&pool)
+    .await?;
+    let suspended = seed_project(&pool, "AWS", 1, Some(1)).await?;
+    let suspended_purchase = seed_purchase(
+        &pool,
+        Purchase {
+            external_id: "arn:aws:license-manager::1:license:l-suspended",
+            status: "Suspended",
+            ..aws_purchase(suspended)
+        },
+    )
+    .await?;
+    let elsewhere = seed_project(&pool, "AWS", 1, Some(1)).await?;
+    let elsewhere_purchase = seed_purchase(&pool, aws_purchase(elsewhere)).await?;
+    let marketplaces = marketplaces().await?;
+    // A server that sells through Microsoft only.
+    let service = billing_service(
+        &pool,
+        CloudMarketplaceAdapters::default(),
+        Arc::new(Semaphore::in_process()),
+    )?;
+    for project in [card, suspended, elsewhere] {
+        delete_project(&service, &pool, project).await?;
+    }
+    for purchase in [suspended_purchase, elsewhere_purchase] {
+        assert!(reports(&pool, purchase).await?.is_empty());
+        assert_eq!(purchase_link(&pool, purchase).await?.0, None);
+    }
+    assert_eq!(
+        purchase_link(&pool, suspended_purchase).await?.1,
+        "Suspended"
+    );
+    assert!(marketplaces.aws.seen().is_empty());
+    Ok(())
+}
+
+/// A delete never fails because of its project's last usage: a report that cannot be
+/// written, a purchase whose freeing the database refuses, and the hourly report holding the
+/// purchase's lock are each logged, and the project is deleted.
+#[tokio::test]
+async fn a_last_usage_that_cannot_be_billed_never_stops_the_delete() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    ou_testkit::trace_everything();
+    let semaphore = Arc::new(Semaphore::in_process());
+
+    // The hourly report holds the purchase's lock for as long as the delete waits for it.
+    let waited = seed_project(&pool, "AWS", 1, Some(1)).await?;
+    let waited_purchase = seed_purchase(&pool, aws_purchase(waited)).await?;
+    let held = semaphore
+        .lock(LockRequest {
+            lock_timeout: Some(std::time::Duration::from_secs(120)),
+            ..LockRequest::new("marketplace-usage-report", waited_purchase.to_string())
+        })
+        .await?;
+    let mut marketplaces = marketplaces().await?;
+    let service = billing_service(
+        &pool,
+        marketplaces.adapters.take().ok_or("adapters")?,
+        Arc::clone(&semaphore),
+    )?;
+    delete_project(&service, &pool, waited).await?;
+    assert!(reports(&pool, waited_purchase).await?.is_empty());
+    assert_eq!(purchase_link(&pool, waited_purchase).await?.0, None);
+    semaphore.release(&held).await?;
+
+    // The report cannot be written, and the purchase cannot be freed.
+    let refused = seed_project(&pool, "AWS", 1, Some(1)).await?;
+    let refused_purchase = seed_purchase(
+        &pool,
+        Purchase {
+            external_id: "arn:aws:license-manager::1:license:l-refused",
+            ..aws_purchase(refused)
+        },
+    )
+    .await?;
+    refuse(
+        &pool,
+        "MarketplaceUsageReport",
+        "INSERT",
+        "The report cannot be written.",
+    )
+    .await?;
+    refuse(
+        &pool,
+        "MarketplaceSubscription",
+        "UPDATE",
+        "The purchase cannot be freed.",
+    )
+    .await?;
+    delete_project(&service, &pool, refused).await?;
+    assert!(reports(&pool, refused_purchase).await?.is_empty());
+    assert_eq!(
+        purchase_link(&pool, refused_purchase).await?.0,
+        Some(refused)
+    );
+    assert!(marketplaces.aws.seen().is_empty());
+    Ok(())
+}
+
+/// A purchase that stopped billing the project while the delete waited for its report lock
+/// - a webhook ended it - is read again under the lock and reported for nothing.
+#[tokio::test]
+async fn a_purchase_ended_while_the_delete_waited_is_reported_for_nothing() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project = seed_project(&pool, "AWS", 1, Some(1)).await?;
+    let purchase = seed_purchase(&pool, aws_purchase(project)).await?;
+    let semaphore = Arc::new(Semaphore::in_process());
+    let held = semaphore
+        .lock(LockRequest {
+            lock_timeout: Some(std::time::Duration::from_secs(120)),
+            ..LockRequest::new("marketplace-usage-report", purchase.to_string())
+        })
+        .await?;
+    let mut marketplaces = marketplaces().await?;
+    let service = Arc::new(billing_service(
+        &pool,
+        marketplaces.adapters.take().ok_or("adapters")?,
+        Arc::clone(&semaphore),
+    )?);
+    let deleting = tokio::spawn({
+        let service = Arc::clone(&service);
+        let pool = pool.clone();
+        async move {
+            delete_project(&service, &pool, project)
+                .await
+                .map_err(|err| err.to_string())
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    sqlx::query(r#"UPDATE "MarketplaceSubscription" SET status = 'Cancelled' WHERE _id = $1"#)
+        .bind(purchase)
+        .execute(&pool)
+        .await?;
+    semaphore.release(&held).await?;
+    deleting.await??;
+    assert!(reports(&pool, purchase).await?.is_empty());
+    assert_eq!(
+        purchase_link(&pool, purchase).await?,
+        (None, "Cancelled".to_string())
+    );
+    assert!(marketplaces.aws.seen().is_empty());
+    Ok(())
+}
+
+/// Valkey not reached for the purchase's report lock when its project is deleted: what the
+/// project used since its last report cannot be billed, which is said, and the project is
+/// deleted and its purchase freed all the same.
+#[tokio::test]
+async fn a_report_lock_valkey_cannot_give_never_stops_the_delete() -> TestResult {
+    let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") else {
+        return Ok(());
+    };
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    ou_testkit::trace_everything();
+    let client = fred::types::Builder::from_config(fred::types::config::Config::from_url(&url)?)
+        .with_performance_config(|performance| {
+            performance.default_command_timeout = std::time::Duration::from_millis(300);
+        })
+        .build()?;
+    client.init().await?;
+    client.quit().await?;
+    let project = seed_project(&pool, "AWS", 1, Some(1)).await?;
+    let purchase = seed_purchase(&pool, aws_purchase(project)).await?;
+    let mut marketplaces = marketplaces().await?;
+    let service = billing_service(
+        &pool,
+        marketplaces.adapters.take().ok_or("adapters")?,
+        Arc::new(Semaphore::new(client)),
+    )?;
+    delete_project(&service, &pool, project).await?;
+    assert!(reports(&pool, purchase).await?.is_empty());
+    assert_eq!(
+        purchase_link(&pool, purchase).await?,
+        (None, "Active".to_string())
+    );
+    assert!(marketplaces.aws.seen().is_empty());
     Ok(())
 }

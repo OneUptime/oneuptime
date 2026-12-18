@@ -723,6 +723,10 @@ impl TelemetryKeyStore for PgTelemetryKeyStore {
         Ok(policy.map(|policy| key_policy(policy, secret.to_string())))
     }
 
+    fn refused_key_of(&self, secret: &str) -> Option<(String, String)> {
+        self.keys.refused_key_of(secret)
+    }
+
     async fn find_key_by_id(
         &self,
         id: &str,

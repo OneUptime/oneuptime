@@ -16,7 +16,7 @@ pub const CONVERSATION_READ_PERMISSIONS: &[(&str, &str)] = &[
 ];
 
 /// The most changed files one page of GitHub's answer holds.
-const FILES_PER_PAGE: usize = 100;
+pub(crate) const FILES_PER_PAGE: usize = 100;
 
 /// The repository a conversation is in.
 #[derive(Debug, Clone, Copy)]
