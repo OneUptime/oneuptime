@@ -20,6 +20,7 @@ pub mod ingest_attribution;
 pub mod ingestion_keys;
 pub mod inventory;
 pub mod key_rate_limit;
+pub mod measurements;
 pub mod metric_catalog;
 pub mod metric_rows;
 pub mod otlp_codec;

@@ -17,8 +17,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// The tracking issue named where this server does less than Node did for a saving.
-pub const NOT_PORTED_ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/14468";
+/// The issue that tracks Fix in code on a saving, which this server does not do yet.
+pub const NOT_PORTED_ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/14929";
 
 /// How long the AWS identity read from STS is kept (Node's `IDENTITY_CACHE_MS`).
 pub const AWS_IDENTITY_KEPT: Duration = Duration::from_secs(60 * 60);
