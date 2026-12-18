@@ -1,0 +1,189 @@
+//! A platform on a database of its own, and the people who ask it.
+
+use crate::common::{router, send, send_json, HttpResponse, TestResult};
+use axum::http::{Method, StatusCode};
+use axum::Router;
+use ou_db_ch::ClickHouseClient;
+use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
+use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_platform::pg_store::PgPlatformStore;
+use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
+use ou_domain_platform::state::{
+    InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider, PlatformConfig,
+    PlatformDomainState, PlatformStore,
+};
+use ou_jobs::PgJobQueue;
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// A person's session in the project, as the headers of their requests.
+pub type Caller = Vec<(&'static str, &'static str)>;
+
+pub struct Platform {
+    _database: ou_testkit::TestPgDatabase,
+    pub pool: PgPool,
+    pub router: Router,
+    pub project: &'static str,
+}
+
+impl Platform {
+    /// The platform, or none when no test PostgreSQL is configured.
+    pub async fn start(clickhouse: Option<ClickHouseClient>) -> TestResult<Option<Self>> {
+        Self::start_with_gate(clickhouse, Arc::new(NothingHeldBack)).await
+    }
+
+    /// The platform of a server that holds a trial without a card back as `trial_gate` says.
+    pub async fn start_with_gate(
+        clickhouse: Option<ClickHouseClient>,
+        trial_gate: Arc<dyn TrialFeatureGate>,
+    ) -> TestResult<Option<Self>> {
+        let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(None);
+        };
+        PgJobQueue::new(pool.clone()).ensure_schema().await?;
+        let mut hooks = PgHookRegistry::new();
+        register_model_hooks(
+            &mut hooks,
+            &SecurityDataHookDeps::new(Some(pool.clone()), None),
+        )?;
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                hooks,
+                encryption_secret: PlatformConfig::default().encryption_secret,
+                ..PgServiceConfig::default()
+            },
+        ));
+        let config = PlatformConfig::default();
+        let mut store = PgPlatformStore::new(pool.clone(), &config);
+        if let Some(clickhouse) = clickhouse {
+            store = store.with_clickhouse(clickhouse);
+        }
+        let state = PlatformDomainState::with_components(
+            config,
+            Arc::new(store) as Arc<dyn PlatformStore>,
+            Arc::new(InMemoryDataSourceExecutor::default()),
+            Arc::new(InMemoryOAuthProvider),
+            Arc::new(InMemoryHealthProbe::default()),
+        )
+        .with_hooked_service(service)
+        .with_trial_gate(trial_gate);
+        let project: &'static str = Box::leak(Uuid::new_v4().to_string().into_boxed_str());
+        let platform = Self {
+            _database: database,
+            pool,
+            router: router(Arc::new(state)),
+            project,
+        };
+        platform
+            .run(
+                &[r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+                   VALUES ('{project}', 1, 'Shop', 'shop')"#],
+            )
+            .await?;
+        Ok(Some(platform))
+    }
+
+    /// A member of the project holding `permissions` (comma-separated).
+    pub async fn member(&self, permissions: &'static str) -> TestResult<Caller> {
+        let user: &'static str = Box::leak(Uuid::new_v4().to_string().into_boxed_str());
+        self.run(&[&format!(
+            r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug")
+               VALUES ('{user}', 1, '{user}@example.com', 'Ada', '{user}')"#
+        )])
+        .await?;
+        Ok(crate::common::member_headers(
+            user,
+            self.project,
+            permissions,
+        ))
+    }
+
+    /// Runs `statements`, `{project}` standing for the project.
+    pub async fn run(&self, statements: &[&str]) -> TestResult {
+        for statement in statements {
+            let statement = statement.replace("{project}", self.project);
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// The rows `sql` reads, as JSON; `{project}` stands for the project.
+    pub async fn read(&self, sql: &str) -> TestResult<Vec<Value>> {
+        let sql = format!(
+            "SELECT to_jsonb(found) FROM ({}) AS found",
+            sql.replace("{project}", self.project)
+        );
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
+    /// What `POST /api/data-observability{path}` answers `caller`.
+    pub async fn post(
+        &self,
+        caller: &Caller,
+        path: &str,
+        body: Value,
+    ) -> TestResult<(StatusCode, Value)> {
+        self.post_api(caller, &format!("/data-observability{path}"), body)
+            .await
+    }
+
+    /// What `POST /api{path}` answers `caller`.
+    pub async fn post_api(
+        &self,
+        caller: &Caller,
+        path: &str,
+        body: Value,
+    ) -> TestResult<(StatusCode, Value)> {
+        let uri = format!("/api{path}");
+        let response = send_json(&self.router, Method::POST, &uri, caller, &body).await?;
+        Ok((response.status, response.json()?))
+    }
+
+    /// [`Self::post`], answered 200.
+    pub async fn ask(&self, caller: &Caller, path: &str, body: Value) -> TestResult<Value> {
+        let (status, answer) = self.post(caller, path, body).await?;
+        if status == StatusCode::OK {
+            Ok(answer)
+        } else {
+            Err(format!("{path} answered {status}: {answer}").into())
+        }
+    }
+
+    /// What `GET {uri}` answers anyone.
+    pub async fn get(&self, uri: &str) -> TestResult<HttpResponse> {
+        send(&self.router, Method::GET, uri, &[], None).await
+    }
+
+    /// What the jobs called `name` queued so far are about; none of them any more.
+    pub async fn take_jobs(&self, name: &str) -> TestResult<Vec<Value>> {
+        Ok(sqlx::query_scalar(
+            r#"DELETE FROM "ou_jobs" WHERE "payload"->>'jobName' = $1 RETURNING "payload"->'data'"#,
+        )
+        .bind(name)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The stores the jobs queued so far collect; none of the jobs any more.
+    pub async fn take_collections(&self) -> TestResult<Vec<String>> {
+        Ok(self
+            .take_jobs("DataObservability:CollectStore")
+            .await?
+            .iter()
+            .filter_map(|data| data["dataStoreId"].as_str())
+            .map(str::to_string)
+            .collect())
+    }
+}
+
+/// A refusal thrown to Node's error handler.
+pub fn refused(why: &str) -> Value {
+    json!({ "error": why })
+}

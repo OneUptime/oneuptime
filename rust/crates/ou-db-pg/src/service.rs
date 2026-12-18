@@ -8008,6 +8008,44 @@ impl PgService {
         self.emit_realtime(table, op, record_id, tenant_id).await;
     }
 
+    /// Node's `updateColumnsByIdWithoutHooks`: OneUptime's own write of a record's columns, made
+    /// round the table's hooks and told to no audit log, workflow or open page. Text longer than
+    /// its column is refused by the database; a secret column is kept encrypted, as by any other
+    /// write. Returns whether the record was there to write.
+    pub async fn update_columns_by_id_without_hooks(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        data: PgRow,
+    ) -> Result<bool, DbError> {
+        let mut props = InteractionProps::root();
+        props.ignore_hooks = true;
+        let checked =
+            self.config
+                .rbac
+                .check_update_permission(table, &id_query(id), &data, &props)?;
+        let mut patch = checked.data;
+        self.protect_write_columns(table, &mut patch, true)?;
+        normalize_bytea_for_wire(table, &mut patch);
+        let compiled = compile_update(table, &checked.branches, &patch, &props)?;
+        self.config
+            .replica_router
+            .mark_write(&props, table.table_name);
+        let written = self
+            .executor
+            .update(&UpdateExecRequest {
+                table,
+                compiled,
+                branches: checked.branches,
+                patch,
+                m2m_replacements: Default::default(),
+                list_changes: None,
+                props,
+            })
+            .await?;
+        Ok(written > 0)
+    }
+
     /// Tells the audit log of a write made round a table's hooks - labels a rule added to a
     /// record, a page's own change of one (Node's `AuditLogService.recordUpdate` and
     /// `recordDelete`, which such a write calls itself) - as a write of the record by `props`.
