@@ -1,0 +1,668 @@
+//! Runs ONE program as an argv, never through a shell, in the sandbox every resource AI executor
+//! that spawns a CLI shares (Node's `SpawnSandbox`):
+//! - a CLOSED environment: exactly what the caller builds for this one command, nothing inherited
+//!   from the agent - not its ingestion key, not its API tokens or passwords, not its proxy
+//!   settings, not a stray `DOCKER_HOST` or `CEPH_ARGS`;
+//! - a private directory per command (0700, under a parent this process owns and nobody else can
+//!   read), for HOME, the working directory and whatever the tool needs (an empty
+//!   `DOCKER_CONFIG`, a govc session directory), removed when the command ends and swept at
+//!   start-up;
+//! - no stdin; stdout capped while it is read, at [`MAX_OUTPUT_BYTES`]; only the tail of stderr
+//!   kept (the reason a tool failed is at the end), cut at a line boundary so no secret loses the
+//!   name the redactor finds it by; U+0000 replaced;
+//! - SIGKILL to the whole process group when the time budget runs out, so a tool that forked
+//!   (nsenter does) cannot hold the job open, and what it printed until then is kept.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::process::Command;
+
+/// The most stdout bytes one command keeps (`MAX_RESOURCE_AGENT_OUTPUT_BYTES`).
+pub const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
+
+/// stderr carries a tool's reason for failing: it gets a budget of its own, its tail.
+pub const STDERR_MAX_BYTES: usize = 8 * 1024;
+
+/// Every command's private directory lives under this parent, so an agent that died
+/// mid-command can find and remove what its previous life left behind.
+pub const JOB_DIR_PARENT_NAME: &str = "oneuptime-resource-ai-agent";
+
+const JOB_DIR_PREFIX: &str = "job-";
+
+/// Inside each job directory: an empty HOME that is also the working directory.
+pub const JOB_HOME_DIR_NAME: &str = "home";
+
+/// After the kill, how long to wait for the process to close its pipes.
+pub const KILL_SETTLE: Duration = Duration::from_secs(2);
+
+/// A standard PATH for tools spawned without one of the caller's.
+pub const DEFAULT_SPAWN_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+/// What a NUL character becomes: a Postgres text column cannot hold it.
+pub const NUL_REPLACEMENT: char = '\u{FFFD}';
+
+/// `text` with every U+0000 replaced.
+pub fn replace_nul_characters(text: &str) -> String {
+    text.replace('\0', &NUL_REPLACEMENT.to_string())
+}
+
+/// The tail of a program's stderr, as the capture keeps it (`StderrTail`): at most twice
+/// `max_bytes` between trims, and after a trim the last `max_bytes` from the start of a LINE, so
+/// the end of a line is never kept without its start ("WORD=Sup3rS3cret" out of
+/// "DB_PASSWORD=Sup3rS3cret").
+#[derive(Debug, Clone)]
+pub struct StderrTail {
+    buffer: Vec<u8>,
+    max_bytes: usize,
+    skipping_partial_line: bool,
+    cut: bool,
+}
+
+impl StderrTail {
+    pub fn new(max_bytes: usize) -> Self {
+        Self {
+            buffer: Vec::new(),
+            max_bytes,
+            skipping_partial_line: false,
+            cut: false,
+        }
+    }
+
+    pub fn push(&mut self, chunk: &[u8]) {
+        let mut data = chunk;
+        if self.skipping_partial_line {
+            let Some(newline) = data.iter().position(|byte| *byte == b'\n') else {
+                return;
+            };
+            data = data.get(newline + 1..).unwrap_or_default();
+            self.skipping_partial_line = false;
+        }
+        self.buffer.extend_from_slice(data);
+        if self.buffer.len() <= self.max_bytes * 2 {
+            return;
+        }
+        self.cut = true;
+        let start = self.buffer.len() - self.max_bytes;
+        // The byte before the cut ends a line: the tail starts with a whole one.
+        if start > 0 && self.buffer.get(start - 1) == Some(&b'\n') {
+            self.buffer.drain(..start);
+            return;
+        }
+        match self
+            .buffer
+            .get(start..)
+            .and_then(|tail| tail.iter().position(|byte| *byte == b'\n'))
+        {
+            Some(offset) => {
+                self.buffer.drain(..start + offset + 1);
+            }
+            None => {
+                self.buffer.clear();
+                self.skipping_partial_line = true;
+            }
+        }
+    }
+
+    /// Whether anything was dropped.
+    pub fn is_truncated(&self) -> bool {
+        self.cut
+    }
+
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.buffer).into_owned()
+    }
+}
+
+/// One command's private directory.
+#[derive(Debug)]
+pub struct JobDir {
+    path: PathBuf,
+    home: PathBuf,
+}
+
+impl JobDir {
+    /// The job's private directory (0700).
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// `<path>/home`: empty and private; HOME and the working directory.
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
+    /// A private (0700) directory inside the job directory, by a plain name.
+    pub fn private_dir(&self, name: &str) -> io::Result<PathBuf> {
+        if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("\"{name}\" is not a plain file or directory name."),
+            ));
+        }
+        let target = self.path.join(name);
+        std::fs::create_dir(&target)?;
+        make_private(&target)?;
+        Ok(target)
+    }
+}
+
+impl Drop for JobDir {
+    fn drop(&mut self) {
+        // Best effort: the start-up sweep gets a second chance at it.
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+#[cfg(unix)]
+fn make_private(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(not(unix))]
+fn make_private(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// Where the job directories live.
+pub fn job_dir_parent() -> PathBuf {
+    std::env::temp_dir().join(JOB_DIR_PARENT_NAME)
+}
+
+/// The parent must be ours: a pre-existing directory owned by another user would let that user
+/// rename or replace entries under it.
+#[cfg(unix)]
+fn check_parent_is_ours(parent: &Path) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = std::fs::symlink_metadata(parent)?;
+    if !metadata.is_dir() {
+        return Err(io::Error::other(format!(
+            "{} exists but is not a directory (a symlink or file is in its place).",
+            parent.display()
+        )));
+    }
+    let uid = rustix::process::getuid().as_raw();
+    if metadata.uid() != uid {
+        return Err(io::Error::other(format!(
+            "{} is owned by another user (uid {}); refusing to use it.",
+            parent.display(),
+            metadata.uid()
+        )));
+    }
+    if metadata.mode() & 0o077 != 0 {
+        make_private(parent)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn check_parent_is_ours(parent: &Path) -> io::Result<()> {
+    if std::fs::symlink_metadata(parent)?.is_dir() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "{} exists but is not a directory.",
+            parent.display()
+        )))
+    }
+}
+
+/// A fresh private directory for one command, under a parent this process owns
+/// (`createJobDir`). Removed when the returned value is dropped.
+pub fn create_job_dir_in(parent: &Path) -> io::Result<JobDir> {
+    std::fs::create_dir_all(parent)?;
+    check_parent_is_ours(parent)?;
+    let mut attempts = 0u32;
+    let path = loop {
+        let candidate = parent.join(format!("{JOB_DIR_PREFIX}{:016x}", rand::random::<u64>()));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => break candidate,
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists && attempts < 16 => {
+                attempts += 1;
+            }
+            Err(err) => return Err(err),
+        }
+    };
+    let job = JobDir {
+        home: path.join(JOB_HOME_DIR_NAME),
+        path,
+    };
+    make_private(&job.path)?;
+    std::fs::create_dir(&job.home)?;
+    make_private(&job.home)?;
+    Ok(job)
+}
+
+/// Remove every job directory a previous life of the agent left behind (`sweepOrphanedJobDirs`).
+pub fn sweep_orphaned_job_dirs_in(parent: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(JOB_DIR_PREFIX))
+        })
+        .filter(|entry| std::fs::remove_dir_all(entry.path()).is_ok())
+        .count()
+}
+
+/// What one spawned program did, before any formatting (`SandboxCapture`).
+#[derive(Debug, Clone, Default)]
+pub struct SandboxCapture {
+    /// NUL-replaced, NOT redacted.
+    pub stdout: String,
+    pub stderr: String,
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
+    pub exit_code: Option<i32>,
+    /// The program ended on a signal (and not by our timeout).
+    pub signaled: bool,
+    /// The sandbox killed it when the time budget ran out.
+    pub timed_out: bool,
+    /// The program could not be started; `true` with it when it was not found.
+    pub spawn_error: Option<(bool, String)>,
+    /// The job directory could not be prepared; nothing was started.
+    pub setup_error: Option<String>,
+}
+
+/// One command to run (`SandboxCaptureRequest`).
+#[derive(Debug, Clone)]
+pub struct SandboxRequest {
+    /// A bare program name (looked up on the PATH the environment names) or an absolute path.
+    pub binary: String,
+    /// The arguments, exactly as they reach the program.
+    pub args: Vec<String>,
+    /// Directories made private inside the job directory before the program starts.
+    pub private_dirs: Vec<String>,
+    pub timeout: Duration,
+    pub max_output_bytes: usize,
+}
+
+/// What the environment of one command is built from: its job directory and the private
+/// directories made in it, by name.
+#[derive(Debug)]
+pub struct JobPaths<'a> {
+    pub job: &'a JobDir,
+    pub private_dirs: Vec<(String, PathBuf)>,
+}
+
+impl JobPaths<'_> {
+    /// A private directory made for this command, by the name it was asked under.
+    pub fn private_dir(&self, name: &str) -> Option<&Path> {
+        self.private_dirs
+            .iter()
+            .find(|(asked, _)| asked == name)
+            .map(|(_, path)| path.as_path())
+    }
+}
+
+async fn read_capped(mut pipe: impl AsyncRead + Unpin, max_bytes: usize) -> (Vec<u8>, bool) {
+    let mut kept = Vec::new();
+    let mut truncated = false;
+    let mut chunk = vec![0u8; 16 * 1024];
+    loop {
+        match pipe.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(read) => {
+                let data = chunk.get(..read).unwrap_or_default();
+                if kept.len() < max_bytes {
+                    kept.extend_from_slice(data);
+                } else {
+                    truncated = true;
+                }
+            }
+        }
+    }
+    (kept, truncated)
+}
+
+async fn read_tail(mut pipe: impl AsyncRead + Unpin) -> StderrTail {
+    let mut tail = StderrTail::new(STDERR_MAX_BYTES);
+    let mut chunk = vec![0u8; 16 * 1024];
+    loop {
+        match pipe.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(read) => tail.push(chunk.get(..read).unwrap_or_default()),
+        }
+    }
+    tail
+}
+
+/// Kill the program and anything it forked: its whole process group.
+fn kill_group(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id().and_then(|id| i32::try_from(id).ok()) {
+        if let Some(group) = rustix::process::Pid::from_raw(pid) {
+            if rustix::process::kill_process_group(group, rustix::process::Signal::KILL).is_ok() {
+                return;
+            }
+        }
+    }
+    let _ = child.start_kill();
+}
+
+/// Spawn the program in a fresh job directory under `parent` with exactly the environment
+/// `build_env` returns, and collect what it did, unformatted and unredacted (`capture`). Never
+/// fails: whatever goes wrong is in the capture. The job directory is removed before it returns.
+pub async fn capture_in(
+    parent: &Path,
+    request: &SandboxRequest,
+    build_env: impl FnOnce(&JobPaths<'_>) -> Vec<(String, String)>,
+) -> SandboxCapture {
+    let job = match create_job_dir_in(parent) {
+        Ok(job) => job,
+        Err(err) => {
+            return SandboxCapture {
+                setup_error: Some(err.to_string()),
+                ..SandboxCapture::default()
+            }
+        }
+    };
+    let mut private_dirs = Vec::new();
+    for name in &request.private_dirs {
+        match job.private_dir(name) {
+            Ok(path) => private_dirs.push((name.clone(), path)),
+            Err(err) => {
+                return SandboxCapture {
+                    setup_error: Some(err.to_string()),
+                    ..SandboxCapture::default()
+                }
+            }
+        }
+    }
+    let paths = JobPaths {
+        job: &job,
+        private_dirs,
+    };
+    // Closed: the names a caller built, nothing of the agent's own environment.
+    let env: Vec<(String, String)> = build_env(&paths)
+        .into_iter()
+        .filter(|(name, _)| !name.is_empty() && !name.contains('='))
+        .collect();
+
+    let mut command = Command::new(&request.binary);
+    command
+        .args(&request.args)
+        .env_clear()
+        .envs(env)
+        .current_dir(job.home())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    // Its own process group, so the kill reaches whatever it forked.
+    #[cfg(unix)]
+    command.process_group(0);
+
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            return SandboxCapture {
+                spawn_error: Some((err.kind() == io::ErrorKind::NotFound, err.to_string())),
+                ..SandboxCapture::default()
+            }
+        }
+    };
+    let stdout_reader = child
+        .stdout
+        .take()
+        .map(|pipe| tokio::spawn(read_capped(pipe, request.max_output_bytes)));
+    let stderr_reader = child
+        .stderr
+        .take()
+        .map(|pipe| tokio::spawn(read_tail(pipe)));
+
+    let mut timed_out = false;
+    let status =
+        match tokio::time::timeout(request.timeout.max(Duration::from_millis(1)), child.wait())
+            .await
+        {
+            Ok(status) => status.ok(),
+            Err(_) => {
+                timed_out = true;
+                kill_group(&mut child);
+                tokio::time::timeout(KILL_SETTLE, child.wait())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+            }
+        };
+
+    // Whatever still holds the pipes, the result does not wait for it past the settle time.
+    let (stdout, stdout_truncated) = match stdout_reader {
+        Some(reader) => match tokio::time::timeout(KILL_SETTLE, reader).await {
+            Ok(Ok(read)) => read,
+            _ => (Vec::new(), false),
+        },
+        None => (Vec::new(), false),
+    };
+    let stderr_tail = match stderr_reader {
+        Some(reader) => match tokio::time::timeout(KILL_SETTLE, reader).await {
+            Ok(Ok(tail)) => tail,
+            _ => StderrTail::new(STDERR_MAX_BYTES),
+        },
+        None => StderrTail::new(STDERR_MAX_BYTES),
+    };
+    let exit_code = status.and_then(|status| status.code());
+    SandboxCapture {
+        stdout: replace_nul_characters(&String::from_utf8_lossy(&stdout)),
+        stderr: replace_nul_characters(&stderr_tail.text()),
+        stdout_truncated,
+        stderr_truncated: stderr_tail.is_truncated(),
+        exit_code,
+        signaled: !timed_out && status.is_some() && exit_code.is_none(),
+        timed_out,
+        spawn_error: None,
+        setup_error: None,
+    }
+}
+
+/// [`capture_in`] under the agent's own parent directory.
+pub async fn capture(
+    request: &SandboxRequest,
+    build_env: impl FnOnce(&JobPaths<'_>) -> Vec<(String, String)>,
+) -> SandboxCapture {
+    capture_in(&job_dir_parent(), request, build_env).await
+}
+
+/// A tool's reason for a failure: the last non-empty stderr line, capped (`lastStderrLine`).
+pub fn last_stderr_line(stderr: &str) -> String {
+    let last = stderr
+        .split('\n')
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .unwrap_or_default();
+    if last.chars().count() > 500 {
+        format!("{}...", last.chars().take(500).collect::<String>())
+    } else {
+        last.to_string()
+    }
+}
+
+/// A kill on timeout (`describeKill`).
+pub fn describe_kill(timeout: Duration, produced_output: bool, program: &str) -> String {
+    let killed = format!("Killed (timeout {}ms)", timeout.as_millis());
+    if produced_output {
+        return killed;
+    }
+    format!("{killed}: {program} produced no output at all, so the resource is probably unreachable from this agent (check the address, the network between them, and that the service is up).")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn the_stderr_tail_keeps_whole_lines_only() {
+        let mut tail = StderrTail::new(16);
+        tail.push(b"first line that is long\nDB_PASSWORD=Sup3rS3cret\nend\n");
+        assert!(tail.is_truncated());
+        assert!(!tail.text().contains("WORD=Sup3r"), "{}", tail.text());
+        let mut endless = StderrTail::new(8);
+        endless.push(&[b'x'; 40]);
+        assert_eq!(endless.text(), "");
+        endless.push(b"xxxx\nreason\n");
+        assert_eq!(endless.text(), "reason\n");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_sees_only_the_environment_built_for_it() -> TestResult {
+        let parent = tempfile::tempdir()?;
+        let request = SandboxRequest {
+            binary: "/usr/bin/env".to_string(),
+            args: Vec::new(),
+            private_dirs: vec!["docker-config".to_string()],
+            timeout: Duration::from_secs(10),
+            max_output_bytes: MAX_OUTPUT_BYTES,
+        };
+        let captured = capture_in(parent.path(), &request, |paths| {
+            vec![
+                ("PATH".to_string(), DEFAULT_SPAWN_PATH.to_string()),
+                ("HOME".to_string(), paths.job.home().display().to_string()),
+                (
+                    "DOCKER_CONFIG".to_string(),
+                    paths
+                        .private_dir("docker-config")
+                        .map(|dir| dir.display().to_string())
+                        .unwrap_or_default(),
+                ),
+            ]
+        })
+        .await;
+        assert_eq!(captured.exit_code, Some(0), "{captured:?}");
+        let mut names: Vec<&str> = captured
+            .stdout
+            .lines()
+            .filter_map(|line| line.split('=').next())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            vec!["DOCKER_CONFIG", "HOME", "PATH"],
+            "{}",
+            captured.stdout
+        );
+        assert!(captured.stdout.contains(JOB_HOME_DIR_NAME));
+        // The job directory is gone once the command ends.
+        assert_eq!(std::fs::read_dir(parent.path())?.count(), 0);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_that_runs_too_long_is_killed_with_what_it_forked() -> TestResult {
+        let parent = tempfile::tempdir()?;
+        let request = SandboxRequest {
+            binary: "/bin/sh".to_string(),
+            args: vec![
+                "-c".to_string(),
+                "echo started; sleep 30 & sleep 30; echo never".to_string(),
+            ],
+            private_dirs: Vec::new(),
+            timeout: Duration::from_millis(300),
+            max_output_bytes: MAX_OUTPUT_BYTES,
+        };
+        let started = std::time::Instant::now();
+        let captured = capture_in(parent.path(), &request, |_| {
+            vec![("PATH".to_string(), DEFAULT_SPAWN_PATH.to_string())]
+        })
+        .await;
+        assert!(captured.timed_out);
+        // The forked sleep holds no pipe open past the kill.
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(captured.stdout.trim(), "started");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdout_is_capped_while_it_is_read() -> TestResult {
+        let parent = tempfile::tempdir()?;
+        let request = SandboxRequest {
+            binary: "/bin/sh".to_string(),
+            args: vec![
+                "-c".to_string(),
+                "head -c 300000 /dev/zero | tr '\\0' 'a'".to_string(),
+            ],
+            private_dirs: Vec::new(),
+            timeout: Duration::from_secs(10),
+            max_output_bytes: 1024,
+        };
+        let captured = capture_in(parent.path(), &request, |_| {
+            vec![("PATH".to_string(), DEFAULT_SPAWN_PATH.to_string())]
+        })
+        .await;
+        assert!(captured.stdout_truncated);
+        assert!(captured.stdout.len() < 300_000);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_parent_owned_by_someone_else_or_a_missing_binary_is_reported() -> TestResult {
+        let parent = tempfile::tempdir()?;
+        let missing = capture_in(
+            parent.path(),
+            &SandboxRequest {
+                binary: "/nonexistent/tool".to_string(),
+                args: Vec::new(),
+                private_dirs: Vec::new(),
+                timeout: Duration::from_secs(1),
+                max_output_bytes: 1024,
+            },
+            |_| Vec::new(),
+        )
+        .await;
+        assert!(missing
+            .spawn_error
+            .as_ref()
+            .is_some_and(|(not_found, _)| *not_found));
+
+        // A symlink where the parent should be is never followed.
+        let place = tempfile::tempdir()?;
+        let link = place.path().join("parent");
+        std::os::unix::fs::symlink(parent.path(), &link)?;
+        let refused = capture_in(
+            &link,
+            &SandboxRequest {
+                binary: "/bin/true".to_string(),
+                args: Vec::new(),
+                private_dirs: Vec::new(),
+                timeout: Duration::from_secs(1),
+                max_output_bytes: 1024,
+            },
+            |_| Vec::new(),
+        )
+        .await;
+        assert!(refused.setup_error.is_some(), "{refused:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_failure_is_told_by_its_last_line_and_a_kill_by_its_silence() {
+        assert_eq!(
+            last_stderr_line("warning\n\nError: no such container\n  \n"),
+            "Error: no such container"
+        );
+        assert_eq!(
+            describe_kill(Duration::from_millis(500), true, "docker"),
+            "Killed (timeout 500ms)"
+        );
+        assert!(describe_kill(Duration::from_millis(500), false, "govc")
+            .contains("govc produced no output at all"));
+    }
+}

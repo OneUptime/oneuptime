@@ -10,6 +10,10 @@
 //! - Apple MetricKit diagnostic `event.name` stamping
 //! - GenAI message attribute preservation for scrubbing
 
+use crate::inventory::openstack::notifications::{
+    attribute as event_attribute, read_notification, LineContext, OpenStackEvent,
+    EVENT_HOST_ATTRIBUTE, EVENT_SERVICE_ATTRIBUTE, NOTIFICATION_LOGGER_PREFIX,
+};
 use crate::otlp_codec::{AnyValue, KeyValue, LogItemV3};
 use crate::pipelines::log_severity_number_from_text;
 use chrono::{DateTime, NaiveDateTime, Utc};
@@ -1361,27 +1365,64 @@ fn redact_secret_kv_pairs(text: &str) -> String {
     out
 }
 
-/// Parses and stamps an OpenStack service log record (`oslo.log` text or JSON),
-/// extracting attributes, severity, and timestamp and ALWAYS scrubbing secrets.
-pub fn stamp_openstack_log(row: &mut LogItemV3, has_record_time: bool) -> bool {
+/// Parses and stamps an OpenStack service log record (`oslo.log` text or JSON, or a
+/// notification), extracting attributes, severity, and timestamp and ALWAYS scrubbing
+/// secrets. Returns the event the record holds when it is a notification, as Node's
+/// `stampOpenStackLogRecord` did (`OpenStackNotifications.readOpenStackNotification`).
+pub fn stamp_openstack_log(row: &mut LogItemV3, has_record_time: bool) -> Option<OpenStackEvent> {
     let raw_body = row.body.clone().unwrap_or_default();
     let stripped = strip_ansi_codes(&raw_body);
     let scrubbed = scrub_openstack_secrets(&stripped);
     row.body = Some(scrubbed.clone());
+    let record_service = row.attributes.get(EVENT_SERVICE_ATTRIBUTE).cloned();
 
     let trimmed = scrubbed.trim();
     let mut extracted_level: Option<String> = None;
     let mut extracted_time: Option<DateTime<Utc>> = None;
+    let mut line_hostname = String::new();
+    // The notification the record holds, its secret fields taken out.
+    let mut notification: Option<Value> = None;
 
-    if trimmed.starts_with('{') && trimmed.ends_with('}') {
+    if let Some(parsed) = read_notification_json(&stripped) {
+        // A notification or an instance action sent as JSON on its own: read as it was
+        // written, and its secrets taken out field by field.
+        let cleaned = remove_openstack_secret_fields(&parsed, 0);
+        row.body = Some(cleaned.to_string());
+        row.attributes.insert(
+            "openstack.log.format".to_string(),
+            "notification".to_string(),
+        );
+        notification = Some(cleaned);
+    } else if trimmed.starts_with('{') && trimmed.ends_with('}') {
         if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(trimmed) {
             row.attributes
                 .insert("openstack.log.format".to_string(), "oslo-json".to_string());
             if let Some(lvl) = obj.get("levelname").and_then(Value::as_str) {
                 extracted_level = Some(lvl.trim().to_ascii_uppercase());
             }
+            if let Some(hostname) = obj.get("hostname").and_then(Value::as_str) {
+                line_hostname = hostname.trim().to_string();
+            }
             if let Some(name) = obj.get("name").and_then(Value::as_str) {
                 stamp_openstack_logger(&mut row.attributes, name);
+                if name.trim().starts_with(NOTIFICATION_LOGGER_PREFIX) {
+                    // The message as it was written, for the notification to be read from.
+                    let written = serde_json::from_str::<Value>(stripped.trim())
+                        .ok()
+                        .and_then(|value| value.get("message")?.as_str().map(str::to_string));
+                    let message = written
+                        .or_else(|| {
+                            obj.get("message")
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                        })
+                        .unwrap_or_default();
+                    if let Some(read) = read_notification_message(&message) {
+                        // oslo.log's JSON formatter has no line around its message to keep.
+                        row.body = Some(format!("{}{}", read.text, read.rest));
+                        notification = Some(read.parsed);
+                    }
+                }
             }
             if let Some(ctx) = obj.get("context").and_then(Value::as_object) {
                 for (k, attr) in [
@@ -1427,7 +1468,16 @@ pub fn stamp_openstack_log(row: &mut LogItemV3, has_record_time: bool) -> bool {
                     .insert("openstack.log.format".to_string(), "oslo".to_string());
                 cursor += 1;
                 if cursor < tokens.len() && !tokens[cursor].starts_with('[') {
-                    stamp_openstack_logger(&mut row.attributes, tokens[cursor]);
+                    let logger = tokens[cursor];
+                    stamp_openstack_logger(&mut row.attributes, logger);
+                    if logger.starts_with(NOTIFICATION_LOGGER_PREFIX) {
+                        if let Some((parsed, body)) =
+                            read_notification_in_line(&stripped, &scrubbed, logger)
+                        {
+                            row.body = Some(body);
+                            notification = Some(parsed);
+                        }
+                    }
                 }
             }
         }
@@ -1480,6 +1530,41 @@ pub fn stamp_openstack_log(row: &mut LogItemV3, has_record_time: bool) -> bool {
         }
     }
 
+    let event = notification.as_ref().and_then(|message| {
+        let attribute = |key: &str| row.attributes.get(key).map(String::as_str).unwrap_or("");
+        read_notification(
+            message,
+            &LineContext {
+                instance_id: attribute("openstack.instance_id"),
+                request_id: attribute("openstack.request_id"),
+                user_id: attribute("openstack.user_id"),
+                project_id: attribute("openstack.project_id"),
+                line_time: extracted_time,
+            },
+        )
+    });
+    stamp_openstack_record_service_and_host(
+        row,
+        record_service.as_deref(),
+        &line_hostname,
+        event.as_ref(),
+    );
+    if let Some(event) = event.as_ref() {
+        stamp_openstack_event(row, event);
+        // A notification that says no level of its own is as severe as its priority.
+        if extracted_level.is_none() {
+            if let Some(number) = openstack_severity_of_level(&event.priority) {
+                let (canonical, final_num) = crate::otlp_codec::normalize_severity_text("", number);
+                row.severity_number = final_num;
+                row.severity_text = canonical;
+            }
+        }
+        // When it happened, in the notification's own words, before the line's.
+        if event.time.is_some() {
+            extracted_time = event.time;
+        }
+    }
+
     // Request root ID fallback
     if !row.attributes.contains_key("openstack.request_root_id") {
         if let Some(root) = row
@@ -1494,7 +1579,7 @@ pub fn stamp_openstack_log(row: &mut LogItemV3, has_record_time: bool) -> bool {
     }
 
     // Known failure signals for OpenStackLogAlertTemplates
-    let lower_body = scrubbed.to_ascii_lowercase();
+    let lower_body = row.body.as_deref().unwrap_or("").to_ascii_lowercase();
     if lower_body.contains("no valid host was found") {
         row.attributes.insert(
             "openstack.log.signal".to_string(),
@@ -1544,7 +1629,345 @@ pub fn stamp_openstack_log(row: &mut LogItemV3, has_record_time: bool) -> bool {
             }
         }
     }
-    true
+    event
+}
+
+/// `SEVERITY_BY_LEVEL`: the severity number of an oslo.log level or a notification's
+/// priority.
+fn openstack_severity_of_level(level: &str) -> Option<i32> {
+    match level.to_uppercase().as_str() {
+        "TRACE" => Some(1),
+        "DEBUG" => Some(5),
+        "INFO" | "AUDIT" => Some(9),
+        "WARNING" => Some(13),
+        "ERROR" => Some(17),
+        "CRITICAL" | "FATAL" => Some(21),
+        _ => None,
+    }
+}
+
+/// The attributes Node bounded to 255 characters (`cut` in `OpenStackLogs.ts`).
+const MAX_OPENSTACK_ATTRIBUTE_LENGTH: usize = 255;
+
+fn set_openstack_attribute(row: &mut LogItemV3, key: &str, value: &str) {
+    if !value.is_empty() {
+        let cut: String = value.chars().take(MAX_OPENSTACK_ATTRIBUTE_LENGTH).collect();
+        row.attributes.insert(key.to_string(), cut);
+    }
+}
+
+/// The record's service and host, as Node's `stampOpenStackLogRecord` said them: the
+/// service the record came with, else the one that sent its notification; the host the
+/// record's resource names, else its line's, else its notification's, by its short name.
+fn stamp_openstack_record_service_and_host(
+    row: &mut LogItemV3,
+    record_service: Option<&str>,
+    line_hostname: &str,
+    event: Option<&OpenStackEvent>,
+) {
+    if let Some(event) = event {
+        let service = record_service.filter(|service| !service.is_empty());
+        if service.is_none() && !event.publisher_service.is_empty() {
+            set_openstack_attribute(row, EVENT_SERVICE_ATTRIBUTE, &event.publisher_service);
+        }
+    }
+    let record_host = [
+        "journald.hostname",
+        "resource.openstack.node.name",
+        "resource.k8s.node.name",
+        "resource.host.name",
+        "host.name",
+    ]
+    .iter()
+    .find_map(|key| {
+        row.attributes
+            .get(*key)
+            .filter(|host| !host.is_empty())
+            .cloned()
+    });
+    let host = record_host
+        .or_else(|| (!line_hostname.is_empty()).then(|| line_hostname.to_string()))
+        .or_else(|| event.map(|event| event.host.clone()))
+        .unwrap_or_default();
+    let host = crate::inventory::openstack::short_host_name(&host).to_string();
+    set_openstack_attribute(row, EVENT_HOST_ATTRIBUTE, &host);
+}
+
+/// What a notification says happened, as the attributes its record is stored with: what
+/// the drop filters, the log alerts and a part's Feed tab read.
+fn stamp_openstack_event(row: &mut LogItemV3, event: &OpenStackEvent) {
+    for (key, value) in [
+        ("openstack.request_id", &event.request_id),
+        ("openstack.user_id", &event.user_id),
+        ("openstack.project_id", &event.project_id),
+        ("openstack.instance_id", &event.instance_id),
+    ] {
+        if !row.attributes.contains_key(key) {
+            set_openstack_attribute(row, key, value);
+        }
+    }
+    set_openstack_attribute(row, event_attribute::TYPE, &event.event_type);
+    set_openstack_attribute(row, event_attribute::PRIORITY, &event.priority);
+    row.attributes.insert(
+        event_attribute::OUTCOME.to_string(),
+        event.outcome.as_str().to_string(),
+    );
+    row.attributes.insert(
+        event_attribute::IMPORTANCE.to_string(),
+        event.importance.as_str().to_string(),
+    );
+    set_openstack_attribute(row, event_attribute::PUBLISHER, &event.publisher);
+    set_openstack_attribute(row, event_attribute::MESSAGE_ID, &event.message_id);
+    if !event.reason.is_empty() {
+        row.attributes
+            .insert(event_attribute::REASON.to_string(), event.reason.clone());
+    }
+    set_openstack_attribute(row, event_attribute::EXCEPTION, &event.exception);
+    if let Some(failure) = event.failure {
+        row.attributes.insert(
+            event_attribute::FAILURE.to_string(),
+            failure.as_str().to_string(),
+        );
+    }
+    if let Some(part) = event.part.as_ref() {
+        row.attributes.insert(
+            event_attribute::PART_KIND.to_string(),
+            part.kind.to_string(),
+        );
+        set_openstack_attribute(row, event_attribute::PART_ID, &part.id);
+        set_openstack_attribute(row, event_attribute::PART_NAME, &part.name);
+    }
+}
+
+/// A notification sent as JSON on its own (`readJson` of a body whose first character is
+/// `{`, holding an `event_type`). A body longer than Node kept is not read.
+fn read_notification_json(written: &str) -> Option<Value> {
+    if !written.starts_with('{') || written.len() > MAX_OPENSTACK_LOG_BODY_LENGTH {
+        return None;
+    }
+    let parsed: Value = serde_json::from_str(written).ok()?;
+    parsed
+        .get("event_type")
+        .is_some_and(Value::is_string)
+        .then_some(parsed)
+}
+
+/// `findJsonObjectEnd`: where the JSON object that opens at `start` closes, by its braces
+/// and strings. What follows it can hold braces of its own.
+pub fn find_json_object_end(text: &str, start: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut depth: i64 = 0;
+    let mut in_string = false;
+    let mut index = start;
+    while index < bytes.len() {
+        let code = bytes[index];
+        if in_string {
+            if code == b'\\' {
+                index += 1;
+            } else if code == b'"' {
+                in_string = false;
+            }
+        } else if code == b'"' {
+            in_string = true;
+        } else if code == b'{' {
+            depth += 1;
+        } else if code == b'}' {
+            depth -= 1;
+            if depth == 0 {
+                return Some(index);
+            }
+        }
+        index += 1;
+    }
+    None
+}
+
+/// A notification read from the JSON in a line's message (`readNotificationMessage`): its
+/// fields with what must never be stored taken out, the JSON written from what is left,
+/// and what followed it with its secrets gone.
+struct NotificationMessage {
+    parsed: Value,
+    text: String,
+    rest: String,
+}
+
+fn read_notification_message(message: &str) -> Option<NotificationMessage> {
+    let start = message.find('{')?;
+    let end = find_json_object_end(message, start)?;
+    let parsed: Value = serde_json::from_str(message.get(start..=end)?).ok()?;
+    if !parsed.is_object() {
+        return None;
+    }
+    let cleaned = remove_openstack_secret_fields(&parsed, 0);
+    Some(NotificationMessage {
+        text: cleaned.to_string(),
+        rest: scrub_openstack_secrets(message.get(end + 1..).unwrap_or("")),
+        parsed: cleaned,
+    })
+}
+
+/// A notification in an oslo.log line, whose logger is `oslo.messaging.notification.*`:
+/// read from the line as it was written, and the line kept as it came with the JSON
+/// replaced by what may be stored.
+fn read_notification_in_line(
+    written: &str,
+    scrubbed: &str,
+    logger: &str,
+) -> Option<(Value, String)> {
+    let after_logger = written.find(logger)? + logger.len();
+    let read = read_notification_message(written.get(after_logger..)?)?;
+    let scrubbed_after_logger = scrubbed.find(logger)? + logger.len();
+    let scrubbed_start =
+        scrubbed_after_logger + scrubbed.get(scrubbed_after_logger..)?.find('{')?;
+    let body = format!(
+        "{}{}{}",
+        scrubbed.get(..scrubbed_start)?,
+        read.text,
+        read.rest
+    );
+    Some((read.parsed, body))
+}
+
+/// The keys a notification's fields are dropped under, whatever they hold
+/// (`REMOVED_KEYS` of `OpenStackLogScrub.ts`).
+const REMOVED_OPENSTACK_FIELD_KEYS: &[&str] = &[
+    "attachments",
+    "credential",
+    "credentials",
+    "auth_token",
+    "token",
+    "password",
+    "adminpass",
+    "admin_pass",
+    "admin_password",
+    "secret",
+    "blob",
+    "user_data",
+    "requestpayload",
+    "responsepayload",
+    "reqpayload",
+    "respayload",
+    "request_payload",
+    "response_payload",
+    "request_body",
+    "response_body",
+];
+
+/// The words a field's value is secret under (`KEY_WORD_GROUPS` of `OpenStackLogScrub.ts`).
+const OPENSTACK_SECRET_FIELD_WORDS: &[&str] = &[
+    "password",
+    "password_hash",
+    "passwd",
+    "passphrase",
+    "adminpass",
+    "admin_pass",
+    "new_pass",
+    "pwd",
+    "pswd",
+    "secret",
+    "secret_key",
+    "secret_uuid",
+    "access_key",
+    "private_key",
+    "api_key",
+    "api-key",
+    "apikey",
+    "auth_key",
+    "auth-key",
+    "encrypted_key",
+    "encryption_key",
+    "fernetkey",
+    "fernet_key",
+    "sslkey",
+    "ssl_key",
+    "temp_url_key",
+    "temp-url-key",
+    "temp_url_sig",
+    "signature",
+    "token",
+    "token_id",
+    "authorization",
+    "credential",
+    "credentials",
+    "credential_blob",
+    "blob",
+    "configdrive",
+    "cookie",
+];
+
+const MAX_CLEANED_DEPTH: usize = 32;
+const MAX_FIELD_NAME_LENGTH: usize = 128;
+
+/// `isSecretFieldName`: a field's name ends with one of the words, digits aside, as
+/// `admin_password` does and `password_expires_at` does not.
+fn is_secret_field_name(lower_name: &str) -> bool {
+    if lower_name.encode_utf16().count() > MAX_FIELD_NAME_LENGTH {
+        return false;
+    }
+    OPENSTACK_SECRET_FIELD_WORDS.iter().any(|word| {
+        let Some(at) = lower_name.rfind(word) else {
+            return false;
+        };
+        let rest = &lower_name[at + word.len()..];
+        rest.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
+/// `removeOpenStackSecretFields`: a notification's or an audit event's fields with what
+/// must never be stored taken out, by key, and every text left scrubbed on its own. Depth
+/// is bounded because a value anyone can write decides it.
+pub fn remove_openstack_secret_fields(value: &Value, depth: usize) -> Value {
+    match value {
+        Value::Array(items) => {
+            if depth >= MAX_CLEANED_DEPTH {
+                return Value::Array(Vec::new());
+            }
+            Value::Array(
+                items
+                    .iter()
+                    .map(|item| remove_openstack_secret_fields(item, depth + 1))
+                    .collect(),
+            )
+        }
+        Value::Object(fields) => {
+            if depth >= MAX_CLEANED_DEPTH {
+                return Value::Object(Map::new());
+            }
+            let mut cleaned = Map::new();
+            for (key, field) in fields {
+                let lower = key.to_lowercase();
+                if REMOVED_OPENSTACK_FIELD_KEYS.contains(&lower.as_str())
+                    || lower.starts_with("_context_")
+                    || lower == "__proto__"
+                {
+                    continue;
+                }
+                if let Value::String(text) = field {
+                    let is_only_stars = text.bytes().all(|byte| byte == b'*');
+                    if is_secret_field_name(&lower)
+                        && !is_only_stars
+                        && !matches!(
+                            crate::pipelines::trim_js(text).to_lowercase().as_str(),
+                            "none" | "null" | "true" | "false" | ""
+                        )
+                    {
+                        cleaned.insert(
+                            key.clone(),
+                            Value::String(OPENSTACK_SCRUBBED_VALUE.to_string()),
+                        );
+                        continue;
+                    }
+                }
+                cleaned.insert(
+                    key.clone(),
+                    remove_openstack_secret_fields(field, depth + 1),
+                );
+            }
+            Value::Object(cleaned)
+        }
+        Value::String(text) => Value::String(scrub_openstack_secrets(text)),
+        other => other.clone(),
+    }
 }
 
 fn stamp_openstack_logger(attrs: &mut BTreeMap<String, String>, logger: &str) {
@@ -1615,7 +2038,11 @@ pub fn stamp_metrickit_diagnostic_event_name(attributes: &mut BTreeMap<String, S
 /// Runs all special log parsers (MetricKit, Kubernetes object trim, Kubernetes Event,
 /// OpenShift status, Proxmox notifications, OpenStack log parsing + secret scrub)
 /// on `row` BEFORE drop filters and pipelines, syncing `row.attribute_keys` if changed.
-pub fn apply_special_log_parsers(row: &mut LogItemV3, has_record_time: bool) {
+/// Returns what an OpenStack notification in the record says happened.
+pub fn apply_special_log_parsers(
+    row: &mut LogItemV3,
+    has_record_time: bool,
+) -> Option<OpenStackEvent> {
     let mut dirty = stamp_metrickit_diagnostic_event_name(&mut row.attributes);
 
     if is_kubernetes_object_log_record(&row.attributes) {
@@ -1641,13 +2068,16 @@ pub fn apply_special_log_parsers(row: &mut LogItemV3, has_record_time: bool) {
         dirty = true;
     }
 
-    if is_openstack_log_record(&row.attributes) && stamp_openstack_log(row, has_record_time) {
+    let mut openstack_event = None;
+    if is_openstack_log_record(&row.attributes) {
+        openstack_event = stamp_openstack_log(row, has_record_time);
         dirty = true;
     }
 
     if dirty {
         row.attribute_keys = row.attributes.keys().cloned().collect();
     }
+    openstack_event
 }
 
 #[cfg(test)]
