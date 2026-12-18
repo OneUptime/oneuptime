@@ -65,13 +65,33 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
 use std::fmt::Display;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use uuid::Uuid;
 
 /// Runs the project's privacy rules on a record just created (`apply_privacy_rules`): when one
 /// matches, the record is private in the database and in `created`, and its feed says which rule
-/// made it so. A failure is logged and the create goes on, as Node's did.
-pub(crate) async fn apply_privacy_rules_on_create(
+/// made it so. A failure is logged and the create goes on, as Node's did. Its work is a future of
+/// its own on the heap: a create that creates more (an alert's rule declaring an incident, which
+/// starts an episode) runs it at every level, and none of them keeps it in its own frame.
+pub(crate) fn apply_privacy_rules_on_create<'a>(
+    ctx: HookContext<'a>,
+    pool: Option<&'a PgPool>,
+    (feed_kind, rule_kind): (FeedRecordKind, RuleRecordKind),
+    created: &'a mut PgRow,
+    props: &'a InteractionProps,
+) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+    Box::pin(apply_privacy_rules_on_create_now(
+        ctx,
+        pool,
+        (feed_kind, rule_kind),
+        created,
+        props,
+    ))
+}
+
+async fn apply_privacy_rules_on_create_now(
     ctx: HookContext<'_>,
     pool: Option<&PgPool>,
     (feed_kind, rule_kind): (FeedRecordKind, RuleRecordKind),
