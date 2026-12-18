@@ -50,6 +50,31 @@ where <verdict> is exactly one of: code-fault, user-error, expected-denial, infr
 - infrastructure: an environmental condition (network timeout, connection reset, resource exhaustion, dependency outage) rather than a logic defect.
 - unknown: the evidence does not support a confident verdict.";
 
+/// What the triage of a service whose exceptions carry no stack trace is told it is
+/// (`EXCEPTION_STACK_TRACE_TRIAGE_FRAMING`).
+const EXCEPTION_STACK_TRACE_FRAMING: &str = "IMPORTANT — this is OBSERVABILITY TRIAGE, not an incident investigation: NO incident or alert exists and nobody has been paged. A deterministic sensor (no AI involved) read this service's exceptions and found that it records them without a stack trace, so nobody can tell which of its code raised them. Your job:
+- Establish how the service raises and records its exceptions: read its code with the code tools when a repository holds it, and its exceptions with the exception tools.
+- Say why they carry no stack trace: errors raised as strings or plain objects, errors created without a stack (as Go's are unless wrapped), or exceptions recorded by message rather than with the error itself.
+- Recommend exactly ONE change that makes the next exception carry its stack trace, naming the file it goes in.
+Cite the evidence for every factual claim. If the telemetry and the code cannot support a conclusion, say so plainly. Do not refer to \"the incident\" — there is none.
+
+CLASSIFICATION — you MUST end your analysis with one line in EXACTLY this format, on its own line, with nothing after it:
+Classification: <verdict>
+where <verdict> is exactly one of: code-fault, user-error, expected-denial, infrastructure, unknown.
+- code-fault: the code raises or records its exceptions in a way a code change should fix.
+- infrastructure: the stack traces are lost outside this code (an agent, a collector, a log shipper or the SDK's configuration) and the change belongs there.
+- unknown: the evidence does not support a confident verdict.
+user-error and expected-denial do not apply to this finding: do not use them.";
+
+/// What a triage is told it is, by the kind of finding (`TRIAGE_FRAMING_BY_TYPE`): the
+/// findings of the detectors that run here that have a framing of their own.
+fn framing_of(insight_type: Option<&str>) -> &'static str {
+    match insight_type {
+        Some(crate::insight_scan::EXCEPTION_MISSING_STACK_TRACE) => EXCEPTION_STACK_TRACE_FRAMING,
+        _ => FRAMING,
+    }
+}
+
 /// How much of the stored evidence a triage reads (`MAX_RENDERED_EVIDENCE_CHARS`).
 const MAX_RENDERED_EVIDENCE_CHARS: usize = 4_000;
 
@@ -479,7 +504,7 @@ pub(crate) async fn insight_summary(
     };
     let text = |name: &str| insight.try_get::<Option<String>, _>(name);
     let mut lines = vec![
-        FRAMING.to_string(),
+        framing_of(text("insightType")?.as_deref()).to_string(),
         String::new(),
         "# Insight finding".to_string(),
     ];
@@ -610,6 +635,18 @@ pub(crate) async fn keep_triage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_stack_trace_is_triaged_as_what_it_is() {
+        let framing = framing_of(Some("ExceptionMissingStackTrace"));
+        assert!(framing.starts_with("IMPORTANT — this is OBSERVABILITY TRIAGE"));
+        assert!(framing.ends_with(
+            "user-error and expected-denial do not apply to this finding: do not use them."
+        ));
+        for other in [Some("NewException"), Some("ErrorLogSpike"), None] {
+            assert_eq!(framing_of(other), FRAMING);
+        }
+    }
 
     #[test]
     fn the_last_verdict_of_a_report_counts() {

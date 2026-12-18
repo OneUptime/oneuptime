@@ -150,4 +150,10 @@ impl Connection {
             ),
         })
     }
+
+    /// Whether the connection's setting `key` is on: a `true` in its configuration.
+    pub fn config_is_on(&self, key: &str) -> bool {
+        parse_json_object(self.row.get("config"), "Configuration")
+            .is_ok_and(|config| config.get(key) == Some(&Value::Bool(true)))
+    }
 }

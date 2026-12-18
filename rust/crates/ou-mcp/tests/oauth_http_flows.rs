@@ -2288,6 +2288,34 @@ async fn a_rate_limited_request_is_refused_in_its_endpoints_own_words() -> TestR
         })
     );
     assert!(retry_after(&headers).is_some());
+
+    // The live events stream and the agent webhooks are counted the same way, before anything
+    // about them is read (Node's mcpRateLimitMiddleware on them).
+    for (method, uri) in [
+        (Method::GET, "/mcp/events"),
+        (Method::POST, "/mcp/webhooks"),
+        (Method::GET, "/mcp/webhooks"),
+        (
+            Method::DELETE,
+            "/mcp/webhooks/5e000000-0000-4000-8000-000000000001",
+        ),
+    ] {
+        let (status, headers, body) = send(
+            &h.app,
+            method.clone(),
+            uri,
+            &json_headers(),
+            Some("{}".to_string()),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{method} {uri}");
+        assert_eq!(
+            body["error"]["message"],
+            json!("Too many MCP requests. Please try again later."),
+            "{method} {uri}"
+        );
+        assert!(retry_after(&headers).is_some(), "{method} {uri}");
+    }
     Ok(())
 }
 

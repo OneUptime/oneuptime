@@ -46,6 +46,7 @@ pub(crate) mod runner;
 mod runners;
 mod source_links;
 mod stack_repository;
+pub mod task_list;
 pub mod telemetry;
 pub mod telemetry_ai;
 mod writes;

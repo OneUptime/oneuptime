@@ -493,7 +493,7 @@ fn libpq_pairs(value: &str) -> std::collections::HashMap<String, String> {
 }
 
 /// How the session of a store's connection string is opened.
-async fn open_session(
+pub(crate) async fn open_session(
     engine: &str,
     connection_string: &str,
 ) -> Result<ReadOnlySession, SessionError> {

@@ -292,7 +292,7 @@ impl CaseValues {
     /// Whether `priority` is at least `minimum`: no minimum (or one that is none of the
     /// project's) holds every case, and a case at no known priority meets no minimum
     /// (`isAtLeast`).
-    pub(crate) fn is_at_least(&self, priority: Option<Uuid>, minimum: Option<Uuid>) -> bool {
+    pub fn is_at_least(&self, priority: Option<Uuid>, minimum: Option<Uuid>) -> bool {
         let Some(minimum_rank) = self.priority_rank(minimum) else {
             return true;
         };
