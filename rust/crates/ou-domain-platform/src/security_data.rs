@@ -769,7 +769,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/security-event-destination/test",
-            refusing(MethodFilter::POST, &DESTINATION_TEST),
+            post(crate::security_event_forward::destination_test::post_test),
         )
         .route(
             "/security-protected-entity/automatic",
@@ -811,10 +811,6 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         .route(
             "/data-observability/checks/apply",
             post(crate::data_observability::check_apply::post_check_apply),
-        )
-        .route(
-            "/data-observability/reconciliations/{id}/{action}",
-            refusing_actions(MethodFilter::POST, &DO_RECONCILIATION_ACTIONS),
         )
         .route(
             "/data-observability/bi-connections/{id}/{action}",
@@ -4186,23 +4182,6 @@ static CONNECTION_BLOCKING: Unserved = Unserved::thrown(
     "Turning blocking on and off is not served by this OneUptime server yet.",
 );
 
-/// `SecurityEventDestinationAPI`'s `/test`.
-static DESTINATION_TEST: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::SecurityEvents),
-        Check::Member,
-        Check::Permitted(
-            Permissions::Of(
-                Model::Table("SecurityEventDestination"),
-                DatabaseRequestType::Update,
-            ),
-            "Testing a destination takes Security Admin, or Project Owner or Project Admin.",
-        ),
-    ],
-    "Testing a destination is not served by this OneUptime server yet.",
-);
-
 /// `SecurityProtectedEntityAPI`'s `/automatic`.
 static AUTOMATIC_PROTECTIONS: Unserved = Unserved::thrown(
     &[
@@ -4366,9 +4345,6 @@ static DO_ACTIONS: [(&str, Unserved); 1] = [("watched-tables", DO_READ)];
 /// `/data-observability/alerts/:id/:action`.
 static DO_ALERT_ACTIONS: [(&str, Unserved); 2] =
     [("explanation", DO_READ), ("lineage", DO_READ_BY_KEY)];
-
-/// `/data-observability/reconciliations/:id/:action`.
-static DO_RECONCILIATION_ACTIONS: [(&str, Unserved); 1] = [("sync", DO_OPERATE)];
 
 /// `/data-observability/bi-connections/:id/:action`.
 static DO_BI_CONNECTION_ACTIONS: [(&str, Unserved); 2] =

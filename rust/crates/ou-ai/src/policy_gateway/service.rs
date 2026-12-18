@@ -13,12 +13,15 @@
 //! one taken out, shows ([`verify_audit_chain`]). The last 500 records of up to 1,000 projects
 //! are kept in memory, as Node kept them, and each is logged.
 //!
-//! Not here yet: the SLO error-budget freeze Node read for a request naming a service or a
-//! repository (`SloBudgetPolicyCheck`, to come as `ou_ai::slo_budget`) - a caller may bring one
-//! in its context - and Node's registries of rules, context loaders and audit sinks, which
-//! nothing registered into.
+//! The SLO error budget of the services or the repository a request names is read too, when its
+//! caller brings none (Node's default `PolicyErrorBudgetFreezeProvider`, [`crate::slo_budget`]):
+//! a frozen SLO, or one burning fast, holds a change that is not a fix.
+//!
+//! Not here: Node's registries of rules, context loaders and audit sinks, which nothing
+//! registered into.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
 use parking_lot::Mutex;
@@ -35,6 +38,8 @@ use super::types::{
     PolicyGatewayEvaluationResult, PolicyRiskTier, PolicySeparationOfDuties, PolicyTarget,
     GENESIS_POLICY_DIGEST,
 };
+use crate::production_review::scope::ProductionReviewScope;
+use crate::slo_budget::{SloBudgetCheckQueryOptions, SloBudgetPolicyCheck};
 
 /// `MAX_RETAINED_AUDIT_RECORDS_PER_PROJECT`.
 pub const MAX_RETAINED_AUDIT_RECORDS_PER_PROJECT: usize = 500;
@@ -80,15 +85,25 @@ pub struct PolicyAuditChainVerification {
 pub struct PolicyGateway {
     pool: PgPool,
     chains: Mutex<AuditChains>,
+    slo_budget: SloBudgetPolicyCheck,
 }
 
 impl PolicyGateway {
     /// The gateway, reading the project's records from `pool`.
     pub fn new(pool: PgPool) -> Self {
         Self {
+            slo_budget: SloBudgetPolicyCheck::new(pool.clone()),
             pool,
             chains: Mutex::new(AuditChains::default()),
         }
+    }
+
+    /// Works out the services a repository a request names serves through `scope`, whose SLOs'
+    /// error budget the request is then held to.
+    #[must_use]
+    pub fn with_production_review_scope(mut self, scope: Arc<ProductionReviewScope>) -> Self {
+        self.slo_budget = SloBudgetPolicyCheck::new(self.pool.clone()).with_scope(scope);
+        self
     }
 
     /// `PolicyGatewayService.evaluate`: what `request` may do, weighed with the project's
@@ -173,11 +188,29 @@ impl PolicyGateway {
             .safety
             .unwrap_or_default()
             .overlaid_by(&caller.safety.unwrap_or_default());
+        // The SLO error budget of the services or the repository the request names, when its
+        // caller brought none: Node's default error budget provider, which never fails.
+        let provided_freeze = if caller.error_budget_freeze.is_none()
+            && SloBudgetPolicyCheck::has_policy_request_target(Some(request))
+        {
+            self.slo_budget
+                .check_for_policy_request(
+                    &request.project_id,
+                    request,
+                    &SloBudgetCheckQueryOptions::default(),
+                )
+                .await
+        } else {
+            None
+        };
         Ok(PolicyEvaluationContext {
             rules: Some(rules),
             change_freeze_windows: Some(windows),
             active_incidents: Some(incidents),
-            error_budget_freeze: caller.error_budget_freeze.or(loaded.error_budget_freeze),
+            error_budget_freeze: caller
+                .error_budget_freeze
+                .or(provided_freeze)
+                .or(loaded.error_budget_freeze),
             require_two_approvals_for_riskier_fixes: caller
                 .require_two_approvals_for_riskier_fixes
                 .or(loaded.require_two_approvals_for_riskier_fixes),
