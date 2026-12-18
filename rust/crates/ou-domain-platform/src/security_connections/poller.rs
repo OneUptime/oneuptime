@@ -28,6 +28,7 @@ use ou_security_connectors::{
     iso, CheckStatus, ConnectorCheck, ConnectorDefinition, ConnectorError, ConnectorSettings,
     FetchOptions, FetchPurpose, FetchWindow, SecurityEventConnector, TestOptions,
 };
+use ou_security_rules::real_time;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -630,7 +631,8 @@ impl Run<'_> {
         if fresh.is_empty() {
             return Ok(());
         }
-        seams::screen_real_time_rules(self.connection.project_id, &rows).await;
+        // Judged by the project's real-time rules a few seconds from now, once they can be read.
+        real_time::screen(&self.runs.deps.pool, self.connection.project_id, &rows).await;
         result.ingested_count += rows.len() as u64;
         if opens_cases {
             record_alerts(self.runs, self.connection, self.definition, &fresh, &rows).await;
@@ -763,18 +765,13 @@ fn left_of(options: FetchOptions, requests: u64, records: u64, took: Duration) -
     }
 }
 
-/// What Node does on the way to the store that this server does not yet (#14511), each where Node
+/// What Node does on the way to the store that this server does not yet (#14511), where Node
 /// calls it: filled in here, every connected product gets it.
 mod seams {
     use ou_security::normalized_event::NormalizedEvent;
-    use serde_json::Value;
     use uuid::Uuid;
 
     /// `ThreatIntelEnricher.enrichNormalizedEvents`: marks each event whose address, domain or
     /// file a threat intel feed names, before it is stored.
     pub(super) async fn stamp_threat_intel(_project_id: Uuid, _events: &mut [NormalizedEvent]) {}
-
-    /// `RealTimeDetections.screen`: checks the rows just stored against the project's detection
-    /// rules that run in real time.
-    pub(super) async fn screen_real_time_rules(_project_id: Uuid, _rows: &[Value]) {}
 }

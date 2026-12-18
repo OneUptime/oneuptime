@@ -58,13 +58,13 @@ impl std::fmt::Debug for SecurityDataHookDeps {
 }
 
 /// The table `name`, which a hook reads or writes beside its own.
-pub(crate) fn table(name: &str) -> Result<&'static PgTableDescriptor, DbError> {
+pub fn table(name: &str) -> Result<&'static PgTableDescriptor, DbError> {
     ou_db_pg::metadata::find_table(name)
         .ok_or_else(|| DbError::Database(format!("No table is named {name}.")))
 }
 
 /// A select of `columns`.
-pub(crate) fn select(columns: &[&str]) -> Map<String, Value> {
+pub fn select(columns: &[&str]) -> Map<String, Value> {
     columns
         .iter()
         .map(|column| ((*column).to_string(), Value::Bool(true)))
@@ -72,7 +72,7 @@ pub(crate) fn select(columns: &[&str]) -> Map<String, Value> {
 }
 
 /// An object of `entries`: a query, or a record.
-pub(crate) fn object<const N: usize>(entries: [(&str, Value); N]) -> Map<String, Value> {
+pub fn object<const N: usize>(entries: [(&str, Value); N]) -> Map<String, Value> {
     entries
         .into_iter()
         .map(|(key, value)| (key.to_string(), value))
@@ -80,18 +80,18 @@ pub(crate) fn object<const N: usize>(entries: [(&str, Value); N]) -> Map<String,
 }
 
 /// The id `row` holds under `column`, if any.
-pub(crate) fn id_of(row: &PgRow, column: &str) -> Option<String> {
+pub fn id_of(row: &PgRow, column: &str) -> Option<String> {
     row.get(column).and_then(ou_db_pg::relation_id::read)
 }
 
 /// The text `row` holds under `column`, if any.
-pub(crate) fn text_of<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
+pub fn text_of<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
     row.get(column).and_then(Value::as_str)
 }
 
 /// The text `row` holds under `column`, when JavaScript reads it as true: neither absent, `null`
 /// nor empty.
-pub(crate) fn truthy_text_of<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
+pub fn truthy_text_of<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
     text_of(row, column).filter(|text| !text.is_empty())
 }
 
@@ -184,7 +184,7 @@ pub(crate) fn holds_any_of(props: &InteractionProps, project_id: &str, accepted:
 /// the Rust worker reads it (`WorkerRuntime::enqueue_named_job`'s envelope): `name` with `data`,
 /// due after `delay`, and - Node's `deduplication.id` - never queued twice while one with the
 /// same key waits or runs.
-pub(crate) fn worker_job(
+pub fn worker_job(
     name: &str,
     data: Value,
     delay: Duration,
@@ -212,7 +212,7 @@ pub(crate) fn worker_job(
 /// Queues `job` on the worker queue in `postgres`, or logs why it could not be under `what`:
 /// whether it is queued - or waits already, under its key. What queues a job never fails for
 /// its queue, as Node's never does.
-pub(crate) async fn enqueue(postgres: Option<&PgPool>, job: &EnqueueJob, what: &str) -> bool {
+pub async fn enqueue(postgres: Option<&PgPool>, job: &EnqueueJob, what: &str) -> bool {
     let Some(pool) = postgres else {
         tracing::error!("{what} the worker queue is not reachable from this process");
         return false;

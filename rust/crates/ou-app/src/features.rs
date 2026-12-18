@@ -1539,6 +1539,7 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
         twilio_public_base_url: context.config.base_url(),
         twilio_status_callback_checks: Some(Arc::new(twilio_status_callback_checks)),
         keypad_signing_secret: context.signing_key.active_key().to_string(),
+        keypad_answers: context.database.keypad_answers(),
         gateway_client,
         gateway_callback_token,
         telegram_client: Some(Arc::new(TelegramClient::default())),
@@ -1994,15 +1995,29 @@ fn ai(
         Arc::clone(&code_state),
         Arc::clone(&code_fix_readiness),
     );
+    // What OneUptime AI learned about a service, on its page, read with the viewer's own
+    // permissions (#14411).
+    let service_knowledge = ou_ai::service_knowledge::build_service_knowledge_router(Arc::new(
+        ou_ai::service_knowledge::ServiceKnowledgeState::new(
+            Arc::clone(&resolver),
+            context.database.service(),
+            context.datastores.postgres.clone(),
+        ),
+    ));
     builder.mount(
         feature_set,
         CODE_TASK_ROUTER,
-        not_served_yet(Router::new().nest(
-            "/api",
-            ou_ai::code_task::build_code_task_router(Arc::clone(&code_state)).merge(
-                build_ai_readiness_router(Arc::clone(&resolver), code_fix_readiness),
+        not_served_yet(
+            Router::new().nest(
+                "/api",
+                ou_ai::code_task::build_code_task_router(Arc::clone(&code_state))
+                    .merge(build_ai_readiness_router(
+                        Arc::clone(&resolver),
+                        code_fix_readiness,
+                    ))
+                    .merge(service_knowledge),
             ),
-        )),
+        ),
     );
     // GitLab, Forgejo, Gitea and Git servers a person names are reached through the egress
     // guard.
