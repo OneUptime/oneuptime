@@ -17,6 +17,11 @@ use ou_db_pg::{
     PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
+use ou_domain_incidents::call_keypad::DomainKeypadAnswers;
+use ou_domain_incidents::custom_channel_actions::{
+    CUSTOM_CHANNEL_ACTION_TOKEN_PURPOSE, CUSTOM_CHANNEL_INVALID_LINK_MESSAGE,
+    CUSTOM_CHANNEL_NOT_A_CHANNEL_PAGE_MESSAGE,
+};
 use ou_domain_incidents::escalation::{
     EscalationEngine, StartExecutionRequest, TriggeredRecordKind,
 };
@@ -47,6 +52,8 @@ use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::notification_records::{
     record_provider_report, PROVIDER_REPORT_MOVES_ON_FROM,
 };
+use ou_notifications::on_call_answers::OnCallKeypadAnswersRelay;
+use ou_notifications::router::{NotificationDataStore, PgNotificationDataStore};
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -143,6 +150,7 @@ struct World {
     store: Arc<dyn OnCallStore>,
     dispatcher: Arc<dyn NotificationDispatcher>,
     undelivered_levels: UndeliveredLevelsRelay,
+    state: Arc<IncidentsDomainState>,
     app: Router,
     ada: String,
 }
@@ -339,6 +347,7 @@ async fn world() -> Result<Option<World>, Box<dyn std::error::Error>> {
         store,
         dispatcher,
         undelivered_levels,
+        state: Arc::clone(&state),
         app: ou_domain_incidents::build_router(state),
         ada,
     }))
@@ -721,6 +730,78 @@ const CALL: (&str, &str) = ("UserCall", "userCallId");
 const SMS: (&str, &str) = ("UserSMS", "userSmsId");
 const WHATSAPP: (&str, &str) = ("UserWhatsApp", "userWhatsAppId");
 
+/// What a notification says of itself: its status, whether it is acknowledged, and when.
+async fn answered(
+    pool: &PgPool,
+    notification: Uuid,
+) -> Result<(Option<String>, Option<bool>, bool), sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT "status", "isAcknowledged", "acknowledgedAt" IS NOT NULL
+           FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#,
+    )
+    .bind(notification)
+    .fetch_one(pool)
+    .await
+}
+
+/// A key pressed on a call that another provider than Twilio placed - Sinch, Azure
+/// Communication Services, a SIP voice gateway - is written through the records' service, as
+/// one pressed on Twilio's call: Ada's 1 acknowledges the call, and its step's channel list,
+/// which did not name the call the dispatcher wrote, names it now. A second press changes
+/// nothing; a 2 on another call passes it on, and is told the same way.
+#[tokio::test]
+async fn a_key_pressed_on_another_providers_call_is_written_as_one_pressed_on_twilios() -> TestResult
+{
+    let w = ou_testkit::or_skip!(world().await?);
+    // Ada's rules email her again after ten minutes, so her page stays open until she answers.
+    w.email_again_after(ADA, 10).await?;
+    let run = w.start().await?;
+    let (_, line) = w.notification_of(&run, ADA).await?;
+    let call = insert_notification(&w.pool, &run, line, ADA, CALL, "Calling", Utc::now()).await?;
+    assert_eq!(w.channels_of_line(&run, ADA).await?, Some(json!(["Email"])));
+    let store = PgNotificationDataStore::new(w.pool.clone(), Arc::clone(&w.service));
+
+    assert!(
+        store
+            .apply_on_call_keypad_digit(&call.to_string(), "1")
+            .await?
+    );
+    assert_eq!(
+        answered(&w.pool, call).await?,
+        (Some("Acknowledged".to_string()), Some(true), true)
+    );
+    assert_eq!(
+        w.channels_of_line(&run, ADA).await?,
+        Some(json!(["Call", "Email"]))
+    );
+    assert!(
+        !store
+            .apply_on_call_keypad_digit(&call.to_string(), "1")
+            .await?
+    );
+    assert!(
+        !store
+            .apply_on_call_keypad_digit(&call.to_string(), "2")
+            .await?
+    );
+
+    let text = insert_notification(&w.pool, &run, line, ADA, SMS, "Sent", Utc::now()).await?;
+    assert!(
+        store
+            .apply_on_call_keypad_digit(&text.to_string(), "2")
+            .await?
+    );
+    assert_eq!(
+        answered(&w.pool, text).await?,
+        (Some("Passed On".to_string()), None, false)
+    );
+    assert_eq!(
+        w.channels_of_line(&run, ADA).await?,
+        Some(json!(["Call", "SMS", "Email"]))
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_stuck_check_tells_the_feed_of_what_it_settles_within_a_day_only() -> TestResult {
     let w = ou_testkit::or_skip!(world().await?);
@@ -919,5 +1000,308 @@ async fn a_level_with_a_notification_still_to_come_waits_for_it() -> TestResult 
     );
     tokio::time::sleep(StdDuration::from_millis(500)).await;
     assert!(w.is_on(&run, RULE_1).await?);
+    Ok(())
+}
+
+/// A token for the action links of `notification`, signed as the server signs it, with
+/// `purpose`.
+fn link_token(purpose: &str, notification: Uuid) -> Result<String, Box<dyn std::error::Error>> {
+    Ok(ou_crypto::sign_hs256_jwt(
+        &json!({
+            "purpose": purpose,
+            "notification": notification.to_string(),
+            "exp": Utc::now().timestamp() + 3600,
+        }),
+        "test-secret",
+    )?)
+}
+
+impl World {
+    /// A custom channel's service's POST to an action link of `notification`, with `token`.
+    async fn act_on(
+        &self,
+        notification: Uuid,
+        action: &str,
+        token: &str,
+    ) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(format!(
+                "/custom-notification-channel/page/{notification}/{action}?token={token}"
+            ))
+            .body(Body::empty())?;
+        let response = self.app.clone().oneshot(request).await?;
+        let status = response.status();
+        let bytes = response.into_body().collect().await?.to_bytes();
+        Ok((
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        ))
+    }
+
+    /// Gives Ada's team `permission` in the project.
+    async fn grant_ada(&self, permission: &str) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "isBlockPermission")
+               VALUES (gen_random_uuid(), 1, $1::uuid, $2::uuid, $3, false)"#,
+        )
+        .bind(PROJ)
+        .bind(TEAM)
+        .bind(permission)
+        .execute(&self.pool)
+        .await
+        .map(drop)
+    }
+}
+
+/// A custom channel's Acknowledge link acknowledges Ada's page as its own Acknowledge link
+/// does: the incident's feed says she acknowledged it. Only with the token of that
+/// notification's action links: a page link's token, which a text message forwarded anywhere
+/// carries, is refused, and so is the token of another notification. Pressed again, it says
+/// the page was acknowledged already.
+#[tokio::test]
+async fn a_custom_channels_acknowledge_link_acknowledges_the_page_as_its_person() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    w.email_again_after(ADA, 10).await?;
+    let run = w.start().await?;
+    let (email, line) = w.notification_of(&run, ADA).await?;
+    let text = insert_notification(&w.pool, &run, line, ADA, SMS, "Sent", Utc::now()).await?;
+    let invalid = json!({ "message": CUSTOM_CHANNEL_INVALID_LINK_MESSAGE });
+    for token in [
+        link_token("on-call-page", text)?,
+        link_token(CUSTOM_CHANNEL_ACTION_TOKEN_PURPOSE, Uuid::new_v4())?,
+    ] {
+        assert_eq!(
+            w.act_on(text, "acknowledge", &token).await?,
+            (StatusCode::UNPROCESSABLE_ENTITY, invalid.clone())
+        );
+    }
+    // The page's email carries no action links: its own token acts on nothing.
+    let not_a_channel_page = json!({ "message": CUSTOM_CHANNEL_NOT_A_CHANNEL_PAGE_MESSAGE });
+    assert_eq!(
+        w.act_on(
+            email,
+            "acknowledge",
+            &link_token(CUSTOM_CHANNEL_ACTION_TOKEN_PURPOSE, email)?
+        )
+        .await?,
+        (StatusCode::UNPROCESSABLE_ENTITY, not_a_channel_page)
+    );
+    assert_eq!(w.feed().await?.len(), 1, "nothing was acknowledged");
+
+    let token = link_token(CUSTOM_CHANNEL_ACTION_TOKEN_PURPOSE, text)?;
+    assert_eq!(
+        w.act_on(text, "acknowledge", &token).await?,
+        (
+            StatusCode::OK,
+            json!({ "action": "acknowledge", "result": "acknowledged", "message": "Acknowledged." })
+        )
+    );
+    let feed = w.feed().await?;
+    assert_eq!(
+        feed.last(),
+        Some(&(
+            format!(
+                "**{}** acknowledged the page from on-call policy **{}** at **Level 1 of 2**.",
+                person("Ada Lovelace", ADA),
+                policy_link()
+            ),
+            GREEN.to_string()
+        )),
+        "{feed:?}"
+    );
+    assert_eq!(
+        w.act_on(text, "acknowledge", &token).await?,
+        (
+            StatusCode::OK,
+            json!({
+                "action": "acknowledge",
+                "result": "alreadyAcknowledged",
+                "message": "This page was already acknowledged.",
+            })
+        )
+    );
+    Ok(())
+}
+
+/// A custom channel's Escalate link passes Ada's page on: Grace, at the next level, is paged now
+/// and not when Ada's level would have waited out its half hour.
+#[tokio::test]
+async fn a_custom_channels_escalate_link_passes_the_page_on() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    w.email_again_after(ADA, 10).await?;
+    let run = w.start().await?;
+    let (_, line) = w.notification_of(&run, ADA).await?;
+    let call = insert_notification(&w.pool, &run, line, ADA, CALL, "Sent", Utc::now()).await?;
+    assert_eq!(w.transports.sent.lock().len(), 1, "Ada's email");
+
+    let token = link_token(CUSTOM_CHANNEL_ACTION_TOKEN_PURPOSE, call)?;
+    let (status, body) = w.act_on(call, "escalate", &token).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["action"], "escalate");
+    assert_eq!(body["result"], "escalated", "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("Escalated.")),
+        "{body}"
+    );
+    assert_eq!(w.transports.sent.lock().len(), 2, "Grace's email went out");
+    // Ada passed it on: she cannot escalate it again.
+    let (_, again) = w.act_on(call, "escalate", &token).await?;
+    assert_eq!(again["result"], "notEscalated", "{again}");
+    Ok(())
+}
+
+/// A custom channel's Resolve link resolves the incident as Ada, with what she may do in the
+/// project: refused while she may not change its state, and done - by the state timeline row
+/// the Dashboard writes, in her name - once her team may. Pressed again, it says the incident
+/// was resolved already.
+#[tokio::test]
+async fn a_custom_channels_resolve_link_resolves_the_incident_as_its_person() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    w.state.set_record_service(Arc::clone(&w.service));
+    let resolved = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order",
+               "isCreatedState", "isAcknowledgedState", "isResolvedState", "version",
+               "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, $2::uuid, 'Resolved', 'resolved-1', '#16a34a', 3, false, false, true, 1,
+               'System', now(), now())"#,
+    )
+    .bind(resolved)
+    .bind(PROJ)
+    .execute(&w.pool)
+    .await?;
+    w.email_again_after(ADA, 10).await?;
+    let run = w.start().await?;
+    let (_, line) = w.notification_of(&run, ADA).await?;
+    let text = insert_notification(&w.pool, &run, line, ADA, SMS, "Sent", Utc::now()).await?;
+    let token = link_token(CUSTOM_CHANNEL_ACTION_TOKEN_PURPOSE, text)?;
+    let state_of_incident = || async {
+        sqlx::query_scalar::<_, Option<Uuid>>(
+            r#"SELECT "currentIncidentStateId" FROM "Incident" WHERE "_id" = $1::uuid"#,
+        )
+        .bind(INC_1)
+        .fetch_one(&w.pool)
+        .await
+    };
+
+    // Her team may read incidents, not change their state.
+    w.grant_ada("ReadIncident").await?;
+    let (status, body) = w.act_on(text, "resolve", &token).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .is_some_and(|message| message
+                .starts_with("You do not have permission to resolve this incident.")),
+        "{body}"
+    );
+    assert_ne!(state_of_incident().await?, Some(resolved));
+
+    w.grant_ada("ProjectOwner").await?;
+    assert_eq!(
+        w.act_on(text, "resolve", &token).await?,
+        (
+            StatusCode::OK,
+            json!({ "action": "resolve", "result": "resolved", "message": "Resolved." })
+        )
+    );
+    assert_eq!(state_of_incident().await?, Some(resolved));
+    let by: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "createdByUserId" FROM "IncidentStateTimeline"
+           WHERE "incidentId" = $1::uuid AND "incidentStateId" = $2"#,
+    )
+    .bind(INC_1)
+    .bind(resolved)
+    .fetch_one(&w.pool)
+    .await?;
+    assert_eq!(by.map(|user| user.to_string()), Some(ADA.to_string()));
+    assert_eq!(
+        w.act_on(text, "resolve", &token).await?,
+        (
+            StatusCode::OK,
+            json!({
+                "action": "resolve",
+                "result": "alreadyResolved",
+                "message": "This incident was already resolved.",
+            })
+        )
+    );
+    Ok(())
+}
+
+/// On the server, a key pressed on a call another provider placed is answered by the incidents
+/// domain as one pressed on Twilio's call: Ada's 1 on a call still ringing acknowledges her page,
+/// and the incident's feed says she did; Grace's 2 on hers passes the page on.
+#[tokio::test]
+async fn a_key_pressed_on_another_providers_call_answers_the_page_as_twilios_does() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    w.email_again_after(ADA, 10).await?;
+    let run = w.start().await?;
+    let (_, line) = w.notification_of(&run, ADA).await?;
+    let call = insert_notification(&w.pool, &run, line, ADA, CALL, "Calling", Utc::now()).await?;
+    let answers = OnCallKeypadAnswersRelay::default();
+    assert!(answers.fill(Arc::new(DomainKeypadAnswers::new(Arc::clone(&w.state)))));
+    let store = PgNotificationDataStore::new(w.pool.clone(), Arc::clone(&w.service))
+        .with_keypad_answers(answers);
+
+    assert!(
+        store
+            .apply_on_call_keypad_digit(&call.to_string(), "1")
+            .await?
+    );
+    assert_eq!(
+        answered(&w.pool, call).await?,
+        (Some("Acknowledged".to_string()), Some(true), true)
+    );
+    let feed = w.feed().await?;
+    assert_eq!(
+        feed.last(),
+        Some(&(
+            format!(
+                "**{}** acknowledged the page from on-call policy **{}** at **Level 1 of 2**.",
+                person("Ada Lovelace", ADA),
+                policy_link()
+            ),
+            GREEN.to_string()
+        )),
+        "{feed:?}"
+    );
+    assert!(
+        !store
+            .apply_on_call_keypad_digit(&call.to_string(), "1")
+            .await?
+    );
+    Ok(())
+}
+
+/// Ada's 2 on a call another provider placed passes her page on, as on Twilio's call: Grace,
+/// at the next level, is paged now.
+#[tokio::test]
+async fn a_two_pressed_on_another_providers_call_passes_the_page_on() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    w.email_again_after(ADA, 10).await?;
+    let run = w.start().await?;
+    let (_, line) = w.notification_of(&run, ADA).await?;
+    let call = insert_notification(&w.pool, &run, line, ADA, CALL, "Sent", Utc::now()).await?;
+    let answers = OnCallKeypadAnswersRelay::default();
+    assert!(answers.fill(Arc::new(DomainKeypadAnswers::new(Arc::clone(&w.state)))));
+    let store = PgNotificationDataStore::new(w.pool.clone(), Arc::clone(&w.service))
+        .with_keypad_answers(answers);
+    assert_eq!(w.transports.sent.lock().len(), 1, "Ada's email");
+
+    assert!(
+        store
+            .apply_on_call_keypad_digit(&call.to_string(), "2")
+            .await?
+    );
+    assert_eq!(w.transports.sent.lock().len(), 2, "Grace's email went out");
+    assert!(
+        !store
+            .apply_on_call_keypad_digit(&call.to_string(), "2")
+            .await?
+    );
     Ok(())
 }

@@ -900,18 +900,27 @@ async fn nobody_is_told_of_the_setup_tests_case_nor_of_a_closed_or_held_one() ->
     .await?;
     assert!(w.mailbox.take().is_empty());
 
-    // A playbook step's approval is not sent by this server yet: the job fails, saying so.
-    let approval = w
+    // A Response Plan step that stopped holding is not told by this server yet: the job fails,
+    // saying so.
+    let regressed = w
         .run(
             SECURITY_CASE_NOTIFICATION_JOB,
-            json!({"kind": "ApprovalRequested", "projectId": w.project.to_string(),
-                   "securityCaseId": held.to_string(), "runId": Uuid::new_v4().to_string()}),
+            json!({"kind": "StepRegressed", "projectId": w.project.to_string(),
+                   "securityCaseId": held.to_string()}),
         )
         .await;
     assert!(
-        matches!(approval, Err(HandlerError::Failed(_))),
-        "{approval:?}"
+        matches!(regressed, Err(HandlerError::Failed(_))),
+        "{regressed:?}"
     );
+    // The approval of a step whose run waits no more - decided, cancelled, or gone - asks nobody.
+    w.run(
+        SECURITY_CASE_NOTIFICATION_JOB,
+        json!({"kind": "ApprovalRequested", "projectId": w.project.to_string(),
+               "securityCaseId": held.to_string(), "runId": Uuid::new_v4().to_string()}),
+    )
+    .await?;
+    assert!(w.mailbox.take().is_empty());
     // A kind nobody knows is dropped, as Node drops it.
     w.run(
         SECURITY_CASE_NOTIFICATION_JOB,

@@ -162,6 +162,7 @@ where
         Arc::clone(&cache),
         env,
     );
+    core.records = Some(database.service());
     core.custom_domains = token_signing_key.map(|key| {
         CertificateParts {
             env,

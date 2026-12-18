@@ -30,6 +30,7 @@ pub mod microsoft_teams_reaction_notes;
 pub mod model_hooks;
 pub mod node_url;
 pub mod notification_records;
+pub mod on_call_answers;
 pub mod push_support;
 pub(crate) mod record_channels;
 pub mod router;

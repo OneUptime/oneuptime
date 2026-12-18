@@ -31,6 +31,7 @@ ou-db-pg.workspace = true
 ou-domain-core = { version = "18.8.0", path = "../ou-domain-core" }
 ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
 ou-domain-platform = { version = "18.8.0", path = "../ou-domain-platform" }
+ou-domain-security = { version = "18.8.0", path = "../ou-domain-security" }
 ou-frontend-host = { version = "18.8.0", path = "../ou-frontend-host" }
 # The roots PostgreSQL's TLS trusts without DATABASE_SSL_CA: this process's.
 ou-http-kit.workspace = true
