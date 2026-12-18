@@ -314,6 +314,7 @@ async fn spa_host_branding_env_js_install_scripts_and_custom_domain_handling(
         resolver,
         branding: Arc::new(StaticProductBrandingProvider(Some(brand))),
         rss_limiter: Arc::new(EdgeRateLimiter::default()),
+        calendar_limits: ou_frontend_host::in_process_calendar_limits(),
     };
 
     let env_js = spa_state.render_env_js();

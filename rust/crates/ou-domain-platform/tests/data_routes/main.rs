@@ -5,6 +5,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod alerts;
 mod checks_and_badges;
 mod circuit_breaker;
 mod data_security;

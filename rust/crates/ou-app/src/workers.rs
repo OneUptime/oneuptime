@@ -723,6 +723,11 @@ fn executor_deps_watching(
         crate::telemetry_import::ServerTelemetryImporter::new(
             composition.otlp_service(),
             crate::probes::ClickHouseInserts::new(composition.datastores.clickhouse.clone()),
+            Arc::new(
+                composition
+                    .database
+                    .project_admission(composition.datastores.postgres.clone()),
+            ),
         ),
     ));
     if let Some(valkey) = &composition.datastores.cache {

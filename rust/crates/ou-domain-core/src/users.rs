@@ -3,6 +3,7 @@
 //! `CustomNotificationChannel`, `ApiKeyAPI`, `ChannelVerification` engine (Email/SMS/Call/WhatsApp/
 //! IncomingCallNumber), `UserTelegramAPI`, workspace/webhook test APIs, and `UserPushAPI`.
 
+use crate::files_settings::build_file_response;
 use crate::projects::remove_user_memberships_in_project;
 use crate::reauthentication::{
     self, session_of, two_factor_account, two_factor_is_required_of, Proof, ReauthenticationPurpose,
@@ -10,7 +11,7 @@ use crate::reauthentication::{
 use crate::sign_in_clearing;
 use crate::state::{
     CoreDomainState, CustomNotificationChannelRecord, NotificationChannelRecord, PushDeviceRecord,
-    UserRecord, UserWebAuthnCredential, VerificationChannelKind,
+    StoredFileRecord, UserRecord, UserWebAuthnCredential, VerificationChannelKind,
 };
 use crate::{
     assert_authenticated_project_member, assert_authenticated_user, assert_credential_can_write,
@@ -1806,35 +1807,102 @@ async fn bulk_update_profiles(
     })))
 }
 
+/// The picture of a person with none (`Common/UI/Images/users/blank-profile.svg`), and of one
+/// whoever asks does not know.
+const BLANK_PROFILE_PICTURE: &str = r##"<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" width="401px" height="401px" enable-background="new 312.809 0 401 401" version="1.1" viewBox="312.809 0 401 401">
+<g transform="matrix(1.223 0 0 1.223 -467.5 -843.44)">
+	<rect x="601.45" y="653.07" width="401" height="401" fill="#E4E6E7"/>
+	<path d="m802.38 908.08c-84.515 0-153.52 48.185-157.38 108.62h314.79c-3.87-60.44-72.9-108.62-157.41-108.62z" fill="#AEB4B7"/>
+	<path d="m881.37 818.86c0 46.746-35.106 84.641-78.41 84.641s-78.41-37.895-78.41-84.641 35.106-84.641 78.41-84.641c43.31 0 78.41 37.9 78.41 84.64z" fill="#AEB4B7"/>
+</g>
+</svg>"##;
+
+/// `GET /user/profile-picture/{userId}`: the person's picture to those who know them, and the
+/// blank picture to everybody else. Kept by no cache: whoever is let in changes.
 async fn profile_picture(
     State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
     Path(user_id): Path<String>,
-) -> Result<Response, DomainError> {
-    let uid = Uuid::parse_str(user_id.trim())
-        .map(|u| u.to_string())
-        .map_err(|_| DomainError::NotFound("Profile picture not found.".to_string()))?;
-    let Some(user) = state.store.get_user(&uid).await? else {
-        return Err(DomainError::NotFound(
-            "Profile picture not found.".to_string(),
-        ));
+) -> Response {
+    let picture = match Uuid::parse_str(user_id.trim()) {
+        Ok(person) => seen_profile_picture(&state, &headers, &person.to_string())
+            .await
+            .unwrap_or_else(|error| {
+                tracing::error!(%error, "A profile picture could not be read; the blank one is shown.");
+                None
+            }),
+        Err(_) => None,
     };
-    let Some(bytes) = user.profile_picture_bytes else {
-        return Err(DomainError::NotFound(
-            "Profile picture not found.".to_string(),
-        ));
+    let mut response = match picture {
+        Some(picture) => build_file_response(&picture, false, false, &headers),
+        None => (
+            [(header::CONTENT_TYPE, "image/svg+xml")],
+            BLANK_PROFILE_PICTURE,
+        )
+            .into_response(),
     };
-    let mime = user
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+    );
+    response
+}
+
+/// The picture `person` uploaded, when whoever asks may see it
+/// (`PendingInviteeProfiles.maySeePicture`): the person themselves, a master admin, and the
+/// people of a project they have joined - never a project that has only invited them, nor
+/// somebody who only holds their id.
+async fn seen_profile_picture(
+    state: &CoreDomainState,
+    headers: &HeaderMap,
+    person: &str,
+) -> Result<Option<StoredFileRecord>, DomainError> {
+    let Ok(reader) = authenticate(state, headers, HashMap::new(), HashMap::new(), None).await
+    else {
+        return Ok(None);
+    };
+    let Ok(reader_id) = assert_authenticated_user(&reader) else {
+        return Ok(None);
+    };
+    if !reader.is_master_admin && !reader_id.eq_ignore_ascii_case(person) {
+        let joined: HashSet<String> = state
+            .store
+            .list_team_members_for_user(person)
+            .await?
+            .into_iter()
+            .filter(|membership| membership.has_accepted_invitation)
+            .map(|membership| membership.project_id.to_ascii_lowercase())
+            .collect();
+        let shares_a_project = !joined.is_empty()
+            && state
+                .store
+                .list_team_members_for_user(&reader_id)
+                .await?
+                .iter()
+                .any(|membership| joined.contains(&membership.project_id.to_ascii_lowercase()));
+        if !shares_a_project {
+            return Ok(None);
+        }
+    }
+    let Some(user) = state.store.get_user(person).await? else {
+        return Ok(None);
+    };
+    let mime_type = user
         .profile_picture_mime
         .unwrap_or_else(|| "image/png".to_string());
-    let mut resp = (StatusCode::OK, bytes).into_response();
-    if let Ok(ct) = HeaderValue::from_str(&mime) {
-        resp.headers_mut().insert(header::CONTENT_TYPE, ct);
-    }
-    resp.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=300"),
-    );
-    Ok(resp)
+    Ok(user.profile_picture_bytes.map(|bytes| StoredFileRecord {
+        id: String::new(),
+        project_id: None,
+        uploader_user_id: Some(person.to_string()),
+        image_access_token: None,
+        is_public: false,
+        is_icon: false,
+        name: "profile-picture".to_string(),
+        mime_type,
+        bytes,
+        readable_record_project_ids: Vec::new(),
+    }))
 }
 
 fn parse_non_negative_query_usize(
