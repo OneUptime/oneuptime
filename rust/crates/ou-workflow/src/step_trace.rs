@@ -12,7 +12,9 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
 
 use crate::components::ComponentRegistry;
-use crate::types::{WorkflowLogRecord, WorkflowStatus, WorkflowStepTraceEntry};
+use crate::types::{
+    WorkflowLogRecord, WorkflowStatus, WorkflowStepTraceEntry, WorkflowStepTraceWarning,
+};
 
 /// Maximum number of steps retained in a persisted `WorkflowLog.stepTrace` (`MAX_TRACE_STEPS`).
 pub const MAX_TRACE_STEPS: usize = 100;
@@ -254,11 +256,7 @@ pub fn serialize_step_trace(log: &WorkflowLogRecord) -> Value {
                 }
             }
             if !entry.warnings.is_empty() {
-                let warnings: Vec<Value> = entry
-                    .warnings
-                    .iter()
-                    .map(|msg| json!({ "message": msg }))
-                    .collect();
+                let warnings: Vec<Value> = entry.warnings.iter().map(warning_json).collect();
                 obj.insert("warnings".to_string(), Value::Array(warnings));
             }
             if is_dry_run_simulated {
@@ -350,19 +348,7 @@ fn parse_node_step_entry(step: &Map<String, Value>) -> Option<WorkflowStepTraceE
     let warnings = step
         .get("warnings")
         .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| match item {
-                    Value::String(s) => Some(s.clone()),
-                    Value::Object(map) => map
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .map(ToString::to_string),
-                    _ => None,
-                })
-                .collect()
-        })
+        .map(|items| items.iter().filter_map(read_warning).collect())
         .unwrap_or_default();
     let error_message = step
         .get("errorMessage")
@@ -418,6 +404,49 @@ pub fn deserialize_step_trace(value: &Value) -> ParsedStepTrace {
     }
 }
 
+/// A step's warning as the Steps view reads it (`WorkflowStepTraceWarning`): its sentence, and
+/// for one about a setting, the setting and the references in it that did not resolve.
+fn warning_json(warning: &WorkflowStepTraceWarning) -> Value {
+    let mut out = Map::from_iter([("message".to_string(), json!(warning.message))]);
+    if let Some(argument_id) = &warning.argument_id {
+        out.insert("argumentId".to_string(), json!(argument_id));
+    }
+    if !warning.unresolved_references.is_empty() {
+        out.insert(
+            "unresolvedReferences".to_string(),
+            json!(warning.unresolved_references),
+        );
+    }
+    Value::Object(out)
+}
+
+/// A kept warning: a sentence, as a trace written before warnings had more kept it, or the
+/// object [`warning_json`] writes.
+fn read_warning(item: &Value) -> Option<WorkflowStepTraceWarning> {
+    match item {
+        Value::String(message) => Some(WorkflowStepTraceWarning::saying(message.clone())),
+        Value::Object(map) => Some(WorkflowStepTraceWarning {
+            message: map.get("message").and_then(Value::as_str)?.to_string(),
+            argument_id: map
+                .get("argumentId")
+                .and_then(Value::as_str)
+                .map(ToString::to_string),
+            unresolved_references: map
+                .get("unresolvedReferences")
+                .and_then(Value::as_array)
+                .map(|references| {
+                    references
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
+        }),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -456,7 +485,7 @@ mod tests {
             execute_port: "success".to_string(),
             arguments: json!({ "url": "https://example.com" }),
             return_values: json!({ "response-status": 200 }),
-            warnings: vec!["Empty value: foo".to_string()],
+            warnings: vec![WorkflowStepTraceWarning::saying("Empty value: foo")],
             error_message: None,
             finished_at: now,
         };
@@ -486,8 +515,41 @@ mod tests {
         assert_eq!(parsed.steps[0].execute_port, "success");
         assert_eq!(
             parsed.steps[0].warnings,
-            vec!["Empty value: foo".to_string()]
+            vec![WorkflowStepTraceWarning::saying("Empty value: foo")]
         );
+    }
+
+    #[test]
+    fn a_warning_about_a_setting_names_it_and_its_unresolved_references() {
+        let warning = WorkflowStepTraceWarning {
+            message: "{{local.x}} in \"url\" did not resolve to anything.".to_string(),
+            argument_id: Some("url".to_string()),
+            unresolved_references: vec!["{{local.x}}".to_string()],
+        };
+        assert_eq!(
+            warning_json(&warning),
+            json!({
+                "message": "{{local.x}} in \"url\" did not resolve to anything.",
+                "argumentId": "url",
+                "unresolvedReferences": ["{{local.x}}"],
+            })
+        );
+        assert_eq!(read_warning(&warning_json(&warning)), Some(warning));
+        // A trace kept before warnings named their setting: a sentence, or one in an object.
+        assert_eq!(
+            read_warning(&json!("Empty value: foo")),
+            Some(WorkflowStepTraceWarning::saying("Empty value: foo"))
+        );
+        assert_eq!(
+            read_warning(&json!({ "message": "m", "unresolvedReferences": [1, "{{a}}"] })),
+            Some(WorkflowStepTraceWarning {
+                message: "m".to_string(),
+                argument_id: None,
+                unresolved_references: vec!["{{a}}".to_string()],
+            })
+        );
+        assert_eq!(read_warning(&json!({ "argumentId": "url" })), None);
+        assert_eq!(read_warning(&json!(5)), None);
     }
 
     #[test]

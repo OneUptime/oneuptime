@@ -46,6 +46,7 @@ tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
+unicode-normalization.workspace = true
 
 [features]
 # The stand-ins a test builds an engine with (`WorkflowEngine::in_memory`,

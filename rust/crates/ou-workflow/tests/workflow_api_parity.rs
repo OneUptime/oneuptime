@@ -1717,6 +1717,69 @@ fn f_job(queue: &InMemoryWorkflowQueue) -> Result<ou_workflow::QueuedWorkflowJob
     queue.pop_front().ok_or("no run was queued")
 }
 
+// Manual.ts and RunStep.ts: `req.body?.failOnUnresolvedReferences === true` goes on the run's
+// job, so the run fails on a reference that resolves to nothing; run again takes none.
+#[tokio::test]
+async fn a_run_by_hand_fails_on_unresolved_references_only_when_asked_with_true() -> TestResult {
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let models = Arc::new(InMemoryBaseModelStore::default());
+    store.upsert_workflow(make_wf(WF_1, "manual"));
+    store
+        .save_log(run_log(
+            "kept",
+            "proj-1",
+            WF_1,
+            serde_json::json!({ "a": 1 }),
+        ))
+        .await?;
+    let app = build_router(Arc::new(member_state(&store, &queue, &models)));
+    let queued = |body: &str, uri: &str| -> Result<Request<Body>, Box<dyn std::error::Error>> {
+        member_post(uri, Some("tok-editor"), Some("proj-1"), body)
+    };
+    let run = format!("/workflow/manual/run/{WF_1}");
+    let step = format!("/workflow/run-step/{WF_1}");
+    let expected = vec![
+        (queued("", &run)?, false),
+        (
+            queued(r#"{"failOnUnresolvedReferences":true}"#, &run)?,
+            true,
+        ),
+        (
+            queued(r#"{"failOnUnresolvedReferences":"true"}"#, &run)?,
+            false,
+        ),
+        (queued(r#"{"failOnUnresolvedReferences":1}"#, &run)?, false),
+        (
+            queued(
+                r#"{"componentId":"t1","failOnUnresolvedReferences":true}"#,
+                &step,
+            )?,
+            true,
+        ),
+        (queued(r#"{"componentId":"t1"}"#, &step)?, false),
+        (
+            queued(
+                r#"{"failOnUnresolvedReferences":true}"#,
+                "/workflow/manual/run-again/kept",
+            )?,
+            false,
+        ),
+    ];
+    for (request, fails) in expected {
+        let uri = request.uri().to_string();
+        let answer = send(&app, request).await?;
+        assert_eq!(answer.status, StatusCode::OK, "{uri} {:?}", answer.json());
+        let job = f_job(&queue)?;
+        assert_eq!(job.request.fail_on_unresolved_references, fails, "{uri}");
+        // The worker reads it back off the job as it was queued.
+        let payload = ou_workflow::PgWorkflowQueue::build_enqueue_job(&job).payload;
+        let read = ou_workflow::WorkflowJobExecutor::parse_job_payload(&payload)?;
+        assert_eq!(read.fail_on_unresolved_references, fails, "{uri}");
+    }
+    Ok(())
+}
+
 // App/FeatureSet/Workflow/API/RunStep.ts parsePinnedStepOutputs.
 #[tokio::test]
 async fn run_step_reads_pinned_outputs_as_node_does() -> TestResult {

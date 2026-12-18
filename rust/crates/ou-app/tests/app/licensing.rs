@@ -770,6 +770,7 @@ async fn installation() -> TestResult<Option<Installation>> {
     let datastores = Datastores {
         postgres: pool.clone(),
         postgres_tls: PostgresTlsInfo::default(),
+        read_replica: None,
         clickhouse: clickhouse_client(&ClickHouseSettings {
             url: format!("http://127.0.0.1:{}", closed_port()?),
             username: "default".into(),
@@ -1084,6 +1085,7 @@ async fn the_license_is_answered_as_nodes_global_config_api_answers_it() -> Test
             &Datastores {
                 postgres: unreachable_pool()?,
                 postgres_tls: PostgresTlsInfo::default(),
+                read_replica: None,
                 clickhouse: clickhouse_client(&ClickHouseSettings {
                     url: format!("http://127.0.0.1:{}", closed_port()?),
                     username: "default".into(),

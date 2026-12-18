@@ -2217,6 +2217,7 @@ dependencies = [
  "hex",
  "http",
  "http-body-util",
+ "ou-command-redaction",
  "ou-config",
  "ou-database-agent",
  "ou-db-ch",
@@ -2266,9 +2267,11 @@ dependencies = [
  "ou-code-host",
  "ou-config",
  "ou-crypto",
+ "ou-data-classifier",
  "ou-db-ch",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-i18n",
  "ou-jobs",
  "ou-kubectl-policy",
  "ou-log-redaction",
@@ -2624,6 +2627,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-command-redaction"
+version = "18.8.0"
+dependencies = [
+ "fancy-regex",
+ "ou-resource-policy",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ou-config"
 version = "18.8.0"
 dependencies = [
@@ -2903,6 +2916,7 @@ dependencies = [
  "ou-database-agent",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-domain-incidents",
  "ou-domain-platform",
  "ou-http-kit",
@@ -3309,6 +3323,7 @@ dependencies = [
  "ou-http-kit",
  "ou-model-hooks",
  "ou-monitor",
+ "ou-runbook",
  "ou-runtime",
  "ou-sandbox",
  "ou-schema-ir",
@@ -3398,6 +3413,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-domain-core",
  "ou-http-kit",
  "ou-jobs",
@@ -3656,6 +3672,7 @@ dependencies = [
  "ou-base-api",
  "ou-cache",
  "ou-code-host",
+ "ou-command-redaction",
  "ou-config",
  "ou-crypto",
  "ou-database-agent",
@@ -3665,6 +3682,7 @@ dependencies = [
  "ou-kubectl-policy",
  "ou-markdown",
  "ou-model-hooks",
+ "ou-resource-policy",
  "ou-runtime",
  "ou-sandbox",
  "ou-security",
@@ -4074,6 +4092,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "unicode-normalization",
  "url",
  "uuid",
 ]
