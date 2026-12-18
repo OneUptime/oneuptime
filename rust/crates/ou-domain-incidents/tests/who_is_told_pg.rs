@@ -16,6 +16,7 @@ use ou_domain_incidents::who_is_told::model::{
     NotPagedCode, Person, PersonProblem, ProjectFacts, RecordKind, RepeatPolicy, ServerChannel,
 };
 use ou_domain_incidents::who_is_told::paging::{Paging, PagingRule};
+use ou_domain_incidents::who_is_told::resolve::{read_chain_monitors, resolve_project};
 use serde_json::json;
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -641,6 +642,260 @@ async fn a_policy_with_no_levels_and_one_whose_schedule_is_in_its_off_hours() ->
                 BreakKind::ServerCannotSend,
                 Some(BreakChannel::Server(ServerChannel::Email))
             ),
+        ]
+    );
+    Ok(())
+}
+
+fn object_id(id: Uuid) -> serde_json::Value {
+    json!({ "_type": "ObjectID", "value": id.to_string() })
+}
+
+/// Steps with one criteria, as the Dashboard saves them: it sets `status`, opens `incident`
+/// and `alert` when given.
+fn monitor_steps(
+    status: Uuid,
+    incident: Option<serde_json::Value>,
+    alert: Option<serde_json::Value>,
+) -> serde_json::Value {
+    json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "step-1",
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": {
+                            "monitorCriteriaInstanceArray": [{
+                                "_type": "MonitorCriteriaInstance",
+                                "value": {
+                                    "id": "offline",
+                                    "name": "Offline",
+                                    "changeMonitorStatus": true,
+                                    "monitorStatusId": object_id(status),
+                                    "createIncidents": incident.is_some(),
+                                    "incidents": incident.into_iter().collect::<Vec<_>>(),
+                                    "createAlerts": alert.is_some(),
+                                    "alerts": alert.into_iter().collect::<Vec<_>>()
+                                }
+                            }]
+                        }
+                    }
+                }
+            }]
+        }
+    })
+}
+
+/// A monitor of `project`, in status `status`.
+async fn add_monitor(
+    pool: &PgPool,
+    (project, status): (Uuid, Uuid),
+    name: &str,
+    monitor_type: &str,
+    is_turned_off: bool,
+    steps: serde_json::Value,
+) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType", "disableActiveMonitoring",
+               "monitorSteps", "currentMonitorStatusId", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, NOW(), NOW())"#,
+    )
+    .bind(id)
+    .bind(project)
+    .bind(name)
+    .bind(format!("monitor-{}", id.simple()))
+    .bind(monitor_type)
+    .bind(is_turned_off)
+    .bind(steps)
+    .bind(status)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+#[tokio::test]
+async fn a_monitor_s_criteria_open_what_pages_the_policies_named_and_those_its_rules_match(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Uuid::new_v4();
+    exec(
+        &pool,
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "enableSmsNotifications",
+               "smsOrCallCurrentBalanceInUSDCents", "createdAt", "updatedAt", "version")
+           VALUES ($1, 'Acme', 'acme-' || $1::text, TRUE, 500, NOW(), NOW(), 1)"#,
+        &[project],
+    )
+    .await?;
+    let (critical, minor, warning) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    exec(
+        &pool,
+        r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Critical', 'critical-' || $1::text, '#dc2626', 1, 1, NOW(), NOW())"#,
+        &[critical, project],
+    )
+    .await?;
+    exec(
+        &pool,
+        r#"INSERT INTO "AlertSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Minor', 'minor-' || $1::text, '#f59e0b', 1, 1, NOW(), NOW())"#,
+        &[minor, project],
+    )
+    .await?;
+    exec(
+        &pool,
+        r#"INSERT INTO "AlertSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Warning', 'warning-' || $1::text, '#f59e0b', 2, 1, NOW(), NOW())"#,
+        &[warning, project],
+    )
+    .await?;
+    let offline = Uuid::new_v4();
+    exec(
+        &pool,
+        r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Offline', 'offline-' || $1::text, '#dc2626', 3, 1, NOW(), NOW())"#,
+        &[offline, project],
+    )
+    .await?;
+
+    // Named, a policy that pages Ana, texted; matched by a rule, one with no levels.
+    let ana = add_user(&pool, "Ana").await?;
+    let team = add_team(&pool, project, "Platform").await?;
+    add_member(&pool, project, team, ana, true).await?;
+    add_method(&pool, project, ana, "UserSMS", "userSmsId", Some(critical)).await?;
+    let (named, matched) = (Uuid::new_v4(), Uuid::new_v4());
+    for (policy, name) in [(named, "Named"), (matched, "Matched")] {
+        sqlx::query(
+            r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, 1, NOW(), NOW())"#,
+        )
+        .bind(policy)
+        .bind(project)
+        .bind(name)
+        .bind(format!("policy-{}", policy.simple()))
+        .execute(&pool)
+        .await?;
+    }
+    let level = add_rule(&pool, project, named, 1).await?;
+    rule_names(
+        &pool,
+        "OnCallDutyPolicyEscalationRuleUser",
+        "userId",
+        project,
+        named,
+        level,
+        ana,
+    )
+    .await?;
+    // An incident rule on what the monitor's incidents are titled, and one on another title.
+    for (pattern, policy) in [("^Checkout", matched), ("^Payments", named)] {
+        let rule = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "IncidentOnCallRule" ("_id", "projectId", "name", "isEnabled", "incidentTitlePattern",
+                   "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, TRUE, $4, 1, NOW(), NOW())"#,
+        )
+        .bind(rule)
+        .bind(project)
+        .bind(format!("Titles {pattern}"))
+        .bind(pattern)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentOnCallRuleOnCallDutyPolicy" ("incidentOnCallRuleId", "onCallDutyPolicyId")
+               VALUES ($1, $2)"#,
+        )
+        .bind(rule)
+        .bind(policy)
+        .execute(&pool)
+        .await?;
+    }
+
+    let incident = json!({
+        "id": "incident-1",
+        "title": "{{monitorName}} is offline",
+        "incidentSeverityId": object_id(critical),
+        "onCallPolicyIds": [object_id(named), object_id(Uuid::new_v4())]
+    });
+    // An alert of a severity the project does not have opens at its first.
+    let alert =
+        json!({ "id": "alert-1", "title": "Slow", "alertSeverityId": object_id(Uuid::new_v4()) });
+    let checkout = add_monitor(
+        &pool,
+        (project, offline),
+        "Checkout",
+        "Website",
+        false,
+        monitor_steps(offline, Some(incident.clone()), Some(alert)),
+    )
+    .await?;
+    add_monitor(
+        &pool,
+        (project, offline),
+        "By hand",
+        "Manual",
+        false,
+        monitor_steps(offline, Some(incident.clone()), None),
+    )
+    .await?;
+    add_monitor(
+        &pool,
+        (project, offline),
+        "Off",
+        "Website",
+        true,
+        monitor_steps(offline, Some(incident), None),
+    )
+    .await?;
+
+    let state = state_of(&pool, Arc::new(ManualClock::new(Utc::now())));
+    let server = ServerSettings {
+        is_billing_enabled: true,
+        ..ServerSettings::default()
+    };
+    let monitors = read_chain_monitors(&pool, project).await?;
+    assert_eq!(
+        monitors
+            .iter()
+            .map(|monitor| monitor.id.clone())
+            .collect::<Vec<_>>(),
+        vec![checkout.to_string()],
+        "a Manual monitor and one turned off have no chain"
+    );
+    let chains = resolve_project(&pool, &state, &server, project, &monitors, None).await?;
+    assert_eq!(chains.len(), 1);
+    let chain = &chains[0];
+    assert_eq!(chain.monitor_name, "Checkout");
+    assert_eq!(chain.criteria.len(), 1);
+    let criteria = &chain.criteria[0];
+    assert_eq!(criteria.status_name.as_deref(), Some("Offline"));
+    let kinds: Vec<RecordKind> = criteria.events.iter().map(|event| event.kind).collect();
+    assert_eq!(kinds, vec![RecordKind::Incident, RecordKind::Alert]);
+    let incident = &criteria.events[0];
+    // The policy the criteria names first, then the one the rule on its title matches; not
+    // another project's, nor the one a rule on another title runs.
+    assert_eq!(
+        incident
+            .policies
+            .iter()
+            .map(|policy| (policy.name.as_str(), policy.is_named_by_criteria))
+            .collect::<Vec<_>>(),
+        vec![("Named", true), ("Matched", false)]
+    );
+    assert_eq!(incident.policies[0].people[0].channels, vec![Channel::Sms]);
+    assert_eq!(criteria.events[1].policies, Vec::new());
+    assert_eq!(
+        chain
+            .breaks
+            .iter()
+            .map(|brk| (brk.kind, brk.policy_id.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            (BreakKind::PolicyHasNoLevels, Some(matched.to_string())),
+            (BreakKind::OnlyIncidentsHaveRules, None),
         ]
     );
     Ok(())
