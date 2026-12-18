@@ -2,6 +2,8 @@
 //! Writer, Telemetry Ingestion Pipelines, Fail-Closed Scrubbing, LLM Pricing,
 //! Canonical Entity Correlation, and Exception Fingerprinting (`ou-telemetry`).
 
+pub mod apple_crash_match;
+pub mod apple_crash_register;
 pub mod apple_crash_report;
 pub mod apple_symbolication;
 pub mod apple_symbols;
@@ -33,6 +35,7 @@ pub mod key_rate_limit;
 pub mod measurements;
 pub mod metric_catalog;
 pub mod metric_rows;
+pub mod mobile_app_telemetry;
 pub mod otlp_codec;
 pub mod otlp_grpc;
 pub mod otlp_http;
