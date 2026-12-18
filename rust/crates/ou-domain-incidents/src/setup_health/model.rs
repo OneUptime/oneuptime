@@ -12,10 +12,9 @@
 //! ([`facts_for_reader`]).
 
 use crate::who_is_told::model::{
-    breaks_for_reader, capitalize_first, has_hidden_event, Break, BreakChannel, BreakKind,
-    Channel, Channels, Event as WhoIsToldEvent, OwnerAddedBy, OwnerNotReached, OwnerProblem,
-    PersonProblem, RecordKind as WhoIsToldRecordKind, ServerChannel as WhoIsToldServerChannel,
-    WhoIsToldResult,
+    breaks_for_reader, capitalize_first, has_hidden_event, Break, BreakChannel, BreakKind, Channel,
+    Channels, Event as WhoIsToldEvent, OwnerAddedBy, OwnerNotReached, OwnerProblem, PersonProblem,
+    RecordKind as WhoIsToldRecordKind, ServerChannel as WhoIsToldServerChannel, WhoIsToldResult,
 };
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde::ser::{SerializeMap, Serializer};
@@ -2930,9 +2929,13 @@ fn owner_not_emailed_finding(
                 .filter(|id| !id.is_empty())?;
             let name = chain.monitor_name.clone();
             Some(
-                finding(monitor, Fix::NetworkDeviceOwners, Values::one("monitor", name))
-                    .fix_record(device)
-                    .build(),
+                finding(
+                    monitor,
+                    Fix::NetworkDeviceOwners,
+                    Values::one("monitor", name),
+                )
+                .fix_record(device)
+                .build(),
             )
         }
         OwnerAddedBy::Criteria => {
@@ -3451,4 +3454,347 @@ pub fn findings_for_record(findings: &[Finding], kind: RecordKind, id: &str) -> 
 pub fn days_after(at: DateTime<Utc>, days: i64) -> DateTime<Utc> {
     at.checked_add_signed(Duration::days(days))
         .unwrap_or(DateTime::<Utc>::MAX_UTC)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::who_is_told::model::{
+        BreakFix, Criteria, OwnerIds, OwnerKind, Person, Policy, Rule,
+    };
+
+    fn facts(chains: Vec<WhoIsToldResult>) -> Facts {
+        Facts {
+            project_id: "project".to_string(),
+            now: DateTime::<Utc>::from_timestamp(1_800_000_000, 0).unwrap_or_default(),
+            policies: vec![PolicyFact {
+                id: "p".to_string(),
+                name: "Primary".to_string(),
+            }],
+            policy_ids_run_by_rules: HashSet::new(),
+            channels: chains.first().map(|chain| chain.channels.clone()),
+            chains,
+            responders: Vec::new(),
+            schedules: Vec::new(),
+            balance: None,
+            server_can_send_email: None,
+            project_senders: Vec::new(),
+            monitors: Vec::new(),
+            status_pages: Vec::new(),
+            status_page_domains: Vec::new(),
+            dashboard_domains: Vec::new(),
+            form_domains: Vec::new(),
+            owners: None,
+            workspaces: Vec::new(),
+            broken_workspace_rules: Vec::new(),
+            receives_telemetry: None,
+            ingestion_keys: Vec::new(),
+            fleet: None,
+        }
+    }
+
+    fn brk(kind: BreakKind) -> Break {
+        Break {
+            kind,
+            message: String::new(),
+            fix: BreakFix::MonitorCriteria,
+            record_kind: None,
+            policy_id: None,
+            policy_name: None,
+            level_order: None,
+            user_id: None,
+            user_name: None,
+            problem: None,
+            channel: None,
+        }
+    }
+
+    fn chain(breaks: Vec<Break>, criteria: Vec<Criteria>) -> WhoIsToldResult {
+        WhoIsToldResult {
+            monitor_id: "m".to_string(),
+            monitor_name: "Checkout".to_string(),
+            criteria,
+            breaks,
+            ..WhoIsToldResult::default()
+        }
+    }
+
+    fn checks(findings: &[Finding]) -> Vec<(Check, &str, &str, &str)> {
+        findings
+            .iter()
+            .map(|finding| {
+                (
+                    finding.check,
+                    finding.subject.as_str(),
+                    finding.record.id.as_str(),
+                    finding.sentence.as_str(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_chain_s_breaks_are_findings_about_what_puts_them_right() {
+        let breaks = vec![
+            brk(BreakKind::NothingHappens),
+            Break {
+                record_kind: Some(WhoIsToldRecordKind::Alert),
+                ..brk(BreakKind::NobodyPaged)
+            },
+            Break {
+                policy_id: Some("p".to_string()),
+                ..brk(BreakKind::PolicyHasNoLevels)
+            },
+            Break {
+                policy_id: Some("p".to_string()),
+                level_order: Some(0),
+                ..brk(BreakKind::PolicyLaterLevelReachesNobody)
+            },
+            // Reached only by channels that are off: the switch's finding.
+            Break {
+                user_id: Some("u".to_string()),
+                problem: Some(PersonProblem::ChannelsOff),
+                ..brk(BreakKind::PersonUnreachable)
+            },
+            Break {
+                user_id: Some("u".to_string()),
+                user_name: Some("Ana".to_string()),
+                policy_id: Some("p".to_string()),
+                ..brk(BreakKind::PersonUnreachable)
+            },
+            Break {
+                channel: Some(BreakChannel::Page(Channel::Call)),
+                ..brk(BreakKind::ChannelOff)
+            },
+            Break {
+                channel: Some(BreakChannel::Server(WhoIsToldServerChannel::Sms)),
+                ..brk(BreakKind::ServerCannotSend)
+            },
+        ];
+        let facts = facts(vec![chain(breaks, Vec::new())]);
+        let found = chain_findings(&facts, &facts.chains[0]);
+        assert_eq!(
+            checks(&found),
+            vec![
+                (
+                    Check::MonitorTellsNobody,
+                    "",
+                    "m",
+                    "Checkout tells nobody when it goes down: none of its criteria changes its status or opens an incident or an alert."
+                ),
+                (
+                    Check::MonitorPagesNobody,
+                    "alert",
+                    "m",
+                    fill_template(WORDS_MONITOR_PAGES_NOBODY_ALERT, &Values::one("monitor", "Checkout")).as_str()
+                ),
+                (
+                    Check::PolicyHasNoEscalationRules,
+                    "",
+                    "p",
+                    fill_template(WORDS_POLICY_HAS_NO_ESCALATION_RULES, &Values::one("policy", "Primary")).as_str()
+                ),
+                (
+                    Check::PolicyLaterLevelReachesNobody,
+                    "2",
+                    "p",
+                    "On-call policy Primary reaches nobody right now in escalation level 2: nobody is on call there."
+                ),
+                (
+                    Check::ResponderCannotBePaged,
+                    "",
+                    "u",
+                    fill_template(
+                        words_responder_cannot_be_paged(ResponderReason::NoVerifiedMethod),
+                        &Values::one("name", "Ana")
+                    )
+                    .as_str()
+                ),
+                (
+                    Check::ChannelOff,
+                    "Call",
+                    "project",
+                    fill_template(WORDS_CHANNEL_OFF, &Values::one("channel", "Phone call")).as_str()
+                ),
+                (
+                    Check::ServerCannotSend,
+                    "sms",
+                    "project",
+                    words_server_cannot_send(ServerChannel::Sms)
+                ),
+            ]
+        );
+        // With a policy, nobody paged is worth fixing by the alert rules; with none, the
+        // guided setup makes the first.
+        assert_eq!(found[1].level, Level::WorthFixing);
+        assert_eq!(found[1].fix, Fix::AlertOnCallRules);
+        let mut none = facts.clone();
+        none.policies.clear();
+        let without = chain_findings(&none, &none.chains[0]);
+        assert_eq!(without[1].level, Level::Suggestion);
+        assert_eq!(without[1].fix, Fix::OnCallGuidedSetup);
+        // A policy's and a person's findings concern the monitor, or the policy.
+        assert_eq!(found[2].related[0].id, "m");
+        assert_eq!(found[4].related[0].id, "p");
+        assert_eq!(found[4].related[0].name, "Primary");
+    }
+
+    fn owner(problem: OwnerProblem, added_by: OwnerAddedBy) -> OwnerNotReached {
+        OwnerNotReached {
+            kind: if problem == OwnerProblem::NotInProject {
+                OwnerKind::User
+            } else {
+                OwnerKind::Team
+            },
+            id: "o".to_string(),
+            name: String::new(),
+            problem,
+            added_by,
+            rule: None,
+            network_device_id: None,
+        }
+    }
+
+    fn event(kind: WhoIsToldRecordKind, owners: Vec<OwnerNotReached>) -> WhoIsToldEvent {
+        WhoIsToldEvent {
+            owners_not_reached: owners,
+            ..WhoIsToldEvent::new(kind)
+        }
+    }
+
+    #[test]
+    fn the_owners_no_created_email_reaches_are_findings_unless_hidden_from_the_reader() {
+        let owners = vec![
+            OwnerNotReached {
+                name: "Ghost".to_string(),
+                id: "ghost".to_string(),
+                ..owner(OwnerProblem::TeamHasNobodyInProject, OwnerAddedBy::Criteria)
+            },
+            OwnerNotReached {
+                rule: Some(Rule {
+                    id: "r".to_string(),
+                    name: "Payments owners".to_string(),
+                }),
+                ..owner(OwnerProblem::NotInProject, OwnerAddedBy::OwnerRule)
+            },
+            // A device's owner with no device: no page to link.
+            owner(OwnerProblem::NotInProject, OwnerAddedBy::NetworkDevice),
+            OwnerNotReached {
+                network_device_id: Some("d".to_string()),
+                ..owner(
+                    OwnerProblem::TeamOfAnotherProject,
+                    OwnerAddedBy::NetworkDevice,
+                )
+            },
+            owner(OwnerProblem::TeamOfAnotherProject, OwnerAddedBy::Criteria),
+        ];
+        let mut private = event(WhoIsToldRecordKind::Alert, owners);
+        private.is_private = true;
+        private.owner_ids = OwnerIds {
+            user_ids: vec!["ana".to_string()],
+            team_ids: Vec::new(),
+        };
+        let facts = facts(vec![chain(
+            Vec::new(),
+            vec![Criteria {
+                status_name: None,
+                events: vec![private],
+            }],
+        )]);
+        let found = owner_not_emailed_findings(&facts);
+        assert_eq!(
+            found
+                .iter()
+                .map(|finding| (
+                    finding.subject.as_str(),
+                    finding.record.kind,
+                    finding.record.id.as_str(),
+                    finding.fix,
+                    finding.fix_record_id.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    "team_has_nobody",
+                    RecordKind::Team,
+                    "ghost",
+                    Fix::TeamMembers,
+                    "ghost"
+                ),
+                (
+                    "owner_rule_not_in_project",
+                    RecordKind::AlertOwnerRule,
+                    "r",
+                    Fix::AlertOwnerRules,
+                    ""
+                ),
+                (
+                    "network_device_team_of_another_project",
+                    RecordKind::Monitor,
+                    "m",
+                    Fix::NetworkDeviceOwners,
+                    "d"
+                ),
+                (
+                    "criteria_team_of_another_project",
+                    RecordKind::Monitor,
+                    "m",
+                    Fix::MonitorCriteria,
+                    "m"
+                ),
+            ]
+        );
+        assert_eq!(
+            found[1].sentence,
+            "Owner rule Payments owners adds someone who isn't a member of this project as an owner, so they aren't emailed."
+        );
+        // A reader who may not see the private alert is told nothing of its owners.
+        assert!(has_private_event(&facts));
+        let told =
+            facts_for_reader(&facts, &|event| event.is_private).unwrap_or_else(|| facts.clone());
+        assert!(told.chains[0].criteria[0].events[0].is_hidden);
+        assert_eq!(owner_not_emailed_findings(&told), Vec::new());
+        // Nothing hidden: the project's own facts.
+        assert_eq!(facts_for_reader(&facts, &|_| false), None);
+    }
+
+    #[test]
+    fn a_policy_named_by_a_criteria_is_run_and_texts_are_paid_unless_sent_by_the_project() {
+        let person = |channel: Channel| Person {
+            user_id: "u".to_string(),
+            channels: vec![channel],
+            is_reachable: true,
+            ..Person::default()
+        };
+        let paged = |channel: Channel| {
+            let mut event = WhoIsToldEvent::new(WhoIsToldRecordKind::Incident);
+            event.policies = vec![Policy {
+                id: "p".to_string(),
+                is_named_by_criteria: true,
+                people: vec![person(channel)],
+                ..Policy::default()
+            }];
+            chain(
+                Vec::new(),
+                vec![Criteria {
+                    status_name: Some("Offline".to_string()),
+                    events: vec![event],
+                }],
+            )
+        };
+        let texted = facts(vec![paged(Channel::Sms)]);
+        assert_eq!(
+            policy_ids_named_by_criteria(&texted.chains),
+            ["p".to_string()].into_iter().collect()
+        );
+        assert!(policy_not_run_findings(&texted).is_empty());
+        assert!(uses_paid_messages(&texted));
+        let mut own = texted.clone();
+        if let Some(channels) = own.channels.as_mut() {
+            channels.has_own_twilio_for_sms = true;
+        }
+        assert!(!uses_paid_messages(&own));
+        assert!(uses_paid_messages(&facts(vec![paged(Channel::WhatsApp)])));
+        assert!(!uses_paid_messages(&facts(vec![paged(Channel::Email)])));
+    }
 }

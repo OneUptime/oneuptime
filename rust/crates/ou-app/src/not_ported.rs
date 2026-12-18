@@ -140,7 +140,7 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Checking whom your monitors' incidents and alerts would page is not served by this OneUptime server yet.",
+        answer: "Checking whom your monitors' incidents and alerts would page, while an owner or label rule inherits from hosts, clusters or services, is not served by this OneUptime server yet.",
         routes: &[
             "GET /api/setup-health",
             "GET /api/setup-health/record",

@@ -17,10 +17,11 @@
 //! - [`episodes`]: the episode a grouping rule opens for it, and the episode rules that tell it.
 //! - [`declarations`]: the incident an alert incident rule declares from an alert.
 //! - [`resolve`]: every monitor's chain at once (`resolveProject`).
+//! - [`reader`]: the private records the chains would open that are hidden from one caller.
 //!
 //! The resources owner and label rules inherit from other than the monitor are the rest of the
-//! resolve, not here yet: Setup Health refuses an answer a chain would change
-//! (`setup_health::NOT_SERVED_CHAINS`) until they are, and until it reads the chains.
+//! resolve, not here yet: Setup Health refuses an answer such a rule would change
+//! (`setup_health::NOT_SERVED_INHERITED_RESOURCES`) until they are.
 
 pub mod context;
 pub mod criteria;

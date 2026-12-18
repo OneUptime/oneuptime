@@ -21,6 +21,8 @@ use super::SetupHealthSettings;
 use crate::readiness::{self, PersonReadiness, ReadinessSummary, Status as ReadinessStatus};
 use crate::schedule_math::UserOverrideRecord;
 use crate::state::{DomainError, IncidentsDomainState};
+use crate::who_is_told::context::ServerSettings;
+use crate::who_is_told::resolve::{read_chain_monitors, resolve_project, ProjectChains};
 use chrono::{DateTime, Duration, Utc};
 use hmac::{Hmac, Mac};
 use ou_config::EnvSource;
@@ -106,7 +108,9 @@ const ORDER_FAILURE_KEY_PREFIX: &str = "CustomDomainCertificateOrderFailure-";
 /// What makes an answer leave something out, read beside the facts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Blockers {
-    /// The monitors Node works out whom their incidents and alerts page for.
+    /// The monitors whose chains leave out what an owner or label rule inherits from a
+    /// resource other than the monitor (`ProjectChains::leaves_out_resources`): every chain
+    /// monitor of a project with such a rule, none otherwise.
     pub chain_monitor_ids: HashSet<String>,
 }
 
@@ -207,7 +211,6 @@ fn js_slice(text: &str, max: usize) -> String {
 #[derive(Debug, Clone)]
 struct MonitorRow {
     fact: MonitorFact,
-    is_chain_monitor: bool,
 }
 
 /// The steps a Host, Kubernetes or Docker monitor watches (`getMonitorWatches`).
@@ -268,7 +271,6 @@ async fn read_monitors(pool: &PgPool, project: Uuid) -> Result<Vec<MonitorRow>, 
             let is_turned_off = flag(row, "disableActiveMonitoring").unwrap_or(false);
             let steps = json(row, "monitorSteps");
             MonitorRow {
-                is_chain_monitor: !is_turned_off && monitor_type.as_deref() != Some("Manual"),
                 fact: MonitorFact {
                     id: id(row, "id"),
                     name: text(row, "name").unwrap_or_default(),
@@ -356,6 +358,31 @@ async fn read_readiness(
     now: DateTime<Utc>,
 ) -> Result<ReadinessSummary, DomainError> {
     readiness::summary(state.oncall_store.as_ref(), &project.to_string(), None, now).await
+}
+
+/// The chains of the project's monitors that check something and are on
+/// (`WhoIsToldService.resolveProject`), with every responder's methods as Readiness read them.
+async fn read_chains(
+    pool: &PgPool,
+    state: &IncidentsDomainState,
+    settings: &SetupHealthSettings,
+    project: Uuid,
+    readiness: Option<&ReadinessSummary>,
+) -> Result<ProjectChains, DomainError> {
+    let monitors = read_chain_monitors(pool, project).await?;
+    let server = ServerSettings {
+        is_billing_enabled: settings.is_billing_enabled,
+        env: settings.env.clone(),
+    };
+    resolve_project(
+        pool,
+        state,
+        &server,
+        project,
+        &monitors,
+        readiness.map(|summary| summary.people.as_slice()),
+    )
+    .await
 }
 
 /// The policies an enabled rule runs (`readPolicyIdsRunByRules`).
@@ -2051,11 +2078,21 @@ pub async fn read_facts(
         None,
     )
     .await;
-    let chain_monitor_ids: HashSet<String> = monitors
-        .iter()
-        .filter(|monitor| monitor.is_chain_monitor)
-        .map(|monitor| monitor.fact.id.clone())
-        .collect();
+    let chains = attempt(
+        "the monitors' chains",
+        read_chains(pool, state, settings, project, readiness.as_ref()),
+        ProjectChains::default(),
+    )
+    .await;
+    let chain_monitor_ids: HashSet<String> = if chains.leaves_out_resources {
+        chains
+            .chains
+            .iter()
+            .map(|chain| chain.monitor_id.clone())
+            .collect()
+    } else {
+        HashSet::new()
+    };
     let project_row = attempt("the project", read_project(pool, project), None).await;
     let active = read_active_products(pool, state, project, project_row.as_ref()).await;
     let is_active = |product: ProductKey| active.as_ref().is_some_and(|set| set.contains(&product));
@@ -2165,8 +2202,8 @@ pub async fn read_facts(
             now,
             policies,
             policy_ids_run_by_rules,
-            chains: Vec::new(),
-            channels: None,
+            channels: chains.chains.first().map(|chain| chain.channels.clone()),
+            chains: chains.chains,
             responders: readiness
                 .as_ref()
                 .map(|summary| summary.people.iter().map(responder_fact).collect())

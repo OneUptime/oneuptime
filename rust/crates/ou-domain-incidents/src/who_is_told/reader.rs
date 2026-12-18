@@ -35,9 +35,7 @@ pub fn can_read_private_record_with_owners(
     else {
         return false;
     };
-    owner_user_ids
-        .iter()
-        .any(|id| id.to_lowercase() == caller)
+    owner_user_ids.iter().any(|id| id.to_lowercase() == caller)
         || owner_team_ids
             .iter()
             .any(|id| caller_accepted_team_ids.contains(&id.to_lowercase()))
@@ -51,7 +49,11 @@ async fn read_caller_accepted_team_ids(
     props: &InteractionProps,
     team_ids: &HashSet<String>,
 ) -> Result<HashSet<String>, DomainError> {
-    let Some(user) = props.user_id.as_deref().and_then(|id| Uuid::parse_str(id).ok()) else {
+    let Some(user) = props
+        .user_id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id).ok())
+    else {
         return Ok(HashSet::new());
     };
     if team_ids.is_empty() || should_bypass_record_privacy(props) {
