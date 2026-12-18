@@ -39,6 +39,7 @@ pub mod read_replica;
 pub mod record_privacy;
 pub mod rehash_on_use;
 mod related_columns;
+pub mod rule_emptied_limits;
 pub mod relation_id;
 pub mod release;
 pub mod schema_migrations;
