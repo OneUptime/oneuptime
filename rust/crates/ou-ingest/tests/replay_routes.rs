@@ -1855,3 +1855,90 @@ async fn the_recorder_is_served_as_node_serves_it() -> TestResult {
     assert_eq!(answer.json()?["disabledReason"], "recorder-not-built");
     Ok(())
 }
+
+/// A chunk request is counted in the telemetry ingestion metrics by the replay's own outcomes, as
+/// Node's replay metrics counted it: 202 accepted, 204 refused under the gate's reason (and the
+/// switch, when replay is not enabled), 5xx an error, with the size of the body as it came. A
+/// chunk whose key is refused is not counted: Node counted one only once its key and body were
+/// read. The counters are this process's, and nextest runs each test in a process of its own.
+#[tokio::test]
+async fn a_chunk_request_is_counted_by_the_replays_own_outcomes() -> TestResult {
+    use ou_runtime::app_metrics::telemetry_ingest::{BYTES, REQUEST_COUNT};
+    let counted = |outcome: &str, reason: &str, detail: Option<&str>| {
+        let mut attributes = vec![
+            ("telemetry.signal", "session-replay"),
+            ("telemetry.surface", "session-replay"),
+            ("outcome", outcome),
+            ("reason", reason),
+        ];
+        attributes.extend(detail.map(|detail| ("reason.detail", detail)));
+        REQUEST_COUNT.sum_of(&attributes)
+    };
+    let Some(replay) = build(Backend::Memory, Options::default()).await? else {
+        return Ok(());
+    };
+    replay.put_app("shop", &json!({}), 42).await?;
+    let headers = for_app("shop");
+
+    let taken = chunk("shop", "s1", 0, json!({}));
+    let taken_bytes = taken.len();
+    let answer = send(&replay.app, post(CHUNK, &borrowed(&headers), taken)?).await?;
+    assert_eq!(answer.status, StatusCode::ACCEPTED);
+    assert_eq!(counted("accepted", "accepted", None), 1.0);
+
+    let past_the_end = chunk("shop", "s2", 480, json!({}));
+    let past_the_end_bytes = past_the_end.len();
+    let answer = send(&replay.app, post(CHUNK, &borrowed(&headers), past_the_end)?).await?;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT);
+    assert_eq!(counted("refused", "session-chunk-cap", None), 1.0);
+
+    replay.buffer.set_backpressure(Some(503));
+    let unstored = chunk("shop", "s3", 0, json!({}));
+    let unstored_bytes = unstored.len();
+    let answer = send(&replay.app, post(CHUNK, &borrowed(&headers), unstored)?).await?;
+    assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(counted("error", "staging-failed", None), 1.0);
+    replay.buffer.set_backpressure(None);
+
+    // A key nobody has: not counted.
+    let mut wrong_key = for_app("shop");
+    for (name, value) in &mut wrong_key {
+        if *name == "x-oneuptime-token" {
+            *value = "no-such-key".to_string();
+        }
+    }
+    let answer = send(
+        &replay.app,
+        post(
+            CHUNK,
+            &borrowed(&wrong_key),
+            chunk("shop", "s4", 0, json!({})),
+        )?,
+    )
+    .await?;
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        BYTES.sum_of(&[
+            ("telemetry.signal", "session-replay"),
+            ("telemetry.surface", "session-replay"),
+        ]),
+        (taken_bytes + past_the_end_bytes + unstored_bytes) as f64
+    );
+
+    // A project that does not allow replay: refused, and why.
+    let Some(refused) = build(Backend::Memory, Options::default()).await? else {
+        return Ok(());
+    };
+    refused.allow(false).await?;
+    let answer = send(
+        &refused.app,
+        post(CHUNK, &borrowed(&headers), chunk("shop", "s", 0, json!({})))?,
+    )
+    .await?;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        counted("refused", "not-enabled", Some("project-not-allowed")),
+        1.0
+    );
+    Ok(())
+}
