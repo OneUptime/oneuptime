@@ -813,10 +813,6 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             post(crate::data_observability::check_apply::post_check_apply),
         )
         .route(
-            "/data-observability/reconciliations/{id}/{action}",
-            refusing_actions(MethodFilter::POST, &DO_RECONCILIATION_ACTIONS),
-        )
-        .route(
             "/data-observability/bi-connections/{id}/{action}",
             refusing_actions(MethodFilter::POST, &DO_BI_CONNECTION_ACTIONS),
         )
@@ -4349,9 +4345,6 @@ static DO_ACTIONS: [(&str, Unserved); 1] = [("watched-tables", DO_READ)];
 /// `/data-observability/alerts/:id/:action`.
 static DO_ALERT_ACTIONS: [(&str, Unserved); 2] =
     [("explanation", DO_READ), ("lineage", DO_READ_BY_KEY)];
-
-/// `/data-observability/reconciliations/:id/:action`.
-static DO_RECONCILIATION_ACTIONS: [(&str, Unserved); 1] = [("sync", DO_OPERATE)];
 
 /// `/data-observability/bi-connections/:id/:action`.
 static DO_BI_CONNECTION_ACTIONS: [(&str, Unserved); 2] =

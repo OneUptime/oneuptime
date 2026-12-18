@@ -20,13 +20,14 @@ use crate::voice_sms::{
 };
 use aws_lc_rs::{hmac, signature};
 use axum::body::Bytes;
-use axum::extract::{OriginalUri, Path, State};
+use axum::extract::{OriginalUri, Path, RawQuery, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::Utc;
+use ou_delivery_ledger::DeliveryConfig;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -1059,6 +1060,22 @@ async fn accounts_of_callback_token(
     accounts
 }
 
+/// Whose account a report came in on, for a provider that reports on a webhook or a connection
+/// set up once for its account (`resolveAuthorizedAwsAccount`, `resolveAuthorizedSinchApp`, then
+/// `getProviderConfigOfAccount`): the project's own when its account matched for the message's
+/// project, else the server's own.
+fn config_of_accounts(accounts: &[Option<String>], project: Option<&str>) -> DeliveryConfig {
+    let is_project_s_own = accounts
+        .iter()
+        .flatten()
+        .any(|owner| project.is_some_and(|project| project.eq_ignore_ascii_case(owner)));
+    if is_project_s_own {
+        DeliveryConfig::Project
+    } else {
+        DeliveryConfig::Server
+    }
+}
+
 /// Whether one of `accounts` may report on a message of `project` (`resolveAuthorizedAwsAccount`,
 /// `resolveAuthorizedAzureAccount`, `resolveAuthorizedSinchApp`): the installation's own account
 /// reports on any, a project's only on its own project's.
@@ -1075,13 +1092,33 @@ async fn apply_sms_callback_update(
     next_status: &str,
     status_message: Option<&str>,
     error_code: Option<&str>,
+    config: DeliveryConfig,
 ) {
     if is_stale_sms_status(log.status.as_deref(), next_status) {
         return;
     }
-    let _ = store
-        .update_sms_log_status(&log.id, next_status, status_message, error_code)
-        .await;
+    let moved = store
+        .move_sms_log_status(
+            &log.id,
+            log.status.as_deref(),
+            next_status,
+            status_message,
+            error_code,
+        )
+        .await
+        .unwrap_or(false);
+    // How it ended, for OneUptime Health > Delivery: once, by the callback that moved its log
+    // into it, on the account the report came for (`recordDelivery`).
+    if moved {
+        crate::delivery_reports::count_sms_report(
+            log.status.as_deref(),
+            next_status,
+            config,
+            log.user_on_call_log_timeline_id.is_some(),
+            log.project_id.as_deref(),
+            None,
+        );
+    }
     if let (Some(tid), Some((tl_status, tl_default_msg))) = (
         log.user_on_call_log_timeline_id.as_deref(),
         timeline_outcome_for_sms_status(next_status),
@@ -1118,10 +1155,19 @@ async fn apply_call_callback_update(
     next_status: &str,
     status_message: Option<&str>,
     error_code: Option<&str>,
+    config: DeliveryConfig,
 ) {
     if !is_call_status_before_outcome(log.status.as_deref()) {
         return;
     }
+    // How the call ended, for OneUptime Health > Delivery: once, by the callback that wrote it
+    // (`recordCallEnd`).
+    crate::delivery_reports::count_call_report(
+        next_status,
+        config,
+        log.user_on_call_log_timeline_id.is_some(),
+        log.project_id.as_deref(),
+    );
     let _ = store
         .update_call_log_status(&log.id, next_status, status_message, error_code)
         .await;
@@ -1265,7 +1311,15 @@ pub async fn handle_aws_sms_status_callback(
             if !may_report_on(&accounts, log.project_id.as_deref()) {
                 return json_error(StatusCode::FORBIDDEN, "invalid aws webhook token");
             }
-            apply_sms_callback_update(store.as_ref(), &log, next_status, None, None).await;
+            apply_sms_callback_update(
+                store.as_ref(),
+                &log,
+                next_status,
+                None,
+                None,
+                config_of_accounts(&accounts, log.project_id.as_deref()),
+            )
+            .await;
         }
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
@@ -1275,6 +1329,7 @@ pub async fn handle_aws_sms_status_callback(
 pub async fn handle_telnyx_sms_status_callback(
     State(state): State<Arc<NotificationRouterState>>,
     Path((sms_log_id, token)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -1316,7 +1371,15 @@ pub async fn handle_telnyx_sms_status_callback(
         })
         .unwrap_or("");
     if let Some(next_status) = map_telnyx_sms_status(raw_status) {
-        apply_sms_callback_update(store.as_ref(), &log, next_status, None, None).await;
+        apply_sms_callback_update(
+            store.as_ref(),
+            &log,
+            next_status,
+            None,
+            None,
+            crate::delivery_reports::provider_config_of_query(query.as_deref()),
+        )
+        .await;
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
@@ -1325,6 +1388,7 @@ pub async fn handle_telnyx_sms_status_callback(
 pub async fn handle_vonage_sms_status_callback(
     State(state): State<Arc<NotificationRouterState>>,
     Path((sms_log_id, token)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -1368,7 +1432,15 @@ pub async fn handle_vonage_sms_status_callback(
     let raw_status =
         form_or_json_str(json_body.as_ref(), &form_body, &["status"]).unwrap_or_default();
     if let Some(next_status) = map_vonage_sms_status(&raw_status) {
-        apply_sms_callback_update(store.as_ref(), &log, next_status, None, None).await;
+        apply_sms_callback_update(
+            store.as_ref(),
+            &log,
+            next_status,
+            None,
+            None,
+            crate::delivery_reports::provider_config_of_query(query.as_deref()),
+        )
+        .await;
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
@@ -1418,7 +1490,15 @@ pub async fn handle_plivo_sms_status_callback(
     )
     .unwrap_or_default();
     if let Some(next_status) = map_plivo_sms_status(&raw_status) {
-        apply_sms_callback_update(store.as_ref(), &log, next_status, None, None).await;
+        apply_sms_callback_update(
+            store.as_ref(),
+            &log,
+            next_status,
+            None,
+            None,
+            crate::delivery_reports::provider_config_of_query(uri.query()),
+        )
+        .await;
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
@@ -1482,6 +1562,7 @@ pub async fn handle_azure_acs_sms_events(
                                 next_status,
                                 None,
                                 None,
+                                config_of_accounts(&accounts, log.project_id.as_deref()),
                             )
                             .await;
                         }
@@ -1497,6 +1578,7 @@ pub async fn handle_azure_acs_sms_events(
 pub async fn handle_sinch_sms_status_callback(
     State(state): State<Arc<NotificationRouterState>>,
     Path((sms_log_id, token)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
     body: Bytes,
 ) -> Response {
     let Some(store) = &state.data_store else {
@@ -1522,7 +1604,15 @@ pub async fn handle_sinch_sms_status_callback(
         })
         .unwrap_or("");
     if let Some(next_status) = map_sinch_sms_status(raw_status) {
-        apply_sms_callback_update(store.as_ref(), &log, next_status, None, None).await;
+        apply_sms_callback_update(
+            store.as_ref(),
+            &log,
+            next_status,
+            None,
+            None,
+            crate::delivery_reports::provider_config_of_query(query.as_deref()),
+        )
+        .await;
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
@@ -1535,6 +1625,7 @@ pub async fn handle_sinch_sms_status_callback(
 pub async fn handle_telnyx_call_status_callback(
     State(state): State<Arc<NotificationRouterState>>,
     Path((call_log_id, token)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -1587,7 +1678,15 @@ pub async fn handle_telnyx_call_status_callback(
     .unwrap_or_default();
 
     if let Some(next_status) = map_telnyx_call_status(&call_status, &answered_by) {
-        apply_call_callback_update(store.as_ref(), &log, next_status, None, None).await;
+        apply_call_callback_update(
+            store.as_ref(),
+            &log,
+            next_status,
+            None,
+            None,
+            crate::delivery_reports::provider_config_of_query(query.as_deref()),
+        )
+        .await;
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
@@ -1596,6 +1695,7 @@ pub async fn handle_telnyx_call_status_callback(
 pub async fn handle_vonage_call_status_callback(
     State(state): State<Arc<NotificationRouterState>>,
     Path((call_log_id, token)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -1640,7 +1740,15 @@ pub async fn handle_vonage_call_status_callback(
         .and_then(|v| v.get("status").and_then(Value::as_str))
         .unwrap_or("");
     if let Some(next_status) = map_vonage_call_status(raw_status) {
-        apply_call_callback_update(store.as_ref(), &log, next_status, None, None).await;
+        apply_call_callback_update(
+            store.as_ref(),
+            &log,
+            next_status,
+            None,
+            None,
+            crate::delivery_reports::provider_config_of_query(query.as_deref()),
+        )
+        .await;
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
@@ -1747,7 +1855,15 @@ pub async fn handle_plivo_call_status_callback(
     let machine = form_or_json_str(json_body.as_ref(), &form_body, &["Machine", "machine"])
         .unwrap_or_default();
     if let Some(next_status) = map_plivo_call_status(&call_status, &machine) {
-        apply_call_callback_update(store.as_ref(), &log, next_status, None, None).await;
+        apply_call_callback_update(
+            store.as_ref(),
+            &log,
+            next_status,
+            None,
+            None,
+            crate::delivery_reports::provider_config_of_query(uri.query()),
+        )
+        .await;
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
@@ -1756,6 +1872,7 @@ pub async fn handle_plivo_call_status_callback(
 pub async fn handle_azure_acs_call_events(
     State(state): State<Arc<NotificationRouterState>>,
     Path((call_log_id, token)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
     body: Bytes,
 ) -> Response {
     let Some(store) = &state.data_store else {
@@ -1825,12 +1942,21 @@ pub async fn handle_azure_acs_call_events(
                 next_status,
                 reason,
                 code_str.as_deref(),
+                crate::delivery_reports::provider_config_of_query(query.as_deref()),
             )
             .await;
             continue;
         }
         if let Some(next_status) = map_azure_call_event_status(ev_type) {
-            apply_call_callback_update(store.as_ref(), &log, next_status, None, None).await;
+            apply_call_callback_update(
+                store.as_ref(),
+                &log,
+                next_status,
+                None,
+                None,
+                crate::delivery_reports::provider_config_of_query(query.as_deref()),
+            )
+            .await;
         }
     }
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
@@ -1973,7 +2099,15 @@ pub async fn handle_sinch_voice_callback(
                 if !may_report_on(&signed_by, log.project_id.as_deref()) {
                     return refused();
                 }
-                apply_call_callback_update(store.as_ref(), &log, next_status, None, None).await;
+                apply_call_callback_update(
+                    store.as_ref(),
+                    &log,
+                    next_status,
+                    None,
+                    None,
+                    config_of_accounts(&signed_by, log.project_id.as_deref()),
+                )
+                .await;
             }
         }
         return (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
@@ -2007,6 +2141,7 @@ pub async fn handle_sinch_voice_callback(
 pub async fn handle_sip_voice_gateway_status_callback(
     State(state): State<Arc<NotificationRouterState>>,
     Path((call_log_id, token)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -2106,6 +2241,7 @@ pub async fn handle_sip_voice_gateway_status_callback(
             next_status,
             composed_message.as_deref(),
             sip_code.as_deref(),
+            crate::delivery_reports::provider_config_of_query(query.as_deref()),
         )
         .await;
     }
@@ -2137,4 +2273,27 @@ fn extract_spoken_message(call_data: &Value) -> Option<String> {
         }
     }
     (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A report that came in on the project's own account counts on it, as Node's
+    /// `resolveAuthorizedAwsAccount` picked it first; else on the server's own.
+    #[test]
+    fn a_report_counts_on_the_project_s_own_account_when_it_matched() {
+        let project = "6f1c-project";
+        let both = [None, Some(project.to_uppercase())];
+        assert_eq!(
+            config_of_accounts(&both, Some(project)),
+            DeliveryConfig::Project
+        );
+        let servers = [None, Some("another-project".to_string())];
+        assert_eq!(
+            config_of_accounts(&servers, Some(project)),
+            DeliveryConfig::Server
+        );
+        assert_eq!(config_of_accounts(&both, None), DeliveryConfig::Server);
+    }
 }
