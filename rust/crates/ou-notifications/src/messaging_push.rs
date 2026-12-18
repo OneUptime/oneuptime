@@ -2390,7 +2390,9 @@ pub async fn send_signed_webhook_checked(
         WebhookCertificateCheck::ByCaCertificate(pem) => {
             trusting_only(Client::builder(), pem.as_bytes())
         }
-        WebhookCertificateCheck::Skipped => Client::builder().danger_accept_invalid_certs(true),
+        WebhookCertificateCheck::Skipped => {
+            trusting_process_roots(Client::builder()).danger_accept_invalid_certs(true)
+        }
     };
     let mut builder = builder
         .redirect(redirect::Policy::none())
