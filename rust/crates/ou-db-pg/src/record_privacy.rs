@@ -888,6 +888,91 @@ pub fn relation_conditions(
     seen_conditions(relation.target_table, props)
 }
 
+/// Node's `PrivateRecordReadFilter.checkRelationSort`: for a caller who does not see every private
+/// record, a sort through a relation to private records, or to parts of them, by anything but the
+/// related record's own columns - through its own relation, or through such a relation under one
+/// that is not - is refused, since nothing can hold that order to the records they see. By the
+/// related record's own columns, an order reads only the related records the caller sees
+/// (`query::compile_sort_for`).
+pub(crate) fn check_relation_sort(
+    table: &PgTableDescriptor,
+    sort: &serde_json::Map<String, serde_json::Value>,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    if should_bypass_record_privacy(props) {
+        return Ok(());
+    }
+    check_sort_level(table, sort, &[], props)
+}
+
+fn check_sort_level(
+    table: &PgTableDescriptor,
+    sort: &serde_json::Map<String, serde_json::Value>,
+    path: &[&str],
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    for (field, order) in sort {
+        let Some(fields) = order.as_object() else {
+            continue;
+        };
+        let Some(relation) = table
+            .relations()
+            .iter()
+            .find(|relation| relation.property_name == field)
+        else {
+            continue;
+        };
+        let Some(related) = find_pg_table(relation.target_table) else {
+            continue;
+        };
+        let mut deeper = path.to_vec();
+        deeper.push(field.as_str());
+        let is_held = !relation_conditions(table, field, props, path.is_empty()).is_empty();
+        if is_held {
+            let ordered: Vec<&String> = fields.keys().collect();
+            let checked_with_the_record = path.is_empty()
+                && ordered.iter().all(|related_field| {
+                    !related
+                        .relations()
+                        .iter()
+                        .any(|candidate| candidate.property_name == related_field.as_str())
+                });
+            if let (false, Some(first)) = (checked_with_the_record, ordered.first()) {
+                return Err(DbError::NotAuthorized(private_relation_sort_refusal(
+                    first,
+                    related,
+                    &deeper.join("."),
+                )));
+            }
+        }
+        check_sort_level(related, fields, &deeper, props)?;
+    }
+    Ok(())
+}
+
+/// `PrivateRecordReadFilter.getRelationSortRefusal`, for an order through more than one relation.
+fn private_relation_sort_refusal(
+    field: &str,
+    related: &PgTableDescriptor,
+    relation_path: &str,
+) -> String {
+    let name = related.singular_name;
+    let noun = name.to_lowercase();
+    let article = if noun.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "An"
+    } else {
+        "A"
+    };
+    let why = if kind_of(related.table_name).is_some() {
+        format!("{article} {noun} can be private, and only its owners, Project Owners and Project Admins may read a private one.")
+    } else {
+        format!("{article} {noun} can be about a private incident, alert or episode, which only its owners, Project Owners and Project Admins may read.")
+    };
+    format!(
+        "You do not have permissions to sort on - {field} of {name} through {relation_path}. {why} Only Project Owners and Project Admins sort a list by its fields through more than one relation."
+    )
+}
+
 /// Why a write a person may not make on a private record they can see is refused, after "You
 /// do not have permission to <verb> this <noun>." (`PRIVATE_WRITE_REASON`).
 pub const PRIVATE_WRITE_REASON: &str = "It is private, so it is changed only with the permissions of the teams that own it and of the people named as its owners, and none of them lets you do this. Ask a Project Admin to give one of the teams that own it this permission, or to add you as an owner.";

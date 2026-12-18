@@ -20,12 +20,13 @@ use crate::query::{
 };
 use crate::related_columns::{
     check_owner_only_columns, check_select_depth, is_held_to_its_own_read,
-    is_read_by_every_reader_of_relation,
+    is_read_by_every_reader_of_relation, related_reach,
 };
 use crate::table_permission::{
     block_refusal_clause, column_query_refusal, column_select_refusal, column_sort_refusal,
-    column_write_refusal, missing_table_permission_refusal, relation_query_refusal,
-    relation_select_refusal,
+    column_write_refusal, deep_relation_sort_outside_reach_refusal,
+    missing_table_permission_refusal, relation_query_refusal, relation_select_refusal,
+    relation_sort_refusal,
 };
 use ou_schema_ir::{
     permission_display_title, permission_title, PgColumnDescriptor, PgRelationDescriptor,
@@ -2926,8 +2927,24 @@ impl RbacEngine {
         props: &InteractionProps,
         held: &HeldPermissions,
     ) -> Result<(), DbError> {
-        for key in sort.keys() {
-            if is_retired_column(table, key) || is_excluded_for_read_with_props(key, props) {
+        crate::record_privacy::check_relation_sort(table, sort, props)?;
+        for (key, order) in sort {
+            if is_retired_column(table, key) {
+                continue;
+            }
+            // A relation every read may name (who created the record) still holds the columns of
+            // its record to their own read, as Node's check walks into it.
+            if find_column(table, key).is_none() {
+                if let Some(rel) = find_relation(table, key) {
+                    if let (Some(target), Some(fields), "many-to-one") =
+                        (target_table_of(rel), order.as_object(), rel.relation_type)
+                    {
+                        self.check_relation_sort_columns(target, key, fields, props, held)?;
+                    }
+                }
+                continue;
+            }
+            if is_excluded_for_read_with_props(key, props) {
                 continue;
             }
             if let Some(col) = find_column(table, key) {
@@ -2948,6 +2965,79 @@ impl RbacEngine {
                 {
                     return Err(self.deny(props, column_sort_refusal(col.name, &perms)));
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// Node's `SortValidator.checkRelationSortPermission`: each column of a related record a sort
+    /// orders by, held to the read a filter through the relation is held to (a label every reader
+    /// of the relation reads, or one the caller may read on the related record), and a relation of
+    /// the related record's, a level deeper, the same way. Through more than one relation, a column
+    /// the caller reads on some of the related records only is refused: nothing can hold that order
+    /// to them (#10472).
+    fn check_relation_sort_columns(
+        &self,
+        target: &PgTableDescriptor,
+        relation_path: &str,
+        fields: &Map<String, Value>,
+        props: &InteractionProps,
+        held: &HeldPermissions,
+    ) -> Result<(), DbError> {
+        for (field, order) in fields {
+            if is_retired_column(target, field) {
+                continue;
+            }
+            if let Some(rel) = find_relation(target, field) {
+                if let (Some(inner), Some(deeper), "many-to-one") =
+                    (target_table_of(rel), order.as_object(), rel.relation_type)
+                {
+                    let path = format!("{relation_path}.{field}");
+                    self.check_relation_sort_columns(inner, &path, deeper, props, held)?;
+                }
+                continue;
+            }
+            let Some(col) = find_column(target, field) else {
+                continue;
+            };
+            if col.secret || col.hashed || col.encrypted || col.shown_once {
+                return Err(self.deny(
+                    props,
+                    format!(
+                        "Cannot sort by protected column '{}' on {}.",
+                        col.name, target.singular_name
+                    ),
+                ));
+            }
+            if is_excluded_for_read_with_props(col.name, props)
+                || is_read_by_every_reader_of_relation(col)
+            {
+                continue;
+            }
+            if !self.can_read_related_column(target, col, held) {
+                let why = self.none_read_reason_sentence(target, held);
+                let perms = Self::related_column_filter_permissions(target, col);
+                return Err(self.deny(
+                    props,
+                    relation_sort_refusal(
+                        col.name,
+                        target.singular_name,
+                        relation_path,
+                        &perms,
+                        why.as_deref(),
+                    ),
+                ));
+            }
+            if relation_path.contains('.') && !related_reach(target, col, props).is_empty() {
+                return Err(self.deny(
+                    props,
+                    deep_relation_sort_outside_reach_refusal(
+                        col.name,
+                        target.singular_name,
+                        target.plural_name,
+                        relation_path,
+                    ),
+                ));
             }
         }
         Ok(())

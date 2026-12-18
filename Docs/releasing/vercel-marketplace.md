@@ -477,6 +477,11 @@ served, to a master admin either: only the server reads it.
 
 ## Known gaps
 
+- **Open in OneUptime** is not served by the Rust server yet (#15042): it
+  signs nobody in and says so. The person who added the resource owns its
+  project and signs in with the email address of their Vercel account; the
+  rest of the team is invited from the project. It is listed in the
+  not-ported register (`rust/crates/ou-app/src/not_ported.rs`).
 - **Checks API / deployment checks** are not built: OneUptime could run its
   monitor against a preview deployment and block a bad one.
 - **Refunds** are not automated: refund through Vercel (partner support, or
