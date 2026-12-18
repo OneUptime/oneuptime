@@ -128,11 +128,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14507,
         "Undoes no fix of changes through MCP servers and starts no follow-up round after a fix that did not help; opens no lasting pull request for a kubectl change a GitOps controller put back.",
     ),
-    partial(
-        "Cloud:CleanupStaleResources",
-        14927,
-        "Disconnects, archives and restores quiet cloud resources and prunes App Platforms' apps and revisions; Node also tied each app again, hourly, to the cloud resource it runs as.",
-    ),
     not_run(
         "Cloud:MoveOffRetiredCloudMetrics",
         14927,
@@ -141,7 +136,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "CloudConnection:Read",
         14927,
-        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's - or every account of an AWS Organization's - resources and key metrics from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics from Azure Monitor; Node also read Azure's metrics in regional batches with its retries and remembered the metrics Azure said it does not serve, Google Cloud's resources and metrics, the metrics people added to the reads, every resource of the accounts, what changed in them, the ways to spend less their cloud recommends and what their commitments cover, and kept on each resource the readings that say whether it is well.",
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's - or every account of an AWS Organization's - resources and key metrics from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics from Azure Monitor, and ties the project's apps to the resources they run as; Node also read Azure's metrics in regional batches with its retries and remembered the metrics Azure said it does not serve, Google Cloud's resources and metrics, the metrics people added to the reads, every resource of the accounts, what changed in them, the ways to spend less their cloud recommends and what their commitments cover, and kept on each resource the readings that say whether it is well.",
     ),
     not_run(
         "DataObservability:CheckBiRefreshes",
@@ -281,17 +276,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "InstanceHealth:RecordFindings",
         14998,
-        "Records what this release's checks of OneUptime Health find; Node also kept the answer for the Admin Dashboard to serve and wrote the upgrade reports, and its checks found more.",
+        "Records what this release's checks of OneUptime Health find, and keeps their answer for the Admin Dashboard to serve; Node also wrote the upgrade reports, and its checks found more.",
     ),
     partial(
         "LlmObservability:PullConnection",
         14466,
         "Reads OpenAI, Anthropic, Azure OpenAI and Microsoft Foundry, Google Vertex AI and Amazon Bedrock accounts' usage and cost into telemetry; a Cursor, Claude Enterprise or Microsoft 365 Copilot connection records a failed read saying nothing was imported, where Node pulled its usage and conversations.",
-    ),
-    not_run(
-        "OpenStack:RefreshCapacity",
-        14440,
-        "Worked out the capacity snapshot the Capacity page reads by Placement's resource classes (each flavor's room, each zone's headroom and overcommit, and when zones and pools fill up), and wrote the capacity series the capacity alert templates read; the job here wrote a snapshot of its own shape (vcpu, memoryBytes and diskBytes in place of the resource classes, empty headroom and overcommit on each zone, flavors without their room) that the page cannot read, and no series or forecasts.",
     ),
     not_run(
         "OpenStack:RefreshUsage",

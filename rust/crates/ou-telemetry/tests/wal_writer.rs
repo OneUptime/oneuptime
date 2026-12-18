@@ -8,6 +8,9 @@ use flate2::read::GzDecoder;
 use logged::Logged;
 use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, IngestBuffer, WalConfig};
+use ou_runtime::app_metrics::telemetry_ingest::{
+    FANIN_ACTIVE_INSERTS, FANIN_BUFFERED_ROWS, FANIN_PENDING_BYTES,
+};
 use ou_telemetry::auth::{BudgetSignal, QueueShedder};
 use ou_telemetry::valkey_gates::{QueueShedderSettings, ValkeyQueueShedder};
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig, WalWriterError};
@@ -650,5 +653,84 @@ async fn env_source_configures_wal_limits_and_shedder_enforces_fair_per_project_
         .is_none());
     let _ = ch_stop.send(());
 
+    Ok(())
+}
+
+/// The writer reports what it holds as Node's fan-in writer did (`registerFanInGauges`): the rows
+/// still in memory by table, the bytes not yet in ClickHouse, in memory and in the write-ahead log
+/// on disk, and the batches being written now. The gauges are this process's, and nextest runs
+/// each test in a process of its own.
+#[tokio::test]
+async fn the_writer_reports_the_rows_and_bytes_it_holds_and_the_batches_it_writes() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut cfg = WalBatcherConfig::new(WalConfig::new(dir.path().join("wal")));
+    cfg.max_batch_rows = 3;
+    cfg.max_batch_bytes = 64 * 1024;
+    let writer = Arc::new(WalBatchWriter::open(cfg)?);
+    writer.observe_own_metrics();
+    let gauge = |read: Vec<(f64, Vec<(String, String)>)>| -> Vec<(f64, String)> {
+        read.into_iter()
+            .map(|(value, attributes)| {
+                let table = attributes
+                    .into_iter()
+                    .map(|(_, table)| table)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                (value, table)
+            })
+            .collect()
+    };
+    let row = |id: u64| TestRow {
+        id,
+        msg: format!("row-{id}"),
+    };
+
+    // Held in memory: by table, and in the bytes waiting.
+    writer
+        .enqueue_rows("oneuptime.LogItemV3", &[row(1), row(2)])
+        .await?;
+    writer.enqueue_rows("SpanItemV3", &[row(3)]).await?;
+    assert_eq!(
+        gauge(FANIN_BUFFERED_ROWS.read_now()),
+        [
+            (2.0, "LogItemV3".to_string()),
+            (1.0, "SpanItemV3".to_string())
+        ]
+    );
+    let in_memory = writer.stats().in_memory_bytes as f64;
+    assert!(in_memory > 0.0);
+    assert_eq!(
+        gauge(FANIN_PENDING_BYTES.read_now()),
+        [(in_memory, String::new())]
+    );
+
+    // In the write-ahead log on disk: no row in memory, its bytes still waiting.
+    writer.flush_all_to_wal().await?;
+    assert!(gauge(FANIN_BUFFERED_ROWS.read_now()).is_empty());
+    let on_disk = writer.stats().wal_disk_bytes as f64;
+    assert!(on_disk > 0.0);
+    assert_eq!(
+        gauge(FANIN_PENDING_BYTES.read_now()),
+        [(on_disk, String::new())]
+    );
+
+    // In ClickHouse: nothing waits, and nothing is being written.
+    let (ch_url, received, shutdown_tx) = start_mock_clickhouse().await?;
+    let ch = ClickHouseClient::new(ClickHouseConfig::new(ch_url))?;
+    writer.drain_wal_to_clickhouse(&ch).await?;
+    assert_eq!(received.lock().len(), 2);
+    assert_eq!(
+        gauge(FANIN_PENDING_BYTES.read_now()),
+        [(0.0, String::new())]
+    );
+    assert_eq!(
+        gauge(FANIN_ACTIVE_INSERTS.read_now()),
+        [(0.0, String::new())]
+    );
+
+    // A writer that is gone reads nothing.
+    drop(writer);
+    assert!(gauge(FANIN_PENDING_BYTES.read_now()).is_empty());
+    let _ = shutdown_tx.send(());
     Ok(())
 }
