@@ -8,13 +8,14 @@
 //! ClickHouse.
 
 use crate::valkey_gates::{is_retryable_clickhouse_insert_error, TelemetryInsertBackpressure};
+use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
 use ou_db_ch::{
     active_wal_inserts, collection_name, ClickHouseClient, ClickHouseError, IngestBuffer,
-    LocalDiskWal, WalConfig, WalRecord,
+    LocalDiskWal, WalConfig, WalFlushReport, WalRecord,
 };
 use ou_runtime::app_metrics::telemetry_ingest;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use serde::Serialize;
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
@@ -283,6 +284,16 @@ pub struct WalBatchWriter {
     flushed_records_total: AtomicU64,
     drain_failures_total: AtomicU64,
     backpressure_rejections_total: AtomicU64,
+    loss_sink: RwLock<Option<Arc<dyn IngestLossSink>>>,
+}
+
+/// Where telemetry the write-ahead log took, and then could not hand on, is recorded as lost
+/// (Node's `TelemetryIngestLoss`): the time from its receipt counts as time OneUptime was not
+/// receiving, so checks that rest on silence do not hold it against any resource.
+pub trait IngestLossSink: Send + Sync {
+    /// `batches` batches received from `received_at` on were lost: ClickHouse refused their
+    /// rows for good (`storage-refused`).
+    fn record_storage_refused(&self, received_at: DateTime<Utc>, batches: usize);
 }
 
 impl std::fmt::Debug for WalBatchWriter {
@@ -367,6 +378,7 @@ impl WalBatchWriter {
             flushed_records_total: AtomicU64::new(0),
             drain_failures_total: AtomicU64::new(0),
             backpressure_rejections_total: AtomicU64::new(0),
+            loss_sink: RwLock::new(None),
         })
     }
 
@@ -421,6 +433,11 @@ impl WalBatchWriter {
                 .backpressure_rejections_total
                 .load(Ordering::Relaxed),
         }
+    }
+
+    /// Records the telemetry ClickHouse refuses for good as lost in `sink` from now on.
+    pub fn set_loss_sink(&self, sink: Arc<dyn IngestLossSink>) {
+        *self.loss_sink.write() = Some(sink);
     }
 
     /// Reads the gauges of the Monitor OneUptime page's telemetry ingestion table, as Node's
@@ -990,6 +1007,7 @@ impl WalBatchWriter {
                         dead_letter_path = %self.wal.dead_letter_path().display(),
                         "WAL drain dead-lettered permanently rejected ClickHouse records while continuing delivery"
                     );
+                    self.record_lost(&report);
                 }
                 self.reconcile_project_pending_bytes();
                 Ok(report.flushed_records)
@@ -1015,6 +1033,27 @@ impl WalBatchWriter {
                 }
                 Err(err.into())
             }
+        }
+    }
+
+    /// Telemetry taken and then refused for good by ClickHouse: counted as refused once taken
+    /// in (`telemetry.ingest.rejected.count`, `storage_refused`, as Node's fan-in counted it), and
+    /// recorded as lost from about when it was received.
+    fn record_lost(&self, report: &WalFlushReport) {
+        let batches = report.dead_lettered_records;
+        telemetry_ingest::REJECTED_COUNT.add(
+            batches as f64,
+            &[
+                ("telemetry.signal", "unknown"),
+                ("telemetry.surface", "fan-in"),
+                ("reason", "storage_refused"),
+            ],
+        );
+        let received_at = report
+            .dead_lettered_since
+            .map_or_else(Utc::now, DateTime::<Utc>::from);
+        if let Some(sink) = self.loss_sink.read().clone() {
+            sink.record_storage_refused(received_at, batches);
         }
     }
 

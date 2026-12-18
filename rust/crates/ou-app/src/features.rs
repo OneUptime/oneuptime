@@ -940,6 +940,17 @@ async fn drain_handles(
         }
     }
 
+    // The telemetry lost since the last write (`TelemetryIngestLoss.flush`).
+    if let Some(ledger) = ou_monitor::ingest_loss::installed() {
+        let remaining = shutdown_budget.remaining();
+        if tokio::time::timeout(remaining, ledger.flush())
+            .await
+            .is_err()
+        {
+            tracing::warn!("graceful shutdown: the telemetry lost was not recorded within budget");
+        }
+    }
+
     // The refusals of known keys counted since the last write
     // (`TelemetryIngestRefusalRecorder.flushAll`).
     if let Some(recorder) = ou_telemetry::key_refusals::installed() {
