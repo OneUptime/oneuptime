@@ -58,7 +58,10 @@ pub fn answer_shape() -> Shape {
         ("restsOn", refs_shape()),
         ("confidence", Shape::text(20).one_line()),
         ("reason", Shape::text(MAX_REASON_LENGTH * 2).one_line()),
-        ("disagreement", Shape::text(MAX_REASON_LENGTH * 2).one_line()),
+        (
+            "disagreement",
+            Shape::text(MAX_REASON_LENGTH * 2).one_line(),
+        ),
     ])
 }
 
@@ -104,7 +107,10 @@ pub fn candidate_facts(candidates: &[Candidate], marks: &mut Marks) -> Vec<Data>
                         10,
                     ))),
                 ),
-                ("kind", Some(Data::text(if is_team { "team" } else { "person" }))),
+                (
+                    "kind",
+                    Some(Data::text(if is_team { "team" } else { "person" })),
+                ),
                 (
                     "name",
                     is_team.then(|| {
@@ -125,9 +131,10 @@ pub fn candidate_facts(candidates: &[Candidate], marks: &mut Marks) -> Vec<Data>
 /// `toIso`: a time as an ISO text, none for what is no time.
 fn to_iso(value: Option<&str>) -> Option<String> {
     let value = value.filter(|value| !value.is_empty())?;
-    DateTime::parse_from_rfc3339(value)
-        .ok()
-        .map(|at| at.with_timezone(&Utc).to_rfc3339_opts(SecondsFormat::Millis, true))
+    DateTime::parse_from_rfc3339(value).ok().map(|at| {
+        at.with_timezone(&Utc)
+            .to_rfc3339_opts(SecondsFormat::Millis, true)
+    })
 }
 
 /// `ownerEvidenceFacts`: the evidence as OneUptime AI is told it - where each piece came from and
@@ -135,7 +142,11 @@ fn to_iso(value: Option<&str>) -> Option<String> {
 /// candidates' refs. A tag's value goes in only where it names teams of the project: a value that
 /// names a person, or nobody the project knows, could be someone's name, and stays out. A code
 /// owner goes in only where it is a team's handle.
-pub fn evidence_facts(evidence: &[Evidence], candidates: &[Candidate], marks: &mut Marks) -> Vec<Data> {
+pub fn evidence_facts(
+    evidence: &[Evidence],
+    candidates: &[Candidate],
+    marks: &mut Marks,
+) -> Vec<Data> {
     let ref_of = |kind: OwnerKind, id: &str| {
         candidates
             .iter()
@@ -155,19 +166,27 @@ pub fn evidence_facts(evidence: &[Evidence], candidates: &[Candidate], marks: &m
                 .filter(|reference| !reference.is_empty())
                 .collect();
             let names_team_only = !item.owners.is_empty()
-                && item.owners.iter().all(|owner| owner.kind == OwnerKind::Team);
-            let tag = item.tag_key.as_ref().filter(|key| !key.is_empty()).map(|key| {
-                let key = customer_text(Some(key), MAX_TAG_LENGTH, &format!("{path}.tag.key"), marks);
-                let value = names_team_only.then(|| {
-                    Data::text(customer_text(
-                        item.tag_value.as_deref(),
-                        MAX_TAG_LENGTH,
-                        &format!("{path}.tag.value"),
-                        marks,
-                    ))
+                && item
+                    .owners
+                    .iter()
+                    .all(|owner| owner.kind == OwnerKind::Team);
+            let tag = item
+                .tag_key
+                .as_ref()
+                .filter(|key| !key.is_empty())
+                .map(|key| {
+                    let key =
+                        customer_text(Some(key), MAX_TAG_LENGTH, &format!("{path}.tag.key"), marks);
+                    let value = names_team_only.then(|| {
+                        Data::text(customer_text(
+                            item.tag_value.as_deref(),
+                            MAX_TAG_LENGTH,
+                            &format!("{path}.tag.value"),
+                            marks,
+                        ))
+                    });
+                    Data::without_empty(vec![("key", Some(Data::text(key))), ("value", value)])
                 });
-                Data::without_empty(vec![("key", Some(Data::text(key))), ("value", value)])
-            });
             let service = customer_text(
                 item.service_name.as_deref(),
                 MAX_OWNER_TEXT_LENGTH,
@@ -207,9 +226,14 @@ pub fn evidence_facts(evidence: &[Evidence], candidates: &[Candidate], marks: &m
             Data::without_empty(vec![
                 (
                     "id",
-                    Some(Data::text(ou_database_agent::js::utf16_prefix(&item.id, 10))),
+                    Some(Data::text(ou_database_agent::js::utf16_prefix(
+                        &item.id, 10,
+                    ))),
                 ),
-                ("source", item.source.map(|source| Data::text(source_words(source)))),
+                (
+                    "source",
+                    item.source.map(|source| Data::text(source_words(source))),
+                ),
                 ("tag", tag),
                 ("service", Some(Data::text(service))),
                 (
@@ -228,7 +252,8 @@ pub fn evidence_facts(evidence: &[Evidence], candidates: &[Candidate], marks: &m
                 ("names", Some(Data::texts(&names))),
                 (
                     "namesNobodyBecause",
-                    item.unmatched.map(|unmatched| Data::text(unmatched_words(unmatched))),
+                    item.unmatched
+                        .map(|unmatched| Data::text(unmatched_words(unmatched))),
                 ),
             ])
         })
@@ -263,7 +288,9 @@ pub fn owner_prompt(
         ("evidence", Some(Data::List(evidence_sent))),
         (
             "servicesUsingIt",
-            Some(Data::int(i64::try_from(services_using_it).unwrap_or(i64::MAX))),
+            Some(Data::int(
+                i64::try_from(services_using_it).unwrap_or(i64::MAX),
+            )),
         ),
     ]);
     Prompt::new(&owner_instructions(), facts, &marks)
@@ -368,7 +395,9 @@ mod tests {
                 "servicesUsingIt": 1
             })
         );
-        assert!(prompt.instructions.starts_with("You are OneUptime AI, working out who owns"));
+        assert!(prompt
+            .instructions
+            .starts_with("You are OneUptime AI, working out who owns"));
         assert!(!prompt.data.to_json_text().contains("user@example.com"));
         assert!(!prompt.data.to_json_text().contains("Example User"));
     }
@@ -384,9 +413,14 @@ mod tests {
         );
         assert_eq!(
             answer,
-            Some(json!({"owners": ["T1"], "restsOn": ["E1"], "confidence": "high",
-                        "reason": "{T1} is tagged.", "disagreement": ""}))
+            Some(
+                json!({"owners": ["T1"], "restsOn": ["E1"], "confidence": "high",
+                        "reason": "{T1} is tagged.", "disagreement": ""})
+            )
         );
-        assert_eq!(read_strict_answer("The owner is T1.", &answer_shape()), None);
+        assert_eq!(
+            read_strict_answer("The owner is T1.", &answer_shape()),
+            None
+        );
     }
 }

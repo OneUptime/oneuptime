@@ -14,7 +14,9 @@
 //! - its sentences name the candidates by reference only ("{T1}"), and are written with their
 //!   names here, so a person's name or email never reaches it.
 
-use super::proposal::{Candidate, Confidence, Evidence, CONFIDENCES, MAX_PROPOSED_OWNERS, MAX_REASON_LENGTH};
+use super::proposal::{
+    Candidate, Confidence, Evidence, CONFIDENCES, MAX_PROPOSED_OWNERS, MAX_REASON_LENGTH,
+};
 use crate::data_security::ai::strict_answer::is_js_space;
 use ou_database_agent::js::{js_trim, utf16_len, utf16_prefix};
 use ou_sandbox::js::regexp::JsRegExp;
@@ -315,9 +317,15 @@ mod tests {
 
     #[test]
     fn a_sentence_names_the_candidates_and_nothing_it_was_not_told() {
-        let candidates = [candidate("T1", "Payments", &[]), candidate("P1", "Example User", &[])];
+        let candidates = [
+            candidate("T1", "Payments", &[]),
+            candidate("P1", "Example User", &[]),
+        ];
         assert_eq!(
-            write_owner_sentence("The tag names {T1} , and { p1 } changed it ; {X9} too.", &candidates),
+            write_owner_sentence(
+                "The tag names {T1} , and { p1 } changed it ; {X9} too.",
+                &candidates
+            ),
             "The tag names Payments, and Example User changed it; too."
         );
         assert_eq!(
@@ -339,7 +347,12 @@ mod tests {
         let evidence = [evidence("E1"), evidence("E2"), evidence("E3")];
         let held = hold_to_evidence(
             &OwnerAnswer {
-                owners: vec!["{t1}".to_string(), "P1".to_string(), "T7".to_string(), "T1".to_string()],
+                owners: vec![
+                    "{t1}".to_string(),
+                    "P1".to_string(),
+                    "T7".to_string(),
+                    "T1".to_string(),
+                ],
                 rests_on: vec!["E3".to_string(), "E9".to_string(), "e3".to_string()],
                 confidence: "HIGH".to_string(),
                 reason: "{T1} is tagged.".to_string(),

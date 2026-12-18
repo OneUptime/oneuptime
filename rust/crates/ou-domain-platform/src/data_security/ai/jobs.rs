@@ -134,3 +134,40 @@ pub async fn automatic_ai_projects(pool: &PgPool) -> Result<Vec<Uuid>, sqlx::Err
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_workers::catalog::{core_job_catalog, JobKind};
+
+    fn spec(name: &str) -> Option<&'static ou_workers::catalog::JobSpec> {
+        core_job_catalog().iter().find(|spec| spec.name == name)
+    }
+
+    #[test]
+    fn each_owners_job_runs_under_nodes_time_limit() {
+        // `JobDictionary.setTimeoutInMs` of each job's function, and the daily cron's own.
+        assert_eq!(
+            spec(PROPOSE_STORE_OWNERS_JOB).map(|spec| spec.timeout_ms),
+            Some(15 * 60 * 1000)
+        );
+        assert_eq!(
+            spec(PROPOSE_OWNER_RULES_JOB).map(|spec| spec.timeout_ms),
+            Some(5 * 60 * 1000)
+        );
+        let schedule = spec(PROPOSE_STORE_OWNERS_SCHEDULE);
+        assert_eq!(schedule.map(|spec| spec.timeout_ms), Some(10 * 60 * 1000));
+        assert!(matches!(
+            schedule.map(|spec| spec.kind),
+            Some(JobKind::ScheduledCron { .. })
+        ));
+        // Queued: neither is a schedule of its own.
+        for job in [PROPOSE_STORE_OWNERS_JOB, PROPOSE_OWNER_RULES_JOB] {
+            assert!(
+                matches!(spec(job).map(|spec| spec.kind), Some(JobKind::OneOff)),
+                "{job}"
+            );
+        }
+        assert_eq!(OWNER_RULES_DELAY, Duration::from_millis(3 * 60 * 1000));
+    }
+}

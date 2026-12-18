@@ -11,7 +11,9 @@ use ou_ai::run_queue::PROVIDER_MISSING;
 use ou_ai::store::{LlmLogRecord, LlmLogStatus};
 use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_db_pg::DbError;
+use ou_domain_platform::data_security::ai::executor::{register_executors, JOBS};
 use ou_domain_platform::data_security::evaluator::evaluate_project;
+use ou_workers::catalog::{find_job_spec, is_run_by_a_domain_crate, DomainExecutorRegistry};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -190,9 +192,14 @@ async fn a_sensitive_store_with_no_owner_gets_owners_proposed_when_its_issue_ope
     );
 
     let model = Arc::new(Model::default());
-    let job = json!({ "projectId": h.project.to_string(), "dataSecurityIssueId": issue.to_string() });
+    let job =
+        json!({ "projectId": h.project.to_string(), "dataSecurityIssueId": issue.to_string() });
     let said = h
-        .ai_job("DataSecurity:AiEvaluateIssue", job.clone(), Arc::clone(&model) as Arc<dyn ProjectLlm>)
+        .ai_job(
+            "DataSecurity:AiEvaluateIssue",
+            job.clone(),
+            Arc::clone(&model) as Arc<dyn ProjectLlm>,
+        )
         .await?;
     assert!(said.contains("Judge Proposed"), "{said}");
 
@@ -207,7 +214,10 @@ async fn a_sensitive_store_with_no_owner_gets_owners_proposed_when_its_issue_ope
     assert_eq!(proposal["status"], json!("Proposed"));
     assert_eq!(proposal["autonomy"], json!("Suggest"));
     assert_eq!(proposal["askReason"], Value::Null);
-    assert_eq!(proposal["title"], json!("Make Payments the owner of invoices"));
+    assert_eq!(
+        proposal["title"],
+        json!("Make Payments the owner of invoices")
+    );
     assert_eq!(proposal["dataStoreId"], json!(store.to_string()));
     assert_eq!(proposal["dataSecurityIssueId"], json!(issue.to_string()));
     let plan = &proposal["plan"];
@@ -225,26 +235,40 @@ async fn a_sensitive_store_with_no_owner_gets_owners_proposed_when_its_issue_ope
     // The evidence: the tag, the service's owner, and who added the store.
     let sources: Vec<&str> = plan["evidence"]
         .as_array()
-        .map(|items| items.iter().filter_map(|item| item["source"].as_str()).collect())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item["source"].as_str())
+                .collect()
+        })
         .unwrap_or_default();
     assert_eq!(sources, vec!["CloudTag", "ServiceOwners", "AddedBy"]);
     assert_eq!(
         plan["ruleFacts"],
         json!([{ "kind": "CloudTag", "key": "team", "value": "payments" }])
     );
-    assert!(proposal["planKey"].as_str().unwrap_or_default().starts_with("owners:"));
+    assert!(proposal["planKey"]
+        .as_str()
+        .unwrap_or_default()
+        .starts_with("owners:"));
     assert_eq!(proposal["planFingerprint"].as_str().map(str::len), Some(16));
     assert_eq!(
         proposal["changeMarkdown"],
         json!("- **Payments** (team)\n\nThis owner is added to **invoices**, and told, as any owner is.")
     );
     let reason = proposal["reasonMarkdown"].as_str().unwrap_or_default();
-    assert!(reason.contains("The cloud tag `team=payments` names **Payments**."), "{reason}");
+    assert!(
+        reason.contains("The cloud tag `team=payments` names **Payments**."),
+        "{reason}"
+    );
     assert!(
         reason.contains("The service **api** uses this store, and is owned by **Example User**."),
         "{reason}"
     );
-    assert!(reason.contains("**Example User** added it to OneUptime."), "{reason}");
+    assert!(
+        reason.contains("**Example User** added it to OneUptime."),
+        "{reason}"
+    );
     assert!(proposal["proofMarkdown"]
         .as_str()
         .unwrap_or_default()
@@ -262,7 +286,10 @@ async fn a_sensitive_store_with_no_owner_gets_owners_proposed_when_its_issue_ope
         .map(|message| message.content.clone())
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(sent.contains(r#""ref":"T1","kind":"team","name":"Payments""#), "{sent}");
+    assert!(
+        sent.contains(r#""ref":"T1","kind":"team","name":"Payments""#),
+        "{sent}"
+    );
     assert!(sent.contains(r#""ref":"P1","kind":"person""#), "{sent}");
     assert!(!sent.contains("user@example.com"), "{sent}");
     assert!(!sent.contains("Example User"), "{sent}");
@@ -319,8 +346,12 @@ async fn a_sensitive_store_with_no_owner_gets_owners_proposed_when_its_issue_ope
     );
 
     // The same owners are never proposed twice for the store.
-    h.ai_job("DataSecurity:AiEvaluateIssue", job, Arc::clone(&model) as Arc<dyn ProjectLlm>)
-        .await?;
+    h.ai_job(
+        "DataSecurity:AiEvaluateIssue",
+        job,
+        Arc::clone(&model) as Arc<dyn ProjectLlm>,
+    )
+    .await?;
     assert_eq!(proposals(&h).await?.len(), 1);
     let decisions = h
         .read(&format!(
@@ -333,7 +364,8 @@ async fn a_sensitive_store_with_no_owner_gets_owners_proposed_when_its_issue_ope
             .as_array()
             .into_iter()
             .flatten()
-            .any(|entry| entry["work"] == json!("Judge") && entry["reason"] == json!("AlreadyProposed")),
+            .any(|entry| entry["work"] == json!("Judge")
+                && entry["reason"] == json!("AlreadyProposed")),
         "{decisions:?}"
     );
     Ok(())
@@ -380,14 +412,22 @@ async fn with_no_provider_nothing_is_proposed_and_the_record_says_why() -> TestR
 }
 
 #[tokio::test]
-async fn the_daily_run_proposes_owners_for_new_stores_and_hands_sensitive_ones_to_the_engine() -> TestResult {
+async fn the_daily_run_proposes_owners_for_new_stores_and_hands_sensitive_ones_to_the_engine(
+) -> TestResult {
     let Some(h) = Harness::start().await? else {
         return Ok(());
     };
     let people = people(&h).await?;
     let sensitive = bucket(&h, "invoices", Some("Restricted"), "now()", people).await?;
     let new = bucket(&h, "billing-exports", None, "now()", people).await?;
-    let old = bucket(&h, "archive-2019", None, "now() - interval '3 days'", people).await?;
+    let old = bucket(
+        &h,
+        "archive-2019",
+        None,
+        "now() - interval '3 days'",
+        people,
+    )
+    .await?;
     let owned = bucket(&h, "owned-exports", None, "now()", people).await?;
     h.run(&[&format!(
         r#"INSERT INTO "DataStoreOwnerUser" ("version", "projectId", "userId", "dataStoreId")
@@ -428,16 +468,25 @@ async fn the_daily_run_proposes_owners_for_new_stores_and_hands_sensitive_ones_t
             Arc::clone(&model) as Arc<dyn ProjectLlm>,
         )
         .await?;
-    assert!(said.contains("1 issues handed to OneUptime AI, owners proposed for 1 stores"), "{said}");
+    assert!(
+        said.contains("1 issues handed to OneUptime AI, owners proposed for 1 stores"),
+        "{said}"
+    );
 
     // The sensitive store's issue goes to the engine, which proposes for it.
     let jobs = h.take_jobs().await?;
     assert_eq!(
         of(&jobs, "DataSecurity:AiEvaluateIssue"),
-        vec![&json!({ "projectId": h.project.to_string(), "dataSecurityIssueId": issue.to_string() })],
+        vec![
+            &json!({ "projectId": h.project.to_string(), "dataSecurityIssueId": issue.to_string() })
+        ],
         "{jobs:?}"
     );
-    assert_eq!(of(&jobs, "DataSecurity:ProposeOwnerRules").len(), 1, "{jobs:?}");
+    assert_eq!(
+        of(&jobs, "DataSecurity:ProposeOwnerRules").len(),
+        1,
+        "{jobs:?}"
+    );
 
     // The new store that is not sensitive gets its owners proposed for it alone; the old one and
     // the owned one get none.
@@ -477,8 +526,10 @@ async fn the_daily_run_proposes_owners_for_new_stores_and_hands_sensitive_ones_t
     assert_eq!(proposals(&h).await?.len(), 1);
 
     // With OneUptime AI off, the run does nothing and writes nothing.
-    h.run(&[r#"UPDATE "Project" SET "enableAutomaticDataSecurityAi" = false WHERE "_id" = '{project}'"#])
-        .await?;
+    h.run(&[
+        r#"UPDATE "Project" SET "enableAutomaticDataSecurityAi" = false WHERE "_id" = '{project}'"#,
+    ])
+    .await?;
     let said = h
         .ai_job(
             "DataSecurity:ProposeProjectStoreOwners",
@@ -541,7 +592,10 @@ async fn three_stores_whose_owners_rest_on_one_tag_get_the_owner_rule_proposed()
         rule["title"],
         json!("Make Payments the owner of every store tagged team=payments")
     );
-    assert_eq!(rule["plan"]["ruleName"], json!("Payments owns stores tagged team=payments"));
+    assert_eq!(
+        rule["plan"]["ruleName"],
+        json!("Payments owns stores tagged team=payments")
+    );
     assert_eq!(rule["plan"]["cloudTagPattern"], json!("^team=payments$"));
     assert_eq!(rule["plan"]["preview"]["matchingStores"], json!(4));
     assert_eq!(rule["plan"]["preview"]["alreadyOwned"], json!(1));
@@ -551,7 +605,9 @@ async fn three_stores_whose_owners_rest_on_one_tag_get_the_owner_rule_proposed()
     );
     let change = rule["changeMarkdown"].as_str().unwrap_or_default();
     assert!(
-        change.contains("This rule would set Payments as the owner of 4 stores, 1 of which already has owners."),
+        change.contains(
+            "This rule would set Payments as the owner of 4 stores, 1 of which already has owners."
+        ),
         "{change}"
     );
 
@@ -563,5 +619,29 @@ async fn three_stores_whose_owners_rest_on_one_tag_get_the_owner_rule_proposed()
     )
     .await?;
     assert_eq!(proposals(&h).await?.len(), 4);
+    Ok(())
+}
+
+/// OneUptime AI's Data Security jobs are jobs a domain crate runs: a registry of `ou-workers`'
+/// executors alone neither schedules nor takes them - its Data Security executor marked a
+/// project's queued scans done for them - and one with this crate's AI executor runs each.
+#[tokio::test]
+async fn only_this_crate_runs_oneuptime_ais_data_security_jobs() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    let workers_only = DomainExecutorRegistry::all_ported(&h.deps);
+    let mut composed = DomainExecutorRegistry::all_ported(&h.deps);
+    register_executors(
+        &mut composed,
+        &h.deps,
+        Arc::new(Model::default()) as Arc<dyn ProjectLlm>,
+    );
+    for job in JOBS {
+        let spec = find_job_spec(job, false).ok_or(job)?;
+        assert!(is_run_by_a_domain_crate(job), "{job}");
+        assert!(!workers_only.runs(spec), "{job}");
+        assert!(composed.runs(spec), "{job}");
+    }
     Ok(())
 }

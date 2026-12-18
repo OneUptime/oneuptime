@@ -172,10 +172,7 @@ struct Earlier {
 
 /// `getSameSubjectQuery`: the proposals that are for the same thing as a new one, of its kind -
 /// an issue's; a store's owners, whatever issue they hang on; an owner rule's, by the rule it is.
-async fn read_same_subject(
-    pool: &PgPool,
-    proposal: &Proposal<'_>,
-) -> Result<Vec<Earlier>, String> {
+async fn read_same_subject(pool: &PgPool, proposal: &Proposal<'_>) -> Result<Vec<Earlier>, String> {
     let kind = proposal.kind;
     let read = |subject: &str| {
         format!(
@@ -271,7 +268,12 @@ async fn write_timelines(
         ..FeedItem::default()
     };
     if let Some(issue) = proposal.issue {
-        create_feed_item(&deps.service, ISSUE_FEED, line(ISSUE_FEED, issue.id, "AiProposed")).await;
+        create_feed_item(
+            &deps.service,
+            ISSUE_FEED,
+            line(ISSUE_FEED, issue.id, "AiProposed"),
+        )
+        .await;
     }
     if let Some(store) = proposal.data_store_id {
         create_feed_item(
@@ -303,7 +305,10 @@ pub async fn propose(deps: &ExecutorDeps, proposal: Proposal<'_>) -> Result<Deci
         .iter()
         .find(|earlier| earlier.plan_key == proposal.change.plan_key && earlier.status != "Expired")
     {
-        return Ok(entry(DecisionReason::AlreadyProposed, Some(same.id.to_string())));
+        return Ok(entry(
+            DecisionReason::AlreadyProposed,
+            Some(same.id.to_string()),
+        ));
     }
 
     // A newer plan of the same kind replaces the one still waiting - but every owner rule, data
@@ -312,7 +317,9 @@ pub async fn propose(deps: &ExecutorDeps, proposal: Proposal<'_>) -> Result<Deci
     let lane = plan_lane(&proposal.change.plan_key);
     let replaces = !matches!(
         kind,
-        ProposalKind::CreateOwnerRule | ProposalKind::TurnOffDataType | ProposalKind::AddScanExclusion
+        ProposalKind::CreateOwnerRule
+            | ProposalKind::TurnOffDataType
+            | ProposalKind::AddScanExclusion
     );
     if replaces {
         for waiting in earlier
@@ -336,21 +343,35 @@ pub async fn propose(deps: &ExecutorDeps, proposal: Proposal<'_>) -> Result<Deci
     let safety = proposal.change.safety.unwrap_or_else(|| kind.safety());
     let title = utf16_prefix(&proposal.change.title, 500).to_string();
     // Why it waits, where OneUptime AI could have made it on its own.
-    let ask_reason = proposal
-        .verdict
-        .ask_reason
-        .filter(|reason| !proposal.verdict.run_without_asking && *reason != AskReason::WorkAsksFirst);
+    let ask_reason = proposal.verdict.ask_reason.filter(|reason| {
+        !proposal.verdict.run_without_asking && *reason != AskReason::WorkAsksFirst
+    });
     let mut row: Map<String, Value> = Map::from_iter([
-        ("projectId".to_string(), json!(proposal.project_id.to_string())),
+        (
+            "projectId".to_string(),
+            json!(proposal.project_id.to_string()),
+        ),
         ("kind".to_string(), json!(kind.as_str())),
         ("work".to_string(), json!(kind.work().as_str())),
         ("safety".to_string(), json!(safety.as_str())),
         ("status".to_string(), json!("Proposed")),
         ("title".to_string(), json!(title)),
-        ("changeMarkdown".to_string(), json!(proposal.change.change_markdown)),
-        ("reasonMarkdown".to_string(), json!(proposal.change.reason_markdown)),
-        ("proofMarkdown".to_string(), json!(proposal.change.proof_markdown)),
-        ("undoMarkdown".to_string(), json!(proposal.change.undo_markdown)),
+        (
+            "changeMarkdown".to_string(),
+            json!(proposal.change.change_markdown),
+        ),
+        (
+            "reasonMarkdown".to_string(),
+            json!(proposal.change.reason_markdown),
+        ),
+        (
+            "proofMarkdown".to_string(),
+            json!(proposal.change.proof_markdown),
+        ),
+        (
+            "undoMarkdown".to_string(),
+            json!(proposal.change.undo_markdown),
+        ),
         ("plan".to_string(), proposal.change.plan.clone()),
         (
             "planKey".to_string(),
@@ -367,10 +388,16 @@ pub async fn propose(deps: &ExecutorDeps, proposal: Proposal<'_>) -> Result<Deci
                 .or(proposal.issue.map(|issue| issue.risk_score))
                 .unwrap_or(0)),
         ),
-        ("autonomy".to_string(), json!(proposal.work.autonomy.as_str())),
+        (
+            "autonomy".to_string(),
+            json!(proposal.work.autonomy.as_str()),
+        ),
     ]);
     if let Some(issue) = proposal.issue {
-        row.insert("dataSecurityIssueId".to_string(), json!(issue.id.to_string()));
+        row.insert(
+            "dataSecurityIssueId".to_string(),
+            json!(issue.id.to_string()),
+        );
     }
     if let Some(store) = proposal.data_store_id {
         row.insert("dataStoreId".to_string(), json!(store.to_string()));
@@ -441,9 +468,15 @@ mod tests {
         let a = json!({ "owners": [{ "kind": "Team", "id": "t1" }], "dataStoreId": "s1" });
         let b = json!({ "dataStoreId": "s1", "owners": [{ "id": "t1", "kind": "Team" }] });
         let fingerprint = plan_fingerprint(ProposalKind::SetStoreOwners, &a);
-        assert_eq!(fingerprint, plan_fingerprint(ProposalKind::SetStoreOwners, &b));
+        assert_eq!(
+            fingerprint,
+            plan_fingerprint(ProposalKind::SetStoreOwners, &b)
+        );
         assert_eq!(fingerprint.len(), 16);
-        assert_ne!(fingerprint, plan_fingerprint(ProposalKind::CreateOwnerRule, &a));
+        assert_ne!(
+            fingerprint,
+            plan_fingerprint(ProposalKind::CreateOwnerRule, &a)
+        );
         // `{"kind":"SetStoreOwners","plan":{"dataStoreId":"s1","owners":[{"id":"t1","kind":"Team"}]}}`
         assert_eq!(
             stable_json_text(&json!({ "kind": "SetStoreOwners", "plan": a })),

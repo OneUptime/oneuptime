@@ -803,9 +803,7 @@ pub fn store_name_prefix(name: &str) -> Option<String> {
     let found = regex.match_at(&text, 0, false)?;
     let word = found.groups.get(1).cloned().flatten()?;
     let separator = found.groups.get(2).cloned().flatten()?;
-    if word.len() < MIN_NAME_PREFIX_LENGTH
-        || GENERIC_NAME_PREFIXES.contains(&word.as_str())
-    {
+    if word.len() < MIN_NAME_PREFIX_LENGTH || GENERIC_NAME_PREFIXES.contains(&word.as_str()) {
         return None;
     }
     Some(format!("{word}{separator}"))
@@ -867,7 +865,8 @@ pub fn store_owner_rule_facts(name: &str, cloud_tags: Option<&Value>) -> Vec<Rul
         .into_iter()
         .filter_map(|(key, value)| {
             let value = js_trim(&value).to_string();
-            (!value.is_empty() && is_owner_tag_key(&key)).then_some(RuleFact::CloudTag { key, value })
+            (!value.is_empty() && is_owner_tag_key(&key))
+                .then_some(RuleFact::CloudTag { key, value })
         })
         .collect();
     if let Some(prefix) = store_name_prefix(name) {
@@ -917,16 +916,16 @@ fn read_optional_text(value: Option<&Value>, max_length: usize) -> Option<String
 }
 
 fn read_array(value: Option<&Value>) -> Vec<Value> {
-    value
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
+    value.and_then(Value::as_array).cloned().unwrap_or_default()
 }
 
 /// `readDataStoreOwnerRef`.
 pub fn read_owner_ref(value: &Value) -> Option<OwnerRef> {
     let raw = value.as_object()?;
-    let kind = raw.get("kind").and_then(Value::as_str).and_then(OwnerKind::parse)?;
+    let kind = raw
+        .get("kind")
+        .and_then(Value::as_str)
+        .and_then(OwnerKind::parse)?;
     let id = read_text(raw.get("id"), 100);
     (!id.is_empty()).then_some(OwnerRef { kind, id })
 }
@@ -1015,7 +1014,10 @@ mod tests {
     fn a_name_folds_to_its_team_part_and_its_short_form() {
         assert_eq!(fold_owner_name("@acme/payments-team"), "payments team");
         assert_eq!(fold_owner_name("  Payments Team "), "payments team");
-        assert_eq!(owner_name_forms("Payments Team"), vec!["payments team", "payments"]);
+        assert_eq!(
+            owner_name_forms("Payments Team"),
+            vec!["payments team", "payments"]
+        );
         assert_eq!(owner_name_forms("team"), vec!["team"]);
         assert!(owner_name_forms(" @ ").is_empty());
     }
@@ -1035,7 +1037,10 @@ mod tests {
 
     #[test]
     fn a_name_prefix_is_a_first_word_that_says_who_owns_it() {
-        assert_eq!(store_name_prefix("Payments-Ledger").as_deref(), Some("payments-"));
+        assert_eq!(
+            store_name_prefix("Payments-Ledger").as_deref(),
+            Some("payments-")
+        );
         assert_eq!(store_name_prefix("billing_eu").as_deref(), Some("billing_"));
         assert_eq!(store_name_prefix("prod-ledger"), None);
         assert_eq!(store_name_prefix("ab-ledger"), None);
@@ -1084,17 +1089,22 @@ mod tests {
                 ("team".to_string(), "ops".to_string())
             ]
         );
-        assert!(
-            read_cloud_tags(Some(&json!([{ "Key": "team", "Value": "ops" }]))).is_empty()
-        );
+        assert!(read_cloud_tags(Some(&json!([{ "Key": "team", "Value": "ops" }]))).is_empty());
     }
 
     #[test]
     fn owners_and_names_read_as_a_sentence_and_a_key() {
-        assert_eq!(list_owner_names(&["Payments", "", "Example User", "Second User"]), "Payments, Example User and Second User");
+        assert_eq!(
+            list_owner_names(&["Payments", "", "Example User", "Second User"]),
+            "Payments, Example User and Second User"
+        );
         assert_eq!(list_owner_names(&["Payments"]), "Payments");
         assert_eq!(list_owner_names::<&str>(&[]), "");
-        let owners = [OwnerRef::user("B"), OwnerRef::team("a"), OwnerRef::user("b")];
+        let owners = [
+            OwnerRef::user("B"),
+            OwnerRef::team("a"),
+            OwnerRef::user("b"),
+        ];
         assert_eq!(owners_key(&owners), "Team:a|User:b");
     }
 
@@ -1133,6 +1143,9 @@ mod tests {
         };
         let json = plan.to_json();
         assert_eq!(OwnersPlan::read(Some(&json)), Some(plan));
-        assert_eq!(OwnersPlan::read(Some(&json!({ "dataStoreId": "s1", "owners": [] }))), None);
+        assert_eq!(
+            OwnersPlan::read(Some(&json!({ "dataStoreId": "s1", "owners": [] }))),
+            None
+        );
     }
 }

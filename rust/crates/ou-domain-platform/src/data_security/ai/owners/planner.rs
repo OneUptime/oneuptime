@@ -140,12 +140,20 @@ pub fn describe_evidence(evidence: &Evidence, candidates: &[Candidate]) -> Markd
             }
             if evidence.is_service_telemetry {
                 FeedMarkdown::template(
-                    &["This is the telemetry of the service **", "**, owned by **", "**."],
+                    &[
+                        "This is the telemetry of the service **",
+                        "**, owned by **",
+                        "**.",
+                    ],
                     &[MarkdownArg::Text(&service), MarkdownArg::Text(&names)],
                 )
             } else {
                 FeedMarkdown::template(
-                    &["The service **", "** uses this store, and is owned by **", "**."],
+                    &[
+                        "The service **",
+                        "** uses this store, and is owned by **",
+                        "**.",
+                    ],
                     &[MarkdownArg::Text(&service), MarkdownArg::Text(&names)],
                 )
             }
@@ -188,7 +196,10 @@ pub fn describe_evidence(evidence: &Evidence, candidates: &[Candidate]) -> Markd
             }
         }
         Some(EvidenceSource::ChangedBy) => {
-            let count = evidence.change_count.filter(|count| *count != 0).unwrap_or(1);
+            let count = evidence
+                .change_count
+                .filter(|count| *count != 0)
+                .unwrap_or(1);
             let times = if evidence.change_count == Some(1) {
                 "time"
             } else {
@@ -364,7 +375,11 @@ pub fn to_change(plan: &OwnersPlan) -> PlannedChange {
 }
 
 /// `hasOwners`: whether the store has an owner, a person or a team, already.
-pub async fn has_owners(pool: &PgPool, project_id: Uuid, data_store_id: Uuid) -> Result<bool, sqlx::Error> {
+pub async fn has_owners(
+    pool: &PgPool,
+    project_id: Uuid,
+    data_store_id: Uuid,
+) -> Result<bool, sqlx::Error> {
     let owners: i64 = sqlx::query_scalar(
         r#"SELECT (SELECT COUNT(*) FROM "DataStoreOwnerUser"
                    WHERE "projectId" = $1 AND "dataStoreId" = $2 AND "deletedAt" IS NULL)
@@ -529,7 +544,13 @@ mod tests {
     use super::super::proposal::{Confidence, RuleFact};
     use super::*;
 
-    fn candidate(kind: OwnerKind, id: &str, reference: &str, name: &str, can_open: bool) -> Candidate {
+    fn candidate(
+        kind: OwnerKind,
+        id: &str,
+        reference: &str,
+        name: &str,
+        can_open: bool,
+    ) -> Candidate {
         Candidate {
             kind,
             id: id.to_string(),
@@ -596,7 +617,9 @@ mod tests {
             change.reason_markdown,
             "The tag names Payments.\n\nHow sure OneUptime AI is: **Medium**.\n\nWhat it rests on:\n\n- The cloud tag `team=payments` names **Payments**.\n\nWhat else was found:\n\n- **user2** changed it 1 time in the cloud, last on 2026-12-01 (PutBucketPolicy).\n- The service **api** uses this store, and has no owners."
         );
-        assert!(change.proof_markdown.contains("**Nobody owns this sensitive store** passes"));
+        assert!(change
+            .proof_markdown
+            .contains("**Nobody owns this sensitive store** passes"));
         assert!(change.plan_key.starts_with("owners:"));
         assert_eq!(change.plan_key.len(), "owners:".len() + 16);
         assert_eq!(change.plan["isSensitive"], serde_json::json!(true));

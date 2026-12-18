@@ -755,7 +755,10 @@ pub fn store_facts(store: &StoreRecord, namer: &DataTypeNamer, marks: &mut Marks
         "environment",
         Some(Data::text(store.environment.clone().unwrap_or_default())),
     );
-    set("sensitivity", Some(Data::text(effective_sensitivity(store))));
+    set(
+        "sensitivity",
+        Some(Data::text(effective_sensitivity(store))),
+    );
     set(
         "dataTypes",
         Some(Data::texts(&data_type_names(

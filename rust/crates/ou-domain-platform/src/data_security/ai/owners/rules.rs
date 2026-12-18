@@ -22,13 +22,13 @@ use super::proposal::{
 };
 use super::reader::owned_store_ids;
 use super::rule_groups::{rule_groups, GroupStore, RuleGroup};
+use crate::data_security::ai::decision::DecisionReason;
 use crate::data_security::ai::engine::read_switches;
 use crate::data_security::ai::facts::sha256_hex;
 use crate::data_security::ai::plan::{
     without_asking_verdict, Autonomy, ChangeFacts, ChangeSafety, ProposalKind, WorkDecision,
 };
 use crate::data_security::ai::proposals::{propose, PlannedChange, Proposal};
-use crate::data_security::ai::decision::DecisionReason;
 use crate::security_data_hooks::rule_criteria::{rule_matches, RuleFacts};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_database_agent::js::{js_trim, utf16_prefix};
@@ -54,10 +54,22 @@ pub fn owner_rule_plan_key(group: &RuleGroup) -> String {
 
 /// `getOwnerRuleName`: who owns which stores, as Settings > Owner Rules lists it.
 pub fn owner_rule_name(group: &RuleGroup) -> String {
-    let names: Vec<&str> = group.owners.iter().map(|owner| owner.name.as_str()).collect();
-    let verb = if group.owners.len() == 1 { "owns" } else { "own" };
+    let names: Vec<&str> = group
+        .owners
+        .iter()
+        .map(|owner| owner.name.as_str())
+        .collect();
+    let verb = if group.owners.len() == 1 {
+        "owns"
+    } else {
+        "own"
+    };
     utf16_prefix(
-        &format!("{} {verb} stores {}", list_owner_names(&names), group.fact.describe()),
+        &format!(
+            "{} {verb} stores {}",
+            list_owner_names(&names),
+            group.fact.describe()
+        ),
         100,
     )
     .to_string()
@@ -73,7 +85,8 @@ pub fn read_group_store(
     // What a person approved after changing it is what the store's owners are: those rest on no
     // evidence of the plan's, so no tag.
     let approved = if status == "Applied"
-        && result.and_then(|result| result.get("changedBeforeApproving")) == Some(&Value::Bool(true))
+        && result.and_then(|result| result.get("changedBeforeApproving"))
+            == Some(&Value::Bool(true))
     {
         read_named_owners(result.and_then(|result| result.get("approvedOwners")))
     } else {
@@ -141,7 +154,9 @@ pub fn has_rule_for(rules: &[OwnerRule], group: &RuleGroup) -> bool {
     let pattern = group.fact.pattern();
     rules.iter().any(|rule| {
         let same_pattern = match &pattern.cloud_tag_pattern {
-            Some(wanted) => js_trim(&rule.cloud_tag_pattern).to_lowercase() == wanted.to_lowercase(),
+            Some(wanted) => {
+                js_trim(&rule.cloud_tag_pattern).to_lowercase() == wanted.to_lowercase()
+            }
             None => {
                 js_trim(&rule.name_regex_pattern).to_lowercase()
                     == pattern
@@ -259,7 +274,13 @@ pub fn to_owner_rule_change(plan: &RulePlan, data_store_names: &[String]) -> Pla
             )
         },
     ]);
-    let listed = bold(&data_store_names.iter().take(10).cloned().collect::<Vec<_>>());
+    let listed = bold(
+        &data_store_names
+            .iter()
+            .take(10)
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
     let listed_args: Vec<MarkdownArg<'_>> = listed.iter().map(MarkdownArg::Markdown).collect();
     let listed = FeedMarkdown::bullet_list(&listed_args, None);
     let reason = FeedMarkdown::template(
@@ -278,7 +299,10 @@ pub fn to_owner_rule_change(plan: &RulePlan, data_store_names: &[String]) -> Pla
         ],
     );
     let reason_markdown = FeedMarkdown::join(
-        &[MarkdownArg::Markdown(&reason), MarkdownArg::Markdown(&listed)],
+        &[
+            MarkdownArg::Markdown(&reason),
+            MarkdownArg::Markdown(&listed),
+        ],
         "\n\n",
     );
     let group = RuleGroup {
@@ -318,6 +342,12 @@ fn rule_row(pattern: &RulePattern) -> Map<String, Value> {
     rule
 }
 
+/// A store as a rule's preview reads it: its id, name, description and cloud tags.
+type PreviewStoreRow = (Uuid, Option<String>, Option<String>, Option<Value>);
+
+/// An owner rule as [`has_rule_for`] reads it: its patterns, and the people and teams it adds.
+type OwnerRuleRow = (Option<String>, Option<String>, Vec<Uuid>, Vec<Uuid>);
+
 /// `getStoresMatchingRule`: the project's stores a rule matches now, as the owner rule engine
 /// matches one - every store that is not archived, the newest first - by id and name.
 pub async fn stores_matching_rule(
@@ -326,7 +356,7 @@ pub async fn stores_matching_rule(
     pattern: &RulePattern,
 ) -> Result<Vec<(Uuid, String)>, sqlx::Error> {
     let rule = rule_row(pattern);
-    let stores: Vec<(Uuid, Option<String>, Option<String>, Option<Value>)> = sqlx::query_as(
+    let stores: Vec<PreviewStoreRow> = sqlx::query_as(
         r#"SELECT "_id", "name", "description", "cloudTags" FROM "DataStore"
            WHERE "projectId" = $1 AND "isArchived" = false AND "deletedAt" IS NULL
            ORDER BY "createdAt" DESC
@@ -343,7 +373,10 @@ pub async fn stores_matching_rule(
                 label_ids: Vec::new(),
                 values: vec![
                     ("nameRegexPattern", name.iter().cloned().collect()),
-                    ("descriptionRegexPattern", description.iter().cloned().collect()),
+                    (
+                        "descriptionRegexPattern",
+                        description.iter().cloned().collect(),
+                    ),
                     (
                         "cloudTagPattern",
                         read_cloud_tags(tags.as_ref())
@@ -361,7 +394,7 @@ pub async fn stores_matching_rule(
 
 /// The project's owner rules, as [`has_rule_for`] compares them.
 async fn read_owner_rules(pool: &PgPool, project_id: Uuid) -> Result<Vec<OwnerRule>, sqlx::Error> {
-    let rows: Vec<(Option<String>, Option<String>, Vec<Uuid>, Vec<Uuid>)> = sqlx::query_as(
+    let rows: Vec<OwnerRuleRow> = sqlx::query_as(
         r#"SELECT rule."cloudTagPattern", rule."nameRegexPattern",
                   ARRAY(SELECT link."userId" FROM "DataStoreOwnerRuleUser" link
                         JOIN "User" person ON person."_id" = link."userId" AND person."deletedAt" IS NULL
@@ -385,18 +418,24 @@ async fn read_owner_rules(pool: &PgPool, project_id: Uuid) -> Result<Vec<OwnerRu
     };
     Ok(rows
         .into_iter()
-        .map(|(cloud_tag_pattern, name_regex_pattern, users, teams)| OwnerRule {
-            cloud_tag_pattern: cloud_tag_pattern.unwrap_or_default(),
-            name_regex_pattern: name_regex_pattern.unwrap_or_default(),
-            user_ids: lower(users),
-            team_ids: lower(teams),
-        })
+        .map(
+            |(cloud_tag_pattern, name_regex_pattern, users, teams)| OwnerRule {
+                cloud_tag_pattern: cloud_tag_pattern.unwrap_or_default(),
+                name_regex_pattern: name_regex_pattern.unwrap_or_default(),
+                user_ids: lower(users),
+                team_ids: lower(teams),
+            },
+        )
         .collect())
 }
 
 /// `DataStoreOwnerRuleProposals.proposeForProject`: the owner rules the project's proposed owners
 /// share, proposed. How many. Never fails: what went wrong is logged, and reads as none.
-pub async fn propose_owner_rules(deps: &ExecutorDeps, project_id: Uuid, now: DateTime<Utc>) -> usize {
+pub async fn propose_owner_rules(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    now: DateTime<Utc>,
+) -> usize {
     match Box::pin(propose_rules(deps, project_id, now)).await {
         Ok(proposed) => proposed,
         Err(error) => {
@@ -406,7 +445,11 @@ pub async fn propose_owner_rules(deps: &ExecutorDeps, project_id: Uuid, now: Dat
     }
 }
 
-async fn propose_rules(deps: &ExecutorDeps, project_id: Uuid, now: DateTime<Utc>) -> Result<usize, String> {
+async fn propose_rules(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<usize, String> {
     let pool = &deps.pool;
     let failed = |error: sqlx::Error| error.to_string();
     // Off, nothing runs and nothing is written.
@@ -432,7 +475,9 @@ async fn propose_rules(deps: &ExecutorDeps, project_id: Uuid, now: DateTime<Utc>
     .map_err(failed)?;
     let stores: Vec<GroupStore> = proposals
         .iter()
-        .filter_map(|(plan, result, status)| read_group_store(plan.as_ref(), result.as_ref(), status))
+        .filter_map(|(plan, result, status)| {
+            read_group_store(plan.as_ref(), result.as_ref(), status)
+        })
         .collect();
     let groups = rule_groups(&stores);
     if groups.is_empty() {
@@ -525,7 +570,11 @@ mod tests {
                 name: "Payments".to_string(),
             }],
             data_store_ids: vec!["a".to_string(), "b".to_string(), "c".to_string()],
-            data_store_names: vec!["ledger".to_string(), "refunds".to_string(), "rates".to_string()],
+            data_store_names: vec![
+                "ledger".to_string(),
+                "refunds".to_string(),
+                "rates".to_string(),
+            ],
         }
     }
 
@@ -542,7 +591,10 @@ mod tests {
             ..rules[0].clone()
         }];
         assert!(!has_rule_for(&other_owner, &group()));
-        assert_eq!(owner_rule_name(&group()), "Payments owns stores tagged team=payments");
+        assert_eq!(
+            owner_rule_name(&group()),
+            "Payments owns stores tagged team=payments"
+        );
     }
 
     #[test]
@@ -562,7 +614,10 @@ mod tests {
             },
         };
         let change = to_owner_rule_change(&plan, &group.data_store_names);
-        assert_eq!(change.title, "Make Payments the owner of every store tagged team=payments");
+        assert_eq!(
+            change.title,
+            "Make Payments the owner of every store tagged team=payments"
+        );
         assert_eq!(
             change.change_markdown,
             "An owner rule, **Payments owns stores tagged team=payments** (cloud tag `^team=payments$`): every store tagged team=payments gets **Payments** as an owner, now and whenever such a store is found. They are told, as owner rules tell the owners they add.\n\nThis rule would set Payments as the owner of 4 stores, 1 of which already has owners.\n\nAmong them: **ledger**, **rates**."

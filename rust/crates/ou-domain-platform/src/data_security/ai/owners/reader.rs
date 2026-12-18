@@ -21,13 +21,18 @@
 //! that cannot be read is left out and the rest still count: evidence that could not be read is
 //! no evidence. Read as OneUptime, with the project scoped explicitly.
 
-use super::evidence::{ChangeFact, Directory, Facts, Person, ReadGrant, ServiceFact, Team, MAX_OWNER_SERVICES};
+use super::evidence::{
+    ChangeFact, Directory, Facts, Person, ReadGrant, ServiceFact, Team, MAX_OWNER_SERVICES,
+};
 use super::proposal::read_cloud_tags;
 use crate::data_security::ai::dossier::jsonb_entries;
 use crate::data_security::ai::input::{is_valid_uuid, StoreRecord};
 use chrono::{DateTime, Duration, SecondsFormat, TimeZone, Utc};
 use ou_database_agent::js::{js_number, js_trim, utf16_prefix};
-use ou_db_ch::{format_clickhouse_datetime64, to_array_text, ChParamType, ClickHouseClient, QuerySettings, Statement};
+use ou_db_ch::{
+    format_clickhouse_datetime64, to_array_text, ChParamType, ClickHouseClient, QuerySettings,
+    Statement,
+};
 use serde_json::Value;
 use sqlx::{PgPool, Row as _};
 use std::collections::{HashMap, HashSet};
@@ -141,7 +146,10 @@ fn owner_store_of(row: &sqlx::postgres::PgRow) -> Result<OwnerStore, sqlx::Error
         service_id: row.try_get("serviceId")?,
         cloud_resource_id: row.try_get("cloudResourceId")?,
         provider_resource_id: row.try_get("providerResourceId")?,
-        label_ids: labels.iter().map(|id| id.to_string().to_lowercase()).collect(),
+        label_ids: labels
+            .iter()
+            .map(|id| id.to_string().to_lowercase())
+            .collect(),
         created_by_actor_type: row.try_get("createdByActorType")?,
         created_by_user_id: row.try_get("createdByUserId")?,
     })
@@ -220,10 +228,13 @@ pub async fn owned_store_ids(
         .collect())
 }
 
+/// A member of a team, as the directory reads one: the person, the team, their name and email.
+type MemberRow = (Option<Uuid>, Option<Uuid>, Option<String>, Option<String>);
+
 /// `readDirectory`: the project's people (members who accepted their invitation), its teams, and
 /// each team's permissions that read data stores - the store's own read list.
 pub async fn read_directory(pool: &PgPool, project_id: Uuid) -> Result<Directory, sqlx::Error> {
-    let members: Vec<(Option<Uuid>, Option<Uuid>, Option<String>, Option<String>)> =
+    let members: Vec<MemberRow> =
         sqlx::query_as(
             r#"SELECT member."userId", member."teamId", person."name", person."email"
                FROM "TeamMember" member
@@ -274,15 +285,18 @@ pub async fn read_directory(pool: &PgPool, project_id: Uuid) -> Result<Directory
     .fetch_all(pool)
     .await?;
 
+    // Each person once, in the order first read, their teams gathered.
     let mut people: Vec<Person> = Vec::new();
+    let mut person_at: HashMap<String, usize> = HashMap::new();
     for (user_id, team_id, name, email) in members {
         let Some(user_id) = user_id.map(|id| id.to_string().to_lowercase()) else {
             continue;
         };
         let team_id = team_id.map(|id| id.to_string().to_lowercase());
-        let at = match people.iter().position(|person| person.id == user_id) {
-            Some(at) => at,
+        let at = match person_at.get(&user_id) {
+            Some(at) => *at,
             None => {
+                person_at.insert(user_id.clone(), people.len());
                 people.push(Person {
                     id: user_id,
                     // As the account holds it: the directory names them.
@@ -460,7 +474,10 @@ pub async fn read_facts(
     let (services, services_using_it) = match read_services(pool, project_id, store).await {
         Ok(read) => read,
         Err(error) => {
-            tracing::error!("DataSecurity owners: could not read the services of store {}: {error}", store.id);
+            tracing::error!(
+                "DataSecurity owners: could not read the services of store {}: {error}",
+                store.id
+            );
             (Vec::new(), 0)
         }
     };
@@ -490,7 +507,12 @@ fn provider_ids_of(provider_resource_id: &str) -> Vec<String> {
         return Vec::new();
     }
     let mut ids = vec![provider_resource_id.to_string()];
-    let last = js_trim(provider_resource_id.rsplit(['/', ':']).next().unwrap_or_default());
+    let last = js_trim(
+        provider_resource_id
+            .rsplit(['/', ':'])
+            .next()
+            .unwrap_or_default(),
+    );
     if !last.is_empty() && last != provider_resource_id {
         ids.push(last.to_string());
     }
@@ -505,14 +527,20 @@ fn change_ids_of(store: &OwnerStore) -> (String, Vec<String>) {
             .cloud_resource_id
             .map(|id| id.to_string())
             .unwrap_or_default(),
-        provider_ids_of(js_trim(store.provider_resource_id.as_deref().unwrap_or_default())),
+        provider_ids_of(js_trim(
+            store.provider_resource_id.as_deref().unwrap_or_default(),
+        )),
     )
 }
 
 /// `buildChangesOfStoresStatement`: who changed each of `stores`, by the ids a change names as
 /// well as its actor, so each store's rows can be told apart. `None` when no store has an id the
 /// change log could name.
-fn changes_statement(project_id: Uuid, stores: &[&OwnerStore], since: DateTime<Utc>) -> Option<Statement> {
+fn changes_statement(
+    project_id: Uuid,
+    stores: &[&OwnerStore],
+    since: DateTime<Utc>,
+) -> Option<Statement> {
     let mut cloud_resource_ids: Vec<String> = Vec::new();
     let mut provider_ids: Vec<String> = Vec::new();
     for store in stores {
@@ -635,7 +663,12 @@ fn match_change_rows(stores: &[&OwnerStore], rows: &[Value]) -> HashMap<String, 
             .get(text("cloudResourceId"))
             .into_iter()
             .flatten()
-            .chain(by_provider_id.get(text("providerResourceId")).into_iter().flatten())
+            .chain(
+                by_provider_id
+                    .get(text("providerResourceId"))
+                    .into_iter()
+                    .flatten(),
+            )
         {
             if !named.contains(at) {
                 named.push(*at);
@@ -663,7 +696,13 @@ fn match_change_rows(stores: &[&OwnerStore], rows: &[Value]) -> HashMap<String, 
             }
         }
     }
-    let or_zero = |value: f64| if value.is_finite() && value != 0.0 { value } else { 0.0 };
+    let or_zero = |value: f64| {
+        if value.is_finite() && value != 0.0 {
+            value
+        } else {
+            0.0
+        }
+    };
     stores
         .iter()
         .zip(actors_of)
@@ -679,7 +718,10 @@ fn match_change_rows(stores: &[&OwnerStore], rows: &[Value]) -> HashMap<String, 
                     })
             });
             actors.truncate(MAX_CHANGE_ACTORS_READ);
-            (store.id.to_string().to_lowercase(), change_facts_of(&actors))
+            (
+                store.id.to_string().to_lowercase(),
+                change_facts_of(&actors),
+            )
         })
         .collect()
 }
@@ -785,17 +827,38 @@ mod tests {
         let of = |id: u128| -> Vec<(String, String, i64)> {
             matched[&Uuid::from_u128(id).to_string()]
                 .iter()
-                .map(|fact| (fact.actor.clone(), fact.operation.clone(), fact.change_count))
+                .map(|fact| {
+                    (
+                        fact.actor.clone(),
+                        fact.operation.clone(),
+                        fact.change_count,
+                    )
+                })
                 .collect()
         };
         assert_eq!(
             of(1),
             vec![
-                ("user2@example.com".to_string(), "DeleteBucketPolicy".to_string(), 9),
-                ("user@example.com".to_string(), "PutBucketTagging".to_string(), 5),
+                (
+                    "user2@example.com".to_string(),
+                    "DeleteBucketPolicy".to_string(),
+                    9
+                ),
+                (
+                    "user@example.com".to_string(),
+                    "PutBucketTagging".to_string(),
+                    5
+                ),
             ]
         );
-        assert_eq!(of(2), vec![("user3@example.com".to_string(), "PutBucketAcl".to_string(), 1)]);
+        assert_eq!(
+            of(2),
+            vec![(
+                "user3@example.com".to_string(),
+                "PutBucketAcl".to_string(),
+                1
+            )]
+        );
         assert_eq!(
             matched[&Uuid::from_u128(1).to_string()][1].last_changed_at,
             "2025-12-17T19:33:20.000Z"

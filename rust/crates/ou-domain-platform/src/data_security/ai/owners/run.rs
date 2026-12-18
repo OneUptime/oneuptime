@@ -87,7 +87,9 @@ pub async fn run(
     ))
     .await
     {
-        tracing::error!("DataSecurity owners: could not propose owners for project {project_id}: {error}");
+        tracing::error!(
+            "DataSecurity owners: could not propose owners for project {project_id}: {error}"
+        );
     }
     outcome
 }
@@ -305,7 +307,8 @@ impl Stores<'_> {
         let candidates: Vec<OwnerStore> = stores
             .into_iter()
             .filter(|store| {
-                !skip.contains(&store.id.to_string().to_lowercase()) && !is_declared_kind(store.kind())
+                !skip.contains(&store.id.to_string().to_lowercase())
+                    && !is_declared_kind(store.kind())
             })
             .collect();
         if candidates.is_empty() {

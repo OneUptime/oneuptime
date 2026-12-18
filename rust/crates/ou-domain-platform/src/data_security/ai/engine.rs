@@ -39,8 +39,8 @@ use super::proposals::{
     Proposal, ProposalIssue,
 };
 use super::rule_match::{rule_matches, RuleIssue};
-use crate::data_security::checks::NO_OWNER;
 use crate::data_observability::data_type_catalog::DATA_TYPE_CATALOG;
+use crate::data_security::checks::NO_OWNER;
 use crate::data_security::reconciler::status;
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::ProjectLlm;

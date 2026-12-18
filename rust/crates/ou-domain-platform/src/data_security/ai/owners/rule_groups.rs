@@ -139,7 +139,10 @@ pub fn rule_groups(stores: &[GroupStore]) -> Vec<RuleGroup> {
         groups.push(RuleGroup {
             fact: bucket.fact,
             owners: bucket.owners,
-            data_store_ids: sorted.iter().map(|store| store.data_store_id.clone()).collect(),
+            data_store_ids: sorted
+                .iter()
+                .map(|store| store.data_store_id.clone())
+                .collect(),
             data_store_names: sorted
                 .iter()
                 .map(|store| store.data_store_name.clone())
@@ -167,7 +170,12 @@ mod tests {
         }
     }
 
-    fn store(id: &str, owners: Vec<NamedOwner>, facts: Vec<RuleFact>, rests_on_tags: bool) -> GroupStore {
+    fn store(
+        id: &str,
+        owners: Vec<NamedOwner>,
+        facts: Vec<RuleFact>,
+        rests_on_tags: bool,
+    ) -> GroupStore {
         let rests_on_tag_fact_keys = if rests_on_tags {
             facts
                 .iter()
@@ -193,9 +201,24 @@ mod tests {
             prefix: "payments-".to_string(),
         };
         let stores = vec![
-            store("c", payments(), vec![tag("team", "payments"), prefix()], true),
-            store("a", payments(), vec![tag("team", "payments"), prefix()], true),
-            store("b", payments(), vec![tag("team", "payments"), prefix()], true),
+            store(
+                "c",
+                payments(),
+                vec![tag("team", "payments"), prefix()],
+                true,
+            ),
+            store(
+                "a",
+                payments(),
+                vec![tag("team", "payments"), prefix()],
+                true,
+            ),
+            store(
+                "b",
+                payments(),
+                vec![tag("team", "payments"), prefix()],
+                true,
+            ),
             // Shares the prefix and its owners, but its tag is not what they rest on.
             store("d", payments(), vec![tag("env", "prod"), prefix()], false),
         ];
@@ -211,10 +234,30 @@ mod tests {
     #[test]
     fn a_contested_fact_or_too_few_stores_make_no_rule() {
         let stores = vec![
-            store("a", vec![team("t1", "Payments")], vec![tag("team", "pay")], true),
-            store("b", vec![team("t1", "Payments")], vec![tag("team", "pay")], true),
-            store("c", vec![team("t2", "Platform")], vec![tag("team", "pay")], true),
-            store("d", vec![team("t2", "Platform")], vec![tag("team", "ops")], true),
+            store(
+                "a",
+                vec![team("t1", "Payments")],
+                vec![tag("team", "pay")],
+                true,
+            ),
+            store(
+                "b",
+                vec![team("t1", "Payments")],
+                vec![tag("team", "pay")],
+                true,
+            ),
+            store(
+                "c",
+                vec![team("t2", "Platform")],
+                vec![tag("team", "pay")],
+                true,
+            ),
+            store(
+                "d",
+                vec![team("t2", "Platform")],
+                vec![tag("team", "ops")],
+                true,
+            ),
         ];
         assert!(rule_groups(&stores).is_empty());
     }

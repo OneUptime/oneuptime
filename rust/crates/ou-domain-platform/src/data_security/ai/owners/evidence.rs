@@ -155,7 +155,9 @@ impl Directory {
         for level in [first, second] {
             let mut matches: Vec<&Team> = Vec::new();
             for team in level {
-                if !matches.iter().any(|known| known.id.to_lowercase() == team.id.to_lowercase())
+                if !matches
+                    .iter()
+                    .any(|known| known.id.to_lowercase() == team.id.to_lowercase())
                 {
                     matches.push(team);
                 }
@@ -347,9 +349,7 @@ fn service_evidence(services: &[ServiceFact], directory: &Directory) -> Vec<Evid
                     .filter(|id| directory.person(id).is_some())
                     .map(|id| OwnerRef::user(id)),
             );
-            let unmatched = owners
-                .is_empty()
-                .then_some(Unmatched::ServiceHasNoOwners);
+            let unmatched = owners.is_empty().then_some(Unmatched::ServiceHasNoOwners);
             Evidence {
                 source: Some(EvidenceSource::ServiceOwners),
                 service_id: Some(service.service_id.clone()),
@@ -435,14 +435,15 @@ pub fn assemble(facts: &Facts, directory: &Directory, store_label_ids: &[String]
             named.push((owner.clone(), vec![item.id.clone()]));
         }
     }
-    let candidate = |(owner, evidence_ids): &(OwnerRef, Vec<String>), reference: String| Candidate {
-        kind: owner.kind,
-        id: owner.id.clone(),
-        reference,
-        name: directory.name_of(owner),
-        evidence_ids: evidence_ids.clone(),
-        can_open_store: directory.can_open_store(owner, store_label_ids),
-    };
+    let candidate =
+        |(owner, evidence_ids): &(OwnerRef, Vec<String>), reference: String| Candidate {
+            kind: owner.kind,
+            id: owner.id.clone(),
+            reference,
+            name: directory.name_of(owner),
+            evidence_ids: evidence_ids.clone(),
+            can_open_store: directory.can_open_store(owner, store_label_ids),
+        };
     let teams = named
         .iter()
         .filter(|(owner, _)| owner.kind == OwnerKind::Team)
