@@ -12,6 +12,7 @@ pub mod cache_generations;
 pub mod cloud_connection_service;
 pub mod container_stats_percent_unit;
 pub mod correlation;
+pub mod database_servers;
 pub mod decompress;
 pub mod discovery;
 pub mod entity_registry;
