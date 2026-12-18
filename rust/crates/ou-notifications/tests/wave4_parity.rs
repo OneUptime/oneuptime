@@ -215,7 +215,11 @@ async fn live_workspace_messaging_and_enterprise_email_branding_on_pg() -> TestR
                             "ts": "1700000000.000100",
                             "channel": parsed["channel"]
                         })),
-                        _ => Json(json!({ "ok": true })),
+                        "conversations.list" => Json(json!({
+                            "ok": true,
+                            "channels": [{ "id": "C_GENERAL", "name": "general" }]
+                        })),
+                        _ => Json(json!({ "ok": true, "members": ["U_BOT"] })),
                     }
                 },
             ),
@@ -285,7 +289,7 @@ async fn live_workspace_messaging_and_enterprise_email_branding_on_pg() -> TestR
     auth_row.insert("workspaceType".to_owned(), json!("Slack"));
     auth_row.insert("workspaceProjectId".to_owned(), json!("T_WAVE4"));
     auth_row.insert("authToken".to_owned(), json!("xoxb-wave4-token"));
-    auth_row.insert("miscData".to_owned(), json!({}));
+    auth_row.insert("miscData".to_owned(), json!({ "botUserId": "U_BOT" }));
     service
         .create(auth_table, auth_row, &InteractionProps::root(), Vec::new())
         .await?;
@@ -303,9 +307,9 @@ async fn live_workspace_messaging_and_enterprise_email_branding_on_pg() -> TestR
     .bind(project_id)
     .bind(json!({
         "shouldCreateNewChannel": true,
-        "newChannelTemplateName": "inc",
         "shouldPostToExistingChannel": true,
-        "existingChannelIds": ["C_GENERAL"]
+        "existingChannelNames": "#general",
+        "archiveChannelAutomatically": true
     }))
     .bind(now)
     .execute(&pool)
@@ -362,7 +366,8 @@ async fn live_workspace_messaging_and_enterprise_email_branding_on_pg() -> TestR
     let slack_client = SlackClient::new(format!("http://{addr}/api"), false);
     let messaging =
         LiveWorkspaceMessaging::new(pool.clone(), Arc::clone(&service), "https://oneuptime.test")
-            .with_slack_client(slack_client);
+            .with_slack_client(slack_client)
+            .with_topic_settle_time(std::time::Duration::ZERO);
 
     let record = WorkspaceRecord::new(
         project_id.to_string(),
@@ -384,6 +389,7 @@ async fn live_workspace_messaging_and_enterprise_email_branding_on_pg() -> TestR
 
     let mut msg = WorkspaceMessage::new(record.clone(), "**Checkout** outage declared");
     msg.blocks.push(WorkspaceMessageBlocks::CreatedCard);
+    msg.announces_record = true;
     let posted = messaging.post_message(&msg).await;
     assert_eq!(
         posted.len(),
@@ -391,8 +397,28 @@ async fn live_workspace_messaging_and_enterprise_email_branding_on_pg() -> TestR
         "should post to new record channel + C_GENERAL"
     );
 
+    sqlx::query(r#"UPDATE "Incident" SET "title" = 'Checkout is back' WHERE "_id" = $1"#)
+        .bind(incident_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"UPDATE "IncidentState" SET "isAcknowledgedState" = TRUE WHERE "_id" = $1"#)
+        .bind(state_id)
+        .execute(&pool)
+        .await?;
     messaging.refresh_channel_topic(&record).await;
     messaging.refresh_announcement_card(&record).await;
+    // Both are done in the background.
+    for _ in 0..200 {
+        let is_done = {
+            let calls = slack_calls.lock();
+            let count = |method: &str| calls.iter().filter(|(called, _)| called == method).count();
+            count("conversations.setTopic") >= 2 && count("chat.update") >= 2
+        };
+        if is_done {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     messaging
         .archive_record_channels(&record, "Incident resolved, archiving channel.")
         .await;

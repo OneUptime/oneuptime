@@ -513,14 +513,14 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create, When::Update, When::Delete],
         gap: Gap::Partial,
         issue: 14853,
-        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the alert's notification rules ask for, posted its Created card, state changes, notes, owners and edits there, invited its owners and the people paged, and archived them once it was resolved.",
+        missing: "Invited the people paged for the alert to its Slack, Microsoft Teams, Mattermost and Matrix channels whose rules add the people on call.",
     },
     NotPortedHook {
         table: "AlertEpisode",
         when: &[When::Create, When::Update, When::Delete],
         gap: Gap::Partial,
         issue: 14853,
-        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the episode's notification rules ask for, posted its Created card, state changes, alerts added and removed, notes and owners there, invited its owners and the people paged, and archived them once it was resolved.",
+        missing: "Invited the people paged for the episode to its Slack, Microsoft Teams, Mattermost and Matrix channels whose rules add the people on call.",
     },
     NotPortedHook {
         table: "AlertVideoCall",
@@ -576,14 +576,21 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create, When::Update, When::Delete],
         gap: Gap::Partial,
         issue: 14853,
-        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the incident's notification rules ask for, posted its Created card, state changes, notes, owners, roles, postmortem and edits there, invited its owners, roles and the people paged, and archived them once it was resolved.",
+        missing: "Invited the people paged for the incident to its Slack, Microsoft Teams, Mattermost and Matrix channels whose rules add the people on call.",
+    },
+    NotPortedHook {
+        table: "IncidentAlert",
+        when: &[When::Create, When::Delete],
+        gap: Gap::Partial,
+        issue: 14853,
+        missing: "Said in Node's words, in the incident's feed and the alert's, which alert was linked to or unlinked from which incident, and posted the incident's entry in its Slack, Microsoft Teams, Mattermost and Matrix channels.",
     },
     NotPortedHook {
         table: "IncidentEpisode",
         when: &[When::Create, When::Update, When::Delete],
         gap: Gap::Partial,
         issue: 14853,
-        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the episode's notification rules ask for, posted its Created card, state changes, incidents added and removed, notes and owners there, invited its owners, roles and the people paged, and archived them once it was resolved.",
+        missing: "Invited the people paged for the episode to its Slack, Microsoft Teams, Mattermost and Matrix channels whose rules add the people on call.",
     },
     NotPortedHook {
         table: "IncidentVideoCall",
@@ -642,13 +649,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Dropped the cached agent credentials after an update or delete, so a deleted agent stopped signing in at once on every server process.",
     },
     NotPortedHook {
-        table: "ScheduledMaintenance",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14853,
-        missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the event's notification rules ask for, posted its Created card, state changes, notes and owners there, invited its owners, and archived them once it was completed.",
-    },
-    NotPortedHook {
         table: "SecurityCasePullRequest",
         when: &[When::Create, When::Delete],
         gap: Gap::NotRun,
@@ -661,13 +661,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::NotRun,
         issue: 14521,
         missing: "Recorded each revoked status page reader session's end, with reason and address, in the project's audit log.",
-    },
-    NotPortedHook {
-        table: "UserOnCallLogTimeline",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Drew the run's chat message and the step's channel list again when a page was answered on an alternative phone provider's keypad or by a custom channel's button: those answers are written straight to the table.",
     },
     NotPortedHook {
         table: "UserSession",

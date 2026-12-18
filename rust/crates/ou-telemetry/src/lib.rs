@@ -12,6 +12,7 @@ pub mod cache_generations;
 pub mod container_stats_percent_unit;
 pub mod correlation;
 pub mod decompress;
+pub mod discovery;
 pub mod entity_registry;
 pub mod exception;
 pub mod exception_store;
@@ -32,6 +33,7 @@ pub mod production;
 pub mod profile_frames;
 pub mod scrub_rules;
 pub mod service_resolution;
+pub mod source_maps;
 pub mod span_repair;
 pub mod special_logs;
 pub mod stack_trace_parser;
@@ -72,9 +74,7 @@ pub use cache_generations::CacheGenerations;
 pub use correlation::{
     canonicalize_entity_value, entity_key, escape_identity_token, extract_resource_entity_keys,
     key_for_database_endpoint, key_for_message_queue, key_for_openstack_resource,
-    resolve_cloud_monitored_resource, CloudMonitoredResource, CloudMonitoredResources,
-    CloudMonitoringSource, DatabaseCallEntityKeys, EntityType, MessagingEntityKeys,
-    OpenStackTraceEntityKeys,
+    DatabaseCallEntityKeys, EntityType, MessagingEntityKeys, OpenStackTraceEntityKeys,
 };
 pub use decompress::{
     build_raw_zstd_frame, check_content_length_header, check_wire_length, decompress_payload,
@@ -159,12 +159,12 @@ pub use production::{
 pub use service_resolution::{
     extract_oneuptime_label_names, log_severity_retention_bucket, not_a_host_reason,
     resolve_telemetry_retention_days, rum_client_kind_of_resource, service_name_header,
-    span_status_retention_bucket, NonServiceResourceKind, NonServiceResourceSpec,
-    PgTelemetryServiceStore, PrimaryEntity, RequestFiling, ResolvedPrimaryEntity, RumClientKind,
-    ServiceResolution, ServiceResolutionError, TelemetryPillar, TelemetryServiceResolver,
-    TelemetryServiceStore, DOCKER_HOST_ENTITY_TYPE, HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS,
-    HOST_ENTITY_TYPE, KUBERNETES_CLUSTER_ENTITY_TYPE, PODMAN_HOST_ENTITY_TYPE,
-    RUM_APPLICATION_ENTITY_TYPE, SERVICE_ENTITY_TYPE, UNKNOWN_ENTITY_TYPE,
+    span_status_retention_bucket, NonServiceResourceKind, PgTelemetryServiceStore, PrimaryEntity,
+    RequestFiling, ResolvedPrimaryEntity, RumClientKind, ServiceResolution, ServiceResolutionError,
+    TelemetryPillar, TelemetryServiceResolver, TelemetryServiceStore, DOCKER_HOST_ENTITY_TYPE,
+    HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS, HOST_ENTITY_TYPE,
+    KUBERNETES_CLUSTER_ENTITY_TYPE, PODMAN_HOST_ENTITY_TYPE, RUM_APPLICATION_ENTITY_TYPE,
+    SERVICE_ENTITY_TYPE, UNKNOWN_ENTITY_TYPE,
 };
 pub use span_repair::{
     apply_obi_span_semantics, apply_span_repairs, build_session_trace_state_member,

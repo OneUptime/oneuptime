@@ -138,6 +138,33 @@ async fn a_request_that_gets_no_answer_says_why_in_words_the_poller_reads() -> T
 }
 
 #[tokio::test]
+async fn a_request_that_says_so_reads_more_of_its_answer_than_the_usual() -> TestResult {
+    let address = serve().await?;
+    let huge = HttpRequest::new(
+        Method::GET,
+        format!("{address}/huge"),
+        Duration::from_secs(60),
+    );
+    let read = transport()
+        .send(huge.clone().reading_up_to(2 * MAX_RESPONSE_BYTES))
+        .await?;
+    assert_eq!(
+        (read.status, read.body_text.len()),
+        (200, MAX_RESPONSE_BYTES + 1)
+    );
+    let refused = transport()
+        .send(huge.reading_up_to(1024))
+        .await
+        .err()
+        .map(|error| error.to_string());
+    assert_eq!(
+        refused.as_deref(),
+        Some("Could not reach data source: maxContentLength size of 1024 exceeded")
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn this_machine_is_never_reached_by_a_connections_address() -> TestResult {
     let address = serve().await?;
     for block_private in [true, false] {

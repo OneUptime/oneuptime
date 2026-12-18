@@ -125,7 +125,18 @@ pub struct GlobalRunner {
     pub name: Option<String>,
     /// Its last heartbeat; `None` when it never has.
     pub last_alive: Option<DateTime<Utc>>,
+    /// When `Runner:UpdateLiveStatus` marked it offline; `None` while it is
+    /// not marked. The Outage Notifications read it (`markedOfflineAt`).
+    pub marked_offline_at: Option<DateTime<Utc>>,
 }
+
+/// A global Runner as read: its id, name, last heartbeat and offline mark.
+type GlobalRunnerRow = (
+    Uuid,
+    Option<String>,
+    Option<DateTime<Utc>>,
+    Option<DateTime<Utc>>,
+);
 
 /// The global Runners (`GlobalRunnerHeartbeatsReader.read`); none while the
 /// products whose work they run are switched off. `starting_products` is
@@ -145,8 +156,8 @@ pub async fn read_global_runners(
     if off_product_of_record_table("Runner", |product| off.contains_key(&product)).is_some() {
         return Ok(Vec::new());
     }
-    let runners: Vec<(Uuid, Option<String>, Option<DateTime<Utc>>)> = sqlx::query_as(
-        r#"SELECT "_id", "name", "lastAlive" FROM "Runner"
+    let runners: Vec<GlobalRunnerRow> = sqlx::query_as(
+        r#"SELECT "_id", "name", "lastAlive", "markedOfflineAt" FROM "Runner"
            WHERE "isGlobalRunner" = TRUE AND "deletedAt" IS NULL
            ORDER BY "name" ASC, "_id" ASC"#,
     )
@@ -154,10 +165,11 @@ pub async fn read_global_runners(
     .await?;
     Ok(runners
         .into_iter()
-        .map(|(id, name, last_alive)| GlobalRunner {
+        .map(|(id, name, last_alive, marked_offline_at)| GlobalRunner {
             id,
             name,
             last_alive,
+            marked_offline_at,
         })
         .collect())
 }
@@ -283,6 +295,7 @@ mod tests {
             id,
             name: Some(name.to_string()),
             last_alive: minutes.map(|minutes| now() - Duration::minutes(minutes)),
+            marked_offline_at: None,
         };
         let silent_before = now() - RUNNER_ALIVE_WINDOW;
         let own = Uuid::from_u128(7);
