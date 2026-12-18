@@ -829,26 +829,13 @@ pub fn build_all_tool_metadata() -> Vec<AiToolMetadata> {
             "steps": {"type": "array"}
         }), &["steps"]),
         setup_tool(&crate::setup_actions::website::SetUpWebsiteMonitoring),
-        write_tool("set_up_monitor", "Create an SSL, TCP, Ping, Metric, or Log monitor.", true, true, json!({
-            "kind": {"type": "string"},
-            "name": {"type": "string"},
-            "address": {"type": "string"},
-            "port": {"type": "integer"}
-        }), &["kind", "name"]),
+        setup_tool(&crate::setup_actions::monitor::SetUpMonitor),
         write_tool("set_up_service_monitor", "Create a recommended telemetry monitor for a discovered service.", true, true, json!({
             "service": {"type": "string"},
             "monitor": {"type": "string"}
         }), &["service"]),
-        write_tool("set_up_slo", "Create a Service Level Objective (SLO) with target percentage and rolling window.", true, true, json!({
-            "name": {"type": "string"},
-            "sliType": {"type": "string"},
-            "targetPercentage": {"type": "number"},
-            "windowDays": {"type": "integer"}
-        }), &["name", "targetPercentage"]),
-        write_tool("publish_status_page", "Create a new status page and attach monitors to it.", true, true, json!({
-            "name": {"type": "string"},
-            "monitors": {"type": "array"}
-        }), &["name"]),
+        setup_tool(&crate::setup_actions::slo::SetUpSlo),
+        setup_tool(&crate::setup_actions::status_page::PublishStatusPage),
         write_tool("add_monitors_to_status_page", "Attach monitors to an existing status page.", true, true, json!({
             "statusPage": {"type": "string"},
             "monitors": {"type": "array"}
@@ -1346,6 +1333,41 @@ pub async fn enqueue_kubectl_job(
     })
 }
 
+/// The tier a resource command is queued with, judged as the resource's agent will judge it
+/// (Node's chokepoint: `InfrastructureInvestigationToolkit` and `ResourceCommandJobRunner` asked
+/// `ResourceCommandPolicy` before a job was queued, and the agent asks it again): a command its
+/// policy denies, or one that would change something when the request may only read, is never
+/// queued, and the tier is the policy's, never the caller's. A type whose policy the agent alone
+/// carries (`has_tool_policy` false) is left to the agent.
+fn resource_command_tier(
+    resource_type: &str,
+    command: &str,
+    requested_tier: &str,
+    allow_writes: bool,
+) -> Result<String, String> {
+    let Some(resource_type) = ou_resource_policy::AiResourceType::parse(resource_type)
+        .filter(|resource_type| ou_resource_policy::has_tool_policy(*resource_type))
+    else {
+        return Ok(requested_tier.to_string());
+    };
+    let policy = ou_resource_policy::evaluate_command(resource_type, command);
+    let noun = resource_type.info().sentence_name;
+    if policy.tier == ou_resource_policy::ResourceCommandTier::Denied {
+        return Err(format!(
+            "Refused by the {noun} command policy: {}. Nothing was run.",
+            policy.reason
+        ));
+    }
+    if !allow_writes && policy.tier != ou_resource_policy::ResourceCommandTier::Read {
+        return Err(format!(
+            "\"{}\" would change this {noun} ({}) and this is a read-only investigation, so it was NOT run. If a change is the fix, put it in your Suggested next steps for a human.",
+            policy.display_command,
+            policy.tier.as_str()
+        ));
+    }
+    Ok(policy.tier.as_str().to_string())
+}
+
 /// Enqueues a real `"RunnerJob"` in PostgreSQL targeting a connected `"ResourceAiAgent"`,
 /// enforcing the project AI kill switch, per-run quota, command token policy, the resource's
 /// own AI settings (`command_switches`), and 2-minute `claimDeadlineAt` (`#14463` Finding 3).
@@ -1403,6 +1425,7 @@ pub async fn enqueue_resource_command_job(
         switch,
     )
     .await?;
+    let tier = resource_command_tier(&resolved_type, &req.command, &req.tier, req.allow_writes)?;
 
     let job_id = Uuid::new_v4();
     let claim_deadline_at = now + ChronoDuration::seconds(AI_RUNNER_JOB_CLAIM_DEADLINE_SECS);
@@ -1417,7 +1440,7 @@ pub async fn enqueue_resource_command_job(
         "program": program,
         "args": args,
         "command": req.command,
-        "tier": req.tier,
+        "tier": tier,
     });
 
     let step_id = format!("ai-resource-{job_id}");
@@ -1904,9 +1927,19 @@ impl PgClickHouseToolExecutor {
                 self.run_setup_action(&crate::setup_actions::website::SetUpWebsiteMonitoring, args)
                     .await
             }
-            "set_up_monitor" | "set_up_service_monitor" => self.tool_create_monitor(args).await,
-            "publish_status_page" => self.tool_publish_status_page(args).await,
-            "set_up_slo" => self.tool_create_slo(args).await,
+            "set_up_monitor" => {
+                self.run_setup_action(&crate::setup_actions::monitor::SetUpMonitor, args)
+                    .await
+            }
+            "set_up_service_monitor" => self.tool_create_monitor(args).await,
+            "publish_status_page" => {
+                self.run_setup_action(&crate::setup_actions::status_page::PublishStatusPage, args)
+                    .await
+            }
+            "set_up_slo" => {
+                self.run_setup_action(&crate::setup_actions::slo::SetUpSlo, args)
+                    .await
+            }
             other if write_set.contains(other) => Ok(json_outcome(
                 json!({
                     "status": "approval_required",
@@ -3834,6 +3867,7 @@ impl PgClickHouseToolExecutor {
             planned: Vec::new(),
             billing_enabled: false,
             products: None,
+            public_origin: None,
         };
         let arguments = args.as_object().cloned().unwrap_or_default();
         let outcome = crate::setup_actions::execute(action, &arguments, &ctx).await;
@@ -3919,43 +3953,6 @@ impl PgClickHouseToolExecutor {
             .await?;
         Ok(json_outcome(
             json!({ "monitorId": record_id(&created), "name": name }),
-            1,
-        ))
-    }
-
-    async fn tool_publish_status_page(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
-        let name = arg_str(args, "name").ok_or_else(|| "name is required.".to_string())?;
-        let created = self
-            .create_record(
-                "StatusPage",
-                Map::from_iter([("name".to_string(), json!(name))]),
-                "publish_status_page",
-            )
-            .await?;
-        Ok(json_outcome(
-            json!({ "statusPageId": record_id(&created), "name": name }),
-            1,
-        ))
-    }
-
-    async fn tool_create_slo(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
-        let name = arg_str(args, "name").ok_or_else(|| "name is required.".to_string())?;
-        let target = args
-            .get("targetPercentage")
-            .and_then(Value::as_f64)
-            .unwrap_or(99.9);
-        let created = self
-            .create_record(
-                "ServiceLevelObjective",
-                Map::from_iter([
-                    ("name".to_string(), json!(name)),
-                    ("targetPercentage".to_string(), json!(target)),
-                ]),
-                "set_up_slo",
-            )
-            .await?;
-        Ok(json_outcome(
-            json!({ "sloId": record_id(&created), "name": name, "targetPercentage": target }),
             1,
         ))
     }

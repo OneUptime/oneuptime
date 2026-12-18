@@ -349,7 +349,7 @@ describe("the Postgres operations guide", () => {
 
   it("says the app does not cut off a statement on its side, so only the backend's statement timeout ends one", () => {
     expect(page).toContain(
-      "OneUptime does not cut off a long statement on its side yet (#14725): a statement runs until it ends, or until the backend's `statement_timeout` ends it",
+      "OneUptime does not cut off a long statement on its side (#15434): a statement runs until it ends, or until the backend's `statement_timeout` ends it",
     );
     expect(page).not.toContain("DATABASE_QUERY_TIMEOUT_MS");
   });
@@ -357,7 +357,7 @@ describe("the Postgres operations guide", () => {
   it("says behind the pooler the statement timeout is set on the app's database role, and why", () => {
     expect(page).toContain("#### Statement timeout behind the pooler");
     expect(page).toContain(
-      "The app asks for that timeout on each connection when `DATABASE_STATEMENT_TIMEOUT_MS` is set (none by default). Behind PgBouncer - the chart's, or a managed pooled endpoint that drops startup parameters too - the request never reaches the database, so set the timeout on the role the app connects as",
+      "The app asks for that timeout on each connection: `DATABASE_STATEMENT_TIMEOUT_MS`, 30 seconds by default, as the Node release's. Behind PgBouncer - the chart's, or a managed pooled endpoint that drops startup parameters too - the request never reaches the database, so set the timeout on the role the app connects as",
     );
     expect(page).toContain(
       `ALTER ROLE "postgres" IN DATABASE "oneuptimedb" SET statement_timeout = '30s';`,
