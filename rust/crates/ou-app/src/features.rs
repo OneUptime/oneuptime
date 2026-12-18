@@ -2133,6 +2133,11 @@ fn ai(
     .with_llm_provider_store(ai_core.store.clone() as Arc<dyn ou_ai::store::LlmProviderStore>)
     // Testing a provider the project added is held back from a trial without a card.
     .with_trial_gate(context.database.trial_gate())
+    // A coding agent is told what OneUptime remembers of the repository it works in, from the
+    // lessons kept in the shared cache (#14464).
+    .with_lesson_store(ou_ai::code_fix::lessons::store::LessonStore::new(
+        context.datastores.cache_backend(),
+    ))
     .with_log_store(log_store)
     .with_notifier(ai_core.notifier)
     .with_dashboard_url(ai_core.dashboard_url)
