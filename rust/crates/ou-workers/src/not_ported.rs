@@ -98,11 +98,6 @@ pub const fn partial(job: &'static str, issue: u32, missing: &'static str) -> No
 
 /// The jobs this server does less of than Node did, sorted by name.
 pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
-    partial(
-        "AI:EvaluateAdaptiveAutonomy",
-        14507,
-        "Demotes failing full-auto rules only; Node also emailed owners, posted a timeline note and kept promotion recommendations and detector tuning.",
-    ),
     not_run(
         "AIAgent:FindPullRequestsToReviewInProduction",
         14464,
@@ -129,14 +124,9 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Files new and rising exceptions and error log spikes only; Node also ran about 20 other detectors over traces, metrics, logs, profiles, RUM, deploys, feature flags and LLM data, opened a fix's pull request for a fault in the code, and ranked and correlated what it filed.",
     ),
     partial(
-        "AlertOwner:SendUnresolvedReminderNotification",
-        14513,
-        "Reminds the owners and the alert's channels; moving a reminder on starts none of the workflows that watch it.",
-    ),
-    partial(
         "AutoRemediation:VerifyRemediations",
         14507,
-        "Settles verifications from execution only; no rollback on failure, no GitOps fix on success, and no telemetry or SLO recovery check.",
+        "Undoes no fix of changes through MCP servers and starts no follow-up round after a fix that did not help; opens no lasting pull request for a kubectl change a GitOps controller put back.",
     ),
     partial(
         "Backup:RunBackups",
@@ -340,8 +330,8 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     ),
     partial(
         "IncidentOwner:SendUnresolvedReminderNotification",
-        14513,
-        "Reminds the owners and the incident's channels as each rule asks; the card in the channels has no Join call, Add Note or View Incident buttons and names only the monitors among the resources affected, and moving a reminder on starts none of the workflows that watch it.",
+        14950,
+        "Reminds the owners and the incident's channels as each rule asks; in Microsoft Teams the card has no Add Note button, as no press of one is answered there yet.",
     ),
     not_run(
         "IncomingEmailMonitor:CheckOnlineStatus",
@@ -372,11 +362,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "LlmObservability:PullDueConnections",
         14466,
         "Reads no LLM provider: each due connection records a failed read saying the provider cannot be read here, where Node pulled its usage.",
-    ),
-    partial(
-        "Measurement:Backfill",
-        14513,
-        "Computes measurement values, but stores statuses Node does not have, so the dashboard shows them as pending, and never marks a value invalid.",
     ),
     partial(
         "MessageQueue:CleanupStaleResources",
@@ -424,11 +409,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Copies the list's maker and client name onto monitored devices' discovered details, but does not work each device's manufacturer out again from them, as Node did.",
     ),
     partial(
-        "OnCallDutySchedule:RefreshHandoffTime",
-        14513,
-        "Tells each person of their shifts, each policy's feed and its channels; the Slack user groups that follow the schedule wait for their own job's next round.",
-    ),
-    partial(
         "OpenStack:RefreshCapacity",
         14440,
         "Builds the capacity snapshot, but writes no capacity metrics and works out no forecasts.",
@@ -447,11 +427,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Probe:NotifyMajorReleaseBehind",
         14514,
         "Told probe owners, or else project owners, about custom probes a major release behind; the job here only counted probes.",
-    ),
-    partial(
-        "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
-        14513,
-        "Reminds the owners and the event's channels; moving a reminder on starts none of the workflows that watch it.",
     ),
     not_run(
         "SecurityAutomaticResponse:Decide",

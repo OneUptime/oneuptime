@@ -3732,6 +3732,7 @@ dependencies = [
  "ou-db-pg",
  "ou-jobs",
  "ou-kubernetes",
+ "ou-model-hooks",
  "ou-network-events",
  "ou-testkit",
  "ou-tz",
