@@ -163,11 +163,12 @@ async fn a_monitor_s_new_owner_is_posted_to_its_channels_and_invited_to_them() -
             .with_slack_client(SlackClient::new(slack_api, false));
     assert!(relay.fill(Arc::new(engine) as Arc<dyn WorkspaceMessaging>));
 
-    // The project's Slack workspace, and Ada's account in it.
+    // The project's Slack workspace, with its bot's user, which posting as the bot needs, and
+    // Ada's account in it.
     let tokens = [
         (
             "WorkspaceProjectAuthToken",
-            json!({"projectId": PROJECT, "workspaceType": "Slack", "workspaceProjectId": "T_ACME", "authToken": "xoxb-acme", "miscData": {}}),
+            json!({"projectId": PROJECT, "workspaceType": "Slack", "workspaceProjectId": "T_ACME", "authToken": "xoxb-acme", "miscData": {"botUserId": "U_ONEUPTIME"}}),
         ),
         (
             "WorkspaceUserAuthToken",
