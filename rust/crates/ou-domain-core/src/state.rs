@@ -6625,6 +6625,9 @@ pub struct CoreDomainState {
     /// What Code does with a GitHub webhook about a conversation, a pull request or its CI.
     /// None until a deployment wires it: such an event is then answered as not served.
     pub code_webhooks: Option<Arc<dyn crate::github::CodeWebhookHandler>>,
+    /// What starts OneUptime AI's Code tasks for a saving's pull request (`ou_ai`'s, as the
+    /// server wires them); none answers that the server does not open one.
+    pub cloud_savings_code_tasks: Option<Arc<dyn crate::cloud_savings::code_fix::SavingsCodeTasks>>,
     /// Starting value of `SERVER_PRODUCTS` environment variable.
     pub server_products_env: String,
     /// Whether `DISABLE_TELEMETRY_INGESTION` is enabled.
@@ -6744,6 +6747,7 @@ impl CoreDomainState {
                 private_key: None,
             },
             code_webhooks: None,
+            cloud_savings_code_tasks: None,
             server_products_env: String::new(),
             disable_telemetry_ingestion: false,
             env_let_projects_choose_call_voice: None,
@@ -6860,6 +6864,7 @@ impl CoreDomainState {
             clickhouse,
             github_app,
             code_webhooks: None,
+            cloud_savings_code_tasks: None,
             server_products_env,
             disable_telemetry_ingestion,
             env_let_projects_choose_call_voice,

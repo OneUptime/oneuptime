@@ -336,13 +336,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14464,
     },
     NotPortedRoute {
-        answer: "Opening a pull request for a saving is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/cloud-savings/fix-in-code",
-        ],
-        issue: 14929,
-    },
-    NotPortedRoute {
         answer: "Opening a revert pull request for a deploy regression is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/ai-insight/deploy-regression-revert",

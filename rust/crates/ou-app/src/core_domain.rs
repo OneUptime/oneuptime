@@ -227,23 +227,25 @@ pub fn router<C>(context: &Context<'_>, auth: Arc<dyn AuthResolver>, cache: Arc<
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
 {
-    router_with_providers(context, auth, cache, None, None).0
+    router_with_providers(context, auth, cache, None, None, None).0
 }
 
 /// Builds `ou-domain-core`'s Axum router wired with optional live
-/// [`BillingProvider`] (`#13892`) and [`AiService`] (`#14036`), and says what
-/// its state was built with ([`CoreDomainState::wiring`]).
+/// [`BillingProvider`] (`#13892`), [`AiService`] (`#14036`) and Code's tasks, which a
+/// saving's pull request starts (#14929), and says what its state was built with
+/// ([`CoreDomainState::wiring`]).
 pub fn router_with_providers<C>(
     context: &Context<'_>,
     auth: Arc<dyn AuthResolver>,
     cache: Arc<C>,
     billing_provider: Option<Arc<dyn BillingProvider>>,
     ai_service: Option<Arc<AiService>>,
+    code_tasks: Option<Arc<ou_ai::code_task::CodeTaskApiState>>,
 ) -> (Router, WiredParts)
 where
     C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
 {
-    let state = state_with_providers(
+    let mut state = state_with_providers(
         context.config,
         context.env,
         context.datastores,
@@ -258,6 +260,10 @@ where
             .map(|broadcaster| crate::ai_events::publisher(Arc::clone(broadcaster))),
         Some(context.signing_key.active_key()),
     );
+    state.cloud_savings_code_tasks = code_tasks.map(|code| {
+        Arc::new(crate::savings_code_tasks::SavingsCode(code))
+            as Arc<dyn ou_domain_core::cloud_savings::code_fix::SavingsCodeTasks>
+    });
     let wiring = state.wiring();
     (build_router_without_webauthn(state), wiring)
 }
