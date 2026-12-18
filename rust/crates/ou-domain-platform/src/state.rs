@@ -26,6 +26,7 @@ use ou_db_pg::server_products::{
     server_products_off, OffProduct, ProductKey, ServerProductOffReason, ServerProducts,
     SERVER_PRODUCTS_ENV_VAR,
 };
+use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{
     find_table, operational_wildcard_for, AuditEmitter, DatabaseRequestType, DbError,
     ModelEventEmitters, PgService, PgServiceConfig, PlanType, RbacEngine, RealtimeEventEmitter,
@@ -4288,6 +4289,11 @@ pub struct PlatformDomainState {
     /// the tables' hooks and the Microsoft Teams app; where none is set, one made from the
     /// store's database for each request.
     pub workspace_bot_posts: Option<WorkspaceBotPosts>,
+    /// What a trial without a card is held back from
+    /// (`ou_db_pg::trial_features`): testing or querying a data source, and
+    /// the Data Observability actions that change what is watched. Nothing
+    /// where no server composed it.
+    pub trial_gate: Arc<dyn TrialFeatureGate>,
 }
 
 impl fmt::Debug for PlatformDomainState {
@@ -4364,6 +4370,7 @@ impl PlatformDomainState {
             import_query_converter: None,
             workspace_user_groups: None,
             workspace_bot_posts: None,
+            trial_gate: Arc::new(NothingHeldBack),
         }
     }
 
@@ -4488,6 +4495,13 @@ impl PlatformDomainState {
     /// every table's hooks.
     pub fn with_hooked_service(mut self, service: Arc<PgService>) -> Self {
         self.hooked_service = Some(service);
+        self
+    }
+
+    /// Holds a trial without a card back as `gate` says
+    /// (`ou_db_pg::trial_features`).
+    pub fn with_trial_gate(mut self, gate: Arc<dyn TrialFeatureGate>) -> Self {
+        self.trial_gate = gate;
         self
     }
 

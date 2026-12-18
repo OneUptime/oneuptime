@@ -70,10 +70,12 @@ use ou_domain_core::cloud_cost_reports::routes::{
 };
 use ou_domain_core::cloud_cost_reports::sender::ReportReader;
 use ou_domain_core::cloud_tags::routes::{routes as cloud_tag_routes, CoverageRoutesState};
+use ou_domain_incidents::twilio::TwilioStatusCallbackSignatures;
 use ou_frontend_host::api_reference::ApiReferenceEngine;
 use ou_frontend_host::docs::{load_docs_locales, DocsContentStore, DocsEngine, DocsNavGroup};
 use ou_frontend_host::pg_resolver::{PgFrontendResolver, PgFrontendSettings};
 use ou_frontend_host::spa::InstallScriptHost;
+use ou_ingest::rum_metrics::RumMetrics;
 use ou_mcp::event_broadcaster::McpEventBroadcaster;
 use ou_mcp::{
     CimdResolver, McpApiClient, McpApiResponse, McpCatalog, McpOAuthConfig, McpOAuthServer,
@@ -162,6 +164,9 @@ pub struct Context<'a> {
     /// The production OTLP HTTP/gRPC runtime, started with background WAL flushing
     /// and queue-shedder refreshes when Telemetry is enabled.
     pub otlp: Option<&'a Arc<ProductionOtlpRuntime>>,
+    /// What the recorders' ingest writes to the metric store of RUM applications,
+    /// its minutes written as they end, when Telemetry is enabled.
+    pub rum_metrics: Option<&'a Arc<RumMetrics>>,
     /// The shared MCP closed-loop event broadcaster wired to Valkey cache & Pub/Sub (`#13949`).
     pub mcp_broadcaster: Option<&'a Arc<McpEventBroadcaster>>,
     /// Global email delivery event webhook verification secrets loaded from `GlobalConfig` (`#13848`).
@@ -267,6 +272,9 @@ pub struct Started {
     /// The production OTLP HTTP/gRPC runtime, with background WAL flusher
     /// and queue-shedder refresher running; `None` without Telemetry or Valkey.
     otlp: OnceCell<Option<Arc<ProductionOtlpRuntime>>>,
+    /// The per-minute counts of the RUM applications, written as each minute
+    /// ends and, all of them, as the server stops; `None` without Telemetry.
+    rum_metrics: OnceCell<Option<Arc<RumMetrics>>>,
     /// The production MQTT v3.1.1 broker backed by PostgreSQL ingestion keys
     /// and the shared [`OtlpIngestService`]; `None` without Telemetry (`#14435`).
     mqtt_broker: OnceCell<Option<Arc<ingest::MqttBroker>>>,
@@ -467,6 +475,18 @@ impl Composition {
                 }
             })
             .await?;
+        let rum_metrics = self
+            .started
+            .rum_metrics
+            .get_or_init(|| async {
+                let metrics = Arc::new(ingest::rum_metrics(&self.datastores, otlp.as_ref()?));
+                let mut background = self.started.background.lock().await;
+                let shutdown = background.otlp_shutdown.as_ref()?.subscribe();
+                let writing = tokio::spawn(Arc::clone(&metrics).run(shutdown));
+                background.otlp_tasks.push(writing);
+                Some(metrics)
+            })
+            .await;
         let context = Context {
             config: &self.config,
             env: &self.env,
@@ -480,6 +500,7 @@ impl Composition {
             workers: background_jobs.as_ref(),
             realtime: realtime.as_ref(),
             otlp: otlp.as_ref(),
+            rum_metrics: rum_metrics.as_ref(),
             mcp_broadcaster: mcp_broadcaster.as_ref(),
             email_event_secrets,
             log_levels,
@@ -1445,7 +1466,7 @@ fn identity(context: &Context<'_>, builder: &mut Builder) {
 }
 
 /// The notification router's name in the report.
-const NOTIFICATION_ROUTER: &str = "ou_notifications::router::notification_router (/api/notification, provider webhooks, workspace routes, push relay and master-admin broadcast email) on PgWhatsAppStatusStore, MailService, CacheRateLimitStore and AuthResolverSessions";
+const NOTIFICATION_ROUTER: &str = "ou_notifications::router::notification_router (/api/notification, provider webhooks, workspace routes, push relay and master-admin broadcast email) on PgWhatsAppStatusStore, MailService, CacheRateLimitStore, AuthResolverSessions and TwilioStatusCallbackSignatures (Twilio's status callbacks checked against PgTwilioAccounts, refusals counted in the shared cache)";
 
 /// Expo Push API endpoints used when `EXPO_ACCESS_TOKEN` is configured.
 const EXPO_PUSH_SEND_URL: &str = "https://exp.host/--/api/v2/push/send";
@@ -1500,12 +1521,24 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
         .get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_ID")
         .map(|app_id| Arc::new(BotFrameworkTokenVerifier::new(teams_cloud, app_id, None)));
 
+    // Twilio's SMS status, call status and answering machine callbacks are checked against the
+    // accounts their messages and calls went out on, as the on-call keypad is, and each refusal
+    // and acceptance is counted where OneUptime Health reads them.
+    let twilio_status_callback_checks = TwilioStatusCallbackSignatures::new(
+        crate::incidents::twilio_accounts(context),
+        Some(context.config.base_url()),
+    )
+    .with_cache(
+        context.datastores.cache_backend(),
+        context.datastores.atomic_cache(),
+    );
     let state = NotificationRouterState {
         mail_service: Some(mail),
         user_emails: Some(Arc::new(PgUserEmails::new(context.database.service()))),
         twilio_client,
         twilio_webhook_auth_token: twilio_token,
         twilio_public_base_url: context.config.base_url(),
+        twilio_status_callback_checks: Some(Arc::new(twilio_status_callback_checks)),
         keypad_signing_secret: context.signing_key.active_key().to_string(),
         gateway_client,
         gateway_callback_token,
@@ -2036,6 +2069,8 @@ fn ai(
     // Every model call of the pipelines through the project's AI service (#14462, #14466).
     .with_project_llm(Arc::clone(&ai_core.ai_service) as Arc<dyn ou_ai::ProjectLlm>)
     .with_llm_provider_store(ai_core.store.clone() as Arc<dyn ou_ai::store::LlmProviderStore>)
+    // Testing a provider the project added is held back from a trial without a card.
+    .with_trial_gate(context.database.trial_gate())
     .with_log_store(log_store)
     .with_notifier(ai_core.notifier)
     .with_dashboard_url(ai_core.dashboard_url)
@@ -2932,7 +2967,7 @@ const MONITOR_INGEST_ROUTER: &str = "ou_ingest::monitor_ingest::router (/server-
 const OTLP_ROUTER: &str = "ou_telemetry::build_production_otlp_router (/otlp/v1/* and /telemetry/otlp/v1/*) on PgIngestionKeys, PgBillingProjectAdmission, PgValkeyBudgetGate, RpmRateLimiter, ValkeyQueueShedder, PgScrubRuleStore, PgPipelineConfigProvider and LocalDiskWal with ClickHouse backpressure";
 
 /// The secondary telemetry ingest routes' name in the report.
-const SECONDARY_ROUTER: &str = "ou_ingest::secondary::router (Fluentd, syslog, Firehose, Pub/Sub, Vercel, Pyroscope, change and security events, OpenLineage, dbt, Kubernetes cost, product analytics, Fivetran, Airbyte, OpAMP, dSYMs, Android log sessions, MQTT; /telemetry/metrics/queue-size) on PgDsymStore, dedup store, PgAnalyticsAppStore and PgSecondaryFeedStore";
+const SECONDARY_ROUTER: &str = "ou_ingest::secondary::router (Fluentd, syslog, Firehose, Pub/Sub, Vercel, Pyroscope, change and security events, OpenLineage, dbt, Kubernetes cost, Fivetran, Airbyte, OpAMP, dSYMs, Android log sessions, MQTT; /telemetry/metrics/queue-size) on PgDsymStore, dedup store and PgSecondaryFeedStore";
 
 /// The source maps upload routes' name in the report.
 const SOURCE_MAPS_ROUTER: &str = "ou_ingest::source_maps::router (/source-maps/v1/upload and /telemetry/source-maps/v1/upload) on PgSourceMapsStore and ou-blob";

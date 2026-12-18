@@ -1,0 +1,1271 @@
+{
+ "now": 1797508800000,
+ "allowed": [
+  "plan",
+  "Seats",
+  "missing"
+ ],
+ "pages": [
+  [
+   "",
+   ""
+  ],
+  [
+   "   ",
+   ""
+  ],
+  [
+   "/",
+   "/"
+  ],
+  [
+   "https://shop.example.com",
+   "/"
+  ],
+  [
+   "https://shop.example.com?x=1",
+   "/"
+  ],
+  [
+   "https://shop.example.com/app/#/cart",
+   "/app/cart"
+  ],
+  [
+   "https://shop.example.com/app#!/cart?x=1",
+   "/app/cart"
+  ],
+  [
+   "https://shop.example.com/#pricing",
+   "/"
+  ],
+  [
+   "https://shop.example.com/#access_token=abc",
+   "/"
+  ],
+  [
+   "#/a#b",
+   "/a"
+  ],
+  [
+   "#!/orders/42?tab=open",
+   "/orders/42"
+  ],
+  [
+   "#anchor",
+   ""
+  ],
+  [
+   "/orders/42?x=1#top",
+   "/orders/42"
+  ],
+  [
+   "?x=1",
+   ""
+  ],
+  [
+   "Checkout",
+   "/Checkout"
+  ],
+  [
+   "app://com.example.shop/Checkout",
+   "/Checkout"
+  ],
+  [
+   "app://com.example.shop",
+   "/"
+  ],
+  [
+   "1a://x/y",
+   "/1a://x/y"
+  ],
+  [
+   "/u/someone@example.com",
+   "/u/[redacted]"
+  ],
+  [
+   "/u/someone%40example.com",
+   "/u/[redacted]"
+  ],
+  [
+   "/u/someone%2540example.com",
+   "/u/[redacted]"
+  ],
+  [
+   "/u/someone%252540example.com",
+   "/u/someone%252540example.com"
+  ],
+  [
+   "/r/550e8400-e29b-41d4-a716-446655440000",
+   "/r/[redacted]"
+  ],
+  [
+   "/r/550E8400-E29B-41D4-A716-446655440000/edit",
+   "/r/[redacted]/edit"
+  ],
+  [
+   "/o/507f1f77bcf86cd799439011",
+   "/o/[redacted]"
+  ],
+  [
+   "/o/507f1f77bcf86cd79943901",
+   "/o/507f1f77bcf86cd79943901"
+  ],
+  [
+   "/c/123456789",
+   "/c/[redacted]"
+  ],
+  [
+   "/c/12345678",
+   "/c/12345678"
+  ],
+  [
+   "/t/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "/t/[redacted]"
+  ],
+  [
+   "/t/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "/t/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  ],
+  [
+   "/t/abcdefghijklmnopqrstuvwxyz012345==",
+   "/t/[redacted]"
+  ],
+  [
+   "/t/abcdefghijklmnopqrstuvwxyz01%2F345",
+   "/t/[redacted]"
+  ],
+  [
+   "/t/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc",
+   "/t/[redacted]"
+  ],
+  [
+   "/files/report-2026-11-15.pdf",
+   "/files/report-2026-11-15.pdf"
+  ],
+  [
+   "/caf%c3%a9",
+   "/caf%C3%A9"
+  ],
+  [
+   "/cafe%CC%81",
+   "/caf%C3%A9"
+  ],
+  [
+   "/café",
+   "/caf%C3%A9"
+  ],
+  [
+   "/café",
+   "/caf%C3%A9"
+  ],
+  [
+   "/CAF%C3%89",
+   "/CAF%C3%89"
+  ],
+  [
+   "/a%2Fb",
+   "/a%2Fb"
+  ],
+  [
+   "/a%2fb",
+   "/a%2Fb"
+  ],
+  [
+   "/%E2%84%AA",
+   "/%E2%84%AA"
+  ],
+  [
+   "/%cd%be",
+   "/%CD%BE"
+  ],
+  [
+   "/%F0%9F%98%80",
+   "/%F0%9F%98%80"
+  ],
+  [
+   "/%f0%9f%98%80/😀",
+   "/%F0%9F%98%80/%F0%9F%98%80"
+  ],
+  [
+   "/%ff",
+   "/%FF"
+  ],
+  [
+   "/%c3",
+   "/%C3"
+  ],
+  [
+   "/%c3%28",
+   "/%C3%28"
+  ],
+  [
+   "/%",
+   "/%"
+  ],
+  [
+   "/%zz",
+   "/%zz"
+  ],
+  [
+   "/100%",
+   "/100%"
+  ],
+  [
+   "/%2F%CC%87",
+   "/%2F%CC%87"
+  ],
+  [
+   "/a/%CC%81e",
+   "/a/%CC%81e"
+  ],
+  [
+   "/e%CC%81%CC%A3",
+   "/%E1%BA%B9%CC%81"
+  ],
+  [
+   "/%e0%80%af",
+   "/%E0%80%AF"
+  ],
+  [
+   "/%ed%a0%80",
+   "/%ED%A0%80"
+  ],
+  [
+   "/%C0%AF",
+   "/%C0%AF"
+  ],
+  [
+   "/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x",
+   "/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x"
+  ],
+  [
+   "/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/someone@example.com/settings",
+   "/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/[redacted]/"
+  ],
+  [
+   "/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/1234567890x/end",
+   "/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/1234567890x/end"
+  ],
+  [
+   "/éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+   "/%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%"
+  ],
+  [
+   "//cdn.example.com/a",
+   "//cdn.example.com/a"
+  ],
+  [
+   "  /trim  ",
+   "/trim"
+  ],
+  [
+   "/a b",
+   "/a b"
+  ],
+  [
+   "/日本語",
+   "/%E6%97%A5%E6%9C%AC%E8%AA%9E"
+  ],
+  [
+   "/%E6%97%A5%E6%9C%AC",
+   "/%E6%97%A5%E6%9C%AC"
+  ],
+  [
+   "/Cart",
+   "/Cart"
+  ],
+  [
+   "/a//b/",
+   "/a//b/"
+  ],
+  [
+   "﻿/bom ",
+   "/bom"
+  ],
+  [
+   "relative/path?x",
+   "/relative/path"
+  ],
+  [
+   123,
+   ""
+  ],
+  [
+   null,
+   ""
+  ],
+  [
+   true,
+   ""
+  ],
+  [
+   [
+    "/a"
+   ],
+   ""
+  ]
+ ],
+ "values": [
+  [
+   "https://shop.example.com/reset?token=abc",
+   "https://shop.example.com/reset"
+  ],
+  [
+   "HTTPS://Shop.Example.com/A/B?x",
+   "https://shop.example.com/A/B"
+  ],
+  [
+   "http://shop.example.com:80/a",
+   "http://shop.example.com/a"
+  ],
+  [
+   "https://shop.example.com:8443/a?b",
+   "https://shop.example.com:8443/a"
+  ],
+  [
+   "//cdn.example.com/u/someone@example.com?x=1",
+   "https://cdn.example.com/u/[redacted]"
+  ],
+  [
+   "/orders/42?x=1",
+   "/orders/42"
+  ],
+  [
+   "/.//cdn.example.com/a",
+   "/.//cdn.example.com/a"
+  ],
+  [
+   "/a/../b",
+   "/a/../b"
+  ],
+  [
+   "/{id}/x",
+   "/{id}/x"
+  ],
+  [
+   "/orders/#/cart/someone@example.com?x=1",
+   "/orders/#/cart/[redacted]"
+  ],
+  [
+   "/orders/#top",
+   "/orders/"
+  ],
+  [
+   "/orders#!/x",
+   "/orders#!/x"
+  ],
+  [
+   "hello world",
+   "hello world"
+  ],
+  [
+   "  padded words  ",
+   "  padded words  "
+  ],
+  [
+   "  https://shop.example.com/a?b  ",
+   "https://shop.example.com/a"
+  ],
+  [
+   "https://shop.example.com/a b?x=1",
+   "https://shop.example.com/a b?x=1"
+  ],
+  [
+   "http://",
+   "[redacted]"
+  ],
+  [
+   "https://",
+   "[redacted]"
+  ],
+  [
+   "https://[bad",
+   "[redacted]"
+  ],
+  [
+   "https:///x",
+   "https://x/"
+  ],
+  [
+   "https://user:pw@shop.example.com:8443/a?b#c",
+   "https://shop.example.com:8443/a"
+  ],
+  [
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  ],
+  [
+   "https://shop.example.com/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/?x=1",
+   "https://shop.example.com/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a"
+  ],
+  [
+   "https://shop.example.com/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/1234567890x",
+   "https://shop.example.com/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/x/1234567890x"
+  ],
+  [
+   "ftp://shop.example.com/a?b",
+   "ftp://shop.example.com/a?b"
+  ],
+  [
+   "https://shop.example.com/a?b#/route/123456789",
+   "https://shop.example.com/a#/route/[redacted]"
+  ],
+  [
+   "https://redacted.invalid/a?b",
+   "https://redacted.invalid/a"
+  ],
+  [
+   "/",
+   "/"
+  ],
+  [
+   "//",
+   "[redacted]"
+  ],
+  [
+   "///",
+   "[redacted]"
+  ],
+  [
+   "/ ",
+   "/"
+  ],
+  [
+   "",
+   ""
+  ],
+  [
+   "café",
+   "café"
+  ],
+  [
+   "https://shop.example.com/café/{id}",
+   "https://shop.example.com/caf%C3%A9/%7Bid%7D"
+  ],
+  [
+   "https://xn--caf-dma.example/a",
+   "https://xn--caf-dma.example/a"
+  ],
+  [
+   "https://café.example/a?b",
+   "https://xn--caf-dma.example/a"
+  ],
+  [
+   "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+   "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+  ]
+ ],
+ "metricNames": [
+  [
+   "cart.value",
+   true
+  ],
+  [
+   "Cart/value-1_x",
+   true
+  ],
+  [
+   "1cart",
+   false
+  ],
+  [
+   "",
+   false
+  ],
+  [
+   "cart value",
+   false
+  ],
+  [
+   "oneuptime.x",
+   false
+  ],
+  [
+   "OneUptime.x",
+   false
+  ],
+  [
+   "oneuptimex",
+   true
+  ],
+  [
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   true
+  ],
+  [
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   false
+  ],
+  [
+   7,
+   false
+  ]
+ ],
+ "batches": [
+  [
+   null,
+   {
+    "isValid": false,
+    "error": "not-an-object"
+   }
+  ],
+  [
+   [],
+   {
+    "isValid": false,
+    "error": "not-an-object"
+   }
+  ],
+  [
+   "x",
+   {
+    "isValid": false,
+    "error": "not-an-object"
+   }
+  ],
+  [
+   {},
+   {
+    "isValid": false,
+    "error": "unsupported-version"
+   }
+  ],
+  [
+   {
+    "v": "1"
+   },
+   {
+    "isValid": false,
+    "error": "unsupported-version"
+   }
+  ],
+  [
+   {
+    "v": 2,
+    "batchId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sessionId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+   },
+   {
+    "isValid": false,
+    "error": "unsupported-version"
+   }
+  ],
+  [
+   {
+    "v": 1,
+    "batchId": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "sessionId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+   },
+   {
+    "isValid": false,
+    "error": "invalid-batch-id"
+   }
+  ],
+  [
+   {
+    "v": 1,
+    "batchId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sessionId": 7
+   },
+   {
+    "isValid": false,
+    "error": "invalid-session-id"
+   }
+  ],
+  [
+   {
+    "v": 1,
+    "batchId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sessionId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "visitorId": null
+   },
+   {
+    "isValid": false,
+    "error": "invalid-visitor-id"
+   }
+  ],
+  [
+   {
+    "v": 1,
+    "batchId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sessionId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "visitorId": ""
+   },
+   {
+    "isValid": true,
+    "batch": {
+     "batchId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "sessionId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "visitorId": "",
+     "userRef": "",
+     "userProperties": {},
+     "context": {
+      "deviceType": "",
+      "browserName": "",
+      "osName": "",
+      "appVersion": ""
+     },
+     "events": [],
+     "metrics": [],
+     "droppedEvents": 0,
+     "droppedMetrics": 0,
+     "droppedTooOld": 0
+    }
+   }
+  ],
+  [
+   {
+    "v": 1,
+    "batchId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sessionId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "visitorId": "x"
+   },
+   {
+    "isValid": false,
+    "error": "invalid-visitor-id"
+   }
+  ],
+  [
+   {
+    "v": 1,
+    "batchId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sessionId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "visitorId": "cccccccccccccccccccccccccccccccc"
+   },
+   {
+    "isValid": true,
+    "batch": {
+     "batchId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "sessionId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "visitorId": "cccccccccccccccccccccccccccccccc",
+     "userRef": "",
+     "userProperties": {},
+     "context": {
+      "deviceType": "",
+      "browserName": "",
+      "osName": "",
+      "appVersion": ""
+     },
+     "events": [],
+     "metrics": [],
+     "droppedEvents": 0,
+     "droppedMetrics": 0,
+     "droppedTooOld": 0
+    }
+   }
+  ],
+  [
+   {
+    "v": 1,
+    "batchId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sessionId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "events": [
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {}
+    ]
+   },
+   {
+    "isValid": false,
+    "error": "too-many-events"
+   }
+  ],
+  [
+   {
+    "v": 1,
+    "batchId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sessionId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "metrics": [
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {},
+     {}
+    ]
+   },
+   {
+    "isValid": false,
+    "error": "too-many-metrics"
+   }
+  ],
+  [
+   {
+    "v": 1,
+    "batchId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sessionId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "events": {},
+    "metrics": "x"
+   },
+   {
+    "isValid": true,
+    "batch": {
+     "batchId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "sessionId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "visitorId": "",
+     "userRef": "",
+     "userProperties": {},
+     "context": {
+      "deviceType": "",
+      "browserName": "",
+      "osName": "",
+      "appVersion": ""
+     },
+     "events": [],
+     "metrics": [],
+     "droppedEvents": 0,
+     "droppedMetrics": 0,
+     "droppedTooOld": 0
+    }
+   }
+  ],
+  [
+   {
+    "v": 1,
+    "batchId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sessionId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "userRef": "  jane@example.com  ",
+    "userProperties": {
+     "plan": "pro",
+     "email": "jane@example.com",
+     "Seats": 12.5,
+     "ok": true,
+     "gone": null,
+     "__proto__x": "1"
+    },
+    "sentAt": 1797505200000,
+    "context": {
+     "deviceType": "mobile",
+     "browserName": " Safari ",
+     "osName": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+     "appVersion": " 1.2.3 "
+    },
+    "events": [
+     {
+      "kind": "session",
+      "name": "ignored",
+      "page": "/home?x=1",
+      "at": 1797505198500
+     },
+     {
+      "kind": "page",
+      "name": "https://shop.example.com/u/jane%40example.com?x",
+      "at": 1797505200000
+     },
+     {
+      "kind": "page",
+      "page": "/only-page"
+     },
+     {
+      "kind": "page"
+     },
+     {
+      "kind": "page",
+      "name": "",
+      "page": ""
+     },
+     {
+      "kind": "custom",
+      "name": " checkout\n done ",
+      "page": "app/#/pay?card=1",
+      "at": 1797508800000,
+      "properties": {
+       "total": 12.5,
+       "big": 1e+21,
+       "small": 1.5e-7,
+       "zero": 0,
+       "vip": false,
+       "next": "https://shop.example.com/pay?cvc=1",
+       "nested": {},
+       "list": [
+        1
+       ],
+       "none": null,
+       "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk": "long key",
+       "": "no key",
+       "spaced": "  kept  "
+      }
+     },
+     {
+      "kind": "custom",
+      "name": "\u0000\u0007"
+     },
+     {
+      "kind": "custom",
+      "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn tail"
+     },
+     {
+      "kind": "custom",
+      "name": 5
+     },
+     {
+      "kind": "click",
+      "name": "x"
+     },
+     null,
+     [],
+     "x",
+     {
+      "kind": "custom",
+      "name": "half",
+      "at": 1797505199999.5
+     },
+     {
+      "kind": "custom",
+      "name": "text time",
+      "at": "now"
+     },
+     {
+      "kind": "custom",
+      "name": "old",
+      "at": 1797245999999
+     },
+     {
+      "kind": "custom",
+      "name": "just kept",
+      "at": 1797246000000
+     },
+     {
+      "kind": "session",
+      "properties": {
+       "a": 1
+      }
+     }
+    ],
+    "metrics": [
+     {
+      "name": "cart.value",
+      "value": 12.5,
+      "at": 1797505140000,
+      "attributes": {
+       "currency": "EUR",
+       "page": "/a?b"
+      }
+     },
+     {
+      "name": "cart.value",
+      "value": "12"
+     },
+     {
+      "name": "oneuptime.x",
+      "value": 1
+     },
+     {
+      "name": "neg",
+      "value": -1e+300
+     },
+     null,
+     {
+      "value": 1
+     }
+    ]
+   },
+   {
+    "isValid": true,
+    "batch": {
+     "batchId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "sessionId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "visitorId": "",
+     "userRef": "jane@example.com",
+     "userProperties": {
+      "plan": "pro",
+      "Seats": "12.5"
+     },
+     "context": {
+      "deviceType": "mobile",
+      "browserName": "Safari",
+      "osName": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+      "appVersion": "1.2.3"
+     },
+     "events": [
+      {
+       "kind": "session",
+       "name": "",
+       "time": 1797508798500,
+       "page": "/home",
+       "properties": {}
+      },
+      {
+       "kind": "page",
+       "name": "/u/[redacted]",
+       "time": 1797508800000,
+       "page": "/u/[redacted]",
+       "properties": {}
+      },
+      {
+       "kind": "page",
+       "name": "/only-page",
+       "time": 1797508800000,
+       "page": "/only-page",
+       "properties": {}
+      },
+      {
+       "kind": "custom",
+       "name": "checkout done",
+       "time": 1797508800000,
+       "page": "/app/pay",
+       "properties": {
+        "total": "12.5",
+        "big": "1e+21",
+        "small": "1.5e-7",
+        "zero": "0",
+        "vip": "false",
+        "next": "https://shop.example.com/pay",
+        "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk": "long key",
+        "spaced": "  kept  "
+       }
+      },
+      {
+       "kind": "custom",
+       "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+       "time": 1797508800000,
+       "page": "",
+       "properties": {}
+      },
+      {
+       "kind": "custom",
+       "name": "half",
+       "time": 1797508800000,
+       "page": "",
+       "properties": {}
+      },
+      {
+       "kind": "custom",
+       "name": "text time",
+       "time": 1797508800000,
+       "page": "",
+       "properties": {}
+      },
+      {
+       "kind": "custom",
+       "name": "just kept",
+       "time": 1797249600000,
+       "page": "",
+       "properties": {}
+      },
+      {
+       "kind": "session",
+       "name": "",
+       "time": 1797508800000,
+       "page": "",
+       "properties": {}
+      }
+     ],
+     "metrics": [
+      {
+       "name": "cart.value",
+       "value": 12.5,
+       "time": 1797508740000,
+       "attributes": {
+        "currency": "EUR",
+        "page": "/a"
+       }
+      },
+      {
+       "name": "neg",
+       "value": -1e+300,
+       "time": 1797508800000,
+       "attributes": {}
+      }
+     ],
+     "droppedEvents": 8,
+     "droppedMetrics": 4,
+     "droppedTooOld": 1
+    }
+   }
+  ],
+  [
+   {
+    "v": 1,
+    "batchId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sessionId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "context": {
+     "deviceType": "tv",
+     "appVersion": "1.\u0007"
+    },
+    "userRef": "   ",
+    "userProperties": {
+     "plan": "pro"
+    },
+    "events": [
+     {
+      "kind": "session",
+      "at": 1797508805000
+     }
+    ]
+   },
+   {
+    "isValid": true,
+    "batch": {
+     "batchId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "sessionId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "visitorId": "",
+     "userRef": "",
+     "userProperties": {},
+     "context": {
+      "deviceType": "",
+      "browserName": "",
+      "osName": "",
+      "appVersion": ""
+     },
+     "events": [
+      {
+       "kind": "session",
+       "name": "",
+       "time": 1797508800000,
+       "page": "",
+       "properties": {}
+      }
+     ],
+     "metrics": [],
+     "droppedEvents": 0,
+     "droppedMetrics": 0,
+     "droppedTooOld": 0
+    }
+   }
+  ],
+  [
+   {
+    "v": 1,
+    "batchId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sessionId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "context": [],
+    "userRef": "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu",
+    "userProperties": {
+     "plan": "/u/jane@example.com?x"
+    },
+    "sentAt": "x",
+    "events": [
+     {
+      "kind": "session",
+      "at": 1797508799000
+     }
+    ]
+   },
+   {
+    "isValid": true,
+    "batch": {
+     "batchId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "sessionId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "visitorId": "",
+     "userRef": "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu",
+     "userProperties": {
+      "plan": "/u/[redacted]"
+     },
+     "context": {
+      "deviceType": "",
+      "browserName": "",
+      "osName": "",
+      "appVersion": ""
+     },
+     "events": [
+      {
+       "kind": "session",
+       "name": "",
+       "time": 1797508799000,
+       "page": "",
+       "properties": {}
+      }
+     ],
+     "metrics": [],
+     "droppedEvents": 0,
+     "droppedMetrics": 0,
+     "droppedTooOld": 0
+    }
+   }
+  ]
+ ]
+}

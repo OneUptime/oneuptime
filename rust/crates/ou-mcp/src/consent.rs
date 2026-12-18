@@ -29,7 +29,7 @@ use http::{header, HeaderMap, HeaderValue, StatusCode};
 use ou_base_api::router::{middleware_error_answer, route_error_answer};
 use ou_base_api::{
     extract_user_access_token, render_rows_as_csv, resolve_user_middleware, AuthRefusal,
-    AuthRequestInput, AuthResolver, RefusedBy, SsoCheckStatus,
+    AuthRequestInput, AuthResolver, RefusedBy, SsoEvidence, SsoShown,
 };
 use ou_db_pg::{InteractionProps, PlanType, UserType};
 use ou_security::SameOriginRequest;
@@ -399,7 +399,9 @@ async fn list_projects(
         .map_err(|_| ConsentError::Fault)?;
     let mut listed = Vec::new();
     for (id, name) in projects {
-        let refusal = project_refusal(state, session, headers, &id).await?;
+        let refusal = project_eligibility(state, session, headers, &id)
+            .await?
+            .err();
         listed.push(json!({
             "id": id,
             "name": name,
@@ -444,23 +446,23 @@ fn locale_order(a: &str, b: &str) -> Ordering {
 }
 
 /// Whether this member, in this browser session, may connect a client to this project, and if
-/// not why (`getProjectEligibility`).
+/// not why (`getProjectEligibility`): with the SSO sign-in that lets them in, where the project
+/// asks for one, to be copied onto the grant.
 ///
 /// The standing every later use of the grant is held to (`McpOAuthGrantAccess.getProjectRefusal`:
 /// membership, the project's own block, a block on `AuthorizeMcpClient`), then the two that only
 /// make sense now: the plan, which gates creating a grant, and SSO, read from this browser
-/// session. Node also holds a member who is not a master admin to the instance's own Require
-/// SSO (`GlobalConfig`), which ou-base-api's resolver does not read.
-async fn project_refusal(
+/// session rather than from a copy.
+async fn project_eligibility(
     state: &McpState,
     session: &ConsentSession<'_>,
     headers: &HeaderMap,
     project_id: &str,
-) -> Result<Option<ProjectRefusal>, ConsentError> {
+) -> Result<Result<Option<SsoEvidence>, ProjectRefusal>, ConsentError> {
     let standing = state
         .oauth
         .live_access
-        .check_live_access(&session.user_id, project_id)
+        .check_live_access(&session.user_id, project_id, None)
         .await
         .map_err(|_| ConsentError::Fault)?;
     let refusal = match standing {
@@ -470,30 +472,31 @@ async fn project_refusal(
         Some(_) => None,
         None => Some(ProjectRefusal::NotAMember),
     };
-    if refusal.is_some() {
-        return Ok(refusal);
+    if let Some(refusal) = refusal {
+        return Ok(Err(refusal));
     }
     // `isPlanSufficient`: the grant's own plan gate (`@TableBillingAccessControl`, create:
     // Growth), asked by hand. A project whose plan cannot be read has not got this one; where
     // billing is off there is no plan, and everything passes.
     let Ok(Some(project)) = session.resolver.get_project(project_id).await else {
-        return Ok(Some(ProjectRefusal::Plan));
+        return Ok(Err(ProjectRefusal::Plan));
     };
     let plan_suffices = project
         .current_plan
         .is_none_or(|plan| !project.is_subscription_unpaid && plan.satisfies(PlanType::Growth));
     if !plan_suffices {
-        return Ok(Some(ProjectRefusal::Plan));
+        return Ok(Err(ProjectRefusal::Plan));
     }
-    if !project.requires_sso {
-        return Ok(None);
-    }
-    let sso = session
+    let shown = session
         .resolver
-        .check_project_sso(&session.user_id, project_id, headers)
+        .sso_shown(&session.user_id, project_id, headers)
         .await
         .map_err(|_| ConsentError::Fault)?;
-    Ok((sso == SsoCheckStatus::Awaited).then_some(ProjectRefusal::Sso))
+    Ok(match shown {
+        SsoShown::NotAsked => Ok(None),
+        SsoShown::Shown(evidence) => Ok(Some(evidence)),
+        SsoShown::Awaited => Err(ProjectRefusal::Sso),
+    })
 }
 
 /// Records the member's approval and issues the code (`ConsentEndpoint.approve`). The chosen
@@ -518,12 +521,19 @@ async fn approve(
             )
         })?;
     let scopes = granted_scopes(request, body.get("access"))?;
-    if let Some(refusal) = project_refusal(state, session, headers, &project_id).await? {
-        return Err(refusal.to_error());
-    }
+    let sso = project_eligibility(state, session, headers, &project_id)
+        .await?
+        .map_err(ProjectRefusal::to_error)?;
     state
         .oauth
-        .grant_consent(request, &session.user_id, &project_id, scopes, Utc::now())
+        .grant_consent(
+            request,
+            &session.user_id,
+            &project_id,
+            scopes,
+            sso,
+            Utc::now(),
+        )
         .await
         .map_err(|_| ConsentError::Fault)
 }
