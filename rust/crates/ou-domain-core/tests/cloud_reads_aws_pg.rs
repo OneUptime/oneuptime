@@ -44,10 +44,9 @@ const INSTANCE_ARN: &str = "arn:aws:ec2:eu-west-1:123456789012:instance/i-0abc12
 // The fake AWS
 // ---------------------------------------------------------------------------------------
 
-/// A request the fake AWS was sent: its path, its operation and its body.
+/// A request the fake AWS was sent: its operation and its body.
 #[derive(Debug, Clone)]
 struct Seen {
-    path: String,
     target: String,
     body: Value,
 }
@@ -125,7 +124,6 @@ async fn handle(
     let text = String::from_utf8_lossy(&body).to_string();
     let request: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     fake.seen.lock().push(Seen {
-        path: path.clone(),
         target: target.clone(),
         body: request.clone(),
     });

@@ -39,7 +39,6 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use uuid::Uuid;
 
 /// The namespace of the device credentials' generations (`IOT_DEVICE_CREDENTIAL_GENERATION_NAMESPACE`).
 pub const IOT_DEVICE_CREDENTIAL_GENERATION_NAMESPACE: &str = "iot-device-credential-generation";
