@@ -44,6 +44,7 @@ use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::PgService;
 use ou_domain_incidents::escalation::TriggeredRecordKind;
 use ou_domain_incidents::live_transcripts::PgTranscriptProvider;
+use ou_domain_incidents::policy_runs::jobs::undelivered_levels;
 use ou_domain_incidents::postmortem_drafts::PostmortemDrafter;
 use ou_domain_incidents::record_on_call::schedule_on_call_policies_for_record;
 use ou_domain_incidents::state::{
@@ -77,14 +78,11 @@ use ou_monitor::telemetry_monitor::{
     CheckServerOnlineStatusExecutor, IncomingEmailIngestJob, ProbeStatusMonitorEvaluator,
     ServerMonitorIngestJob, TelemetryMonitorEvaluator, TelemetryMonitorSweepExecutor,
 };
-use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::video_calls::{
     fetch_google_meet_transcript_text, VideoCallProviderEndpoints,
 };
-use ou_notifications::workspace_messaging::{
-    send_workspace_notification_summary, sync_microsoft_teams_reaction_notes,
-};
+use ou_notifications::workspace_messaging::sync_microsoft_teams_reaction_notes;
 use ou_runbook::{PgRunbookServerState, PgRunbookStore, RunbookJobExecutor, ServerSecurityConfig};
 use ou_runtime::StartupGate;
 use ou_security::{CacheRateLimitStore, RateLimitStore};
@@ -367,6 +365,9 @@ pub async fn start_with_auth(
         announces,
         scheduled_job_records(&runtime, &composition.datastores),
     );
+    composition
+        .database
+        .set_undelivered_levels(Arc::new(undelivered_levels(&deps)));
     let mut executors = DomainExecutorRegistry::ported_only();
     register_executors(&mut executors, &deps);
     ou_domain_incidents::register_executors(&mut executors, &deps);
@@ -546,6 +547,9 @@ pub async fn start_with_auth(
                 &composition.datastores,
                 &composition.database,
             )),
+            // An investigation that blames the code queues its fix pull request through the
+            // model service, where the project lets OneUptime AI open it on its own.
+            model_service: Some(composition.database.service()),
         },
         Some(server_products),
     );
@@ -665,6 +669,11 @@ fn executor_deps_watching(
                 composition.database.licensing(),
                 crate::billing_enabled(&composition.env),
             ),
+        )))
+        .with_extended_channel_source(Some(Arc::new(
+            ou_workers::executors::server_sending_states::HealthExtendedChannels::new(
+                composition.datastores.postgres.clone(),
+            ),
         ))),
     );
     let mut deps = ExecutorDeps::new(
@@ -690,7 +699,12 @@ fn executor_deps_watching(
     // tokens it reads between the job's runs.
     let workspace_user_groups =
         ou_workers::executors::workspace_user_groups::workspace_user_groups_of(&deps);
-    deps = deps.with_workspace_user_groups(Arc::new(workspace_user_groups));
+    // And one poster as projects' bots, which keeps the Microsoft Teams bot's token.
+    let workspace_bot_posts =
+        ou_workers::executors::workspace_summaries::workspace_bot_posts_of(&deps);
+    deps = deps
+        .with_workspace_user_groups(Arc::new(workspace_user_groups))
+        .with_workspace_bot_posts(workspace_bot_posts);
     if announces {
         deps.with_pubsub(composition.datastores.pubsub_backend())
     } else {
@@ -2469,23 +2483,20 @@ fn register_wave4_executors(
     // 1. The network jobs - alert policies, site rollups, discovery - are
     // `ou_domain_core::infra_jobs`'s.
 
-    // 2. Workspace messaging summary and Teams reaction notes (#14450). On-call
-    // user groups are kept in step by ou-workers' own executor.
+    // 2. Teams reaction notes (#14450). Workspace summaries and on-call user groups
+    // are ou-workers' own executors'.
     let teams_cloud =
         MicrosoftTeamsCloud::parse(env.get_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref())
             .unwrap_or(MicrosoftTeamsCloud::Commercial);
     let workspace_executor: Arc<dyn DomainJobExecutor> = Arc::new(WorkspaceMessagingJobExecutor {
         pool: pool.clone(),
         service,
-        slack: SlackClient::default(),
         teams: MicrosoftTeamsClient::new(teams_cloud, true),
     });
-    for job_name in [
-        "WorkspaceNotificationSummary:SendSummary",
+    executors.register_job(
         "MicrosoftTeams:SyncReactionNotes",
-    ] {
-        executors.register_job(job_name, Arc::clone(&workspace_executor));
-    }
+        Arc::clone(&workspace_executor),
+    );
 
     // 3. Video call OAuth keepalive & incident transcript polling (#14449)
     let video_call_executor: Arc<dyn DomainJobExecutor> =
@@ -2501,7 +2512,6 @@ fn register_wave4_executors(
 struct WorkspaceMessagingJobExecutor {
     pool: PgPool,
     service: Arc<PgService>,
-    slack: SlackClient,
     teams: MicrosoftTeamsClient,
 }
 
@@ -2525,49 +2535,7 @@ impl DomainJobExecutor for WorkspaceMessagingJobExecutor {
                 summary: format!("{} skipped: deadline exceeded", spec.name),
             });
         }
-        let now = Utc::now();
         let records_processed = match spec.name {
-            "WorkspaceNotificationSummary:SendSummary" => {
-                let ids: Vec<Uuid> = sqlx::query_scalar(
-                    r#"SELECT "_id"
-                       FROM "WorkspaceNotificationSummary"
-                       WHERE "deletedAt" IS NULL
-                         AND "isEnabled" = TRUE
-                         AND "nextSendAt" IS NOT NULL
-                         AND "nextSendAt" <= $1
-                       ORDER BY "nextSendAt" ASC
-                       LIMIT 100"#,
-                )
-                .bind(now)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(|err| HandlerError::Failed(err.to_string()))?;
-                let mut sent = 0u64;
-                for summary_id in ids {
-                    if ctx.deadline.has_passed() {
-                        break;
-                    }
-                    match send_workspace_notification_summary(
-                        &self.pool,
-                        &self.service,
-                        &self.slack,
-                        &self.teams,
-                        &summary_id.to_string(),
-                    )
-                    .await
-                    {
-                        Ok(count) => sent += count as u64,
-                        Err(err) => {
-                            tracing::warn!(
-                                %summary_id,
-                                error = %err,
-                                "WorkspaceNotificationSummary:SendSummary failed for summary"
-                            );
-                        }
-                    }
-                }
-                sent
-            }
             "MicrosoftTeams:SyncReactionNotes" => {
                 sync_microsoft_teams_reaction_notes(&self.pool, &self.service, &self.teams).await
                     as u64

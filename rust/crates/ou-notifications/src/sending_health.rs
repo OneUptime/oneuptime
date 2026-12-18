@@ -1,11 +1,11 @@
 //! Real server and project sending health measurement (`#14455` Finding 2,
 //! matching Node's `ServerSendingOutcomes`, `ServerSendingStatus`,
-//! `ProjectSendingOutcomes`, `ProjectSendingStatus`, and
-//! `ServerCredentialsCheckService`).
+//! `ProjectSendingOutcomes` and `ProjectSendingStatus`).
 //!
-//! Never fabricates `"ok"` without actually sending or making a read-only
-//! provider verification request, and always merges per-channel entries inside
-//! `GlobalConfig.serverSendingHealth` rather than clobbering sibling channels.
+//! Never fabricates `"ok"` without actually sending, and always merges per-channel
+//! entries inside `GlobalConfig.serverSendingHealth` rather than clobbering sibling
+//! channels. What a check of the server's credentials finds, which sends nothing, is
+//! kept apart on the same entries (`crate::credentials_checks`).
 
 use std::sync::Arc;
 
@@ -18,8 +18,6 @@ use uuid::Uuid;
 use crate::email_log::clip_text;
 use crate::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use crate::email_templates::EmailEnvelope;
-use crate::messaging_push::non_redirecting_client;
-use std::time::Duration;
 
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
 const MAX_FAILURE_MESSAGE_LEN: usize = 500;
@@ -158,6 +156,8 @@ pub fn merge_server_sending_health(
     }
 
     if outcome.succeeded {
+        // The credentials work: a send went out with them (#12949).
+        crate::credentials_checks::with_sent(&mut entry);
         entry.insert("status".to_owned(), Value::String("working".to_owned()));
         entry.insert("lastWorkedAt".to_owned(), Value::String(now_iso.clone()));
         entry.insert("lastSucceededAt".to_owned(), Value::String(now_iso));
@@ -583,172 +583,6 @@ async fn notify_project_owners_of_failing_sender(
         }
     }
     Ok(())
-}
-
-/// Real read-only credential verification check result for a single channel
-/// (`ServerCredentialsCheckService.ts`, `#14455` Finding 2).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CredentialsCheckOutcome {
-    pub channel: ServerSendingChannel,
-    pub ok: bool,
-    pub detail: String,
-    pub checked_at: DateTime<Utc>,
-}
-
-/// Performs real read-only HTTP credential checks (Twilio Account lookup, Telegram `getMe`,
-/// Meta WhatsApp phone-number lookup) and merges the genuine results into
-/// `GlobalConfig.serverSendingHealth` without fabricating `"ok"` or erasing other channels.
-#[allow(clippy::too_many_arguments)]
-pub async fn run_real_server_credentials_checks(
-    pool: &PgPool,
-    twilio: Option<(&str, &str, Option<&str>)>,
-    telegram_bot_token: Option<&str>,
-    telegram_api_base: Option<&str>,
-    whatsapp: Option<(&str, &str, Option<&str>)>,
-) -> Vec<CredentialsCheckOutcome> {
-    let client = non_redirecting_client(Duration::from_secs(10));
-    let mut results = Vec::new();
-    let now = Utc::now();
-
-    if let Some((sid, auth_token, base_override)) = twilio {
-        if !sid.trim().is_empty() && !auth_token.trim().is_empty() {
-            let base = base_override
-                .unwrap_or("https://api.twilio.com")
-                .trim_end_matches('/');
-            let url = format!("{base}/2010-04-01/Accounts/{}.json", sid.trim());
-            let (ok, detail, code) = match client
-                .get(&url)
-                .basic_auth(sid.trim(), Some(auth_token.trim()))
-                .send()
-                .await
-            {
-                Ok(resp) if resp.status().is_success() => {
-                    (true, "Twilio credentials verified.".to_owned(), None)
-                }
-                Ok(resp) => {
-                    let st = resp.status().as_u16();
-                    let body = resp.text().await.unwrap_or_default();
-                    (
-                        false,
-                        format!(
-                            "Twilio rejected credentials (HTTP {st}): {}",
-                            clip_text(&body, 200)
-                        ),
-                        Some(st.to_string()),
-                    )
-                }
-                Err(err) => (false, format!("Could not reach Twilio: {err}"), None),
-            };
-            for ch in [ServerSendingChannel::Sms, ServerSendingChannel::Call] {
-                let outcome = if ok {
-                    ServerSendingOutcome::success(ch)
-                } else {
-                    ServerSendingOutcome::failure(ch, detail.clone(), code.clone())
-                };
-                let _ = record_server_sending_outcome(pool, &outcome).await;
-                results.push(CredentialsCheckOutcome {
-                    channel: ch,
-                    ok,
-                    detail: detail.clone(),
-                    checked_at: now,
-                });
-            }
-        }
-    }
-
-    if let Some(bot_token) = telegram_bot_token.map(str::trim).filter(|s| !s.is_empty()) {
-        let base = telegram_api_base
-            .unwrap_or("https://api.telegram.org")
-            .trim_end_matches('/');
-        let url = format!("{base}/bot{bot_token}/getMe");
-        let (ok, detail, code) = match client.get(&url).send().await {
-            Ok(resp) => {
-                let st = resp.status().as_u16();
-                let body = resp.text().await.unwrap_or_default();
-                let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-                if (200..300).contains(&st) && parsed.get("ok") == Some(&Value::Bool(true)) {
-                    (true, "Telegram bot credentials verified.".to_owned(), None)
-                } else {
-                    let desc = parsed
-                        .get("description")
-                        .and_then(Value::as_str)
-                        .unwrap_or("Telegram rejected bot token.");
-                    (false, desc.to_owned(), Some(st.to_string()))
-                }
-            }
-            Err(err) => (
-                false,
-                format!(
-                    "Could not reach Telegram: {}",
-                    crate::messaging_push::scrub_telegram_bot_token(&err.to_string(), bot_token)
-                ),
-                None,
-            ),
-        };
-        let outcome = if ok {
-            ServerSendingOutcome::success(ServerSendingChannel::Telegram)
-        } else {
-            ServerSendingOutcome::failure(ServerSendingChannel::Telegram, detail.clone(), code)
-        };
-        let _ = record_server_sending_outcome(pool, &outcome).await;
-        results.push(CredentialsCheckOutcome {
-            channel: ServerSendingChannel::Telegram,
-            ok,
-            detail,
-            checked_at: now,
-        });
-    }
-
-    if let Some((access_token, phone_number_id, base_override)) = whatsapp {
-        if !access_token.trim().is_empty() && !phone_number_id.trim().is_empty() {
-            let base = base_override
-                .unwrap_or("https://graph.facebook.com")
-                .trim_end_matches('/');
-            let url = format!(
-                "{base}/{}/{}",
-                crate::messaging_push::WHATSAPP_GRAPH_API_VERSION,
-                phone_number_id.trim()
-            );
-            let (ok, detail, code) = match client
-                .get(&url)
-                .bearer_auth(access_token.trim())
-                .send()
-                .await
-            {
-                Ok(resp) if resp.status().is_success() => {
-                    (true, "Meta WhatsApp credentials verified.".to_owned(), None)
-                }
-                Ok(resp) => {
-                    let st = resp.status().as_u16();
-                    let body = resp.text().await.unwrap_or_default();
-                    (
-                        false,
-                        format!(
-                            "Meta WhatsApp rejected credentials (HTTP {st}): {}",
-                            clip_text(&body, 200)
-                        ),
-                        Some(st.to_string()),
-                    )
-                }
-                Err(err) => (false, format!("Could not reach Meta WhatsApp: {err}"), None),
-            };
-            let outcome = if ok {
-                ServerSendingOutcome::success(ServerSendingChannel::WhatsApp)
-            } else {
-                ServerSendingOutcome::failure(ServerSendingChannel::WhatsApp, detail.clone(), code)
-            };
-            let _ = record_server_sending_outcome(pool, &outcome).await;
-            results.push(CredentialsCheckOutcome {
-                channel: ServerSendingChannel::WhatsApp,
-                ok,
-                detail,
-                checked_at: now,
-            });
-        }
-    }
-
-    results
 }
 
 #[cfg(test)]

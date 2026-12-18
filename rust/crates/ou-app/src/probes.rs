@@ -21,6 +21,7 @@ use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::probe_extras::ProbeSchedulingMetrics;
 use ou_monitor::probe_store::PgProbeStore;
 use ou_security::ClientIpResolver;
+use ou_telemetry::PgValkeyBudgetGate;
 
 use crate::database::AppDatabase;
 use crate::datastores::Datastores;
@@ -82,6 +83,14 @@ pub fn router(env: &EnvSource, datastores: &Datastores, database: &AppDatabase) 
         pending_hints,
     );
     let work_store = PgProbeWorkStore::new(postgres.clone(), key_secrets);
+    // The same counters the telemetry ingest's gate keeps, in Valkey.
+    let budget_gate = PgValkeyBudgetGate::new(
+        postgres.clone(),
+        datastores
+            .cache
+            .as_ref()
+            .map(|valkey| valkey.client().clone()),
+    );
     // Each App replica writes its probe scheduling view under its own name, its host and
     // process as Node's (`${os.hostname()}:${process.pid}`), so no two replicas share one.
     let replica_name = format!(
@@ -102,6 +111,7 @@ pub fn router(env: &EnvSource, datastores: &Datastores, database: &AppDatabase) 
     .with_heartbeat_stores(heartbeat_stores)
     .with_work_store(work_store)
     .with_clickhouse(datastores.clickhouse.clone())
+    .with_budget_gate(Arc::new(budget_gate))
     .with_billing_enabled(crate::billing_enabled(env))
     .with_scheduling_metrics(
         ProbeSchedulingMetrics::new(replica_name).with_publisher(datastores.cache_backend()),

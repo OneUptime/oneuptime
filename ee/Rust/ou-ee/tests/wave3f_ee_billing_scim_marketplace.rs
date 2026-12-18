@@ -1585,40 +1585,7 @@ async fn wave3f_marketplace_project_creation_seeds_full_defaults() -> TestResult
         );
     }
 
-    // 2. Vercel create_vercel_resource also seeds full project defaults (#14486 #1)
-    store
-        .upsert_vercel_installation("icfg_seed_3f", Some("plan_growth_m"))
-        .await?;
-    let res = store
-        .create_vercel_resource(
-            "icfg_seed_3f",
-            None,
-            "prod-1".into(),
-            "Vercel Seeded Project".into(),
-            "plan_growth_m".into(),
-        )
-        .await?
-        .ok_or("expected vercel resource")?;
-    let vercel_pid: Uuid = sqlx::query_scalar(
-        r#"SELECT _id FROM "Project" WHERE name = 'Vercel Seeded Project' LIMIT 1"#,
-    )
-    .fetch_one(&pool)
-    .await?;
-    assert!(!res.id.is_empty());
-    let v_teams: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "Team" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(vercel_pid)
-    .fetch_one(&pool)
-    .await?;
-    let v_states: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "IncidentState" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(vercel_pid)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(v_teams, 3);
-    assert!(v_states >= 3);
+    // A Vercel resource's project is made the same way: `vercel_marketplace.rs` checks it.
     Ok(())
 }
 

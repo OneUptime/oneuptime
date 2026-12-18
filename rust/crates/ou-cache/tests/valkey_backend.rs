@@ -795,6 +795,42 @@ async fn a_hash_is_read_whole_and_the_server_says_its_release() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_hash_field_counts_up_with_the_hash_s_expiry() -> TestResult {
+    let Some(scratch) = Scratch::connect("a_hash_field_counts_up_with_the_hash_s_expiry").await?
+    else {
+        return Ok(());
+    };
+    let valkey = &scratch.valkey;
+    let key = scratch.name("notification-delivery-minutes");
+
+    assert_eq!(
+        valkey
+            .hash_increment_with_expiry(&key, "a", 1, KEY_TTL)
+            .await?,
+        1
+    );
+    assert_eq!(
+        valkey
+            .hash_increment_with_expiry(&key, "a", 2, KEY_TTL)
+            .await?,
+        3
+    );
+    assert_eq!(
+        valkey
+            .hash_increment_with_expiry(&key, "b", 1, KEY_TTL)
+            .await?,
+        1
+    );
+    let entries = valkey.hash_entries(&key).await?;
+    assert_eq!(entries.get("a").map(String::as_str), Some("3"));
+    assert_eq!(entries.get("b").map(String::as_str), Some("1"));
+    let ttl: i64 = valkey.client().ttl(&key).await?;
+    assert!(ttl > 0 && ttl <= KEY_TTL.as_secs() as i64, "{ttl}");
+    valkey.delete(&key).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_list_keeps_its_newest_items_first_with_its_expiry() -> TestResult {
     let Some(scratch) =
         Scratch::connect("a_list_keeps_its_newest_items_first_with_its_expiry").await?
