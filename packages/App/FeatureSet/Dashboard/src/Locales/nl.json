@@ -70250,7 +70250,7 @@
   "Sent Once Key": "Sleutel voor eenmalige verzending",
   "Sent To": "Verzonden naar",
   "The emails an enterprise license's customer was sent, and what they did on their license page.": "De e-mails die de klant van een Enterprise-licentie kreeg en wat die op de licentiepagina deed.",
-  "This server reads Claude Enterprise so far; no conversation arrives yet from Microsoft 365 Copilot.": "Deze server leest tot nu toe Claude Enterprise; van Microsoft 365 Copilot komen nog geen gesprekken binnen.",
+  "Read every 15 minutes. Each answer arrives as an AI call of the person who asked, in Conversations.": "Elke 15 minuten gelezen. Elk antwoord komt binnen als AI-aanroep van de persoon die het vroeg, in Gesprekken.",
   "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.": "Deze server leest tot nu toe accounts van OpenAI, Anthropic, Azure OpenAI, Google Vertex AI en Amazon Bedrock; van de andere komen nog geen gebruik en kosten binnen.",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "Wat je mensen de AI-tools vragen waarvoor je bedrijf betaalt, als gesprekken per persoon. Alleen Projecteigenaren en Projectbeheerders kunnen ze lezen, tenzij je anders kiest.",
   "So far this server looks only for new and rising exceptions and error log spikes, not yet for slowdowns, regressions, drift or other problems.": "Tot nu toe zoekt deze server alleen naar nieuwe en stijgende uitzonderingen en pieken in foutlogs, nog niet naar vertragingen, regressies, afwijkingen of andere problemen.",

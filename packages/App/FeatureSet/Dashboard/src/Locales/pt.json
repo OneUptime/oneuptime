@@ -70250,7 +70250,7 @@
   "Sent Once Key": "Chave de envio único",
   "Sent To": "Enviado para",
   "The emails an enterprise license's customer was sent, and what they did on their license page.": "Os e-mails enviados ao cliente de uma licença Enterprise e o que ele fez na página da licença.",
-  "This server reads Claude Enterprise so far; no conversation arrives yet from Microsoft 365 Copilot.": "Por enquanto, este servidor lê o Claude Enterprise; do Microsoft 365 Copilot ainda não chega nenhuma conversa.",
+  "Read every 15 minutes. Each answer arrives as an AI call of the person who asked, in Conversations.": "Lida a cada 15 minutos. Cada resposta chega como uma chamada de IA da pessoa que perguntou, em Conversas.",
   "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.": "Por enquanto, este servidor lê contas de OpenAI, Anthropic, Azure OpenAI, Google Vertex AI e Amazon Bedrock; das outras ainda não chega nenhum uso ou custo.",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "O que sua equipe pergunta às ferramentas de IA que sua empresa paga, como conversas por pessoa. Somente Proprietários do projeto e Administradores do projeto podem lê-las, a menos que você escolha outra opção.",
   "So far this server looks only for new and rising exceptions and error log spikes, not yet for slowdowns, regressions, drift or other problems.": "Por enquanto, este servidor procura apenas exceções novas ou em alta e picos de logs de erro, ainda não lentidões, regressões, desvios nem outros problemas.",

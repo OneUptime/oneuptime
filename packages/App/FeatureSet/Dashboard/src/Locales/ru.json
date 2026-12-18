@@ -70250,7 +70250,7 @@
   "Sent Once Key": "Ключ однократной отправки",
   "Sent To": "Кому отправлено",
   "The emails an enterprise license's customer was sent, and what they did on their license page.": "Письма, отправленные клиенту лицензии Enterprise, и его действия на странице лицензии.",
-  "This server reads Claude Enterprise so far; no conversation arrives yet from Microsoft 365 Copilot.": "Сейчас этот сервер читает Claude Enterprise; от Microsoft 365 Copilot пока не поступает ни одного разговора.",
+  "Read every 15 minutes. Each answer arrives as an AI call of the person who asked, in Conversations.": "Считывается каждые 15 минут. Каждый ответ поступает как вызов ИИ от человека, который задал вопрос, в разделе «Разговоры».",
   "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.": "Сейчас этот сервер читает аккаунты OpenAI, Anthropic, Azure OpenAI, Google Vertex AI и Amazon Bedrock; от остальных пока не поступают ни использование, ни стоимость.",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "Что ваши сотрудники спрашивают у ИИ-инструментов, за которые платит ваша компания, в виде разговоров по людям. Читать их могут только Владельцы проекта и Администраторы проекта, если вы не выберете иное.",
   "So far this server looks only for new and rising exceptions and error log spikes, not yet for slowdowns, regressions, drift or other problems.": "Пока этот сервер ищет только новые и растущие исключения и всплески журналов ошибок, но ещё не замедления, регрессии, дрейф и другие проблемы.",

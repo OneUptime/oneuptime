@@ -70250,7 +70250,7 @@
   "Sent Once Key": "중복 발송 방지 키",
   "Sent To": "받는 사람",
   "The emails an enterprise license's customer was sent, and what they did on their license page.": "Enterprise 라이선스 고객이 받은 이메일과 고객이 라이선스 페이지에서 한 작업입니다.",
-  "This server reads Claude Enterprise so far; no conversation arrives yet from Microsoft 365 Copilot.": "이 서버는 지금까지 Claude Enterprise를 읽으며, Microsoft 365 Copilot에서는 아직 대화가 도착하지 않습니다.",
+  "Read every 15 minutes. Each answer arrives as an AI call of the person who asked, in Conversations.": "15분마다 읽습니다. 각 답변은 질문한 사람의 AI 호출로 대화에 도착합니다.",
   "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.": "이 서버는 지금까지 OpenAI, Anthropic, Azure OpenAI, Google Vertex AI, Amazon Bedrock 계정을 읽으며, 다른 계정에서는 아직 사용량이나 비용이 도착하지 않습니다.",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "회사가 비용을 내는 AI 도구에 구성원이 묻는 내용을 사람별 대화로 보여 줍니다. 다르게 선택하지 않는 한 프로젝트 소유자와 프로젝트 관리자만 읽을 수 있습니다.",
   "So far this server looks only for new and rising exceptions and error log spikes, not yet for slowdowns, regressions, drift or other problems.": "지금은 이 서버가 새로 생기거나 늘어나는 예외와 오류 로그 급증만 찾으며, 속도 저하, 회귀, 드리프트 등 다른 문제는 아직 찾지 않습니다.",
