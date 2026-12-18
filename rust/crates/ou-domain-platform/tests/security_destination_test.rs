@@ -224,7 +224,10 @@ async fn only_who_may_change_a_destination_tests_it_and_only_their_projects_own(
     }
     // Who may, in another project: the destination is answered as one that is nowhere.
     let response = server
-        .test_as(&member_headers(&user, &other_project, "ProjectOwner"), &body)
+        .test_as(
+            &member_headers(&user, &other_project, "ProjectOwner"),
+            &body,
+        )
         .await?;
     assert_eq!(
         refused(&response)?,
@@ -255,7 +258,11 @@ async fn a_saved_destination_is_tested_with_the_form_s_values_over_it() -> TestR
     assert!(!response.text()?.contains("stored-key"));
     let asked = siem.asked();
     assert_eq!(asked.len(), 1);
-    assert!(asked[0].0.starts_with("https://es.example.com/"), "{}", asked[0].0);
+    assert!(
+        asked[0].0.starts_with("https://es.example.com/"),
+        "{}",
+        asked[0].0
+    );
     assert_eq!(asked[0].1, "ApiKey stored-key");
     assert!(asked[0].2.contains(
         "OneUptime connection test: this destination can send security events to Elastic Security."
@@ -334,23 +341,31 @@ async fn settings_never_saved_are_tested_as_a_save_would_check_them_and_a_refusa
     let user = Uuid::new_v4().to_string();
     let project = server.project.to_string();
     let admin = member_headers(&user, &project, "ProjectAdmin");
-    let splunk = |config: Value, secrets: Value| {
-        json!({ "provider": "splunk", "config": config, "secrets": secrets })
-    };
+    let splunk = |config: Value, secrets: Value| json!({ "provider": "splunk", "config": config, "secrets": secrets });
     let hec = json!({ "hecUrl": "https://splunk.example.com:8088" });
 
     let response = server
-        .test_as(&admin, &splunk(hec.clone(), json!({ "hecToken": "0000-token" })))
+        .test_as(
+            &admin,
+            &splunk(hec.clone(), json!({ "hecToken": "0000-token" })),
+        )
         .await?;
     assert_eq!(answered(&response)?, (true, TEST_EVENT_SENT.to_string()));
     let asked = siem.asked();
-    assert!(asked[0].0.starts_with("https://splunk.example.com:8088/"), "{}", asked[0].0);
+    assert!(
+        asked[0].0.starts_with("https://splunk.example.com:8088/"),
+        "{}",
+        asked[0].0
+    );
     assert_eq!(asked[0].1, "Splunk 0000-token");
 
     // The SIEM's refusal, in its words.
     *siem.answer.lock() = (403, json!({ "text": "Invalid token", "code": 4 }));
     let response = server
-        .test_as(&admin, &splunk(hec.clone(), json!({ "hecToken": "revoked" })))
+        .test_as(
+            &admin,
+            &splunk(hec.clone(), json!({ "hecToken": "revoked" })),
+        )
         .await?;
     assert_eq!(
         answered(&response)?,

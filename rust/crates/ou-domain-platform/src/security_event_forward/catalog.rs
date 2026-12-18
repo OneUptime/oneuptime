@@ -94,7 +94,12 @@ const MICROSOFT_SENTINEL_SECRETS: &[ConnectorField] = &[field(
 )];
 
 const ELASTIC_SECURITY_CONFIG: &[ConnectorField] = &[
-    field("elasticsearchUrl", "Elasticsearch URL", FieldKind::Url, true),
+    field(
+        "elasticsearchUrl",
+        "Elasticsearch URL",
+        FieldKind::Url,
+        true,
+    ),
     field("dataStream", "Data stream", FieldKind::Text, false),
 ];
 const ELASTIC_SECURITY_SECRETS: &[ConnectorField] =
@@ -239,10 +244,13 @@ mod tests {
         let splunk = Some(json!("splunk"));
         let config = object(json!({ "hecUrl": "https://splunk.example.com:8088" }));
         let secrets = object(json!({ "hecToken": "token" }));
-        assert!(
-            validate_destination_settings(splunk.as_ref(), config.clone(), secrets.clone(), true)
-                .is_ok()
-        );
+        assert!(validate_destination_settings(
+            splunk.as_ref(),
+            config.clone(),
+            secrets.clone(),
+            true
+        )
+        .is_ok());
         // A typo is no setting that was never given.
         assert_eq!(
             validate_destination_settings(
@@ -311,7 +319,10 @@ mod tests {
         );
         assert_eq!(
             merge_destination_secrets(&definition, &stored, &object(json!({ "apKey": null }))),
-            Err("Credentials contains an unknown setting \"apKey\" for Elastic Security.".to_string())
+            Err(
+                "Credentials contains an unknown setting \"apKey\" for Elastic Security."
+                    .to_string()
+            )
         );
     }
 }

@@ -156,7 +156,8 @@ async fn settings_to_test(
     let service = &destinations.deps.service;
     let visible = service
         .find_one_by_id(
-            table("SecurityEventDestination").map_err(crate::dashboards_integrations::map_db_error)?,
+            table("SecurityEventDestination")
+                .map_err(crate::dashboards_integrations::map_db_error)?,
             destination_id,
             Some(&select(&["_id", "projectId"])),
             props,
