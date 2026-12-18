@@ -36,6 +36,15 @@ struct Member {
 
 impl<'a> Server<'a> {
     fn new(world: &'a World) -> Self {
+        Self::counting_rounds_in(world, None)
+    }
+
+    /// The same, counting each person's reads of a fix's round and presses of Try again in
+    /// `counters`.
+    fn counting_rounds_in(
+        world: &'a World,
+        counters: Option<Arc<dyn ou_cache::AtomicCacheBackend>>,
+    ) -> Self {
         let people = Arc::new(InMemoryAuthResolver::new("approval-secret"));
         people.add_project(ProjectAuthState {
             project_id: world.project_id.to_string(),
@@ -58,6 +67,10 @@ impl<'a> Server<'a> {
             Arc::clone(&world.services.db),
         )))
         .with_auth_resolver(people.clone());
+        let state = match counters {
+            Some(counters) => state.with_remediation_round_counters(counters),
+            None => state,
+        };
         state.register_project(world.project_id.to_string(), 10_000);
         Self {
             world,
@@ -98,6 +111,29 @@ impl<'a> Server<'a> {
             exp: Some((Utc::now() + Duration::hours(1)).timestamp()),
         })?;
         Ok(Member { id, token })
+    }
+
+    /// `member` posts `body` to the AI route `path`: its status, `Retry-After` and answer.
+    async fn post(
+        &self,
+        path: &str,
+        body: Value,
+        member: &Member,
+    ) -> TestResult<(StatusCode, Option<u64>, Value)> {
+        let request = Request::post(path)
+            .header("content-type", "application/json")
+            .header("tenantid", self.world.project_id.to_string())
+            .header("authorization", format!("Bearer {}", member.token))
+            .body(Body::from(body.to_string()))?;
+        let answer = self.app.clone().oneshot(request).await?;
+        let status = answer.status();
+        let retry_after = answer
+            .headers()
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse().ok());
+        let body = answer.into_body().collect().await?.to_bytes();
+        Ok((status, retry_after, serde_json::from_slice(&body)?))
     }
 
     /// `member` presses Approve or Dismiss on the fix `id`'s card.
@@ -370,5 +406,291 @@ async fn a_rule_says_that_its_runbook_could_not_be_started() -> TestResult {
     // Under the names the Dashboard reads: it leaves out what it does not know.
     assert_eq!(decision[0]["lane"], json!("Rule"));
     assert_eq!(decision[0]["reason"], json!("RuleRunbookNotStarted"));
+    Ok(())
+}
+
+/// How many AI runs the project has.
+async fn runs(world: &World) -> TestResult<i64> {
+    Ok(
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AIRun" WHERE "projectId" = $1"#)
+            .bind(world.project_id)
+            .fetch_one(&world.pool)
+            .await?,
+    )
+}
+
+/// An open AI insight of the project.
+async fn insight(world: &World) -> TestResult<Uuid> {
+    Ok(sqlx::query_scalar(
+        r#"INSERT INTO "AIInsight" (version, "projectId", "insightType", status, severity,
+               fingerprint, title, "detailMarkdown", "firstSeenAt", "lastSeenAt")
+           VALUES (1, $1, 'NewException', 'Detected', 'Medium', 'new-exception:x', 'x', 'x',
+                   NOW(), NOW())
+           RETURNING "_id""#,
+    )
+    .bind(world.project_id)
+    .fetch_one(&world.pool)
+    .await?)
+}
+
+/// Each AI route reads its record with the person's own permissions, as Node's routes do: a
+/// permission the AI routes once took for every one of them opens none whose record it does
+/// not read or change.
+#[tokio::test]
+async fn the_ai_routes_read_their_records_with_the_persons_own_permissions() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let server = Server::new(&world);
+    let fix = kubectl_fix(&world, cluster(&world).await?).await?;
+    let reads_runbooks = server
+        .member(vec![UserPermission::allow("ReadRunbook")])
+        .await?;
+    let opens_alerts = server
+        .member(vec![UserPermission::allow("CreateAlert")])
+        .await?;
+    let reads_incidents = server
+        .member(vec![UserPermission::allow("ReadProjectIncident")])
+        .await?;
+    let edits_incidents = server
+        .member(vec![
+            UserPermission::allow("ReadProjectIncident"),
+            UserPermission::allow("EditProjectIncident"),
+        ])
+        .await?;
+    let makes_no_runbooks = server
+        .member(vec![
+            UserPermission::allow("ProjectMember"),
+            UserPermission::block("CreateRunbook"),
+        ])
+        .await?;
+    let member = server
+        .member(vec![UserPermission::allow("ProjectMember")])
+        .await?;
+    let fix_not_found =
+        json!("Auto-remediation suggestion not found (or you do not have access to it).");
+    let incident_not_found = json!("Incident not found (or you do not have access to it).");
+    let on_fix = json!({ "suggestionId": fix });
+
+    // A fix's round and its lasting code change: read by who reads the fix.
+    for path in [
+        "/api/auto-remediation/round",
+        "/api/auto-remediation/declared-code-owner",
+    ] {
+        let (status, _, answer) = server.post(path, on_fix.clone(), &reads_runbooks).await?;
+        assert_eq!(
+            (status, answer["message"].clone()),
+            (StatusCode::BAD_REQUEST, fix_not_found.clone()),
+            "{path}"
+        );
+        let (status, _, answer) = server.post(path, on_fix.clone(), &member).await?;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+    }
+
+    // Trying a fix's round again: who reads the fix and may change its incident.
+    let before = runs(&world).await?;
+    let (status, _, answer) = server
+        .post(
+            "/api/auto-remediation/round-try-again",
+            on_fix.clone(),
+            &edits_incidents,
+        )
+        .await?;
+    assert_eq!(
+        (status, answer["message"].clone()),
+        (StatusCode::BAD_REQUEST, fix_not_found.clone())
+    );
+    assert_eq!(runs(&world).await?, before);
+    let (status, _, answer) = server
+        .post(
+            "/api/auto-remediation/round-try-again",
+            on_fix.clone(),
+            &member,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(runs(&world).await?, before + 1);
+
+    // A dry run: the bar of an approval, beginning with reading the fix.
+    let (status, _, answer) = server
+        .post(
+            "/api/auto-remediation/dry-run",
+            on_fix.clone(),
+            &opens_alerts,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+    let (status, _, answer) = server
+        .post("/api/auto-remediation/dry-run", on_fix.clone(), &member)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    // Save as runbook: who reads the fix and may make runbooks.
+    let (status, _, answer) = server
+        .post(
+            "/api/auto-remediation/save-as-runbook",
+            on_fix.clone(),
+            &makes_no_runbooks,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    let runbooks: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Runbook""#)
+        .fetch_one(&world.pool)
+        .await?;
+    assert_eq!(runbooks, 0);
+
+    // Try again on an incident: who reads it and may change it.
+    let on_incident = json!({ "incidentId": world.incident_id });
+    let (status, _, answer) = server
+        .post(
+            "/api/auto-remediation/try-again",
+            on_incident.clone(),
+            &opens_alerts,
+        )
+        .await?;
+    assert_eq!(
+        (status, answer["message"].clone()),
+        (StatusCode::BAD_REQUEST, incident_not_found.clone())
+    );
+    let (status, _, answer) = server
+        .post(
+            "/api/auto-remediation/try-again",
+            on_incident.clone(),
+            &reads_incidents,
+        )
+        .await?;
+    assert_eq!(
+        (status, answer["message"].clone()),
+        (
+            StatusCode::FORBIDDEN,
+            json!("You do not have permission to change this incident, so you cannot ask OneUptime AI to try fixing it again.")
+        )
+    );
+
+    // Page now: who reads the incident and may page on-call policies.
+    let (status, _, answer) = server
+        .post(
+            "/api/ai-first-responder/page-now",
+            on_incident.clone(),
+            &opens_alerts,
+        )
+        .await?;
+    assert_eq!(
+        (status, answer["message"].clone()),
+        (StatusCode::BAD_REQUEST, incident_not_found)
+    );
+    let (status, _, answer) = server
+        .post(
+            "/api/ai-first-responder/page-now",
+            on_incident.clone(),
+            &reads_incidents,
+        )
+        .await?;
+    assert_eq!(
+        (status, answer["message"].clone()),
+        (
+            StatusCode::FORBIDDEN,
+            json!("You need permission to page on-call policies to page now.")
+        )
+    );
+    let (status, _, answer) = server
+        .post("/api/ai-first-responder/page-now", on_incident, &member)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    // An AI insight: acted on by who reads it.
+    let insight = insight(&world).await?;
+    let verdict = json!({ "insightId": insight, "verdict": "Confirmed" });
+    let (status, _, answer) = server
+        .post("/api/ai-insight/verdict", verdict.clone(), &opens_alerts)
+        .await?;
+    assert_eq!(
+        (status, answer["message"].clone()),
+        (
+            StatusCode::BAD_REQUEST,
+            json!("AI insight not found (or you do not have access to it).")
+        )
+    );
+    let (status, _, answer) = server
+        .post(
+            "/api/ai-insight/triage-run",
+            json!({ "insightId": insight }),
+            &reads_runbooks,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+    let (status, _, answer) = server
+        .post("/api/ai-insight/verdict", verdict, &member)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    Ok(())
+}
+
+/// `AutoRemediationRoundRateLimit`: each person may read fixes' rounds 1,800 times and press
+/// Try again 30 times in a quarter of an hour, counted where every server counts them (Code's
+/// Try again in the same count); past that, 429 with `Retry-After`, in Node's words.
+#[tokio::test]
+async fn a_persons_reads_of_a_round_and_presses_of_try_again_are_counted() -> TestResult {
+    use ou_cache::AtomicCacheBackend as _;
+
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let counters = Arc::new(ou_cache::LocalCacheBackend::new(64));
+    let server = Server::counting_rounds_in(&world, Some(counters.clone()));
+    let fix = kubectl_fix(&world, cluster(&world).await?).await?;
+    let member = server
+        .member(vec![UserPermission::allow("ProjectMember")])
+        .await?;
+    let colleague = server
+        .member(vec![UserPermission::allow("ProjectMember")])
+        .await?;
+    let window = Utc::now().timestamp_millis() / (15 * 60 * 1000);
+    let ttl = std::time::Duration::from_secs(30 * 60);
+    let on_fix = json!({ "suggestionId": fix });
+
+    // The member read rounds 1,800 times this window: the next read is refused.
+    let reads = format!("autoremediationround:rl:read:u:{}:{window}", member.id);
+    for _ in 0..1800 {
+        counters.increment_with_expiry(&reads, ttl).await?;
+    }
+    let (status, retry_after, answer) = server
+        .post("/api/auto-remediation/round", on_fix.clone(), &member)
+        .await?;
+    assert_eq!(
+        (status, answer["message"].clone()),
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            json!("You have read AI fixes too often in the last few minutes. Wait a few minutes, then try again.")
+        )
+    );
+    assert!(retry_after.is_some_and(|seconds| (1..=15 * 60).contains(&seconds)));
+    let (status, _, answer) = server
+        .post("/api/auto-remediation/round", on_fix.clone(), &colleague)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    // Thirty presses of Try again - Code's among them - and the next is refused before
+    // anything is read or started.
+    let presses = format!("autoremediationround:rl:try-again:u:{}:{window}", member.id);
+    for _ in 0..30 {
+        counters.increment_with_expiry(&presses, ttl).await?;
+    }
+    let before = runs(&world).await?;
+    for (path, body) in [
+        ("/api/auto-remediation/round-try-again", on_fix.clone()),
+        (
+            "/api/auto-remediation/try-again",
+            json!({ "incidentId": world.incident_id }),
+        ),
+    ] {
+        let (status, retry_after, answer) = server.post(path, body, &member).await?;
+        assert_eq!(
+            (status, answer["message"].clone()),
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                json!("You have asked OneUptime AI to try again too many times in the last few minutes. Wait a few minutes, then try again.")
+            ),
+            "{path}"
+        );
+        assert!(retry_after.is_some());
+    }
+    assert_eq!(runs(&world).await?, before);
     Ok(())
 }
