@@ -26,7 +26,7 @@ use super::channels::{
     OnCallPageNotificationNews,
 };
 use crate::escalation::{
-    LEVEL_HAS_NO_RESPONDERS_MESSAGE, LEVEL_PAGED_NOBODY_MESSAGE,
+    LEVEL_HAS_NO_RESPONDERS_MESSAGE, LEVEL_NOT_DELIVERED_MESSAGE, LEVEL_PAGED_NOBODY_MESSAGE,
     LEVEL_SKIPPED_BY_ESCALATION_MESSAGE, ON_CALL_PAGE_SENT_STATUS_MESSAGE,
     PASSED_ON_STATUS_MESSAGE,
 };
@@ -47,11 +47,6 @@ pub const STEP_ERROR: &str = "Error";
 pub const STEP_SKIPPED: &str = "Skipped";
 /// Another policy's run is paging the person about the record already.
 pub const STEP_ALREADY_PAGED: &str = "Already Paged";
-
-/// The level's own line, once every page it sent was reported undelivered
-/// (`ON_CALL_LEVEL_NOT_DELIVERED_TIMELINE_MESSAGE`).
-pub const LEVEL_NOT_DELIVERED_MESSAGE: &str =
-    "No page at this level was delivered, so the policy moved on at once.";
 
 /// A level's line written before levels were passed at once
 /// (`LEGACY_ON_CALL_LEVEL_NO_USERS_TIMELINE_MESSAGE`).

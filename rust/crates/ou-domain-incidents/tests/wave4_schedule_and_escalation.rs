@@ -8,7 +8,7 @@ use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_incidents::escalation::{
-    OnCallDutyPolicyStatus, StartExecutionRequest, TriggeredRecordKind,
+    NotDeliveredLevel, OnCallDutyPolicyStatus, StartExecutionRequest, TriggeredRecordKind,
     UserNotificationExecutionStatus,
 };
 use ou_domain_incidents::oncall_api::mobile_oncall_contract_routes;
@@ -712,9 +712,13 @@ async fn escalation_engine_cas_skips_off_hours_merged_pages_and_observer_seen() 
     assert!(!early.claimed);
 
     // Undelivered report on Rule 2 advances immediately to Rule 3 without waiting!
+    let undelivered = |rule_id: &str| NotDeliveredLevel {
+        rule_id: rule_id.to_string(),
+        wait_ends_at: chrono::Utc::now() + chrono::Duration::minutes(5),
+    };
     let undeliv = state
         .escalation_engine
-        .report_level_undelivered(&exec1.id, RULE_2)
+        .advance_from_undelivered(&exec1.id, &undelivered(RULE_2))
         .await?;
     assert!(undeliv.claimed);
     assert_eq!(undeliv.executed_rule_id.as_deref(), Some(RULE_3));
@@ -723,7 +727,7 @@ async fn escalation_engine_cas_skips_off_hours_merged_pages_and_observer_seen() 
     // Undelivered on final level of pass (Rule 3) does NOT loop immediately (waits timeout before repeat).
     let final_undeliv = state
         .escalation_engine
-        .report_level_undelivered(&exec1.id, RULE_3)
+        .advance_from_undelivered(&exec1.id, &undelivered(RULE_3))
         .await?;
     assert!(!final_undeliv.claimed);
 

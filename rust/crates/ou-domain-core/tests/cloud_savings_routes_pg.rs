@@ -61,7 +61,7 @@ const INSTANCE: &str = "i-0aaaaaaaaaaaaaaa1";
 const SNAPSHOT: &str = "snap-0bbbbbbbbbbbbbbb1";
 /// A Wednesday, in the schedule's working hours.
 const NOW: &str = "2026-12-16T12:00:00Z";
-const ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/14468";
+const ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/14929";
 
 fn at(text: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(text)
