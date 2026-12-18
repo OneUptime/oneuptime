@@ -4,7 +4,7 @@
 //! - Finding 4: ProjectCallSMSConfig defaults + repair, HostCredentialProfile is*Set flags + in-use delete block,
 //!   ProjectSMTPConfig health reset, CustomNotificationChannel auto-secret + rule delete
 //!   (an ExternalMcpServer's sign-in rules are `ou-ai`'s hooks, tested there)
-//! - Finding 5: OpenStack RefreshCapacity full snapshot shape, RefreshUsage CAS accounting, SendProjectNotices closing & armed delivery
+//! - Finding 5: OpenStack RefreshCapacity full snapshot shape, SendProjectNotices closing & armed delivery (RefreshUsage: `openstack_usage_pg.rs`)
 //! - Finding 6: Real PG-backed OpenStack routes (inventory-summary, needs-attention, blast-radius, storage-pool-ceph-confirm,
 //!   status-page-plan, make-status-page, notice preview + previewToken turn-on)
 //! - Finding 7: XCP-ng two-notice deduplication, pool-owner -> project-owner target selection, and renewal expiry clearing
@@ -31,9 +31,7 @@ use ou_domain_core::infra_jobs::connection_reads::{
     enqueue_due_azure_event_hubs, enqueue_due_connection_reads, read_single_cloud_connection,
     CLOUD_READ_ONE_JOB, EVENT_HUBS_READ_ONE_JOB,
 };
-use ou_domain_core::infra_jobs::openstack::{
-    run_openstack_refresh_usage, run_openstack_send_project_notices,
-};
+use ou_domain_core::infra_jobs::openstack::run_openstack_send_project_notices;
 use ou_domain_core::infra_jobs::openstack_capacity::{
     run_openstack_refresh_capacity, CapacityStores,
 };
@@ -499,24 +497,7 @@ async fn finding1_5_6_7_and_14407_jobs_openstack_routes_xcpng_and_inventory() ->
     assert_eq!(snap["cloud"]["hostCount"], 1);
     assert!(snap["pools"].is_array());
 
-    // Finding 5B: RefreshUsage records real vcpuHours & estimatedCost per project!
-    assert_eq!(run_openstack_refresh_usage(&pool, now).await?, 1);
-    let (vcpu_h, est_cost): (f64, f64) = sqlx::query_as(
-        r#"SELECT "vcpuHours"::double precision, "estimatedCost"::double precision
-           FROM "OpenStackProjectUsage"
-           WHERE "openStackCloudId" = $1 AND "openStackProjectId" = 'os-proj-1'"#,
-    )
-    .bind(cloud_id)
-    .fetch_one(&pool)
-    .await?;
-    assert!(
-        (3.9..=4.1).contains(&vcpu_h),
-        "expected ~4 vcpuHours, got {vcpu_h}"
-    );
-    assert!(
-        est_cost > 0.2,
-        "expected positive estimatedCost, got {est_cost}"
-    );
+    // Finding 5B: RefreshUsage is Node's usage refresh now, held to it in `openstack_usage_pg.rs`.
 
     // Finding 6: Real OpenStack HTTP routes + #14407 Inventory overview `source = 'inventory'`!
     sqlx::query(

@@ -59,7 +59,9 @@ const closeStore: (step: JSONObject) => JSONObject = (
   };
 };
 
-const UNAPPROVED: JSONObject = { steps: [suspend({ requiresApproval: false })] };
+const UNAPPROVED: JSONObject = {
+  steps: [suspend({ requiresApproval: false })],
+};
 
 interface WriteAsked {
   tableName: string;
@@ -126,15 +128,15 @@ const WRITES_ASKED: Array<WriteAsked> = [
       [{ note: "looked at" }, null],
     ],
   },
-  ...["DataStoreOwnerUser", "DataStoreOwnerTeam", "DataSecurityAiProposal"].flatMap(
-    (tableName: string): Array<WriteAsked> => {
-      return [Create, Update, Delete].map(
-        (write: AlwaysAskWrite): WriteAsked => {
-          return { tableName, write, writes: [[{}, null]] };
-        },
-      );
-    },
-  ),
+  ...[
+    "DataStoreOwnerUser",
+    "DataStoreOwnerTeam",
+    "DataSecurityAiProposal",
+  ].flatMap((tableName: string): Array<WriteAsked> => {
+    return [Create, Update, Delete].map((write: AlwaysAskWrite): WriteAsked => {
+      return { tableName, write, writes: [[{}, null]] };
+    });
+  }),
   ...[
     "DataSecurityResidencyRule",
     "DataStoreOwnerRule",
@@ -310,16 +312,20 @@ const WRITES_ASKED: Array<WriteAsked> = [
     tableName: "Host",
     write: Update,
     writes: [
-      ...["Disabled", "RequireApproval", "Automatic", "BypassApproval", "Odd"].flatMap(
-        (mode: string): Array<[JSONObject, JSONObject | null]> => {
-          return [
-            [{ aiRemediationMode: mode }, null],
-            [{ aiRemediationMode: mode }, { aiRemediationMode: "Disabled" }],
-            [{ aiRemediationMode: mode }, { aiRemediationMode: "Automatic" }],
-            [{ aiRemediationMode: mode }, { aiRemediationMode: null }],
-          ];
-        },
-      ),
+      ...[
+        "Disabled",
+        "RequireApproval",
+        "Automatic",
+        "BypassApproval",
+        "Odd",
+      ].flatMap((mode: string): Array<[JSONObject, JSONObject | null]> => {
+        return [
+          [{ aiRemediationMode: mode }, null],
+          [{ aiRemediationMode: mode }, { aiRemediationMode: "Disabled" }],
+          [{ aiRemediationMode: mode }, { aiRemediationMode: "Automatic" }],
+          [{ aiRemediationMode: mode }, { aiRemediationMode: null }],
+        ];
+      }),
       [{ aiRemediationMode: null }, null],
       [{ aiCommandAllowlist: ["ls *"] }, null],
       [{ aiCommandAllowlist: ["ls *"] }, { aiCommandAllowlist: [" ls * "] }],

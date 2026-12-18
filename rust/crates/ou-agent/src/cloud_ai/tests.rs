@@ -47,6 +47,7 @@ fn fake_cloud(
             transport,
             // 2015-08-30T12:36:00Z, so a signature is the same every run.
             now_ms: Arc::new(|| 1_440_938_160_000),
+            sleep: Arc::new(|_| Box::pin(async {})),
             user_agent: "oneuptime-resource-ai-agent/test".to_string(),
         },
     }
@@ -406,7 +407,7 @@ async fn test_connection_on_google_cloud_reads_the_metadata_server_and_asks_iam_
 }
 
 #[tokio::test]
-async fn a_cloud_agent_sends_nothing_for_a_read_nor_a_change_it_does_not_carry_yet() -> TestResult {
+async fn a_cloud_agent_sends_nothing_for_a_read_which_runs_on_oneuptime() -> TestResult {
     for (resource_type, identifier, commands) in [
         (
             AiResourceType::AwsAccount,
@@ -418,8 +419,6 @@ async fn a_cloud_agent_sends_nothing_for_a_read_nor_a_change_it_does_not_carry_y
             "00000000-0000-4000-8000-000000000001",
             vec![
                 "cloud read-logs /subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/prod/providers/Microsoft.Web/sites/web",
-                "cloud dry-run reboot-instance /subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/prod/providers/Microsoft.Compute/virtualMachines/vm",
-                "cloud start-instance /subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/prod/providers/Microsoft.Compute/virtualMachines/vm",
             ],
         ),
         (
@@ -427,8 +426,6 @@ async fn a_cloud_agent_sends_nothing_for_a_read_nor_a_change_it_does_not_carry_y
             "prod-project",
             vec![
                 "cloud quota-usage //run.googleapis.com/projects/prod-project/locations/us-central1/services/web",
-                "cloud dry-run scale-out //run.googleapis.com/projects/prod-project/locations/us-central1/services/web --count 3",
-                "cloud fail-over-database //cloudsql.googleapis.com/projects/prod-project/instances/db",
             ],
         ),
     ] {
@@ -794,5 +791,358 @@ fn a_cloud_agent_never_changes_what_its_setup_command_made() -> TestResult {
         prepare_refusal(&cfg, &env, &elsewhere).as_deref(),
         Some("Refused by the Cloud AI agent: arn:aws:ecs:us-east-1:210987654321:service/prod/web is in AWS account 210987654321, and this agent acts in account 123456789012 only.")
     );
+    Ok(())
+}
+
+const AZURE_SUBSCRIPTION: &str = "00000000-0000-4000-8000-000000000001";
+const AZURE_VM: &str = "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/prod/providers/Microsoft.Compute/virtualMachines/vm-1";
+
+/// A fake Azure: IMDS hands a token of the identity asked for, ARM answers the VM `vm-1`
+/// (running), takes its deallocate as an operation, and answers the operation with `operation`.
+fn fake_azure(operation: &'static str, poll_url: &'static str) -> FakeCloud {
+    fake_cloud(move |request| {
+        if request.url.starts_with("http://169.254.169.254/") {
+            let token = if request.url.contains("msi_res_id=") {
+                "write.token.w"
+            } else {
+                "own.token.o"
+            };
+            return answer(
+                200,
+                &format!("{{\"access_token\":\"{token}\",\"expires_in\":\"3599\"}}"),
+                &[],
+            );
+        }
+        let path = request.url.split('?').next().unwrap_or_default();
+        match (request.method, path) {
+            (http::CloudHttpMethod::Get, "https://management.azure.com/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/prod/providers/Microsoft.Compute/virtualMachines/vm-1") => answer(
+                200,
+                "{\"name\":\"vm-1\",\"tags\":{\"team\":\"ops\"},\"properties\":{\"instanceView\":{\"statuses\":[{\"code\":\"ProvisioningState/succeeded\"},{\"code\":\"PowerState/running\"}]}}}",
+                &[],
+            ),
+            (http::CloudHttpMethod::Post, _) => answer(
+                202,
+                "",
+                &[("azure-asyncoperation", poll_url), ("retry-after", "1")],
+            ),
+            (http::CloudHttpMethod::Get, _) => answer(200, operation, &[]),
+            _ => answer(404, "{}", &[]),
+        }
+    })
+}
+
+#[tokio::test]
+async fn an_azure_change_follows_its_operation_to_the_end_and_says_how_to_undo_it() -> TestResult {
+    let env = EnvSource::from_pairs([("ONEUPTIME_AI_ALLOW_WRITES", "true")]);
+    let poll = "https://management.azure.com/subscriptions/00000000-0000-4000-8000-000000000001/providers/Microsoft.Compute/locations/eastus/operations/op-1?api-version=2024-07-01";
+    let cloud = fake_azure("{\"status\":\"Succeeded\"}", poll);
+    let result = execute_with(
+        &config(AiResourceType::AzureSubscription, AZURE_SUBSCRIPTION, &env),
+        &env,
+        &guarded(
+            AiResourceType::AzureSubscription,
+            &format!("cloud stop-instance {AZURE_VM}"),
+        )?,
+        cloud.runtime.clone(),
+    )
+    .await;
+    assert!(result.success, "{result:?}");
+    let lines: Vec<&str> = result.stdout.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "oneuptime-replaced-value: {\"state\":\"running\"}",
+            "Virtual machine vm-1 (resource group prod): running \u{2192} deallocated (deallocated: its compute is released and no longer billed).",
+            "API call: Microsoft.Compute/virtualMachines deallocate (POST deallocate), as the managed identity of the machine it runs on (IMDS), system-assigned.",
+            "Azure carried the change out (its operation succeeded).",
+            "To undo it: cloud start-instance /subscriptions/00000000-0000-4000-8000-000000000001/resourcegroups/prod/providers/microsoft.compute/virtualmachines/vm-1",
+        ]
+    );
+    let sent = cloud.sent.lock().clone();
+    let calls: Vec<String> = sent
+        .iter()
+        .map(|request| {
+            format!(
+                "{} {}",
+                request.method.as_str(),
+                request.url.split('?').next().unwrap_or_default()
+            )
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            "GET http://169.254.169.254/metadata/identity/oauth2/token".to_string(),
+            format!("GET https://management.azure.com{AZURE_VM}"),
+            format!("POST https://management.azure.com{AZURE_VM}/deallocate"),
+            "GET https://management.azure.com/subscriptions/00000000-0000-4000-8000-000000000001/providers/Microsoft.Compute/locations/eastus/operations/op-1".to_string(),
+        ]
+    );
+    assert!(
+        sent[1]
+            .url
+            .ends_with("?api-version=2024-07-01&%24expand=instanceView"),
+        "{}",
+        sent[1].url
+    );
+    assert_eq!(sent[2].header("Authorization"), Some("Bearer own.token.o"));
+
+    // The operation failed: the change ran, and did not work.
+    let cloud = fake_azure(
+        "{\"status\":\"Failed\",\"error\":{\"message\":\"the VM is locked\"}}",
+        poll,
+    );
+    let failed = execute_with(
+        &config(AiResourceType::AzureSubscription, AZURE_SUBSCRIPTION, &env),
+        &env,
+        &guarded(
+            AiResourceType::AzureSubscription,
+            &format!("cloud reboot-instance {AZURE_VM}"),
+        )?,
+        cloud.runtime.clone(),
+    )
+    .await;
+    assert!(!failed.success);
+    assert_eq!(failed.exit_code, 1);
+    assert_eq!(
+        failed.error.as_deref(),
+        Some(
+            "Exit code 1: Azure accepted the change, then its operation failed: the VM is locked."
+        )
+    );
+    assert!(
+        failed.stdout.starts_with("oneuptime-replaced-value: {}\n"),
+        "{}",
+        failed.stdout
+    );
+
+    // An operation URL that is not Azure Resource Manager is never followed.
+    let cloud = fake_azure(
+        "{\"status\":\"Succeeded\"}",
+        "https://203.0.113.9/operations/op-1",
+    );
+    let result = execute_with(
+        &config(AiResourceType::AzureSubscription, AZURE_SUBSCRIPTION, &env),
+        &env,
+        &guarded(
+            AiResourceType::AzureSubscription,
+            &format!("cloud reboot-instance {AZURE_VM}"),
+        )?,
+        cloud.runtime.clone(),
+    )
+    .await;
+    assert!(result.success, "{result:?}");
+    assert!(result.stdout.contains("Azure accepted the change; the agent could not follow it (Azure pointed the agent at https://203.0.113.9, which is not Azure Resource Manager, so the agent did not follow it.)."), "{}", result.stdout);
+    assert!(!cloud
+        .sent
+        .lock()
+        .iter()
+        .any(|request| request.url.contains("203.0.113.9")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_azure_change_runs_as_the_write_identity_and_its_dry_run_as_the_agents_own() -> TestResult
+{
+    let identity = format!("/subscriptions/{AZURE_SUBSCRIPTION}/resourceGroups/oneuptime-ai-agent/providers/Microsoft.ManagedIdentity/userAssignedIdentities/oneuptime-ai-agent-write");
+    let env = EnvSource::from_pairs([
+        ("ONEUPTIME_AI_ALLOW_WRITES", "true"),
+        ("ONEUPTIME_AI_AZURE_WRITE_IDENTITY", identity.as_str()),
+    ]);
+    let poll = "https://management.azure.com/operations/op-2";
+    let cloud = fake_azure("{\"status\":\"Succeeded\"}", poll);
+    let result = execute_with(
+        &config(AiResourceType::AzureSubscription, AZURE_SUBSCRIPTION, &env),
+        &env,
+        &guarded(
+            AiResourceType::AzureSubscription,
+            &format!("cloud reboot-instance {AZURE_VM}"),
+        )?,
+        cloud.runtime.clone(),
+    )
+    .await;
+    assert!(result.success, "{result:?}");
+    assert!(
+        result
+            .stdout
+            .contains("as the write identity oneuptime-ai-agent-write, signed in for this change."),
+        "{}",
+        result.stdout
+    );
+    let sent = cloud.sent.lock().clone();
+    assert!(sent[0].url.contains("&msi_res_id="), "{}", sent[0].url);
+    assert!(sent
+        .iter()
+        .skip(1)
+        .all(|request| request.header("Authorization") == Some("Bearer write.token.w")));
+
+    let cloud = fake_azure("{\"status\":\"Succeeded\"}", poll);
+    let dry = execute_with(
+        &config(AiResourceType::AzureSubscription, AZURE_SUBSCRIPTION, &env),
+        &env,
+        &guarded(
+            AiResourceType::AzureSubscription,
+            &format!("cloud dry-run start-instance {AZURE_VM}"),
+        )?,
+        cloud.runtime.clone(),
+    )
+    .await;
+    assert!(dry.success, "{dry:?}");
+    assert!(dry.stdout.starts_with("oneuptime-dry-run: {\"verdict\":\"would-be-refused\"}\nDry run: nothing was changed. cloud start-instance /subscriptions/00000000-0000-4000-8000-000000000001/resourcegroups/prod/providers/microsoft.compute/virtualmachines/vm-1 would be refused: the virtual machine vm-1 is running, and cloud start-instance needs it deallocated or stopped."), "{}", dry.stdout);
+    let sent = cloud.sent.lock().clone();
+    // Its own identity's token, a read, and no change call.
+    assert!(!sent
+        .iter()
+        .any(|request| request.url.contains("msi_res_id=")));
+    assert!(!sent
+        .iter()
+        .any(|request| request.method == http::CloudHttpMethod::Post));
+    Ok(())
+}
+
+const GCP_VM: &str =
+    "//compute.googleapis.com/projects/prod-project/zones/us-central1-a/instances/web-1";
+
+/// A fake Google Cloud: the metadata server, IAM's token of the write account, and the VM
+/// `web-1` (RUNNING), whose stop starts the operation `stop` and whose poll answers `done`.
+fn fake_gcp(stop: &'static str, done: &'static str) -> FakeCloud {
+    fake_cloud(move |request| {
+        let google = [("metadata-flavor", "Google")];
+        if let Some(path) = request
+            .url
+            .strip_prefix("http://metadata.google.internal/computeMetadata/v1/")
+        {
+            return match path {
+                "instance/service-accounts/default/token" => answer(
+                    200,
+                    "{\"access_token\":\"ya29.own\",\"expires_in\":3599}",
+                    &google,
+                ),
+                "instance/service-accounts/default/email" => answer(
+                    200,
+                    "oneuptime-ai-agent@prod-project.iam.gserviceaccount.com",
+                    &google,
+                ),
+                "project/numeric-project-id" => answer(200, "123456789012", &google),
+                "project/project-id" => answer(200, "prod-project", &google),
+                _ => answer(404, "", &google),
+            };
+        }
+        if request.url.contains(":generateAccessToken") {
+            return answer(
+                200,
+                "{\"accessToken\":\"ya29.write\",\"expireTime\":\"2015-08-30T12:51:00Z\"}",
+                &[],
+            );
+        }
+        let path = request.url.split('?').next().unwrap_or_default();
+        match (request.method, path) {
+            (http::CloudHttpMethod::Get, "https://compute.googleapis.com/compute/v1/projects/prod-project/zones/us-central1-a/instances/web-1") => {
+                answer(200, "{\"name\":\"web-1\",\"status\":\"RUNNING\",\"labels\":{\"team\":\"ops\"}}", &[])
+            }
+            (http::CloudHttpMethod::Post, _) => answer(200, stop, &[]),
+            (http::CloudHttpMethod::Get, _) => answer(200, done, &[]),
+            _ => answer(404, "{}", &[]),
+        }
+    })
+}
+
+#[tokio::test]
+async fn a_google_cloud_change_runs_as_the_write_account_and_follows_its_operation() -> TestResult {
+    let env = EnvSource::from_pairs([
+        ("ONEUPTIME_AI_ALLOW_WRITES", "true"),
+        (
+            "ONEUPTIME_AI_GCP_WRITE_SERVICE_ACCOUNT",
+            "oneuptime-ai-agent-write@prod-project.iam.gserviceaccount.com",
+        ),
+    ]);
+    let cloud = fake_gcp(
+        "{\"name\":\"op-1\",\"status\":\"RUNNING\",\"selfLink\":\"https://203.0.113.9/op-1\"}",
+        "{\"name\":\"op-1\",\"status\":\"DONE\"}",
+    );
+    let result = execute_with(
+        &config(AiResourceType::GoogleCloudProject, "prod-project", &env),
+        &env,
+        &guarded(
+            AiResourceType::GoogleCloudProject,
+            &format!("cloud stop-instance {GCP_VM}"),
+        )?,
+        cloud.runtime.clone(),
+    )
+    .await;
+    assert!(result.success, "{result:?}");
+    let lines: Vec<&str> = result.stdout.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "oneuptime-replaced-value: {\"state\":\"running\"}",
+            "VM web-1 (zone us-central1-a): RUNNING \u{2192} TERMINATED.",
+            "API call: compute.instances.stop (POST stop), as the write service account oneuptime-ai-agent-write@prod-project.iam.gserviceaccount.com, with a token for this change alone.",
+            "Google Cloud carried the change out (operation op-1).",
+            "To undo it: cloud start-instance //compute.googleapis.com/projects/prod-project/zones/us-central1-a/instances/web-1",
+        ]
+    );
+    let sent = cloud.sent.lock().clone();
+    let urls: Vec<&str> = sent.iter().map(|request| request.url.as_str()).collect();
+    assert_eq!(
+        urls,
+        [
+            "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
+            "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email",
+            "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/oneuptime-ai-agent-write@prod-project.iam.gserviceaccount.com:generateAccessToken",
+            "https://compute.googleapis.com/compute/v1/projects/prod-project/zones/us-central1-a/instances/web-1",
+            "https://compute.googleapis.com/compute/v1/projects/prod-project/zones/us-central1-a/instances/web-1/stop",
+            // Built from the operation's name, never its selfLink.
+            "https://compute.googleapis.com/compute/v1/projects/prod-project/zones/us-central1-a/operations/op-1",
+        ]
+    );
+    assert_eq!(sent[2].header("Authorization"), Some("Bearer ya29.own"));
+    assert!(sent
+        .iter()
+        .skip(3)
+        .all(|request| request.header("Authorization") == Some("Bearer ya29.write")));
+
+    // The operation failed: the change ran, and did not work.
+    let cloud = fake_gcp(
+        "{\"name\":\"op-2\",\"status\":\"DONE\",\"error\":{\"errors\":[{\"message\":\"quota exceeded\"}]}}",
+        "{}",
+    );
+    let failed = execute_with(
+        &config(AiResourceType::GoogleCloudProject, "prod-project", &env),
+        &env,
+        &guarded(
+            AiResourceType::GoogleCloudProject,
+            &format!("cloud reboot-instance {GCP_VM}"),
+        )?,
+        cloud.runtime.clone(),
+    )
+    .await;
+    assert_eq!(failed.exit_code, 1);
+    assert_eq!(
+        failed.error.as_deref(),
+        Some("Exit code 1: Google Cloud accepted the change, then its operation op-2 failed: quota exceeded.")
+    );
+
+    // A dry run reads as the agent's own account and never asks for the write account's token.
+    let cloud = fake_gcp("{}", "{}");
+    let dry = execute_with(
+        &config(AiResourceType::GoogleCloudProject, "prod-project", &env),
+        &env,
+        &guarded(
+            AiResourceType::GoogleCloudProject,
+            &format!("cloud dry-run reboot-instance {GCP_VM}"),
+        )?,
+        cloud.runtime.clone(),
+    )
+    .await;
+    assert!(dry.success, "{dry:?}");
+    assert!(dry.stdout.starts_with("oneuptime-dry-run: {\"verdict\":\"would-run\"}\noneuptime-replaced-value: {}\nDry run: nothing was changed. cloud reboot-instance //compute.googleapis.com/projects/prod-project/zones/us-central1-a/instances/web-1 would run."), "{}", dry.stdout);
+    let sent = cloud.sent.lock().clone();
+    assert!(!sent
+        .iter()
+        .any(|request| request.url.contains(":generateAccessToken")));
+    assert!(!sent
+        .iter()
+        .any(|request| request.method == http::CloudHttpMethod::Post));
     Ok(())
 }

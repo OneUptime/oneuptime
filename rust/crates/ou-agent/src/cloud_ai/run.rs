@@ -22,11 +22,19 @@ use ou_resource_policy::cloud_catalog::{
 };
 use std::collections::BTreeMap;
 use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Each call gives up after this long at most (`MAX_CLOUD_CALL_MS`).
 pub const MAX_CLOUD_CALL_MS: u64 = 20_000;
+
+/// How often a long-running operation is asked about, and how many times at most
+/// (`DEFAULT_CLOUD_POLL_INTERVAL_MS`, `MAX_CLOUD_POLL_INTERVAL_MS`, `MAX_CLOUD_POLLS`).
+pub const DEFAULT_CLOUD_POLL_INTERVAL_MS: i64 = 2_000;
+pub const MAX_CLOUD_POLL_INTERVAL_MS: i64 = 10_000;
+pub const MAX_CLOUD_POLLS: usize = 15;
 
 /// The run stops this long before its budget, so the result is reported before the job loop or
 /// the server gives up on the command (`CLOUD_RUN_HEADROOM_MS`).
@@ -95,7 +103,22 @@ impl From<CloudApiError> for CloudError {
 pub struct CloudRuntime {
     pub transport: CloudTransport,
     pub now_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
+    /// Waits between polls of a long-running operation (tests wait for nothing).
+    pub sleep: CloudSleep,
     pub user_agent: String,
+}
+
+/// A wait the runtime makes: the real one, or a test's that waits for nothing.
+pub type CloudSleep =
+    Arc<dyn Fn(Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+/// The real wait.
+pub fn tokio_sleep() -> CloudSleep {
+    Arc::new(
+        |wait: Duration| -> Pin<Box<dyn Future<Output = ()> + Send>> {
+            Box::pin(tokio::time::sleep(wait))
+        },
+    )
 }
 
 impl fmt::Debug for CloudRuntime {
@@ -248,6 +271,17 @@ impl CloudCommandRun {
                 is_refusal: false,
             },
         }
+    }
+
+    /// Waits between polls of a long-running operation, never past the budget (`pause`).
+    /// `false` when there is no time left to wait.
+    pub async fn pause(&self, wait_ms: i64) -> bool {
+        let wait = wait_ms.min(self.remaining_ms());
+        if wait <= 0 {
+            return false;
+        }
+        (self.runtime.sleep)(Duration::from_millis(u64::try_from(wait).unwrap_or(0))).await;
+        self.remaining_ms() > 0
     }
 
     /// `"ECS service"`, `"virtual machine"` (`kindName`).
