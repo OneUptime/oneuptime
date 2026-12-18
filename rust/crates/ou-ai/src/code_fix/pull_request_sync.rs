@@ -20,12 +20,11 @@
 //! GitHub whose webhook was missed.
 //!
 //! A pull request read merged or closed has its lessons kept for its repository
-//! ([`super::lessons::capture`]): on GitHub; GitLab's, Forgejo's and Gitea's teach none yet.
+//! ([`super::lessons::capture`]), on every host.
 //!
-//! Not ported (the job's entry in `ou_workers::not_ported`): the lessons of GitLab's,
-//! Forgejo's and Gitea's pull requests, and the production watch of a merged fix whose check
-//! this server does not run yet (`AIAgent:VerifyFixesInProduction` checks the fixes of
-//! exceptions and slow operations alone).
+//! Not ported (the job's entry in `ou_workers::not_ported`): the production watch of a merged
+//! fix whose check this server does not run yet (`AIAgent:VerifyFixesInProduction` checks the
+//! fixes of exceptions and slow operations alone).
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
