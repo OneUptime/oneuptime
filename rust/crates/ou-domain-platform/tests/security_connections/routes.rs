@@ -356,9 +356,9 @@ async fn settings_never_saved_are_tested_and_leave_nothing() -> TestResult {
     // A product this server does not read yet is said to be one, and nothing is asked of it.
     let asked = api.requests().len();
     let unread = json!({
-        "provider": "splunk",
-        "config": { "url": "https://splunk.example.com:8089" },
-        "secrets": { "apiToken": "splunk-token-0123456789" }
+        "provider": "google-secops",
+        "config": { "region": "us", "instanceResourceName": "projects/p/locations/us/instances/i" },
+        "secrets": { "serviceAccountJson": "{}" }
     });
     let report = admin.post("test", &unread).await?.json()?;
     let check = &report["checks"][0];
