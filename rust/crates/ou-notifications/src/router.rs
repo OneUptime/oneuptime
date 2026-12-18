@@ -64,6 +64,7 @@ pub mod incoming_call;
 pub mod project_test_sends;
 mod push_relay;
 pub mod stores;
+pub mod twilio_callbacks;
 pub mod user_routes;
 mod whatsapp_admin;
 mod workspace_handlers;
@@ -111,6 +112,9 @@ pub use stores::{
     PreviewIncidentRecord, PreviewStatusPageRecord, ProjectCallSmsConfigRecord,
     SmsLogCallbackRecord, UserContactRecord, UserPushDeviceRecord, WorkspaceAuthTokenRecord,
 };
+pub use twilio_callbacks::{
+    TwilioStatusCallback, TwilioStatusCallbackChecks, TwilioStatusCallbackRequest,
+};
 
 /// Provider secrets used by `POST /email/events/{provider}`.
 #[derive(Debug, Clone, Default)]
@@ -141,6 +145,12 @@ pub struct NotificationRouterState {
     pub twilio_webhook_auth_token: Option<String>,
     pub twilio_callback_token: Option<String>,
     pub twilio_public_base_url: String,
+    /// Checks Twilio's SMS status, call status and answering machine callbacks against the
+    /// accounts their messages and calls went out on, and logs and counts each refusal for
+    /// OneUptime Health (`findTwilioAccountThatSigned`, `TwilioCallbackRefusalLog`,
+    /// `TwilioCallbackHealth`). Without it, a callback signed with any of the candidate auth
+    /// tokens is accepted, and nothing is counted.
+    pub twilio_status_callback_checks: Option<Arc<dyn TwilioStatusCallbackChecks>>,
     /// Optional Twilio REST API base URL override for project configs in tests.
     pub twilio_api_base_url_override: Option<String>,
     pub keypad_signing_secret: String,
@@ -153,6 +163,10 @@ pub struct NotificationRouterState {
     /// Pluggable Postgres / in-memory store for telephony logs, project configs, users,
     /// phone numbers, and subscriber previews (`#13923`, `#13924`).
     pub data_store: Option<Arc<dyn stores::NotificationDataStore>>,
+    /// What answers a key pressed on another provider's call as a key pressed on Twilio's is
+    /// answered, once the server fills it ([`with_pg_stores`](Self::with_pg_stores) hands it to
+    /// the store).
+    pub keypad_answers: crate::on_call_answers::OnCallKeypadAnswersRelay,
     /// Optional AWS account root ARN for `GET /smtp-config/aws-role-setup`.
     pub server_aws_trusted_principal_arn: Option<String>,
     pub gateway_client: Option<Arc<CallAndSmsGatewayClient>>,
@@ -229,6 +243,10 @@ impl std::fmt::Debug for NotificationRouterState {
             .field("has_user_emails", &self.user_emails.is_some())
             .field("has_mail_transport", &self.mail_transport.is_some())
             .field("has_twilio_client", &self.twilio_client.is_some())
+            .field(
+                "has_twilio_status_callback_checks",
+                &self.twilio_status_callback_checks.is_some(),
+            )
             .field("has_keypad_handler", &self.keypad_handler.is_some())
             .field(
                 "has_incoming_call_store",
@@ -260,6 +278,7 @@ impl Default for NotificationRouterState {
             twilio_webhook_auth_token: None,
             twilio_callback_token: None,
             twilio_public_base_url: "https://oneuptime.local".to_owned(),
+            twilio_status_callback_checks: None,
             twilio_api_base_url_override: None,
             // A secret nobody holds: keypad tokens are accepted only once the server is
             // given its own, never with one anyone can read here.
@@ -272,6 +291,7 @@ impl Default for NotificationRouterState {
             keypad_replay_guard: Arc::new(call_keypad::InMemoryKeypadReplayGuard::new()),
             incoming_call_store: None,
             data_store: None,
+            keypad_answers: crate::on_call_answers::OnCallKeypadAnswersRelay::default(),
             server_aws_trusted_principal_arn: None,
             gateway_client: None,
             gateway_callback_token: None,
@@ -384,7 +404,8 @@ impl NotificationRouterState {
         keypad_replay_cache: Option<Arc<dyn CacheBackend>>,
     ) -> Self {
         let data_store: Arc<dyn stores::NotificationDataStore> = Arc::new(
-            stores::PgNotificationDataStore::new(pool.clone(), Arc::clone(&service)),
+            stores::PgNotificationDataStore::new(pool.clone(), Arc::clone(&service))
+                .with_keypad_answers(self.keypad_answers.clone()),
         );
         let incoming_store: Arc<dyn incoming_call::IncomingCallStore> = Arc::new(
             incoming_call::PgIncomingCallStore::new(pool.clone(), Arc::clone(&data_store)),
@@ -394,7 +415,8 @@ impl NotificationRouterState {
             None => Arc::new(call_keypad::InMemoryKeypadReplayGuard::new()),
         };
         let keypad: Arc<dyn call_keypad::CallKeypadHandler> = Arc::new(
-            call_keypad::PgCallKeypadHandler::new(pool, Arc::clone(&data_store), replay_guard),
+            call_keypad::PgCallKeypadHandler::new(pool, Arc::clone(&data_store), replay_guard)
+                .with_keypad_answers(self.keypad_answers.clone()),
         );
         if self.user_emails.is_none() {
             self.user_emails = Some(Arc::new(PgUserEmails::new(service)));
@@ -2369,6 +2391,55 @@ async fn collect_twilio_candidate_auth_tokens(
     auth_tokens
 }
 
+/// Whether Twilio signed a status or answering machine callback about a log of `project_id`'s,
+/// made at a URL that carries the log's `token` (`findTwilioAccountThatSigned`): through the
+/// server's own checks ([`NotificationRouterState::twilio_status_callback_checks`]), which log
+/// and count a refusal for OneUptime Health, else against every candidate auth token. `Err` is
+/// the answer to give when the accounts could not be read: Node's `next(err)`, a 500 Twilio
+/// sends the callback again on.
+#[allow(clippy::too_many_arguments)]
+async fn is_twilio_status_callback_signed(
+    state: &NotificationRouterState,
+    store: &dyn stores::NotificationDataStore,
+    callback: TwilioStatusCallback,
+    log_id: &str,
+    project_id: Option<&str>,
+    token: &str,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: &[u8],
+    params: &BTreeMap<String, Vec<String>>,
+) -> Result<bool, Response> {
+    if let Some(checks) = &state.twilio_status_callback_checks {
+        // As posted, in order: Twilio signs every value of a parameter posted twice.
+        let posted: Vec<(String, String)> =
+            url::form_urlencoded::parse(body).into_owned().collect();
+        return checks
+            .is_signed(TwilioStatusCallbackRequest {
+                callback,
+                log_id,
+                project_id,
+                headers,
+                original_url: uri.path_and_query().map_or(uri.path(), PathAndQuery::as_str),
+                params: &posted,
+                url_secrets: &[token],
+            })
+            .await
+            .map_err(|err| {
+                tracing::error!(error = %err, log_id, "the {} could not be checked", callback.kind());
+                answers::unexplained_answer(&answers::request_id(headers))
+            });
+    }
+    let auth_tokens = collect_twilio_candidate_auth_tokens(state, store, project_id).await;
+    let urls = twilio_webhook_urls(&state.twilio_public_base_url, headers, uri);
+    Ok(call_keypad::verify_any_twilio_auth_token(
+        &auth_tokens,
+        headers,
+        &urls,
+        params,
+    ))
+}
+
 /// `POST /sms/status-callback/{sms_log_id}/{token}` (`API/SMS.ts`, `#13923`):
 /// verifies the log's own per-message `statusCallbackToken` AND Twilio's signature
 /// against the project's `ProjectCallSMSConfig` auth tokens or the server's auth token.
@@ -2393,14 +2464,24 @@ async fn handle_sms_status_callback_per_log(
         return json_error(StatusCode::FORBIDDEN, "invalid callback token");
     }
 
-    let auth_tokens =
-        collect_twilio_candidate_auth_tokens(&state, store.as_ref(), log.project_id.as_deref())
-            .await;
-
-    let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
     let params = parse_form_params(&body);
-    if !call_keypad::verify_any_twilio_auth_token(&auth_tokens, &headers, &urls, &params) {
-        return json_error(StatusCode::FORBIDDEN, "invalid twilio signature");
+    match is_twilio_status_callback_signed(
+        &state,
+        store.as_ref(),
+        TwilioStatusCallback::SmsStatus,
+        &log.id,
+        log.project_id.as_deref(),
+        &token,
+        &uri,
+        &headers,
+        &body,
+        &params,
+    )
+    .await
+    {
+        Ok(true) => {}
+        Ok(false) => return json_error(StatusCode::FORBIDDEN, "invalid twilio signature"),
+        Err(answer) => return answer,
     }
 
     let raw_status = params
@@ -2481,14 +2562,24 @@ async fn handle_call_status_callback_per_log(
         return json_error(StatusCode::FORBIDDEN, "invalid callback token");
     }
 
-    let auth_tokens =
-        collect_twilio_candidate_auth_tokens(&state, store.as_ref(), log.project_id.as_deref())
-            .await;
-
-    let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
     let params = parse_form_params(&body);
-    if !call_keypad::verify_any_twilio_auth_token(&auth_tokens, &headers, &urls, &params) {
-        return json_error(StatusCode::FORBIDDEN, "invalid twilio signature");
+    match is_twilio_status_callback_signed(
+        &state,
+        store.as_ref(),
+        TwilioStatusCallback::CallStatus,
+        &log.id,
+        log.project_id.as_deref(),
+        &token,
+        &uri,
+        &headers,
+        &body,
+        &params,
+    )
+    .await
+    {
+        Ok(true) => {}
+        Ok(false) => return json_error(StatusCode::FORBIDDEN, "invalid twilio signature"),
+        Err(answer) => return answer,
     }
 
     let raw_status = params
@@ -2561,13 +2652,24 @@ async fn handle_call_amd_callback(
         return json_error(StatusCode::FORBIDDEN, "invalid callback token");
     }
 
-    let auth_tokens =
-        collect_twilio_candidate_auth_tokens(&state, store.as_ref(), log.project_id.as_deref())
-            .await;
-    let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
     let params = parse_form_params(&body);
-    if !call_keypad::verify_any_twilio_auth_token(&auth_tokens, &headers, &urls, &params) {
-        return json_error(StatusCode::FORBIDDEN, "invalid twilio signature");
+    match is_twilio_status_callback_signed(
+        &state,
+        store.as_ref(),
+        TwilioStatusCallback::CallAnsweringMachine,
+        &log.id,
+        log.project_id.as_deref(),
+        &token,
+        &uri,
+        &headers,
+        &body,
+        &params,
+    )
+    .await
+    {
+        Ok(true) => {}
+        Ok(false) => return json_error(StatusCode::FORBIDDEN, "invalid twilio signature"),
+        Err(answer) => return answer,
     }
 
     let answered_by = params

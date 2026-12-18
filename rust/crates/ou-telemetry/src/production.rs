@@ -96,8 +96,11 @@ pub struct ProductionOtlpConfig {
     /// `CLOUD_RESOURCE_AUTO_CREATE_BUDGET`.
     pub inventory_settings: InventorySettings,
     /// Where the dashboard is, for the links of the lines an ingest writes in a record's
-    /// feed (`HTTP_PROTOCOL`, `HOST`).
+    /// feed, a new resource's among them (`HTTP_PROTOCOL`, `HOST`).
     pub dashboard_url: DashboardUrl,
+    /// The databases discovery may create for a project
+    /// (`DATABASE_SERVER_AUTO_CREATE_BUDGET`, default 500).
+    pub database_server_auto_create_budget: u64,
 }
 
 impl fmt::Debug for ProductionOtlpConfig {
@@ -142,6 +145,8 @@ impl ProductionOtlpConfig {
             openstack_stale_minutes: None,
             inventory_settings: InventorySettings::default(),
             dashboard_url: DashboardUrl::default(),
+            database_server_auto_create_budget:
+                crate::auto_create_budget::DEFAULT_DATABASE_SERVER_AUTO_CREATE_BUDGET,
         }
     }
 
@@ -168,6 +173,8 @@ impl ProductionOtlpConfig {
             false,
             &mut warnings,
         );
+        self.database_server_auto_create_budget =
+            crate::auto_create_budget::database_server_auto_create_budget(env, &mut warnings);
         for warning in &warnings {
             tracing::warn!(key = %warning.key, "{}", warning.message);
         }
@@ -302,7 +309,12 @@ pub fn build_production_otlp_router(
         .unwrap_or_else(|| Arc::new(LocalCacheBackend::new(20_000)));
     let service_resolver = Arc::new(
         TelemetryServiceResolver::new(
-            Arc::new(PgTelemetryServiceStore::new(config.pool).with_valkey(config.valkey.clone())),
+            Arc::new(
+                PgTelemetryServiceStore::new(config.pool)
+                    .with_valkey(config.valkey.clone())
+                    .with_dashboard_url(config.dashboard_url.clone())
+                    .with_database_server_budget(config.database_server_auto_create_budget),
+            ),
             service_cache,
         )
         .with_dashboard_url(config.dashboard_url),

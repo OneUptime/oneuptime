@@ -10,6 +10,10 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use http::Method;
+use ou_security::log_parsers::js::{
+    is_js_whitespace, js_len, js_number_to_string, js_prefix, js_trim,
+};
+use ou_security::log_parsers::json::{self as js_json, JsValue};
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::PrivateKeyDer;
 use serde_json::{json, Value};
@@ -140,6 +144,322 @@ impl ServiceAccount {
             ]);
         Ok((assertion, request))
     }
+}
+
+/// What a refused sign-in was doing, as a failure says "while ..." (`GOOGLE_SIGN_IN_OPERATION`).
+const SIGN_IN_OPERATION: &str = "signing in";
+/// The most of Google's own words a failure quotes (`MAX_PROVIDER_MESSAGE_LENGTH`).
+const MAX_PROVIDER_MESSAGE_LENGTH: usize = 130;
+/// What a credential in Google's words becomes (`REDACTED_IN_ANSWER`).
+const REDACTED_IN_ANSWER: &str = "****";
+/// Google's codes for a sign-in it refused, rather than one it could not answer
+/// (`GOOGLE_REFUSING_ERROR_CODES`).
+const REFUSING_CODES: [&str; 8] = [
+    "invalid_grant",
+    "invalid_client",
+    "unauthorized_client",
+    "disabled_client",
+    "deleted_client",
+    "access_denied",
+    "admin_policy_enforced",
+    "org_internal",
+];
+
+/// What `provider`'s sign-in as `email` that Google answered with `status` and `body` says
+/// (`describeGoogleSignInFailure`, `describeFailedAnswer`): who was refused, Google's code and its
+/// own words, then what to do; `secrets` taken out of them.
+pub(crate) fn describe_sign_in_failure(
+    provider: &str,
+    email: &str,
+    status: u16,
+    body: &str,
+    secrets: &[&str],
+) -> String {
+    let (code, description) = sign_in_answer(body);
+    let email = js_trim(email);
+    let who = if email.is_empty() {
+        "the service account".to_owned()
+    } else {
+        format!("the service account {email}")
+    };
+    let is_refusal = code
+        .as_deref()
+        .is_some_and(|code| REFUSING_CODES.contains(&code))
+        || matches!(status, 401 | 403);
+    let redacted = redact_answer(fit_words(&description), secrets);
+    let said = as_sentence(js_prefix(&redacted, MAX_PROVIDER_MESSAGE_LENGTH));
+    let head = match (&code, is_refusal) {
+        (Some(code), true) => format!("{provider} refused {who} ({status}, {code})"),
+        (None, true) => format!("{provider} refused {who} ({status})"),
+        (Some(code), false) => format!("{provider} answered {status} ({code})"),
+        (None, false) => format!("{provider} answered {status}"),
+    };
+    let tail = if !said.is_empty() {
+        format!(": {said}")
+    } else if is_refusal {
+        ".".to_owned()
+    } else {
+        ", with no error message.".to_owned()
+    };
+    let read = format!("{head} while {SIGN_IN_OPERATION}{tail}");
+    match sign_in_advice(code.as_deref(), &description) {
+        Some(advice) if is_refusal => format!("{read} {advice}"),
+        _ => read,
+    }
+}
+
+/// Google's code and its words of a sign-in it refused (`readGoogleSignInAnswer`): the token
+/// endpoint's `{"error": "invalid_grant", "error_description": ...}`, or an API's
+/// `{"error": {"status": ..., "message": ...}}`.
+fn sign_in_answer(body: &str) -> (Option<String>, String) {
+    let text = js_trim(body);
+    let parsed = if text.is_empty() {
+        None
+    } else {
+        js_json::parse(text)
+    };
+    let Some(JsValue::Object(answer)) = parsed else {
+        return (None, body_text(text));
+    };
+    let text_of = |value: Option<&JsValue>| match value {
+        Some(JsValue::String(text)) => js_trim(text).to_owned(),
+        _ => String::new(),
+    };
+    match answer.get("error") {
+        Some(code @ JsValue::String(_)) => (
+            error_code(Some(code)),
+            body_text(&text_of(answer.get("error_description"))),
+        ),
+        other => {
+            let error = match other {
+                Some(JsValue::Object(error)) => Some(error),
+                _ => None,
+            };
+            (
+                error_code(error.and_then(|error| error.get("status"))),
+                body_text(&text_of(error.and_then(|error| error.get("message")))),
+            )
+        }
+    }
+}
+
+/// A code a provider names its error with, when it reads as one (`readErrorCode`).
+fn error_code(value: Option<&JsValue>) -> Option<String> {
+    let code = match value {
+        Some(JsValue::String(text)) => js_trim(text).to_owned(),
+        Some(JsValue::Number(number)) if number.is_finite() => js_number_to_string(*number),
+        _ => return None,
+    };
+    let is_code = (1..=60).contains(&code.len())
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'));
+    is_code.then_some(code)
+}
+
+/// What to do about a refusal, where Google's code says (`getGoogleSignInAdvice`).
+fn sign_in_advice(code: Option<&str>, description: &str) -> Option<&'static str> {
+    match code? {
+        // Google refuses an assertion whose times are not "in a reasonable timeframe".
+        "invalid_grant" => Some(if names_clock(description) {
+            "The clock of the server OneUptime runs on may be off: check that it keeps the right time."
+        } else {
+            "The key may have been deleted or disabled, or may have expired: create a new key and save it again."
+        }),
+        "disabled_client" => Some("The service account or its key is disabled: enable it under IAM & Admin > Service Accounts, or create a new key and save it again."),
+        "deleted_client" => Some("The service account was deleted: restore it within 30 days of its deletion, or create a new one and save its key."),
+        _ => None,
+    }
+}
+
+/// Whether Google's words blame the assertion's times (`/timeframe|\biat\b|\bexp\b/i`).
+fn names_clock(description: &str) -> bool {
+    let lower = description.to_ascii_lowercase();
+    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let has_word = |word: &str| {
+        lower.match_indices(word).any(|(at, _)| {
+            let before = at.checked_sub(1).and_then(|i| lower.as_bytes().get(i));
+            let after = lower.as_bytes().get(at + word.len());
+            !before.is_some_and(|byte| is_word(*byte)) && !after.is_some_and(|byte| is_word(*byte))
+        })
+    };
+    lower.contains("timeframe") || has_word("iat") || has_word("exp")
+}
+
+/// Google's words, cut at the last sentence that fits (`fitGoogleWords`).
+fn fit_words(text: &str) -> &str {
+    if js_len(text) <= MAX_PROVIDER_MESSAGE_LENGTH {
+        return text;
+    }
+    match js_prefix(text, MAX_PROVIDER_MESSAGE_LENGTH).rfind(". ") {
+        Some(end) if end > 0 => text.get(..=end).unwrap_or(text),
+        _ => text,
+    }
+}
+
+/// `text` as a sentence: ending in a full stop unless it ends in one already (`asSentence`).
+fn as_sentence(text: &str) -> String {
+    let trimmed = js_trim(text);
+    if trimmed.is_empty() || trimmed.ends_with(['.', '!', '?']) {
+        trimmed.to_owned()
+    } else {
+        format!("{trimmed}.")
+    }
+}
+
+/// The first line of what a body said, or the words of an HTML page (`readBodyText`).
+fn body_text(text: &str) -> String {
+    let trimmed = js_trim(text);
+    let lower = trimmed.to_ascii_lowercase();
+    let is_page = ["<!doctype", "<html", "<head", "<body", "<?xml"]
+        .iter()
+        .any(|start| lower.starts_with(start));
+    if !is_page {
+        return js_trim(trimmed.split('\n').next().unwrap_or("")).to_owned();
+    }
+    let title = lower.find("<title").and_then(|open| {
+        let start = open + lower[open..].find('>')? + 1;
+        let end = start + lower[start..].find("</title>")?;
+        trimmed.get(start..end)
+    });
+    let words = match title {
+        Some(title) => title.to_owned(),
+        None => {
+            let mut words = String::new();
+            let mut rest = trimmed;
+            while let Some(open) = rest.find('<') {
+                let tag = rest[open..].to_ascii_lowercase();
+                // What a script or a style holds is never read.
+                let hidden = ["script", "style"].into_iter().find_map(|name| {
+                    let named = tag.strip_prefix('<')?.strip_prefix(name)?;
+                    named
+                        .starts_with(|c: char| c == '>' || is_js_whitespace(c))
+                        .then(|| {
+                            tag.find(&format!("</{name}>"))
+                                .map(|end| end + name.len() + 3)
+                        })?
+                });
+                // A `<` that opens no tag is a word like any other.
+                let Some(skip) = hidden.or_else(|| tag.find('>').map(|end| end + 1)) else {
+                    break;
+                };
+                words.push_str(&rest[..open]);
+                words.push(' ');
+                rest = &rest[open + skip..];
+            }
+            words.push_str(rest);
+            words
+        }
+    };
+    let decoded = [
+        ("&nbsp;", " "),
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&#39;", "'"),
+        ("&amp;", "&"),
+    ]
+    .into_iter()
+    .fold(words, |words, (entity, character)| {
+        replace_ignoring_case(&words, entity, character)
+    });
+    decoded
+        .split(is_js_whitespace)
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `text` with every `from`, whatever its ASCII case, as `to`.
+fn replace_ignoring_case(text: &str, from: &str, to: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let mut replaced = String::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(found) = lower[at..].find(from) {
+        replaced.push_str(&text[at..at + found]);
+        replaced.push_str(to);
+        at += found + from.len();
+    }
+    replaced.push_str(&text[at..]);
+    replaced
+}
+
+/// Google's words without a bearer token, a JSON web token or any of `secrets`
+/// (`redactAnswer`).
+fn redact_answer(text: &str, secrets: &[&str]) -> String {
+    let mut redacted = without_jwts(&without_bearer_tokens(text));
+    for secret in secrets {
+        if js_len(secret) >= 3 {
+            redacted = redacted.replace(secret, REDACTED_IN_ANSWER);
+        }
+    }
+    redacted
+}
+
+/// `/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi` as `Bearer ****`.
+fn without_bearer_tokens(text: &str) -> String {
+    let is_token = |c: char| c.is_ascii_alphanumeric() || "-._~+/".contains(c);
+    let mut kept = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        let lower = rest.to_ascii_lowercase();
+        let Some(at) = lower.find("bearer") else {
+            break;
+        };
+        let after = &rest[at + 6..];
+        let spaced = after.trim_start_matches(is_js_whitespace);
+        let token = spaced.trim_start_matches(is_token);
+        let padded = token.trim_start_matches('=');
+        if spaced.len() < after.len() && token.len() < spaced.len() {
+            kept.push_str(&rest[..at]);
+            kept.push_str("Bearer ");
+            kept.push_str(REDACTED_IN_ANSWER);
+            rest = padded;
+        } else {
+            kept.push_str(&rest[..at + 6]);
+            rest = after;
+        }
+    }
+    kept.push_str(rest);
+    kept
+}
+
+/// A JSON web token - three dotted parts, the first starting `eyJ` - as `****`, what runs into its
+/// start kept (`JSON_WEB_TOKEN`).
+fn without_jwts(text: &str) -> String {
+    let is_part = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let mut kept = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        // A run of the characters a token is made of, whole.
+        let run_start = rest.find(is_part).unwrap_or(rest.len());
+        kept.push_str(&rest[..run_start]);
+        rest = &rest[run_start..];
+        let run_end = rest.find(|c: char| !is_part(c)).unwrap_or(rest.len());
+        let token = rest[..run_end].find("eyJ").and_then(|start| {
+            let first = &rest[start..run_end];
+            let part = |text: &'_ str| text.find(|c: char| !is_part(c)).unwrap_or(text.len());
+            let after_first = &rest[run_end..];
+            let second = after_first.strip_prefix('.')?;
+            let second_len = part(second);
+            let third = second[second_len..].strip_prefix('.')?;
+            let third_len = part(third);
+            let long_enough = first.len() >= 7 && second_len >= 4 && third_len >= 4;
+            long_enough.then_some((start, run_end + 1 + second_len + 1 + third_len))
+        });
+        match token {
+            Some((start, end)) => {
+                kept.push_str(&rest[..start]);
+                kept.push_str(REDACTED_IN_ANSWER);
+                rest = &rest[end..];
+            }
+            None => {
+                kept.push_str(&rest[..run_end]);
+                rest = &rest[run_end..];
+            }
+        }
+    }
+    kept
 }
 
 fn rsa_key(pem: &str) -> Option<RsaKeyPair> {

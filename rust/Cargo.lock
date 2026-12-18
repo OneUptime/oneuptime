@@ -2332,6 +2332,7 @@ dependencies = [
  "ou-domain-core",
  "ou-domain-incidents",
  "ou-domain-platform",
+ "ou-domain-security",
  "ou-frontend-host",
  "ou-http-kit",
  "ou-ingest",
@@ -2877,6 +2878,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-domain-security"
+version = "18.8.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "ou-base-api",
+ "ou-cache",
+ "ou-config",
+ "ou-db-pg",
+ "ou-domain-platform",
+ "ou-jobs",
+ "ou-markdown",
+ "ou-model-hooks",
+ "ou-notifications",
+ "ou-testkit",
+ "ou-workers",
+ "parking_lot",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "ou-frontend-host"
 version = "18.8.0"
 dependencies = [
@@ -3067,6 +3093,7 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-jobs",
+ "ou-model-hooks",
  "ou-monitor",
  "ou-network-events",
  "ou-runtime",
@@ -3338,7 +3365,9 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-i18n",
+ "ou-jobs",
  "ou-markdown",
+ "ou-model-hooks",
  "ou-schema-ir",
  "ou-security",
  "ou-setup",
@@ -3523,6 +3552,7 @@ dependencies = [
  "ou-jobs",
  "ou-kubectl-policy",
  "ou-markdown",
+ "ou-model-hooks",
  "ou-runtime",
  "ou-sandbox",
  "ou-security",
@@ -3734,6 +3764,7 @@ dependencies = [
  "ou-cache",
  "ou-config",
  "ou-crypto",
+ "ou-data-classifier",
  "ou-db-ch",
  "ou-db-pg",
  "ou-jobs",
@@ -3775,6 +3806,7 @@ dependencies = [
  "ou-config",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-model-hooks",
  "ou-notifications",
  "ou-telemetry",
  "ou-testkit",

@@ -203,7 +203,7 @@ spec:
             {{- end }}
             {{- if $.Values.app.probeSchedulingMaxConcurrentMonitorTestRequests }}
             # Test Monitor runs this pod hands to probes at once, in a lane of
-            # their own. Unset: 2.
+            # their own. Unset: 2, or 1 on a pool of fewer than 30.
             - name: PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS
               value: {{ $.Values.app.probeSchedulingMaxConcurrentMonitorTestRequests | squote }}
             {{- end }}
