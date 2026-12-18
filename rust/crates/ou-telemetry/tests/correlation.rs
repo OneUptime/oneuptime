@@ -739,25 +739,27 @@ fn resolvers_keep_resolving_once_their_memo_is_full() {
 
 #[test]
 fn messaging_systems_take_nodes_canonical_names() {
-    // MessagingSystem.ts normalizeMessagingSystem: an alias maps to its
-    // descriptor's system - "aws.sns" with a dot, "aws_sqs" with an
-    // underscore - and a name no descriptor knows is kept as it came.
+    // MessagingSystem.ts: an alias maps to its descriptor's system - "aws.sns" with a dot,
+    // "aws_sqs" with an underscore - a queue is keyed on its system's identity family (an
+    // Artemis queue's on "jms", which its JMS clients say), a Pulsar topic by its full name,
+    // and a name no descriptor knows is kept as it came. Node's answers for each spelling are
+    // in the queue crate's fixture.
     let mut mq = MessagingEntityKeys::new("proj-1");
-    for (raw, system) in [
-        ("sns", "aws.sns"),
-        ("AWS_SNS", "aws.sns"),
-        ("amazonsns", "aws.sns"),
-        ("amazonsqs", "aws_sqs"),
-        ("aws.sqs", "aws_sqs"),
-        ("google_pubsub", "gcp_pubsub"),
-        ("azure.servicebus", "servicebus"),
-        ("azure.eventhubs", "eventhubs"),
-        ("microsoft.eventgrid", "eventgrid"),
-        ("artemis", "activemq"),
-        ("apache_pulsar", "pulsar"),
-        ("jetstream", "nats"),
-        ("amqp", "amqp"),
-        ("ibmmq", "ibmmq"),
+    for (raw, system, destination) in [
+        ("sns", "aws.sns", "orders"),
+        ("amazonsqs", "aws_sqs", "orders"),
+        ("aws.sqs", "aws_sqs", "orders"),
+        ("google_pubsub", "gcp_pubsub", "orders"),
+        ("azure.servicebus", "servicebus", "orders"),
+        ("azure.eventhubs", "eventhubs", "orders"),
+        ("artemis", "jms", "orders"),
+        (
+            "apache_pulsar",
+            "pulsar",
+            "persistent://public/default/orders",
+        ),
+        ("jetstream", "nats", "orders"),
+        ("ibmmq", "ibmmq", "orders"),
     ] {
         let key = mq.span_key(
             &attrs(&[
@@ -768,7 +770,7 @@ fn messaging_systems_take_nodes_canonical_names() {
         );
         assert_eq!(
             key,
-            Some(key_for_message_queue("proj-1", system, "orders", None)),
+            Some(key_for_message_queue("proj-1", system, destination, None)),
             "{raw}"
         );
     }
