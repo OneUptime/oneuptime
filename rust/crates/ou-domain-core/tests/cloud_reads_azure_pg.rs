@@ -553,12 +553,16 @@ impl World {
         Ok(resources)
     }
 
+    /// The read's own listings of a subscription's resources (not the inventory's queries of
+    /// Resource Graph, `/providers/Microsoft.ResourceGraph/resources`).
     fn listings(&self) -> usize {
         self.fake
             .paths
             .lock()
             .iter()
-            .filter(|path| path.ends_with("/resources"))
+            .filter(|path| {
+                path.starts_with("/azure/subscriptions/") && path.ends_with("/resources")
+            })
             .count()
     }
 }
