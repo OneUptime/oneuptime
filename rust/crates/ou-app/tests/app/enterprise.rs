@@ -40,7 +40,8 @@ use ou_workers::ExecutorDeps;
 use serde_json::json;
 
 use crate::support::{
-    closed_port, get as get_answer, image, logged, request, send, signing_key, unreachable_pool,
+    closed_port, get as get_answer, image, logged, master_admin_cookie, request, send, signing_key,
+    unreachable_pool,
     Services, TestResult, LIMIT,
 };
 
@@ -715,9 +716,15 @@ async fn the_composed_server_runs_the_modules_init_and_serves_its_routers() -> T
     assert_eq!(license["edition"], "enterprise");
     assert_eq!(license["status"], "missing");
     assert_eq!(license["licenseValid"], false);
-    let info = get_answer(&server.router, "/api/runtime-info", &[])
-        .await?
-        .json()?;
+    // What the server runs, told to a master admin.
+    let admin = master_admin_cookie(&services.db.connect().await?, &env).await?;
+    let info = get_answer(
+        &server.router,
+        "/api/runtime-info",
+        &[("cookie", admin.as_str())],
+    )
+    .await?
+    .json()?;
     assert!(info["notMounted"]
         .as_array()
         .ok_or("no notMounted")?

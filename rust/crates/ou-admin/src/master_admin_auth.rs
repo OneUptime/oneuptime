@@ -6,8 +6,9 @@ use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap};
 use axum::middleware::Next;
 use axum::response::Response;
-use ou_base_api::ResolvedApiKey;
+use ou_base_api::{AuthResolver, ResolvedApiKey};
 use ou_wire::ExceptionCode;
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::answers::{exception_answer, request_id};
@@ -80,15 +81,35 @@ async fn verify_master_admin(
     headers: &HeaderMap,
     allow_master_api_key: bool,
 ) -> Result<MasterAdminPrincipal, Response> {
-    let req_id = request_id(headers);
     let Some(resolver) = state.auth_resolver() else {
         return Err(exception_answer(
             ExceptionCode::NotAuthenticatedException,
             ACCESS_TOKEN_REQUIRED_MSG,
-            &req_id,
+            &request_id(headers),
         ));
     };
+    master_admin_of(
+        resolver.as_ref(),
+        state.postgres_pool(),
+        headers,
+        allow_master_api_key,
+    )
+    .await
+}
 
+/// The master admin a request comes from, as the `/api/admin/*` routes ask it: a signed-in
+/// master admin's session, whether they are a master admin read again on `pool` (so a revoked
+/// one is refused before their token expires), or, with `allow_master_api_key`, the
+/// installation's Master API key. Anything else is the refusal to answer, in Node's words
+/// (`MasterAdminAuthorization`). For a route served outside the admin routes that answers
+/// master admins only, as the Admin Dashboard's health API does.
+pub async fn master_admin_of(
+    resolver: &dyn AuthResolver,
+    pool: Option<&PgPool>,
+    headers: &HeaderMap,
+    allow_master_api_key: bool,
+) -> Result<MasterAdminPrincipal, Response> {
+    let req_id = request_id(headers);
     if allow_master_api_key {
         if let Some(raw_key) = extract_api_key(headers) {
             if let Ok(key_uuid) = Uuid::parse_str(&raw_key) {
@@ -164,7 +185,7 @@ async fn verify_master_admin(
     // Live check against PostgreSQL `"User"."isMasterAdmin"` when a user row exists so
     // revoking master-admin privileges takes effect before token expiry.
     if is_master_admin {
-        if let (Some(pool), Ok(uid)) = (state.postgres_pool(), Uuid::parse_str(&claims.user_id)) {
+        if let (Some(pool), Ok(uid)) = (pool, Uuid::parse_str(&claims.user_id)) {
             if let Ok(Some(live_flag)) = sqlx::query_scalar::<_, Option<bool>>(
                 r#"SELECT "isMasterAdmin" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
             )
