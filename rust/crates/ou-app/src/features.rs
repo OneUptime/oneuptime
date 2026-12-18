@@ -1789,7 +1789,7 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         ),
     }
     let project_llm_for_platform: Arc<dyn ou_ai::ProjectLlm> = ai_core.ai_service.clone();
-    ai(
+    let code_tasks = ai(
         context,
         builder,
         Arc::clone(&resolver),
@@ -1811,6 +1811,7 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         app_cache,
         billing_provider_for_core,
         Some(ai_service_for_core),
+        Some(code_tasks),
     );
     builder.mount(feature_set, CORE_ROUTER, core);
     builder.wired(CORE_ROUTER, core_wiring);
@@ -1923,7 +1924,7 @@ fn ai(
     resolver: Arc<dyn AuthResolver>,
     ai_core: AiCore,
     code_fix_readiness: Arc<CodeFixReadiness>,
-) {
+) -> Arc<ou_ai::code_task::CodeTaskApiState> {
     let feature_set = Some(FeatureSet::BaseApi);
     let state = ou_ai::api::AiApiState::new(
         Arc::clone(&resolver),
@@ -1989,6 +1990,8 @@ fn ai(
         .with_live(live.clone())
         .with_telemetry(Arc::new(telemetry));
     let code_state = Arc::new(code_state);
+    // A saving's pull request starts its task through Code's own state (#14929).
+    let for_savings = Arc::clone(&code_state);
     // The fix pull request of an investigation, from the record's AI card: Code's gate,
     // repositories and runs, its repository resolved as a fix's is.
     let suggested_fixes = ou_ai::code_fix::suggested_fixes::SuggestedFixes::new(
@@ -2192,6 +2195,7 @@ fn ai(
             AI_CHARGES_LACK,
         );
     }
+    for_savings
 }
 
 /// What the approval inbox reads and decides with: the runbook engine on the runbook store,
