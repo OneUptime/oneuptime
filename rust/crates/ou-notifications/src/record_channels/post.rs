@@ -23,7 +23,7 @@ use super::notification_text::notification_text;
 use super::reads::{Connection, Reads};
 use super::rule::is_channel_of_rule;
 use super::RecordChannels;
-use crate::workspace_bot_posts::{BotPost, PostBlock, PostedThread};
+use crate::workspace_bot_posts::{BotPost, PostBlock, PostButton, PostedThread};
 use crate::workspace_message_time;
 use crate::workspace_people::without_mentions;
 
@@ -39,6 +39,32 @@ fn log_text(blocks: &[PostBlock], mentions: &[WorkspaceMention]) -> String {
         .collect();
     let said = said.join(" \n");
     workspace_message_time::to_plain_text(&without_mentions(said.trim(), mentions))
+}
+
+/// The rows of buttons a message carries under it (`appendMessageBlocks`'
+/// `WorkspacePayloadButtons`), as a workspace draws them: the buttons drawn there, and no row
+/// without one.
+fn buttons_drawn_in(blocks: &[WorkspaceMessageBlocks], workspace: WorkspaceType) -> Vec<PostBlock> {
+    blocks
+        .iter()
+        .filter_map(|block| {
+            let WorkspaceMessageBlocks::Buttons(buttons) = block else {
+                return None;
+            };
+            let drawn: Vec<PostButton> = buttons
+                .iter()
+                .filter(|button| button.workspaces.contains(&workspace))
+                .map(|button| PostButton {
+                    title: button.title.clone(),
+                    action_id: button.action_id.clone(),
+                    value: button.value.clone(),
+                    url: button.url.clone(),
+                    is_primary: button.is_primary,
+                })
+                .collect();
+            (!drawn.is_empty()).then_some(PostBlock::Buttons(drawn))
+        })
+        .collect()
 }
 
 /// A place as the transport takes it: channels by name, channels by id, chats.
@@ -283,6 +309,7 @@ impl RecordChannels {
                     &self.public_base_url,
                 ));
             }
+            blocks.extend(buttons_drawn_in(&message.blocks, workspace));
             let text = message
                 .notification_text
                 .clone()
@@ -650,7 +677,7 @@ impl RecordChannels {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ou_db_pg::workspace_messaging::WorkspaceEventType;
+    use ou_db_pg::workspace_messaging::{WorkspaceButton, WorkspaceEventType};
 
     #[test]
     fn notification_logs_name_the_people_a_message_mentions() {
@@ -693,6 +720,70 @@ mod tests {
             "✅ Changed the State of **2 Incidents** to **Resolved**:\n\n- Incident 1\n- Incident 2"
         );
         assert!(said_of_many(&messages).ends_with("- Incident 20\n\n_And 1 more._"));
+    }
+
+    #[test]
+    fn a_message_s_buttons_are_drawn_in_the_workspaces_they_name() {
+        let button =
+            |title: &str, url: Option<&str>, workspaces: &[WorkspaceType]| WorkspaceButton {
+                title: title.to_string(),
+                url: url.map(str::to_string),
+                action_id: format!("{title}Action"),
+                value: if url.is_some() { "" } else { "i1" }.to_string(),
+                is_primary: url.is_some(),
+                workspaces: workspaces.to_vec(),
+            };
+        let both = [WorkspaceType::Slack, WorkspaceType::MicrosoftTeams];
+        let blocks = [
+            WorkspaceMessageBlocks::CreatedCard,
+            WorkspaceMessageBlocks::Buttons(vec![
+                button("Join", Some("https://zoom.us/j/1"), &both),
+                button("Note", None, &[WorkspaceType::Slack]),
+                button("Teams", None, &[WorkspaceType::MicrosoftTeams]),
+            ]),
+        ];
+        // Each row the message carries, as the workspace draws it.
+        let rows = |workspace: WorkspaceType| -> Vec<Vec<PostButton>> {
+            let drawn = buttons_drawn_in(&blocks, workspace);
+            let rows: Vec<Vec<PostButton>> = drawn
+                .iter()
+                .filter_map(|block| match block {
+                    PostBlock::Buttons(buttons) => Some(buttons.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(rows.len(), drawn.len(), "{drawn:?}");
+            rows
+        };
+        let titles = |workspace: WorkspaceType| -> Vec<Vec<String>> {
+            rows(workspace)
+                .into_iter()
+                .map(|row| row.into_iter().map(|button| button.title).collect())
+                .collect()
+        };
+        assert_eq!(titles(WorkspaceType::Slack), [["Join", "Note"]]);
+        assert_eq!(titles(WorkspaceType::MicrosoftTeams), [["Join", "Teams"]]);
+        // A workspace none of them is drawn in gets no row at all.
+        assert!(titles(WorkspaceType::Mattermost).is_empty());
+        assert_eq!(
+            rows(WorkspaceType::Slack).concat(),
+            [
+                PostButton {
+                    title: "Join".to_string(),
+                    action_id: "JoinAction".to_string(),
+                    value: String::new(),
+                    url: Some("https://zoom.us/j/1".to_string()),
+                    is_primary: true,
+                },
+                PostButton {
+                    title: "Note".to_string(),
+                    action_id: "NoteAction".to_string(),
+                    value: "i1".to_string(),
+                    url: None,
+                    is_primary: false,
+                },
+            ]
+        );
     }
 
     #[test]

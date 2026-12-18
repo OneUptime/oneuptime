@@ -2,13 +2,49 @@
 //! queue and is posted from there (Node's `WorkspaceMarkdownNotificationJSON`).
 
 use ou_db_pg::workspace_messaging::{
-    SloChanges, WorkspaceChannelToSkip, WorkspaceEventType, WorkspaceMention, WorkspaceMessage,
-    WorkspaceMessageBlocks, WorkspaceRecord, WorkspaceType, WorkspaceUpdateKind,
+    SloChanges, WorkspaceButton, WorkspaceChannelToSkip, WorkspaceEventType, WorkspaceMention,
+    WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceRecord, WorkspaceType, WorkspaceUpdateKind,
 };
 use serde_json::{json, Map, Value};
 
 fn kinds_json(kinds: &[WorkspaceUpdateKind]) -> Value {
     Value::Array(kinds.iter().map(|kind| json!(kind.as_str())).collect())
+}
+
+fn button_json(button: &WorkspaceButton) -> Value {
+    let workspaces: Vec<&str> = button
+        .workspaces
+        .iter()
+        .map(|workspace| workspace.as_str())
+        .collect();
+    json!({
+        "title": button.title,
+        "url": button.url,
+        "actionId": button.action_id,
+        "value": button.value,
+        "isPrimary": button.is_primary,
+        "workspaces": workspaces,
+    })
+}
+
+/// The button [`button_json`] wrote; none without its words or what a press asks for.
+fn button_of(json: &Value) -> Option<WorkspaceButton> {
+    let text = |key: &str| json.get(key).and_then(Value::as_str).map(str::to_string);
+    Some(WorkspaceButton {
+        title: text("title")?,
+        url: text("url"),
+        action_id: text("actionId")?,
+        value: text("value").unwrap_or_default(),
+        is_primary: json.get("isPrimary").and_then(Value::as_bool) == Some(true),
+        workspaces: json
+            .get("workspaces")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter_map(WorkspaceType::from_value)
+            .collect(),
+    })
 }
 
 /// The message as it waits: what it says, what it is about, and where it goes.
@@ -74,6 +110,20 @@ pub(crate) fn to_json(message: &WorkspaceMessage) -> Value {
         .contains(&WorkspaceMessageBlocks::CreatedCard)
     {
         set("hasCreatedCard", json!(true));
+    }
+    // Its rows of buttons, as Node kept `appendMessageBlocks`.
+    let rows: Vec<Value> = message
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            WorkspaceMessageBlocks::Buttons(buttons) => {
+                Some(Value::Array(buttons.iter().map(button_json).collect()))
+            }
+            WorkspaceMessageBlocks::CreatedCard => None,
+        })
+        .collect();
+    if !rows.is_empty() {
+        set("buttonRows", Value::Array(rows));
     }
     if let Some(channel) = &message.except_channel {
         set(
@@ -198,6 +248,24 @@ pub(crate) fn from_json(json: &Value) -> Option<WorkspaceMessage> {
     if is_on("hasCreatedCard") {
         message.blocks.push(WorkspaceMessageBlocks::CreatedCard);
     }
+    for row in json
+        .get("buttonRows")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let buttons: Vec<WorkspaceButton> = row
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(button_of)
+            .collect();
+        if !buttons.is_empty() {
+            message
+                .blocks
+                .push(WorkspaceMessageBlocks::Buttons(buttons));
+        }
+    }
     message.except_channel = json.get("exceptChannel").and_then(|channel| {
         let part = |key: &str| channel.get(key).and_then(Value::as_str);
         Some(WorkspaceChannelToSkip {
@@ -246,7 +314,27 @@ mod tests {
                 name: "Ana".to_string(),
             }],
         )];
-        full.blocks = vec![WorkspaceMessageBlocks::CreatedCard];
+        full.blocks = vec![
+            WorkspaceMessageBlocks::CreatedCard,
+            WorkspaceMessageBlocks::Buttons(vec![
+                WorkspaceButton {
+                    title: "📞 Join call".to_string(),
+                    url: Some("https://zoom.us/j/1".to_string()),
+                    action_id: "JoinVideoCall".to_string(),
+                    value: String::new(),
+                    is_primary: true,
+                    workspaces: vec![WorkspaceType::Slack, WorkspaceType::MicrosoftTeams],
+                },
+                WorkspaceButton {
+                    title: "📄 Add Note".to_string(),
+                    url: None,
+                    action_id: "AddIncidentNote".to_string(),
+                    value: "i1".to_string(),
+                    is_primary: false,
+                    workspaces: vec![WorkspaceType::Slack],
+                },
+            ]),
+        ];
         full.except_channel = Some(WorkspaceChannelToSkip {
             workspace_type: WorkspaceType::MicrosoftTeams,
             channel_id: "19:x".to_string(),
