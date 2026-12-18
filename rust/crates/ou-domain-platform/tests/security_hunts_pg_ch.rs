@@ -1,35 +1,57 @@
 //! Scheduled hunts on the test PostgreSQL and ClickHouse (#14511): hunts saved through their
 //! hooks as people save them, security events stored as ingest stores them, the server's
-//! registry running `SecurityHunts:RunScheduledHunts`, and the effects read back - each run's
-//! row in the hunt's history and what the hunt says of its runs. Node's `SecurityHuntService`
-//! and `SecurityHuntScheduler` are the reference.
+//! registry running `SecurityHunts:RunScheduledHunts` and `SecurityHunts:SendNotification`,
+//! and the effects read back - each run's row in the hunt's history, what the hunt says of its
+//! runs, the notification queued, the emails people got and the posts to the channels. Node's
+//! `SecurityHuntService`, `SecurityHuntScheduler` and `SecurityHuntNotifications` are the
+//! reference.
 //!
 //! The project: Maya and Noor are Security Admins; Pat reads security events of the services
-//! labelled Payments only; Cy is a member whose role reads no security events. A schedule's
-//! hour passing is the hunt's window moved back an hour, or a run made an hour on.
+//! labelled Payments only; Sam is on SOC (Security Members), where Tia has not accepted her
+//! invitation; Cy is a member whose role reads no security events. A schedule's hour passing is
+//! the hunt's window moved back an hour, or a run made an hour on.
 
 // A security event row has more columns than `json!` expands by default.
 #![recursion_limit = "256"]
 
-use chrono::{DateTime, Duration, Utc};
+use async_trait::async_trait;
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_base_api::pg_auth::props_of_person_in_project;
 use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient};
+use ou_db_pg::workspace_messaging::{
+    ChannelMembersNotAdded, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceChannelsCreated,
+    WorkspaceEventType, WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessagesOfMany,
+    WorkspaceMessaging, WorkspacePostedMessage, WorkspaceRecord, WorkspaceRecordChannel,
+};
 use ou_db_pg::{
     find_table, DbError, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig,
     SqlxPgExecutor,
 };
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::security_hunts::hunt::{messages, run_errors};
+use ou_domain_platform::security_hunts::notifications::{
+    EVENT_SECURITY_HUNT_FOUND, SECURITY_HUNT_NOTIFICATION_JOB,
+};
 use ou_domain_platform::security_hunts::scheduler::{
     due_hunts, run_due_hunts, run_hunt, RUN_SCHEDULED_HUNTS_JOB,
 };
+use ou_jobs::PgJobQueue;
+use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
+use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
+use ou_notifications::email_settings::{
+    EmailServer, SendGridConfig, ServerEmailEnvironmentReading,
+};
+use ou_notifications::email_store::PgEmailStore;
+use ou_notifications::email_templates::EmailRenderSettings;
 use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::ExecutorDeps;
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
@@ -41,6 +63,113 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const SECRET: &str = "security-hunts-test-encryption-secret-0123456789";
 const SEARCH: &str = "processname:powershell.exe commandline:-enc";
 
+/// The emails sent.
+#[derive(Debug, Default)]
+struct Mailbox(Mutex<Vec<EmailMessage>>);
+
+impl Mailbox {
+    fn take(&self) -> Vec<EmailMessage> {
+        std::mem::take(&mut *self.0.lock())
+    }
+}
+
+#[derive(Debug)]
+struct ToMailbox(Arc<Mailbox>);
+
+#[async_trait]
+impl MailTransport for ToMailbox {
+    fn provider_name(&self) -> &'static str {
+        "Mailbox"
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        self.0 .0.lock().push(message.clone());
+        Ok(None)
+    }
+}
+
+#[async_trait]
+impl MailTransports for ToMailbox {
+    async fn transport(
+        &self,
+        _server: &EmailServer,
+        _timeout: Option<StdDuration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        Ok(Box::new(ToMailbox(Arc::clone(&self.0))))
+    }
+
+    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+        Box::new(ToMailbox(Arc::clone(&self.0)))
+    }
+}
+
+/// The messages posted to the workspaces' channels.
+#[derive(Debug, Default)]
+struct Channels(Mutex<Vec<WorkspaceMessage>>);
+
+impl Channels {
+    fn take(&self) -> Vec<WorkspaceMessage> {
+        std::mem::take(&mut *self.0.lock())
+    }
+}
+
+#[async_trait]
+impl WorkspaceMessaging for Channels {
+    async fn open_record_channels(
+        &self,
+        _record: &WorkspaceRecord,
+        _name: &WorkspaceChannelNameSource,
+        _is_private: bool,
+    ) -> WorkspaceChannelsCreated {
+        WorkspaceChannelsCreated::default()
+    }
+
+    async fn open_channels_for_rules_that_now_match(
+        &self,
+        _record: &WorkspaceRecord,
+    ) -> Vec<WorkspaceRecordChannel> {
+        Vec::new()
+    }
+
+    async fn note_members_not_added(
+        &self,
+        _record: &WorkspaceRecord,
+        _members: &[ChannelMembersNotAdded],
+    ) {
+    }
+
+    async fn post_message(&self, message: &WorkspaceMessage) -> Vec<WorkspacePostedMessage> {
+        self.0.lock().push(message.clone());
+        Vec::new()
+    }
+
+    async fn post_messages_together(&self, _messages: &WorkspaceMessagesOfMany) {}
+
+    async fn invite_users(
+        &self,
+        _record: &WorkspaceRecord,
+        _user_ids: &[String],
+        _reason: WorkspaceInviteReason,
+    ) {
+    }
+
+    async fn invite_teams(&self, _record: &WorkspaceRecord, _team_ids: &[String]) {}
+
+    async fn archive_record_channels(&self, _record: &WorkspaceRecord, _markdown: &str) {}
+
+    async fn refresh_channel_topic(&self, _record: &WorkspaceRecord) {}
+
+    async fn refresh_announcement_card(&self, _record: &WorkspaceRecord) {}
+
+    fn refresh_on_call_policy_run_message(&self, _execution_log_id: &str) {}
+
+    async fn post_playbook_approval(&self, _approval: &PlaybookApproval) -> usize {
+        0
+    }
+
+    async fn refresh_playbook_approvals(&self, _project_id: &str, _run_id: &str) {}
+}
+
 struct World {
     // Kept for as long as the test runs: dropping one drops its database.
     _postgres: TestPgDatabase,
@@ -49,12 +178,17 @@ struct World {
     ch: ClickHouseClient,
     service: Arc<PgService>,
     deps: ExecutorDeps,
+    mailbox: Arc<Mailbox>,
+    channels: Arc<Channels>,
     project: Uuid,
     other_project: Uuid,
     maya: Uuid,
     noor: Uuid,
     pat: Uuid,
     cy: Uuid,
+    sam: Uuid,
+    tia: Uuid,
+    soc: Uuid,
     payments: Uuid,
     billing: Uuid,
 }
@@ -100,7 +234,21 @@ async fn team(
     Ok(id)
 }
 
+fn email_of(name: &str) -> String {
+    format!("{}@acme.example.com", name.to_lowercase())
+}
+
 async fn person(pool: &PgPool, project: Uuid, team: Uuid, name: &str) -> TestResult<Uuid> {
+    invited(pool, project, team, name, true).await
+}
+
+async fn invited(
+    pool: &PgPool,
+    project: Uuid,
+    team: Uuid,
+    name: &str,
+    accepted: bool,
+) -> TestResult<Uuid> {
     let id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "User" ("_id", "name", "email", "slug", "isEmailVerified", "createdAt", "updatedAt", "version")
@@ -108,21 +256,50 @@ async fn person(pool: &PgPool, project: Uuid, team: Uuid, name: &str) -> TestRes
     )
     .bind(id)
     .bind(name)
-    .bind(format!("{}@acme.example.com", name.to_lowercase()))
+    .bind(email_of(name))
     .bind(format!("usr-{}", id.simple()))
     .execute(pool)
     .await?;
     sqlx::query(
         r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt", "version")
-           VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW(), 1)"#,
+           VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), 1)"#,
     )
     .bind(Uuid::new_v4())
     .bind(project)
     .bind(team)
     .bind(id)
+    .bind(accepted)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserEmail" ("_id", "projectId", "userId", "email", "isVerified", "verificationCode", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, TRUE, 'verified', NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(id)
+    .bind(email_of(name))
     .execute(pool)
     .await?;
     Ok(id)
+}
+
+/// The server's own mail settings, as an install that sends email has them.
+async fn mail_server(pool: &PgPool) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version",
+               "emailServerType", "smtpHost", "smtpPort", "smtpFromEmail", "smtpFromName")
+           VALUES ($1, NOW(), NOW(), 1, 'Custom SMTP', 'smtp.example.com', 587,
+                   'security@example.com', 'OneUptime')
+           ON CONFLICT ("_id") DO UPDATE SET
+               "emailServerType" = EXCLUDED."emailServerType", "smtpHost" = EXCLUDED."smtpHost",
+               "smtpPort" = EXCLUDED."smtpPort", "smtpFromEmail" = EXCLUDED."smtpFromEmail",
+               "smtpFromName" = EXCLUDED."smtpFromName""#,
+    )
+    .bind(Uuid::nil())
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 fn hooked_service(pool: &PgPool) -> TestResult<Arc<PgService>> {
@@ -196,13 +373,39 @@ async fn world() -> TestResult<Option<World>> {
     let noor = person(&pool, project, security, "Noor").await?;
     let pat = person(&pool, project, payments_team, "Pat").await?;
     let cy = person(&pool, project, cases, "Cy").await?;
+    let soc = team(&pool, project, "SOC", "SecurityMember", &[]).await?;
+    let sam = person(&pool, project, soc, "Sam").await?;
+    let tia = invited(&pool, project, soc, "Tia", false).await?;
+    mail_server(&pool).await?;
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
     let service = hooked_service(&pool)?;
+    let mailbox = Arc::new(Mailbox::default());
+    let mail = Arc::new(MailService::new(
+        Arc::new(PgEmailStore::new(Arc::clone(&service))),
+        Arc::new(ToMailbox(Arc::clone(&mailbox))),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings {
+            branding: None,
+            is_billing_enabled: false,
+            server_support_email: None,
+            year: None,
+        },
+        "https://oneuptime.example.com/admin".to_string(),
+    ));
+    let channels = Arc::new(Channels::default());
+    let workspace: Arc<dyn WorkspaceMessaging> = channels.clone();
     let deps = ExecutorDeps::new(
         pool.clone(),
         Arc::clone(&service),
         Arc::new(LocalCacheBackend::new(1024)),
     )
-    .with_clickhouse(ch.clone());
+    .with_clickhouse(ch.clone())
+    .with_env(EnvSource::from_pairs([
+        ("HOST", "oneuptime.example.com"),
+        ("HTTP_PROTOCOL", "https"),
+    ]))
+    .with_mail_service(mail)
+    .with_workspace_messaging(workspace);
     Ok(Some(World {
         _postgres: postgres,
         _clickhouse: clickhouse,
@@ -210,12 +413,17 @@ async fn world() -> TestResult<Option<World>> {
         ch,
         service,
         deps,
+        mailbox,
+        channels,
         project,
         other_project,
         maya,
         noor,
         pat,
         cy,
+        sam,
+        tia,
+        soc,
         payments,
         billing,
     }))
@@ -391,21 +599,36 @@ impl World {
         Ok(())
     }
 
-    /// Runs the job as the server's registry resolves it.
+    /// Runs the scheduled hunts' job as the server's registry resolves it.
     async fn run_job(&self) -> TestResult<String> {
+        self.run(RUN_SCHEDULED_HUNTS_JOB, json!({})).await
+    }
+
+    /// Runs `job` with `data` as the server's registry resolves it: its summary.
+    async fn run(&self, job: &str, data: Value) -> TestResult<String> {
         let mut registry = DomainExecutorRegistry::ported_only();
         ou_workers::register_executors(&mut registry, &self.deps);
         ou_domain_platform::register_executors(&mut registry, &self.deps);
-        let spec =
-            find_job_spec(RUN_SCHEDULED_HUNTS_JOB, false).ok_or("the job is in the catalog")?;
-        assert!(registry.runs(spec), "the job runs on the server");
-        let ctx = WorkerJobContext::new(
-            RUN_SCHEDULED_HUNTS_JOB,
-            spec.queue,
-            json!({}),
-            JobDeadline::none(),
-        );
+        let spec = find_job_spec(job, false).ok_or("the job is in the catalog")?;
+        assert!(registry.runs(spec), "{job} runs on the server");
+        let ctx = WorkerJobContext::new(job, spec.queue, data, JobDeadline::none());
         Ok(registry.resolve(spec).execute(spec, &ctx).await?.summary)
+    }
+
+    /// The notifications queued since the last look, each one's data; the queue is emptied.
+    async fn queued_notifications(&self) -> TestResult<Vec<Value>> {
+        let payloads: Vec<Value> =
+            sqlx::query_scalar(r#"SELECT "payload" FROM "ou_jobs" ORDER BY "id""#)
+                .fetch_all(&self.pool)
+                .await?;
+        sqlx::query(r#"DELETE FROM "ou_jobs""#)
+            .execute(&self.pool)
+            .await?;
+        Ok(payloads
+            .into_iter()
+            .filter(|payload| payload["jobName"] == SECURITY_HUNT_NOTIFICATION_JOB)
+            .map(|payload| payload["data"].clone())
+            .collect())
     }
 }
 
@@ -1037,5 +1260,221 @@ async fn a_hunt_is_saved_as_node_checks_it_and_its_schedule_is_oneuptime_s_to_ke
         ),
         messages::TOO_MANY_HUNTS
     );
+    Ok(())
+}
+
+fn recipients(mail: &[EmailMessage]) -> Vec<String> {
+    let mut to: Vec<String> = mail.iter().map(|message| message.to.clone()).collect();
+    to.sort();
+    to
+}
+
+fn to(names: &[&str]) -> Vec<String> {
+    let mut to: Vec<String> = names.iter().map(|name| email_of(name)).collect();
+    to.sort();
+    to
+}
+
+#[tokio::test]
+async fn a_run_that_finds_events_tells_the_hunt_s_people_and_teams_who_may_read_it_and_nobody_else(
+) -> TestResult {
+    let Some(w) = world().await? else {
+        return Ok(());
+    };
+    let hunt = w
+        .save_hunt(
+            w.maya,
+            json!({
+                "name": "Encoded PowerShell",
+                "searchQuery": SEARCH,
+                "filters": { "!statusName": ["Failure"] },
+                "schedule": "Every Hour",
+                "notifyUsers": [
+                    { "_id": w.noor.to_string() },
+                    { "_id": w.pat.to_string() },
+                    { "_id": w.cy.to_string() },
+                ],
+                "notifyTeams": [{ "_id": w.soc.to_string() }],
+            }),
+        )
+        .await?;
+    w.pass_time(hunt, 61).await?;
+    let now = Utc::now();
+    let arrived = now - Duration::minutes(20);
+    let (p, s) = (w.project, w.payments);
+    w.store(&[
+        process_event(
+            p,
+            s,
+            "alice",
+            "powershell.exe",
+            "-enc SQBFAFgA",
+            "Success",
+            arrived,
+            arrived,
+        ),
+        process_event(
+            p,
+            s,
+            "bob",
+            "powershell.exe",
+            "-enc QQBC",
+            "Success",
+            arrived,
+            arrived,
+        ),
+    ])
+    .await?;
+
+    w.run_job().await?;
+    // The run queued one notification: its hunt, its count and its window.
+    let queued = w.queued_notifications().await?;
+    assert_eq!(queued.len(), 1, "{queued:?}");
+    let runs = w.runs(hunt).await?;
+    let (start, end, _, _) = runs[0].clone();
+    assert_eq!(queued[0]["securityHuntId"], json!(hunt.to_string()));
+    assert_eq!(queued[0]["projectId"], json!(w.project.to_string()));
+    assert_eq!(queued[0]["eventCount"], json!(2));
+    let at = |key: &str| {
+        queued[0][key]
+            .as_str()
+            .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+            .map(|at| at.with_timezone(&Utc))
+    };
+    assert_eq!((at("startTime"), at("endTime")), (Some(start), Some(end)));
+
+    let summary = w
+        .run(SECURITY_HUNT_NOTIFICATION_JOB, queued[0].clone())
+        .await?;
+    assert!(summary.contains("Told 3 people"), "{summary}");
+    // Noor and Pat, named, and Sam, on SOC: each can read hunts and security events. Not Cy,
+    // whose role reads no security events; not Tia, who has not joined; not Maya, not named.
+    let mail = w.mailbox.take();
+    assert_eq!(recipients(&mail), to(&["Noor", "Pat", "Sam"]), "{mail:?}");
+    // The link opens the hunt's page on exactly the events the run counted: its arrivals, as
+    // `encodeURIComponent` writes them.
+    let encoded = |at: DateTime<Utc>| {
+        whole_second(at)
+            .to_rfc3339_opts(SecondsFormat::Millis, true)
+            .replace(':', "%3A")
+    };
+    let page = format!(
+        "https://oneuptime.example.com/dashboard/{}/security-events/hunts/{hunt}?range=Custom&start=",
+        w.project
+    );
+    let arrivals = format!(
+        "&arrivedAfter={}&arrivedUntil={}\"",
+        encoded(start),
+        encoded(end)
+    );
+    for message in &mail {
+        // The email's HTML escapes `=` and `&` where the link sits, as Node's templates do.
+        let html = message.html.replace("&#x3D;", "=").replace("&amp;", "&");
+        assert_eq!(
+            message.subject,
+            "Hunt found 2 security events: Encoded PowerShell"
+        );
+        assert!(
+            html.contains("The scheduled hunt Encoded PowerShell found 2 security events."),
+            "{html}"
+        );
+        assert!(html.contains(&page) && html.contains(&arrivals), "{html}");
+        assert!(
+            !html.contains("alice") && !html.contains("SQBFAFgA"),
+            "no event's own words travel"
+        );
+    }
+    // Each person told has the event's setting now.
+    let set: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM "UserNotificationSetting" WHERE "projectId" = $1 AND "eventType" = $2"#,
+    )
+    .bind(w.project)
+    .bind(EVENT_SECURITY_HUNT_FOUND)
+    .fetch_one(&w.pool)
+    .await?;
+    assert_eq!(set, 3);
+    // The Security Hunt rules' channels get it too, once, with no channel of its own.
+    let posts = w.channels.take();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert_eq!(posts[0].record.event_type, WorkspaceEventType::SecurityHunt);
+    assert_eq!(posts[0].record.id, hunt.to_string());
+    assert!(
+        posts[0].markdown.contains("Hunt found 2 security events"),
+        "{}",
+        posts[0].markdown
+    );
+    assert_eq!(
+        posts[0].notification_text.as_deref(),
+        Some("Hunt found 2 security events: Encoded PowerShell")
+    );
+    let _ = (w.tia, w.sam);
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_a_recorded_run_that_found_events_tells_anybody_and_only_while_its_hunt_runs(
+) -> TestResult {
+    let Some(w) = world().await? else {
+        return Ok(());
+    };
+    let hunt = w
+        .save_hunt(
+            w.maya,
+            json!({
+                "name": "Encoded PowerShell",
+                "searchQuery": SEARCH,
+                "schedule": "Every Hour",
+                "notifyUsers": [{ "_id": w.noor.to_string() }],
+            }),
+        )
+        .await?;
+    w.pass_time(hunt, 61).await?;
+    // Nothing found: nobody is told.
+    let now = Utc::now();
+    let due = due_hunts(&w.pool, w.project, now).await?;
+    let nothing = run_hunt(&w.deps, &w.ch, &due[0], now).await;
+    assert_eq!(nothing.event_count, Some(0));
+    assert!(!nothing.is_notification_queued);
+    // Found, but recorded by another worker first: nobody is told twice.
+    let arrived = now - Duration::minutes(1) + Duration::seconds(30);
+    let later = due[0].next_run_at.ok_or("due")? + Duration::hours(1) + Duration::minutes(1);
+    w.store(&[process_event(
+        w.project,
+        w.payments,
+        "alice",
+        "powershell.exe",
+        "-enc SQBFAFgA",
+        "Success",
+        arrived,
+        arrived,
+    )])
+    .await?;
+    let fresh = due_hunts(&w.pool, w.project, later).await?;
+    let found = run_hunt(&w.deps, &w.ch, &fresh[0], later).await;
+    assert_eq!(
+        (found.event_count, found.is_notification_queued),
+        (Some(1), true),
+        "{found:?}"
+    );
+    let stale = run_hunt(&w.deps, &w.ch, &fresh[0], later).await;
+    assert!(
+        !stale.is_recorded && !stale.is_notification_queued,
+        "{stale:?}"
+    );
+    let queued = w.queued_notifications().await?;
+    assert_eq!(queued.len(), 1, "{queued:?}");
+
+    // Taken off its schedule since it ran: nobody is waiting to hear, and nothing is posted.
+    w.change_hunt(w.maya, hunt, json!({ "schedule": "Not Scheduled" }))
+        .await?;
+    w.run(SECURITY_HUNT_NOTIFICATION_JOB, queued[0].clone())
+        .await?;
+    assert!(w.mailbox.take().is_empty());
+    assert!(w.channels.take().is_empty());
+    // A notification without its count is dropped.
+    let mut no_count = queued[0].clone();
+    no_count["eventCount"] = json!(0);
+    let summary = w.run(SECURITY_HUNT_NOTIFICATION_JOB, no_count).await?;
+    assert!(summary.contains("Told 0 people"), "{summary}");
     Ok(())
 }
