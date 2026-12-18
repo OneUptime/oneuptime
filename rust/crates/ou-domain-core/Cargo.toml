@@ -15,6 +15,7 @@ base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 fred.workspace = true
+flate2.workspace = true
 futures.workspace = true
 hex.workspace = true
 hmac.workspace = true
