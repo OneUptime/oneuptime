@@ -690,7 +690,10 @@ impl PlaybookApprovalPresses for PlatformPlaybookApprovalPresses {
         .await
         {
             return match refusal {
-                ChatRefusal::Said(text) => PressOutcome::Refused(text),
+                // What they may not do, or a read that failed and asks them to try again.
+                ChatRefusal::Said(text) | ChatRefusal::Unavailable(text) => {
+                    PressOutcome::Refused(text)
+                }
                 ChatRefusal::NotConnected => refused(ApprovalAnswer::CouldNotCheck),
             };
         }
