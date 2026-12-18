@@ -2096,6 +2096,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-http-kit",
  "ou-jobs",
  "ou-log-redaction",
@@ -2538,6 +2539,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-delivery-ledger"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "fred",
+ "ou-cache",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "ou-domain-core"
 version = "18.8.0"
 dependencies = [
@@ -2615,6 +2627,7 @@ dependencies = [
  "ou-config",
  "ou-crypto",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-http-kit",
  "ou-i18n",
  "ou-markdown",
@@ -2670,6 +2683,7 @@ dependencies = [
  "ou-jobs",
  "ou-log-redaction",
  "ou-markdown",
+ "ou-message-queues",
  "ou-model-hooks",
  "ou-monitor",
  "ou-notifications",
@@ -3167,6 +3181,7 @@ dependencies = [
  "ou-base-api",
  "ou-cache",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-http-kit",
  "ou-i18n",
  "ou-markdown",
@@ -3364,6 +3379,7 @@ dependencies = [
  "axum",
  "chrono",
  "http",
+ "http-body-util",
  "parking_lot",
  "serde",
  "serde_json",
@@ -3537,6 +3553,7 @@ dependencies = [
  "ou-message-queues",
  "ou-model-hooks",
  "ou-network-events",
+ "ou-runtime",
  "ou-tz",
  "ou-workers",
  "parking_lot",
@@ -3632,6 +3649,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-http-kit",
  "ou-i18n",
  "ou-ical",
