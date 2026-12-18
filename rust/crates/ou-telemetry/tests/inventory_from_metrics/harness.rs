@@ -274,6 +274,13 @@ impl Harness {
         Ok(rows)
     }
 
+    /// Deletes Valkey keys a test made, best effort.
+    pub async fn forget_keys(&self, keys: &[String]) {
+        for key in keys {
+            let _ = self.valkey.delete(key).await;
+        }
+    }
+
     /// Removes the gates the parent's row was written through, so its next snapshot is
     /// written at once.
     pub async fn open_gates(&self, namespace: &str, id: &str) {

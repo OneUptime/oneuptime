@@ -153,7 +153,12 @@ async fn pg_whatsapp_status_store_tracks_monotonic_transitions_and_queued_sends(
         store
             .transition_status("wamid.pg.1", WhatsAppDeliveryStatus::Read, None)
             .await?,
-        WhatsAppStatusTransition::Updated
+        // What it moved from, and whose message it is, for OneUptime Health > Delivery.
+        WhatsAppStatusTransition::Updated(ou_notifications::WhatsAppStatusMoved {
+            from: Some(WhatsAppDeliveryStatus::Delivered),
+            project_id: Some(project_id),
+            is_on_call_page: false,
+        })
     );
     assert_eq!(
         store
