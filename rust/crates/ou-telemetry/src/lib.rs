@@ -27,6 +27,7 @@ pub mod otlp_http;
 pub mod pipeline_config;
 pub mod pipelines;
 pub mod production;
+pub mod project_budgets;
 pub mod scrub_rules;
 pub mod service_resolution;
 pub mod span_repair;

@@ -5,7 +5,7 @@
 
 use crate::auth::BudgetSignal;
 use crate::budget_gate::{format_budget_gb, gb_to_bytes, PgValkeyBudgetGate};
-use crate::ingest_attribution::settings::forget_team_label_budgets;
+use crate::ingest_attribution::settings::forget_attribution_settings;
 use async_trait::async_trait;
 use ou_db_pg::{
     relation_id, CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow,
@@ -218,7 +218,7 @@ impl ModelHooks for TeamLabelBudgetHooks {
         _on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
-        forget_team_label_budgets();
+        forget_attribution_settings();
         Ok(created)
     }
 
@@ -231,7 +231,7 @@ impl ModelHooks for TeamLabelBudgetHooks {
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
         if !updated_ids.is_empty() {
-            forget_team_label_budgets();
+            forget_attribution_settings();
         }
         Ok(())
     }
@@ -245,7 +245,7 @@ impl ModelHooks for TeamLabelBudgetHooks {
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
         if !deleted_ids.is_empty() {
-            forget_team_label_budgets();
+            forget_attribution_settings();
         }
         Ok(())
     }

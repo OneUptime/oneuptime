@@ -206,16 +206,17 @@ impl<T: Default + Send + Sync + 'static> SharedRead<T> {
     }
 }
 
-/// How many times a team's or a label's budget was saved in this process. Node kept one
+/// How many times what attributes a project's batches was saved in this process. Node kept one
 /// `TelemetryIngestAttributionSettings` for the process, which a save told at once
 /// (`forgetProject`); here each budget gate keeps its own, and reads everything again when this
 /// moved since it last looked.
 static BUDGETS_SAVED: AtomicU64 = AtomicU64::new(0);
 
-/// A team's or a label's budget was saved, changed or deleted in this process: what the
-/// batches of this process read of the projects' budgets is read again by the next batch,
-/// rather than after up to [`ATTRIBUTION_SETTINGS_TTL`] (`forgetProject`).
-pub fn forget_team_label_budgets() {
+/// A team's or a label's budget, a project's own budget or whether it publishes its usage as
+/// metrics was saved in this process: what the batches of this process read of how projects are
+/// attributed is read again by the next batch, rather than after up to
+/// [`ATTRIBUTION_SETTINGS_TTL`] (`forgetProject`).
+pub fn forget_attribution_settings() {
     BUDGETS_SAVED.fetch_add(1, Ordering::SeqCst);
 }
 
@@ -252,7 +253,7 @@ impl AttributionSettings {
     }
 
     /// Forgets everything read when a budget was saved in this process since it last looked
-    /// ([`forget_team_label_budgets`]).
+    /// ([`forget_attribution_settings`]).
     fn forget_what_a_save_changed(&self) {
         let saved = BUDGETS_SAVED.load(Ordering::SeqCst);
         if self.budgets_saved_seen.swap(saved, Ordering::SeqCst) != saved {

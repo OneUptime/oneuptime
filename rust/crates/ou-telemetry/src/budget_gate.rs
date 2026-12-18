@@ -43,7 +43,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -834,11 +834,25 @@ struct BudgetSettingsCaches {
 }
 
 /// PostgreSQL + Valkey implementation of [`IngestionBudgetGate`].
+/// How many times a project's ingestion budgets were saved in this process. Node kept one cache
+/// of the projects' budgets for the process, which a save cleared at once
+/// (`TelemetryIngestionBudgetSettings.clearProjectCache`); here each gate keeps its own, and
+/// forgets the projects it read when this moved since it last looked.
+static PROJECT_BUDGETS_SAVED: AtomicU64 = AtomicU64::new(0);
+
+/// A project's ingestion budgets were saved in this process: what every gate of it read of the
+/// projects' budgets is read again by the next batch, rather than when it expires.
+pub fn forget_project_budgets() {
+    PROJECT_BUDGETS_SAVED.fetch_add(1, Ordering::SeqCst);
+}
+
 pub struct PgValkeyBudgetGate {
     pool: PgPool,
     valkey: Option<Client>,
     clock: Arc<dyn CacheClock>,
     caches: Mutex<BudgetSettingsCaches>,
+    /// The [`PROJECT_BUDGETS_SAVED`] its project budgets were last read at.
+    project_budgets_seen: AtomicU64,
     budget_script_sha: String,
     reconcile_script_sha: String,
     last_unavailable_log_ms: AtomicI64,
@@ -876,6 +890,7 @@ impl PgValkeyBudgetGate {
                 projects: TtlCache::new(MAX_CACHED_ENTRIES),
                 keys: TtlCache::new(MAX_CACHED_ENTRIES),
             }),
+            project_budgets_seen: AtomicU64::new(PROJECT_BUDGETS_SAVED.load(Ordering::SeqCst)),
             budget_script_sha: sha1_hex(BUDGET_LUA_SCRIPT),
             reconcile_script_sha: sha1_hex(BUDGET_RECONCILE_LUA_SCRIPT),
             last_unavailable_log_ms: AtomicI64::new(0),
@@ -1009,6 +1024,10 @@ impl PgValkeyBudgetGate {
     }
 
     async fn load_project_overrides(&self, project_id: &str) -> Option<ProjectBudgetOverrides> {
+        let saved = PROJECT_BUDGETS_SAVED.load(Ordering::SeqCst);
+        if self.project_budgets_seen.swap(saved, Ordering::SeqCst) != saved {
+            self.clear_project_cache(None);
+        }
         let key = project_id.trim().to_ascii_lowercase();
         let now = self.clock.now();
         if let Some(cached) = self.caches.lock().projects.get(&key, now) {

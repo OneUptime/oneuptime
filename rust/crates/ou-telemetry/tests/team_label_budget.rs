@@ -6,7 +6,9 @@ use ou_db_pg::{
     DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
 use ou_telemetry::auth::BudgetSignal;
+use ou_telemetry::budget_gate::PgValkeyBudgetGate;
 use ou_telemetry::ingest_attribution::settings::{AttributionSettings, OwnerScope};
+use ou_telemetry::project_budgets::ProjectIngestHooks;
 use ou_telemetry::team_label_budget::{
     TeamLabelBudgetHooks, NEEDS_A_BUDGET, NEEDS_ONE_TARGET, TARGET_CANNOT_CHANGE,
 };
@@ -208,5 +210,74 @@ async fn the_next_batch_counts_against_a_budget_as_it_was_last_saved() -> TestRe
 
     service.delete_one_by_id(table, id, false, &root).await?;
     assert_eq!(logs_budgets(&ingest, project).await, None);
+    Ok(())
+}
+
+/// A project's own daily budget changed through the service is what the next batch of this
+/// server is held to, as Node's `clearProjectCache` made it, and its usage-metrics switch is
+/// read again at once (`forgetProject`) - not after the minute ingest would serve what it read.
+#[tokio::test]
+async fn the_next_batch_is_held_to_a_projects_budget_as_it_was_last_saved() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "logsDailyIngestionBudgetInGB")
+           VALUES ($1, 1, 'Acme', 'acme', 10)"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    let mut hooks = PgHookRegistry::new();
+    hooks.register_additional("Project", Arc::new(ProjectIngestHooks))?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let table = ou_db_pg::find_table("Project").ok_or("the table")?;
+    let root = InteractionProps::root();
+    let clock = Arc::new(StoppedClock(Instant::now()));
+    let gate = PgValkeyBudgetGate::with_clock(pool.clone(), None, clock.clone());
+    let ingest = AttributionSettings::new(pool.clone(), clock);
+    let gb = |count: u64| count * 1024 * 1024 * 1024;
+    let project_id = project.to_string();
+    assert_eq!(
+        gate.daily_limit_of_project(&project_id, BudgetSignal::Logs)
+            .await,
+        Some(gb(10))
+    );
+    assert!(ingest.project_config(project).await.is_none());
+
+    let mut budget = serde_json::Map::new();
+    budget.insert("logsDailyIngestionBudgetInGB".to_string(), json!(4));
+    assert_eq!(
+        service
+            .update_one_by_id(table, project, budget, None, &root)
+            .await,
+        Ok(1)
+    );
+    assert_eq!(
+        gate.daily_limit_of_project(&project_id, BudgetSignal::Logs)
+            .await,
+        Some(gb(4))
+    );
+
+    let mut publishes = serde_json::Map::new();
+    publishes.insert("publishTelemetryUsageMetrics".to_string(), json!(true));
+    assert_eq!(
+        service
+            .update_one_by_id(table, project, publishes, None, &root)
+            .await,
+        Ok(1)
+    );
+    assert!(
+        ingest
+            .project_config(project)
+            .await
+            .is_some_and(|config| config.publishes_usage_metrics),
+        "its usage is counted for its metrics from the next batch"
+    );
     Ok(())
 }
