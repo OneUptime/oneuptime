@@ -116,7 +116,12 @@ struct ExistingGroupInfo {
     merged_into: Option<String>,
 }
 
-const GROUP_FINGERPRINT_LOOKUP_SQL: &str = r#"
+/// The lookup of which fingerprints an occurrence tries an exception exists under, one
+/// project's, in one indexed read (Node's `GROUP_FINGERPRINT_LOOKUP_SQL`): each with the
+/// fingerprint of the exception a row keeps it for, when the row only keeps a former one
+/// (#10619); when the exception was made; and what the row is merged into. The last two tell a
+/// duplicate a failed lookup made apart ([`crate::exception_split_heal`]).
+pub const GROUP_FINGERPRINT_LOOKUP_SQL: &str = r#"
 SELECT t."fingerprint" AS "fingerprint",
        o."fingerprint" AS "movedTo",
        COALESCE(o."createdAt", t."createdAt") AS "createdAt",

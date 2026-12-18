@@ -438,11 +438,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14998,
         "Tells master admins and each alert destination when the server's email, SMS, calls, push, WhatsApp or Telegram, its custom channels, its Slack or Microsoft Teams app, its global probes, one of them falling behind or stopping, its global Runners, App replicas handing probes their work, its background work, Valkey, PostgreSQL's connections, ClickHouse's inserts or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of backups.",
     ),
-    not_run(
-        "TelemetryException:MergeBackExceptionsSplitByFailedLookups",
-        14436,
-        "Merged back exceptions that failed lookups had split, resuming where it stopped; the job here only marked the sweep done.",
-    ),
     partial(
         "ThreatIntel:MatchThreatIntelIndicators",
         14511,
