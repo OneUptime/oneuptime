@@ -9,8 +9,8 @@ use axum::http::{header, StatusCode};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ou_auth::router::IdentityStore;
-use ou_auth::store::InvitationRecord;
 use ou_auth::saml::{GlobalSsoAttachment, SamlServiceProvider};
+use ou_auth::store::InvitationRecord;
 use ou_auth::HttpProtocol;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
@@ -171,8 +171,16 @@ async fn a_server_wide_sign_in_leaves_whom_a_project_has_as_they_are() -> TestRe
         assert_eq!(status, StatusCode::FOUND, "{email}");
     }
     // Bo's invitation waits for Bo; Cy, in no team of the project, joins the provider's.
-    assert!(!app.store.user_projects(&invited.id).await?.contains(ATTACHED));
-    assert!(app.store.user_projects(&newcomer.id).await?.contains(ATTACHED));
+    assert!(!app
+        .store
+        .user_projects(&invited.id)
+        .await?
+        .contains(ATTACHED));
+    assert!(app
+        .store
+        .user_projects(&newcomer.id)
+        .await?
+        .contains(ATTACHED));
     Ok(())
 }
 
@@ -238,7 +246,10 @@ async fn a_server_wide_sign_in_waits_for_the_address_to_be_proved() -> TestResul
     assert_eq!(status, StatusCode::OK);
     let page = String::from_utf8(page)?;
     assert!(page.contains("Email not verified."), "{page}");
-    assert!(page.contains("We have sent you an email with the verification link."), "{page}");
+    assert!(
+        page.contains("We have sent you an email with the verification link."),
+        "{page}"
+    );
     assert!(app.store.list_user_sessions(&ada.id).await?.is_empty());
     assert!(!app.store.user_projects(&ada.id).await?.contains(ATTACHED));
     assert_eq!(app.refreshed.users(), Vec::<String>::new());
