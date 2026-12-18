@@ -9,7 +9,7 @@ use super::run::{RunStatus, RunType, ACTIVE_STATUSES};
 use super::SecurityConnections;
 use crate::security_data_hooks::common::now;
 use ou_security_connectors::{
-    is_read_by_this_server, iso, CheckStatus, ConnectorCheck, ConnectorSample, ConnectorSettings,
+    is_tested_by_this_server, iso, CheckStatus, ConnectorCheck, ConnectorSample, ConnectorSettings,
     TestOptions, TestResult,
 };
 use serde::Serialize;
@@ -127,7 +127,7 @@ impl SecurityConnections {
                     error.message(),
                 );
                 // No setting of the form mends a product this server does not read.
-                let refused = if is_read_by_this_server(settings.provider) {
+                let refused = if is_tested_by_this_server(settings.provider) {
                     refused.with_remediation(
                         "Correct the highlighted setting and test again. Nothing was contacted.",
                     )
