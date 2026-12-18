@@ -3,6 +3,7 @@
 
 use crate::server::{allow, Caller, Server, TestResult};
 use http::{Method, StatusCode};
+use ou_model_hooks::resource_defaults::DOMAIN_VERIFIED_BY_ITS_TXT_RECORD_MESSAGE;
 use serde_json::{json, Value};
 
 /// A domain of the project whose TXT record was found.
@@ -79,13 +80,17 @@ async fn a_renamed_domain_is_verified_again_under_its_new_name() -> TestResult {
             "{who}"
         );
 
-        // Nor does a write of the mark verify it: its TXT record does.
+        // Nor does a write of the mark verify it: its TXT record does, which Verify looks up.
         for data in [
             json!({ "isVerified": true }),
             json!({ "isVerified": true, "domain": ours }),
         ] {
-            let (status, answer) = change(&server, caller, &id, data).await?;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{who} {answer}");
+            let answer = change(&server, caller, &id, data).await?;
+            assert_eq!(
+                answer,
+                refused(DOMAIN_VERIFIED_BY_ITS_TXT_RECORD_MESSAGE),
+                "{who}"
+            );
             assert_eq!(
                 stored(&server, &id).await?,
                 (theirs.clone(), false),
@@ -93,6 +98,33 @@ async fn a_renamed_domain_is_verified_again_under_its_new_name() -> TestResult {
             );
         }
     }
+    Ok(())
+}
+
+/// Whoever may update a domain may take its verification off, and verify a name reserved for
+/// tests, which has no TXT record to find, as Node's `DomainService.onBeforeUpdate` let them.
+#[tokio::test]
+async fn a_domains_mark_is_taken_off_and_a_test_name_verified_by_whoever_may_update_it(
+) -> TestResult {
+    let Some(server) = Server::start().await? else {
+        return Ok(());
+    };
+    let editors = server
+        .team(&[allow("ProjectMember", &[]), allow("EditProjectDomain", &[])])
+        .await?;
+    let editor = server.member_of(&editors).await?;
+    let id = verified_domain(&server, "acme.io").await?;
+    let (status, answer) = change(&server, &editor, &id, json!({ "isVerified": false })).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(stored(&server, &id).await?, ("acme.io".to_string(), false));
+
+    let test = verified_domain(&server, "status.acme.test").await?;
+    let unverified = change(&server, &editor, &test, json!({ "isVerified": false })).await?;
+    assert_eq!(unverified.0, StatusCode::OK, "{}", unverified.1);
+    let (status, answer) = change(&server, &editor, &test, json!({ "isVerified": true })).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let verified = ("status.acme.test".to_string(), true);
+    assert_eq!(stored(&server, &test).await?, verified);
     Ok(())
 }
 

@@ -1549,6 +1549,8 @@ async fn billing_model_hooks_refresh_cache_lock_detach_and_enqueue_jobs() -> Tes
         cache: Some(Arc::clone(&cache)),
         semaphore: Arc::clone(&semaphore),
         plans: test_plans(),
+        marketplace_adapters: Default::default(),
+        vercel: None,
     }));
     assert!(format!("{:?}", runtime_cell.get()).contains("BillingHookRuntime"));
     assert!(format!(
@@ -1864,6 +1866,8 @@ async fn billing_model_hooks_refresh_cache_lock_detach_and_enqueue_jobs() -> Tes
         cache: None,
         semaphore: Arc::new(Semaphore::in_process()),
         plans: SubscriptionPlans::default(),
+        marketplace_adapters: Default::default(),
+        vercel: None,
     });
     assert!(matches!(
         svc.find_by(pm_table, Map::new(), None, None, 0, 10, &read_pm_props, false).await,
@@ -4171,6 +4175,8 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
             cache: Some(Arc::clone(&local_cache)),
             semaphore: Arc::clone(&semaphore),
             plans: test_plans(),
+            marketplace_adapters: Default::default(),
+            vercel: None,
         });
         let (r1, r2) = tokio::join!(
             svc.find_by(pm_t, Map::new(), None, None, 0, 5, &root_p, false),
@@ -4227,6 +4233,8 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
         cache: None,
         semaphore: Arc::clone(&semaphore),
         plans: test_plans(),
+        marketplace_adapters: Default::default(),
+        vercel: None,
     });
     assert!(svc
         .find_by(pm_t, Map::new(), None, None, 0, 5, &root_p, false)
@@ -4273,6 +4281,8 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
         cache: Some(Arc::clone(&local_cache)),
         semaphore: Arc::clone(&semaphore),
         plans: test_plans(),
+        marketplace_adapters: Default::default(),
+        vercel: None,
     });
     // 1st call attempts pin sync (fails, logged!) and sets throttle timestamp; 2nd call skips throttle!
     let _ = svc
