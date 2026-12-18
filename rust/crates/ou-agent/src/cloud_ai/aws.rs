@@ -28,6 +28,7 @@ use ou_config::EnvSource;
 use ou_resource_policy::cloud_catalog::{
     CloudWritePath, CloudWritePathProblem, CloudWritePathState,
 };
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -657,49 +658,27 @@ pub async fn aws_query(
 ) -> Result<XmlElement, CloudError> {
     let mut params = vec![("Action", query.action), ("Version", query.version)];
     params.extend(query.params.iter().copied());
-    let body = encode_aws_form(&params);
-    let headers = vec![
-        (
-            "Content-Type".to_string(),
-            "application/x-www-form-urlencoded; charset=utf-8".to_string(),
-        ),
-        ("Accept".to_string(), AWS_QUERY_ACCEPT.to_string()),
-    ];
-    let date = DateTime::<Utc>::from_timestamp_millis(run.runtime.now_ms()).unwrap_or_default();
-    let signed = sign_aws_request(&AwsSignInput {
-        method: "POST",
-        path: "/",
-        query: &[],
-        host: query.host,
-        headers: &headers,
-        body: &body,
-        service: query.signing_name,
-        region: query.region,
-        date,
-        credentials: caller.credentials,
-    });
-    let mut send_headers = signed.headers;
-    send_headers.push(("User-Agent".to_string(), run.runtime.user_agent.clone()));
-    let response = run
-        .send(CloudSend {
+    let response = aws_call(
+        run,
+        caller,
+        AwsCall {
             method: CloudHttpMethod::Post,
-            url: format!("https://{}/", query.host),
-            headers: send_headers,
-            body: Some(body),
-        })
-        .await
-        .map_err(|error| {
-            CloudError::Transport(CloudTransportError::new(
-                error.kind,
-                format!(
-                    "{} at https://{}: {}",
-                    query.permission, query.host, error.message
-                ),
-            ))
-        })?;
-    if !(200..300).contains(&response.status) {
-        return Err(describe_error(&response, query.permission, caller).into());
-    }
+            host: query.host,
+            path: "/",
+            query: &[],
+            accept: AWS_QUERY_ACCEPT,
+            headers: vec![(
+                "Content-Type".to_string(),
+                "application/x-www-form-urlencoded; charset=utf-8".to_string(),
+            )],
+            body: encode_aws_form(&params),
+            signing_name: query.signing_name,
+            region: query.region,
+            permission: query.permission,
+            send_empty_body: false,
+        },
+    )
+    .await?;
     let root = if response.truncated {
         None
     } else {
@@ -717,6 +696,211 @@ pub async fn aws_query(
             is_access_denied: false,
         })
     })
+}
+
+/// The format a JSON or REST call asks for (`AWS_JSON_ACCEPT`).
+const AWS_JSON_ACCEPT: &str = "application/json";
+
+/// Where a call goes: the service's endpoint prefix (also its signing name) and the Region.
+#[derive(Debug, Clone, Copy)]
+pub struct AwsEndpoint<'a> {
+    pub prefix: &'a str,
+    pub region: &'a str,
+}
+
+/// A JSON 1.0 / 1.1 call (ECS, Application Auto Scaling, SQS, App Runner): the answer's object
+/// (`AwsClient.json`).
+pub async fn aws_json(
+    run: &CloudCommandRun,
+    caller: &AwsCaller<'_>,
+    endpoint: AwsEndpoint<'_>,
+    target: &str,
+    json_version: &str,
+    body: &serde_json::Value,
+    permission: &str,
+) -> Result<Map<String, Value>, CloudError> {
+    let host = aws_host(endpoint.prefix, endpoint.region);
+    let response = aws_call(
+        run,
+        caller,
+        AwsCall {
+            method: CloudHttpMethod::Post,
+            host: &host,
+            path: "/",
+            query: &[],
+            accept: AWS_JSON_ACCEPT,
+            headers: vec![
+                (
+                    "Content-Type".to_string(),
+                    format!("application/x-amz-json-{json_version}"),
+                ),
+                ("X-Amz-Target".to_string(), target.to_string()),
+            ],
+            body: body.to_string(),
+            signing_name: endpoint.prefix,
+            region: endpoint.region,
+            permission,
+            send_empty_body: false,
+        },
+    )
+    .await?;
+    read_json_object(&response, permission)
+}
+
+/// A path of these (decoded) segments, each encoded once: what the URL carries (`buildAwsPath`).
+pub fn build_aws_path(segments: &[&str]) -> String {
+    format!(
+        "/{}",
+        segments
+            .iter()
+            .map(|segment| aws_uri_encode(segment, true))
+            .collect::<Vec<_>>()
+            .join("/")
+    )
+}
+
+/// A REST request (Lambda): a method, a path of decoded segments, a query and a JSON body.
+#[derive(Debug, Clone, Copy)]
+pub struct AwsRest<'a> {
+    pub method: CloudHttpMethod,
+    pub segments: &'a [&'a str],
+    pub query: &'a [(String, String)],
+    pub body: Option<&'a serde_json::Value>,
+}
+
+/// A REST call (Lambda): the answer's object, `{}` for an empty answer (`AwsClient.rest`).
+pub async fn aws_rest(
+    run: &CloudCommandRun,
+    caller: &AwsCaller<'_>,
+    endpoint: AwsEndpoint<'_>,
+    request: AwsRest<'_>,
+    permission: &str,
+) -> Result<Map<String, Value>, CloudError> {
+    let host = aws_host(endpoint.prefix, endpoint.region);
+    let mut headers = Vec::new();
+    let mut text = String::new();
+    if let Some(body) = request.body {
+        text = body.to_string();
+        headers.push(("Content-Type".to_string(), "application/json".to_string()));
+    }
+    let path = build_aws_path(request.segments);
+    let response = aws_call(
+        run,
+        caller,
+        AwsCall {
+            method: request.method,
+            host: &host,
+            path: &path,
+            query: request.query,
+            accept: AWS_JSON_ACCEPT,
+            headers,
+            body: text,
+            signing_name: endpoint.prefix,
+            region: endpoint.region,
+            permission,
+            send_empty_body: request.body.is_none(),
+        },
+    )
+    .await?;
+    if response.body.trim().is_empty() {
+        return Ok(Map::new());
+    }
+    read_json_object(&response, permission)
+}
+
+fn read_json_object(
+    response: &CloudHttpResponse,
+    permission: &str,
+) -> Result<Map<String, Value>, CloudError> {
+    parse_json_object(response).ok_or_else(|| {
+        CloudError::Api(CloudApiError {
+            status: response.status,
+            code: None,
+            description: format!(
+                "AWS answered {permission}, but not with JSON the agent can read{}.",
+                describe_other_format(response, "json")
+            ),
+            is_access_denied: false,
+        })
+    })
+}
+
+/// One signed call (`AwsClient.call`).
+struct AwsCall<'a> {
+    method: CloudHttpMethod,
+    host: &'a str,
+    path: &'a str,
+    query: &'a [(String, String)],
+    /// The format the answer is read in: what Accept asks for.
+    accept: &'a str,
+    headers: Vec<(String, String)>,
+    body: String,
+    signing_name: &'a str,
+    region: &'a str,
+    permission: &'a str,
+    send_empty_body: bool,
+}
+
+/// Sign, send, and turn an error answer into a [`CloudApiError`].
+async fn aws_call(
+    run: &CloudCommandRun,
+    caller: &AwsCaller<'_>,
+    call: AwsCall<'_>,
+) -> Result<CloudHttpResponse, CloudError> {
+    let mut headers = call.headers.clone();
+    headers.push(("Accept".to_string(), call.accept.to_string()));
+    let date = DateTime::<Utc>::from_timestamp_millis(run.runtime.now_ms()).unwrap_or_default();
+    let signed = sign_aws_request(&AwsSignInput {
+        method: call.method.as_str(),
+        path: call.path,
+        query: call.query,
+        host: call.host,
+        headers: &headers,
+        body: &call.body,
+        service: call.signing_name,
+        region: call.region,
+        date,
+        credentials: caller.credentials,
+    });
+    let url = format!(
+        "https://{}{}{}",
+        call.host,
+        call.path,
+        if signed.query_string.is_empty() {
+            String::new()
+        } else {
+            format!("?{}", signed.query_string)
+        }
+    );
+    let mut send_headers = signed.headers;
+    send_headers.push(("User-Agent".to_string(), run.runtime.user_agent.clone()));
+    let body =
+        if call.send_empty_body && call.body.is_empty() && call.method != CloudHttpMethod::Post {
+            None
+        } else {
+            Some(call.body)
+        };
+    let response = run
+        .send(CloudSend {
+            method: call.method,
+            url,
+            headers: send_headers,
+            body,
+        })
+        .await
+        .map_err(|error| {
+            CloudError::Transport(CloudTransportError::new(
+                error.kind,
+                format!(
+                    "{} at https://{}: {}",
+                    call.permission, call.host, error.message
+                ),
+            ))
+        })?;
+    if !(200..300).contains(&response.status) {
+        return Err(describe_error(&response, call.permission, caller).into());
+    }
+    Ok(response)
 }
 
 fn describe_error(

@@ -104,9 +104,10 @@ pub struct GroupResolutionCandidate {
     pub primary_entity_id: String,
     /// Computed fingerprint candidates and rekeys.
     pub fingerprints: OccurrenceFingerprints,
-    /// Optional stored-text-only fingerprints (e.g. from log scrubbing) that should be
-    /// tried first and recorded in `splitFromTelemetryExceptionId` if an un-scrubbed group
-    /// also exists.
+    /// The fingerprints of the text the scrub rules left alone (Node's
+    /// `fingerprintsOfStoredText`), among its candidates: an exception found under one while one
+    /// also exists under what it arrived as is recorded as split from it
+    /// (`splitFromTelemetryExceptionId`, #10618).
     pub stored_only_fingerprints: Vec<String>,
 }
 
@@ -326,16 +327,19 @@ pub enum GroupResolution {
     Unknown,
 }
 
-/// The fingerprints tried for a candidate, in order: those of the text the scrub rules left
-/// alone first, then its candidates.
+/// The fingerprints tried for a candidate, in order (Node's `fingerprintsToTry`): its
+/// candidates - for an exception found in a log those of the text the scrub rules left first,
+/// in their own places ([`crate::exception::compute_log_occurrence_fingerprints`]). A stored-text
+/// fingerprint its candidates lack is tried before them.
 fn fingerprints_to_try(candidate: &GroupResolutionCandidate) -> Vec<String> {
-    let mut tried: Vec<String> = Vec::with_capacity(
-        candidate.stored_only_fingerprints.len() + candidate.fingerprints.candidates.len(),
-    );
+    let candidates = &candidate.fingerprints.candidates;
+    let mut tried: Vec<String> =
+        Vec::with_capacity(candidate.stored_only_fingerprints.len() + candidates.len());
     for fingerprint in candidate
         .stored_only_fingerprints
         .iter()
-        .chain(&candidate.fingerprints.candidates)
+        .filter(|fingerprint| !candidates.contains(fingerprint))
+        .chain(candidates)
     {
         if !fingerprint.is_empty() && !tried.contains(fingerprint) {
             tried.push(fingerprint.clone());
@@ -533,8 +537,8 @@ pub async fn resolve_group_fingerprints_in_pg(
 }
 
 /// Which exception each occurrence belongs to (Node's `ExceptionUtil.resolveGroups`):
-/// - the first that exists under one of its fingerprints, tried in order
-///   (`[...stored_only_fingerprints, ...candidates]`), or where it moved
+/// - the first that exists under one of its fingerprints, tried in order (its candidates), or
+///   where it moved
 ///   (`formerFingerprintOfTelemetryExceptionId`, #10619);
 /// - none existing, a new one is made under its primary fingerprint (`v4` / `kv4`), which
 ///   exists for the occurrences after it at once - those of this batch, and those this process

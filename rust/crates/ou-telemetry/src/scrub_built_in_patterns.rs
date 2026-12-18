@@ -544,6 +544,26 @@ impl BuiltInFinder {
         utf16_ranges_to_bytes(text, &self.find_in_units(units.as_js(), hinted))
     }
 
+    /// Where the rule's own pattern alone matches in `text`, as byte ranges of it, as
+    /// `String.prototype.replace` finds them: a Phone Number or SSN rule as it read before
+    /// #11030, which hid its own pattern's matches alone (Node's `withOwnPhoneAndSsnPatterns`,
+    /// `scrubRegExpFromBuiltIn`). `None` for a type whose rule never read so.
+    pub fn find_own_pattern(self, text: &str) -> Option<Vec<(usize, usize)>> {
+        let pattern: &BuiltInPattern = match self {
+            Self::PhoneNumber => &PHONE_NUMBER_PATTERN,
+            Self::Ssn => &SSN_PATTERN,
+            _ => return None,
+        };
+        if text.is_empty() {
+            return Some(Vec::new());
+        }
+        let units = JsString::from(text);
+        Some(utf16_ranges_to_bytes(
+            text,
+            &own_matches(pattern, units.as_js()),
+        ))
+    }
+
     /// Where the type's detectors alone find a value in `text`, as byte ranges of it
     /// (`findDetectorRanges`): what a list's or a map's JSON text holds by its own words and its
     /// key's name (#11500), and what a number sent under a key that names nothing holds by its

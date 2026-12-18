@@ -28,6 +28,9 @@ use crate::otlp_codec::{
     format_ch_datetime, format_ch_datetime64, format_retention_date, ExceptionItemV3, LogItemV3,
     SpanItemV3,
 };
+use crate::pipelines::{
+    CompiledScrubRule, LogPipeline, LogPipelineService, LogScrubRuleService, ScrubSidecars,
+};
 use crate::stack_trace_parser::{
     clamp_str, detect_mobile_app_fault, looks_like_stack_trace, parse_log_error_header,
     parse_stack_trace_all_languages, serialize_parsed_frames, to_readable_metrickit_stack_trace,
@@ -952,6 +955,117 @@ pub fn compute_occurrence_fingerprints(
     }
 }
 
+/// What an exception found in a log is grouped by (Node's `getOccurrenceFingerprints` with
+/// `findsGroupsOfStoredText`): what it arrived as, as a span's is - and, since an exception found
+/// in a log was grouped by what the scrub rules left of it before #10434, by what they leave now
+/// and what they left before #11030 (`earlier`, Node's `storedByEarlierRules`), so an exception
+/// made under either is still found. Its candidates are tried in Node's order, the stored text's
+/// first, then what it arrived as; returned beside them, those of the stored text alone (Node's
+/// `fingerprintsOfStoredText`), whose exception a rule split from the arrived one's (#10618).
+pub fn compute_log_occurrence_fingerprints(
+    project_id: &str,
+    primary_entity_id: &str,
+    arrived: &ExceptionContent,
+    stored: &ExceptionContent,
+    earlier: Option<&ExceptionContent>,
+    encryption_secret: &str,
+) -> (OccurrenceFingerprints, Vec<String>) {
+    let mut fps = compute_occurrence_fingerprints(
+        project_id,
+        primary_entity_id,
+        arrived,
+        Some(stored),
+        encryption_secret,
+    );
+    if arrived == stored {
+        return (fps, Vec::new());
+    }
+    let of_arrived = fps.candidates.clone();
+    let stored_v1_text = grouping_text_v1(project_id, primary_entity_id, stored);
+    let stored_v2_text = grouping_text(project_id, primary_entity_id, &grouping_key_v2(stored));
+    let earlier_fingerprints = fingerprints_of_earlier_stored_text(
+        project_id,
+        primary_entity_id,
+        earlier,
+        &stored_v1_text,
+        &stored_v2_text,
+        &mut fps.rekeys,
+        encryption_secret,
+    );
+    // What a log was grouped by before #10434: the text the rules left. One of what it arrived
+    // as is tried in its own place.
+    let mut of_stored = vec![sha256_hex(&stored_v1_text), sha256_hex(&stored_v2_text)];
+    of_stored.extend(
+        earlier_fingerprints
+            .into_iter()
+            .filter(|fingerprint| !of_arrived.contains(fingerprint)),
+    );
+    let mut stored_only: Vec<String> = Vec::new();
+    for fingerprint in &of_stored {
+        if !of_arrived.contains(fingerprint) && !stored_only.contains(fingerprint) {
+            stored_only.push(fingerprint.clone());
+        }
+    }
+    let mut candidates: Vec<String> = Vec::with_capacity(of_stored.len() + of_arrived.len());
+    for fingerprint in of_stored.iter().chain(&of_arrived) {
+        if !candidates.contains(fingerprint) {
+            candidates.push(fingerprint.clone());
+        }
+    }
+    fps.candidates = candidates;
+    (fps, stored_only)
+}
+
+/// What a log's exception was found by before #11030 (Node's `fingerprintsOfEarlierStoredText`).
+/// #11030 widened what a Phone Number or SSN rule hides, so what the rules leave now need not be
+/// what they left then: an occurrence also tries the fingerprints of the text the rules left
+/// before (`earlier`), after those of what they leave now. Each hashes what the rules hide now -
+/// the number they hide since - unless the two texts differ only where the normalizer folds: an
+/// exception found under it is moved to the keyed fingerprint of the same text, as #10619 moves
+/// one (`rekeys`, filled here), and that keyed one is tried right after it. None when there is no
+/// earlier text, or it is what the rules leave now.
+fn fingerprints_of_earlier_stored_text(
+    project_id: &str,
+    primary_entity_id: &str,
+    earlier: Option<&ExceptionContent>,
+    stored_v1_text: &str,
+    stored_v2_text: &str,
+    rekeys: &mut HashMap<String, String>,
+    encryption_secret: &str,
+) -> Vec<String> {
+    let Some(earlier) = earlier else {
+        return Vec::new();
+    };
+    let v1_text = grouping_text_v1(project_id, primary_entity_id, earlier);
+    let v2_text = grouping_text(project_id, primary_entity_id, &grouping_key_v2(earlier));
+    let mut fingerprints: Vec<String> = Vec::new();
+    for (text, stored_text, first_grouping) in [
+        (v1_text, stored_v1_text, true),
+        (v2_text, stored_v2_text, false),
+    ] {
+        if text == stored_text {
+            continue;
+        }
+        let fingerprint = sha256_hex(&text);
+        if !fingerprints.contains(&fingerprint) {
+            fingerprints.push(fingerprint.clone());
+        }
+        if is_changed_only_where_folded(&text, stored_text) {
+            continue;
+        }
+        let keyed = if first_grouping {
+            keyed_fingerprint_v1(encryption_secret, project_id, &text)
+        } else {
+            keyed_fingerprint_of_text(encryption_secret, project_id, &text)
+        };
+        if !fingerprints.contains(&keyed) {
+            fingerprints.push(keyed.clone());
+        }
+        rekeys.entry(fingerprint).or_insert(keyed);
+    }
+    fingerprints
+}
+
 /// Resolution result when looking up an occurrence against known exception groups.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedExceptionGroup {
@@ -1185,7 +1299,9 @@ fn extract_from_raw_body(body: &str) -> Option<(ExceptionContent, String)> {
     Some((content, parsed_frames))
 }
 
-fn extract_log_content(log: &LogItemV3) -> Option<ExtractedLogContent> {
+/// The exception a log record holds, read with the severity the record arrived with (Node passes
+/// `data.severityNumber`, before the pipelines, for every reading of a record).
+fn extract_log_content(log: &LogItemV3, severity_number: i32) -> Option<ExtractedLogContent> {
     let fault = detect_mobile_app_fault(&log.attributes);
 
     // Path A: Explicit `exception.*` attributes (always runs regardless of severity or trace/span).
@@ -1273,7 +1389,7 @@ fn extract_log_content(log: &LogItemV3) -> Option<ExtractedLogContent> {
     }
 
     // Path B: Raw ERROR/FATAL log body stack-trace extraction (outside spans only).
-    let is_error_or_fatal = (17..=24).contains(&log.severity_number);
+    let is_error_or_fatal = (17..=24).contains(&severity_number);
     if !is_error_or_fatal {
         return None;
     }
@@ -1305,29 +1421,123 @@ pub struct LogExceptionContents {
     /// The record's severity before the pipelines, as its occurrence keeps it (Node's
     /// `severityText` handed to `collectExceptionFromLog`).
     severity_text: String,
+    /// What the scrub rules left of its exception before #11030, when that differs from what
+    /// they leave now (Node's `storedByEarlierRules`).
+    stored_by_earlier_rules: Option<ExceptionContent>,
 }
 
-/// Reads the exception a log record holds across all three Node paths:
+/// A log record as the ingest read it for the exception it may hold (Node's
+/// `collectExceptionFromLog`): as it arrived, before the scrub rules; as the rules left it,
+/// before the pipelines; and as stored, after both.
+#[derive(Debug, Clone, Copy)]
+pub struct LogRecordReadings<'a> {
+    /// The record as it arrived, before the scrub rules.
+    pub arrived: &'a LogItemV3,
+    /// Whether the scrub rules changed it: its body, or any of its attributes ([`scrub_changed_record`]).
+    pub scrub_changed: bool,
+    /// The record as stored, after the rules and the pipelines.
+    pub stored: &'a LogItemV3,
+    /// The project's log pipelines, which can name an exception's parts from other attributes.
+    pub pipelines: &'a [LogPipeline],
+    /// The project's scrub rules as they read before #11030, when they hold a Phone Number or SSN
+    /// rule ([`crate::pipelines::with_own_phone_and_ssn_patterns`]).
+    pub earlier_rules: Option<&'a [CompiledScrubRule]>,
+    /// The installation's secret, which a Hash rule's tokens are keyed with.
+    pub encryption_secret: &'a str,
+    /// When the record is read.
+    pub now: DateTime<Utc>,
+}
+
+/// Whether the scrub rules changed a record: its body, or any of its attributes (Node's
+/// `scrubChangedRecord`), `scrubbed` read before the pipelines.
+pub fn scrub_changed_record(arrived: &LogItemV3, scrubbed: &LogItemV3) -> bool {
+    arrived.body != scrubbed.body || arrived.attributes != scrubbed.attributes
+}
+
+/// The exception as the rules left it before #11030 (Node's `storedByEarlierRules`): since
+/// #11030 a Phone Number or SSN rule hides what Data Security finds - an international number, a
+/// Social Security number set apart by dots, one in another script's digits - beside its own
+/// pattern's matches. Before #10434 an exception found in a log was grouped by what the rules
+/// left of it, and it is still found by that: read here as the rules left it then, from the
+/// record as it arrived, through the same pipelines and the same way. Counted nowhere: only
+/// read. `None` when the project has no Phone Number or SSN rule, or the rules leave the
+/// exception as they do now (`stored`).
+fn stored_by_earlier_rules(
+    readings: &LogRecordReadings<'_>,
+    severity_number: i32,
+    stored: &ExceptionContent,
+) -> Option<ExceptionContent> {
+    let earlier_rules = readings.earlier_rules?;
+    // Its own copy, and no counts of what the rules hid.
+    let mut row = readings.arrived.clone();
+    let mut uncounted = ScrubSidecars::default();
+    LogScrubRuleService::scrub_log(
+        &mut row,
+        earlier_rules,
+        readings.encryption_secret,
+        readings.now,
+        &mut uncounted,
+    );
+    if !readings.pipelines.is_empty() {
+        LogPipelineService::process_log(&mut row, readings.pipelines);
+    }
+    let earlier = extract_log_content(&row, severity_number)?.content;
+    (earlier != *stored).then_some(earlier)
+}
+
+/// Reads the exception a log record holds, as Node's `collectExceptionFromLog` reads it: what is
+/// stored, from the record as stored (none found, none is made); and, for a record the scrub
+/// rules changed, what it arrived as - the record before the rules, through the same pipelines,
+/// read the same way, so it is what would be stored had no rule hidden anything (what it is
+/// grouped by, #10434) - and what the rules left of it before #11030 (not for a mobile app's
+/// fault, whose frames are named by its dSYMs). Every reading takes the severity the record
+/// arrived with. Across all three Node paths:
 /// 1. Explicit `exception.*` attributes (with ANR/Hang defaults and MetricKit JSON tree formatting)
 /// 2. Mobile crash / ANR / Hang body fallback
 /// 3. ERROR/FATAL raw log body stack trace (first 16 KiB, outside spans only)
+pub fn read_log_exception_contents(
+    readings: &LogRecordReadings<'_>,
+) -> Option<LogExceptionContents> {
+    let severity_number = readings.arrived.severity_number;
+    let stored = extract_log_content(readings.stored, severity_number)?;
+    let is_mobile_app_fault = detect_mobile_app_fault(&readings.stored.attributes).is_some();
+    let mut arrived = stored.clone();
+    let mut earlier = None;
+    if readings.scrub_changed {
+        if !is_mobile_app_fault {
+            earlier = stored_by_earlier_rules(readings, severity_number, &stored.content);
+        }
+        let mut arrived_row = readings.arrived.clone();
+        if !readings.pipelines.is_empty() {
+            LogPipelineService::process_log(&mut arrived_row, readings.pipelines);
+        }
+        if let Some(found) = extract_log_content(&arrived_row, severity_number) {
+            arrived = found;
+        }
+    }
+    Some(LogExceptionContents {
+        arrived,
+        stored,
+        is_mobile_app_fault,
+        severity_text: readings.arrived.severity_text.clone(),
+        stored_by_earlier_rules: earlier,
+    })
+}
+
+/// Reads the exception a log record holds ([`read_log_exception_contents`]) from the record as
+/// it arrived and as it is stored, for a reader with no pipelines between the two.
 pub fn extract_log_exception_contents(
     pre_scrub_log: &LogItemV3,
     post_scrub_log: &LogItemV3,
 ) -> Option<LogExceptionContents> {
-    let arrived_ext = extract_log_content(pre_scrub_log);
-    let stored_ext = extract_log_content(post_scrub_log);
-    let (arrived, stored) = match (arrived_ext, stored_ext) {
-        (Some(arrived), Some(stored)) => (arrived, stored),
-        (Some(arrived), None) => (arrived.clone(), arrived),
-        (None, Some(stored)) => (stored.clone(), stored),
-        (None, None) => return None,
-    };
-    Some(LogExceptionContents {
-        arrived,
-        stored,
-        is_mobile_app_fault: detect_mobile_app_fault(&post_scrub_log.attributes).is_some(),
-        severity_text: pre_scrub_log.severity_text.clone(),
+    read_log_exception_contents(&LogRecordReadings {
+        arrived: pre_scrub_log,
+        scrub_changed: scrub_changed_record(pre_scrub_log, post_scrub_log),
+        stored: post_scrub_log,
+        pipelines: &[],
+        earlier_rules: None,
+        encryption_secret: "",
+        now: Utc::now(),
     })
 }
 
@@ -1387,6 +1597,7 @@ pub async fn symbolicate_log_exception(
         stored: found,
         is_mobile_app_fault,
         severity_text,
+        stored_by_earlier_rules,
     } = contents;
     let stored = symbolicated(&source, project_id, found.clone()).await;
     let arrived = if arrived.content.stack_trace == found.content.stack_trace {
@@ -1406,6 +1617,7 @@ pub async fn symbolicate_log_exception(
         stored,
         is_mobile_app_fault,
         severity_text,
+        stored_by_earlier_rules,
     }
 }
 
@@ -1450,6 +1662,7 @@ pub fn finish_log_exception(
         arrived,
         stored,
         severity_text,
+        stored_by_earlier_rules,
         ..
     } = contents;
     let arrived = arrived.content;
@@ -1457,36 +1670,17 @@ pub fn finish_log_exception(
     let parsed_frames = stored.parsed_frames;
     let escaped = stored.escaped;
 
-    let fps = compute_occurrence_fingerprints(
+    // Grouped by the exception as it arrived, stored as the rules left it; found by what the
+    // rules left of it now and before #11030 too, as an exception found in a log was grouped
+    // before #10434 (Node's `getOccurrenceFingerprints`, `findsGroupsOfStoredText`).
+    let (fps, stored_only) = compute_log_occurrence_fingerprints(
         &post_scrub_log.project_id,
         &post_scrub_log.primary_entity_id,
         &arrived,
-        Some(&stored_content),
+        &stored_content,
+        stored_by_earlier_rules.as_ref(),
         encryption_secret,
     );
-
-    // If scrubbing modified the exception text, also compute stored-only fingerprints so
-    // `resolve_group_fingerprints_in_pg` can link legacy scrub-split groups.
-    let mut stored_only = Vec::new();
-    if arrived != stored_content {
-        let sto_fps = compute_occurrence_fingerprints(
-            &post_scrub_log.project_id,
-            &post_scrub_log.primary_entity_id,
-            &stored_content,
-            None,
-            encryption_secret,
-        );
-        for cand in [
-            &sto_fps.hashes.v1,
-            &sto_fps.hashes.v2,
-            &sto_fps.hashes.v3,
-            &sto_fps.hashes.v4,
-        ] {
-            if !fps.candidates.contains(cand) && !stored_only.contains(cand) {
-                stored_only.push(cand.clone());
-            }
-        }
-    }
 
     let attributes = log_exception_attributes(post_scrub_log, &severity_text, &stored_content);
     let attribute_keys: Vec<String> = attributes.keys().cloned().collect();

@@ -873,12 +873,19 @@ async fn overview_incidents_episodes_maintenances_and_incident_attachments_match
             .filter_map(|b| b["coveredSeconds"].as_f64())
             .sum();
         assert!(total_covered > 17_000.0, "expected ~5h coveredSeconds, got {total_covered}");
-        let has_paused = api_entry["buckets"]
+        // The hour an incident paused the monitor, summed over the days it falls on: in the
+        // first hour of a day it is split between that day's bucket and the day before's.
+        let paused_by_incident: f64 = api_entry["buckets"]
             .as_array()
             .ok_or("buckets")?
             .iter()
-            .any(|b| b["pausedBy"] == "Incident" && b["pausedSeconds"].as_f64().unwrap_or(0.0) > 3500.0);
-        assert!(has_paused, "expected pausedSeconds/pausedBy in uptimeDailyAggregate");
+            .filter(|b| b["pausedBy"] == "Incident")
+            .filter_map(|b| b["pausedSeconds"].as_f64())
+            .sum();
+        assert!(
+            paused_by_incident > 3500.0,
+            "expected ~1h pausedSeconds by Incident in uptimeDailyAggregate, got {paused_by_incident}"
+        );
         assert!(ov["monitorGroupUptimeDailyAggregate"]["monitorGroups"]
             .as_array()
             .is_some_and(|arr| !arr.is_empty()));
