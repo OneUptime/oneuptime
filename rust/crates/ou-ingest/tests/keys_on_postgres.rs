@@ -1393,6 +1393,77 @@ async fn add_connection(
     Ok(())
 }
 
+#[tokio::test]
+async fn a_cloud_streams_service_is_made_once_described_and_told_on_its_feed_as_node_made_it(
+) -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    add_connection(
+        &db.pool,
+        &db.project_id,
+        STREAM_CONNECTION,
+        "aws",
+        &json!({}),
+    )
+    .await?;
+    let clock = ManualClock::new();
+    let store = store_on(&db.pool, &clock, Setup::default());
+    let name = format!("c-{STREAM_CONNECTION}");
+
+    assert_eq!(
+        store.ensure_cloud_stream_service(STREAM_CONNECTION).await?,
+        Some(name.clone())
+    );
+    let (service_id, description): (String, Option<String>) = sqlx::query_as(
+        r#"SELECT s._id::text, s.description FROM "Service" s JOIN "CloudConnection" c ON c."serviceId" = s._id WHERE c._id = $1::uuid"#,
+    )
+    .bind(STREAM_CONNECTION)
+    .fetch_one(&db.pool)
+    .await?;
+    // Described as `CloudConnectionService.ensureTelemetryService` described it.
+    assert_eq!(
+        description,
+        Some(format!(
+            "The metrics the cloud connection \"{name}\" reads."
+        ))
+    );
+    // Its feed says how it came, as Node's `ServiceService` wrote it.
+    let feed = || async {
+        sqlx::query_as::<_, (String, String)>(
+            r#"SELECT "serviceFeedEventType", "feedInfoInMarkdown" FROM "ServiceFeed" WHERE "serviceId" = $1::uuid"#,
+        )
+        .bind(&service_id)
+        .fetch_all(&db.pool)
+        .await
+    };
+    let told = feed().await?;
+    let first = told
+        .first()
+        .map(|(kind, line)| (kind.as_str(), line.as_str()));
+    assert!(
+        told.len() == 1
+            && first.is_some_and(|(kind, line)| kind == "ServiceCreated"
+                && line.starts_with(&format!("🤖 [Service {name}]("))
+                && line.ends_with(&format!("/service/{service_id}) was created automatically by OneUptime the first time telemetry for it arrived."))),
+        "{told:?}"
+    );
+
+    // Found again: no second service, and no second line.
+    assert_eq!(
+        store.ensure_cloud_stream_service(STREAM_CONNECTION).await?,
+        Some(name)
+    );
+    let services: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Service" WHERE "projectId" = $1::uuid"#)
+            .bind(&db.project_id)
+            .fetch_one(&db.pool)
+            .await?;
+    assert_eq!(services, 1);
+    assert_eq!(feed().await?.len(), 1);
+    Ok(())
+}
+
 #[test]
 fn stream_keys_and_their_hashes_are_read_as_node_reads_them() {
     let secret = "ab".repeat(32);
