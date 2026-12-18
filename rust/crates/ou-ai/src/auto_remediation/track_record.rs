@@ -95,7 +95,7 @@ fn format_count(count: u64) -> String {
     let digits = count.to_string();
     let mut out = String::new();
     for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
             out.push(',');
         }
         out.push(digit);
@@ -269,7 +269,7 @@ pub fn build_runbook_track_record(fixes: &[EarlierRunbookFix]) -> Option<TrackRe
         return None;
     }
     let mut runs: Vec<&EarlierRunbookFix> = fixes.iter().collect();
-    runs.sort_by(|left, right| right.ran_at.cmp(&left.ran_at));
+    runs.sort_by_key(|fix| std::cmp::Reverse(fix.ran_at));
     let worked_count = runs
         .iter()
         .filter(|fix| fix.outcome == TrackRecordOutcome::Worked)
