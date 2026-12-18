@@ -42,6 +42,7 @@ use ou_config::EnvSource;
 use ou_crypto::{
     encrypt as encrypt_secret_value, generate_password_salt, hash_password, timing_safe_equal,
 };
+use ou_db_pg::enterprise_features::custom_channels_are_active;
 use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, Slug, SqlxPgExecutor, UserType};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_notifications::custom_channel::{
@@ -3122,9 +3123,8 @@ async fn admin_delete_notification_method(
 /// The server's custom channels that are on, for anybody signed in: what
 /// their notification methods and on-call rules may offer, by ID and name
 /// only (Node's `CustomNotificationChannelService.getChannelsThatAreOn`).
-/// Custom channels belong to the server, not to a project. Node lists none
-/// while its Enterprise license leaves the feature off, which no setting of
-/// this crate says.
+/// Custom channels belong to the server, not to a project. None while the
+/// Enterprise license leaves the feature off: nothing reaches a channel then.
 async fn custom_channel_available(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -3132,6 +3132,9 @@ async fn custom_channel_available(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_authenticated_user(&props)?;
+    if !custom_channels_are_active(state.enterprise_features.as_ref()) {
+        return Ok(Json(json!({ "channels": [] })));
+    }
     let mut channels: Vec<CustomNotificationChannelRecord> = state
         .store
         .list_custom_notification_channels()

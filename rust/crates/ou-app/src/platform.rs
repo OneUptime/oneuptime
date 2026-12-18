@@ -98,6 +98,11 @@ where
     .with_clickhouse(context.datastores.clickhouse.clone())
     .with_env(env.clone())
     .with_billing_enabled(crate::billing_enabled(env))
+    .with_enterprise_features(crate::licensing::server_features(
+        context.edition.is_enterprise(),
+        crate::billing_enabled(env),
+        context.database.licensing(),
+    ))
     .with_trial_gate(context.database.trial_gate());
     if let Some(valkey) = &context.datastores.cache {
         stores = stores.with_valkey(Arc::clone(valkey));
