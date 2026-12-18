@@ -259,6 +259,7 @@ impl DomainJobExecutor for DataSecurityExecutor {
                     service: &self.deps.service,
                     guard: &guard,
                     secrets: (self.deps.service.encryption_secret(), previous.as_deref()),
+                    trial_gate: self.deps.trial_gate.as_ref(),
                 };
                 Ok(
                     match scan_store(&scan, project_id, data_store_id)

@@ -21,6 +21,7 @@ use ou_db_ch::{
     apply_clickhouse_baseline, format_clickhouse_datetime, format_clickhouse_datetime64,
     ClickHouseBaseline, ClickHouseClient, ClickHouseConfig, ClusterTarget,
 };
+use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_incidents::hooks::{
     register_model_hooks as register_record_hooks, IncidentsHookDeps,
@@ -240,6 +241,21 @@ async fn seed_project(pool: &PgPool) -> TestResult<Uuid> {
 // TEST 1 (#14477): Live Data Security PII scan & Data Observability table health
 // ============================================================================
 
+/// OneUptime Cloud's gate for a project on a trial with no card on file: held back.
+#[derive(Debug)]
+struct NoCardOnFile;
+
+#[async_trait]
+impl TrialFeatureGate for NoCardOnFile {
+    fn holds_back(&self) -> bool {
+        true
+    }
+
+    async fn may_use(&self, _project_id: &str) -> Result<bool, ou_db_pg::DbError> {
+        Ok(false)
+    }
+}
+
 /// The scan's rows: its status, what it read and found, and why it stopped.
 async fn scans_of(pool: &PgPool, store_id: Uuid) -> TestResult<Vec<(String, Option<String>)>> {
     Ok(sqlx::query_as(
@@ -327,6 +343,7 @@ async fn wave3e_data_security_and_observability_live_pg_scan_and_guards() -> Tes
         service: &deps.service,
         guard: &server_guard,
         secrets: (TEST_SECRET, None),
+        trial_gate: &NothingHeldBack,
     };
     let allowing = ScanContext {
         guard: &ThisMachine,
@@ -416,6 +433,34 @@ async fn wave3e_data_security_and_observability_live_pg_scan_and_guards() -> Tes
             .first()
             .map(|scan| scan.0.clone()),
         Some("Skipped".to_string())
+    );
+
+    // On OneUptime Cloud a trial without a card is not scanned: the scan says how to get it,
+    // reads nothing, and the store waits for its next scan.
+    let unpaid = ScanContext {
+        trial_gate: &NoCardOnFile,
+        ..allowing
+    };
+    let scans_before = scans_of(&pool, live_store_id).await?.len();
+    let held = scan_store(&unpaid, project_id, live_store_id).await?;
+    let ScanOutcome::NotRead(why) = &held else {
+        return Err(format!("{held:?}").into());
+    };
+    assert!(why.contains("Add a payment method"), "{why}");
+    let scans = scans_of(&pool, live_store_id).await?;
+    assert_eq!(scans.len(), scans_before + 1);
+    assert_eq!(
+        scans.last(),
+        Some(&("Skipped".to_string(), Some(why.clone())))
+    );
+    let next_scan: Option<DateTime<Utc>> =
+        sqlx::query_scalar(r#"SELECT "nextContentScanAt" FROM "DataStore" WHERE "_id" = $1"#)
+            .bind(live_store_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        next_scan.is_some_and(|next| next > Utc::now()),
+        "{next_scan:?}"
     );
 
     // The schedule claims what is due - the store a person runs, not the probe's - and queues

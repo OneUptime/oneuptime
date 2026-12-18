@@ -10,6 +10,7 @@ use super::setup::{scan_setup, ScanSetup};
 use super::sql_server::read_sql_server_target;
 use crate::data_observability::collection::{database_connection_refusal, DatabaseHostGuard};
 use chrono::{DateTime, Duration, Utc};
+use ou_db_pg::trial_features::{TrialFeatureGate, TrialHeldBackFeature};
 use ou_db_pg::PgService;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
@@ -31,6 +32,8 @@ pub struct ScanContext<'a> {
     pub guard: &'a dyn DatabaseHostGuard,
     /// The key connection strings are kept encrypted with, and the one before it.
     pub secrets: (&'a str, Option<&'a str>),
+    /// What a trial without a card is held back from (`ou_db_pg::trial_features`).
+    pub trial_gate: &'a dyn TrialFeatureGate,
 }
 
 /// How a scan ended.
@@ -221,6 +224,21 @@ pub async fn scan_store(
     let setup = scan_setup(ctx.pool, project_id, ctx.secrets.0, scan.started_at)
         .await
         .map_err(failed)?;
+    // Scanning connects OneUptime's own workers to the store: held back from a trial without a
+    // card, for stores saved before that was asked too. The store waits for its next scan, as
+    // one whose scanning is off does.
+    if !ctx
+        .trial_gate
+        .may_use(&project_id.to_string())
+        .await
+        .map_err(|error| format!("Failed to read whether project {project_id} may scan: {error}"))?
+    {
+        let why = TrialHeldBackFeature::DataSecurityScans.held_back_message();
+        let now = Utc::now();
+        let next = now + Duration::hours(setup.interval_in_hours);
+        record_failed_scan(ctx.service, scan, SKIPPED, &why, Some(next), now).await;
+        return Ok(ScanOutcome::NotRead(why));
+    }
     let sampled = sample_store(ctx, &store, &setup).await;
     if !is_scannable().await.map_err(failed)? {
         return Ok(ScanOutcome::NotScanned);
