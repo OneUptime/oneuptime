@@ -663,10 +663,16 @@ async fn a_host_is_never_linked_to_a_cloud_on_a_guess() -> TestResult {
     // So that host is no rival of compute2.lab.example for the machine compute2 is.
     h.scrape(&[("host.name", "compute2.lab.example")], &HOST_CPU)
         .await?;
-    // Two hosts could be the machine compute3 is, so the hypervisor is neither of them.
+    // Two hosts could be the machine compute3 is, so the hypervisor is neither of them: one
+    // added by hand before the other reports.
+    sqlx::query(
+        r#"INSERT INTO "Host" ("projectId", "name", "slug", "hostIdentifier", "version")
+           VALUES ($1::uuid, 'compute3.lab.example', 'compute3-lab-example', 'compute3.lab.example', 1)"#,
+    )
+    .bind(&h.project_id)
+    .execute(&h.pool)
+    .await?;
     h.scrape(&[("host.name", "compute3")], &HOST_CPU).await?;
-    h.scrape(&[("host.name", "compute3.lab.example")], &HOST_CPU)
-        .await?;
     assert_eq!(
         h.rows(LINKED_HOSTS).await?,
         vec![
