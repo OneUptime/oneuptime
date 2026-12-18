@@ -487,6 +487,66 @@ impl CodeFixReadiness {
         ))
     }
 
+    /// [`Self::exception_readiness_and_repository`] for a fix in the repository a person picked
+    /// (`getAIFixReadinessAndRepository` with `codeRepositoryId`): nothing is resolved, and a
+    /// repository that is not the project's resolves to none.
+    pub async fn exception_readiness_in_repository(
+        &self,
+        project_id: Uuid,
+        picked: Uuid,
+    ) -> Result<(Readiness, Option<Uuid>), DbError> {
+        let llm = self.llm_provider_check(project_id).await?;
+        let names = sqlx::query(
+            r#"SELECT "organizationName", "repositoryName" FROM "CodeRepository"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(picked)
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        let (repository_check, repository) = match names {
+            Some(row) => {
+                let text = |column: &str| {
+                    row.try_get::<Option<String>, _>(column)
+                        .map(Option::unwrap_or_default)
+                        .map_err(failed)
+                };
+                let check = ReadinessCheck::new(
+                    "repositoryResolved",
+                    true,
+                    format!(
+                        "Repository resolved: {}/{}",
+                        text("organizationName")?,
+                        text("repositoryName")?
+                    ),
+                    "",
+                );
+                let facts = self.repository_runner_facts(project_id, picked).await?;
+                (check, facts.map(|facts| (picked, facts)))
+            }
+            None => (
+                ReadinessCheck::new(
+                    "repositoryResolved",
+                    false,
+                    "Repository resolved",
+                    NO_REPOSITORY_RESOLVED_DETAIL,
+                ),
+                None,
+            ),
+        };
+        let agent = self
+            .agent_check(project_id, repository.as_ref().map(|(_, facts)| facts))
+            .await?;
+        Ok((
+            Readiness {
+                checks: vec![llm, repository_check, agent],
+            },
+            repository.map(|(id, _)| id),
+        ))
+    }
+
     /// `CodeFixReadiness.getLlmProviderCheck`.
     async fn llm_provider_check(&self, project_id: Uuid) -> Result<ReadinessCheck, DbError> {
         let verdict = llm_provider_verdict(

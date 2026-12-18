@@ -801,18 +801,28 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "DATABASE_READ_REPLICA_HOST",
       type: SettingType.String,
+      description:
+        "A read replica of DATABASE_HOST the API reads from: counts, and the pages and records of timelines, feeds and logs, while the replica is at most a second behind and no write of the last 5 seconds could be missed. Writes, and every other read, go to DATABASE_HOST. Unset, everything goes to DATABASE_HOST. With CloudNativePG running more than one instance, the chart sets it.",
+      helm: "externalPostgres.readReplica.host",
     },
     {
       name: "DATABASE_READ_REPLICA_PASSWORD",
       type: SettingType.Secret,
+      description:
+        "The password of the user the reads go to DATABASE_READ_REPLICA_HOST as; unset, DATABASE_PASSWORD.",
     },
     {
       name: "DATABASE_READ_REPLICA_PORT",
-      type: SettingType.String,
+      type: SettingType.Integer,
+      description:
+        "The port of DATABASE_READ_REPLICA_HOST; unset, DATABASE_PORT.",
+      helm: "externalPostgres.readReplica.port",
     },
     {
       name: "DATABASE_READ_REPLICA_USERNAME",
       type: SettingType.String,
+      description:
+        "The user the reads go to DATABASE_READ_REPLICA_HOST as; unset, DATABASE_USERNAME.",
       isSecret: true,
     },
     {

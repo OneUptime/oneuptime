@@ -3,6 +3,7 @@
 //! Kubernetes AI Agent Ingress (`/kubernetes-ai-agent-ingest/*`), and
 //! Resource AI Agent Ingress (`/resource-ai-agent-ingest/*`).
 
+use crate::ai_output::{redact_ai_job_result, AiJobTextRedactor, ResourceCommand};
 use crate::engine::{
     EngineError, ManualStepAction, QueuedRunbookJob, ResolvedJobSecrets, Runbook, RunbookExecution,
     RunbookExecutionEngine, RunbookExecutionStatus, RunnerConnectionStatus, StartRunbookRequest,
@@ -579,6 +580,9 @@ pub struct RunbookServerState {
     /// What a Database Agent's Data Observability conversation is answered with (#11148):
     /// none answers that this server serves none.
     data_observability: RwLock<Option<Arc<dyn DatabaseAgentDataObservability>>>,
+    /// The redaction a model is shown text with (`ToolResultSerializer.redact`), the last pass
+    /// over an AI job's stored text (`crate::ai_output`): the server hands it over at start-up.
+    ai_job_text_redactor: RwLock<Option<AiJobTextRedactor>>,
 }
 
 /// What a Database Agent's Data Observability conversation is answered with (#11148, Node's
@@ -642,6 +646,7 @@ impl RunbookServerState {
             rate_limit_store: None,
             rate_limit_prefix: "runbook:".to_string(),
             data_observability: RwLock::new(None),
+            ai_job_text_redactor: RwLock::new(None),
         }
     }
 
@@ -670,6 +675,28 @@ impl RunbookServerState {
     /// What serves a Database Agent's Data Observability conversation, if anything does.
     fn data_observability_desk(&self) -> Option<Arc<dyn DatabaseAgentDataObservability>> {
         self.data_observability.read().clone()
+    }
+
+    /// Has every AI job's stored text also go through `redactor`, the redaction a model is shown
+    /// text with (Node's `ToolResultSerializer.redact`, in the AI crate).
+    pub fn set_ai_job_text_redactor(&self, redactor: AiJobTextRedactor) {
+        *self.ai_job_text_redactor.write() = Some(redactor);
+    }
+
+    /// Whether an AI job's stored text also goes through the redaction a model is shown text with.
+    pub fn redacts_ai_job_text_for_models(&self) -> bool {
+        self.ai_job_text_redactor.read().is_some()
+    }
+
+    /// `result` as an AI job's result is stored: its credentials masked (`crate::ai_output`).
+    fn redact_ai_job_result(
+        &self,
+        job: &RunnerJob,
+        resource_command: Option<&ResourceCommand>,
+        result: &mut RunnerJobResult,
+    ) {
+        let for_models = *self.ai_job_text_redactor.read();
+        redact_ai_job_result(job, resource_command, for_models, result);
     }
 
     /// Attaches a PostgreSQL [`PgRunbookStore`] for durable read-through / write-through persistence.
@@ -2806,12 +2833,16 @@ async fn job_heartbeat_response(
 }
 
 /// Takes the caller's result for a job it holds. Node answers every result
-/// `{ accepted }`: one for a job the caller does not hold is not taken.
+/// `{ accepted }`: one for a job the caller does not hold is not taken. The text is stored as
+/// Node's `RunnerJobService.submitResult` stores it: made storable, the secrets the job was handed
+/// and the key the result came with hidden, and an AI job's credentials masked - with the rules
+/// of the program a resource AI agent ran too, when `resource_agent_type` names the agent's type.
 async fn job_result_response(
     state: &RunbookServerState,
     job_id_str: &str,
     owner_id: Uuid,
     owner_key: &str,
+    resource_agent_type: Option<&str>,
     body: &Value,
 ) -> Response {
     let job_id = match parse_job_id(job_id_str) {
@@ -2825,7 +2856,8 @@ async fn job_result_response(
         match store.get_job(job_id).await {
             Ok(Some((job, assigned))) => {
                 if state.engine.get_job(job_id).is_none() {
-                    state.engine.upsert_job(job, assigned);
+                    // The row's origin and payload still say how its text is stored, below.
+                    state.engine.upsert_job(job.clone(), assigned);
                 }
                 let mut hidden: Vec<String> = state
                     .engine
@@ -2839,6 +2871,9 @@ async fn job_result_response(
                     .error_message
                     .as_deref()
                     .map(|m| redact_secret_values(&m.replace('\0', "\u{FFFD}"), &hidden));
+                let resource_command = resource_agent_type
+                    .and_then(|resource_type| ResourceCommand::of(resource_type, &job));
+                state.redact_ai_job_result(&job, resource_command.as_ref(), &mut result);
 
                 match store
                     .submit_job_result(job_id, owner_id, &result, now)
@@ -2905,6 +2940,24 @@ async fn job_result_response(
         }
     }
 
+    if let Some(job) = state.engine.get_job(job_id) {
+        // In Node's order: the secrets hidden first (the engine hides them again as it takes the
+        // result), then an AI job's credentials masked.
+        let hidden: Vec<String> = job
+            .resolved_secret_values
+            .iter()
+            .cloned()
+            .chain(std::iter::once(owner_key.to_string()))
+            .collect();
+        result.output = redact_secret_values(&result.output.replace('\0', "\u{FFFD}"), &hidden);
+        result.error_message = result
+            .error_message
+            .as_deref()
+            .map(|m| redact_secret_values(&m.replace('\0', "\u{FFFD}"), &hidden));
+        let resource_command =
+            resource_agent_type.and_then(|resource_type| ResourceCommand::of(resource_type, &job));
+        state.redact_ai_job_result(&job, resource_command.as_ref(), &mut result);
+    }
     let accepted = state
         .engine
         .submit_job_result(job_id, owner_id, Some(owner_key), result, now)
@@ -3183,12 +3236,14 @@ async fn fail_claimed_job(
     message: String,
     now: DateTime<Utc>,
 ) {
-    let result = RunnerJobResult {
+    let mut result = RunnerJobResult {
         success: false,
         output: String::new(),
         exit_code: None,
         error_message: Some(message),
     };
+    // Stored as every AI job's text is, though the server wrote it (Node's submitResult).
+    state.redact_ai_job_result(job, None, &mut result);
     if let Some(ref store) = state.pg_store {
         match store
             .submit_job_result(job.job_id, owner_id, &result, now)
@@ -3679,7 +3734,7 @@ async fn handle_runner_job_result(
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    job_result_response(&state, &job_id_str, runner.id, &runner.key, &body).await
+    job_result_response(&state, &job_id_str, runner.id, &runner.key, None, &body).await
 }
 
 async fn handle_runner_disconnect(
@@ -4506,7 +4561,7 @@ async fn handle_k8s_ai_job_result(
         Ok(a) => a,
         Err(r) => return r,
     };
-    job_result_response(&state, &job_id_str, agent.id, &agent_key, &body).await
+    job_result_response(&state, &job_id_str, agent.id, &agent_key, None, &body).await
 }
 
 async fn handle_k8s_ai_disconnect(
@@ -5126,7 +5181,17 @@ async fn handle_resource_ai_job_result(
         Ok(a) => a,
         Err(r) => return r,
     };
-    job_result_response(&state, &job_id_str, agent.id, &agent_key, &body).await
+    // The program it ran is read with its own rules too, whatever the agent did (Node's
+    // getResourceCommandOf).
+    job_result_response(
+        &state,
+        &job_id_str,
+        agent.id,
+        &agent_key,
+        Some(&agent.resource_type),
+        &body,
+    )
+    .await
 }
 
 async fn handle_resource_ai_disconnect(

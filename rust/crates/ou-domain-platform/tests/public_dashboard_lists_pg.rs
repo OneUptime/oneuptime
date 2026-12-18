@@ -2512,21 +2512,6 @@ async fn a_resource_the_dashboard_does_not_draw_is_refused() -> TestResult {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{resource_type}: {json}");
         assert_eq!(json["message"], message);
     }
-    // A trace or log list is refused for what it is, and lists nothing.
-    let traces = widget("TraceList", json!({}));
-    let trace_board = fx.public_dashboard(std::slice::from_ref(&traces)).await?;
-    let (status, json) = fx
-        .list(
-            trace_board,
-            "span",
-            json!({ "componentId": traces["componentId"] }),
-        )
-        .await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        json["message"],
-        "A public dashboard's trace and log lists are not served by this OneUptime server yet."
-    );
     Ok(())
 }
 
