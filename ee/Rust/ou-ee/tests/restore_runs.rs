@@ -480,14 +480,7 @@ async fn a_restore_that_fails_puts_back_what_it_changed() -> TestResult {
         "{}",
         run.error()
     );
-    for database in databases_beside(&pool).await? {
-        sqlx::raw_sql(AssertSqlSafe(format!(
-            "DROP DATABASE \"{database}\" WITH (FORCE)"
-        )))
-        .execute(&pool)
-        .await?;
-    }
-    Ok(())
+    drop_kept(&pool).await
 }
 
 /// Drops the databases a restore kept beside the live one.

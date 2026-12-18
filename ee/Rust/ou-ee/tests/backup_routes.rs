@@ -637,7 +637,8 @@ async fn a_run_is_cancelled_until_it_replaces_the_live_data() -> TestResult {
         for _ in 0..500 {
             is_waiting = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-                                WHERE wait_event_type = 'Lock' AND query LIKE $1)",
+                                WHERE datname = current_database()
+                                  AND wait_event_type = 'Lock' AND query LIKE $1)",
             )
             .bind("%SET status = 'cancelled'%")
             .fetch_one(&watcher)
