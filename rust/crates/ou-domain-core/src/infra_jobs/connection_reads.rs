@@ -7,8 +7,16 @@
 //! writes truthful `lastPulledAt` / `lastSuccessfulPullAt` / `lastError` / `lastPullResult`
 //! outcomes — never falsely showing a connection as "Working".
 
+use crate::cloud_costs::accounts::{
+    keep_accounts, load_account_rows, refresh_account_summary, Finder,
+};
 use crate::cloud_costs::lane::{run_costs, CostLane};
+use crate::cloud_costs::records::ReadBudget;
 use crate::cloud_parity::normalize_cloud_provider;
+use crate::cloud_reads::aws_read::{
+    read_account, AwsReadAsk, CloudReadResult, CLOUD_READ_MAX_DURATION, CLOUD_READ_MAX_REQUESTS,
+};
+use crate::cloud_reads::resource_sync::{self, load_held, resource_budget_warning, SyncResult};
 use crate::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
 use crate::cloud_savings::clouds::Clouds;
 use crate::device_management::check_ins::{record_connection_reads, ReadConnection, ReadWent};
@@ -30,6 +38,7 @@ use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, SubsecRound, U
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_telemetry::cloud_connection_service::ensure_cloud_connection_service;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::finding_alerts::server_url;
@@ -37,8 +46,9 @@ use ou_workers::executors::support::failed;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::time::Instant;
 use uuid::Uuid;
 
 const VALID_INTERVALS_MINUTES: &[i64] = &[5, 10, 15, 30, 60];
@@ -203,12 +213,13 @@ pub async fn enqueue_due_connection_reads(
     Ok(queued)
 }
 
-/// What a cloud connection's read reads its accounts' costs with (Node's `runCosts` lane of
-/// `CloudConnectionPullRunner`): the stores the costs are kept in, the clouds' clients - or
-/// why there are none - and this server's address, for a new account's link.
+/// What a cloud connection's read reads with (Node's `CloudConnectionPullRunner` and its
+/// `runCosts` lane): the stores its resources and costs are kept in and the metrics ingest
+/// its metrics are handed to (`deps.telemetry_importer`), the clouds' clients - or why there
+/// are none - and this server's address, for a new account's link.
 #[derive(Debug, Clone)]
-pub struct CostReading {
-    /// The stores, and the budgets checked once the costs are kept.
+pub struct CloudReading {
+    /// The stores, the metrics ingest, and the budgets checked once the costs are kept.
     pub deps: ExecutorDeps,
     /// The clouds' clients, or why they could not be made.
     pub clouds: Result<Clouds, String>,
@@ -216,7 +227,7 @@ pub struct CostReading {
     pub base_url: String,
 }
 
-impl CostReading {
+impl CloudReading {
     /// The real clouds, as this server reaches them.
     pub fn of(deps: &ExecutorDeps) -> Self {
         Self {
@@ -269,11 +280,22 @@ enum CostsOutcome {
     Refused(CloudError),
 }
 
-/// The connection's costs lane (`CloudConnectionLanes.runCosts`), once its sign-in passed.
+/// The read state a connection keeps between reads (`pullState`).
+fn pull_state_of(row: &sqlx::postgres::PgRow) -> Map<String, Value> {
+    row.try_get::<Option<Value>, _>("pullState")
+        .ok()
+        .flatten()
+        .and_then(|state| state.as_object().cloned())
+        .unwrap_or_default()
+}
+
+/// The connection's costs lane (`CloudConnectionLanes.runCosts`), once its sign-in passed,
+/// carrying on from `state`.
 #[allow(clippy::too_many_arguments)]
 async fn read_costs(
-    costs: &CostReading,
+    costs: &CloudReading,
     row: &sqlx::postgres::PgRow,
+    mut state: Map<String, Value>,
     connection_id: Uuid,
     project_id: Uuid,
     provider: &str,
@@ -283,12 +305,6 @@ async fn read_costs(
     interval_min: i64,
     now: DateTime<Utc>,
 ) -> CostsOutcome {
-    let mut state: Map<String, Value> = row
-        .try_get::<Option<Value>, _>("pullState")
-        .ok()
-        .flatten()
-        .and_then(|state| state.as_object().cloned())
-        .unwrap_or_default();
     let clouds = match &costs.clouds {
         Ok(clouds) => clouds,
         Err(error) => {
@@ -355,7 +371,7 @@ pub async fn read_single_cloud_connection(
     connection_id: Uuid,
     encryption_secret: &str,
     probe_override_url: Option<&str>,
-    costs: Option<&CostReading>,
+    costs: Option<&CloudReading>,
     now: DateTime<Utc>,
 ) -> Result<bool, sqlx::Error> {
     let row = sqlx::query(
@@ -380,6 +396,29 @@ pub async fn read_single_cloud_connection(
     let config: Option<Value> = row.try_get("config").unwrap_or(None);
     let previous: Option<Value> = row.try_get("lastPullResult").unwrap_or(None);
     let interval_min = configured_read_interval_minutes(&provider, config.as_ref(), 10);
+
+    // An AWS account's resources and metrics are read from CloudWatch, and handed to the
+    // metrics ingest, as Node's read did (#14927).
+    if let Some(reading) = costs {
+        if let (Some("aws"), Ok(clouds), Some(importer)) = (
+            normalize_cloud_provider(&provider),
+            &reading.clouds,
+            reading.deps.telemetry_importer.as_ref(),
+        ) {
+            let connection = CloudReadConnection {
+                row: &row,
+                connection_id,
+                project_id,
+                provider: &provider,
+                config: config.as_ref(),
+                previous: previous.as_ref(),
+                interval_min,
+                encryption_secret,
+            };
+            read_aws_connection(pool, reading, clouds, importer.as_ref(), connection, now).await?;
+            return Ok(true);
+        }
+    }
 
     let mut client = LiveCloudConnectionClient::new(pool.clone())
         .with_encryption_secrets(encryption_secret, None);
@@ -440,6 +479,7 @@ pub async fn read_single_cloud_connection(
         match read_costs(
             costs,
             &row,
+            pull_state_of(&row),
             connection_id,
             project_id,
             &provider,
@@ -544,6 +584,400 @@ pub async fn read_single_cloud_connection(
         .await?;
     }
     Ok(true)
+}
+
+/// A connection as its read began.
+#[derive(Clone, Copy)]
+struct CloudReadConnection<'a> {
+    row: &'a sqlx::postgres::PgRow,
+    connection_id: Uuid,
+    project_id: Uuid,
+    provider: &'a str,
+    config: Option<&'a Value>,
+    previous: Option<&'a Value>,
+    interval_min: i64,
+    encryption_secret: &'a str,
+}
+
+/// What a project whose plan has no telemetry, or a server that ingests none, is told
+/// (`CloudConnectionPullRunner.run`).
+pub const READ_NOT_IN_PLAN_MESSAGE: &str =
+    "Cloud connections are not part of this project's plan, or telemetry ingestion is turned off.";
+
+/// What a read says when it found more resources than one read adds.
+pub const MORE_RESOURCES_WARNING: &str =
+    "More resources were found than one read adds: the next read adds the rest.";
+
+/// A read with resources left to add carries on this soon (`CONTINUE_AFTER_MS`).
+const CONTINUE_AFTER_MINUTES: i64 = 1;
+/// A plan or installation without telemetry is asked again this much later.
+const RETRY_AFTER_PLAN_HOURS: i64 = 24;
+
+/// Whether the project may have telemetry read for it (`LlmConnectionPullRunner.isTelemetryAllowed`):
+/// not while the server ingests none (`DISABLE_TELEMETRY_INGESTION`), nor for a project of a
+/// reseller whose plans have no telemetry features.
+async fn telemetry_allowed(pool: &PgPool, deps: &ExecutorDeps, project_id: Uuid) -> bool {
+    let disabled = deps
+        .env
+        .get_non_empty("DISABLE_TELEMETRY_INGESTION")
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"));
+    if disabled {
+        return false;
+    }
+    let row = sqlx::query(
+        r#"SELECT p."resellerId" IS NOT NULL AS "hasReseller",
+                  COALESCE(r."enableTelemetryFeatures", FALSE) AS "telemetryFeatures"
+           FROM "Project" p
+           LEFT JOIN "Reseller" r ON r."_id" = p."resellerId" AND r."deletedAt" IS NULL
+           WHERE p."_id" = $1 AND p."deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await;
+    match row {
+        Ok(Some(row)) => {
+            !row.try_get::<bool, _>("hasReseller").unwrap_or(false)
+                || row.try_get::<bool, _>("telemetryFeatures").unwrap_or(false)
+        }
+        Ok(None) => false,
+        Err(error) => {
+            tracing::error!("Cloud connection read: the project's plan could not be read: {error}");
+            false
+        }
+    }
+}
+
+/// When a connection that just read is read next (`CloudConnectionPullRunner.nextPullAt`): a
+/// read that stopped part way carries on within a minute; one that failed waits at least 15
+/// minutes, an hour after a refused credential.
+fn next_pull_at(
+    now: DateTime<Utc>,
+    interval_min: i64,
+    status: &str,
+    failure_kind: Option<&str>,
+) -> DateTime<Utc> {
+    let minutes = match status {
+        "partial" => CONTINUE_AFTER_MINUTES,
+        "success" => interval_min.max(1),
+        _ => match failure_kind {
+            Some("authentication") | Some("permission") => 60,
+            _ => interval_min.max(15),
+        },
+    };
+    now + ChronoDuration::minutes(minutes)
+}
+
+/// A failure of the read's own stores, as a read's failure says it.
+fn store_failure(what: &str, error: impl std::fmt::Display) -> CloudError {
+    let mut failure = CloudError::settings(format!("{what}: {error}"));
+    failure.kind = FailureKind::Other;
+    failure
+}
+
+/// What the read found and the connection holds after it.
+struct AwsRead {
+    read: CloudReadResult,
+    synced: SyncResult,
+}
+
+/// The read itself: the connection's service, its resources, the account's metrics, the
+/// resources kept, and the metrics handed to the ingest. A refused credential, or metrics the
+/// ingest would not take, fail it - the read state is then kept as it was, so the next read
+/// reads the same window again.
+async fn run_aws_read(
+    pool: &PgPool,
+    clouds: &Clouds,
+    importer: &dyn ou_workers::TelemetryImporter,
+    connection: CloudReadConnection<'_>,
+    settings: &ConnectionSettings,
+    now: DateTime<Utc>,
+) -> Result<AwsRead, CloudError> {
+    let connection_key = connection.connection_id.to_string();
+    let service_name = ensure_cloud_connection_service(pool, &connection_key)
+        .await
+        .map_err(|error| {
+            store_failure(
+                "The connection's telemetry service could not be kept",
+                error,
+            )
+        })?
+        .unwrap_or_default();
+    let linked = load_held(pool, connection.project_id, connection.connection_id)
+        .await
+        .map_err(|error| store_failure("The connection's resources could not be read", error))?;
+    let budget = ReadBudget::new(CLOUD_READ_MAX_REQUESTS, CLOUD_READ_MAX_DURATION);
+    let state = pull_state_of(connection.row);
+    let read = read_account(AwsReadAsk {
+        clouds,
+        settings,
+        state: &state,
+        service_name: &service_name,
+        connection_id: &connection_key,
+        now,
+        budget: &budget,
+    })
+    .await?;
+    // The resources first, so their metrics land on rows with the cloud's names.
+    let synced = resource_sync::sync(
+        pool,
+        connection.project_id,
+        connection.connection_id,
+        &linked,
+        &read.resources,
+        &read.reported,
+        &read.completely_listed_accounts,
+    )
+    .await
+    .map_err(|error| store_failure("The connection's resources could not be kept", error))?;
+    for payload in &read.payloads {
+        importer
+            .import_metrics(connection.project_id, &connection_key, payload)
+            .await
+            .map_err(|error| store_failure("The metrics could not be written", error))?;
+    }
+    Ok(AwsRead { read, synced })
+}
+
+/// Reads one AWS connection (Node's `CloudConnectionPullRunner.run`): the account's resources
+/// and key metrics from CloudWatch, kept and handed to the metrics ingest, then its costs,
+/// and records the outcome - when it read, what it found, the error, where it got to and when
+/// it reads next.
+async fn read_aws_connection(
+    pool: &PgPool,
+    reading: &CloudReading,
+    clouds: &Clouds,
+    importer: &dyn ou_workers::TelemetryImporter,
+    connection: CloudReadConnection<'_>,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    let started = Instant::now();
+    if !telemetry_allowed(pool, &reading.deps, connection.project_id).await {
+        sqlx::query(
+            r#"UPDATE "CloudConnection"
+               SET "lastPulledAt" = $2, "lastError" = $3, "nextPullAt" = $4, "updatedAt" = $2
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(connection.connection_id)
+        .bind(now)
+        .bind(READ_NOT_IN_PLAN_MESSAGE)
+        .bind(now + ChronoDuration::hours(RETRY_AFTER_PLAN_HOURS))
+        .execute(pool)
+        .await?;
+        return Ok(());
+    }
+    let secrets_text: Option<String> = connection.row.try_get("secretsText").unwrap_or(None);
+    let previous_secret = reading.deps.env.previous_encryption_secret();
+    let outcome = match ConnectionSettings::from_row(
+        connection.project_id,
+        connection.connection_id,
+        connection.provider,
+        connection.config,
+        secrets_text.as_deref().unwrap_or(""),
+        connection.encryption_secret,
+        previous_secret.as_deref(),
+    ) {
+        Ok(settings) => run_aws_read(pool, clouds, importer, connection, &settings, now).await,
+        Err(error) => Err(error),
+    };
+    let AwsRead { read, synced } = match outcome {
+        Ok(read) => read,
+        Err(error) => {
+            let kind = failure_kind_word(error.kind);
+            record_failed_read(pool, connection, &error.message, kind, started, now).await?;
+            return Ok(());
+        }
+    };
+
+    keep_read_accounts(pool, reading, connection, &read, &synced, now).await;
+
+    let mut warnings = read.warnings.clone();
+    if synced.has_more {
+        warnings.push(MORE_RESOURCES_WARNING.to_string());
+    }
+    if synced.budget_reached {
+        warnings.push(resource_budget_warning());
+    }
+
+    // What the accounts cost, on its own slower beat, once the accounts are known.
+    let costs = read_costs(
+        reading,
+        connection.row,
+        read.next_state.clone(),
+        connection.connection_id,
+        connection.project_id,
+        connection.provider,
+        connection.config,
+        connection.encryption_secret,
+        &read.accounts,
+        connection.interval_min,
+        now,
+    )
+    .await;
+    let state = match costs {
+        CostsOutcome::Read {
+            warnings: lane_warnings,
+            state,
+        } => {
+            warnings.extend(lane_warnings);
+            state
+        }
+        CostsOutcome::Refused(error) => {
+            let kind = failure_kind_word(error.kind);
+            record_failed_read(pool, connection, &error.message, kind, started, now).await?;
+            return Ok(());
+        }
+    };
+
+    let status = if read.complete && !synced.has_more {
+        "success"
+    } else {
+        "partial"
+    };
+    warnings.truncate(SUMMARY_WARNINGS);
+    let summary = json!({
+        "status": status,
+        "accounts": read.accounts,
+        "resourceCount": synced.resource_count,
+        "resourceTypes": synced.resource_types_json(),
+        "regions": synced.regions_json(),
+        "newResources": synced.new_resources,
+        "archivedResources": synced.archived_resources,
+        "pointsWritten": read.points_written,
+        "changesRecorded": 0,
+        "requestCount": read.request_count,
+        "warnings": warnings,
+        "durationMs": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "finishedAt": iso(Utc::now()),
+    });
+    sqlx::query(
+        r#"UPDATE "CloudConnection"
+           SET "lastPulledAt" = $2,
+               "lastSuccessfulPullAt" = $2,
+               "lastError" = NULL,
+               "lastPullResult" = $3,
+               "nextPullAt" = $4,
+               "pullState" = $5,
+               "updatedAt" = $2
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(connection.connection_id)
+    .bind(now)
+    .bind(summary)
+    .bind(next_pull_at(now, connection.interval_min, status, None))
+    .bind(Value::Object(state))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The connection's accounts, kept on every read (`CloudConnectionLanes.keepAccounts`): one row
+/// for each account the read reached, and each one's resources counted again when the read
+/// added or archived any. Never fails the read: what cannot be kept is logged.
+async fn keep_read_accounts(
+    pool: &PgPool,
+    reading: &CloudReading,
+    connection: CloudReadConnection<'_>,
+    read: &CloudReadResult,
+    synced: &SyncResult,
+    now: DateTime<Utc>,
+) {
+    let name: String = connection
+        .row
+        .try_get::<Option<String>, _>("name")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let finder = Finder {
+        project_id: connection.project_id,
+        connection_id: connection.connection_id,
+        connection_name: &name,
+        provider: "aws",
+        base_url: &reading.base_url,
+    };
+    let kept = keep_accounts(pool, &finder, &read.accounts, &BTreeMap::new(), now).await;
+    if synced.new_resources == 0 && synced.archived_resources == 0 {
+        return;
+    }
+    let rows = match load_account_rows(pool, connection.project_id, "aws").await {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::error!(
+                "Cloud connection {}: its accounts could not be read: {error}",
+                connection.connection_id
+            );
+            return;
+        }
+    };
+    for account_id in &kept {
+        let Some(row) = rows.get(&account_id.to_lowercase()) else {
+            continue;
+        };
+        if let Err(error) =
+            refresh_account_summary(pool, connection.project_id, "aws", row.id, &row.account_id)
+                .await
+        {
+            tracing::error!(
+                "Cloud connection {}: account {account_id}'s resources could not be counted: {error}",
+                connection.connection_id
+            );
+        }
+    }
+}
+
+/// A read that failed: what the connection held before stays on its list, the status says it
+/// failed, and its read state is left as it was.
+async fn record_failed_read(
+    pool: &PgPool,
+    connection: CloudReadConnection<'_>,
+    message: &str,
+    failure_kind: &str,
+    started: Instant,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    let held = |key: &str| {
+        connection
+            .previous
+            .and_then(|summary| summary.get(key))
+            .cloned()
+    };
+    let summary = json!({
+        "status": "failed",
+        "accounts": held("accounts").filter(Value::is_array).unwrap_or_else(|| json!([])),
+        "resourceCount": held("resourceCount").filter(Value::is_u64).unwrap_or_else(|| json!(0)),
+        "resourceTypes": held("resourceTypes").filter(Value::is_array).unwrap_or_else(|| json!([])),
+        "regions": held("regions").filter(Value::is_array).unwrap_or_else(|| json!([])),
+        "newResources": 0,
+        "archivedResources": 0,
+        "pointsWritten": 0,
+        "changesRecorded": 0,
+        "requestCount": 0,
+        "warnings": [],
+        "failureKind": failure_kind,
+        "durationMs": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "finishedAt": iso(Utc::now()),
+    });
+    sqlx::query(
+        r#"UPDATE "CloudConnection"
+           SET "lastPulledAt" = $2,
+               "lastError" = $3,
+               "lastPullResult" = $4,
+               "nextPullAt" = $5,
+               "updatedAt" = $2
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(connection.connection_id)
+    .bind(now)
+    .bind(message)
+    .bind(summary)
+    .bind(next_pull_at(
+        now,
+        connection.interval_min,
+        "failed",
+        Some(failure_kind),
+    ))
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// Claims the device management connections whose read is due and queues their jobs, and
@@ -733,8 +1167,8 @@ fn payload_connection_id(payload: &Value, alt_key: &str) -> Option<Uuid> {
 #[derive(Debug)]
 struct ConnectionReadsExecutor {
     deps: ExecutorDeps,
-    /// What a cloud connection's read reads its accounts' costs with.
-    costs: CostReading,
+    /// What a cloud connection's read reads with.
+    costs: CloudReading,
 }
 
 #[async_trait]
@@ -924,7 +1358,7 @@ impl DomainJobExecutor for ConnectionReadsExecutor {
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     let exec: Arc<dyn DomainJobExecutor> = Arc::new(ConnectionReadsExecutor {
         deps: deps.clone(),
-        costs: CostReading::of(deps),
+        costs: CloudReading::of(deps),
     });
     for job_name in [
         CLOUD_READ_DUE_JOB,
