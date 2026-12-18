@@ -481,13 +481,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Wrote a new monitor's first status in its feed in Node's words, and posted it in the Slack, Microsoft Teams, Mattermost and Matrix channels its notification rules open, right after its \"Monitor Created\" message.",
     },
     NotPortedHook {
-        table: "OnCallDutyPolicy",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14853,
-        missing: "Said in Node's words, and posted in the Slack, Microsoft Teams, Mattermost and Matrix channels its rules opened, who was added to or removed from its escalation rules.",
-    },
-    NotPortedHook {
         table: "OpenStackCloud",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
