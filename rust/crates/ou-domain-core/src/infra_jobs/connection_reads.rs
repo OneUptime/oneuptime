@@ -341,10 +341,6 @@ async fn read_costs(
         .ok()
         .flatten()
         .unwrap_or_default();
-    // The accounts the read reached, as Node's read kept them for its lanes.
-    if !accounts.is_empty() {
-        state.insert("accounts".to_string(), json!(accounts));
-    }
     let lane = CostLane {
         deps: &costs.deps,
         clouds,
@@ -481,10 +477,16 @@ pub async fn read_single_cloud_connection(
     };
     let mut state: Option<Map<String, Value>> = None;
     if let (Some(costs), "pass" | "warn") = (costs, status.as_str()) {
+        // The accounts the sign-in reached, as Node's read kept them for its lanes. A read of
+        // resources keeps its own (an organization's: every account of it).
+        let mut read_state = pull_state_of(&row);
+        if !accounts.is_empty() {
+            read_state.insert("accounts".to_string(), json!(accounts));
+        }
         match read_costs(
             costs,
             &row,
-            pull_state_of(&row),
+            read_state,
             connection_id,
             project_id,
             &provider,

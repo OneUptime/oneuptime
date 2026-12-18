@@ -47,7 +47,9 @@ const INSTANCE: &str = "i-0222222222222222a";
 struct FakeAws {
     /// The external id the roles trust.
     external_id: String,
-    /// Every role asked for, in order, the refused ones too.
+    /// Every role signed in to with the project's external id, in order, the refused ones
+    /// too. The sign-in's own check of a role first - with an external id no project has - is
+    /// left out, and a session is kept for its role (`assume_role`).
     attempted: Mutex<Vec<String>>,
     /// The roles assumed.
     assumed: Mutex<Vec<String>>,
@@ -97,9 +99,12 @@ async fn handle(
         match fields.get("Action").map(String::as_str) {
             Some("AssumeRole") => {
                 let role = fields.get("RoleArn").cloned().unwrap_or_default();
-                fake.attempted.lock().push(role.clone());
+                let trusted = fields.get("ExternalId") == Some(&fake.external_id);
+                if trusted {
+                    fake.attempted.lock().push(role.clone());
+                }
                 let account = role.split(':').nth(4).unwrap_or_default().to_string();
-                if fields.get("ExternalId") != Some(&fake.external_id) || account == NOT_YET {
+                if !trusted || account == NOT_YET {
                     return xml(
                         StatusCode::FORBIDDEN,
                         "<ErrorResponse><Error><Type>Sender</Type><Code>AccessDenied</Code><Message>User is not authorized to perform: sts:AssumeRole</Message></Error></ErrorResponse>".to_string(),
@@ -345,17 +350,13 @@ async fn an_organizations_accounts_are_each_read_through_their_own_role() -> Tes
     let (last_error, summary, state) = read_back(&pool, connection_id).await?;
     assert_eq!(last_error, None, "{summary}");
 
-    // Listed once from the management account, then each active account through its own
-    // role, as listed (none was read before); the suspended one is not listed.
+    // Listed once from the management account - whose own read takes the session the
+    // listing signed in with - then each active account through its own role, as listed
+    // (none was read before); the suspended one is not listed.
     assert_eq!(*harness.fake.listings.lock(), 1);
     assert_eq!(
         *harness.fake.attempted.lock(),
-        vec![
-            role_of(MANAGEMENT),
-            role_of(MANAGEMENT),
-            role_of(MEMBER),
-            role_of(NOT_YET)
-        ]
+        vec![role_of(MANAGEMENT), role_of(MEMBER), role_of(NOT_YET)]
     );
     assert!(!harness
         .fake
