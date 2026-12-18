@@ -1625,29 +1625,31 @@ fn data_type_read_under_key(pattern_type: ScrubPatternType) -> Option<&'static s
     }
 }
 
+/// The words of each field name that hints at a data type, by the type's id.
+type NameHintWords = Vec<(&'static str, Vec<Vec<&'static str>>)>;
+
 /// Whether the name of the field holding a value - an attribute's key - names `data_type`, as
 /// Data Security reads a field's name (`getHintsOfKey`, `FieldNameHints`): `user.phone`,
 /// `customer.mobile` and `msisdn` a phone number, `customer.ssn` a Social Security number, and
 /// `user.phones` or `order.id` neither.
 fn does_key_name(key: &str, data_type: &str) -> bool {
     // The words of each name that hints at a type read under a key, from Data Security's catalog.
-    static NAME_HINTS: LazyLock<Vec<(&'static str, Vec<Vec<&'static str>>)>> =
-        LazyLock::new(|| {
-            ["phone-number", "us-ssn"]
-                .into_iter()
-                .map(|data_type| {
-                    let hints = built_in_data_type(data_type)
-                        .map(|info| {
-                            info.name_hints
-                                .iter()
-                                .map(|hint| hint.split(' ').collect())
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    (data_type, hints)
-                })
-                .collect()
-        });
+    static NAME_HINTS: LazyLock<NameHintWords> = LazyLock::new(|| {
+        ["phone-number", "us-ssn"]
+            .into_iter()
+            .map(|data_type| {
+                let hints = built_in_data_type(data_type)
+                    .map(|info| {
+                        info.name_hints
+                            .iter()
+                            .map(|hint| hint.split(' ').collect())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                (data_type, hints)
+            })
+            .collect()
+    });
     let Some((_, hints)) = NAME_HINTS.iter().find(|(id, _)| *id == data_type) else {
         return false;
     };
