@@ -20,6 +20,7 @@
 
 use crate::auth::{TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType};
 use crate::discovery::{self, cloud_platform, Batch, DiscoveredResource, Heartbeat};
+use crate::inventory::openstack::links as openstack_links;
 use crate::inventory::xcp_ng;
 use crate::metric_catalog::{index_metric_name_service_name_map, MetricTypeEntry};
 use crate::otlp_codec::{AnyValue, KeyValue};
@@ -103,6 +104,12 @@ const MAINTENANCE_FENCE_MAX_ENTRIES: u64 = 20_000;
 const HOST_PROXMOX_LINK_CACHE_NAMESPACE: &str = "host-proxmox-guest-link";
 /// `HOST_PROXMOX_LINK_CACHE_EXPIRY_SECONDS`.
 const HOST_PROXMOX_LINK_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// `HOST_OPENSTACK_LINK_CACHE_NAMESPACE`: a host linked to the OpenStack cloud it is a part
+/// of, or found linked already, is not looked at again for a day. A miss is not remembered:
+/// the cloud's inventory may not have been read yet.
+const HOST_OPENSTACK_LINK_CACHE_NAMESPACE: &str = "host-openstack-link";
+/// `HOST_OPENSTACK_LINK_CACHE_EXPIRY_SECONDS`.
+const HOST_OPENSTACK_LINK_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_LABEL_NAME_LENGTH: usize = 100;
 /// How long a resolution is kept, in this process and in the shared cache.
 pub const SERVICE_RESOLUTION_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
@@ -646,6 +653,22 @@ pub trait TelemetryServiceStore: Send + Sync {
         Ok(false)
     }
 
+    /// The link of `tryLinkHostToOpenStack`: the host `host_id` is linked to the OpenStack
+    /// cloud it is a part of (`OpenStackAcrossProducts.findCloudOfHost`): the instance its
+    /// `host.id` names (`host_id_attribute`, else the one it said before), or else the
+    /// hypervisor called what it is (`host_name`), never on a guess. A cloud it has already is
+    /// never changed. Whether the host is linked now; a host that is gone, or one no part of a
+    /// cloud is (yet), is not.
+    async fn link_host_to_openstack(
+        &self,
+        _project_id: &str,
+        _host_id: &str,
+        _host_name: &str,
+        _host_id_attribute: Option<&str>,
+    ) -> Result<bool, ServiceResolutionError> {
+        Ok(false)
+    }
+
     /// Best-effort: puts labels, by name, on a resource's row.
     async fn attach_resource_labels(
         &self,
@@ -1130,6 +1153,62 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
         Ok(true)
     }
 
+    async fn link_host_to_openstack(
+        &self,
+        project_id: &str,
+        host_id: &str,
+        host_name: &str,
+        host_id_attribute: Option<&str>,
+    ) -> Result<bool, ServiceResolutionError> {
+        let (Ok(project), Ok(host)) = (
+            uuid::Uuid::parse_str(project_id),
+            uuid::Uuid::parse_str(host_id),
+        ) else {
+            return Ok(false);
+        };
+        let found: Option<(Option<uuid::Uuid>, Option<String>)> = sqlx::query_as(
+            r#"SELECT "openStackCloudId", "hostId" FROM "Host"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(host)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(store_error)?;
+        let Some((linked, said_before)) = found else {
+            return Ok(false);
+        };
+        if linked.is_some() {
+            return Ok(true);
+        }
+        // A batch that does not carry `host.id` still comes from the host that once said it:
+        // without it, a guest called what a hypervisor is called would read as that machine.
+        let host_id_attribute = host_id_attribute
+            .filter(|said| !said.is_empty())
+            .or(said_before.as_deref());
+        let Some(cloud) = openstack_links::find_cloud_of_host(
+            &self.pool,
+            project,
+            host_id_attribute,
+            Some(host_name),
+        )
+        .await
+        .map_err(store_error)?
+        else {
+            return Ok(false);
+        };
+        // A link made meanwhile, by a person or another replica, stands.
+        sqlx::query(
+            r#"UPDATE "Host" SET "openStackCloudId" = $1, "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $2 AND "openStackCloudId" IS NULL AND "deletedAt" IS NULL"#,
+        )
+        .bind(cloud)
+        .bind(host)
+        .execute(&self.pool)
+        .await
+        .map_err(store_error)?;
+        Ok(true)
+    }
+
     async fn attach_resource_labels(
         &self,
         project_id: &str,
@@ -1378,6 +1457,18 @@ impl TelemetryServiceResolver {
                         project_id,
                         &resolution.service_id,
                         &resource.identifier,
+                    )
+                    .await;
+                    let host_id_attribute = resource
+                        .facts
+                        .iter()
+                        .find(|(column, _)| *column == "hostId")
+                        .map(|(_, value)| value.as_str());
+                    self.link_host_to_openstack(
+                        project_id,
+                        &resolution.service_id,
+                        &resource.identifier,
+                        host_id_attribute,
                     )
                     .await;
                 }
@@ -1797,6 +1888,39 @@ impl TelemetryServiceResolver {
             Ok(false) => {}
             Err(err) => {
                 tracing::warn!("Host -> Proxmox guest link failed for host {host_id}: {err}");
+            }
+        }
+    }
+
+    /// `tryLinkHostToOpenStack`'s link: a host that is a part of an OpenStack cloud, the
+    /// instance its `host.id` names or a hypervisor its name matches, is linked to that cloud.
+    /// On the host's maintenance fence; a link made, or found, is remembered for a day, a miss
+    /// not at all. Best effort: finding a host never waits on the OpenStack inventory.
+    async fn link_host_to_openstack(
+        &self,
+        project_id: &str,
+        host_id: &str,
+        host_name: &str,
+        host_id_attribute: Option<&str>,
+    ) {
+        let cache_key = format!("{HOST_OPENSTACK_LINK_CACHE_NAMESPACE}:{project_id}:{host_id}");
+        if self.shared.get(&cache_key).await.ok().flatten().is_some() {
+            return;
+        }
+        match self
+            .store
+            .link_host_to_openstack(project_id, host_id, host_name, host_id_attribute)
+            .await
+        {
+            Ok(true) => {
+                let _ = self
+                    .shared
+                    .set(&cache_key, "1".to_string(), HOST_OPENSTACK_LINK_CACHE_TTL)
+                    .await;
+            }
+            Ok(false) => {}
+            Err(err) => {
+                tracing::warn!("Host -> OpenStack link failed for host {host_id}: {err}");
             }
         }
     }

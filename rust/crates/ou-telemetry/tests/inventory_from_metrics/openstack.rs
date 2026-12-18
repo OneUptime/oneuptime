@@ -7,6 +7,7 @@ use crate::harness::{
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_telemetry::inventory::openstack;
+use ou_telemetry::service_resolution::{PgTelemetryServiceStore, TelemetryServiceStore};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -554,5 +555,183 @@ async fn what_the_instances_use_is_worked_out_between_two_reads() -> TestResult 
     assert!(stored
         .iter()
         .any(|row| text(row, "name") == "libvirt_domain_info_cpu_time_seconds_total"));
+    Ok(())
+}
+
+/// A host's link to the OpenStack cloud it is a part of (`tryLinkHostToOpenStack`).
+const LINKED_HOSTS: &str = r#"SELECT LOWER("hostIdentifier") AS "host", "openStackCloudId"::text AS "cloud"
+    FROM "Host" WHERE "projectId" = $1 ORDER BY LOWER("hostIdentifier")"#;
+
+const HOST_CPU: [Reading<'static>; 1] = [("system.cpu.utilization", 0.5, &[("state", "user")])];
+
+const INSTANCE_ID: &str = "3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b";
+
+impl Harness {
+    /// A cloud called `cloud` with a hypervisor of each of `hypervisors` and an instance of
+    /// each of `instances`.
+    async fn cloud_of(&self, cloud: &str, hypervisors: &[&str], instances: &[&str]) -> TestResult {
+        let vcpu: Vec<[(&str, &str); 3]> = hypervisors
+            .iter()
+            .map(|name| [REGION, ("hostname", *name), ("resourcetype", "VCPU")])
+            .collect();
+        let servers: Vec<[(&str, &str); 4]> = instances
+            .iter()
+            .map(|id| {
+                [
+                    REGION,
+                    ("uuid", *id),
+                    ("status", "ACTIVE"),
+                    ("tenant_id", "p1"),
+                ]
+            })
+            .collect();
+        let mut readings: Vec<Reading<'_>> = vcpu
+            .iter()
+            .map(|labels| (PLACEMENT_TOTAL, 16.0, &labels[..]))
+            .collect();
+        readings.extend(
+            servers
+                .iter()
+                .map(|labels| ("openstack_nova_server_status", 0.0, &labels[..])),
+        );
+        self.scrape(&[("openstack.cloud.name", cloud)], &readings)
+            .await
+    }
+
+    /// The id of the project's cloud called `name`.
+    async fn cloud_id(&self, name: &str) -> Result<String, Box<dyn std::error::Error>> {
+        let cloud = self
+            .row(&format!(
+                r#"SELECT "_id"::text AS "id" FROM "OpenStackCloud"
+                   WHERE "projectId" = $1 AND "name" = '{name}'"#
+            ))
+            .await?;
+        Ok(text(&cloud, "id").to_string())
+    }
+}
+
+#[tokio::test]
+async fn a_host_that_is_a_hypervisor_or_an_instance_is_linked_to_its_cloud() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    h.cloud_of("lab", &["compute1"], &[INSTANCE_ID]).await?;
+    let lab = h.cloud_id("lab").await?;
+
+    // The hypervisor's agent reports its full name; the guest's says which instance it is in
+    // its host.id, of any case; a host that is no part of the cloud is linked to nothing.
+    h.scrape(&[("host.name", "compute1.lab.example")], &HOST_CPU)
+        .await?;
+    let upper = INSTANCE_ID.to_uppercase();
+    h.scrape(
+        &[("host.name", "web-1"), ("host.id", upper.as_str())],
+        &HOST_CPU,
+    )
+    .await?;
+    h.scrape(&[("host.name", "db-1")], &HOST_CPU).await?;
+    assert_eq!(
+        h.rows(LINKED_HOSTS).await?,
+        vec![
+            json!({"host": "compute1.lab.example", "cloud": lab}),
+            json!({"host": "db-1", "cloud": null}),
+            json!({"host": "web-1", "cloud": lab}),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_host_is_never_linked_to_a_cloud_on_a_guess() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let other_instance = "9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d";
+    // compute1 is a hypervisor of two clouds, and so is the instance compute2's host.id names.
+    h.cloud_of(
+        "lab",
+        &["compute1", "compute2", "compute3"],
+        &[other_instance],
+    )
+    .await?;
+    h.cloud_of("dr", &["compute1"], &[other_instance]).await?;
+    let lab = h.cloud_id("lab").await?;
+
+    h.scrape(&[("host.name", "compute1")], &HOST_CPU).await?;
+    // A UUID two clouds hold says this host is an instance, only not which: its name, that of
+    // the one hypervisor called compute2, settles nothing.
+    h.scrape(
+        &[("host.name", "compute2"), ("host.id", other_instance)],
+        &HOST_CPU,
+    )
+    .await?;
+    // So that host is no rival of compute2.lab.example for the machine compute2 is.
+    h.scrape(&[("host.name", "compute2.lab.example")], &HOST_CPU)
+        .await?;
+    // Two hosts could be the machine compute3 is, so the hypervisor is neither of them.
+    h.scrape(&[("host.name", "compute3")], &HOST_CPU).await?;
+    h.scrape(&[("host.name", "compute3.lab.example")], &HOST_CPU)
+        .await?;
+    assert_eq!(
+        h.rows(LINKED_HOSTS).await?,
+        vec![
+            json!({"host": "compute1", "cloud": null}),
+            json!({"host": "compute2", "cloud": null}),
+            json!({"host": "compute2.lab.example", "cloud": lab}),
+            json!({"host": "compute3", "cloud": null}),
+            json!({"host": "compute3.lab.example", "cloud": null}),
+        ]
+    );
+
+    // Once one of the two is archived, the machine has one host left, linked on its next
+    // look; a link set already, as a person chose it, is never changed.
+    let store = PgTelemetryServiceStore::new(h.pool.clone());
+    let host_id = |name: &'static str| {
+        let h = &h;
+        async move {
+            let row = h
+                .row(&format!(
+                    r#"SELECT "_id"::text AS "id" FROM "Host"
+                       WHERE "projectId" = $1 AND "hostIdentifier" = '{name}'"#
+                ))
+                .await?;
+            Ok::<String, Box<dyn std::error::Error>>(text(&row, "id").to_string())
+        }
+    };
+    sqlx::query(r#"UPDATE "Host" SET "isArchived" = true WHERE "hostIdentifier" = 'compute3'"#)
+        .execute(&h.pool)
+        .await?;
+    let compute3 = host_id("compute3.lab.example").await?;
+    assert!(
+        store
+            .link_host_to_openstack(&h.project_id, &compute3, "compute3.lab.example", None)
+            .await?
+    );
+    let compute1 = host_id("compute1").await?;
+    sqlx::query(r#"UPDATE "Host" SET "openStackCloudId" = $1::uuid WHERE "_id" = $2::uuid"#)
+        .bind(&lab)
+        .bind(&compute1)
+        .execute(&h.pool)
+        .await?;
+    assert!(
+        store
+            .link_host_to_openstack(&h.project_id, &compute1, "compute1", None)
+            .await?
+    );
+    assert_eq!(
+        h.rows(LINKED_HOSTS).await?,
+        vec![
+            json!({"host": "compute1", "cloud": lab}),
+            json!({"host": "compute2", "cloud": null}),
+            json!({"host": "compute2.lab.example", "cloud": lab}),
+            json!({"host": "compute3", "cloud": null}),
+            json!({"host": "compute3.lab.example", "cloud": lab}),
+        ]
+    );
+
+    // A host that is gone is linked to nothing.
+    sqlx::query(r#"UPDATE "Host" SET "deletedAt" = NOW(), "openStackCloudId" = NULL"#)
+        .execute(&h.pool)
+        .await?;
+    assert!(
+        !store
+            .link_host_to_openstack(&h.project_id, &compute3, "compute3.lab.example", None)
+            .await?
+    );
     Ok(())
 }
