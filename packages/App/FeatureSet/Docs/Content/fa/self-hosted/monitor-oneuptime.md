@@ -338,7 +338,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 ### درخواست‌های HTTP
 
-هر درخواستی که یک سرور OneUptime پاسخ می‌دهد، و هر درخواستی که به سرور دیگری می‌فرستد. `http.route` الگوی مسیر است، مانند `/api/monitor/:id`، یا `unmatched` برای درخواستی که هیچ مسیری آن را نگرفت: هرگز خود نشانی نیست.
+هر درخواستی که یک سرور OneUptime پاسخ می‌دهد، و هر درخواستی که به سرور دیگری می‌فرستد. `http.route` الگوی مسیر است، مانند `/api/monitor/:id`، یا `unmatched` برای درخواستی که هیچ مسیری آن را نگرفت: هرگز خود نشانی نیست. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |

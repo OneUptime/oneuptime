@@ -338,7 +338,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 ### HTTP अनुरोध
 
-हर वह अनुरोध जिसका जवाब OneUptime सर्वर देता है, और हर वह अनुरोध जो वह किसी दूसरे सर्वर को भेजता है। `http.route` रूट का पैटर्न है, जैसे `/api/monitor/:id`, या उस अनुरोध के लिए `unmatched` जिसे किसी रूट ने नहीं लिया: पता ख़ुद कभी नहीं।
+हर वह अनुरोध जिसका जवाब OneUptime सर्वर देता है, और हर वह अनुरोध जो वह किसी दूसरे सर्वर को भेजता है। `http.route` रूट का पैटर्न है, जैसे `/api/monitor/:id`, या उस अनुरोध के लिए `unmatched` जिसे किसी रूट ने नहीं लिया: पता ख़ुद कभी नहीं। This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |

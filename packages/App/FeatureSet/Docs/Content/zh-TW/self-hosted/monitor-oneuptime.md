@@ -338,7 +338,7 @@ OneUptime 記錄的每個關於自身的指標，依其衡量的內容分組。�
 
 ### HTTP 請求
 
-OneUptime 伺服器回應的每個請求，以及它向其他伺服器發出的每個請求。`http.route` 是路由的模式，例如 `/api/monitor/:id`；沒有任何路由接手的請求則為 `unmatched`：絕不會是位址本身。
+OneUptime 伺服器回應的每個請求，以及它向其他伺服器發出的每個請求。`http.route` 是路由的模式，例如 `/api/monitor/:id`；沒有任何路由接手的請求則為 `unmatched`：絕不會是位址本身。 This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |

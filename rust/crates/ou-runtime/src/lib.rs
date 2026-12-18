@@ -11,8 +11,9 @@ pub mod log_level;
 pub mod own_telemetry;
 
 use axum::{
-    extract::{Request, State},
-    http::{header, HeaderValue, Method, StatusCode},
+    body::HttpBody as _,
+    extract::{MatchedPath, Request, State},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
@@ -415,9 +416,135 @@ pub async fn startup_gate_middleware(
     }
 }
 
+/// A route's pattern as Express wrote it, as the metrics name it: `:id` where axum writes
+/// `{id}`, and `*` for a wildcard (`{*rest}`).
+pub fn express_route_pattern(pattern: &str) -> String {
+    let mut route = String::with_capacity(pattern.len());
+    let mut rest = pattern;
+    while let Some(open) = rest.find('{') {
+        route.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else {
+            route.push_str(&rest[open..]);
+            return route;
+        };
+        let name = &after[..close];
+        if name.starts_with('*') {
+            route.push('*');
+        } else {
+            route.push(':');
+            route.push_str(name);
+        }
+        rest = &after[close + 1..];
+    }
+    route.push_str(rest);
+    route
+}
+
+/// A body's size as its `Content-Length` says, else as the body knows it exactly; `0` when
+/// neither says.
+fn body_bytes(headers: &HeaderMap, exact: Option<u64>) -> u64 {
+    headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .or(exact)
+        .unwrap_or(0)
+}
+
+/// One request being answered, for the HTTP metrics: counted as active from its start, and
+/// counted once when it is answered, or when it is dropped unanswered.
+struct AnsweringRequest {
+    method: String,
+    route: String,
+    started: Instant,
+    request_bytes: u64,
+    finished: bool,
+}
+
+impl AnsweringRequest {
+    fn start(method: String, route: String, request_bytes: u64) -> Self {
+        app_metrics::http::SERVER_ACTIVE_REQUESTS.add(1.0, &[("http.request.method", &method)]);
+        Self {
+            method,
+            route,
+            started: Instant::now(),
+            request_bytes,
+            finished: false,
+        }
+    }
+
+    fn finish(&mut self, status_code: u16, response_bytes: u64) {
+        use app_metrics::http;
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        let duration_ms = self.started.elapsed().as_secs_f64() * 1000.0;
+        let code = status_code.to_string();
+        let class = http::status_class(status_code);
+        let method = self.method.as_str();
+        let route = self.route.as_str();
+        let answered = [
+            ("http.request.method", method),
+            ("http.route", route),
+            ("http.response.status_code", code.as_str()),
+            ("status_class", class.as_str()),
+        ];
+        http::SERVER_REQUEST_COUNT.add(1.0, &answered);
+        http::SERVER_REQUEST_DURATION.record(duration_ms, &answered);
+        http::SERVER_ACTIVE_REQUESTS.add(-1.0, &[("http.request.method", method)]);
+        if self.request_bytes > 0 {
+            http::SERVER_REQUEST_BODY_SIZE.record(
+                self.request_bytes as f64,
+                &[("http.request.method", method), ("http.route", route)],
+            );
+        }
+        if response_bytes > 0 {
+            http::SERVER_RESPONSE_BODY_SIZE.record(
+                response_bytes as f64,
+                &[
+                    ("http.request.method", method),
+                    ("http.route", route),
+                    ("status_class", class.as_str()),
+                ],
+            );
+        }
+    }
+}
+
+impl Drop for AnsweringRequest {
+    /// A request whose client went away before it was answered: status `0`, class
+    /// `unknown`, rather than a success it never was.
+    fn drop(&mut self) {
+        self.finish(0, 0);
+    }
+}
+
+/// Records each request a server answers in the HTTP metrics of the Monitor OneUptime page
+/// (Node's `HttpMetricsMiddleware`): how many, how long each took to answer, how many are
+/// being answered now, and the size of each request's and answer's body. Attributes stay a
+/// few values: the method, the route's pattern ([`app_metrics::http::UNMATCHED_ROUTE`] when no
+/// route took the request, never the address itself), the status code and its class.
+pub async fn http_metrics_middleware(request: Request, next: Next) -> Response {
+    let method = request.method().as_str().to_ascii_uppercase();
+    let route = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|path| express_route_pattern(path.as_str()))
+        .unwrap_or_else(|| app_metrics::http::UNMATCHED_ROUTE.to_string());
+    let request_bytes = body_bytes(request.headers(), request.body().size_hint().exact());
+    let mut answering = AnsweringRequest::start(method, route, request_bytes);
+    let response = next.run(request).await;
+    let response_bytes = body_bytes(response.headers(), response.body().size_hint().exact());
+    answering.finish(response.status().as_u16(), response_bytes);
+    response
+}
+
 /// Builds the system/probe router (`/status`, `/status/live`, `/status/ready`,
 /// `/health`, `/ready`, `/app-name`, `/version`, `/metrics` and `/api/...` aliases),
-/// merged with an application router guarded by `StartupGate`.
+/// merged with an application router guarded by `StartupGate`. Every request either answers
+/// is recorded in the HTTP metrics ([`http_metrics_middleware`]).
 pub fn build_runtime_router(state: RuntimeState, app_routes: Router) -> Router {
     let probes = Router::new()
         .route("/status", get(status_ok))
@@ -440,7 +567,9 @@ pub fn build_runtime_router(state: RuntimeState, app_routes: Router) -> Router {
         startup_gate_middleware,
     ));
 
-    probes.merge(guarded_app)
+    probes
+        .merge(guarded_app)
+        .layer(middleware::from_fn(http_metrics_middleware))
 }
 
 /// Graceful shutdown coordinator notifying subscribers and running drain callbacks.
@@ -668,6 +797,169 @@ mod tests {
             .map(|c| c.to_bytes())
             .unwrap_or_default();
         String::from_utf8_lossy(&bytes).to_string()
+    }
+
+    #[test]
+    fn a_route_is_named_as_express_named_it() {
+        assert_eq!(
+            express_route_pattern("/api/monitor/{id}"),
+            "/api/monitor/:id"
+        );
+        assert_eq!(
+            express_route_pattern("/api/{tableName}/{id}/get-item"),
+            "/api/:tableName/:id/get-item"
+        );
+        assert_eq!(
+            express_route_pattern("/status-page/{*rest}"),
+            "/status-page/*"
+        );
+        assert_eq!(express_route_pattern("/status"), "/status");
+        assert_eq!(express_route_pattern("/odd/{open"), "/odd/{open");
+    }
+
+    #[tokio::test]
+    async fn each_answered_request_is_in_the_http_metrics() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use app_metrics::http;
+        use axum::routing::post;
+
+        let state = RuntimeState::new("api", "OneUptime", "18.8.0", "abc1234");
+        state.gate().open();
+        let app = build_runtime_router(
+            state,
+            Router::new()
+                .route("/api/test-http-metrics/{id}", get(|| async { "found" }))
+                .route(
+                    "/api/test-http-metrics/things",
+                    post(|body: String| async move { (StatusCode::CREATED, body) }),
+                )
+                .route(
+                    "/api/test-http-metrics/broken",
+                    get(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+                )
+                .route(
+                    "/api/test-http-metrics/hangs",
+                    axum::routing::patch(std::future::pending::<&'static str>),
+                ),
+        );
+        let send = |method: Method, uri: &str, body: &'static str| {
+            let request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::CONTENT_LENGTH, body.len())
+                .body(Body::from(body));
+            let app = app.clone();
+            async move {
+                app.oneshot(request?)
+                    .await
+                    .map_err(Box::<dyn std::error::Error>::from)
+            }
+        };
+
+        assert_eq!(
+            send(Method::GET, "/api/test-http-metrics/42", "")
+                .await?
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(Method::POST, "/api/test-http-metrics/things", "hello world")
+                .await?
+                .status(),
+            StatusCode::CREATED
+        );
+        assert_eq!(
+            send(Method::GET, "/api/test-http-metrics/broken", "")
+                .await?
+                .status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            send(Method::GET, "/api/test-http-metrics-nowhere/7", "")
+                .await?
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+
+        let answered = |route: &str, method: &str, code: &str, class: &str| {
+            let attributes = [
+                ("http.request.method", method),
+                ("http.route", route),
+                ("http.response.status_code", code),
+                ("status_class", class),
+            ];
+            (
+                http::SERVER_REQUEST_COUNT.sum_of(&attributes),
+                http::SERVER_REQUEST_DURATION.count_of(&attributes),
+            )
+        };
+        // By the route's pattern, never the address.
+        assert_eq!(
+            answered("/api/test-http-metrics/:id", "GET", "200", "2xx"),
+            (1.0, 1)
+        );
+        assert_eq!(
+            answered("/api/test-http-metrics/things", "POST", "201", "2xx"),
+            (1.0, 1)
+        );
+        assert_eq!(
+            answered("/api/test-http-metrics/broken", "GET", "500", "5xx"),
+            (1.0, 1)
+        );
+        // A request no route took is counted as unmatched.
+        assert!(answered(http::UNMATCHED_ROUTE, "GET", "404", "4xx").0 >= 1.0);
+
+        // The bodies' sizes: the request's from its Content-Length, the answer's as it is.
+        let things = [
+            ("http.request.method", "POST"),
+            ("http.route", "/api/test-http-metrics/things"),
+        ];
+        assert_eq!(http::SERVER_REQUEST_BODY_SIZE.count_of(&things), 1);
+        assert_eq!(http::SERVER_REQUEST_BODY_SIZE.sum_of(&things), 11.0);
+        let created = [
+            ("http.request.method", "POST"),
+            ("http.route", "/api/test-http-metrics/things"),
+            ("status_class", "2xx"),
+        ];
+        assert_eq!(http::SERVER_RESPONSE_BODY_SIZE.sum_of(&created), 11.0);
+        // An empty body has no size to record.
+        assert_eq!(
+            http::SERVER_REQUEST_BODY_SIZE.count_of(&[
+                ("http.request.method", "GET"),
+                ("http.route", "/api/test-http-metrics/:id"),
+            ]),
+            0
+        );
+
+        // A request dropped before it was answered: status 0, unknown, and no longer active.
+        let hung = tokio::time::timeout(
+            Duration::from_millis(50),
+            send(Method::PATCH, "/api/test-http-metrics/hangs", ""),
+        )
+        .await;
+        assert!(hung.is_err());
+        assert_eq!(
+            answered("/api/test-http-metrics/hangs", "PATCH", "0", "unknown"),
+            (1.0, 1)
+        );
+        assert_eq!(
+            http::SERVER_ACTIVE_REQUESTS.sum_of(&[("http.request.method", "PATCH")]),
+            0.0
+        );
+
+        // Served for Prometheus as OpenTelemetry's exporter writes them.
+        let text = app_metrics::prometheus_text();
+        assert!(
+            text.contains(
+                "http_server_request_count_total{http_request_method=\"GET\",http_response_status_code=\"200\",http_route=\"/api/test-http-metrics/:id\",status_class=\"2xx\"} 1\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("# TYPE http_server_active_requests gauge\n"),
+            "{text}"
+        );
+        Ok(())
     }
 
     #[tokio::test]

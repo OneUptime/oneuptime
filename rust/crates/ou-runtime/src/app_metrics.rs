@@ -3,10 +3,10 @@
 //! sent over OTLP, as cumulative sums and histograms and gauges read when they are sent.
 //!
 //! Each [`Metric`] names its instrument as the Monitor OneUptime page lists it: its name,
-//! kind, unit and the attributes it is recorded with. A counter takes [`Metric::add`], a
-//! histogram [`Metric::record`], and a gauge is read by the function [`Metric::observe`]
-//! gives it. [`otlp_metrics`] says every one recorded so far in OTLP/JSON, and
-//! [`prometheus_text`] in Prometheus's text format, as `/metrics` serves it.
+//! kind, unit and the attributes it is recorded with. A counter and an up-down counter take
+//! [`Metric::add`], a histogram [`Metric::record`], and a gauge is read by the function
+//! [`Metric::observe`] gives it. [`otlp_metrics`] says every one recorded so far in
+//! OTLP/JSON, and [`prometheus_text`] in Prometheus's text format, as `/metrics` serves it.
 //!
 //! Attributes stay bounded, as Node's do: a monitor type, an outcome, a reason, never an
 //! id or an address.
@@ -23,6 +23,8 @@ use serde_json::{json, Value};
 pub enum MetricKind {
     /// A sum that only grows.
     Counter,
+    /// A sum that grows and shrinks, such as the requests being answered now.
+    UpDownCounter,
     /// A distribution of values, in buckets.
     Histogram,
     /// A value read when the metrics are sent.
@@ -34,6 +36,7 @@ impl MetricKind {
     pub fn page_name(self) -> &'static str {
         match self {
             Self::Counter => "Counter",
+            Self::UpDownCounter => "Up-down counter",
             Self::Histogram => "Histogram",
             Self::Gauge => "Gauge",
         }
@@ -111,10 +114,16 @@ fn attributes_of(given: &[(&str, &str)]) -> Attributes {
 }
 
 impl Metric {
-    /// Adds `value` to a counter's series of `attributes`. A negative or non-finite value,
-    /// or a metric that is no counter, records nothing.
+    /// Adds `value` to a counter's or an up-down counter's series of `attributes`. A
+    /// non-finite value, a negative one for a counter, or a metric that is neither records
+    /// nothing.
     pub fn add(&'static self, value: f64, attributes: &[(&str, &str)]) {
-        if self.kind != MetricKind::Counter || !value.is_finite() || value < 0.0 {
+        let takes_it = match self.kind {
+            MetricKind::Counter => value >= 0.0,
+            MetricKind::UpDownCounter => true,
+            MetricKind::Histogram | MetricKind::Gauge => false,
+        };
+        if !takes_it || !value.is_finite() {
             return;
         }
         started_nanos();
@@ -257,8 +266,9 @@ fn otlp_attributes(attributes: &Attributes) -> Value {
 }
 
 /// Every metric recorded so far, and every gauge read now, as the entries of an OTLP/JSON
-/// `scopeMetrics[].metrics` list: counters as cumulative monotonic sums, histograms as
-/// cumulative histograms with their bounds, gauges as gauges.
+/// `scopeMetrics[].metrics` list: counters as cumulative monotonic sums, up-down counters as
+/// cumulative sums that are not monotonic, histograms as cumulative histograms with their
+/// bounds, gauges as gauges.
 pub fn otlp_metrics(now: SystemTime) -> Vec<Value> {
     let start = started_nanos().to_string();
     let now = nanos_of(now).to_string();
@@ -295,7 +305,11 @@ pub fn otlp_metrics(now: SystemTime) -> Vec<Value> {
         let data = if metric.kind == MetricKind::Histogram {
             json!({ "histogram": { "aggregationTemporality": 2, "dataPoints": points } })
         } else {
-            json!({ "sum": { "aggregationTemporality": 2, "isMonotonic": true, "dataPoints": points } })
+            json!({ "sum": {
+                "aggregationTemporality": 2,
+                "isMonotonic": metric.kind == MetricKind::Counter,
+                "dataPoints": points,
+            } })
         };
         metrics.push(with_identity(metric, data));
     }
@@ -392,8 +406,8 @@ fn prometheus_labels(attributes: &Attributes, le: Option<&str>) -> String {
 
 /// Every metric recorded so far, and every gauge read now, in Prometheus's text format, as
 /// OpenTelemetry's Prometheus exporter writes them: `_` for each `.` of a name or an
-/// attribute, a counter's name ending in `_total`, a histogram as its `_bucket`s, `_sum`
-/// and `_count`, and no unit in a name.
+/// attribute, a counter's name ending in `_total`, an up-down counter as a gauge, a
+/// histogram as its `_bucket`s, `_sum` and `_count`, and no unit in a name.
 pub fn prometheus_text() -> String {
     let mut out = String::new();
     let mut family = |name: &str, kind: &str, help: &str, lines: Vec<String>| {
@@ -413,8 +427,13 @@ pub fn prometheus_text() -> String {
         for (attributes, series) in &of_metric {
             match series {
                 Series::Sum(sum) => {
+                    let suffix = if metric.kind == MetricKind::Counter {
+                        "_total"
+                    } else {
+                        ""
+                    };
                     lines.push(format!(
-                        "{base}_total{} {sum}",
+                        "{base}{suffix}{} {sum}",
                         prometheus_labels(attributes, None)
                     ));
                 }
@@ -447,15 +466,15 @@ pub fn prometheus_text() -> String {
                 }
             }
         }
-        if metric.kind == MetricKind::Histogram {
-            family(&base, "histogram", metric.description, lines);
-        } else {
-            family(
+        match metric.kind {
+            MetricKind::Histogram => family(&base, "histogram", metric.description, lines),
+            MetricKind::UpDownCounter => family(&base, "gauge", metric.description, lines),
+            MetricKind::Counter | MetricKind::Gauge => family(
                 &format!("{base}_total"),
                 "counter",
                 metric.description,
                 lines,
-            );
+            ),
         }
     }
     for (metric, read) in readers() {
@@ -484,6 +503,12 @@ pub const HTTP_DURATION_BUCKETS_IN_MS: &[f64] = &[
     5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 30000.0, 60000.0,
     120000.0,
 ];
+/// Bucket bounds of a request's or an answer's body, in bytes
+/// (`HTTP_BODY_SIZE_BUCKETS_IN_BYTES`).
+pub const HTTP_BODY_SIZE_BUCKETS_IN_BYTES: &[f64] = &[
+    128.0, 512.0, 1024.0, 4096.0, 16384.0, 65536.0, 262144.0, 1048576.0, 4194304.0, 16777216.0,
+    67108864.0,
+];
 /// Bucket bounds of the results in a probe's batch (`PROBE_INGEST_BATCH_SIZE_BUCKETS`).
 pub const PROBE_INGEST_BATCH_SIZE_BUCKETS: &[f64] =
     &[1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 200.0];
@@ -499,63 +524,181 @@ pub const PROBE_LATENESS_BUCKETS_IN_MS: &[f64] = &[
     120000.0, 300000.0, 600000.0, 1800000.0, 3600000.0,
 ];
 
+const fn counter(
+    name: &'static str,
+    unit: &'static str,
+    attributes: &'static [&'static str],
+    description: &'static str,
+) -> Metric {
+    Metric {
+        name,
+        kind: MetricKind::Counter,
+        unit,
+        description,
+        attributes,
+        bounds: &[],
+    }
+}
+
+const fn up_down_counter(
+    name: &'static str,
+    unit: &'static str,
+    attributes: &'static [&'static str],
+    description: &'static str,
+) -> Metric {
+    Metric {
+        name,
+        kind: MetricKind::UpDownCounter,
+        unit,
+        description,
+        attributes,
+        bounds: &[],
+    }
+}
+
+const fn histogram(
+    name: &'static str,
+    unit: &'static str,
+    attributes: &'static [&'static str],
+    bounds: &'static [f64],
+    description: &'static str,
+) -> Metric {
+    Metric {
+        name,
+        kind: MetricKind::Histogram,
+        unit,
+        description,
+        attributes,
+        bounds,
+    }
+}
+
+const fn gauge(
+    name: &'static str,
+    unit: &'static str,
+    attributes: &'static [&'static str],
+    description: &'static str,
+) -> Metric {
+    Metric {
+        name,
+        kind: MetricKind::Gauge,
+        unit,
+        description,
+        attributes,
+        bounds: &[],
+    }
+}
+
+/// The HTTP requests a OneUptime server answers, and those it makes to other servers, as
+/// AppMetrics.ts defines them. `http.route` is the route's pattern, such as
+/// `/api/monitor/:id`, or [`UNMATCHED_ROUTE`] for a request no route took: never the address
+/// itself.
+pub mod http {
+    use super::{
+        counter, histogram, up_down_counter, Metric, HTTP_BODY_SIZE_BUCKETS_IN_BYTES,
+        HTTP_DURATION_BUCKETS_IN_MS,
+    };
+
+    /// The route of a request that matched none (`UNMATCHED_HTTP_ROUTE`).
+    pub const UNMATCHED_ROUTE: &str = "unmatched";
+
+    const ANSWERED: &[&str] = &[
+        "http.request.method",
+        "http.route",
+        "http.response.status_code",
+        "status_class",
+    ];
+
+    pub static SERVER_REQUEST_COUNT: Metric = counter(
+        "http.server.request.count",
+        "1",
+        ANSWERED,
+        "Number of HTTP requests handled by the server, partitioned by method, route and status class.",
+    );
+    pub static SERVER_REQUEST_DURATION: Metric = histogram(
+        "http.server.request.duration",
+        "ms",
+        ANSWERED,
+        HTTP_DURATION_BUCKETS_IN_MS,
+        "Duration of HTTP server requests.",
+    );
+    pub static SERVER_ACTIVE_REQUESTS: Metric = up_down_counter(
+        "http.server.active_requests",
+        "1",
+        &["http.request.method"],
+        "Number of HTTP requests currently being processed.",
+    );
+    pub static SERVER_REQUEST_BODY_SIZE: Metric = histogram(
+        "http.server.request.body.size",
+        "By",
+        &["http.request.method", "http.route"],
+        HTTP_BODY_SIZE_BUCKETS_IN_BYTES,
+        "Size of HTTP server request bodies.",
+    );
+    pub static SERVER_RESPONSE_BODY_SIZE: Metric = histogram(
+        "http.server.response.body.size",
+        "By",
+        &["http.request.method", "http.route", "status_class"],
+        HTTP_BODY_SIZE_BUCKETS_IN_BYTES,
+        "Size of HTTP server response bodies.",
+    );
+    pub static CLIENT_REQUEST_COUNT: Metric = counter(
+        "http.client.request.count",
+        "1",
+        &[
+            "http.request.method",
+            "http.response.status_code",
+            "http.response.status_class",
+            "http.client.target",
+            "http.client.library",
+        ],
+        "Number of outbound HTTP requests made by OneUptime server processes, partitioned by method, status code/class, target (internal or external), and client library.",
+    );
+    pub static CLIENT_REQUEST_DURATION: Metric = histogram(
+        "http.client.request.duration",
+        "ms",
+        &[
+            "http.request.method",
+            "http.response.status_class",
+            "http.client.target",
+            "http.client.library",
+        ],
+        HTTP_DURATION_BUCKETS_IN_MS,
+        "Duration of outbound HTTP requests made by OneUptime server processes.",
+    );
+
+    /// Every HTTP metric the Monitor OneUptime page lists, in its order.
+    pub static ALL: [&Metric; 7] = [
+        &SERVER_REQUEST_COUNT,
+        &SERVER_REQUEST_DURATION,
+        &SERVER_ACTIVE_REQUESTS,
+        &SERVER_REQUEST_BODY_SIZE,
+        &SERVER_RESPONSE_BODY_SIZE,
+        &CLIENT_REQUEST_COUNT,
+        &CLIENT_REQUEST_DURATION,
+    ];
+
+    /// Those this release does not record: the requests a server makes to other servers.
+    pub static NOT_RECORDED: [&Metric; 2] = [&CLIENT_REQUEST_COUNT, &CLIENT_REQUEST_DURATION];
+
+    /// A status code's class, as the metrics say it: `2xx` to `5xx`, or `unknown` for none.
+    pub fn status_class(status_code: u16) -> String {
+        if (100..600).contains(&status_code) {
+            format!("{}xx", status_code / 100)
+        } else {
+            "unknown".to_string()
+        }
+    }
+}
+
 /// The probes' metrics, and those the `app` servers record of the work they hand the
 /// probes, as AppMetrics.ts defines them.
 pub mod probe {
     use super::{
-        Metric, MetricKind, HTTP_DURATION_BUCKETS_IN_MS, PROBE_CHECK_DURATION_BUCKETS_IN_MS,
-        PROBE_INGEST_BATCH_SIZE_BUCKETS, PROBE_LATENESS_BUCKETS_IN_MS,
-        PROBE_SCHEDULING_SLOT_WAIT_BUCKETS_IN_MS,
+        counter, gauge, histogram, Metric, HTTP_DURATION_BUCKETS_IN_MS,
+        PROBE_CHECK_DURATION_BUCKETS_IN_MS, PROBE_INGEST_BATCH_SIZE_BUCKETS,
+        PROBE_LATENESS_BUCKETS_IN_MS, PROBE_SCHEDULING_SLOT_WAIT_BUCKETS_IN_MS,
     };
-
-    const fn counter(
-        name: &'static str,
-        unit: &'static str,
-        attributes: &'static [&'static str],
-        description: &'static str,
-    ) -> Metric {
-        Metric {
-            name,
-            kind: MetricKind::Counter,
-            unit,
-            description,
-            attributes,
-            bounds: &[],
-        }
-    }
-
-    const fn histogram(
-        name: &'static str,
-        unit: &'static str,
-        attributes: &'static [&'static str],
-        bounds: &'static [f64],
-        description: &'static str,
-    ) -> Metric {
-        Metric {
-            name,
-            kind: MetricKind::Histogram,
-            unit,
-            description,
-            attributes,
-            bounds,
-        }
-    }
-
-    const fn gauge(
-        name: &'static str,
-        unit: &'static str,
-        attributes: &'static [&'static str],
-        description: &'static str,
-    ) -> Metric {
-        Metric {
-            name,
-            kind: MetricKind::Gauge,
-            unit,
-            description,
-            attributes,
-            bounds: &[],
-        }
-    }
 
     const CHECK: &[&str] = &["monitor.type", "outcome"];
     const POLL: &[&str] = &["poll_mode", "outcome"];
@@ -930,6 +1073,46 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_up_down_counter_is_a_sum_that_is_not_monotonic_and_scraped_as_a_gauge() {
+        static IN_FLIGHT: Metric = Metric {
+            name: "test.app_metrics.active",
+            kind: MetricKind::UpDownCounter,
+            unit: "1",
+            description: "A test up-down counter.",
+            attributes: &["http.request.method"],
+            bounds: &[],
+        };
+        IN_FLIGHT.add(3.0, &[("http.request.method", "GET")]);
+        IN_FLIGHT.add(-2.0, &[("http.request.method", "GET")]);
+        IN_FLIGHT.add(f64::INFINITY, &[("http.request.method", "GET")]);
+        IN_FLIGHT.record(5.0, &[("http.request.method", "GET")]);
+        assert_eq!(IN_FLIGHT.sum_of(&[("http.request.method", "GET")]), 1.0);
+        let sent = exported("test.app_metrics.active").unwrap_or_default();
+        assert_eq!(sent["sum"]["isMonotonic"], false);
+        assert_eq!(sent["sum"]["aggregationTemporality"], 2);
+        assert_eq!(sent["sum"]["dataPoints"][0]["asDouble"], 1.0);
+        let text = prometheus_text();
+        assert!(
+            text.contains(
+                "# TYPE test_app_metrics_active gauge\n\
+                 test_app_metrics_active{http_request_method=\"GET\"} 1\n"
+            ),
+            "{text}"
+        );
+        // As the page's Type column names it.
+        assert_eq!(MetricKind::UpDownCounter.page_name(), "Up-down counter");
+    }
+
+    #[test]
+    fn a_status_code_has_its_class() {
+        assert_eq!(http::status_class(200), "2xx");
+        assert_eq!(http::status_class(404), "4xx");
+        assert_eq!(http::status_class(599), "5xx");
+        assert_eq!(http::status_class(0), "unknown");
+        assert_eq!(http::status_class(600), "unknown");
+    }
+
     fn content_dir() -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../packages/App/FeatureSet/Docs/Content")
@@ -944,13 +1127,14 @@ mod tests {
         text
     }
 
-    /// The rows of the Probes table of the Monitor OneUptime page: name, type, unit and
-    /// attributes.
-    fn page_rows() -> Vec<(String, String, String, Vec<String>)> {
+    /// The rows of a table of the Monitor OneUptime page whose metrics' names start with
+    /// `prefix`: name, type, unit and attributes.
+    fn page_rows(prefix: &str) -> Vec<(String, String, String, Vec<String>)> {
         let text = page_text("en");
         let cell = |text: &str| text.trim().trim_matches('`').to_string();
+        let row_start = format!("| `{prefix}");
         text.lines()
-            .filter(|line| line.starts_with("| `probe."))
+            .filter(|line| line.starts_with(&row_start))
             .map(|line| {
                 let cells: Vec<&str> = line.split('|').map(str::trim).collect();
                 let attributes = cells
@@ -973,9 +1157,87 @@ mod tests {
             .collect()
     }
 
+    fn defined_rows(metrics: &[&'static Metric]) -> Vec<(String, String, String, Vec<String>)> {
+        metrics
+            .iter()
+            .map(|metric| {
+                (
+                    metric.name.to_string(),
+                    metric.kind.page_name().to_string(),
+                    metric.unit.to_string(),
+                    metric
+                        .attributes
+                        .iter()
+                        .map(|name| (*name).to_string())
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_http_metric_is_the_one_the_monitor_oneuptime_page_lists() {
+        assert_eq!(page_rows("http."), defined_rows(&http::ALL));
+        for metric in http::ALL {
+            assert_eq!(
+                metric.kind == MetricKind::Histogram,
+                !metric.bounds.is_empty(),
+                "{}",
+                metric.name
+            );
+        }
+    }
+
+    /// The lines of each language's page just before the table that starts with `first_row`.
+    fn notes_before_each_table(first_row: &str) -> Vec<(String, String)> {
+        let mut languages: Vec<String> = std::fs::read_dir(content_dir())
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|entry| {
+                        entry
+                            .path()
+                            .join("self-hosted/monitor-oneuptime.md")
+                            .is_file()
+                    })
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        languages.sort();
+        assert!(languages.len() >= 17, "{languages:?}");
+        languages
+            .into_iter()
+            .map(|language| {
+                let text = page_text(&language);
+                let at = text.find(first_row).unwrap_or_default();
+                let before_table: Vec<&str> = text[..at]
+                    .lines()
+                    .rev()
+                    .skip_while(|line| line.starts_with('|') || line.trim().is_empty())
+                    .take(3)
+                    .collect();
+                (language, before_table.join("\n"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_the_http_metrics() {
+        for (language, note) in notes_before_each_table("| `http.server.request.count`") {
+            for metric in http::NOT_RECORDED {
+                assert!(
+                    note.contains(&format!("`{}`", metric.name)),
+                    "{language}: {}\n{note}",
+                    metric.name
+                );
+            }
+        }
+    }
+
     #[test]
     fn each_probe_metric_is_the_one_the_monitor_oneuptime_page_lists() {
-        let rows = page_rows();
+        let rows = page_rows("probe.");
         let defined: Vec<(String, String, String, Vec<String>)> = probe::ALL
             .iter()
             .map(|metric| {

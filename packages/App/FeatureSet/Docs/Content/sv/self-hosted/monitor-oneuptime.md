@@ -338,7 +338,7 @@ Ett mätvärde dyker upp när OneUptime registrerar det första gången: en sond
 
 ### HTTP-begäranden
 
-Varje begäran som en OneUptime-server besvarar, och varje begäran den gör till en annan server. `http.route` är routens mönster, till exempel `/api/monitor/:id`, eller `unmatched` för en begäran som ingen route tog: aldrig själva adressen.
+Varje begäran som en OneUptime-server besvarar, och varje begäran den gör till en annan server. `http.route` är routens mönster, till exempel `/api/monitor/:id`, eller `unmatched` för en begäran som ingen route tog: aldrig själva adressen. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | Mätvärde | Typ | Enhet | Attribut | Vad det mäter |
 | --- | --- | --- | --- | --- |

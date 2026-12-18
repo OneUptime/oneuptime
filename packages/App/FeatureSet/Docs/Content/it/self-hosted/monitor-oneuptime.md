@@ -338,7 +338,7 @@ Una metrica compare quando OneUptime la registra per la prima volta: quella di u
 
 ### Richieste HTTP
 
-Ogni richiesta a cui risponde un server OneUptime, e ogni richiesta che fa a un altro server. `http.route` è lo schema della route, come `/api/monitor/:id`, oppure `unmatched` per una richiesta che nessuna route ha preso: mai l'indirizzo stesso.
+Ogni richiesta a cui risponde un server OneUptime, e ogni richiesta che fa a un altro server. `http.route` è lo schema della route, come `/api/monitor/:id`, oppure `unmatched` per una richiesta che nessuna route ha preso: mai l'indirizzo stesso. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | Metrica | Tipo | Unità | Attributi | Che cosa misura |
 | --- | --- | --- | --- | --- |
