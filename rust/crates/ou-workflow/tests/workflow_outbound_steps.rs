@@ -239,6 +239,7 @@ async fn outbound_steps_go_on_from_nodes_ports_and_keep_its_secrets_out_of_the_t
             started_by_user_id: None,
             caller_run_as: None,
             timeout_ms: None,
+            fail_on_unresolved_references: false,
         })
         .await?;
     assert_eq!(run.workflow_status, WorkflowStatus::Success, "{}", run.logs);
