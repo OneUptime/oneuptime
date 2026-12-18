@@ -595,6 +595,8 @@ pub struct AiState {
     notifier: Arc<dyn AiNotificationSender>,
     /// Base dashboard URL for AI settings links in owner notifications.
     dashboard_url: Option<String>,
+    /// What the project's plan holds Ask AI's setup actions to before their card is shown.
+    plan_limits: crate::setup_actions::plan_limits::PlanLimits,
     /// Optional closed-loop MCP event publisher (`McpEventBroadcaster` bridge).
     closed_loop_publisher: Option<Arc<dyn ClosedLoopEventPublisher>>,
     /// Optional PostgreSQL-backed AI first-responder hold releaser (`POST /ai-first-responder/page-now`, #14416).
@@ -778,6 +780,7 @@ impl AiState {
             log_store: None,
             notifier: Arc::new(NoopAiNotificationSender),
             dashboard_url: None,
+            plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
             closed_loop_publisher: None,
             first_responder_hold_releaser: None,
             clickhouse_client: None,
@@ -989,6 +992,17 @@ impl AiState {
         self
     }
 
+    /// What the project's plan holds Ask AI's setup actions to before their card is shown:
+    /// pay as you go, and the Free plan's active monitors and status pages
+    /// (`readMonitorPlanRefusal`, `StatusPageService.getCreateRefusal`).
+    pub fn with_plan_limits(
+        mut self,
+        plan_limits: crate::setup_actions::plan_limits::PlanLimits,
+    ) -> Self {
+        self.plan_limits = plan_limits;
+        self
+    }
+
     /// Attaches a [`ClosedLoopEventPublisher`] so insight triage, deploy regression, and
     /// code-fix verdict/CI status updates publish closed-loop events for MCP SSE & webhooks.
     pub fn with_closed_loop_publisher(
@@ -1072,6 +1086,7 @@ impl AiState {
                 .dashboard_url
                 .as_deref()
                 .map(|url| url.strip_suffix("/dashboard").unwrap_or(url).to_string()),
+            plan_limits: self.plan_limits.clone(),
         })
     }
 

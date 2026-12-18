@@ -21,6 +21,7 @@
 
 pub mod monitor;
 pub mod monitor_records;
+pub mod plan_limits;
 pub mod reads;
 pub mod service_monitor;
 pub mod service_recommendations;
@@ -69,6 +70,8 @@ pub struct SetupActionContext {
     pub products: Option<ServerProducts>,
     /// Where the server is reached (`<protocol>://<host>`), for the link of what it publishes.
     pub public_origin: Option<String>,
+    /// What the project's plan holds a setup to before its card is shown.
+    pub plan_limits: plan_limits::PlanLimits,
 }
 
 impl std::fmt::Debug for SetupActionContext {

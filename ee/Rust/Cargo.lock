@@ -2140,6 +2140,7 @@ dependencies = [
  "http",
  "hyper",
  "ou-base-api",
+ "ou-billing",
  "ou-cache",
  "ou-code-host",
  "ou-config",
