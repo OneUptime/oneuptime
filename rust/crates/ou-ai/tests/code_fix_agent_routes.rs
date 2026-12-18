@@ -464,6 +464,28 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     assert_eq!(st, StatusCode::OK);
     assert_eq!(body["count"]["value"], json!(0));
 
+    // 3b. A run nobody has claimed is no worker's: a worker of its project is handed nothing of
+    //     it - neither its exception nor its repository's token - before it claims it.
+    for (route, extra) in [
+        ("/api/ai-agent-data/get-exception-details", json!({})),
+        (
+            "/api/ai-agent-data/get-repository-token",
+            json!({ "codeRepositoryId": repo_id }),
+        ),
+        ("/api/ai-agent-data/get-code-repositories", json!({})),
+    ] {
+        let mut request = json!({
+            "aiAgentId": project_runner_id,
+            "aiAgentKey": project_runner_key,
+            "taskId": task_id,
+        });
+        if let (Some(request), Some(extra)) = (request.as_object_mut(), extra.as_object()) {
+            request.extend(extra.clone());
+        }
+        let (st, body) = post_json(&app, route, request).await?;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{route}: {body}");
+    }
+
     // 4. Global Runner claims the pending task.
     let (st, body) = post_json(
         &app,
