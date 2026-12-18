@@ -55,10 +55,10 @@ use crate::otlp_codec::{
     TABLE_SCRUB_RULE_VALUE_COUNT_V1, TABLE_SPAN_V3,
 };
 use crate::pipelines::{
-    is_reserved_metric_name, DropFilterRule, LlmModelPrice, LogDropFilterService, LogPipeline,
-    LogPipelineService, LogScrubRuleService, MetricPipelineRule, MetricPipelineRuleService,
-    ScrubRuleStore, ScrubRulesUnreadableError, ScrubSidecars, TraceDropFilterService,
-    TracePipeline, TracePipelineService, TraceScrubRuleService,
+    is_reserved_metric_name, CompiledDropFilter, DropFilterRule, LlmModelPrice,
+    LogDropFilterService, LogPipeline, LogPipelineService, LogScrubRuleService, MetricPipelineRule,
+    MetricPipelineRuleService, ScrubRuleStore, ScrubRulesUnreadableError, ScrubSidecars,
+    TraceDropFilterService, TracePipeline, TracePipelineService, TraceScrubRuleService,
 };
 use crate::service_resolution::{
     log_severity_retention_bucket, resolve_telemetry_retention_days, service_name_header,
@@ -78,7 +78,7 @@ use axum::Router;
 use chrono::{DateTime, Utc};
 use http_body_util::BodyExt as _;
 use ou_db_ch::change_events::{build_change_event_db_row, DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS};
-use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
+use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};
 use ou_runtime::ingest_metrics::{
     ingest_metrics_middleware, route_ending, IngestRoutes, IngestionSwitchedOff,
 };
@@ -269,6 +269,41 @@ pub struct IngestResultStats {
     pub dropped_rows: usize,
     /// Exception rows extracted and written.
     pub exception_rows: usize,
+}
+
+/// Counts the records a batch of `signal` stored (Node's `telemetry.ingest.records`, the rows
+/// each `Otel*IngestService` processed): the rows kept, once drop filters had their say.
+fn count_records(signal: BudgetSignal, stored: &Result<IngestResultStats, IngestProcessError>) {
+    if let Ok(stats) = stored {
+        if stats.accepted_rows > 0 {
+            telemetry_ingest::RECORDS.add(
+                stats.accepted_rows as f64,
+                &[("telemetry.signal", signal.slug())],
+            );
+        }
+    }
+}
+
+/// Counts a payload of `signal` decoded: its size once decompressed (Node's
+/// `telemetry.ingest.decoded.bytes` and `.size`, recorded as each OTLP job was decoded).
+fn count_decoded(signal: BudgetSignal, bytes: usize) {
+    let attributes = [("telemetry.signal", signal.slug())];
+    telemetry_ingest::DECODED_BYTES.add(bytes as f64, &attributes);
+    telemetry_ingest::DECODED_SIZE.record(bytes as f64, &attributes);
+}
+
+/// Counts one record a project's drop filter discarded, by the filter and its action (Node's
+/// `DropFilterDropRecorder`).
+fn count_dropped(signal: BudgetSignal, project_id: &str, filter: &CompiledDropFilter) {
+    telemetry_ingest::DROPPED_COUNT.add(
+        1.0,
+        &[
+            ("telemetry.signal", signal.slug()),
+            ("oneuptime.drop_filter.action", filter.rule.action.as_str()),
+            ("oneuptime.project.id", project_id),
+            ("oneuptime.drop_filter.id", filter.rule.id.as_str()),
+        ],
+    );
 }
 
 /// Adds what a batch says of a metric to the catalogue: what was said of it first stays.
@@ -511,6 +546,7 @@ impl OtlpIngestService {
             .store_logs(authorized, req, service_name_header, &mut meter)
             .await;
         meter.settle(stored.is_ok()).await;
+        count_records(BudgetSignal::Logs, &stored);
         stored
     }
 
@@ -595,8 +631,11 @@ impl OtlpIngestService {
                         }
                     }
 
-                    if LogDropFilterService::should_drop_log(&row, &drop_filters, rand::random) {
+                    if let Some(filter) =
+                        LogDropFilterService::dropping_filter(&row, &drop_filters, rand::random)
+                    {
                         stats.dropped_rows += 1;
+                        count_dropped(BudgetSignal::Logs, project_id, filter);
                         continue;
                     }
                     let pre_scrub = row.clone();
@@ -693,6 +732,7 @@ impl OtlpIngestService {
             .store_traces(authorized, req, service_name_header, &mut meter)
             .await;
         meter.settle(stored.is_ok()).await;
+        count_records(BudgetSignal::Traces, &stored);
         stored
     }
 
@@ -754,8 +794,11 @@ impl OtlpIngestService {
                         continue;
                     }
 
-                    if TraceDropFilterService::should_drop_span(&row, &drop_filters, rand::random) {
+                    if let Some(filter) =
+                        TraceDropFilterService::dropping_filter(&row, &drop_filters, rand::random)
+                    {
                         stats.dropped_rows += 1;
+                        count_dropped(BudgetSignal::Traces, project_id, filter);
                         continue;
                     }
                     let pre_scrub_events = row.events.clone();
@@ -850,6 +893,7 @@ impl OtlpIngestService {
             .store_metrics(authorized, req, service_name_header, &mut meter)
             .await;
         meter.settle(stored.is_ok()).await;
+        count_records(BudgetSignal::Metrics, &stored);
         stored
     }
 
@@ -1306,6 +1350,7 @@ impl OtlpIngestService {
             .store_profiles(authorized, req, service_name_header, &mut meter)
             .await;
         meter.settle(stored.is_ok()).await;
+        count_records(BudgetSignal::Profiles, &stored);
         stored
     }
 
@@ -1413,6 +1458,7 @@ impl OtlpIngestService {
                 } else {
                     decode_logs_json(decompressed)?
                 };
+                count_decoded(BudgetSignal::Logs, decompressed.len());
                 self.ingest_typed_logs(authorized, &req, service_name_header)
                     .await
             }
@@ -1422,6 +1468,7 @@ impl OtlpIngestService {
                 } else {
                     decode_traces_json(decompressed)?
                 };
+                count_decoded(BudgetSignal::Traces, decompressed.len());
                 self.ingest_typed_traces(authorized, &req, service_name_header)
                     .await
             }
@@ -1431,6 +1478,7 @@ impl OtlpIngestService {
                 } else {
                     decode_metrics_json(decompressed)?
                 };
+                count_decoded(BudgetSignal::Metrics, decompressed.len());
                 self.ingest_typed_metrics(authorized, &req, service_name_header)
                     .await
             }
@@ -1440,6 +1488,7 @@ impl OtlpIngestService {
                 } else {
                     decode_profiles_json(decompressed)?
                 };
+                count_decoded(BudgetSignal::Profiles, decompressed.len());
                 self.ingest_typed_profiles(authorized, &req, service_name_header)
                     .await
             }

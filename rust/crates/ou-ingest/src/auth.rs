@@ -1448,6 +1448,16 @@ impl SheddingController {
         self.writer_forwarding_enabled.load(Ordering::SeqCst)
     }
 
+    /// The posts the telemetry writer holds now (`InflightGate.inflight`).
+    pub fn writer_inflight_requests(&self) -> usize {
+        self.writer_inflight_requests.load(Ordering::SeqCst)
+    }
+
+    /// The bytes it holds now, as estimated when each was let in (`inflightBytes`).
+    pub fn writer_inflight_bytes(&self) -> u64 {
+        self.writer_inflight_bytes.load(Ordering::SeqCst)
+    }
+
     /// Attempts to acquire a telemetry-writer inflight slot for `estimated_bytes`
     /// (`InflightGate.tryAcquire`): a post larger than the byte cap is let in when it is
     /// the only one, as it would never be otherwise.
