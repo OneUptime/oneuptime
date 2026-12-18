@@ -602,7 +602,7 @@ fn kubernetes_service_of(host: &str) -> Option<&str> {
         let is_service = labels.len() > count
             && labels[..count].iter().all(|label| is_label(label))
             && labels[count] == "svc"
-            && (labels.len() == count + 1 || labels[count + 1..].join(".") != "");
+            && (labels.len() == count + 1 || !labels[count + 1..].join(".").is_empty());
         if is_service {
             let length = labels[..count].join(".").len();
             return host.get(..length);
