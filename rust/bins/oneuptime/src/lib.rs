@@ -233,6 +233,7 @@ async fn build_stateless_docs_server(
         workers: None,
         realtime: None,
         otlp: None,
+        rum_metrics: None,
         mcp_broadcaster: None,
         email_event_secrets: Default::default(),
         log_levels: &log_levels,

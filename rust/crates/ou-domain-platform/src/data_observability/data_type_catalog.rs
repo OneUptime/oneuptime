@@ -1149,3 +1149,62 @@ pub const DATA_TYPE_CATALOG: &[DataTypeInfo] = &[
         name_hints: &[],
     },
 ];
+
+/// The country whose people a data type is about - a national ID number, a social security
+/// number - as its ISO code (`DataTypeInfo.country`); none for one about anybody's.
+pub fn country_of_data_type(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "us-ssn"
+        | "us-itin"
+        | "us-ein"
+        | "us-passport"
+        | "us-drivers-license"
+        | "us-bank-routing-number"
+        | "us-medicare-mbi"
+        | "us-dea-number"
+        | "us-npi" => "US",
+        "uk-nino" | "uk-passport" | "uk-driving-licence" | "uk-sort-code" | "uk-nhs-number" => "GB",
+        "ca-sin" => "CA",
+        "mx-curp" | "mx-rfc" => "MX",
+        "br-cpf" | "br-cnpj" => "BR",
+        "ar-cuit" => "AR",
+        "cl-rut" => "CL",
+        "es-dni" | "es-nie" => "ES",
+        "pt-nif" => "PT",
+        "fr-nir" => "FR",
+        "de-tax-id" | "de-health-insurance-number" => "DE",
+        "it-codice-fiscale" => "IT",
+        "nl-bsn" => "NL",
+        "be-national-number" => "BE",
+        "pl-pesel" => "PL",
+        "se-personnummer" => "SE",
+        "no-fodselsnummer" => "NO",
+        "dk-cpr" => "DK",
+        "fi-hetu" => "FI",
+        "ie-ppsn" => "IE",
+        "ch-ahv" => "CH",
+        "ro-cnp" => "RO",
+        "bg-egn" => "BG",
+        "hr-oib" => "HR",
+        "gr-amka" => "GR",
+        "tr-tckn" => "TR",
+        "il-teudat-zehut" => "IL",
+        "za-id" => "ZA",
+        "ae-emirates-id" => "AE",
+        "sa-national-id" => "SA",
+        "in-aadhaar" | "in-pan" | "in-ifsc" => "IN",
+        "cn-resident-id" => "CN",
+        "jp-my-number" => "JP",
+        "kr-rrn" => "KR",
+        "sg-nric" => "SG",
+        "hk-hkid" => "HK",
+        "tw-national-id" => "TW",
+        "th-national-id" => "TH",
+        "my-mykad" => "MY",
+        "id-nik" => "ID",
+        "au-tfn" | "au-bsb" | "au-medicare-number" => "AU",
+        "nz-ird" => "NZ",
+        "ru-snils" | "ru-inn" => "RU",
+        _ => return None,
+    })
+}
