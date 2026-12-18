@@ -1406,8 +1406,8 @@ fn pull_request_sync(
 }
 
 /// The production checks of merged AI fixes, comparing commits on GitHub as the OneUptime
-/// GitHub App and on the other hosts through `code_hosts`, announcing a decided fix where MCP
-/// is served.
+/// GitHub App and on the other hosts through `code_hosts`, keeping a regressed fix's lesson in
+/// the shared cache, and announcing a decided fix where MCP is served.
 fn fix_production_verifier(
     composition: &Composition,
     code_hosts: CodeHosts,
@@ -1418,6 +1418,11 @@ fn fix_production_verifier(
         composition.datastores.clickhouse.clone(),
     )
     .with_code_hosts(code_hosts)
+    .with_lessons(ou_ai::code_fix::lessons::capture::LessonCapture::new(
+        ou_ai::code_fix::lessons::store::LessonStore::new(composition.datastores.cache_backend()),
+        composition.datastores.postgres.clone(),
+        composition.database.service(),
+    ))
     .with_publisher(crate::ai_events::publisher_for_jobs(
         &composition.config,
         &composition.datastores,
