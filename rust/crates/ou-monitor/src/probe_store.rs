@@ -948,6 +948,21 @@ impl PgProbeStore {
         Ok(Some(found))
     }
 
+    /// Whether a probe of this id exists (`ProbeService.hasProbeWithId`): a wrong key is
+    /// counted only for a probe there is, as an id nothing has can never be let in.
+    pub async fn has_probe_with_id(&self, probe_id: &str) -> Result<bool, ProbeStoreError> {
+        let Some(id) = parse_id(probe_id) else {
+            return Ok(false);
+        };
+        let found: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "Probe" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(found.is_some())
+    }
+
     /// Writes the probe's heartbeat (`ProbeService.updateLastAlive`, without
     /// hooks): `lastAlive`, the version it reported, the address it wrote from.
     pub async fn record_heartbeat(

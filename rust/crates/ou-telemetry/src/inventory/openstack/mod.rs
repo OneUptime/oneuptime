@@ -10,11 +10,13 @@
 //! kept, so a batch may say as little as it has.
 
 pub mod control_plane;
+pub mod events;
 mod finish;
 mod folds;
 pub mod instances;
 pub mod large_clouds;
 pub mod links;
+pub mod notifications;
 pub mod store;
 #[cfg(test)]
 mod tests;
@@ -199,7 +201,7 @@ pub(super) fn regional(region: Option<&str>, id: &str) -> String {
 }
 
 /// `getOpenStackShortHostName`: a host by its first label; an address is its own name.
-pub(super) fn short_host_name(host: &str) -> &str {
+pub(crate) fn short_host_name(host: &str) -> &str {
     let name = crate::pipelines::trim_js(host);
     let is_ipv4 = !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit() || b == b'.');
     if is_ipv4 || name.contains(':') {
@@ -586,6 +588,8 @@ async fn write_parts(
     if finish::has_container_cluster_project_to_join(due) {
         cloud.reconcile_container_cluster_projects(pool).await?;
     }
+    // A part this scrape just told the inventory about may have an event waiting.
+    events::apply_pending_state_changes(pool, project_id, cloud_id, Utc::now()).await;
     if !large_clouds::is_recount_due(cloud_id) {
         cloud.mark_seen(pool, None).await;
         return Ok(None);

@@ -251,9 +251,21 @@ mod tests {
             ctrl.subscribe(),
             ctrl.subscribe(),
         );
-        // The job's first pull runs at once; its fetch is what moves `origin/main`.
+        let runs = |job: &str, outcome: &str| {
+            cron::RUN_COUNT.sum_of(&[
+                ("cron.job", job),
+                ("cron.runner", "node_cron"),
+                ("outcome", outcome),
+            ])
+        };
+        // The job's first pull runs at once; its fetch is what moves `origin/main`. The GitHub
+        // refreshes run at once too, and a shutdown before their first run would leave nothing
+        // of theirs to count: both are waited for.
         for _ in 0..200 {
-            if git(&work, &["rev-parse", "origin/main"])? == remote_head {
+            let refreshed = [FETCH_GITHUB_STARS_JOB, FETCH_GITHUB_STATS_JOB]
+                .iter()
+                .all(|job| runs(job, "success") + runs(job, "error") >= 1.0);
+            if refreshed && git(&work, &["rev-parse", "origin/main"])? == remote_head {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -267,13 +279,6 @@ mod tests {
         assert_eq!(git(&work, &["rev-parse", "HEAD"])?, local_head);
         // Counted as Node counted them: the pull that failed an error, the GitHub refreshes
         // that could not reach GitHub, which carry on, successes.
-        let runs = |job: &str, outcome: &str| {
-            cron::RUN_COUNT.sum_of(&[
-                ("cron.job", job),
-                ("cron.runner", "node_cron"),
-                ("outcome", outcome),
-            ])
-        };
         let failed_pulls = runs(UPDATE_BLOG_JOB, "error");
         assert!(failed_pulls >= 1.0);
         for job in [FETCH_GITHUB_STARS_JOB, FETCH_GITHUB_STATS_JOB] {

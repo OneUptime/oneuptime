@@ -80,6 +80,8 @@ use crate::postgres_health::{
 use crate::probe_fleet::{
     probe_fleet_findings, read_probe_fleet, FleetProbe, PROBE_FLEET_CHECK, PROBE_FLEET_FINDINGS,
 };
+use crate::probe_scheduling::PROBE_SCHEDULING_METRICS_KEY;
+use crate::probe_work_refusals::{probe_work_findings, read_work_refusals, PROBE_WORK_REFUSED};
 use crate::process_health::{process_findings, ProcessFleet, PROCESSES_CHECK, PROCESS_FINDINGS};
 use crate::process_registry::{read_fleet, ProcessRegistryKeys};
 use crate::receiving_history::{
@@ -229,6 +231,7 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("clock-skew", CLOCKS_CHECK),
     ("clock-skew-unchecked", CLOCKS_CHECK),
     ("global-probe-disconnected", "global-probes"),
+    (PROBE_WORK_REFUSED, "global-probes"),
     ("shipped-encryption-secret", "runtime-config"),
     // This release's server turns nothing off for NODE_TLS_REJECT_UNAUTHORIZED.
     ("insecure-tls-bypass", "runtime-config"),
@@ -661,6 +664,7 @@ pub struct PgInstallationHealthFindings {
     extended_channels: Option<Arc<dyn ExtendedChannelSource>>,
     workspace_apps: Option<Arc<dyn WorkspaceAppSource>>,
     enterprise_features: Arc<dyn EnterpriseFeatures>,
+    probe_scheduling_key: String,
     delivery_ledger_prefix: String,
     clickhouse_cluster: String,
     telemetry_refused_from_percent: u64,
@@ -708,6 +712,7 @@ impl PgInstallationHealthFindings {
             extended_channels: None,
             workspace_apps: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
+            probe_scheduling_key: PROBE_SCHEDULING_METRICS_KEY.to_string(),
             delivery_ledger_prefix: String::new(),
             clickhouse_cluster: "oneuptime".to_string(),
             telemetry_refused_from_percent: DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT,
@@ -752,6 +757,13 @@ impl PgInstallationHealthFindings {
         channels: Option<Arc<dyn ExtendedChannelSource>>,
     ) -> Self {
         self.extended_channels = channels;
+        self
+    }
+
+    /// Where the App replicas write their probe scheduling views: the Node
+    /// release's hash, or a test's own.
+    pub fn with_probe_scheduling_key(mut self, key: &str) -> Self {
+        self.probe_scheduling_key = key.to_string();
         self
     }
 
@@ -2520,6 +2532,21 @@ impl PgInstallationHealthFindings {
     /// its monitors (`globalProbeDisconnectedFindings`). While none reports,
     /// the server setup checklist says so, as it always did.
     async fn check_probes(&self, checks: &mut Checks) -> ProbeFleetHealthStatus {
+        // The App replicas that still answer most probe requests for work
+        // busy, from the views they write to Valkey (`probeWorkFindings`).
+        // Views that cannot be read say nothing, as in Node.
+        if let Some(cache) = self.cache.as_deref() {
+            let read = tokio::time::timeout(
+                READ_DEADLINE,
+                read_work_refusals(cache, &self.probe_scheduling_key, Utc::now()),
+            )
+            .await
+            .ok()
+            .flatten();
+            for found in probe_work_findings(read.as_ref(), self.install_kind) {
+                checks.push(found);
+            }
+        }
         let cutoff = Utc::now() - ChronoDuration::seconds(GLOBAL_PROBE_ALIVE_WINDOW_SECS);
         let rows = match sqlx::query(
             r#"

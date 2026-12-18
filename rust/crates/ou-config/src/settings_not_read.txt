@@ -21,11 +21,6 @@ CACHE_GENERATIONS_PUBSUB_SHARED_READ_TTL_MS	18.7.0	OneUptime does not hear cache
 CALL_PROVIDER	18.7.0	OneUptime takes the call provider from GLOBAL_CALL_PROVIDER, or else from the Call and SMS settings in the Admin Dashboard.
 CLICKHOUSE_COMPRESSION_RESPONSE	18.7.0	OneUptime does not ask ClickHouse to compress its answers, so there is nothing to turn off.
 CLICKHOUSE_INSERT_JSON_COMPACT	18.7.0	OneUptime sends rows to ClickHouse as JSONEachRow, the format this setting switched back to, so there is nothing to switch.
-CLICKHOUSE_READ_PASSWORD		Nothing in this release of OneUptime reads it.
-CLICKHOUSE_READ_PORT		Nothing in this release of OneUptime reads it.
-CLICKHOUSE_READ_USER		Nothing in this release of OneUptime reads it.
-CLICKHOUSE_READ_USERNAME		Nothing in this release of OneUptime reads it.
-COMPATIBLE_QUERY_RATE_LIMIT_PER_MINUTE	18.7.0	OneUptime does not limit Prometheus- and Loki-compatible queries per project yet (#14690).
 CRITICAL_WORKER_NODE_MAX_HEAP_MB	18.7.0	OneUptime's services run no Node.js any more, so there is no heap to size.
 DATABASE_QUERY_TIMEOUT_MS	18.7.0	OneUptime does not cut off a long query on its side yet: a query runs until it ends or PostgreSQL's own time limits end it (#14725).
 DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS	18.7.0	A job waits for a PostgreSQL connection as long as a request does: DATABASE_CONNECTION_TIMEOUT_MS sets both.

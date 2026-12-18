@@ -723,6 +723,8 @@ async fn run_aws_read(
             settings,
             state: &state,
             known: &known,
+            service_name: &service_name,
+            connection_id: &connection_key,
             now,
             budget: &budget,
         })
