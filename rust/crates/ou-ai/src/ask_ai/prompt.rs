@@ -136,6 +136,7 @@ fn action_phrase(name: &str) -> Option<&'static str> {
     match name {
         "set_up_website_monitoring" => Some("a website or API monitor"),
         "set_up_monitor" => Some("an SSL certificate, TCP port, ping, metric, or log monitor"),
+        "set_up_service_monitor" => Some("the monitors recommended for a service that sends telemetry, one call for each: errors, slow_requests, exceptions, error_logs"),
         "set_up_slo" => Some("a Monitor Uptime, Request Success, or Request Latency SLO"),
         "publish_status_page" => Some("a public status page showing monitors"),
         _ => None,
@@ -211,6 +212,12 @@ fn setup_section(actions: &[String], has: &impl Fn(&str) -> bool) -> Option<Stri
     {
         examples.push("\"publish a status page\"");
     }
+    if offered
+        .iter()
+        .any(|name| name.as_str() == "set_up_service_monitor")
+    {
+        examples.push("\"monitor the checkout service\"");
+    }
     let mut lines = vec![
         "## Setting things up".to_string(),
         String::new(),
@@ -218,9 +225,12 @@ fn setup_section(actions: &[String], has: &impl Fn(&str) -> bool) -> Option<Stri
         "- Propose every part of one request in the same answer, so the person approves the plan once, on one card where each part can be skipped. Do not describe the plan and wait to be told to go on: the card is that question, and it already says what each part creates.".to_string(),
     ];
     let finds_services = has("query_telemetry_resources")
-        && offered
-            .iter()
-            .any(|name| matches!(name.as_str(), "set_up_monitor" | "set_up_slo"));
+        && offered.iter().any(|name| {
+            matches!(
+                name.as_str(),
+                "set_up_monitor" | "set_up_slo" | "set_up_service_monitor"
+            )
+        });
     match (has("query_monitors"), finds_services) {
         (true, true) => lines.push(
             "- Read first what decides the plan: query_monitors finds monitors by name, and query_telemetry_resources finds services.".to_string(),
@@ -826,6 +836,15 @@ mod tests {
         );
         assert!(page.contains("a public status page showing monitors (publish_status_page)"));
         assert!(page.contains("\"publish a status page\""));
+        let service = prompt_in(
+            &["query_telemetry_resources"],
+            None,
+            PermissionMode::AskForApproval,
+            &["set_up_service_monitor"],
+        );
+        assert!(service.contains("one call for each: errors, slow_requests, exceptions, error_logs (set_up_service_monitor)"));
+        assert!(service.contains("\"monitor the checkout service\""));
+        assert!(service.contains("query_telemetry_resources finds services."));
     }
 
     #[test]
