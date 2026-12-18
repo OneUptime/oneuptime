@@ -1189,16 +1189,24 @@ impl TelemetryReads for Profiler {
             .as_str()
             .and_then(|end| DateTime::parse_from_rfc3339(end).ok())
             .is_some_and(|end| end.with_timezone(&Utc) > Utc::now() - Duration::hours(2));
-        let (self_value, total, samples) = if recent {
-            (10_000_000, 30_000_000, 300)
+        // In the hour, two thirds of its time is the runtime's JSON.parse it calls: its own code's
+        // share counts it, 30%.
+        let (self_value, total, samples, runtime) = if recent {
+            (10_000_000, 30_000_000, 300, 20_000_000)
         } else {
-            (5_000_000, 5_000_000, 50)
+            (5_000_000, 5_000_000, 50, 0)
+        };
+        let children = match runtime {
+            0 => json!([]),
+            runtime => json!([
+                { "functionName": "JSON.parse", "fileName": "node:internal/json", "selfValue": runtime, "totalValue": runtime, "children": [] }
+            ]),
         };
         Ok(json!({
             "functionName": "parseOrder", "fileName": "src/orders.ts", "lineNumber": 42,
             "selfValue": self_value, "totalValue": total, "sampleCount": samples,
             "windowTotal": 100_000_000, "windowSampleCount": 1000, "truncated": false,
-            "callees": { "functionName": "parseOrder", "fileName": "src/orders.ts", "selfValue": self_value, "totalValue": total, "children": [] },
+            "callees": { "functionName": "parseOrder", "fileName": "src/orders.ts", "selfValue": self_value, "totalValue": total, "children": children },
             "callers": { "children": [
                 { "functionName": "handleOrder", "fileName": "src/routes.ts", "selfValue": 0, "totalValue": total, "children": [] }
             ] }
