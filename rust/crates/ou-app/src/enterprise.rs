@@ -33,11 +33,15 @@
 //!   and every other reader share ([`licensing`]). Each answer the module
 //!   does not give is the Community Edition's.
 //!
+//! The project billing hooks (`getProjectBillingHooks`) are the module's
+//! model hooks on `Project` for a delete, and [`EnterpriseModule::project_billing_hooks`]
+//! for a marketplace-billed project's plan change, which core's plan change tells.
+//!
 //! Not here yet, each with the port of its area: the module's worker jobs
 //! (Node's `registerWorkerJobs`; until then the background jobs report each
-//! Enterprise job as unported, and neither schedule nor take it), the
-//! project billing hooks (`getProjectBillingHooks`) and the seeding of help
-//! and support from the configuration (`seedHelpAndSupportFromConfiguration`).
+//! Enterprise job as unported, and neither schedule nor take it) and the
+//! seeding of help and support from the configuration
+//! (`seedHelpAndSupportFromConfiguration`).
 
 use std::fmt;
 use std::sync::Arc;
@@ -51,6 +55,7 @@ use ou_base_api::PgAuthResolver;
 use ou_billing::BillingProvider;
 use ou_config::{AppConfig, EnvSource, FeatureSet};
 use ou_db_pg::{AuditEmitter, HookRegistryError, PgHookRegistry};
+use ou_domain_core::billing_projects::ProjectBillingHooks;
 use ou_frontend_host::spa::{ProductBranding, ProductBrandingProvider};
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::ExecutorDeps;
@@ -255,6 +260,13 @@ pub trait EnterpriseModule: Send + Sync + fmt::Debug {
         None
     }
 
+    /// What its marketplace billing does when core changes a project's
+    /// billing (Node's `getProjectBillingHooks`): core's plan change tells it
+    /// of a marketplace-billed project's new plan. `None`: nothing is told.
+    fn project_billing_hooks(&self) -> Option<Arc<dyn ProjectBillingHooks>> {
+        None
+    }
+
     /// Where the server sends its people for help (Node's
     /// `getHelpAndSupportSettings`), as Node's `HelpAndSupportSettings`, or
     /// `None` for OneUptime's defaults.
@@ -367,6 +379,15 @@ pub fn billing_provider(
     context: &EnterpriseContext<'_>,
 ) -> Option<Arc<dyn BillingProvider>> {
     module?.billing_provider(context)
+}
+
+/// The project billing hooks of `module`: what core's plan change tells of a
+/// marketplace-billed project's new plan. None without a module: the
+/// Community Edition sells through no marketplace.
+pub fn project_billing_hooks(
+    module: Option<&Arc<dyn EnterpriseModule>>,
+) -> Option<Arc<dyn ProjectBillingHooks>> {
+    module?.project_billing_hooks()
 }
 
 /// Runs `module`'s `init` on `context`, if there is a module, as Node's

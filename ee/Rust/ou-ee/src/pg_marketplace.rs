@@ -10,9 +10,9 @@ use crate::marketplace::{
     ResolvedMarketplacePurchase, SelfHostedUsageState, SelfHostedUsageStore,
     StoredSelfHostedBilling, AWS_EVENTS_SECRET_HEADER, CHOOSE_A_PROJECT, MARKETPLACE_CLAIM_COOKIE,
     MARKETPLACE_PURCHASE_TTL_HOURS, NOT_FROM_ONEUPTIME, NO_PURCHASE_WAITING, PLEASE_SIGN_IN,
-    PROJECT_USAGE_READ_PERMISSIONS, USAGE_NOT_YOURS, VERCEL_SIGN_IN_EXPIRED,
-    VERCEL_SIGN_IN_UNCHECKED,
+    PROJECT_USAGE_READ_PERMISSIONS, USAGE_NOT_YOURS,
 };
+use crate::marketplace::vercel_sign_in_not_served;
 use crate::marketplace_clients::{
     confirm_azure_webhook_operation, parse_aws_marketplace_event, parse_gcp_pubsub_event,
     HttpMarketplacePurchaseResolver, OidcJwtVerifier, AZURE_MARKETPLACE_API_RESOURCE_ID,
@@ -1715,14 +1715,8 @@ async fn pg_vercel_sso_handler(
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        format!(
-            "<html><body><h1>{VERCEL_SIGN_IN_EXPIRED}</h1><p>{VERCEL_SIGN_IN_UNCHECKED}</p></body></html>"
-        ),
-    )
-        .into_response()
+    // Not ported (#15042): nobody is signed in, and is told so.
+    vercel_sign_in_not_served()
 }
 
 /// A project billed through a marketplace, as it is made (`MarketplacePurchaseClaim.createProject`).

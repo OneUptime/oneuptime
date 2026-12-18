@@ -19,16 +19,20 @@ use base64::Engine as _;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Utc};
 use fake_marketplace::{FakeMarketplace, Seen};
 use http_body_util::BodyExt;
+use ou_app::database::AppDatabase;
+use ou_app::datastores::Datastores;
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+use ou_domain_core::billing_projects::ProjectBillingHooks;
 use ou_db_pg::{
     find_table, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
     SqlxPgExecutor,
 };
 use ou_ee::billing_hooks::{
-    register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell, VercelHookAccess,
+    register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell,
+    MarketplacePlanChanges, VercelHookAccess,
 };
 use ou_ee::governance::{PgAuditLogRecorder, PgGovernanceStore};
 use ou_ee::license::{LicenseProvider, TrustedLicenseKeyRing};
@@ -37,10 +41,13 @@ use ou_ee::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
 use ou_ee::pg_billing::subscription_plans_from_env;
 use ou_ee::pg_license::PgLicenseStore;
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
+use ou_app::not_ported::NOT_PORTED_ROUTES;
+use ou_ee::marketplace::VERCEL_SIGN_IN_NOT_SERVED;
 use ou_ee::vercel_marketplace_api::VercelMarketplaceApi;
 use ou_ee::vercel_marketplace_billing::start_of_next_month;
 use ou_ee::vercel_marketplace_provider::{
     build_vercel_marketplace_router, read_vercel_caller, VercelProvider,
+    VERCEL_PROJECT_MONITORS_NOT_SERVED,
 };
 use ou_ee::workers::{enterprise_job_catalog, EnterpriseJobContext, EnterpriseJobExecutor};
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult};
@@ -208,6 +215,27 @@ impl Cloud {
         semaphore: Arc<Semaphore>,
         vercel_api: Option<String>,
     ) -> Fallible<Self> {
+        Self::built(pool, settings, semaphore, vercel_api, None).await
+    }
+
+    /// OneUptime Cloud with its records, every table's hooks and all, as a server has them:
+    /// what a resource's status page is made through.
+    async fn with_records(pool: &PgPool, settings: &[(&'static str, &'static str)]) -> Fallible<Self> {
+        let env = EnvSource::from_pairs(settings.iter().copied());
+        let mut datastores = Datastores::connect(&env, std::time::Duration::ZERO).await?;
+        datastores.postgres = pool.clone();
+        let records = AppDatabase::new(&env, &datastores)?.service();
+        let semaphore = Arc::new(Semaphore::in_process());
+        Self::built(pool, settings, semaphore, None, Some(records)).await
+    }
+
+    async fn built(
+        pool: &PgPool,
+        settings: &[(&'static str, &'static str)],
+        semaphore: Arc<Semaphore>,
+        vercel_api: Option<String>,
+        records: Option<Arc<PgService>>,
+    ) -> Fallible<Self> {
         ou_testkit::trace_everything();
         let env = EnvSource::from_pairs(settings.iter().copied());
         let signer = Signer::new()?;
@@ -223,6 +251,10 @@ impl Cloud {
             Arc::new(LocalCacheBackend::new(64)),
         )
         .with_vercel_at(&keys, &vercel_at);
+        let provider = match records {
+            Some(records) => provider.with_records(records),
+            None => provider,
+        };
         assert!(!format!("{provider:?}").contains(CLIENT_SECRET));
         let provider = Arc::new(provider);
         let http = marketplace_http_client(MARKETPLACE_HTTP_TIMEOUT);
@@ -320,11 +352,18 @@ impl Cloud {
 
     /// Ada adds a resource called `name`; the call's idempotency key is `key`.
     async fn add(&self, name: &str, key: &str) -> Fallible<Value> {
+        let metadata =
+            json!({ "createStatusPage": false, "monitorProductionDomains": "true", "x": 1 });
+        self.add_with(name, key, metadata).await
+    }
+
+    /// The same, with the resource's settings `metadata`.
+    async fn add_with(&self, name: &str, key: &str, metadata: Value) -> Fallible<Value> {
         let body = json!({
             "name": name,
             "productId": "iap_oneuptime",
             "billingPlanId": "growth",
-            "metadata": { "createStatusPage": false, "monitorProductionDomains": "true", "x": 1 },
+            "metadata": metadata,
             "key": key,
         });
         let path = format!("installations/{INSTALLATION}/resources");
@@ -1920,10 +1959,10 @@ async fn vercel_not_reached_fails_the_run_and_says_so_on_the_team() -> TestResul
     Ok(())
 }
 
-/// OneUptime Cloud's records' service with its billing hooks, calling Vercel at `vercel_at`.
-fn deleting_service(cloud: &Cloud, vercel_at: &str) -> Fallible<PgService> {
+/// What OneUptime Cloud's billing hooks run with, calling Vercel at `vercel_at`.
+fn hook_runtime(cloud: &Cloud, vercel_at: &str) -> Arc<BillingHookRuntimeCell> {
     let env = EnvSource::from_pairs(settings());
-    let runtime = Arc::new(BillingHookRuntimeCell::new(BillingHookRuntime {
+    Arc::new(BillingHookRuntimeCell::new(BillingHookRuntime {
         is_billing_enabled: true,
         pool: Some(cloud.pool.clone()),
         provider: None,
@@ -1937,9 +1976,13 @@ fn deleting_service(cloud: &Cloud, vercel_at: &str) -> Fallible<PgService> {
             encryption_secret: SECRET.to_string(),
             previous_encryption_secret: None,
         })),
-    }));
+    }))
+}
+
+/// OneUptime Cloud's records' service with its billing hooks, calling Vercel at `vercel_at`.
+fn deleting_service(cloud: &Cloud, vercel_at: &str) -> Fallible<PgService> {
     let mut hooks = PgHookRegistry::new();
-    register_billing_model_hooks(&mut hooks, runtime)?;
+    register_billing_model_hooks(&mut hooks, hook_runtime(cloud, vercel_at))?;
     Ok(PgService::new(
         Arc::new(SqlxPgExecutor::new(cloud.pool.clone(), None)),
         PgServiceConfig {
@@ -2086,5 +2129,277 @@ async fn a_resource_whose_project_is_deleted_is_deleted_on_vercel() -> TestResul
         cloud.purchase(&tokenless).await?["status"],
         json!("Cancelled")
     );
+    Ok(())
+}
+
+/// The Vercel plan of `resource`'s purchase.
+async fn plan_of(cloud: &Cloud, resource: &Value) -> Fallible<Value> {
+    Ok(cloud.purchase(resource).await?["externalPlanId"].clone())
+}
+
+/// A resource's project moved to another plan in OneUptime (Change Plan, which tells the
+/// marketplace billing): the purchase's plan follows, and Vercel is told the resource changed,
+/// so the team's dashboard shows the new plan (`VercelMarketplaceResources.onPlanChanged`). The
+/// same plan again, a plan Vercel does not sell, another marketplace's project and an ended
+/// resource send nothing; Vercel not taking the news moves the plan all the same.
+#[tokio::test]
+async fn a_resource_whose_project_changes_plan_changes_plan_on_vercel() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    let resource = cloud.add("Production", "key-plan").await?;
+    let resource_id = resource["id"].as_str().ok_or("a resource ID")?;
+    let purchase = cloud.purchase(&resource).await?;
+    assert_eq!(purchase["externalPlanId"], json!("growth"));
+    let project = Uuid::parse_str(purchase["projectId"].as_str().ok_or("a project")?)?;
+    let runtime = hook_runtime(&cloud, &cloud.vercel.serve().await?);
+    let changes = MarketplacePlanChanges::new(Arc::clone(&runtime));
+    assert!(cloud.asked().is_empty(), "adding a resource asks Vercel nothing");
+
+    changes
+        .after_marketplace_plan_change(project, "Vercel", "price_free_monthly")
+        .await;
+    assert_eq!(plan_of(&cloud, &resource).await?, json!("free"));
+    let asked = cloud.asked();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(
+        (asked[0].method.as_str(), asked[0].uri.as_str()),
+        ("POST", format!("/v1/installations/{INSTALLATION}/events").as_str())
+    );
+    assert_eq!(
+        asked[0].json(),
+        json!({ "event": { "type": "resource.updated", "resourceId": resource_id } })
+    );
+    assert_eq!(
+        asked[0].header("authorization"),
+        format!("Bearer {ACCESS_TOKEN}")
+    );
+
+    // The same plan, yearly, is the same plan on Vercel; Enterprise is priced by agreement and
+    // not sold there; an AWS purchase's project needs no telling.
+    for (marketplace, plan) in [
+        ("Vercel", "price_free_yearly"),
+        ("Vercel", "price_enterprise_monthly"),
+        ("AWS", "price_growth_monthly"),
+    ] {
+        changes
+            .after_marketplace_plan_change(project, marketplace, plan)
+            .await;
+        assert!(cloud.asked().is_empty(), "{marketplace} {plan}");
+        assert_eq!(plan_of(&cloud, &resource).await?, json!("free"));
+    }
+
+    // Vercel does not take the news: the resource's plan moves all the same.
+    cloud
+        .vercel
+        .answer_json(500, json!({ "error": { "code": "internal" } }));
+    changes
+        .after_marketplace_plan_change(project, "Vercel", "price_growth_monthly")
+        .await;
+    assert_eq!(cloud.asked().len(), 1);
+    assert_eq!(plan_of(&cloud, &resource).await?, json!("growth"));
+
+    // An ended resource keeps its plan; nor is anything changed while billing is off.
+    let mut off = runtime.get();
+    off.is_billing_enabled = false;
+    runtime.set(off);
+    changes
+        .after_marketplace_plan_change(project, "Vercel", "price_free_monthly")
+        .await;
+    assert_eq!(plan_of(&cloud, &resource).await?, json!("growth"));
+    let mut on = runtime.get();
+    on.is_billing_enabled = true;
+    runtime.set(on);
+    cloud
+        .change(r#"UPDATE "MarketplaceSubscription" SET status = 'Cancelled'"#)
+        .await?;
+    changes
+        .after_marketplace_plan_change(project, "Vercel", "price_free_monthly")
+        .await;
+    assert_eq!(plan_of(&cloud, &resource).await?, json!("growth"));
+    assert!(cloud.asked().is_empty());
+    Ok(())
+}
+
+/// How many records of `table` a project has.
+async fn count_in(cloud: &Cloud, table: &str, project: &Value) -> Fallible<i64> {
+    let sql = format!(r#"SELECT COUNT(*) FROM "{table}" WHERE "projectId" = $1::uuid"#);
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(project.as_str())
+        .fetch_one(&cloud.pool)
+        .await?)
+}
+
+/// A resource is added with its status page (`createStatusPage`, on unless turned off): a
+/// public page named after it, made as the Dashboard makes one - with the recommended colours
+/// of its uptime bars - by the person who added it, and kept on the resource, so a provisioning
+/// Vercel sends again makes no second one. Turned off, none is made.
+#[tokio::test]
+async fn a_resource_is_added_with_its_public_status_page() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::with_records(&pool, &settings()).await?;
+    cloud.install().await?;
+    let settings_left_out = json!({ "monitorProductionDomains": true });
+    let shop = cloud
+        .add_with("Shop", "key-page", settings_left_out.clone())
+        .await?;
+    let purchase = cloud.purchase(&shop).await?;
+    let project = &purchase["projectId"];
+    let page_id = purchase["details"]["statusPageId"]
+        .as_str()
+        .ok_or("the resource's status page")?;
+    let page = cloud
+        .row("StatusPage", &format!("_id = '{page_id}'"))
+        .await?;
+    assert_eq!(
+        (
+            &page["name"],
+            &page["pageTitle"],
+            &page["isPublicStatusPage"],
+            &page["projectId"],
+            &page["createdByUserId"],
+        ),
+        (
+            &json!("Shop"),
+            &json!("Shop"),
+            &json!(true),
+            project,
+            &purchase["linkedByUserId"],
+        )
+    );
+    let rules: Vec<(f64, String)> = sqlx::query_as(
+        r#"SELECT "uptimePercentGreaterThanOrEqualTo"::float8, "barColor"
+           FROM "StatusPageHistoryChartBarColorRule"
+           WHERE "statusPageId" = $1::uuid ORDER BY "order""#,
+    )
+    .bind(page_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        rules,
+        vec![
+            (100.0, "#22c55e".to_string()),
+            (99.0, "#fde047".to_string()),
+            (95.0, "#c2410c".to_string()),
+            (0.0, "#7f1d1d".to_string()),
+        ]
+    );
+
+    // Vercel sends the provisioning again: the same resource, still one page.
+    let again = cloud
+        .add_with("Shop", "key-page", settings_left_out)
+        .await?;
+    assert_eq!(again["id"], shop["id"]);
+    assert_eq!(count_in(&cloud, "StatusPage", project).await?, 1);
+
+    // Turned off: the resource is added without one.
+    let blog = cloud
+        .add_with("Blog", "key-blog", json!({ "createStatusPage": "false" }))
+        .await?;
+    let without = cloud.purchase(&blog).await?;
+    assert_eq!(without["details"]["statusPageId"], Value::Null);
+    assert_eq!(
+        count_in(&cloud, "StatusPage", &without["projectId"]).await?,
+        0
+    );
+    Ok(())
+}
+
+/// While Status Pages is switched off on the server, a resource is added without its status
+/// page, and the log says why.
+#[tokio::test]
+async fn a_resource_added_while_status_pages_are_off_has_no_status_page() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let mut off = settings();
+    off.push(("SERVER_PRODUCTS", "monitors"));
+    let cloud = Cloud::with_records(&pool, &off).await?;
+    cloud.install().await?;
+    let shop = cloud.add_with("Shop", "key-off", json!({})).await?;
+    assert!(shop["secrets"].is_array(), "{shop}");
+    let purchase = cloud.purchase(&shop).await?;
+    assert_eq!(purchase["status"], json!("Active"));
+    assert_eq!(purchase["details"]["statusPageId"], Value::Null);
+    assert_eq!(
+        count_in(&cloud, "StatusPage", &purchase["projectId"]).await?,
+        0
+    );
+    Ok(())
+}
+
+/// What is not ported of a resource's connected projects says so, as the not-ported register
+/// lists it (#15042): each project connected, disconnected or deployed is acknowledged, so
+/// Vercel does not send it again, answered that its monitor is not served yet, and makes
+/// nothing; Open in OneUptime is listed with its own refusal (`f2_marketplace.rs` sends it).
+#[tokio::test]
+async fn a_connected_projects_monitor_is_said_not_to_be_served_yet() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let listed = |answer: &str| {
+        NOT_PORTED_ROUTES
+            .iter()
+            .find(|entry| entry.answer == answer)
+            .map(|entry| (entry.routes.to_vec(), entry.issue))
+    };
+    assert_eq!(
+        listed(VERCEL_PROJECT_MONITORS_NOT_SERVED),
+        Some((vec!["POST /api/marketplace/vercel/webhook"], 15042))
+    );
+    assert_eq!(
+        listed(VERCEL_SIGN_IN_NOT_SERVED),
+        Some((vec!["GET /identity/vercel/sso"], 15042))
+    );
+
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    let resource = cloud.add("Production", "key-monitors").await?;
+    let resource_id = resource["id"].as_str().ok_or("a resource ID")?;
+    let project = cloud.purchase(&resource).await?["projectId"].clone();
+    for (kind, payload) in [
+        (
+            "integration-resource.project-connected",
+            json!({ "installationId": INSTALLATION, "resourceId": resource_id,
+                    "project": { "id": "prj_web", "name": "web" },
+                    "productionDomain": "web.acme.test" }),
+        ),
+        (
+            "integration-resource.project-disconnected",
+            json!({ "installationId": INSTALLATION, "resourceId": resource_id,
+                    "project": { "id": "prj_web" } }),
+        ),
+        (
+            "deployment.succeeded",
+            json!({ "installationId": INSTALLATION, "target": "production",
+                    "project": { "id": "prj_web" } }),
+        ),
+        (
+            "deployment.ready",
+            json!({ "installationId": INSTALLATION, "target": "production",
+                    "project": { "id": "prj_web" } }),
+        ),
+        (
+            "deployment.promoted",
+            json!({ "installationId": INSTALLATION, "project": { "id": "prj_web" } }),
+        ),
+    ] {
+        let body = json!({ "id": "evt_1", "type": kind, "payload": payload }).to_string();
+        let signature = sign_vercel_webhook(body.as_bytes(), CLIENT_SECRET)?;
+        let (status, answer) = cloud.deliver(&signature, body).await?;
+        assert_eq!(status, StatusCode::OK, "{kind}");
+        assert_eq!(
+            answer,
+            json!({ "received": true, "message": VERCEL_PROJECT_MONITORS_NOT_SERVED }),
+            "{kind}"
+        );
+    }
+    assert_eq!(count_in(&cloud, "Monitor", &project).await?, 0);
+    assert_eq!(count_in(&cloud, "VercelMarketplaceConnection", &project).await?, 0);
+    assert!(cloud.asked().is_empty());
     Ok(())
 }

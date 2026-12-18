@@ -45,6 +45,10 @@ use ou_billing::{SubscriptionPlan, SubscriptionPlans};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
+use ou_db_pg::server_products::{
+    product_off_message, OffProduct, ProductKey, ServerProducts, SERVER_PRODUCTS_ENV_VAR,
+};
+use ou_db_pg::{find_table, CreateBy, InteractionProps, PgService};
 use ou_notifications::email_address::is_valid_email_address;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -57,6 +61,11 @@ const MAX_RESOURCE_NAME_LENGTH: usize = 100;
 const MAX_IDEMPOTENCY_KEY_LENGTH: usize = 200;
 /// The longest a rotated key keeps working: 30 days.
 const MAX_OLD_KEY_HOURS: f64 = 720.0;
+/// The resource's setting that makes its status page (`VERCEL_METADATA_KEYS.createStatusPage`).
+const CREATE_STATUS_PAGE: &str = "createStatusPage";
+/// What a new status page is made with to get the recommended colours of its uptime bars
+/// (`ADD_RECOMMENDED_BAR_COLOR_RULES_MISC_DATA_KEY`).
+const ADD_RECOMMENDED_BAR_COLOR_RULES: &str = "addRecommendedBarColorRules";
 /// The resource's settings (`VERCEL_METADATA_KEYS`): on unless they were turned off.
 const METADATA_KEYS: [&str; 2] = ["monitorProductionDomains", "createStatusPage"];
 const UNINSTALLED: &str =
@@ -320,6 +329,12 @@ fn read_metadata(value: &Value) -> Map<String, Value> {
         .collect()
 }
 
+/// Whether a resource's setting is on (`isSettingOn`): every one is, unless it was turned off.
+fn is_setting_on(metadata: &Map<String, Value>, key: &str) -> bool {
+    !matches!(metadata.get(key), Some(Value::Bool(false)))
+        && metadata.get(key).and_then(Value::as_str) != Some("false")
+}
+
 /// A resource's state on Vercel (`toVercelStatus`).
 fn vercel_status(status: Option<PurchaseStatus>) -> &'static str {
     match status {
@@ -444,6 +459,12 @@ pub struct VercelProvider {
     encryption_secret: String,
     previous_encryption_secret: Option<String>,
     public_origin: String,
+    /// The server's records, with every table's hooks: a resource's status page is made
+    /// through them, as one made in the Dashboard is. `None` makes none.
+    records: Option<Arc<PgService>>,
+    /// The `SERVER_PRODUCTS` a master admin starts the server with, and whether telemetry
+    /// ingestion is stopped: whether Status Pages is switched off is read with them.
+    server_products_env: (String, bool),
 }
 
 /// Never prints a secret.
@@ -486,7 +507,19 @@ impl VercelProvider {
                 .unwrap_or_else(|| "secret".to_string()),
             previous_encryption_secret: env.previous_encryption_secret(),
             public_origin: format!("{protocol}://{host}"),
+            records: None,
+            server_products_env: (
+                env.get(SERVER_PRODUCTS_ENV_VAR).unwrap_or_default(),
+                env.parse_switch("DISABLE_TELEMETRY_INGESTION", false, false, &mut Vec::new()),
+            ),
         }
+    }
+
+    /// The same, making a resource's status page through the server's `records`.
+    #[must_use]
+    pub fn with_records(mut self, records: Arc<PgService>) -> Self {
+        self.records = Some(records);
+        self
     }
 
     /// The same, with Vercel's keys read from `jwks_url` and its API at `api_url` (tests).
@@ -771,9 +804,115 @@ impl VercelProvider {
             }
         };
         let purchase = self.resource(installation_id, &resource_id).await?;
+        let purchase = self.ensure_status_page(purchase).await?;
         let mut answer = self.describe(&purchase);
         answer["secrets"] = self.secrets(&purchase).await?;
         Ok(answer)
+    }
+
+    /// The resource's status page, made unless it has one, the person who added it turned it
+    /// off, or the server has Status Pages switched off (`provision`'s last step). Asked again
+    /// when Vercel sends the provisioning again, so one that failed part way ends with one
+    /// page. Best effort: the resource is provisioned without one, and the log says why.
+    async fn ensure_status_page(
+        &self,
+        purchase: MarketplacePurchase,
+    ) -> Result<MarketplacePurchase, VercelRefusal> {
+        let mut details = ResourceDetails::read(&purchase);
+        let (Some(records), Some(project_id), None) = (
+            self.records.as_ref(),
+            purchase.project_id,
+            details.status_page_id.as_ref(),
+        ) else {
+            return Ok(purchase);
+        };
+        if !is_setting_on(&details.metadata, CREATE_STATUS_PAGE) {
+            return Ok(purchase);
+        }
+        let Some(page) = self
+            .create_status_page(records, project_id, &purchase, &details.name)
+            .await
+        else {
+            return Ok(purchase);
+        };
+        details.status_page_id = Some(page.to_string());
+        self.save(&purchase, &details, None).await?;
+        let installation = purchase.external_customer_id.as_deref().unwrap_or_default();
+        self.resource(installation, &purchase.external_subscription_id)
+            .await
+    }
+
+    /// A public status page named after the resource, as the Dashboard makes one: with the
+    /// recommended colours of its uptime bars (`createStatusPage`). `None`, said in the log,
+    /// when it could not be made.
+    async fn create_status_page(
+        &self,
+        records: &Arc<PgService>,
+        project_id: Uuid,
+        purchase: &MarketplacePurchase,
+        name: &str,
+    ) -> Option<Uuid> {
+        let not_made = format!(
+            "Could not make a status page for the Vercel resource in project {project_id}"
+        );
+        let (starting_value, is_telemetry_ingestion_stopped) = &self.server_products_env;
+        let products = ServerProducts::new(
+            Arc::clone(records),
+            starting_value,
+            *is_telemetry_ingestion_stopped,
+        );
+        if let Some(reason) = products
+            .off_reason_of_server_work(ProductKey::StatusPages)
+            .await
+        {
+            let off = OffProduct {
+                product: ProductKey::StatusPages,
+                reason,
+            };
+            tracing::error!("{not_made}: {}", product_off_message(off));
+            return None;
+        }
+        let owner: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT "linkedByUserId" FROM "MarketplaceSubscription" WHERE _id = $1"#,
+        )
+        .bind(purchase.id)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten();
+        let mut page = Map::new();
+        page.insert("projectId".to_string(), json!(project_id.to_string()));
+        page.insert("name".to_string(), json!(name));
+        page.insert("pageTitle".to_string(), json!(name));
+        page.insert("isPublicStatusPage".to_string(), json!(true));
+        if let Some(owner) = owner {
+            page.insert("createdByUserId".to_string(), json!(owner.to_string()));
+        }
+        let props = InteractionProps {
+            tenant_id: Some(project_id.to_string()),
+            ..InteractionProps::root()
+        };
+        let mut create = CreateBy::new(page, props);
+        create
+            .misc_data_props
+            .insert(ADD_RECOMMENDED_BAR_COLOR_RULES.to_string(), json!(true));
+        let Some(table) = find_table("StatusPage") else {
+            tracing::error!("{not_made}: this server has no status pages.");
+            return None;
+        };
+        let created = match records.create_with(table, create).await {
+            Ok(created) => created,
+            Err(err) => {
+                tracing::error!("{not_made}: {err}");
+                return None;
+            }
+        };
+        let id = created.record.get("_id").and_then(ou_db_pg::relation_id::read);
+        let id = id.and_then(|id| Uuid::parse_str(&id).ok());
+        if id.is_none() {
+            tracing::error!("{not_made}: the new status page has no ID.");
+        }
+        id
     }
 
     /// The OneUptime user who owns the new resource's project (`findOrCreateOwner`): the one with
@@ -1244,11 +1383,29 @@ async fn rotate_secrets(
 // The webhooks (`VercelMarketplaceWebhooks`)
 // ============================================================================
 
+/// What the webhooks that make, move and delete the connected projects' monitors are answered
+/// with until those monitors are ported (#15042, `ou_app::not_ported::NOT_PORTED_ROUTES`): Node
+/// made a website monitor of each connected project's production domain, on the resource's
+/// status page (`VercelMarketplaceMonitors`).
+pub const VERCEL_PROJECT_MONITORS_NOT_SERVED: &str =
+    "Monitors of the Vercel projects connected to a resource are not served by this OneUptime server yet.";
+
+/// The events Node made, moved or deleted those monitors on (`VercelMarketplaceWebhooks`).
+const PROJECT_MONITOR_EVENTS: [&str; 5] = [
+    "integration-resource.project-connected",
+    "integration-resource.project-disconnected",
+    "deployment.succeeded",
+    "deployment.ready",
+    "deployment.promoted",
+];
+
 /// What Vercel tells the integration, signed with its client secret: an invoice unpaid at the end
 /// of Vercel's 15 days of retries suspends the team's resources - their projects keep their data
 /// and stop being served, as a card customer's do - and paying it brings them back; the team
-/// uninstalled OneUptime; someone left the team. Anything else is acknowledged and ignored.
-/// Answered 200 once done with, and 503 to have it delivered again.
+/// uninstalled OneUptime; someone left the team. A project connected, disconnected or deployed
+/// is acknowledged, so Vercel does not send it again, and answered that its monitor is not
+/// served yet ([`VERCEL_PROJECT_MONITORS_NOT_SERVED`]). Anything else is acknowledged and
+/// ignored. Answered 200 once done with, and 503 to have it delivered again.
 async fn webhook(State(provider): Provider, headers: HeaderMap, body: Bytes) -> Response {
     let answer = |status: StatusCode, body: Value| (status, Json(body)).into_response();
     let Some(client) = &provider.client else {
@@ -1268,6 +1425,11 @@ async fn webhook(State(provider): Provider, headers: HeaderMap, body: Bytes) -> 
         let message = json!({ "message": "Not a Vercel webhook." });
         return answer(StatusCode::BAD_REQUEST, message);
     };
+    if PROJECT_MONITOR_EVENTS.contains(&kind) {
+        tracing::warn!("Vercel webhook {kind}: {VERCEL_PROJECT_MONITORS_NOT_SERVED}");
+        let message = json!({ "received": true, "message": VERCEL_PROJECT_MONITORS_NOT_SERVED });
+        return answer(StatusCode::OK, message);
+    }
     match act_on(&provider, kind, &event["payload"]).await {
         Ok(()) => answer(StatusCode::OK, json!({ "received": true })),
         Err(err) => {

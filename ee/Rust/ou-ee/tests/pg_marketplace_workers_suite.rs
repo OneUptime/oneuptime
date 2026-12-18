@@ -839,7 +839,7 @@ async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
         )
         .await?
         .0,
-        StatusCode::OK
+        StatusCode::NOT_IMPLEMENTED
     );
 
     // Billing-disabled returns 404 everywhere.
