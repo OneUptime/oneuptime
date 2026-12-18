@@ -741,7 +741,7 @@ async fn snmp_poll_pipeline_trap_routing_stale_sweep_and_flow_syslog_clickhouse(
                 { "index": 3, "name": "Gi1/0/3", "isAdministrativelyUp": true, "isOperationallyUp": false, "speedInBitsPerSecond": 1_000_000_000.0 }
             ],
             "lldpNeighbors": [
-                { "localPortNum": 1, "localPortName": "Gi1/0/1", "remoteChassisId": "aa:bb:cc:dd:ee:01", "remotePortId": "Eth1" }
+                { "localInterfaceIndex": 1, "remoteChassisId": "aa:bb:cc:dd:ee:01", "remotePortId": "Eth1" }
             ],
             "arpEntries": [
                 { "ipAddress": "10.10.0.99", "macAddress": "00:11:22:33:44:99" },

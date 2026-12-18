@@ -33,9 +33,11 @@
 //!
 //! Before the findings, the server's own subjects are told
 //! (`server_alert_subjects`): its email, SMS, calls, push, WhatsApp and
-//! Telegram, its custom channels, its global probes, its background work,
-//! PostgreSQL's connections and ClickHouse's disk. Node's other subjects
-//! are not told yet: what was kept of them in
+//! Telegram, its custom channels, its global probes - none reporting, or one
+//! stopped while another reports - and global Runners, its
+//! background work, Valkey, PostgreSQL's connections, ClickHouse's insert
+//! backpressure and its disk. Node's other subjects are not told yet: what
+//! was kept of them in
 //! `serverAlertState` is kept as it is, and the findings that stand for
 //! them are told as findings until they are.
 
@@ -105,18 +107,27 @@ const SETUP_FINDING_PREFIX: &str = "setup-";
 /// `server_alert_subjects`), or that are of no use to tell
 /// (`FINDING_KINDS_TOLD_ELSEWHERE`). Node told more kinds by their subjects,
 /// which are not told here yet: the Slack and Teams apps, the global probes
-/// behind or stopped, the global Runners, the App replicas refusing probe
-/// work, Valkey under pressure and ClickHouse's insert backpressure. Their
-/// findings are told as findings until they are.
-pub const FINDING_KINDS_TOLD_ELSEWHERE: [&str; 7] = [
+/// behind, and the App replicas refusing probe work. Their findings are told
+/// as findings until they are.
+pub const FINDING_KINDS_TOLD_ELSEWHERE: [&str; 13] = [
     // WhatsApp and Telegram (`ServerAlertSubject::WhatsApp`, `Telegram`).
     "extended-sending-channel-failing",
     // `ServerAlertSubject::CustomChannels`.
     "custom-channel-failing",
+    // `ServerAlertSubject::GlobalProbesDisconnected` (#12953).
+    "global-probe-disconnected",
+    // `ServerAlertSubject::GlobalRunners` (#12963).
+    "global-runner-silent",
     // The background work.
     "no-queue-workers",
     "scheduled-jobs-overdue",
+    // `ServerAlertSubject::ValkeyPressure`.
+    "valkey-memory",
+    "valkey-eviction-policy",
+    "valkey-evictions",
     "postgres-connections",
+    // `ServerAlertSubject::ClickhouseBackpressure`.
+    "clickhouse-insert-backpressure",
     "clickhouse-disk",
     // Whom these reach: nothing to tell through them.
     "outage-notifications-reach-nobody",
@@ -1864,7 +1875,15 @@ pub async fn tell_master_admins_as(
     let signals = match signals {
         Some(signals) => signals(sending.clone()),
         None => {
-            read_subject_signals(&deps.pool, deps.clickhouse.as_ref(), sending.clone(), now).await
+            read_subject_signals(
+                &deps.pool,
+                deps.clickhouse.as_ref(),
+                deps.valkey.as_deref(),
+                &deps.env,
+                sending.clone(),
+                now,
+            )
+            .await
         }
     };
     let subjects = tell_subjects(

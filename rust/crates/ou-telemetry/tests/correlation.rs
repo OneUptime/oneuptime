@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use ou_telemetry::correlation::{
     canonicalize_entity_value, entity_key, escape_identity_token, extract_resource_entity_keys,
     key_for_database_endpoint, key_for_message_queue, key_for_openstack_resource,
-    resolve_cloud_monitored_resource, CloudMonitoredResources, CloudMonitoringSource,
     DatabaseCallEntityKeys, EntityType, MessagingEntityKeys, OpenStackTraceEntityKeys,
 };
 use ou_telemetry::otlp_codec::{MetricItemV3, ScalarEntityKeys, SpanItemV3};
@@ -414,69 +413,7 @@ fn openstack_trace_entity_keys() {
 }
 
 #[test]
-fn cloud_monitored_resources_aws_azure_gcp() -> TestResult {
-    let mut collector = CloudMonitoredResources::new();
-
-    // AWS CloudWatch
-    let aws_m = blank_metric(
-        "aws.ec2.cpu_utilization",
-        attrs(&[
-            ("cloud.provider", "aws"),
-            ("cloud.account.id", "123456789012"),
-            ("cloud.region", "us-east-1"),
-            ("aws.cloudwatch.namespace", "AWS/EC2"),
-            ("InstanceId", "i-0abc123"),
-        ]),
-    );
-    let aws_r = resolve_cloud_monitored_resource(&aws_m.name, &aws_m.attributes)
-        .ok_or("expected aws resource")?;
-    assert_eq!(aws_r.source, CloudMonitoringSource::AwsCloudWatch);
-    assert_eq!(aws_r.resource_id, "InstanceId=i-0abc123");
-    assert!(collector.observe_metric(&aws_m));
-    assert!(collector.observe_metric(&aws_m)); // already recorded, deduped in map
-
-    // Azure Monitor
-    let az_m = blank_metric(
-        "azure.vm.percentage_cpu",
-        attrs(&[
-            ("azure.subscription_id", "sub-1"),
-            ("azure.resource_id", "/subscriptions/sub-1/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1"),
-            ("location", "eastus"),
-        ]),
-    );
-    let az_r = resolve_cloud_monitored_resource(&az_m.name, &az_m.attributes)
-        .ok_or("expected azure resource")?;
-    assert_eq!(az_r.source, CloudMonitoringSource::AzureMonitor);
-    assert!(collector.observe_metric(&az_m));
-
-    // GCP Cloud Monitoring
-    let gcp_m = blank_metric(
-        "gcp.compute.instance.cpu.utilization",
-        attrs(&[
-            ("resource.cloud.provider", "gcp"),
-            ("resource.gcp.project_id", "my-gcp-proj"),
-            ("resource.gcp.resource_type", "gce_instance"),
-            ("resource.gcp.gce.instance.id", "99887766"),
-            ("resource.cloud.availability_zone", "us-central1-a"),
-        ]),
-    );
-    let gcp_r = resolve_cloud_monitored_resource(&gcp_m.name, &gcp_m.attributes)
-        .ok_or("expected gcp resource")?;
-    assert_eq!(gcp_r.source, CloudMonitoringSource::GoogleCloudMonitoring);
-    assert_eq!(gcp_r.resource_id, "99887766");
-    assert!(collector.observe_metric(&gcp_m));
-
-    // Unknown / non-cloud metric returns None
-    let local_m = blank_metric("app.requests", attrs(&[("env", "dev")]));
-    assert!(resolve_cloud_monitored_resource(&local_m.name, &local_m.attributes).is_none());
-    assert!(!collector.observe_metric(&local_m));
-
-    assert_eq!(collector.resources().len(), 3);
-    Ok(())
-}
-
-#[test]
-fn correlation_edge_cases_memo_cache_cloud_dimensions_and_brokers() -> TestResult {
+fn correlation_edge_cases_memo_cache_and_brokers() -> TestResult {
     // 1. Resource entity keys with service.namespace + dedup
     let res = attrs(&[
         ("service.name", "billing"),
@@ -555,22 +492,6 @@ fn correlation_edge_cases_memo_cache_cloud_dimensions_and_brokers() -> TestResul
     );
     assert_eq!(os.append_to_span(&mut os_scrub), 0); // scrubbed instance skipped!
 
-    // 5. CloudMonitoredResources: AWS `aws.cloudwatch.dimension.*` (including multiple sorted dims & scrubbed skip),
-    //    AWS empty dims -> None, Azure scrubbed ARM ID -> None, GCP scrubbed ID -> None, GCP missing ID -> None
-    let aws_dim = attrs(&[
-        ("resource.service.namespace", "AWS/RDS"),
-        ("aws.cloudwatch.dimension.DBInstanceIdentifier", "prod-db-1"),
-        ("aws.cloudwatch.dimension.EngineName", "postgres"),
-        ("aws.cloudwatch.dimension.Ignored", "[REDACTED]"),
-        ("resource.cloud.account.id", "111122223333"),
-        ("resource.cloud.region", "eu-west-1"),
-    ]);
-    let r = resolve_cloud_monitored_resource("aws.rds.cpu", &aws_dim)
-        .ok_or("expected aws dim resource")?;
-    assert_eq!(r.account_id.as_deref(), Some("111122223333"));
-    assert_eq!(r.region.as_deref(), Some("eu-west-1"));
-    assert!(r.resource_id.contains(','));
-
     // Resource entity keys without k8s.cluster.name (pod & node standalone)
     let (k_standalone, sc_standalone) = extract_resource_entity_keys(
         "proj-1",
@@ -579,27 +500,6 @@ fn correlation_edge_cases_memo_cache_cloud_dimensions_and_brokers() -> TestResul
     assert_eq!(k_standalone.len(), 2);
     assert!(!sc_standalone.k8s_node_entity_key.is_empty());
     assert!(!sc_standalone.k8s_pod_entity_key.is_empty());
-
-    assert!(resolve_cloud_monitored_resource(
-        "aws.ec2.cpu",
-        &attrs(&[("aws.cloudwatch.namespace", "AWS/EC2")])
-    )
-    .is_none());
-    assert!(resolve_cloud_monitored_resource(
-        "azure.vm.cpu",
-        &attrs(&[("azure.resource_id", "/subscriptions/sub/[REDACTED]")])
-    )
-    .is_none());
-    assert!(resolve_cloud_monitored_resource(
-        "gcp.compute.cpu",
-        &attrs(&[("resource.gcp.gce.instance.id", "[REDACTED]")])
-    )
-    .is_none());
-    assert!(resolve_cloud_monitored_resource(
-        "gcp.compute.cpu",
-        &attrs(&[("resource.cloud.provider", "gcp")])
-    )
-    .is_none());
 
     Ok(())
 }
@@ -683,44 +583,6 @@ fn messaging_systems_take_nodes_canonical_names() {
             "{raw}"
         );
     }
-}
-
-/*
- * resolve_cloud_monitored_resource is not Node's CloudMonitoredResource.ts
- * (which reads `azuremonitor.resource_id`, `Namespace` and `Dimensions.*`):
- * these pin the Rust resolver's own reading until it is ported.
- */
-#[test]
-fn rust_cloud_resolver_reads_bare_arm_ids_regions_and_scrubbed_dimensions() -> TestResult {
-    let res = resolve_cloud_monitored_resource(
-        "cpu",
-        &attrs(&[
-            (
-                "azure.resource_id",
-                "/subscriptions/sub-1/resourceGroups/rg-1",
-            ),
-            ("resource.cloud.region", "westeurope"),
-        ]),
-    )
-    .ok_or("no resource for an ARM id")?;
-    assert_eq!(res.resource_type, "azure.resource");
-    assert_eq!(res.region.as_deref(), Some("westeurope"));
-    assert_eq!(res.account_id.as_deref(), Some("sub-1"));
-
-    // A scrubbed or loopback candidate dimension names no resource.
-    for value in ["[REDACTED]", "localhost"] {
-        assert_eq!(
-            resolve_cloud_monitored_resource(
-                "cpu",
-                &attrs(&[
-                    ("aws.cloudwatch.namespace", "AWS/EC2"),
-                    ("InstanceId", value)
-                ]),
-            ),
-            None
-        );
-    }
-    Ok(())
 }
 
 #[test]

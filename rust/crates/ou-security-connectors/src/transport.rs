@@ -9,7 +9,8 @@
 //!   OneUptime Cloud always);
 //! - goes to the very addresses that were checked, whatever the name resolves to a moment later,
 //!   through the outbound proxy the operator configured where there is one;
-//! - follows no redirect, reads at most 20 MB, takes at most its time, and says it is OneUptime.
+//! - follows no redirect, reads at most 20 MB unless it says otherwise, takes at most its time,
+//!   and says it is OneUptime.
 //!
 //! An answer comes back whatever its status: the clients read what a refusal says.
 
@@ -74,6 +75,8 @@ pub struct HttpRequest {
     /// Its TLS: the CA its server's certificate is checked against in place of the usual ones,
     /// and the certificate and key it signs in with. Never printed.
     pub tls: TlsOptions,
+    /// The most of its answer that is read, where it is not [`MAX_RESPONSE_BYTES`].
+    pub max_response_bytes: Option<usize>,
 }
 
 impl HttpRequest {
@@ -86,7 +89,16 @@ impl HttpRequest {
             body: None,
             timeout,
             tls: TlsOptions::default(),
+            max_response_bytes: None,
         }
+    }
+
+    /// The same, reading at most `bytes` of its answer: for a product whose answers are larger
+    /// than the usual 20 MB by design.
+    #[must_use]
+    pub fn reading_up_to(mut self, bytes: usize) -> Self {
+        self.max_response_bytes = Some(bytes);
+        self
     }
 
     /// The same, with its own TLS.
@@ -496,7 +508,7 @@ impl ConnectorTransport for GuardedTransport {
         let retry = RetryConfig {
             max_attempts: 1,
             request_timeout: request.timeout,
-            max_response_bytes: MAX_RESPONSE_BYTES,
+            max_response_bytes: request.max_response_bytes.unwrap_or(MAX_RESPONSE_BYTES),
             ..RetryConfig::default()
         };
         let pinned = PinnedRequest {
