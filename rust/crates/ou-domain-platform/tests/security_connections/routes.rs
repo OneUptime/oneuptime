@@ -353,18 +353,27 @@ async fn settings_never_saved_are_tested_and_leave_nothing() -> TestResult {
     let kept = r#"SELECT to_jsonb(r) FROM "SecurityEventConnectionRun" r"#;
     assert!(server.rows(kept).await?.is_empty());
 
-    // A product this server does not read yet is said to be one, and nothing is asked of it.
+    // A key that is no key is said to be one, and nothing is asked of Google.
     let asked = api.requests().len();
-    let unread = json!({
+    let keyless = json!({
         "provider": "google-secops",
         "config": { "region": "us", "instanceResourceName": "projects/p/locations/us/instances/i" },
         "secrets": { "serviceAccountJson": "{}" }
     });
-    let report = admin.post("test", &unread).await?.json()?;
+    let report = admin.post("test", &keyless).await?.json()?;
     let check = &report["checks"][0];
-    assert_eq!(text(check, "status"), "fail");
-    assert!(text(check, "message").contains("is not read by this OneUptime server yet"));
-    assert_eq!(check.get("remediation"), None);
+    assert_eq!(
+        (text(check, "key"), text(check, "status")),
+        ("configuration", "fail")
+    );
+    assert_eq!(
+        text(check, "message"),
+        "Service account JSON must contain client_email and private_key as strings."
+    );
+    assert_eq!(
+        text(check, "remediation"),
+        "Correct the highlighted setting and test again. Nothing was contacted."
+    );
     assert_eq!(api.requests().len(), asked);
 
     for (route, change, refusal) in [

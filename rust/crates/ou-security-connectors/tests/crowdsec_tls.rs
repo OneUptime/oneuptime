@@ -184,7 +184,7 @@ async fn test(
         request_timeout: Duration::from_secs(10),
         skip_availability: false,
     };
-    Ok(connector(Provider::CrowdSec, Arc::new(transport))?
+    Ok(connector(Provider::CrowdSec, Arc::new(transport))
         .test_connection(settings, &options)
         .await)
 }
