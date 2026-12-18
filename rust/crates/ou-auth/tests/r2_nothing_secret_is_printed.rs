@@ -106,6 +106,7 @@ fn nothing_secret_is_printed() {
                 reauthenticated_at: None,
                 additional_info: None,
                 saml_sign_in: None,
+                oidc_sign_in: None,
             }
         ),
         format!(
@@ -136,6 +137,7 @@ fn nothing_secret_is_printed() {
                 default_team_ids: Vec::new(),
                 disable_sign_up_with_sso: false,
                 global_attachments: Vec::new(),
+                sign_out_of_identity_provider: false,
             }
         ),
         format!(
@@ -209,6 +211,7 @@ fn nothing_secret_is_printed() {
                     serde_json::Value::String(secret()),
                 )]),
                 auth_time: None,
+                end_session_endpoint: None,
             }
         ),
         format!(

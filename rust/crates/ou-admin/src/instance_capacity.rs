@@ -670,6 +670,52 @@ fn is_finite(value: Option<f64>) -> Option<f64> {
     value.filter(|value| value.is_finite())
 }
 
+/// Valkey's memory is something to fix from 85% of its maxmemory
+/// (`VALKEY_MEMORY_FIX_PERCENT`).
+pub const VALKEY_MEMORY_FIX_PERCENT: f64 = 85.0;
+/// PostgreSQL's connections and disk are critical from 90%.
+pub const POSTGRES_CONNECTIONS_CRITICAL_PERCENT: f64 = 90.0;
+pub const POSTGRES_DISK_CRITICAL_PERCENT: f64 = 90.0;
+
+/// Whether a result near its limit is critical in its email's badge
+/// (`InstanceCapacityUtil.isCritical`): Valkey from 85% of its maxmemory or
+/// already refusing bulk telemetry, a queue whose oldest job waited an hour,
+/// PostgreSQL's connections and disk from 90%, and ClickHouse's disk from its
+/// critical line or forecast to fill within three days.
+pub fn is_critical(result: &CapacityResult) -> bool {
+    if result.state != CapacityState::NearLimit {
+        return false;
+    }
+    if let Some(disk) = &result.clickhouse_disk {
+        let near = result
+            .near_limit_percent
+            .unwrap_or(CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT);
+        return disk.percent >= clickhouse_disk_critical_percent(near)
+            || forecast_days(disk.forecast.as_ref())
+                .is_some_and(|days| days < CLICKHOUSE_DISK_FORECAST_CRITICAL_DAYS);
+    }
+    if let Some(valkey) = &result.valkey {
+        // `isValkeyMemoryAtFixLine`: never for a Valkey with no maxmemory.
+        if valkey.max_bytes <= 0.0 {
+            return false;
+        }
+        let refuse = result.refuse_percent.unwrap_or(0.0);
+        let percent = valkey.used_bytes / valkey.max_bytes * 100.0;
+        return valkey.used_bytes >= valkey.max_bytes * VALKEY_MEMORY_FIX_PERCENT / 100.0
+            || (refuse > 0.0 && percent >= refuse);
+    }
+    if let Some(queue) = &result.queue {
+        return queue.oldest_waiting_ms >= QUEUE_BACKLOG_CRITICAL_MS;
+    }
+    if let Some(postgres) = &result.postgres {
+        return postgres.percent >= POSTGRES_CONNECTIONS_CRITICAL_PERCENT;
+    }
+    if let Some(disk) = &result.postgres_disk {
+        return disk.percent >= POSTGRES_DISK_CRITICAL_PERCENT;
+    }
+    false
+}
+
 /// Whether a share is near its limit: from `near_limit` up while it was
 /// not, and until it falls below `healthy_below` once it was
 /// (`isPercentNearLimit`).
@@ -2166,6 +2212,58 @@ mod tests {
         );
         let unknown = evaluate_postgres(None, false);
         assert_eq!(with_outlook(unknown.clone(), &HashMap::new(), now), unknown);
+        Ok(())
+    }
+
+    #[test]
+    fn a_result_near_its_limit_is_critical_at_the_line_health_calls_a_fix() -> TestResult {
+        let valkey_at = |used: f64, refuse: f64| {
+            evaluate_valkey(
+                &[valkey(CapacityValkey::Valkey, Some(used), Some(100.0))],
+                refuse,
+                false,
+            )
+        };
+        assert!(!is_critical(&valkey_at(84.0, 0.0)));
+        assert!(is_critical(&valkey_at(85.0, 0.0)));
+        // Already refusing bulk telemetry from a lower line.
+        assert!(is_critical(&valkey_at(80.0, 75.0)));
+        // No maxmemory: never critical, though near its limit.
+        let unlimited = evaluate_valkey(
+            &[valkey(CapacityValkey::Valkey, Some(5.0), Some(0.0))],
+            85.0,
+            false,
+        );
+        assert_eq!(unlimited.state, CapacityState::NearLimit);
+        assert!(!is_critical(&unlimited));
+        assert!(!is_critical(&evaluate_queues(
+            &[queue("Worker", Some(59.0 * MINUTE))],
+            false,
+            false
+        )));
+        assert!(is_critical(&evaluate_queues(
+            &[queue("Worker", Some(60.0 * MINUTE))],
+            false,
+            false
+        )));
+        assert!(!is_critical(&clickhouse_disk_at(89.9, true, None)));
+        assert!(is_critical(&clickhouse_disk_at(90.0, false, None)));
+        assert!(!is_critical(&clickhouse_disk_at(93.0, false, Some(95.0))));
+        assert!(is_critical(&clickhouse_disk_at(95.0, false, Some(95.0))));
+        // Healthy is never critical.
+        assert!(!is_critical(&clickhouse_disk_at(50.0, false, None)));
+        let disk_at = |percent: f64| {
+            evaluate_postgres_disk(
+                Some(PostgresDiskReading {
+                    total_bytes: Some(100.0),
+                    used_bytes: Some(percent),
+                    source: None,
+                }),
+                false,
+            )
+        };
+        assert!(!is_critical(&disk_at(89.0)));
+        assert!(is_critical(&disk_at(90.0)));
         Ok(())
     }
 
