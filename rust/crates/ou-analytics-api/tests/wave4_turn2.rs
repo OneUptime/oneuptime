@@ -756,9 +756,11 @@ async fn seed_live_pg_and_ch() -> Result<
 
     // Compute canonical entity keys matching ingest
     let host_ek = key_for_host(p, host_ident);
+    // `keyForDatabaseEndpoint` of the stored endpoint as Node parsed it: the key ingest
+    // stamps on a client span that calls `pg-primary.internal` (PostgreSQL's port 5432).
     let mut db_ep_attrs = BTreeMap::new();
-    db_ep_attrs.insert("server.address", db_ep);
-    db_ep_attrs.insert("db.system.name", "postgresql");
+    db_ep_attrs.insert("server.address", "pg-primary.internal");
+    db_ep_attrs.insert("server.port", "5432");
     let db_ep_ek = compute_entity_key(p, "database.server", &db_ep_attrs);
 
     // Seed ClickHouse: SpanItemV3 (#14332 status codes + #14251 resourceFilters)

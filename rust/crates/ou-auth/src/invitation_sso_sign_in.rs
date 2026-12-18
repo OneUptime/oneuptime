@@ -339,7 +339,7 @@ pub async fn spend_link(
     if !user.is_email_verified {
         let mut verified = user.clone();
         verified.is_email_verified = true;
-        store.upsert_user(verified).await?;
+        store.update_user(&user, &verified).await?;
     }
     if waiting.is_empty() {
         return Ok(Outcome::NotJoined);
