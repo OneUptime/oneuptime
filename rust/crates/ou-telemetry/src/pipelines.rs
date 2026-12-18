@@ -967,6 +967,9 @@ pub struct CompiledScrubRule {
     /// A Custom Regex rule whose pattern no matcher here runs: it hides every value it reads
     /// whole, rather than letting through what it was saved to hide.
     pub hides_whole_values: bool,
+    /// A Phone Number or SSN rule read as it was before #11030: its own pattern's matches alone,
+    /// without what Data Security finds ([`with_own_phone_and_ssn_patterns`]).
+    pub own_pattern_only: bool,
 }
 
 /// A rule's keys, compiled once for every attribute a record holds
@@ -1084,6 +1087,7 @@ pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> 
                         keys,
                         look_around: None,
                         hides_whole_values: false,
+                        own_pattern_only: false,
                     });
                 }
                 continue;
@@ -1121,6 +1125,7 @@ pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> 
                             keys,
                             look_around,
                             hides_whole_values,
+                            own_pattern_only: false,
                         });
                         continue;
                     }
@@ -1134,9 +1139,40 @@ pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> 
             keys,
             look_around: None,
             hides_whole_values: false,
+            own_pattern_only: false,
         });
     }
     out
+}
+
+/// The rules as they read before #11030 (Node's `withOwnPhoneAndSsnPatterns`): since #11030 a
+/// Phone Number or SSN rule hides what Data Security finds - an international number, a Social
+/// Security number set apart by dots, a number in another script's digits - beside its own
+/// pattern's matches; before, each hid its own pattern's matches alone. An exception found in a
+/// log before #10434 was grouped by what the rules then left of it, and it is still found by
+/// that: these rules leave it as they did then. `None` when the rules hold no Phone Number or SSN
+/// rule: they read as they did.
+pub fn with_own_phone_and_ssn_patterns(
+    rules: &[CompiledScrubRule],
+) -> Option<Vec<CompiledScrubRule>> {
+    let reads_own_pattern = |rule: &ScrubRule| {
+        matches!(
+            rule.pattern_type,
+            ScrubPatternType::PhoneNumber | ScrubPatternType::Ssn
+        )
+    };
+    if !rules
+        .iter()
+        .any(|compiled| reads_own_pattern(&compiled.rule))
+    {
+        return None;
+    }
+    let mut earlier =
+        compile_scrub_rules(rules.iter().map(|compiled| compiled.rule.clone()).collect());
+    for compiled in &mut earlier {
+        compiled.own_pattern_only = reads_own_pattern(&compiled.rule);
+    }
+    Some(earlier)
 }
 
 /// How many steps one search of a look-around scrub pattern may backtrack: past it the value
@@ -1503,6 +1539,9 @@ pub fn built_in_finder(pattern_type: ScrubPatternType) -> Option<BuiltInFinder> 
 /// them - and a custom pattern's matches.
 fn scrub_ranges(input: &str, compiled: &CompiledScrubRule) -> Vec<(usize, usize)> {
     if let Some(finder) = built_in_finder(compiled.rule.pattern_type) {
+        if compiled.own_pattern_only {
+            return finder.find_own_pattern(input).unwrap_or_default();
+        }
         return finder.find(input, false);
     }
     if compiled.hides_whole_values {
@@ -1860,8 +1899,9 @@ fn found_under_keys(
     held: HeldValue,
     compiled: &CompiledScrubRule,
 ) -> FoundUnderKey {
-    let finder =
-        built_in_finder(compiled.rule.pattern_type).filter(|finder| finder.reads_under_key());
+    // A rule read as before #11030 reads its own pattern alone, wherever the value is held.
+    let finder = built_in_finder(compiled.rule.pattern_type)
+        .filter(|finder| finder.reads_under_key() && !compiled.own_pattern_only);
     let is_custom = compiled.rule.pattern_type == ScrubPatternType::Custom;
     let hinted = finder.is_some_and(|finder| {
         keys.iter()
@@ -2723,8 +2763,9 @@ impl TraceScrubRuleService {
             // A link's attributes are the span's, about the span it points at, each read under its
             // key; an event's are read under the name Data Security gives them, its event's name
             // before its key (#11383): the `number` of an event named `phone` is a phone's.
-            let reads_under_key = built_in_finder(compiled.rule.pattern_type)
-                .is_some_and(BuiltInFinder::reads_under_key);
+            let reads_under_key = !compiled.own_pattern_only
+                && built_in_finder(compiled.rule.pattern_type)
+                    .is_some_and(BuiltInFinder::reads_under_key);
             let reads_values = !matches!(
                 compiled.rule.pattern_type,
                 ScrubPatternType::SensitiveKeys | ScrubPatternType::NamedKeys

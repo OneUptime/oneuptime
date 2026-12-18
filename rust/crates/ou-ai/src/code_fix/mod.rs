@@ -69,9 +69,10 @@
 //! - [`suggested_fixes`]: what the fixes OneUptime AI offers outside Code read.
 //! - [`suggestion`]: what a page offers of a fix (`CodeFixSuggestion`, `SuggestionOffer`).
 //! - [`telemetry_ai_fix`]: what every telemetry lane's "Fix with AI" shares
-//!   (`TelemetryAiFix`, `TelemetryAiFixSuggestion`), with the Traces lane's
-//!   ([`trace_insight_fix`], `TraceInsightFix`) and the Exceptions lane's
-//!   ([`exception_insight_fix`], `ExceptionInsightFix`).
+//!   (`TelemetryAiFix`, `TelemetryAiFixSuggestion`); [`request_insight_fix`]: the planner of the
+//!   lanes whose fixes are Code requests, the Traces lane's ([`trace_insight_fix`],
+//!   `TraceInsightFix`) and the Logs lane's ([`log_insight_fix`], `LogInsightFix`); and the
+//!   Exceptions lane's ([`exception_insight_fix`], `ExceptionInsightFix`).
 //! - [`telemetry_improvement`]: a service's logging or tracing improved, and what its page
 //!   offers of it (`TelemetryImprovementTaskTrigger`).
 
@@ -95,12 +96,14 @@ pub mod github_run_reply;
 pub mod instrumentation_fix;
 pub mod lessons;
 pub mod live;
+pub mod log_insight_fix;
 pub mod on_its_way;
 pub mod profile_evidence;
 pub mod profile_fix;
 pub mod pull_request_opener;
 pub mod pull_request_record;
 pub mod pull_request_sync;
+pub mod request_insight_fix;
 pub mod reviewers;
 pub mod run_outcome;
 pub mod runner_token;
