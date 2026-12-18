@@ -47,11 +47,11 @@ use crate::external_mcp::store::ExternalMcpServerStore;
 use crate::external_mcp::toolkit::ExternalMcpAccess;
 use crate::fix_rules::{evaluate_rules_for_alert, evaluate_rules_for_incident};
 use crate::governance::{
-    frame_memory_reference, get_daily_usage_lanes, untrusted_line, AIBillingService,
-    AIRunPrivacyFilter, AiDailyUsageCounter, AlwaysSucceedCharger, AutoRechargeCharger,
-    LlmLogEntry, LlmLogStatus, LlmLogStore, ProjectBillingState, ReadAudience,
-    AI_BALANCE_INSUFFICIENT_MESSAGE, AI_CODE_FIX_FEATURE, AI_DETECTION_RULE_DRAFT_FEATURE,
-    AI_DISABLED_MESSAGE, AI_INCIDENT_CALL_SUMMARY_FEATURE, AI_REMEDIATION_EXECUTION_FEATURE,
+    get_daily_usage_lanes, untrusted_line, AIBillingService, AIRunPrivacyFilter,
+    AiDailyUsageCounter, AlwaysSucceedCharger, AutoRechargeCharger, LlmLogEntry, LlmLogStatus,
+    LlmLogStore, ProjectBillingState, ReadAudience, AI_BALANCE_INSUFFICIENT_MESSAGE,
+    AI_CODE_FIX_FEATURE, AI_DETECTION_RULE_DRAFT_FEATURE, AI_DISABLED_MESSAGE,
+    AI_INCIDENT_CALL_SUMMARY_FEATURE, AI_REMEDIATION_EXECUTION_FEATURE,
     AI_SECURITY_CASE_TRIAGE_FEATURE,
 };
 use crate::insight_triage::insight_triage_try_again;
@@ -127,8 +127,7 @@ use url::Url;
 use uuid::Uuid;
 
 // ============================================================================
-// 1. Domain Services: Confidence, TL;DR, Grader, CAS Handoff, Subject Lock,
-//    Postmortem Memory Extractor, GitOps/Command Policy, Code-Fix Gates
+// 1. Domain Services: Confidence, TL;DR, CAS Handoff, Subject Lock, Code-Fix Gates
 // ============================================================================
 
 /// Confidence classification tier assigned to an SRE investigation.
@@ -206,53 +205,6 @@ impl InvestigationTldr {
             next_step: "Verify root cause evidence and apply the suggested mitigation.".to_string(),
         })
     }
-}
-
-/// Post-resolution quality grade computed by `InvestigationGrader`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InvestigationGrade {
-    /// Score from `0` to `100`.
-    pub score: u8,
-    /// True if the investigation identified the actual root cause.
-    pub matched_root_cause: bool,
-    /// Brief grading notes.
-    pub notes: String,
-}
-
-/// Grades a completed investigation against the confirmed resolution/postmortem root cause.
-#[derive(Debug, Default)]
-pub struct InvestigationGrader;
-
-impl InvestigationGrader {
-    /// Computes an objective overlap score between predicted and actual root cause statements.
-    pub fn grade(predicted_rca: &str, actual_resolution: &str) -> InvestigationGrade {
-        let pred_words: HashSet<String> = tokenize_keywords(predicted_rca);
-        let actual_words: HashSet<String> = tokenize_keywords(actual_resolution);
-        if pred_words.is_empty() || actual_words.is_empty() {
-            return InvestigationGrade {
-                score: 0,
-                matched_root_cause: false,
-                notes: "Insufficient text to grade investigation accuracy.".to_string(),
-            };
-        }
-        let overlap = pred_words.intersection(&actual_words).count();
-        let denom = actual_words.len().max(1);
-        let pct = ((overlap * 100) / denom).min(100) as u8;
-        let matched = pct >= 40;
-        InvestigationGrade {
-            score: pct,
-            matched_root_cause: matched,
-            notes: format!("Keyword overlap {overlap}/{denom} ({pct}%)."),
-        }
-    }
-}
-
-fn tokenize_keywords(text: &str) -> HashSet<String> {
-    text.split(|c: char| !c.is_alphanumeric())
-        .map(str::to_ascii_lowercase)
-        .filter(|w| w.len() >= 4)
-        .collect()
 }
 
 /// Lifecycle state of an RCA-first `RemediationHandoff`.
@@ -335,27 +287,6 @@ impl InvestigationSubjectLock {
         self.held
             .write()
             .remove(&format!("{subject_kind}:{subject_id}"))
-    }
-}
-
-/// Extracts redacted episodic memories from resolved postmortems framed inside `<memory-reference>`.
-#[derive(Debug, Default)]
-pub struct PostmortemMemoryExtractor;
-
-impl PostmortemMemoryExtractor {
-    /// Extracts up to `max_items` fenced `<memory-reference>` lessons from a postmortem body.
-    pub fn extract(incident_id: &str, postmortem_markdown: &str, max_items: usize) -> Vec<String> {
-        postmortem_markdown
-            .lines()
-            .map(str::trim)
-            .filter(|l| l.starts_with("- ") || l.starts_with("* "))
-            .take(max_items)
-            .enumerate()
-            .map(|(idx, line)| {
-                let lesson = line.trim_start_matches(['-', '*', ' ']);
-                frame_memory_reference(&format!("pm-{incident_id}-{idx}"), lesson)
-            })
-            .collect()
     }
 }
 
@@ -2645,11 +2576,9 @@ async fn generate_incident_postmortem(
             None,
         )
         .await?;
-    let memories = PostmortemMemoryExtractor::extract(&incident_id, &pm, 5);
     Ok(Json(json!({
         "incidentId": incident_id,
-        "postmortem": pm,
-        "extractedMemories": memories
+        "postmortem": pm
     })))
 }
 

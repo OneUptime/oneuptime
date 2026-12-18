@@ -2,7 +2,8 @@
 //! the record, its state timeline, its notes as the caller may read them and the rest Node's
 //! context builders read, under Node's prompt; and the AI log names what was drafted, by
 //! Node's feature label. Over the real routes, on live PostgreSQL, with a model that only
-//! records what it is asked.
+//! records what it is asked. And what OneUptime AI does by itself when an incident or an alert
+//! resolves: its postmortem draft, and the grade of its investigation.
 
 use async_trait::async_trait;
 use axum::body::Body;
@@ -23,7 +24,7 @@ use ou_ai::{
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
-    DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
+    CreateBy, DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
     SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
@@ -76,12 +77,14 @@ const REPLY: &str = "Drafted by the model.";
 /// The project's AI context, as its team wrote it.
 const AI_CONTEXT: &str = "Payments run on pg-main; the SRE team owns checkout.";
 
-/// A model that answers every request with [`REPLY`] and records what it was asked. The LLM
-/// provider a rule picks is decided as the server's AI service decides it, on the test database.
+/// A model that answers every request with [`REPLY`], or what a test tells it to, and records
+/// what it was asked. The LLM provider a rule picks is decided as the server's AI service
+/// decides it, on the test database.
 #[derive(Debug, Default)]
 struct RecordingLlm {
     requests: Mutex<Vec<AiLogRequest>>,
     decider: Mutex<Option<Arc<AiService>>>,
+    reply: Mutex<Option<String>>,
 }
 
 impl RecordingLlm {
@@ -116,8 +119,9 @@ impl ProjectLlm for RecordingLlm {
         let mut log = LlmLogRecord::new(request.project_id, LlmLogStatus::Success);
         log.feature = Some(request.feature.clone());
         self.requests.lock().push(request);
+        let reply = self.reply.lock().clone();
         Ok(AiLogResponse {
-            content: REPLY.to_string(),
+            content: reply.unwrap_or_else(|| REPLY.to_string()),
             tool_calls: None,
             stop_reason: None,
             reasoning: None,
@@ -840,6 +844,25 @@ async fn a_maintenance_note_is_served_from_the_event_and_its_notes() -> TestResu
 }
 
 impl World {
+    /// The database with the hooks a server's writes run, the AI service handed to them.
+    fn hooked_service(&self) -> Result<Arc<PgService>, Box<dyn std::error::Error>> {
+        let mut hooks = PgHookRegistry::new();
+        let deps = IncidentsHookDeps::new(false)
+            .with_postgres(self.pool.clone())
+            .with_encryption_secret("test-secret");
+        deps.project_llm
+            .set(Arc::clone(&self.llm) as Arc<dyn ProjectLlm>);
+        register_model_hooks(&mut hooks, &deps)?;
+        Ok(Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
+            PgServiceConfig {
+                hooks,
+                encryption_secret: "test-secret".to_string(),
+                ..PgServiceConfig::default()
+            },
+        )))
+    }
+
     /// The database with the hooks a server's writes run, and the drafter of its worker.
     fn drafter(&self) -> Result<(Arc<PgService>, PostmortemDrafter), Box<dyn std::error::Error>> {
         let mut hooks = PgHookRegistry::new();
@@ -1177,5 +1200,252 @@ async fn a_draft_reads_what_was_said_in_the_incidents_channel() -> TestResult {
     assert!(!prompt_of(&prompt).1.contains("Priya: Pool at 100%"));
     assert_eq!(asked.lock().len(), 2);
     server.abort();
+    Ok(())
+}
+
+const ALERT_RESOLVED: &str = "77777777-7777-4777-8777-777777777775";
+const RUN_INC_3: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1";
+const RUN_ALERT_1: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2";
+const RUN_ALERT_2: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee3";
+const ALERT_2: &str = "66666666-6666-4666-8666-666666666662";
+const ANALYSIS: &str =
+    "## Root cause\n\nThe database connection pool ran out of connections after deploy 42.";
+
+impl World {
+    /// The grade kept on a run, waited for: the grade is worked out off the resolve.
+    async fn grade_of(&self, run: &str) -> Result<Option<String>, Box<dyn std::error::Error>> {
+        for _ in 0..100 {
+            let grade: Option<String> =
+                sqlx::query_scalar(r#"SELECT "autoGrade" FROM "AIRun" WHERE "_id" = $1"#)
+                    .bind(Uuid::parse_str(run)?)
+                    .fetch_one(&self.pool)
+                    .await?;
+            if grade.is_some() {
+                return Ok(grade);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        Ok(None)
+    }
+
+    /// Moves `record` of `timeline` into `state` as a person does, with the root cause the
+    /// Resolve dialog wrote, if any.
+    async fn move_to(
+        &self,
+        service: &PgService,
+        timeline: &str,
+        record_column: &str,
+        record: &str,
+        state_column: &str,
+        state: &str,
+        written_root_cause: Option<&str>,
+    ) -> TestResult {
+        let table = ou_db_pg::find_table(timeline).ok_or("no table")?;
+        let data = json!({
+            "projectId": PROJ, record_column: record, state_column: state,
+            "startsAt": Utc::now().to_rfc3339(),
+        });
+        let mut create = CreateBy::new(
+            data.as_object().cloned().unwrap_or_default(),
+            InteractionProps::root(),
+        );
+        if let Some(cause) = written_root_cause {
+            create
+                .misc_data_props
+                .insert("writtenRootCause".to_string(), json!(cause));
+        }
+        service.create_with(table, create).await?;
+        Ok(())
+    }
+}
+
+/// A completed investigation of a record, with the analysis it posted on the record's feed.
+fn investigation_sql(run: &str, column: &str, record: &str, feed: &str, analysis: &str) -> String {
+    let (feed_column, type_column) = match feed {
+        "IncidentFeed" => ("incidentId", "incidentFeedEventType"),
+        _ => ("alertId", "alertFeedEventType"),
+    };
+    format!(
+        r#"INSERT INTO "AIRun" ("_id", "projectId", "runType", "status", "{column}", "completedAt", "version", "createdAt", "updatedAt")
+           VALUES ('{run}', '{PROJ}', 'Investigation', 'Completed', '{record}', now() - interval '10 minutes', 1, now() - interval '20 minutes', now());
+           INSERT INTO "{feed}" ("_id", "projectId", "{feed_column}", "{type_column}", "feedInfoInMarkdown", "displayColor", "aiRunId", "postedAt", "version", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{PROJ}', '{record}', 'RootCause', '{analysis}', '#000000', '{run}', now() - interval '10 minutes', 1, now() - interval '10 minutes', now());"#
+    )
+}
+
+#[tokio::test]
+async fn an_investigation_is_graded_against_the_root_cause_written_as_its_incident_resolves(
+) -> TestResult {
+    let w = ou_testkit::or_skip!(World::new().await?);
+    let service = w.hooked_service()?;
+    w.run(&investigation_sql(
+        RUN_INC_3,
+        "triggeredByIncidentId",
+        INC_3,
+        "IncidentFeed",
+        ANALYSIS,
+    ))
+    .await?;
+    *w.llm.reply.lock() = Some("MATCH".to_string());
+
+    w.move_to(
+        &service,
+        "IncidentStateTimeline",
+        "incidentId",
+        INC_3,
+        "incidentStateId",
+        INC_RESOLVED,
+        Some("The connection pool was exhausted by deploy 42."),
+    )
+    .await?;
+    assert_eq!(w.grade_of(RUN_INC_3).await?.as_deref(), Some("Match"));
+    let graded_at: Option<chrono::DateTime<Utc>> =
+        sqlx::query_scalar(r#"SELECT "autoGradeAt" FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(uuid(RUN_INC_3)?)
+            .fetch_one(&w.pool)
+            .await?;
+    assert!(graded_at.is_some());
+
+    // One short call, on the fast model, part of the run, its prompt not kept.
+    let asked = w.asked()?;
+    assert_eq!(asked.feature, "AI Investigation Grading");
+    assert_eq!(asked.incident_id, Some(uuid(INC_3)?));
+    assert_eq!(asked.alert_id, None);
+    assert_eq!(asked.ai_run_id, Some(uuid(RUN_INC_3)?));
+    assert!(asked.use_fast_model);
+    assert!(!asked.store_content_previews);
+    assert_eq!(asked.temperature, Some(0.0));
+    assert_eq!(asked.max_tokens, Some(20));
+    assert_eq!(asked.messages.len(), 2);
+    assert!(asked.messages[0]
+        .content
+        .contains("MISMATCH \u{2014} the investigation pointed somewhere else."));
+    let question = &asked.messages[1].content;
+    assert!(
+        question.contains("\"\"\"\nThe connection pool was exhausted by deploy 42.\n\"\"\""),
+        "{question}"
+    );
+    assert!(question.contains(ANALYSIS), "{question}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_alert_is_graded_only_against_a_root_cause_people_wrote() -> TestResult {
+    let w = ou_testkit::or_skip!(World::new().await?);
+    let service = w.hooked_service()?;
+    w.run(&format!(
+        r#"INSERT INTO "AlertState" ("_id", "projectId", "name", "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState", "version", "createdAt", "updatedAt")
+           VALUES ('{ALERT_RESOLVED}', '{PROJ}', 'Resolved', '#16a34a', 3, false, false, true, 1, now(), now());
+           UPDATE "Alert" SET "rootCause" = E'\n**Created because the following criteria was met**:\n\n**Criteria Name**: p99 over 2s' WHERE "_id" = '{ALERT_1}';
+           INSERT INTO "Alert" ("_id", "projectId", "title", "currentAlertStateId", "alertSeverityId", "alertNumber", "alertNumberWithPrefix", "rootCause", "createdByUserId", "version", "createdAt", "updatedAt")
+           VALUES ('{ALERT_2}', '{PROJ}', 'Checkout slow', '{ALERT_STATE}', '{ALERT_SEV}', 2, 'ALT-2', 'Cache misses after the deploy', '{ADA}', 1, now(), now());
+           INSERT INTO "AlertStateTimeline" ("_id", "projectId", "alertId", "alertStateId", "startsAt", "version", "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), '{PROJ}', '{ALERT_2}', '{ALERT_STATE}', now() - interval '1 hour', 1, now(), now());
+           {}
+           {}"#,
+        investigation_sql(RUN_ALERT_1, "triggeredByAlertId", ALERT_1, "AlertFeed", ANALYSIS),
+        investigation_sql(RUN_ALERT_2, "triggeredByAlertId", ALERT_2, "AlertFeed", ANALYSIS),
+    ))
+    .await?;
+    *w.llm.reply.lock() = Some("I would call this PARTIAL.".to_string());
+
+    // A monitor opened the alert and wrote its root cause: nothing people wrote to grade against.
+    w.move_to(
+        &service,
+        "AlertStateTimeline",
+        "alertId",
+        ALERT_1,
+        "alertStateId",
+        ALERT_RESOLVED,
+        None,
+    )
+    .await?;
+    // A person declared this one, and its root cause is theirs.
+    w.move_to(
+        &service,
+        "AlertStateTimeline",
+        "alertId",
+        ALERT_2,
+        "alertStateId",
+        ALERT_RESOLVED,
+        None,
+    )
+    .await?;
+    assert_eq!(w.grade_of(RUN_ALERT_2).await?.as_deref(), Some("Partial"));
+    let asked = w.asked()?;
+    assert_eq!(asked.alert_id, Some(uuid(ALERT_2)?));
+    assert_eq!(asked.incident_id, None);
+    assert!(asked.messages[1]
+        .content
+        .contains("\"\"\"\nCache misses after the deploy\n\"\"\""));
+    let monitors: Option<String> =
+        sqlx::query_scalar(r#"SELECT "autoGrade" FROM "AIRun" WHERE "_id" = $1"#)
+            .bind(uuid(RUN_ALERT_1)?)
+            .fetch_one(&w.pool)
+            .await?;
+    assert_eq!(monitors, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_run_graded_before_or_an_answer_that_is_no_one_grade_keeps_what_it_had() -> TestResult {
+    let w = ou_testkit::or_skip!(World::new().await?);
+    let service = w.hooked_service()?;
+    const RUN_INC_2: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee4";
+    w.run(&format!(
+        r#"{}
+           {}
+           UPDATE "AIRun" SET "autoGrade" = 'Mismatch', "autoGradeAt" = now() WHERE "_id" = '{RUN_INC_3}';"#,
+        investigation_sql(RUN_INC_3, "triggeredByIncidentId", INC_3, "IncidentFeed", ANALYSIS),
+        investigation_sql(RUN_INC_2, "triggeredByIncidentId", INC_2, "IncidentFeed", ANALYSIS),
+    ))
+    .await?;
+    *w.llm.reply.lock() = Some("MATCH or PARTIAL".to_string());
+
+    // A run is graded once.
+    w.move_to(
+        &service,
+        "IncidentStateTimeline",
+        "incidentId",
+        INC_3,
+        "incidentStateId",
+        INC_RESOLVED,
+        Some("The pool ran out."),
+    )
+    .await?;
+    // An answer with two grades in it is no grade.
+    w.move_to(
+        &service,
+        "IncidentStateTimeline",
+        "incidentId",
+        INC_2,
+        "incidentStateId",
+        INC_RESOLVED,
+        Some("A replica fell behind."),
+    )
+    .await?;
+    for _ in 0..100 {
+        if !w.llm.requests.lock().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let asked = w.asked()?;
+    assert_eq!(asked.incident_id, Some(uuid(INC_2)?));
+    let grades: Vec<(Uuid, Option<String>)> = sqlx::query_as(
+        r#"SELECT "_id", "autoGrade" FROM "AIRun" WHERE "_id" IN ($1, $2) ORDER BY "_id""#,
+    )
+    .bind(uuid(RUN_INC_3)?)
+    .bind(uuid(RUN_INC_2)?)
+    .fetch_all(&w.pool)
+    .await?;
+    assert_eq!(
+        grades,
+        vec![
+            (uuid(RUN_INC_3)?, Some("Mismatch".to_string())),
+            (uuid(RUN_INC_2)?, None)
+        ]
+    );
     Ok(())
 }
