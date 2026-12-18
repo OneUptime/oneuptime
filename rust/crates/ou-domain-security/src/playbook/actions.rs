@@ -235,8 +235,8 @@ pub async fn execute(context: &StepContext<'_>) -> Outcome {
 }
 
 impl StepContext<'_> {
-    /// Changes the case through its hooks, which say so on its timeline, credited to the playbook
-    /// - or to OneUptime AI, for a step it took (`updateCase`).
+    /// Changes the case through its hooks, which say so on its timeline, credited to the playbook,
+    /// or to OneUptime AI for a step it took (`updateCase`).
     async fn update_case(&self, data: Map<String, Value>) -> Result<(), String> {
         let mut update = UpdateBy::by_id(self.case.id, data, InteractionProps::root());
         if self.run.is_ai() {

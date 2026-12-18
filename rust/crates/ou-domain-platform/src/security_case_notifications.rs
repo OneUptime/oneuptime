@@ -18,9 +18,9 @@
 //! - **TaskAssigned**: a task on a case is handed to the person.
 //! - **AiHandedOff**: OneUptime AI handed the case to people, and why.
 //! - **ApprovalRequested**: a playbook's step waits for somebody to approve it, asked of the
-//!   people on the case who may approve it - or, when nobody on it may, of every member who may
-//!   - but never of the person whose run it is. Never held back. The approval, with its buttons,
-//!   goes to the channels of the project's Security Case rules that want approvals.
+//!   people on the case who may approve it (when nobody on it may, of every member who may),
+//!   never of the person whose run it is. Never held back. The approval, with its buttons, goes
+//!   to the channels of the project's Security Case rules that want approvals.
 //!
 //! Each is also posted to the Slack and Microsoft Teams channels of the project's Security Case
 //! rules that want it (by its update kind), and the case's feed says who was told
