@@ -27,6 +27,7 @@ pub fn chat_blocks(text: &ReportText) -> Vec<PostBlock> {
 }
 
 /// A report on its way to a project's channels.
+#[derive(Debug)]
 pub struct ChannelPost<'a> {
     /// What posts it.
     pub posts: &'a WorkspaceBotPosts,
