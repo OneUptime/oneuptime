@@ -23,8 +23,8 @@ use ou_db_ch::{
     StatementGenerator,
 };
 use ou_db_pg::{
-    column_expr_sql, compile_branches_where, find_table, join_table_columns, quote_ident,
-    quote_table_ident, DbError, ParamBinder, PgRow, ScopedQueryBranch, SqlParam,
+    column_expr_sql, compile_branches_where, find_table, quote_ident, quote_table_ident, DbError,
+    ParamBinder, PgRow, ScopedQueryBranch, SqlParam,
 };
 use ou_db_pg::{FindBy, InteractionProps, PgService};
 use ou_model_hooks::state_order;
@@ -1963,8 +1963,6 @@ pub struct ResourceListPolicy {
     pub component_type: String,
     /// The records it lists.
     pub query: Map<String, Value>,
-    /// Labels each record must carry one of, per group, beside `query`.
-    pub label_groups: Option<Vec<Vec<String>>>,
     /// The columns it shows.
     pub select: Map<String, Value>,
     /// Their order, for a widget the sort registry does not order.
@@ -1996,7 +1994,6 @@ impl ResourceListPolicy {
 struct PolicyDraft {
     resource_type: &'static str,
     query: Map<String, Value>,
-    label_groups: Option<Vec<Vec<String>>>,
     sort: Option<Vec<SortTerm>>,
     limit: u32,
     resolved_state_filter: Option<ResolvedStateFilter>,
@@ -2026,7 +2023,6 @@ fn list_draft(
     PolicyDraft {
         resource_type,
         query,
-        label_groups: None,
         sort: None,
         limit: stored_limit(args.get("maxRows"), fallback_limit, LIMIT_PER_PROJECT),
         resolved_state_filter: None,
@@ -2222,7 +2218,10 @@ fn apply_label_filter(draft: &mut PolicyDraft, filter: Option<LabelFilter>) {
             draft.query.insert("labels".to_string(), includes(&ids));
         }
         Some(LabelFilter::AnyOfEachGroup(groups)) => {
-            draft.label_groups = Some(groups);
+            draft.query.insert(
+                "labels".to_string(),
+                json!({ "_type": "IncludesAnyOfGroups", "value": groups }),
+            );
         }
         None => {}
     }
@@ -2296,7 +2295,6 @@ fn build_network_map_policy(args: &Map<String, Value>) -> Result<PolicyDraft, Pl
     Ok(PolicyDraft {
         resource_type: "network-site",
         query,
-        label_groups: None,
         sort: Some(vec![SortTerm {
             path: "name".to_string(),
             order: ASC,
@@ -2903,7 +2901,6 @@ fn build_slo_policy(
     Ok(PolicyDraft {
         resource_type: "slo",
         query,
-        label_groups: None,
         sort: Some(vec![SortTerm {
             path: "name".to_string(),
             order: ASC,
@@ -3358,7 +3355,6 @@ pub fn build_policy(
         resource_type: draft.resource_type,
         component_type,
         query,
-        label_groups: draft.label_groups,
         select,
         sort,
         limit: draft.limit,
@@ -3447,44 +3443,6 @@ fn sort_term_sql(table: &PgTableDescriptor, term: &SortTerm) -> Result<String, P
     Ok(format!("{expression} {direction}"))
 }
 
-/// Records carrying at least one label of each group (`IncludesAnyOfGroups`: groups ANDed, the
-/// labels of a group ORed; an empty group matches nothing).
-fn label_groups_sql(
-    table: &PgTableDescriptor,
-    groups: &[Vec<String>],
-    binder: &mut ParamBinder,
-) -> Result<String, PlatformError> {
-    let relation = table
-        .relations()
-        .iter()
-        .find(|r| r.property_name == "labels" && r.relation_type == "many-to-many")
-        .ok_or_else(|| bad("IncludesAnyOfGroups requires a many-to-many entity relation."))?;
-    let join_table = relation
-        .join_table
-        .ok_or_else(|| bad("IncludesAnyOfGroups requires a many-to-many entity relation."))?;
-    let (source, target) = join_table_columns(table, relation);
-    let mut parts = Vec::with_capacity(groups.len());
-    for group in groups {
-        if group.is_empty() {
-            parts.push("FALSE".to_string());
-            continue;
-        }
-        let mut ids = Vec::with_capacity(group.len());
-        for id in group {
-            ids.push(ou_db_pg::validate_uuid(id).map_err(read_error)?);
-        }
-        let alias = binder.next_alias("g");
-        let placeholder = binder.push(SqlParam::UuidArray(ids));
-        parts.push(format!(
-            "EXISTS (SELECT 1 FROM {} {alias} WHERE {alias}.{} = t0.\"_id\" AND {alias}.{} = ANY({placeholder}::uuid[]))",
-            quote_ident(join_table).map_err(read_error)?,
-            quote_ident(&source).map_err(read_error)?,
-            quote_ident(&target).map_err(read_error)?,
-        ));
-    }
-    Ok(format!("({})", parts.join(" AND ")))
-}
-
 fn bind_params<'q>(
     mut query: sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>,
     params: &'q [SqlParam],
@@ -3508,13 +3466,12 @@ fn bind_params<'q>(
 }
 
 /// The ids of one step's rows, in its order: the step's query as the server's query compiler
-/// reads every list's, the labels it must carry, and the order - which may run through a
-/// related record's field and keep empty values last, as the widget's does.
+/// reads every list's, and the order - which may run through a related record's field and keep
+/// empty values last, as the widget's does.
 async fn read_ordered_ids(
     pool: &sqlx::PgPool,
     table: &'static PgTableDescriptor,
     step: &ReadStep,
-    label_groups: Option<&[Vec<String>]>,
     limit: u32,
 ) -> Result<Vec<Uuid>, PlatformError> {
     let mut binder = ParamBinder::new();
@@ -3522,7 +3479,7 @@ async fn read_ordered_ids(
         query: step.query.clone(),
         scope_predicates: Vec::new(),
     };
-    let mut conditions = vec![compile_branches_where(
+    let condition = compile_branches_where(
         table,
         "t0",
         &[branch],
@@ -3530,10 +3487,7 @@ async fn read_ordered_ids(
         false,
         &mut binder,
     )
-    .map_err(read_error)?];
-    if let Some(groups) = label_groups {
-        conditions.push(label_groups_sql(table, groups, &mut binder)?);
-    }
+    .map_err(read_error)?;
     let mut order = Vec::with_capacity(step.sort.len() + 1);
     for term in &step.sort {
         order.push(sort_term_sql(table, term)?);
@@ -3544,7 +3498,7 @@ async fn read_ordered_ids(
     let sql = format!(
         "SELECT t0.\"_id\" AS \"_id\" FROM {} t0 WHERE {} ORDER BY {} LIMIT {limit_placeholder}",
         quote_table_ident(table.table_name).map_err(read_error)?,
-        conditions.join(" AND "),
+        condition,
         order.join(", "),
     );
     let params = binder.into_params();
@@ -3720,7 +3674,6 @@ pub async fn read_list(
             pool,
             table,
             &held,
-            policy.label_groups.as_deref(),
             u32::try_from(wanted).unwrap_or(u32::MAX),
         )
         .await?;
@@ -4613,10 +4566,9 @@ mod tests {
             None,
         )?;
         assert_eq!(
-            built.label_groups,
-            Some(vec![vec![fixed.to_string()], vec![label_a.to_string()]])
+            built.query["labels"],
+            json!({ "_type": "IncludesAnyOfGroups", "value": [[fixed], [label_a]] })
         );
-        assert!(!built.query.contains_key("labels"));
         // No pick: the widget's own labels.
         let none = build_policy(&monitor, &variables, None, None, None)?;
         assert_eq!(none.query["labels"], includes(&[fixed]));

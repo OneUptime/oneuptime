@@ -2281,6 +2281,7 @@ dependencies = [
  "ou-log-redaction",
  "ou-markdown",
  "ou-model-hooks",
+ "ou-resource-policy",
  "ou-runbook",
  "ou-runtime",
  "ou-schema-ir",
