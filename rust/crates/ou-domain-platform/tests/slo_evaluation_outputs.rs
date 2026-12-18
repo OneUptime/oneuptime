@@ -2623,6 +2623,7 @@ async fn raise_by_a_rule_and_a_tier(
                 "serviceLevelObjectiveId": slo_id.to_string(),
                 "name": "Freeze",
                 "thresholdPercentage": 0,
+                "whatWeDo": "Only reliability work ships.",
                 "isEnabled": true,
                 "shouldCreateAlert": true,
                 "alertSeverityId": alert_severity.to_string()
