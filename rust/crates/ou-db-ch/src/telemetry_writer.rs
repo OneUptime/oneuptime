@@ -1,0 +1,320 @@
+//! The telemetry writers' client (Node's `TelemetryWriterClient.ts`, #14694).
+//!
+//! An install can run a tier of telemetry writers (`telemetryWriter.enabled`
+//! in the Helm chart, the `telemetry-writer` profile of Docker Compose's scale
+//! overlay). A process with `TELEMETRY_WRITER_URL` set then posts each batch
+//! its write-ahead log drains to a writer, which inserts it, rather than
+//! inserting it into ClickHouse itself: the inserts ClickHouse runs at once
+//! are the writers', however many processes take telemetry in.
+//!
+//! A batch goes as NDJSON: a first line of JSON naming the table, a token and
+//! the rows' count, then the rows as the JSONEachRow lines ClickHouse takes
+//! (`TELEMETRY_WRITER_NDJSON=false` posts them in one JSON envelope, as the
+//! releases before NDJSON read them). The answer is the writer's word that
+//! ClickHouse took the rows. Without it - the writer is busy (429), away, or
+//! could not insert them - they stay in this process's log, which posts them
+//! again; a batch whose answer was lost is then stored twice, the trade every
+//! signal accepts rather than losing rows. Rows the writer says ClickHouse
+//! refuses for what they hold ([`ROWS_REFUSED`]) are handled as ClickHouse's
+//! own such refusals are: halved to find which, and those set aside.
+
+use crate::client::{split_ndjson_bytes, ClickHouseError};
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use ou_config::{ConfigWarning, EnvSource};
+use ou_http_kit::InternalServiceClient;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::io::Write;
+use std::time::Duration;
+
+/// What a writer's 400 says beside its message when it is the rows that are
+/// refused. Without it - the cluster key is wrong, or an older release
+/// answered - the rows are kept, as they may be taken yet.
+pub const ROWS_REFUSED: &str = "rowsRefused";
+
+/// Where a writer takes inserts (`TELEMETRY_WRITER_INSERT_ROUTE`).
+pub const TELEMETRY_WRITER_INSERT_ROUTE: &str = "/telemetry-writer/insert";
+
+/// How long one post may take by default: the writer holds it until ClickHouse
+/// took the rows.
+const DEFAULT_REQUEST_TIMEOUT_MS: i64 = 90_000;
+
+/// The most bytes of a post by default, before compression: well under the 50
+/// MB a writer reads.
+const DEFAULT_MAX_BODY_BYTES: i64 = 30_000_000;
+
+/// A post smaller than this is not worth compressing
+/// (`TELEMETRY_WRITER_GZIP_THRESHOLD_BYTES`).
+const GZIP_THRESHOLD_BYTES: usize = 4096;
+
+/// How this process posts to the telemetry writers (`TELEMETRY_WRITER_*`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TelemetryWriterSettings {
+    /// `TELEMETRY_WRITER_URL`, without a slash at its end.
+    pub url: String,
+    /// `TELEMETRY_WRITER_REQUEST_TIMEOUT_MS`: how long a post may take
+    /// (default 90 s).
+    pub request_timeout: Duration,
+    /// `TELEMETRY_WRITER_MAX_BODY_BYTES`: a batch of more goes in several
+    /// posts (default 30 MB).
+    pub max_body_bytes: usize,
+    /// `TELEMETRY_WRITER_COMPRESS`: whether posts are gzipped (default true).
+    pub compresses: bool,
+    /// `TELEMETRY_WRITER_NDJSON`: whether rows go as NDJSON (default), or in
+    /// one JSON envelope.
+    pub posts_ndjson: bool,
+}
+
+impl TelemetryWriterSettings {
+    /// The settings `env` gives, when `TELEMETRY_WRITER_URL` names writers.
+    pub fn from_env(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> Option<Self> {
+        let url = env.get_non_empty("TELEMETRY_WRITER_URL")?;
+        let mut whole = |key: &str, default: i64| {
+            let value = env.parse_int(key, default, Some(1), None, warnings);
+            u64::try_from(value).unwrap_or(1)
+        };
+        let timeout_ms = whole(
+            "TELEMETRY_WRITER_REQUEST_TIMEOUT_MS",
+            DEFAULT_REQUEST_TIMEOUT_MS,
+        );
+        let max_body_bytes = whole("TELEMETRY_WRITER_MAX_BODY_BYTES", DEFAULT_MAX_BODY_BYTES);
+        Some(Self {
+            url: url.trim_end_matches('/').to_string(),
+            request_timeout: Duration::from_millis(timeout_ms),
+            max_body_bytes: usize::try_from(max_body_bytes).unwrap_or(usize::MAX),
+            compresses: env.parse_bool("TELEMETRY_WRITER_COMPRESS", true, false, warnings),
+            posts_ndjson: env.parse_bool("TELEMETRY_WRITER_NDJSON", true, false, warnings),
+        })
+    }
+}
+
+/// Posts batches of rows to the telemetry writers.
+#[derive(Debug, Clone)]
+pub struct TelemetryWriterClient {
+    settings: TelemetryWriterSettings,
+    http: InternalServiceClient,
+}
+
+impl TelemetryWriterClient {
+    /// A client of the writers `settings` names, presenting `cluster_key`.
+    pub fn new(
+        settings: TelemetryWriterSettings,
+        cluster_key: &str,
+    ) -> Result<Self, ClickHouseError> {
+        let http = InternalServiceClient::new(cluster_key, settings.request_timeout)
+            .map_err(|error| ClickHouseError::Http(format!("the telemetry writers: {error}")))?;
+        Ok(Self { settings, http })
+    }
+
+    /// Where the writers are.
+    pub fn url(&self) -> &str {
+        &self.settings.url
+    }
+
+    /// Has the writers insert `rows`, the JSONEachRow lines of `table`: in
+    /// posts of at most `max_body_bytes`, one after the other, each halved
+    /// between two rows while it is larger.
+    pub async fn insert(&self, table: &str, rows: &[u8]) -> Result<(), ClickHouseError> {
+        let mut posts = vec![rows.to_vec()];
+        while let Some(rows) = posts.pop() {
+            if rows.len() > self.settings.max_body_bytes {
+                if let Some((first, second)) = split_ndjson_bytes(&rows) {
+                    posts.push(second);
+                    posts.push(first);
+                    continue;
+                }
+            }
+            self.post(table, &rows).await?;
+        }
+        Ok(())
+    }
+
+    async fn post(&self, table: &str, rows: &[u8]) -> Result<(), ClickHouseError> {
+        let (content_type, body) = if self.settings.posts_ndjson {
+            ("application/x-ndjson", ndjson_body(table, rows)?)
+        } else {
+            ("application/json", envelope_body(table, rows)?)
+        };
+        let endpoint = format!("{}{TELEMETRY_WRITER_INSERT_ROUTE}", self.settings.url);
+        let mut request = self
+            .http
+            .post(&endpoint)
+            .header("Content-Type", content_type);
+        let body = if self.settings.compresses && body.len() >= GZIP_THRESHOLD_BYTES {
+            request = request.header("Content-Encoding", "gzip");
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+            encoder.write_all(&body)?;
+            encoder.finish()?
+        } else {
+            body
+        };
+        let answer = request.body(body).send().await?;
+        let status = answer.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        let said = answer.text().await.unwrap_or_default();
+        Err(refusal(status.as_u16(), &said))
+    }
+}
+
+/// What a writer's refusal means for the rows: the rows refused
+/// ([`ROWS_REFUSED`]), or too many of them (413), is what
+/// `is_permanent_clickhouse_insert_error` reads from ClickHouse's own such
+/// answers. Anything else - busy, away, the wrong address or key - is worded
+/// so that it is not, and the rows are posted again.
+fn refusal(status: u16, said: &str) -> ClickHouseError {
+    let are_rows_refused = status == 400
+        && serde_json::from_str::<serde_json::Value>(said)
+            .is_ok_and(|answer| answer[ROWS_REFUSED] == true);
+    let said: String = said.chars().take(500).collect();
+    match status {
+        413 => ClickHouseError::Http(format!("telemetry writer HTTP 413: {said}")),
+        400 if are_rows_refused => {
+            ClickHouseError::Http(format!("telemetry writer HTTP 400: {said}"))
+        }
+        504 => ClickHouseError::Timeout(format!("the telemetry writer answered 504: {said}")),
+        _ => ClickHouseError::Http(format!("the telemetry writer answered {status}: {said}")),
+    }
+}
+
+/// A token that names these rows, the same however often they are posted.
+fn token_of(table: &str, rows: &[u8]) -> String {
+    let mut hash = Sha256::new();
+    hash.update(table.as_bytes());
+    hash.update([0]);
+    hash.update(rows);
+    hex::encode(hash.finalize())
+}
+
+/// The rows of NDJSON `rows`: its lines that hold anything.
+fn rows_of(rows: &[u8]) -> impl Iterator<Item = &[u8]> {
+    rows.split(|byte| *byte == b'\n')
+        .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
+}
+
+/// The rows as NDJSON, after the line that names their table, a token and
+/// their count (`encodeWriterNdjsonHeader`).
+fn ndjson_body(table: &str, rows: &[u8]) -> Result<Vec<u8>, ClickHouseError> {
+    let header = json!({
+        "tableName": table,
+        "dedupToken": token_of(table, rows),
+        "rowCount": rows_of(rows).count(),
+    });
+    let mut body = Vec::with_capacity(rows.len() + 256);
+    serde_json::to_writer(&mut body, &header)
+        .map_err(|error| ClickHouseError::Protocol(error.to_string()))?;
+    body.push(b'\n');
+    body.extend_from_slice(rows);
+    Ok(body)
+}
+
+/// The rows in one JSON object (`TelemetryWriterInsertRequest`).
+fn envelope_body(table: &str, rows: &[u8]) -> Result<Vec<u8>, ClickHouseError> {
+    let say = |error: serde_json::Error| ClickHouseError::Protocol(error.to_string());
+    let mut body = Vec::with_capacity(rows.len() + 256);
+    body.extend_from_slice(b"{\"tableName\":");
+    serde_json::to_writer(&mut body, table).map_err(say)?;
+    body.extend_from_slice(b",\"dedupToken\":");
+    serde_json::to_writer(&mut body, &token_of(table, rows)).map_err(say)?;
+    body.extend_from_slice(b",\"rows\":[");
+    for (index, row) in rows_of(rows).enumerate() {
+        if index > 0 {
+            body.push(b',');
+        }
+        body.extend_from_slice(row);
+    }
+    body.extend_from_slice(b"]}");
+    Ok(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::is_permanent_clickhouse_insert_error;
+
+    #[test]
+    fn the_settings_are_read_as_the_node_release_read_them() {
+        let read = |pairs: &[(&str, &str)]| {
+            let mut warnings = Vec::new();
+            let env = EnvSource::from_pairs(pairs.iter().copied());
+            let settings = TelemetryWriterSettings::from_env(&env, &mut warnings);
+            let keys: Vec<String> = warnings.into_iter().map(|warning| warning.key).collect();
+            (settings, keys)
+        };
+        // No address, or a blank one: this process inserts into ClickHouse itself.
+        assert_eq!(read(&[]).0, None);
+        assert_eq!(read(&[("TELEMETRY_WRITER_URL", " ")]).0, None);
+        let url = ("TELEMETRY_WRITER_URL", "http://telemetry-writer:3002/");
+        assert_eq!(
+            read(&[url]),
+            (
+                Some(TelemetryWriterSettings {
+                    url: "http://telemetry-writer:3002".to_string(),
+                    request_timeout: Duration::from_secs(90),
+                    max_body_bytes: 30_000_000,
+                    compresses: true,
+                    posts_ndjson: true,
+                }),
+                vec![]
+            )
+        );
+        let (set, warned) = read(&[
+            url,
+            ("TELEMETRY_WRITER_REQUEST_TIMEOUT_MS", "5000"),
+            ("TELEMETRY_WRITER_MAX_BODY_BYTES", "0"),
+            ("TELEMETRY_WRITER_COMPRESS", "false"),
+            ("TELEMETRY_WRITER_NDJSON", "0"),
+        ]);
+        assert_eq!(
+            set.map(|set| (
+                set.request_timeout,
+                set.max_body_bytes,
+                set.compresses,
+                set.posts_ndjson
+            )),
+            Some((Duration::from_secs(5), 30_000_000, false, false))
+        );
+        assert_eq!(warned, ["TELEMETRY_WRITER_MAX_BODY_BYTES"]);
+    }
+
+    #[test]
+    fn rows_a_writer_calls_malformed_are_not_posted_again_for_ever_and_the_others_are() {
+        let rows_refused = json!({ "message": "Cannot parse input", ROWS_REFUSED: true });
+        for (status, said) in [(400, rows_refused.to_string()), (413, String::new())] {
+            let error = refusal(status, &said);
+            assert!(is_permanent_clickhouse_insert_error(&error), "{status}");
+        }
+        // Busy, away, not a writer at all, or the wrong key: the rows are kept.
+        let said = json!({ "message": "Cluster key not found." }).to_string();
+        for status in [400, 401, 403, 404, 429, 500, 502, 503, 504] {
+            let error = refusal(status, &said);
+            assert!(!is_permanent_clickhouse_insert_error(&error), "{status}");
+        }
+    }
+
+    #[test]
+    fn a_batch_is_the_rows_under_a_line_or_in_an_envelope_that_names_them(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let rows = b"{\"a\":1}\n{\"a\":\"x\\ny\"}\n";
+        let ndjson = String::from_utf8(ndjson_body("LogItemV3", rows)?)?;
+        let (header, rest) = ndjson.split_once('\n').ok_or("a header line")?;
+        let header: serde_json::Value = serde_json::from_str(header)?;
+        assert_eq!(header["tableName"], "LogItemV3");
+        assert_eq!(header["rowCount"], 2);
+        assert_eq!(rest.as_bytes(), rows);
+
+        let envelope: serde_json::Value =
+            serde_json::from_slice(&envelope_body("LogItemV3", rows)?)?;
+        assert_eq!(envelope["tableName"], "LogItemV3");
+        assert_eq!(envelope["rows"], json!([{ "a": 1 }, { "a": "x\ny" }]));
+        // The same rows have the same token each time, and others another.
+        assert_eq!(envelope["dedupToken"], header["dedupToken"]);
+        assert_ne!(
+            token_of("LogItemV3", rows),
+            token_of("LogItemV3", b"{\"a\":2}\n")
+        );
+        Ok(())
+    }
+}

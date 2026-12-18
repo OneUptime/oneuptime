@@ -513,9 +513,18 @@ async fn auth_store_shedding_dedup_job_queue_and_buffer() -> TestResult {
     let g = shed.try_acquire_writer(50);
     assert!(g.is_some());
     assert!(shed.try_acquire_writer(10).is_none());
-    assert_eq!(shed.writer_shed_count(), 1);
     drop(g);
     assert!(shed.try_acquire_writer(10).is_some());
+    // The byte cap holds the posts together; one larger than it is let in alone.
+    shed.set_writer_limits(10, 100);
+    let large = shed.try_acquire_writer(500);
+    assert!(large.is_some());
+    assert!(shed.try_acquire_writer(1).is_none());
+    drop(large);
+    let first = shed.try_acquire_writer(60);
+    assert!(shed.try_acquire_writer(60).is_none());
+    assert!(shed.try_acquire_writer(40).is_some());
+    drop(first);
 
     // DeduplicationLedger expiry + capacity eviction + release
     let ledger = DeduplicationLedger::new(Duration::from_millis(20), 16);

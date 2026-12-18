@@ -154,9 +154,9 @@ pub(crate) struct ReadRepository {
 }
 
 impl ReadRepository {
-    /// The repository's id, and the paths of its files.
-    pub(crate) fn files(&self) -> (Uuid, &[String]) {
-        (self.repository.id, self.tree.as_slice())
+    /// The repository's id, and its files.
+    pub(crate) fn into_tree(self) -> (Uuid, Tree) {
+        (self.repository.id, self.tree)
     }
 }
 

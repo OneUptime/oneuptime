@@ -8,6 +8,7 @@ use crate::settings::{
     DEFAULT_MAX_PARTITIONS_PER_INSERT_BLOCK,
 };
 use crate::statement::{bare_identifier, Statement};
+use crate::telemetry_writer::TelemetryWriterClient;
 use crate::wal::{LocalDiskWal, WalRecord};
 use flate2::write::GzEncoder;
 use flate2::Compression;
@@ -1130,7 +1131,8 @@ fn is_table_level_clickhouse_error(err: &ClickHouseError) -> bool {
     .any(|needle| upper.contains(needle))
 }
 
-fn split_ndjson_bytes(payload: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+/// `payload` in two halves of its rows, or `None` when it holds no more than one.
+pub(crate) fn split_ndjson_bytes(payload: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     let lines: Vec<&[u8]> = payload
         .split(|&b| b == b'\n')
         .filter(|line| !line.is_empty())
@@ -1268,6 +1270,8 @@ pub struct ClickHouseClient {
     request_turns: Arc<Semaphore>,
     // Turns for inserts (`ingest_max_open_connections`).
     insert_turns: Arc<Semaphore>,
+    // The telemetry writers the write-ahead log is delivered through, if any.
+    writer: Option<Arc<TelemetryWriterClient>>,
 }
 
 impl std::fmt::Debug for ClickHouseClient {
@@ -1298,7 +1302,17 @@ impl ClickHouseClient {
             lightweight_delete_refused_until: Arc::new(Mutex::new(BTreeMap::new())),
             request_turns: Arc::new(Semaphore::new(max_open)),
             insert_turns: Arc::new(Semaphore::new(ingest_max_open)),
+            writer: None,
         })
+    }
+
+    /// This client, delivering what a write-ahead log drains
+    /// ([`Self::flush_wal_detailed`]) through the telemetry writers of
+    /// `writer` (`TELEMETRY_WRITER_URL`), not into ClickHouse itself. Every
+    /// other insert, and every read, is its own as before.
+    pub fn delivering_through(mut self, writer: TelemetryWriterClient) -> Self {
+        self.writer = Some(Arc::new(writer));
+        self
     }
 
     /// A client of the same server that waits `timeout` for each answer: a
@@ -1764,6 +1778,9 @@ impl ClickHouseClient {
     }
 
     async fn insert_wal_chunk(&self, table: &str, chunk: &[u8]) -> Result<(), ClickHouseError> {
+        if let Some(writer) = &self.writer {
+            return writer.insert(table, chunk).await;
+        }
         match self.insert_json_each_row_bytes(table, chunk).await {
             Ok(()) => Ok(()),
             Err(err)

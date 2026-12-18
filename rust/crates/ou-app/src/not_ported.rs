@@ -98,6 +98,14 @@ pub struct NotPortedHook {
 /// answer; each entry's routes sorted.
 pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
     NotPortedRoute {
+        // The SLOs' list widget is served.
+        answer: "A list widget of a public dashboard is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/dashboard/resource-list/:dashboardId/:resourceType",
+        ],
+        issue: 14394,
+    },
+    NotPortedRoute {
         answer: "Approving OneUptime AI case actions is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-response/actions/:actionId/approve",
@@ -155,7 +163,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         answer: "Data Observability is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/data-observability/alerts/:id/explanation",
-            "POST /api/data-observability/alerts/:id/feedback",
             "POST /api/data-observability/alerts/:id/lineage",
             "POST /api/data-observability/bi-connections/:id/refresh-alert",
             "POST /api/data-observability/bi-connections/:id/sync",
@@ -278,6 +285,14 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14466,
     },
     NotPortedRoute {
+        answer: "Production reviews of pull requests are not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/code-task/review-again/:taskId",
+            "POST /api/code-task/review-pull-request/:repositoryId",
+        ],
+        issue: 14464,
+    },
+    NotPortedRoute {
         answer: "Reading a list from its address is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-watchlist/read-now",
@@ -355,6 +370,14 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-case/:caseId/ai-response/start",
         ],
         issue: 14511,
+    },
+    NotPortedRoute {
+        answer: "Reverting or retrying a fix that did not work in production is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/ai-agent-task-pull-request/retry-regressed-fix",
+            "POST /api/ai-agent-task-pull-request/revert-pull-request",
+        ],
+        issue: 14464,
     },
     NotPortedRoute {
         answer: "Running a rule on past events is not served by this OneUptime server yet.",
