@@ -708,7 +708,7 @@ mod tests {
 
     /// Every text Node's own redactor tests (`AndroidAgentRedactor.test.ts`, the agent's
     /// `RedactorTest.kt` cases) hand it, with what Node's redactor answered for it.
-    const NODE_CASES: &str = include_str!("fixtures/node_android_redactor_cases.json");
+    const NODE_CASES: &str = include_str!("../fixtures/node_android_redactor_cases.json");
 
     #[test]
     fn every_text_is_redacted_as_node_redacts_it() {

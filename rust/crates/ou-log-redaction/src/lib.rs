@@ -9,11 +9,14 @@
 //!   with (`redactErrorBody`): the JSON body read as JavaScript reads it, redacted, and
 //!   written again as `JSON.stringify` writes it; any other body as text.
 //! - [`is_sensitive_log_key`], [`normalize_log_key`]: Node's key rules.
+//! - [`android_agent::redact`]: Node's `AndroidAgentRedactor`, for text OneUptime sends to a
+//!   device the OneUptime Android agent runs on.
 //!
 //! `fixtures/node_log_redaction.json`, made by
 //! `Scripts/RustCodegen/GenerateLogRedactionFixtures.js` from Node's own functions, holds what
 //! Node makes of every case the tests check.
 
+pub mod android_agent;
 mod json;
 pub mod private_key_blocks;
 mod text;

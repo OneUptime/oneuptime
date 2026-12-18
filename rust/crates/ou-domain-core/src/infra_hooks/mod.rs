@@ -10,7 +10,6 @@
 //! [`register_infra_hooks`] registers them, with the server's Valkey to wake probes through
 //! (`crate::probe_pending_work`).
 
-pub mod android_redactor;
 mod connection_rules;
 pub mod host_collection;
 pub mod host_connection_tests;

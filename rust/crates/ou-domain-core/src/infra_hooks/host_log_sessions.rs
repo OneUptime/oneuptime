@@ -7,7 +7,6 @@
 //! OneUptime sets everything else. A person's only change is to cancel a session that is
 //! waiting or running.
 
-use super::android_redactor;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::relation_id;
@@ -15,6 +14,7 @@ use ou_db_pg::{
     find_table, CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, OnUpdate,
     PgRow, UpdateBy,
 };
+use ou_log_redaction::android_agent as android_redactor;
 use ou_model_hooks::js;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
