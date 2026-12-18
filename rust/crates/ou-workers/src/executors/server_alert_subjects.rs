@@ -20,10 +20,13 @@
 //!   stand (`ServerChannelAlerts`, [`read_extended_channel_states`]);
 //! - `customChannels`: a custom notification channel that is on stops
 //!   delivering pages (`CustomChannelAlerts`, `read_custom_channels_that_are_on`);
-//! - `microsoftTeamsApp`: the server's own Microsoft Teams app, which worked
-//!   with its settings, is refused by Microsoft Entra ID
-//!   (`WorkspaceAppAlerts`, read from `MicrosoftTeams:CheckApp`'s entry by
-//!   [`MicrosoftTeamsAppSettings::status_learned_here`]);
+//! - `slackApp`, `microsoftTeamsApp`: the server's own Slack or Microsoft
+//!   Teams app, which worked with its settings, stops working: Slack's
+//!   requests refused for their signature or its client credentials refused;
+//!   Entra refusing the Teams app, the Bot Framework refusing its bot, or the
+//!   bot refusing what Teams sends it (`WorkspaceAppAlerts`, read from the
+//!   entries the apps' code and `MicrosoftTeams:CheckApp` write, by
+//!   [`SlackAppSettings::status`] and [`MicrosoftTeamsAppSettings::status`]);
 //! - `globalProbes`: none of the server's global probes reports
 //!   (`ServerSendingStatus.getGlobalProbesStatus`);
 //! - `globalProbesBehind`: a reporting global probe falls behind on its
@@ -33,6 +36,9 @@
 //! - `globalProbesDisconnected`: a global probe stops reporting while
 //!   another still reports, each one named once
 //!   (`GlobalProbesDisconnectedUtil`, [`read_global_probes_disconnected`]);
+//! - `probeWorkRefused`: an App replica answers most probe requests for
+//!   work busy, its episode of refusing them kept in the view it writes to
+//!   Valkey (`ProbeWorkRefusals`, [`read_work_refusals`]);
 //! - `globalRunners`: a global Runner that heartbeated once is marked
 //!   offline by `Runner:UpdateLiveStatus` (`GlobalRunnerHeartbeats.getOutage`,
 //!   `read_global_runners`);
@@ -50,11 +56,8 @@
 //! - `clickhouseDisk`: ClickHouse's fullest disk almost full
 //!   (`readClickhouseDisks`, `readClickhouseDiskSettings`).
 //!
-//! The other subjects of Node are not told yet, and what was kept of them is
-//! kept as it was: the Slack app, the App replicas refusing probe work, and
-//! backups (see `ServerAlerts:TellMasterAdmins` in `not_ported.rs`). Nor is
-//! the Teams app told of when the Bot Framework refuses its bot or the bot
-//! refuses what Teams sends it, which its entry notes (#14707).
+//! Node's other subject is not told yet, and what was kept of it is kept as
+//! it was: backups (see `ServerAlerts:TellMasterAdmins` in `not_ported.rs`).
 
 use std::collections::BTreeMap;
 
@@ -63,8 +66,8 @@ use ou_db_ch::ClickHouseClient;
 use ou_jobs::{PgJobQueue, OVERDUE_SCHEDULED_JOB_AFTER};
 use ou_notifications::twilio_errors::twilio_error_code_meaning;
 use ou_notifications::workspace_app_health::{
-    read_microsoft_teams_app_health, MicrosoftTeamsAppSettings, WorkspaceApp, WorkspaceAppProblem,
-    WorkspaceAppState, WorkspaceAppStatus,
+    read_workspace_app_health, MicrosoftTeamsAppSettings, SlackAppSettings, WorkspaceApp,
+    WorkspaceAppProblem, WorkspaceAppState, WorkspaceAppStatus,
 };
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -86,6 +89,10 @@ use ou_admin::global_probes_disconnected::{
     read_global_probes_disconnected, DisconnectedGlobalProbe, GlobalProbesDisconnected,
 };
 use ou_admin::own_work::{read_global_runners, GlobalRunner};
+use ou_admin::probe_scheduling::PROBE_SCHEDULING_METRICS_KEY;
+use ou_admin::probe_work_refusals::{
+    read_work_refusals, refused_probe_count, refusing_since, ProbeWorkRefusals,
+};
 use ou_admin::valkey_health::{
     read_valkey_health, valkey_pressure, ValkeyPressure, COUNTER_READINGS_KEY,
     DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT,
@@ -103,7 +110,7 @@ pub const SERVER_ALERT_MIN_INTERVAL: Duration = Duration::hours(1);
 pub const SERVER_ALERT_REMINDER: Duration = Duration::hours(24);
 
 /// The subjects told here, in Node's order (`SUBJECTS`).
-pub const SUBJECTS_TOLD: [ServerAlertSubject; 17] = [
+pub const SUBJECTS_TOLD: [ServerAlertSubject; 19] = [
     ServerAlertSubject::Email,
     ServerAlertSubject::Sms,
     ServerAlertSubject::Call,
@@ -111,11 +118,13 @@ pub const SUBJECTS_TOLD: [ServerAlertSubject; 17] = [
     ServerAlertSubject::WhatsApp,
     ServerAlertSubject::Telegram,
     ServerAlertSubject::CustomChannels,
+    ServerAlertSubject::SlackApp,
     ServerAlertSubject::MicrosoftTeamsApp,
     ServerAlertSubject::GlobalProbes,
     ServerAlertSubject::GlobalProbesBehind,
     ServerAlertSubject::GlobalProbesDisconnected,
     ServerAlertSubject::GlobalRunners,
+    ServerAlertSubject::ProbeWorkRefused,
     ServerAlertSubject::BackgroundWork,
     ServerAlertSubject::ValkeyPressure,
     ServerAlertSubject::PostgresConnections,
@@ -791,8 +800,14 @@ pub struct SubjectSignals {
     /// The global Runners marked offline; none when they were not read, no
     /// global Runner ever heartbeated, or no Runner work runs on the server.
     pub global_runners: Option<GlobalRunnersOutage>,
-    /// Where the server's Microsoft Teams app stands, as far as this release
-    /// learns it; none when it was not read (`ServerAlertWorkspaceAppsSignal`).
+    /// Where the server's Slack app stands; none when it was not read
+    /// (`ServerAlertWorkspaceAppsSignal`).
+    pub slack_app: Option<WorkspaceAppStatus>,
+    /// The App replicas refusing the probes their work; none when Valkey,
+    /// which holds their views, was not read (`probeWorkRefusals`).
+    pub probe_work_refusals: Option<ProbeWorkRefusals>,
+    /// Where the server's Microsoft Teams app stands; none when it was not
+    /// read (`ServerAlertWorkspaceAppsSignal`).
     pub microsoft_teams_app: Option<WorkspaceAppStatus>,
 }
 
@@ -812,6 +827,8 @@ impl SubjectSignals {
             global_probes_behind: None,
             global_probes_disconnected: None,
             global_runners: None,
+            slack_app: None,
+            probe_work_refusals: None,
             microsoft_teams_app: None,
         }
     }
@@ -1210,24 +1227,36 @@ pub async fn read_subject_signals(
             None
         }
     };
-    // `MicrosoftTeams:CheckApp`'s entry, as far as this release learns it
-    // (`WorkspaceAppHealthStatus.readStatuses`).
-    let microsoft_teams_app = match read_microsoft_teams_app_health(pool).await {
-        Ok(stored) => Some(
-            MicrosoftTeamsAppSettings::from_lookup(|name| env.get(name).map(str::to_string))
-                .status_learned_here(stored.as_ref()),
-        ),
-        Err(err) => {
-            tracing::warn!(error = %err, "Could not read where the Microsoft Teams app stands; master admins are told nothing of it this time.");
-            None
+    // Both apps, where they stand (`WorkspaceAppHealthStatus.readStatuses`).
+    let (slack_app, microsoft_teams_app) = match read_workspace_app_health(pool).await {
+        Ok((slack, microsoft_teams)) => {
+            let lookup = |name: &str| env.get(name).map(str::to_string);
+            (
+                Some(SlackAppSettings::from_lookup(lookup).status(slack.as_ref())),
+                Some(
+                    MicrosoftTeamsAppSettings::from_lookup(lookup).status(microsoft_teams.as_ref()),
+                ),
+            )
         }
+        Err(err) => {
+            tracing::warn!(error = %err, "Could not read where the Slack and Microsoft Teams apps stand; master admins are told nothing of them this time.");
+            (None, None)
+        }
+    };
+    // Each App replica's episode of refusing the probes their work, from the
+    // views they write to Valkey (`ProbeSchedulingFleetMetrics.readWorkRefusals`).
+    let probe_work_refusals = match valkey {
+        Some(valkey) => read_work_refusals(valkey, PROBE_SCHEDULING_METRICS_KEY, now).await,
+        None => None,
     };
     SubjectSignals {
         sending,
+        probe_work_refusals,
         global_probes,
         global_probes_behind,
         global_probes_disconnected,
         global_runners,
+        slack_app,
         microsoft_teams_app,
         background_work: read_background_work(pool, now).await,
         valkey_pressure: read_valkey_pressure(valkey, env).await,
@@ -1336,6 +1365,21 @@ pub fn condition(
         },
         ServerAlertSubject::CustomChannels => {
             custom_channels_condition(signals.custom_channels.as_deref()?)
+        }
+        ServerAlertSubject::SlackApp => {
+            workspace_app_is_failing(signals.slack_app.as_ref()?).map(condition_of)
+        }
+        // Failing while a replica still refuses; nothing to say while one is
+        // in an episode it no longer refuses in (`ProbeWorkRefused`).
+        ServerAlertSubject::ProbeWorkRefused => {
+            let refusals = signals.probe_work_refusals.as_ref()?;
+            if refusals.is_refusing_now() {
+                Some(ServerAlertCondition::Failing)
+            } else if refusals.is_refusing() {
+                None
+            } else {
+                Some(ServerAlertCondition::Working)
+            }
         }
         ServerAlertSubject::MicrosoftTeamsApp => {
             workspace_app_is_failing(signals.microsoft_teams_app.as_ref()?).map(condition_of)
@@ -1684,6 +1728,18 @@ pub fn text(
             server,
             signals.custom_channels.as_deref().unwrap_or_default(),
         ),
+        ServerAlertSubject::ProbeWorkRefused => probe_work_refused_text(
+            is_failing,
+            server,
+            signals.probe_work_refusals.as_ref(),
+            now,
+        ),
+        ServerAlertSubject::SlackApp => workspace_app_text(
+            WorkspaceApp::Slack,
+            is_failing,
+            server,
+            signals.slack_app.as_ref(),
+        ),
         ServerAlertSubject::MicrosoftTeamsApp => workspace_app_text(
             WorkspaceApp::MicrosoftTeams,
             is_failing,
@@ -1969,6 +2025,79 @@ fn workspace_app_text(
         None => format!("{app} stopped working. {SERVER_ALERT_SEE_WHY}"),
     };
     (format!("{app} stopped working"), body)
+}
+
+/// The replicas refusing work a message names; the rest are counted
+/// (`REFUSING_REPLICAS_NAMED`).
+const REFUSING_REPLICAS_NAMED: usize = 2;
+
+/// App replicas refusing the probes their work (`getWorkRefusedText`): one
+/// by name, or how many and two of them, for how long, and how many probes
+/// they refused; or that they hand probes their work again.
+fn probe_work_refused_text(
+    is_failing: bool,
+    server: &str,
+    refusals: Option<&ProbeWorkRefusals>,
+    now: DateTime<Utc>,
+) -> (String, String) {
+    if !is_failing {
+        return (
+            format!("App replicas of {server} hand probes their work again"),
+            format!("App replicas of {server} hand probes their work again: none answers most probe requests busy."),
+        );
+    }
+    let refusing = refusals
+        .map(ProbeWorkRefusals::refusing_now)
+        .unwrap_or_default();
+    let when = refusing_since(&refusing)
+        .map(|since| format!(" for {}", for_how_long(now - since)))
+        .unwrap_or_default();
+    let probes = refused_probe_count(&refusing);
+    let probes_words = format!("{probes} {}", if probes == 1 { "probe" } else { "probes" });
+    let lost = format!("their monitors are checked late, or not at all. {SERVER_ALERT_SEE_WHY}");
+    if refusing.len() <= 1 {
+        let replica = refusing
+            .first()
+            .map(|replica| replica.replica.as_str())
+            .filter(|name| !name.is_empty())
+            .map_or_else(
+                || "An App replica".to_string(),
+                |name| format!("App replica {name}"),
+            );
+        let body = if probes > 0 {
+            format!("{replica} of {server} has answered most probe requests for work busy{when}, refusing {probes_words} their work: {lost}")
+        } else {
+            format!("{replica} of {server} has answered most probe requests for work busy{when}, so {lost}")
+        };
+        return (
+            format!("An App replica of {server} is not handing probes their work"),
+            body,
+        );
+    }
+    let named: Vec<&str> = refusing
+        .iter()
+        .take(REFUSING_REPLICAS_NAMED)
+        .map(|replica| replica.replica.as_str())
+        .collect();
+    let more = refusing.len() - named.len();
+    let names = if more > 0 {
+        format!("{} and {more} more", named.join(", "))
+    } else {
+        let (last, first) = named
+            .split_last()
+            .map_or(("", &[][..]), |(last, first)| (*last, first));
+        format!("{} and {last}", first.join(", "))
+    };
+    let count = refusing.len();
+    let body = if probes > 0 {
+        format!("{count} App replicas of {server} have answered most probe requests for work busy{when}: {names}. They refused at least {probes_words} their work: {lost}")
+    } else {
+        format!("{count} App replicas of {server} have answered most probe requests for work busy{when}: {names}. So {lost}")
+    };
+    (
+        format!("{count} App replicas of {server} are not handing probes their work"),
+        body,
+    )
 }
 
 /// Valkey under pressure (`getValkeyPressureText`): why, in a few words,
@@ -2921,6 +3050,226 @@ mod tests {
     }
 
     #[test]
+    fn the_slack_app_is_told_when_slack_refuses_it_after_it_worked_and_when_it_works_again(
+    ) -> TestResult {
+        let worked = Some("2026-12-14T10:00:00.000Z");
+        let slack = |state, problems: &[WorkspaceAppProblem], worked| WorkspaceAppStatus {
+            app: WorkspaceApp::Slack,
+            ..teams_status(state, problems, worked)
+        };
+        let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
+        assert_eq!(condition(ServerAlertSubject::SlackApp, &signals), None);
+        // Set up in part, or refused before it ever worked: not an outage.
+        for status in [
+            slack(WorkspaceAppState::NotSetUp, &[], None),
+            slack(WorkspaceAppState::Untested, &[], None),
+            slack(
+                WorkspaceAppState::Failing,
+                &[WorkspaceAppProblem::SettingMissing],
+                worked,
+            ),
+            slack(
+                WorkspaceAppState::Failing,
+                &[WorkspaceAppProblem::SigningSecretRefused],
+                None,
+            ),
+        ] {
+            signals.slack_app = Some(status);
+            assert_eq!(condition(ServerAlertSubject::SlackApp, &signals), None);
+        }
+        // The Teams app says nothing of Slack's.
+        signals.microsoft_teams_app = Some(teams_status(
+            WorkspaceAppState::Failing,
+            &[WorkspaceAppProblem::SecretExpired],
+            worked,
+        ));
+        signals.slack_app = Some(slack(WorkspaceAppState::Working, &[], worked));
+        assert_eq!(
+            condition(ServerAlertSubject::SlackApp, &signals),
+            Some(ServerAlertCondition::Working)
+        );
+
+        signals.slack_app = Some(slack(
+            WorkspaceAppState::Failing,
+            &[WorkspaceAppProblem::ClientCredentialsRefused],
+            worked,
+        ));
+        assert_eq!(
+            condition(ServerAlertSubject::SlackApp, &signals),
+            Some(ServerAlertCondition::Failing)
+        );
+        let now = at("2026-12-16T12:00:00.000Z")?;
+        let plan = plan(&signals, &SubjectStates::new(), &self_hosted(), now);
+        let told: Vec<&SubjectMessage> = plan
+            .messages
+            .iter()
+            .filter(|message| message.subject == ServerAlertSubject::SlackApp)
+            .collect();
+        assert_eq!(told.len(), 1, "{:?}", plan.messages);
+        assert_eq!(
+            text(told[0], "status.example.com", &signals, now),
+            (
+                "The Slack app of status.example.com stopped working".to_string(),
+                "The Slack app of status.example.com stopped working: Slack refuses its client ID or secret. See OneUptime Health in the Admin Dashboard.".to_string()
+            )
+        );
+        let back = SubjectMessage {
+            condition: ServerAlertCondition::Working,
+            ..told[0].clone()
+        };
+        assert_eq!(
+            text(&back, "s", &signals, now).1,
+            "The Slack app of s works again."
+        );
+        // Told in Node's order: Slack, then Teams.
+        let slack_at = SUBJECTS_TOLD
+            .iter()
+            .position(|subject| *subject == ServerAlertSubject::SlackApp);
+        let teams_at = SUBJECTS_TOLD
+            .iter()
+            .position(|subject| *subject == ServerAlertSubject::MicrosoftTeamsApp);
+        assert!(slack_at.is_some() && slack_at < teams_at);
+        Ok(())
+    }
+
+    fn refusal(
+        replica: &str,
+        since: &str,
+        is_refusing_now: bool,
+        probes: u64,
+    ) -> Result<ou_admin::probe_work_refusals::ProbeWorkRefusal, chrono::ParseError> {
+        let since = at(since)?;
+        Ok(ou_admin::probe_work_refusals::ProbeWorkRefusal {
+            replica: replica.to_string(),
+            since,
+            last_refusing_at: since + Duration::minutes(5),
+            is_refusing_now,
+            asked: 40,
+            refused: 36,
+            probes,
+        })
+    }
+
+    #[test]
+    fn app_replicas_refusing_probe_work_are_told_by_name_for_how_long_and_back() -> TestResult {
+        let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
+        // Valkey not read: nothing to say.
+        assert_eq!(
+            condition(ServerAlertSubject::ProbeWorkRefused, &signals),
+            None
+        );
+        // No replica in an episode: working.
+        signals.probe_work_refusals = Some(ProbeWorkRefusals {
+            replicas: Vec::new(),
+            replicas_reporting: 2,
+        });
+        assert_eq!(
+            condition(ServerAlertSubject::ProbeWorkRefused, &signals),
+            Some(ServerAlertCondition::Working)
+        );
+        // One in an episode it no longer refuses in: nothing new to say.
+        signals.probe_work_refusals = Some(ProbeWorkRefusals {
+            replicas: vec![refusal("app-1", "2026-12-16T10:00:00.000Z", false, 3)?],
+            replicas_reporting: 2,
+        });
+        assert_eq!(
+            condition(ServerAlertSubject::ProbeWorkRefused, &signals),
+            None
+        );
+
+        // One refusing now: failing, by name, for how long, and how many probes.
+        signals.probe_work_refusals = Some(ProbeWorkRefusals {
+            replicas: vec![refusal("app-1", "2026-12-16T10:00:00.000Z", true, 3)?],
+            replicas_reporting: 2,
+        });
+        assert_eq!(
+            condition(ServerAlertSubject::ProbeWorkRefused, &signals),
+            Some(ServerAlertCondition::Failing)
+        );
+        let now = at("2026-12-16T12:00:00.000Z")?;
+        let plan = plan(&signals, &SubjectStates::new(), &self_hosted(), now);
+        let told: Vec<&SubjectMessage> = plan
+            .messages
+            .iter()
+            .filter(|message| message.subject == ServerAlertSubject::ProbeWorkRefused)
+            .collect();
+        assert_eq!(told.len(), 1, "{:?}", plan.messages);
+        assert_eq!(
+            text(told[0], "status.example.com", &signals, now),
+            (
+                "An App replica of status.example.com is not handing probes their work".to_string(),
+                "App replica app-1 of status.example.com has answered most probe requests for work busy for 2 hours, refusing 3 probes their work: their monitors are checked late, or not at all. See OneUptime Health in the Admin Dashboard.".to_string()
+            )
+        );
+
+        // Three refusing: two named, the rest counted, the most probes any refused.
+        signals.probe_work_refusals = Some(ProbeWorkRefusals {
+            replicas: vec![
+                refusal("app-1", "2026-12-16T10:00:00.000Z", true, 1)?,
+                refusal("app-2", "2026-12-16T11:00:00.000Z", true, 8)?,
+                refusal("app-3", "2026-12-16T11:30:00.000Z", true, 0)?,
+            ],
+            replicas_reporting: 3,
+        });
+        assert_eq!(
+            text(told[0], "s", &signals, now),
+            (
+                "3 App replicas of s are not handing probes their work".to_string(),
+                "3 App replicas of s have answered most probe requests for work busy for 2 hours: app-1, app-2 and 1 more. They refused at least 8 probes their work: their monitors are checked late, or not at all. See OneUptime Health in the Admin Dashboard.".to_string()
+            )
+        );
+        // Two refusing, none counted: both named.
+        signals.probe_work_refusals = Some(ProbeWorkRefusals {
+            replicas: vec![
+                refusal("app-1", "2026-12-16T11:00:00.000Z", true, 0)?,
+                refusal("app-2", "2026-12-16T11:30:00.000Z", true, 0)?,
+            ],
+            replicas_reporting: 2,
+        });
+        assert_eq!(
+            text(told[0], "s", &signals, now).1,
+            "2 App replicas of s have answered most probe requests for work busy for 1 hour: app-1 and app-2. So their monitors are checked late, or not at all. See OneUptime Health in the Admin Dashboard."
+        );
+        // And back.
+        let back = SubjectMessage {
+            condition: ServerAlertCondition::Working,
+            ..told[0].clone()
+        };
+        assert_eq!(
+            text(&back, "s", &signals, now),
+            (
+                "App replicas of s hand probes their work again".to_string(),
+                "App replicas of s hand probes their work again: none answers most probe requests busy.".to_string()
+            )
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_teams_app_is_told_when_the_bot_framework_refuses_its_bot() {
+        let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
+        signals.microsoft_teams_app = Some(teams_status(
+            WorkspaceAppState::Failing,
+            &[WorkspaceAppProblem::BotRefused],
+            Some("2026-12-14T10:00:00.000Z"),
+        ));
+        assert_eq!(
+            condition(ServerAlertSubject::MicrosoftTeamsApp, &signals),
+            Some(ServerAlertCondition::Failing)
+        );
+        assert_eq!(
+            workspace_app_text(
+                WorkspaceApp::MicrosoftTeams,
+                true,
+                "s",
+                signals.microsoft_teams_app.as_ref()
+            )
+            .1,
+            "The Microsoft Teams app of s stopped working: the Bot Framework refuses its bot. See OneUptime Health in the Admin Dashboard."
+        );
+    }
+
+    #[test]
     fn clickhouse_backpressure_is_told_while_its_marker_is_there() {
         let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
         assert_eq!(
@@ -3396,7 +3745,7 @@ mod tests {
         let stored = json!({
             "email": {"told": "failing", "toldAt": "2026-12-01T00:00:00.000Z", "triedAt": "2026-12-01T00:00:00.000Z", "since": "2026-11-30T00:00:00.000Z"},
             "sms": {"told": "nope"},
-            "probeWorkRefused": {"told": "failing", "toldAt": null},
+            "backups": {"told": "failing", "toldAt": null},
             "findings": {},
         });
         let state = read_subject_states(Some(&stored));

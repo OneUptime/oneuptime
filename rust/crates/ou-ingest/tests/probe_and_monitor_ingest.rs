@@ -17,9 +17,9 @@ use ou_ingest::monitor_ingest::{
 };
 use ou_ingest::probe_ingest::{
     self, parse_probe_report_opening, read_probe_key_headers, ProbeIngestState, ProbeRecord,
-    ProbeSchedulingLane, ProbeSchedulingLimiter, WrongKeyLimiter,
-    INVALID_INBOUND_EMAIL_RECIPIENT_MESSAGE, PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE,
-    UNREADABLE_SYSLOG_BATCH_MESSAGE, WRONG_PROBE_ID_OR_KEY_MESSAGE,
+    ProbeSchedulingLane, ProbeSchedulingLimiter, INVALID_INBOUND_EMAIL_RECIPIENT_MESSAGE,
+    PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE, UNREADABLE_SYSLOG_BATCH_MESSAGE,
+    WRONG_PROBE_ID_OR_KEY_MESSAGE, WRONG_PROBE_KEYS_MESSAGE,
 };
 use ou_ingest::probe_scheduling::KeyedLimits;
 use ou_ingest::session_replay::{SessionReplayChunkStorage, SessionReplayState};
@@ -221,41 +221,53 @@ async fn probe_auth_3_modes_anti_enumeration_brute_force_throttled_last_alive_an
     .await?;
     assert_eq!(st_ship, StatusCode::BAD_REQUEST);
 
-    // Repeating the SAME wrong key does NOT trigger 429, while 5 DISTINCT wrong keys DOES!
-    for _ in 0..8 {
-        let (st, _, _) = send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/alive")
-                .header("x-forwarded-for", "10.0.0.1")
-                .body(Body::from(
-                    r#"{"probeId":"probe-1","probeKey":"same-old-stale-key"}"#,
-                ))?,
-        )
-        .await?;
+    // Node's WrongComponentKeyLimit: different wrong keys are counted for the probe, the same
+    // wrong key sent again is one key, a private network address is never counted, and the
+    // 11th different wrong key is refused 429 + Retry-After, the right key too, from that
+    // address alone.
+    let counted = "5f0c4b1e-2a3d-4c5b-8e9f-0a1b2c3d4e5f";
+    state.register_probe(ProbeRecord {
+        id: counted.to_string(),
+        key: "counted-probe-key-123".to_string(),
+        project_id: Some("proj-1".to_string()),
+        name: "Counted".to_string(),
+        description: None,
+        is_global_probe: false,
+        last_alive: None,
+    });
+    let alive_from = |client: &str, key: &str| {
+        Request::builder()
+            .method(Method::POST)
+            .uri("/alive")
+            .header("x-forwarded-for", client)
+            .body(Body::from(
+                json!({ "probeId": counted, "probeKey": key }).to_string(),
+            ))
+    };
+    for i in 0..15 {
+        let (st, _, _) = send(&app, alive_from("10.0.0.1", &format!("guess-{i}"))?).await?;
         assert_eq!(st, StatusCode::BAD_REQUEST);
     }
-    let mut hit_429 = false;
-    for i in 0..6 {
-        let (st, hdrs, _) = send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/alive")
-                .header("x-forwarded-for", "198.51.100.2")
-                .body(Body::from(format!(
-                    r#"{{"probeId":"probe-1","probeKey":"guess-{i}-unique"}}"#
-                )))?,
-        )
-        .await?;
-        if st == StatusCode::TOO_MANY_REQUESTS {
-            assert!(hdrs.get("retry-after").is_some());
-            hit_429 = true;
-            break;
-        }
+    for _ in 0..8 {
+        let (st, _, _) = send(&app, alive_from("198.51.100.2", "same-old-stale-key")?).await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
     }
-    assert!(hit_429);
+    for i in 0..9 {
+        let key = format!("guess-{i}-unique");
+        let (st, _, _) = send(&app, alive_from("198.51.100.2", &key)?).await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "different wrong key {i}");
+    }
+    for key in ["guess-9-unique", "counted-probe-key-123"] {
+        let (st, hdrs, body) = send(&app, alive_from("198.51.100.2", key)?).await?;
+        assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+        assert!(hdrs.get("retry-after").is_some());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body)?["message"],
+            WRONG_PROBE_KEYS_MESSAGE
+        );
+    }
+    let (st, _, _) = send(&app, alive_from("198.51.100.3", "counted-probe-key-123")?).await?;
+    assert_eq!(st, StatusCode::OK);
 
     // Throttled fire-and-forget lastAlive (2 requests within 30s -> only 1 write!)
     for _ in 0..2 {
@@ -1130,18 +1142,6 @@ async fn probe_ingest_edge_cases_limits_and_error_paths() -> TestResult {
         Some((Some("  ".to_string()), None))
     );
 
-    // 3. WrongKeyLimiter window reset + blocked check
-    let wkl = WrongKeyLimiter::new(2, Duration::from_millis(25));
-    assert!(wkl.record_wrong_key("b1", "k1").is_none());
-    assert!(wkl.record_wrong_key("b1", "k2").is_some());
-    assert!(wkl.check_blocked("b1").is_some());
-    tokio::time::sleep(Duration::from_millis(35)).await;
-    assert!(wkl.check_blocked("b1").is_none());
-    assert!(wkl.record_wrong_key("b1", "k3").is_none());
-    tokio::time::sleep(Duration::from_millis(35)).await;
-    // record_wrong_key after expiry resets the window
-    assert!(wkl.record_wrong_key("b1", "k4").is_none());
-
     // 4. Probe registration error paths & brute-force 429
     let (state, jobs, buf) = ProbeIngestState::in_memory();
     state.register_probe(ProbeRecord {
@@ -1213,7 +1213,7 @@ async fn probe_ingest_edge_cases_limits_and_error_paths() -> TestResult {
         .0,
         StatusCode::BAD_REQUEST
     );
-    // Brute-force wrong registerProbeKey -> 429 + subsequent check_blocked 429
+    // Ten different wrong registerProbeKeys are refused 400; the 11th and every one after 429.
     for i in 0..26 {
         let (st, _, _) = send(
             &app,
@@ -1227,9 +1227,12 @@ async fn probe_ingest_edge_cases_limits_and_error_paths() -> TestResult {
                 ))?,
         )
         .await?;
-        if i >= 24 {
-            assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
-        }
+        let expected = if i < 10 {
+            StatusCode::BAD_REQUEST
+        } else {
+            StatusCode::TOO_MANY_REQUESTS
+        };
+        assert_eq!(st, expected, "wrong registration key {i}");
     }
 
     // 5. Probe auth error paths (missing key, header auth on JSON, bad gzip, bad JSON, unknown probe)
@@ -1388,21 +1391,38 @@ async fn probe_ingest_edge_cases_limits_and_error_paths() -> TestResult {
         StatusCode::PAYLOAD_TOO_LARGE
     );
 
-    // Wrong key brute-force -> hits both record_wrong_key 429 and subsequent check_blocked 429
-    for i in 0..27 {
-        let (st, _, _) = send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/alive")
-                .header("x-forwarded-for", "203.0.113.99")
-                .body(Body::from(
-                    json!({"probeId": "p-edge", "probeKey": format!("wrong-k-{i}")}).to_string(),
-                ))?,
-        )
-        .await?;
-        if i >= 24 {
-            assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+    // Different wrong keys for a probe whose id is no id are never counted: nothing can be
+    // let in with it. For a probe with an id, the 11th and every one after are refused.
+    let edge_id = "7d3e9a1b-4c5d-4e6f-9a0b-1c2d3e4f5a6b";
+    state.register_probe(ProbeRecord {
+        id: edge_id.to_string(),
+        key: "real-edge-probe-key-2".to_string(),
+        project_id: Some("proj-edge".to_string()),
+        name: "Edge 2".to_string(),
+        description: None,
+        is_global_probe: false,
+        last_alive: None,
+    });
+    for (probe_id, refused_from) in [("p-edge", usize::MAX), (edge_id, 10)] {
+        for i in 0..27 {
+            let (st, _, _) = send(
+                &app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/alive")
+                    .header("x-forwarded-for", "203.0.113.99")
+                    .body(Body::from(
+                        json!({"probeId": probe_id, "probeKey": format!("wrong-k-{i}")})
+                            .to_string(),
+                    ))?,
+            )
+            .await?;
+            let expected = if i < refused_from {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::TOO_MANY_REQUESTS
+            };
+            assert_eq!(st, expected, "{probe_id}: wrong key {i}");
         }
     }
 
@@ -2599,7 +2619,7 @@ async fn wrong_keys_are_counted_for_the_address_the_proxy_saw_not_one_the_client
 ) -> TestResult {
     let (state, _jobs, _buf) = ProbeIngestState::in_memory();
     state.register_probe(ProbeRecord {
-        id: "probe-xff".to_string(),
+        id: "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d".to_string(),
         key: concat!("probe", "-key-", "right").to_string(),
         project_id: None,
         name: "p".to_string(),
@@ -2619,9 +2639,10 @@ async fn wrong_keys_are_counted_for_the_address_the_proxy_saw_not_one_the_client
     });
     let monitors = monitor_ingest::router(monitors_state);
 
-    // Each guess names a new client of its own before the proxy's entry.
+    // Each guess names a new client of its own before the proxy's entry: ten different wrong
+    // keys are answered as wrong keys, the eleventh is refused.
     let mut statuses = Vec::new();
-    for guess in 0..6 {
+    for guess in 0..11 {
         let forwarded = format!("192.0.2.{guess}, 198.51.100.40");
         statuses.push(
             send_forwarded(
@@ -2629,7 +2650,7 @@ async fn wrong_keys_are_counted_for_the_address_the_proxy_saw_not_one_the_client
                 "/alive",
                 &forwarded,
                 &[],
-                format!(r#"{{"probeId":"probe-xff","probeKey":"guess-{guess}"}}"#),
+                format!(r#"{{"probeId":"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d","probeKey":"guess-{guess}"}}"#),
             )
             .await?,
         );
@@ -2641,7 +2662,7 @@ async fn wrong_keys_are_counted_for_the_address_the_proxy_saw_not_one_the_client
     );
 
     let mut statuses = Vec::new();
-    for guess in 0..6 {
+    for guess in 0..11 {
         let forwarded = format!("192.0.2.{guess}, 198.51.100.41");
         statuses.push(
             send_forwarded(
@@ -2689,7 +2710,7 @@ async fn wrong_keys_are_counted_for_the_address_the_proxy_saw_not_one_the_client
             "/alive",
             "10.1.2.3",
             &[],
-            format!(r#"{{"probeId":"probe-xff","probeKey":"private-{guess}"}}"#),
+            format!(r#"{{"probeId":"0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d","probeKey":"private-{guess}"}}"#),
         )
         .await?;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -2727,7 +2748,7 @@ async fn without_a_proxy_wrong_keys_are_counted_for_the_socket_so_one_client_loc
     let right_secret = concat!("monitor", "-secret-", "right");
     let (state, _jobs, _buf) = ProbeIngestState::in_memory();
     state.register_probe(ProbeRecord {
-        id: "probe-peer".to_string(),
+        id: "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e".to_string(),
         key: right_probe_key.to_string(),
         project_id: None,
         name: "p".to_string(),
@@ -2754,14 +2775,14 @@ async fn without_a_proxy_wrong_keys_are_counted_for_the_socket_so_one_client_loc
         ("2001:db8::5", "2001:db9::9"),
     ] {
         let mut statuses = Vec::new();
-        for guess in 0..5 {
+        for guess in 0..11 {
             statuses.push(
                 send_from_peer(
                     &probes,
                     "/alive",
                     guesser,
                     &[],
-                    format!(r#"{{"probeId":"probe-peer","probeKey":"guess-{guess}"}}"#),
+                    format!(r#"{{"probeId":"1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e","probeKey":"guess-{guess}"}}"#),
                 )
                 .await?,
             );
@@ -2771,7 +2792,9 @@ async fn without_a_proxy_wrong_keys_are_counted_for_the_socket_so_one_client_loc
             Some(&StatusCode::TOO_MANY_REQUESTS),
             "{statuses:?}"
         );
-        let right_probe = format!(r#"{{"probeId":"probe-peer","probeKey":"{right_probe_key}"}}"#);
+        let right_probe = format!(
+            r#"{{"probeId":"1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e","probeKey":"{right_probe_key}"}}"#
+        );
         assert_eq!(
             send_from_peer(&probes, "/alive", other, &[], right_probe.clone()).await?,
             StatusCode::OK
@@ -2783,7 +2806,7 @@ async fn without_a_proxy_wrong_keys_are_counted_for_the_socket_so_one_client_loc
         );
 
         let mut statuses = Vec::new();
-        for guess in 0..5 {
+        for guess in 0..11 {
             statuses.push(
                 send_from_peer(
                     &probes,
@@ -2861,7 +2884,7 @@ async fn without_a_proxy_wrong_keys_are_counted_for_the_socket_so_one_client_loc
             "/alive",
             "10.0.0.7",
             &[],
-            format!(r#"{{"probeId":"probe-peer","probeKey":"private-{guess}"}}"#),
+            format!(r#"{{"probeId":"1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e","probeKey":"private-{guess}"}}"#),
         )
         .await?;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -2875,7 +2898,7 @@ async fn with_no_trusted_proxy_the_socket_is_the_client_whatever_the_header_says
     state.client_ip = ClientIpResolver::new(0);
     let right_key = concat!("probe", "-key-", "right");
     state.register_probe(ProbeRecord {
-        id: "probe-hops".to_string(),
+        id: "2c3d4e5f-6a7b-4c8d-8e9f-1a2b3c4d5e6f".to_string(),
         key: right_key.to_string(),
         project_id: None,
         name: "p".to_string(),
@@ -2888,7 +2911,7 @@ async fn with_no_trusted_proxy_the_socket_is_the_client_whatever_the_header_says
     // TRUSTED_PROXY_HOPS=0: X-Forwarded-For is the caller's own writing, so
     // a new address in it each time buys no new client.
     let mut statuses = Vec::new();
-    for guess in 0..5 {
+    for guess in 0..11 {
         let forwarded = format!("192.0.2.{guess}");
         statuses.push(
             send_from_peer(
@@ -2896,7 +2919,7 @@ async fn with_no_trusted_proxy_the_socket_is_the_client_whatever_the_header_says
                 "/alive",
                 "203.0.113.77",
                 &[("x-forwarded-for", forwarded.as_str())],
-                format!(r#"{{"probeId":"probe-hops","probeKey":"guess-{guess}"}}"#),
+                format!(r#"{{"probeId":"2c3d4e5f-6a7b-4c8d-8e9f-1a2b3c4d5e6f","probeKey":"guess-{guess}"}}"#),
             )
             .await?,
         );
@@ -2906,7 +2929,8 @@ async fn with_no_trusted_proxy_the_socket_is_the_client_whatever_the_header_says
         Some(&StatusCode::TOO_MANY_REQUESTS),
         "{statuses:?}"
     );
-    let right = format!(r#"{{"probeId":"probe-hops","probeKey":"{right_key}"}}"#);
+    let right =
+        format!(r#"{{"probeId":"2c3d4e5f-6a7b-4c8d-8e9f-1a2b3c4d5e6f","probeKey":"{right_key}"}}"#);
     assert_eq!(
         send_from_peer(&probes, "/alive", "203.0.113.78", &[], right).await?,
         StatusCode::OK

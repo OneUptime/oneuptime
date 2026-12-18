@@ -671,10 +671,19 @@ impl EnterpriseModule for OneUptimeEnterprise {
             store: Arc::clone(governance_store),
         });
 
-        let marketplace_state = Arc::new(PgCloudMarketplaceState::from_env(
+        let mut marketplace = PgCloudMarketplaceState::from_env(
             PgMarketplaceStore::new(context.datastores.postgres.clone()),
             context.env,
-        ));
+        );
+        // A purchase is completed one at a time across the server's pods.
+        marketplace.semaphore =
+            Arc::new(Semaphore::from_backend(context.datastores.cache.as_deref()));
+        marketplace.cache = context
+            .datastores
+            .cache
+            .as_ref()
+            .map(|c| Arc::clone(c) as Arc<dyn CacheBackend>);
+        let marketplace_state = Arc::new(marketplace);
 
         let mut out = Vec::new();
         for spec in ENTERPRISE_ROUTERS
@@ -958,7 +967,7 @@ fn build_rate_limiter(datastores: &Datastores, env: &EnvSource) -> LicenseServer
 
 /// Stripe, with `BILLING_PRIVATE_KEY` (Node's `BillingPrivateKey`, empty when
 /// unset), or nothing, said in the log, when its HTTP client cannot be built.
-fn stripe_client(env: &EnvSource) -> Option<Arc<StripeBillingProvider>> {
+pub(crate) fn stripe_client(env: &EnvSource) -> Option<Arc<StripeBillingProvider>> {
     let key = env.get("BILLING_PRIVATE_KEY").unwrap_or_default();
     let provider = or_logged(StripeBillingProvider::new(key, None), STRIPE_NOT_BUILT)?;
     Some(Arc::new(provider))

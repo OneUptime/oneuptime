@@ -2863,3 +2863,114 @@ async fn a_coding_agents_failed_model_call_names_the_kind_of_failure() -> TestRe
     assert_eq!(body["failureKind"], json!("Other"), "{body}");
     Ok(())
 }
+
+/// A request of the code-fix protocol to `uri`, from the client at `address` (the address the
+/// one trusted proxy wrote): its status, `Retry-After` and body.
+async fn post_from(
+    app: &axum::Router,
+    address: &str,
+    uri: &str,
+    body: Value,
+) -> Result<(StatusCode, Option<u64>, Value), Box<dyn std::error::Error>> {
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-forwarded-for", address)
+        .body(Body::from(serde_json::to_vec(&body)?))?;
+    let resp = app.clone().oneshot(req).await?;
+    let status = resp.status();
+    let retry_after = resp
+        .headers()
+        .get(header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok());
+    let bytes = resp.into_body().collect().await?.to_bytes();
+    let parsed: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Ok((status, retry_after, parsed))
+}
+
+/// Node's `WrongComponentKeyLimit` on the code-fix protocol (`CodeFixAgentAuth.authenticate`,
+/// and `AIAgentAPI`'s heartbeat): one address may present ten different wrong keys for one AI
+/// agent or Runner in a quarter of an hour; the eleventh is refused 429 with `Retry-After`, and
+/// so is every request that address sends for it until the window ends, on every route, its
+/// right key too. The same wrong key sent again is one key, and an id nothing has is never
+/// counted.
+#[tokio::test]
+async fn too_many_different_wrong_keys_for_an_agent_are_refused_on_the_code_fix_routes(
+) -> TestResult {
+    let store = Arc::new(InMemoryAiPipelinesStore::with_default_global_llm(
+        &default_provider(),
+    ));
+    let project_id = Uuid::new_v4().to_string();
+    let (app, runner_id, runner_key) = runner_app(&store, &project_id, None);
+    let agent_id = Uuid::new_v4().to_string();
+    let agent_key = "project-ai-agent-key-0123456789abcdef";
+    store.register_ai_agent(AiAgentRecord {
+        id: agent_id.clone(),
+        project_id: Some(project_id.clone()),
+        is_global_ai_agent: false,
+        source: CodeFixAgentSource::AIAgent,
+        key: agent_key.to_string(),
+    });
+    let alive = "/api/ai-agent/alive";
+    let wrong = (
+        StatusCode::UNAUTHORIZED,
+        json!("Invalid aiAgentId or aiAgentKey."),
+    );
+    let pair = |id: &str, key: &str| json!({ "aiAgentId": id, "aiAgentKey": key });
+
+    // An id nothing has can let nothing in, so nothing is counted for it.
+    let nobody = Uuid::new_v4().to_string();
+    for n in 0..15 {
+        let (status, _, body) = post_from(
+            &app,
+            "203.0.113.80",
+            alive,
+            pair(&nobody, &format!("guess-{n}")),
+        )
+        .await?;
+        assert_eq!((status, body["message"].clone()), wrong);
+    }
+
+    for (id, key) in [
+        (runner_id.as_str(), runner_key),
+        (agent_id.as_str(), agent_key),
+    ] {
+        // A worker that still holds its old key sends that one key: a wrong key, never more.
+        for _ in 0..12 {
+            let (status, _, body) =
+                post_from(&app, "203.0.113.80", alive, pair(id, "an-old-key")).await?;
+            assert_eq!((status, body["message"].clone()), wrong);
+        }
+        // Nine more different wrong keys make ten, still answered as wrong keys.
+        for n in 0..9 {
+            let (status, _, body) =
+                post_from(&app, "203.0.113.80", alive, pair(id, &format!("guess-{n}"))).await?;
+            assert_eq!((status, body["message"].clone()), wrong, "{id}: guess {n}");
+        }
+        // The eleventh is refused, and so is the right key, on every route, until the window
+        // ends.
+        for (uri, presented) in [
+            (alive, "guess-9"),
+            (alive, key),
+            ("/api/ai-agent-task/get-pending-task-count", key),
+        ] {
+            let (status, retry_after, body) =
+                post_from(&app, "203.0.113.80", uri, pair(id, presented)).await?;
+            assert_eq!(
+                (status, body["message"].clone()),
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    json!(ou_security::WRONG_AGENT_KEYS_MESSAGE)
+                ),
+                "{id}: {uri}"
+            );
+            assert!(retry_after.is_some_and(|seconds| (1..=15 * 60).contains(&seconds)));
+        }
+        // Another address with the right key goes on.
+        let (status, _, _) = post_from(&app, "198.51.100.80", alive, pair(id, key)).await?;
+        assert_eq!(status, StatusCode::OK, "{id}");
+    }
+    Ok(())
+}

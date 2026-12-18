@@ -4,6 +4,7 @@
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use ou_cache::CacheBackend;
+use ou_code_host::linked_pull_requests::LinkedPullRequestStates;
 use ou_db_pg::{DbError, HeldPermissions, InteractionProps, PgRow, UserType};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_model_hooks::DashboardUrl;
@@ -27,6 +28,10 @@ pub struct SecurityDataHookDeps {
     pub cache: Option<Arc<dyn CacheBackend>>,
     /// Where the dashboard is, for the links a feed item writes.
     pub dashboard_url: DashboardUrl,
+    /// What reads the state of a pull request a person links to a security case
+    /// (`LinkedPullRequestReader`); without it no link can be followed, and each is refused
+    /// saying so.
+    pub linked_pull_requests: Option<Arc<dyn LinkedPullRequestStates>>,
 }
 
 impl SecurityDataHookDeps {
@@ -37,12 +42,19 @@ impl SecurityDataHookDeps {
             postgres,
             cache,
             dashboard_url: DashboardUrl::default(),
+            linked_pull_requests: None,
         }
     }
 
     /// The same, with the dashboard at `dashboard_url`.
     pub fn with_dashboard_url(mut self, dashboard_url: DashboardUrl) -> Self {
         self.dashboard_url = dashboard_url;
+        self
+    }
+
+    /// The same, reading linked pull requests with `reader`.
+    pub fn with_linked_pull_requests(mut self, reader: Arc<dyn LinkedPullRequestStates>) -> Self {
+        self.linked_pull_requests = Some(reader);
         self
     }
 }
@@ -53,6 +65,7 @@ impl std::fmt::Debug for SecurityDataHookDeps {
             .field("postgres", &self.postgres.is_some())
             .field("cache", &self.cache.is_some())
             .field("dashboard_url", &self.dashboard_url.as_str())
+            .field("linked_pull_requests", &self.linked_pull_requests.is_some())
             .finish()
     }
 }
@@ -369,7 +382,7 @@ mod tests {
     fn the_deps_say_what_they_reach_and_a_table_is_found_by_name() {
         assert_eq!(
             format!("{:?}", SecurityDataHookDeps::default()),
-            "SecurityDataHookDeps { postgres: false, cache: false, dashboard_url: \"http://localhost/dashboard\" }"
+            "SecurityDataHookDeps { postgres: false, cache: false, dashboard_url: \"http://localhost/dashboard\", linked_pull_requests: false }"
         );
         assert!(table("SecurityBlock").is_ok());
         assert!(
