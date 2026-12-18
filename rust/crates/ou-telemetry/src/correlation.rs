@@ -5,6 +5,11 @@
 //! `MessagingEntityKeys.ts` and `OpenStackTraceEntityKeys.ts` byte-for-byte.
 
 use crate::otlp_codec::{MetricItemV3, ScalarEntityKeys, SpanItemV3};
+use ou_databases::endpoint::{instance_name as database_instance_name, CallerContext};
+use ou_databases::resolver::{
+    call_target as database_call_target, ADDRESS_ATTRIBUTES as DATABASE_ADDRESS_ATTRIBUTES,
+    PORT_ATTRIBUTES as DATABASE_PORT_ATTRIBUTES, SYSTEM_ATTRIBUTES as DATABASE_SYSTEM_ATTRIBUTES,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -492,29 +497,59 @@ fn is_scrubbed_or_loopback(value: &str) -> bool {
 // 1. DatabaseCallEntityKeys
 // ============================================================================
 
-/// Default TCP ports by database system for endpoint canonicalization.
-fn default_port_for_db_system(system: &str) -> Option<u16> {
-    match system.trim().to_ascii_lowercase().as_str() {
-        "postgresql" | "postgres" | "cockroachdb" => Some(5432),
-        "mysql" | "mariadb" => Some(3306),
-        "mssql" | "sqlserver" => Some(1433),
-        "redis" | "valkey" => Some(6379),
-        "mongodb" | "mongo" => Some(27017),
-        "clickhouse" => Some(8123),
-        "elasticsearch" | "opensearch" => Some(9200),
-        "cassandra" => Some(9042),
-        "oracle" => Some(1521),
-        "memcached" => Some(11211),
-        _ => None,
-    }
+/// The resource a row was sent with, as its `resource.` attributes hold it
+/// (`DatabaseCallerSource`): who calls the database.
+fn database_caller(attrs: &BTreeMap<String, String>) -> CallerContext {
+    let resource: BTreeMap<String, String> = attrs
+        .iter()
+        .filter_map(|(key, value)| {
+            Some((key.strip_prefix("resource.")?.to_string(), value.clone()))
+        })
+        .collect();
+    CallerContext::of(&resource)
 }
 
-/// Per-request memoized database endpoint entity key resolver for `SPAN_KIND_CLIENT`
-/// spans (`db.system.name` / `db.system`) and `db.client.*` metrics.
+/// `buildMemoKey`: every input the resolver reads, so two calls that could reach two
+/// databases never share an answer. The SQL Server instance is the one it works out, and
+/// only for SQL Server (`readMemoInstanceName`).
+fn database_memo_key(
+    attrs: &BTreeMap<String, String>,
+    caller: &CallerContext,
+) -> Vec<Option<String>> {
+    let attribute = |key: &str| attrs.get(key).cloned();
+    let instance = DATABASE_SYSTEM_ATTRIBUTES
+        .iter()
+        .filter_map(|key| attrs.get(*key))
+        .find_map(|system| database_instance_name(system, &attribute));
+    [
+        caller.kubernetes_namespace.clone(),
+        caller.kubernetes_cluster_name.clone(),
+        caller.host_name.clone(),
+        Some(caller.is_ephemeral.to_string()),
+        Some(caller.runs_in_kubernetes.to_string()),
+    ]
+    .into_iter()
+    .chain(
+        DATABASE_SYSTEM_ATTRIBUTES
+            .iter()
+            .chain(DATABASE_ADDRESS_ATTRIBUTES.iter())
+            .chain(DATABASE_PORT_ATTRIBUTES.iter())
+            .map(|key| attrs.get(*key).cloned()),
+    )
+    .chain([instance])
+    .collect()
+}
+
+/// The keys of the databases rows call (`DatabaseCallEntityKeys.ts`): each `CLIENT` span
+/// with `db.system.name` or `db.system`, and each `db.client.*` reading, gets the key of the
+/// database it reaches, worked out by Node's resolver (`resolveDatabaseCallTarget`) from the
+/// row's attributes and the resource that sent it. A database's page finds the calls made
+/// to it by that key. One per request: the answers are remembered, since a request's rows
+/// usually call a handful of databases.
 #[derive(Debug)]
 pub struct DatabaseCallEntityKeys {
     project_id: String,
-    memo: HashMap<(String, String, Option<u16>, String), Option<String>>,
+    memo: HashMap<Vec<Option<String>>, Option<String>>,
 }
 
 impl DatabaseCallEntityKeys {
@@ -528,56 +563,38 @@ impl DatabaseCallEntityKeys {
         }
     }
 
-    /// Resolves a database endpoint entity key from flattened row attributes.
+    /// `getEntityKey`: the key of the database a row's attributes say it calls; none for a
+    /// row that names no engine, or no address that is one database (a loopback name, a
+    /// scrubbed value, a name only the caller's own machine resolves).
     pub fn resolve_key(&mut self, attrs: &BTreeMap<String, String>) -> Option<String> {
-        let system = non_empty_attr(attrs, "db.system.name")
-            .or_else(|| non_empty_attr(attrs, "db.system"))?;
-
-        let raw_addr = non_empty_attr(attrs, "server.address")
-            .or_else(|| non_empty_attr(attrs, "net.peer.name"))
-            .or_else(|| non_empty_attr(attrs, "db.server.address"))?;
-        if is_scrubbed_or_loopback(raw_addr) {
+        // `hasDatabaseSystem`: nothing else is read of a row that names no engine.
+        if !DATABASE_SYSTEM_ATTRIBUTES
+            .iter()
+            .any(|key| attrs.get(*key).is_some_and(|value| !value.is_empty()))
+        {
             return None;
         }
-        let host = raw_addr.trim().to_ascii_lowercase();
-
-        let explicit_port = non_empty_attr(attrs, "server.port")
-            .or_else(|| non_empty_attr(attrs, "net.peer.port"))
-            .and_then(|p| p.parse::<u16>().ok())
-            .filter(|&p| p > 0);
-        let port = explicit_port.or_else(|| default_port_for_db_system(system));
-
-        // Qualify cluster-local addresses with k8s.cluster.name if present.
-        let k8s_cluster = if !host.contains('.') || host.ends_with(".svc.cluster.local") {
-            non_empty_attr(attrs, "resource.k8s.cluster.name")
-                .or_else(|| non_empty_attr(attrs, "k8s.cluster.name"))
-        } else {
-            None
-        };
-
-        let memo_key = (
-            system.to_ascii_lowercase(),
-            host.clone(),
-            port,
-            k8s_cluster.unwrap_or("").to_string(),
-        );
+        let caller = database_caller(attrs);
+        let memo_key = database_memo_key(attrs, &caller);
         if let Some(cached) = self.memo.get(&memo_key) {
             return cached.clone();
         }
-
-        let key = Some(key_for_database_endpoint(
-            &self.project_id,
-            &host,
-            port,
-            k8s_cluster,
-        ));
+        let attribute = |key: &str| attrs.get(key).cloned();
+        let key = database_call_target(&attribute, &caller).map(|target| {
+            key_for_database_endpoint(
+                &self.project_id,
+                &target.endpoint.host,
+                target.endpoint.port,
+                target.endpoint.kubernetes_cluster_name.as_deref(),
+            )
+        });
         if self.memo.len() < Self::MAX_MEMO {
             self.memo.insert(memo_key, key.clone());
         }
         key
     }
 
-    /// Appends database entity key to a `SPAN_KIND_CLIENT` span row if applicable.
+    /// `appendToClientSpanRow`: a `CLIENT` span's database key, added once.
     pub fn append_to_span(&mut self, span: &mut SpanItemV3) -> bool {
         if span.kind.as_deref() != Some("SPAN_KIND_CLIENT") {
             return false;
@@ -592,7 +609,8 @@ impl DatabaseCallEntityKeys {
         true
     }
 
-    /// Appends database entity key to a `db.client.*` metric row if applicable.
+    /// `appendToDatabaseClientMetricRow`: a `db.client.*` reading's database key, added
+    /// once.
     pub fn append_to_metric(&mut self, metric: &mut MetricItemV3) -> bool {
         if !metric.name.starts_with("db.client.") {
             return false;

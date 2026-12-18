@@ -2353,3 +2353,75 @@ async fn live_llm_conversations_list_detail_log_events_and_answer_stats(
 
     Ok(())
 }
+
+/// Somebody who may list recordings but not view them (Read RUM Session Replay, without Read
+/// RUM Session Replay Payload) is refused a recording, its chunks and its playback heartbeat in
+/// Node's words before anything is read; with the payload permission the same reads go on.
+#[tokio::test]
+async fn a_recording_is_played_only_by_those_who_may_view_recordings(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let router = mock.router()?;
+    let caller = |permissions: &'static str| {
+        [
+            ("tenantid", TEST_TENANT_ID),
+            ("x-ou-user-id", "22222222-2222-2222-2222-222222222222"),
+            ("x-ou-permissions", permissions),
+        ]
+    };
+    let reads = [
+        (
+            "/telemetry/rum/session-replay/manifest",
+            json!({"sessionId": "sess-1"}),
+            "You do not have permission to view session replay recordings.",
+        ),
+        (
+            "/telemetry/rum/session-replay/chunks",
+            json!({"sessionId": "sess-1", "tabId": "t1", "chunkIndexes": [0]}),
+            "You do not have permission to view session replay recordings.",
+        ),
+        (
+            "/telemetry/rum/session-replay/heartbeat",
+            json!({"viewId": "00000000-0000-0000-0000-000000000001", "secondsWatched": 37}),
+            "You do not have permission to update session replay playback audit logs.",
+        ),
+    ];
+    for (path, body, words) in &reads {
+        let (status, answer) = send_json(
+            &router,
+            Method::POST,
+            path,
+            &caller("ReadRumSessionReplay"),
+            Some(body.clone()),
+        )
+        .await?;
+        assert_eq!(
+            (
+                status,
+                serde_json::from_str::<Value>(&answer)?["message"].clone()
+            ),
+            (StatusCode::UNPROCESSABLE_ENTITY, json!(words)),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        mock.request_count(),
+        0,
+        "nothing is read for a refused caller"
+    );
+    for (path, body, words) in &reads {
+        let (status, answer) = send_json(
+            &router,
+            Method::POST,
+            path,
+            &caller("ReadRumSessionReplay,ReadRumSessionReplayPayload"),
+            Some(body.clone()),
+        )
+        .await?;
+        assert!(
+            status != StatusCode::UNPROCESSABLE_ENTITY && !answer.contains(words),
+            "{path}: {status} {answer}"
+        );
+    }
+    Ok(())
+}

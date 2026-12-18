@@ -171,6 +171,78 @@ async fn a_due_connection_is_polled_and_what_is_new_is_stored_once() -> TestResu
 }
 
 #[tokio::test]
+async fn what_a_poll_stores_is_handed_to_the_rules_that_run_in_real_time() -> TestResult {
+    let server = ou_testkit::or_skip!(server().await?);
+    let connection = server.connect_okta().await?;
+    // A rule of the project's that runs in real time, about who signs in.
+    let rule = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DetectionRule" (
+               "_id", "version", "projectId", "name", "sigmaRuleYaml", "isEnabled", "isRealTime",
+               "evaluationIntervalInMinutes", "groupByField", "matchCountThreshold",
+               "shouldCreateAlert", "shouldCreateIncident", "shouldWriteDetectionFinding",
+               "shouldCreateCase", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, 1, $2, 'Alice signs in', $3, true, true, 5, 'principalUser', 1,
+                     true, false, true, true, 'System', NOW(), NOW())"#,
+    )
+    .bind(rule)
+    .bind(server.project)
+    .bind("title: Alice\ndetection:\n  s: {user: alice@example.com}\n  condition: s")
+    .execute(&server.pool)
+    .await?;
+    let api = okta(vec![okta_event("A1", minutes_ago(30))]);
+    tick(&server, &server.connections(&api)).await?;
+
+    let events = server.events().await?;
+    let [event] = events.as_slice() else {
+        return Err(format!("{} events", events.len()).into());
+    };
+    // Queued for the rule, to be judged a few seconds later once ClickHouse can read the event.
+    let queued = server
+        .rows(
+            r#"SELECT "payload" FROM "ou_jobs"
+               WHERE "payload"->>'jobName' = 'DetectionRules:EvaluateRealTime'"#,
+        )
+        .await?;
+    let [job] = queued.as_slice() else {
+        return Err(format!("{} real-time jobs", queued.len()).into());
+    };
+    let data = &job["data"];
+    assert_eq!(data["projectId"], json!(server.project.to_string()));
+    let ids: Vec<&str> = data["events"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|candidate| text(candidate, "id"))
+        .collect();
+    assert_eq!(ids, [text(event, "_id")]);
+    let rules: Vec<&str> = data["rules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|screened| text(screened, "ruleId"))
+        .collect();
+    assert_eq!(rules, [rule.to_string()]);
+
+    // What is not stored again is not screened again.
+    server
+        .change(
+            connection,
+            r#""lastPolledAt" = NOW() - INTERVAL '5 minutes'"#,
+        )
+        .await?;
+    tick(&server, &server.connections(&api)).await?;
+    let again = server
+        .rows(
+            r#"SELECT "payload" FROM "ou_jobs"
+               WHERE "payload"->>'jobName' = 'DetectionRules:EvaluateRealTime'"#,
+        )
+        .await?;
+    assert_eq!(again.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_poll_the_product_refuses_says_why_and_keeps_its_place() -> TestResult {
     let server = ou_testkit::or_skip!(server().await?);
     let connection = server.connect_okta().await?;
