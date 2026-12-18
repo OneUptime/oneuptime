@@ -26,6 +26,7 @@ use crate::whatsapp_store::{
     build_whatsapp_status_message, InMemoryWhatsAppStatusStore, WhatsAppSentRecord,
     WhatsAppStatusStore, WhatsAppStatusTransition,
 };
+use crate::workspace_user_groups::TeamsAppCredentials;
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::uri::PathAndQuery;
@@ -226,6 +227,10 @@ pub struct NotificationRouterState {
     /// Server-side Microsoft Teams bot token fallback used when no per-project
     /// `WorkspaceProjectAuthToken` is loaded from `data_store` (`#13926`).
     pub teams_bot_token: Option<String>,
+    /// The Microsoft Teams app this server is configured with: what the bot signs in with to
+    /// answer a press of a card's button in the conversation it was pressed in (else
+    /// [`Self::teams_bot_token`]).
+    pub teams_app: TeamsAppCredentials,
     pub bot_verifier: Option<Arc<BotFrameworkTokenVerifier>>,
     /// The installation's token signing key (`TokenSigningKey.get`), which a playbook step's
     /// approval buttons are signed under (a key derived from it for them alone). Without it no
@@ -269,6 +274,7 @@ impl std::fmt::Debug for NotificationRouterState {
             .field("has_slack_client", &self.slack_client.is_some())
             .field("has_teams_client", &self.teams_client.is_some())
             .field("has_bot_verifier", &self.bot_verifier.is_some())
+            .field("teams_app", &self.teams_app)
             .field("has_token_signing_key", &self.token_signing_key.is_some())
             .field("has_playbook_approvals", &self.playbook_approvals.is_some())
             .finish()
@@ -345,6 +351,7 @@ impl Default for NotificationRouterState {
             slack_bot_token: None,
             teams_client: None,
             teams_bot_token: None,
+            teams_app: TeamsAppCredentials::default(),
             bot_verifier: None,
             token_signing_key: None,
             playbook_approvals: None,

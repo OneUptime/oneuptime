@@ -290,21 +290,6 @@ describe("why a datastore did not answer (#12767)", () => {
         ],
       })?.fixSentence,
     ).toContain("valkey.master.persistence.size");
-    expect(
-      findingOf(InstallationHealthFindingId.QueueValkey, {
-        isQueueValkeySeparate: true,
-        isQueueValkeyConnected: false,
-        installKind: ServerInstallKind.DockerCompose,
-        datastoreErrors: [
-          {
-            check: InstallationHealthCheck.QueueValkey,
-            kind: InstallationHealthDatastoreErrorKind.Refused,
-            code: "ECONNREFUSED",
-            error: "connect ECONNREFUSED 10.0.0.9:6379",
-          },
-        ],
-      })?.fixSentence,
-    ).toContain("VALKEY_QUEUE_HOST, VALKEY_QUEUE_PORT");
   });
 
   test("a datastore that answers says nothing of an error, and a slow ping with no error is said as slow", () => {
@@ -355,11 +340,6 @@ describe("why a datastore did not answer (#12767)", () => {
         check: InstallationHealthCheck.Valkey,
         id: InstallationHealthFindingId.Valkey,
         down: { isValkeyConnected: false },
-      },
-      {
-        check: InstallationHealthCheck.QueueValkey,
-        id: InstallationHealthFindingId.QueueValkey,
-        down: { isQueueValkeySeparate: true, isQueueValkeyConnected: false },
       },
     ];
 

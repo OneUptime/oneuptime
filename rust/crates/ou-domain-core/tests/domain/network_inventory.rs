@@ -935,13 +935,14 @@ async fn a_malformed_id_in_the_path_is_refused_first() -> TestResult {
             "/api/network-device-discovery-scan/x/run",
             "Invalid scanId.",
         ),
+        // As Node's `readIdParam` words it for an import.
         (
             "/api/network-device-discovery-import/import/x/stop",
-            "Invalid importId.",
+            "This import was not found.",
         ),
         (
             "/api/network-device-discovery-import/import/x/retry",
-            "Invalid importId.",
+            "This import was not found.",
         ),
         (
             "/api/network-controller-connection/x/read-now",
@@ -951,12 +952,16 @@ async fn a_malformed_id_in_the_path_is_refused_first() -> TestResult {
             "/api/network-controller-connection/x/add-devices",
             "Invalid connectionId.",
         ),
-        ("/api/network-site-assignment-rule/x/run", "Invalid ruleId."),
+        // As Node's `NetworkRuleRun.readRuleId` words it for every network rule.
+        (
+            "/api/network-site-assignment-rule/x/run",
+            "Invalid Rule ID.",
+        ),
         (
             "/api/network-device-auto-import-rule/x/run",
-            "Invalid ruleId.",
+            "Invalid Rule ID.",
         ),
-        ("/api/network-device-label-rule/x/run", "Invalid ruleId."),
+        ("/api/network-device-label-rule/x/run", "Invalid Rule ID."),
         ("/api/host/x/cloud-machine", "Invalid host ID."),
         ("/api/host/x/try-collector-config-again", "Invalid host ID."),
         ("/api/host/x/retry-probe-collection", "Invalid host ID."),
@@ -1043,11 +1048,11 @@ async fn a_malformed_id_in_the_path_is_refused_first() -> TestResult {
     for (uri, message) in [
         (
             "/api/network-device-discovery-import/import/x",
-            "Invalid importId.",
+            "This import was not found.",
         ),
         (
             "/api/network-device-discovery-import/scan/x/latest",
-            "Invalid scanId.",
+            "This discovery scan was not found.",
         ),
         (
             "/api/host-log-session/x/lines",
@@ -1848,113 +1853,68 @@ async fn device_names(fx: &Fixture, project: &str) -> Res<Vec<String>> {
     Ok(names)
 }
 
-/// A preview shows `{ hasRules, items }` (redacting `ruleId`/`ruleName` when
-/// the caller lacks `NetworkDeviceNamingRule` Read) and `plan` shows each
-/// device's name before and after the template without renaming anything.
+/// The naming routes read the rules, scans, discovered devices and devices
+/// from PostgreSQL, as Node's `NetworkDeviceNamingAPI` does (their answers are
+/// pinned in `network_inventory_pg_ch`). A store without it holds no naming
+/// rule: the previews and the plan say so in the shapes the Dashboard reads,
+/// and an apply renames nothing.
 #[tokio::test]
-async fn a_naming_preview_shows_each_devices_new_name() -> TestResult {
+async fn a_store_without_postgres_holds_no_naming_rule() -> TestResult {
     let fx = Fixture::new()?;
     seed_network(&fx);
-    for route in ["preview-scan", "preview-discovered-devices"] {
+    for (route, body) in [
+        (
+            "preview-scan",
+            json!({ "scanId": SCAN, "ipAddresses": ["10.0.0.1"] }),
+        ),
+        (
+            "preview-discovered-devices",
+            json!({ "endpointIds": [SPOTTED_PRINTER] }),
+        ),
+    ] {
         let reply = fx
             .post(&format!("/api/network-device-naming/{route}"))
             .by_member()
-            .json(json!({ "template": "acme-{hostname}" }))
+            .json(body)
             .send()
             .await?;
         reply.assert_ok();
-        assert_eq!(reply.json["hasRules"], true);
-        let items = by("key", &reply.json["items"]);
-        assert_eq!(items.len(), 3);
-        assert_eq!(items[0]["discoveredName"], "core-sw-1");
-        assert_eq!(items[0]["name"], "acme-core-sw-1");
-        assert_eq!(items[0]["outcome"], "Named");
-        assert_eq!(items[0]["ruleName"], "Naming Rule");
-
-        // A caller who can read discovery scans / discovered devices but NOT
-        // naming rules gets proposed names with `ruleId` and `ruleName` redacted (`#13942`).
-        let perm = if route == "preview-scan" {
-            "ReadNetworkDeviceDiscoveryScan"
-        } else {
-            "ReadNetworkEndpoint"
-        };
-        fx.make_member(&[perm]);
-        let redacted_reply = fx
-            .post(&format!("/api/network-device-naming/{route}"))
-            .by_member()
-            .json(json!({ "template": "acme-{hostname}" }))
-            .send()
-            .await?;
-        redacted_reply.assert_ok();
-        let redacted_items = by("key", &redacted_reply.json["items"]);
-        assert_eq!(redacted_items[0]["name"], "acme-core-sw-1");
-        assert!(redacted_items[0].get("ruleId").is_none());
-        assert!(redacted_items[0].get("ruleName").is_none());
-        fx.make_member(&["ProjectMember"]);
-
-        let plain = fx
-            .post(&format!("/api/network-device-naming/{route}"))
-            .by_member()
-            .send()
-            .await?;
-        plain.assert_ok();
-        assert_eq!(plain.json["hasRules"], false);
-        let plain_items = by("key", &plain.json["items"]);
-        assert_eq!(plain_items[0]["name"], "core-sw-1");
-        assert_eq!(plain_items[0]["outcome"], "NoMatchingRule");
+        assert_eq!(
+            reply.json,
+            json!({ "hasRules": false, "items": [] }),
+            "{route}"
+        );
     }
 
     let plan = fx
         .post("/api/network-device-naming/plan")
         .by_member()
-        .json(json!({ "template": "acme-{hostname}" }))
+        .json(json!({ "deviceIds": [DEVICE_CORE] }))
         .send()
         .await?;
     plan.assert_ok();
-    assert_eq!(plan.json["hasRules"], true);
-    assert_eq!(plan.json["devicesChecked"], 3);
-    assert_eq!(plan.json["followingCount"], 0);
-    assert_eq!(plan.json["isTruncated"], false);
-    let plan_items = by("deviceId", &plan.json["items"]);
-    assert_eq!(plan_items[0]["deviceId"], DEVICE_CORE);
-    assert_eq!(plan_items[0]["currentName"], "core-sw-1");
-    assert_eq!(plan_items[0]["proposedName"], "acme-core-sw-1");
-    assert_eq!(plan_items[0]["outcome"], "Named");
+    assert_eq!(
+        plan.json,
+        json!({
+            "hasRules": false,
+            "devicesChecked": 0,
+            "items": [],
+            "followingCount": 0,
+            "isTruncated": false,
+        })
+    );
 
-    let plain_plan = fx
-        .post("/api/network-device-naming/plan")
-        .by_member()
+    fx.post("/api/network-device-naming/apply")
+        .by_owner()
+        .json(json!({ "renames": [
+            { "deviceId": DEVICE_CORE, "fromName": "core-sw-1", "toName": "acme-core-sw-1" }
+        ] }))
         .send()
-        .await?;
-    plain_plan.assert_ok();
-    assert_eq!(plain_plan.json["hasRules"], false);
+        .await?
+        .assert_ok();
     assert_eq!(
         device_names(&fx, PROJECT).await?,
         ["ap-lobby", "core-sw-1", "edge-rtr-1"]
-    );
-    Ok(())
-}
-
-/// Applying a template renames every device of the project, and only of it.
-#[tokio::test]
-async fn applying_a_naming_template_renames_the_projects_devices() -> TestResult {
-    let fx = Fixture::new()?;
-    seed_network(&fx);
-    let reply = fx
-        .post("/api/network-device-naming/apply")
-        .by_owner()
-        .json(json!({ "template": "{hostname}.acme.lan" }))
-        .send()
-        .await?;
-    reply.assert_ok();
-    assert_eq!(reply.json, json!({ "renamed": 3, "skipped": 0 }));
-    assert_eq!(
-        device_names(&fx, PROJECT).await?,
-        [
-            "ap-lobby.acme.lan",
-            "core-sw-1.acme.lan",
-            "edge-rtr-1.acme.lan"
-        ]
     );
     assert_eq!(device_names(&fx, OTHER_PROJECT).await?, ["other-sw"]);
     Ok(())
@@ -2618,14 +2578,16 @@ async fn the_hosts_needing_attention_say_why() -> TestResult {
     Ok(())
 }
 
-/// A host's cloud machine is the cloud resource it is, if any; a host of
-/// another project is not found.
+/// A host's cloud machine is the cloud resource it is, if any, under the key
+/// the Dashboard reads (`CloudHostMachineJSON`; Postgres links them as Node
+/// did, `cloud_host_links`); a host of another project is none of the
+/// caller's, so it has none, as Node's `vmOfHost` answered.
 #[tokio::test]
 async fn a_hosts_cloud_machine_is_the_resource_it_is() -> TestResult {
     let fx = Fixture::new()?;
     seed_hosts(&fx);
     for (id, machine) in [
-        (HOST_WEB, json!({ "_id": VM, "cloudResourceId": VM })),
+        (HOST_WEB, json!({ "cloudResourceId": VM })),
         (HOST_DB, Value::Null),
     ] {
         let reply = fx
@@ -2636,11 +2598,13 @@ async fn a_hosts_cloud_machine_is_the_resource_it_is() -> TestResult {
         reply.assert_ok();
         assert_eq!(reply.json, json!({ "machine": machine }));
     }
-    fx.post(&format!("/api/host/{HOST_ELSEWHERE}/cloud-machine"))
+    let reply = fx
+        .post(&format!("/api/host/{HOST_ELSEWHERE}/cloud-machine"))
         .by_owner()
         .send()
-        .await?
-        .assert_error(StatusCode::NOT_FOUND, "Host not found.");
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "machine": null }));
     Ok(())
 }
 
@@ -2661,7 +2625,8 @@ async fn a_hosts_collection_is_not_said_tried_again_without_its_row() -> TestRes
     Ok(())
 }
 
-/// The host a cloud resource is: the project's host naming it, or none.
+/// The host a cloud resource is: the project's host naming it, under the keys
+/// the Dashboard reads (`CloudVmHostJSON`), or none.
 #[tokio::test]
 async fn the_host_of_a_cloud_resource_is_the_one_naming_it() -> TestResult {
     let fx = Fixture::new()?;
@@ -2678,9 +2643,9 @@ async fn the_host_of_a_cloud_resource_is_the_one_naming_it() -> TestResult {
     assert_eq!(
         reply.json,
         json!({ "host": {
-            "id": HOST_WEB,
-            "hostname": "web-1",
-            "cloudResourceId": VM,
+            "hostId": HOST_WEB,
+            "name": "web-1",
+            "hostIdentifier": "web-1",
         } })
     );
     let none = fx

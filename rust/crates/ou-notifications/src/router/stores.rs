@@ -1672,6 +1672,8 @@ impl NotificationDataStore for PgNotificationDataStore {
             }
             query.insert("projectId".to_owned(), Value::String(pid.to_owned()));
         }
+        // Every project's config, as Node read them (`LIMIT_MAX`): a callback's secret may be the
+        // last project's.
         let found = self
             .service
             .find_by(
@@ -1680,7 +1682,7 @@ impl NotificationDataStore for PgNotificationDataStore {
                 None,
                 None,
                 0,
-                100,
+                ou_wire::LIMIT_MAX,
                 &InteractionProps::root(),
                 false,
             )

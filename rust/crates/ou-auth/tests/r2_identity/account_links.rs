@@ -3,17 +3,38 @@
 //! `/login-with-magic-link` do.
 
 use crate::common::{user, App, TestResult, SECRET};
-use axum::http::StatusCode;
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
 use chrono::{DateTime, Duration, Utc};
-use ou_auth::account_mail::{AccountMail, AccountMailKind};
+use ou_auth::account_mail::{
+    AccountMail, AccountMailKind, AccountMailer, AccountSecurityMail, InMemoryAccountMailer,
+};
 use ou_auth::crypto_tokens::{
     generate_totp_code, generate_totp_secret, totp_otp_url, SIGN_IN_AUTHENTICATOR_APP_NAME,
 };
+use ou_auth::request_origin::RequestOriginEmailVars;
 use ou_auth::router::{GlobalAuthSettings, IdentityStore, TotpAuthenticatorRecord};
+use ou_auth::server_sending::ServerEmailConfig;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
+use std::time::Duration as StdDuration;
+use tokio::sync::Notify;
 
 const SERVER: &str = "https://oneuptime.example.com";
+
+/// A server whose email is set up, so the links it is asked for go out.
+fn sends_email(app: &App) {
+    app.store.set_server_email_config(Some(ServerEmailConfig {
+        email_server_type: Some("Custom SMTP".to_string()),
+        smtp_host: Some("smtp.example.com".to_string()),
+        smtp_port: Some(587),
+        smtp_from_email: Some("noreply@example.com".to_string()),
+        smtp_from_name: Some("OneUptime".to_string()),
+        ..Default::default()
+    }));
+}
 
 /// What Node keeps of a link's token: `HashedString.hashValue(token,
 /// EncryptionSecret)`, the SHA-256 of the secret and the token.
@@ -43,6 +64,7 @@ fn message(text: &str) -> Value {
 
 async fn a_reset_link_is_mailed_kept_as_its_hash_and_works_once_for_a_day() -> TestResult {
     let app = App::new()?;
+    sends_email(&app);
     app.store
         .upsert_user(user("ada@example.com", "Old-Password-1")?)
         .await?;
@@ -115,6 +137,7 @@ async fn a_reset_link_is_mailed_kept_as_its_hash_and_works_once_for_a_day() -> T
 
 async fn an_account_with_no_password_is_sent_its_first_and_sso_accounts_nothing() -> TestResult {
     let app = App::new()?;
+    sends_email(&app);
     let mut invited = user("invited@example.com", "unused")?;
     invited.password_hash = String::new();
     app.store.upsert_user(invited).await?;
@@ -165,6 +188,7 @@ async fn an_account_with_no_password_is_sent_its_first_and_sso_accounts_nothing(
 
 async fn a_sign_in_link_is_mailed_kept_as_its_hash_and_signs_in_once() -> TestResult {
     let app = App::new()?;
+    sends_email(&app);
     let mut ada = user("ada@example.com", "Ada-Password-1")?;
     ada.is_email_verified = false;
     app.store.upsert_user(ada).await?;
@@ -249,6 +273,7 @@ async fn a_sign_in_link_is_mailed_kept_as_its_hash_and_signs_in_once() -> TestRe
 
 async fn a_sign_in_link_is_spent_only_once_its_second_step_passes() -> TestResult {
     let app = App::new()?;
+    sends_email(&app);
     let secret = generate_totp_secret();
     let mut ada = user("ada@example.com", "Ada-Password-1")?;
     ada.enable_two_factor_auth = true;
@@ -322,6 +347,7 @@ async fn a_sign_in_link_is_spent_only_once_its_second_step_passes() -> TestResul
 /// again the link works.
 async fn while_sign_in_links_are_turned_off_none_is_sent_or_signs_anyone_in() -> TestResult {
     let app = App::new()?;
+    sends_email(&app);
     let secret = generate_totp_secret();
     let mut ada = user("ada@example.com", "Ada-Password-1")?;
     ada.enable_two_factor_auth = true;
@@ -408,6 +434,7 @@ async fn while_sign_in_links_are_turned_off_none_is_sent_or_signs_anyone_in() ->
 /// token on a rejected password, and clears any pending magic link on success.
 async fn reset_password_enforces_password_rule_and_clears_pending_magic_link() -> TestResult {
     let app = App::new()?;
+    sends_email(&app);
     app.store
         .upsert_user(user("ada@example.com", "Old-Strong-Password-1!")?)
         .await?;
@@ -493,7 +520,112 @@ async fn reset_password_enforces_password_rule_and_clears_pending_magic_link() -
     Ok(())
 }
 
+const ROUTES: [&str; 2] = [
+    "/api/identity/forgot-password",
+    "/api/identity/send-magic-link",
+];
+
+/// A mail server that takes an email only once it is let to.
+#[derive(Debug, Default)]
+struct HeldMailer {
+    may_send: Notify,
+    sent: InMemoryAccountMailer,
+}
+
+#[async_trait]
+impl AccountMailer for HeldMailer {
+    async fn send(&self, mail: AccountMail) {
+        self.may_send.notified().await;
+        self.sent.send(mail).await;
+    }
+    async fn send_asked_from(&self, mail: AccountMail, origin: RequestOriginEmailVars) {
+        self.may_send.notified().await;
+        self.sent.send_asked_from(mail, origin).await;
+    }
+    async fn send_security(&self, mail: AccountSecurityMail) {
+        self.sent.send_security(mail).await;
+    }
+}
+
+/// An address with an account is answered as soon as one without: its link is
+/// emailed after the answer, and says from where and on which device it was
+/// asked for.
+async fn a_link_is_emailed_after_the_answer_and_says_who_asked() -> TestResult {
+    let mailer = Arc::new(HeldMailer::default());
+    let held = Arc::clone(&mailer);
+    let app = App::new()?.changed(|state| state.with_mailer(held))?;
+    sends_email(&app);
+    app.store
+        .upsert_user(user("ada@example.com", "Old-Password-1")?)
+        .await?;
+    for (nth, route) in ROUTES.into_iter().enumerate() {
+        for email in ["nobody@example.com", "ada@example.com"] {
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri(route)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(
+                    header::USER_AGENT,
+                    "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0",
+                )
+                .body(Body::from(
+                    json!({ "data": { "email": email } }).to_string(),
+                ))?;
+            let answer = tokio::time::timeout(StdDuration::from_secs(30), app.send(request));
+            let (status, _, body) = answer.await??;
+            assert_eq!(
+                (status, body.as_slice()),
+                (StatusCode::OK, &b"{}"[..]),
+                "{route}"
+            );
+        }
+        assert_eq!(mailer.sent.sent().len(), nth, "{route}");
+        mailer.may_send.notify_one();
+        let done = app.state.after_answer.wait();
+        tokio::time::timeout(StdDuration::from_secs(30), done).await?;
+        let sent = mailer.sent.sent();
+        let mail = sent.last().ok_or("no email")?;
+        assert_eq!((sent.len(), mail.to.as_str()), (nth + 1, "ada@example.com"));
+        let origins = mailer.sent.origins();
+        let origin = origins.last().ok_or("no origin")?;
+        assert_eq!(origin.request_device, "Firefox 130 on Linux");
+        assert!(origin.requested_at.ends_with("UTC"), "{origin:?}");
+    }
+    Ok(())
+}
+
+/// A server known not to be able to send email tells every address so, and
+/// makes no link.
+async fn a_server_that_cannot_send_email_says_so_to_every_address() -> TestResult {
+    let app = App::new()?;
+    app.store
+        .set_server_email_config(Some(ServerEmailConfig::default()));
+    let ada = user("ada@example.com", "Old-Password-1")?;
+    app.store.upsert_user(ada).await?;
+    let messages = [
+        "This server cannot send email yet, so it cannot email you a link to reset your password. Ask your server's admin to reset your password.",
+        "This server cannot send email yet, so it cannot email you a sign-in link. Sign in with your password, or ask your server's admin to let you in.",
+    ];
+    for (route, message) in ROUTES.into_iter().zip(messages) {
+        for email in ["nobody@example.com", "ada@example.com"] {
+            let ask = json!({ "data": { "email": email } });
+            let (status, _, answer) = app.post(route, ask).await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{route} {email}");
+            assert_eq!(answer, json!({ "error": message }), "{route} {email}");
+        }
+    }
+    assert!(app.outbox().await?.is_empty());
+    let ada = app.account("ada@example.com").await?;
+    assert_eq!(
+        (ada.reset_password_token, ada.magic_link_token),
+        (None, None)
+    );
+    Ok(())
+}
+
 ou_auth::twin_tests!(
+    a_link_is_emailed_after_the_answer_and_says_who_asked,
+    a_server_that_cannot_send_email_says_so_to_every_address,
     a_reset_link_is_mailed_kept_as_its_hash_and_works_once_for_a_day,
     an_account_with_no_password_is_sent_its_first_and_sso_accounts_nothing,
     a_sign_in_link_is_mailed_kept_as_its_hash_and_signs_in_once,

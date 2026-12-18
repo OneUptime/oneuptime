@@ -306,7 +306,7 @@ clickhouse_operator_password
 {{- end -}}
 
 {{/*
-The effective settings for the cache/queue tier, which runs Valkey.
+The effective settings for the cache tier, which runs Valkey.
 
 These lived under `redis:` and `externalRedis:` until 13.0.0. Both old keys are
 still honoured -- a values.yaml written against any earlier chart has to keep
@@ -324,52 +324,6 @@ Usage:
 */}}
 {{- define "oneuptime.valkey" -}}
 {{- mergeOverwrite (deepCopy (.Values.valkey | default dict)) (.Values.redis | default dict) | toYaml -}}
-{{- end -}}
-
-{{/*
-The dedicated queue Valkey's settings (valkey.queue): the cache Valkey's
-(image, probes, security contexts, service port, resources unless set) with
-valkey.queue's own on top, and none of what belongs to the cache alone - its
-memory cap, its auth and its legacy Service name. Rendered by the same
-templates as the cache Valkey (valkey-configmap.yaml, valkey-service.yaml,
-valkey-statefulset.yaml) under <release>-valkey-queue.
-
-Usage:
-{{- $queueValkey := include "oneuptime.valkeyQueue" . | fromYaml }}
-*/}}
-{{- define "oneuptime.valkeyQueue" -}}
-{{- $valkey := include "oneuptime.valkey" . | fromYaml -}}
-{{- $queue := deepCopy ($valkey.queue | default dict) -}}
-{{- $base := omit (deepCopy $valkey) "queue" "enabled" "maxmemory" "maxmemoryPercentOfMemoryLimit" "legacyServiceAlias" "auth" "commonConfiguration" -}}
-{{- $_ := set $base "auth" (dict "password" "" "existingSecret" (dict "name" "" "passwordKey" "")) -}}
-{{- $merged := mergeOverwrite $base $queue -}}
-{{- /*
-  Unset: on for a new install under a scale profile from medium up, and kept
-  on for an install that already runs it. An existing install moves its queues
-  only when valkey.queue.enabled says so.
-*/ -}}
-{{- if or (kindIs "invalid" $queue.enabled) (eq (toString $queue.enabled) "") -}}
-{{- /*
-  highAvailability does the same, beside the chart's own cache Valkey and
-  with no queue Valkey of yours (oneuptime.highAvailability.auto).
-*/ -}}
-{{- $externalQueue := ((include "oneuptime.externalValkey" . | fromYaml).queue) | default dict -}}
-{{- $auto := false -}}
-{{- if and .Values.highAvailability $valkey.enabled (not $externalQueue.host) (not (($externalQueue.sentinel).enabled)) -}}
-{{- $auto = (include "oneuptime.highAvailability.auto" . | fromYaml).queue -}}
-{{- end -}}
-{{- $scale := include "oneuptime.scale" . -}}
-{{- if $scale -}}
-{{- $cfg := include "oneuptime.scale.config" . | fromYaml -}}
-{{- if $cfg.queueValkey -}}
-{{- if or .Release.IsInstall (lookup "apps/v1" "StatefulSet" .Release.Namespace (printf "%s-valkey-queue" .Release.Name)) -}}
-{{- $auto = true -}}
-{{- end -}}
-{{- end -}}
-{{- end -}}
-{{- $_ := set $merged "enabled" $auto -}}
-{{- end -}}
-{{- $merged | toYaml -}}
 {{- end -}}
 
 {{/*
@@ -869,10 +823,6 @@ the hooks named Postgres.md and Clickhouse.md for every claim before.
 {{- $valkey := include "oneuptime.valkey" . | fromYaml -}}
 {{- if and $valkey.enabled $valkey.master.persistence.enabled -}}
 {{- $volumes = append $volumes (dict "service" "valkey" "statefulSet" (printf "%s-valkey" .Release.Name) "configured" (toString $valkey.master.persistence.size) "stockDefault" "8Gi" "sizeKey" "valkey.master.persistence.size" "instead" "") -}}
-{{- end -}}
-{{- $queueValkey := include "oneuptime.valkeyQueue" . | fromYaml -}}
-{{- if and $queueValkey.enabled (($queueValkey.master).persistence).enabled -}}
-{{- $volumes = append $volumes (dict "service" "valkey-queue" "statefulSet" (printf "%s-valkey-queue" .Release.Name) "configured" (toString $queueValkey.master.persistence.size) "stockDefault" "8Gi" "sizeKey" "valkey.queue.master.persistence.size" "instead" "") -}}
 {{- end -}}
 {{- /* As templates/clickhouse-keeper.yaml renders it: with the Altinity operator, and no ZooKeeper of your own. */ -}}
 {{- $altinity := .Values.clickhouseOperator.altinity -}}
@@ -4176,99 +4126,6 @@ project's owners about its custom domains' certificates (#12983).
 {{- end }}
 {{- end }}
 
-{{- /*
-  The queue Valkey: the chart's own (valkey.queue) or one of yours
-  (externalValkey.queue). The app reads VALKEY_QUEUE_* (REDIS_QUEUE_* as the
-  fallback, as for the cache) and puts BullMQ, and the payloads queued jobs
-  read, on that connection; with neither set they share the cache's. The TLS
-  settings above apply to both connections, so the chart's own queue Valkey,
-  which speaks no TLS, cannot sit beside an external cache that requires it.
-*/}}
-{{- $queueValkey := include "oneuptime.valkeyQueue" . | fromYaml }}
-{{- $externalQueue := $externalValkey.queue | default dict }}
-{{- $externalQueueSentinel := $externalQueue.sentinel | default dict }}
-{{- $externalQueueSet := or $externalQueue.host $externalQueueSentinel.enabled }}
-{{- if and $queueValkey.enabled $externalQueueSet }}
-{{- fail "valkey.queue.enabled and externalValkey.queue are both set. Choose one queue Valkey: the chart's own (valkey.queue.enabled) or yours (externalValkey.queue)." }}
-{{- end }}
-{{- if and $queueValkey.enabled (not $valkey.enabled) (($externalValkey.tls).enabled) }}
-{{- fail "valkey.queue.enabled runs a queue Valkey without TLS, but externalValkey.tls is on, and the app uses the cache's TLS settings for the queue connection too, so it could not connect. Use a queue Valkey of your own with TLS instead (externalValkey.queue)." }}
-{{- end }}
-{{- if and $externalQueueSentinel.enabled (not $externalQueueSentinel.nodes) }}
-{{- fail "externalValkey.queue.sentinel.enabled is true, but externalValkey.queue.sentinel.nodes is empty. Set it to your Sentinel endpoints (e.g. [\"sentinel-0:26379\", \"sentinel-1:26379\"])." }}
-{{- end }}
-{{- if and $externalQueueSentinel.enabled (not (trim (toString (default "" $externalQueueSentinel.masterName)))) }}
-{{- fail "externalValkey.queue.sentinel.enabled is true, but externalValkey.queue.sentinel.masterName is empty. Set it to the Sentinel primary group name (e.g. \"mymaster\")." }}
-{{- end }}
-{{- $queuePorts := (($queueValkey.master).service).ports | default dict }}
-{{- range $name := (list "VALKEY" "REDIS") }}
-{{- if $queueValkey.enabled }}
-- name: {{ $name }}_QUEUE_HOST
-  value: {{ include "oneuptime.envValue" (printf "%s-valkey-queue-master.%s.svc.%s" $.Release.Name $.Release.Namespace $.Values.global.clusterDomain) }}
-- name: {{ $name }}_QUEUE_PORT
-  value: {{ $queuePorts.redis | default $queuePorts.valkey | default "6379" | toString | quote }}
-- name: {{ $name }}_QUEUE_PASSWORD
-  valueFrom:
-    secretKeyRef:
-      {{- if $queueValkey.auth.existingSecret.name }}
-      name: {{ $queueValkey.auth.existingSecret.name }}
-      key: {{ $queueValkey.auth.existingSecret.passwordKey }}
-      {{- else }}
-      name: {{ $.Release.Name }}-valkey-queue
-      key: valkey-password
-      {{- end }}
-- name: {{ $name }}_QUEUE_DB
-  value: "0"
-- name: {{ $name }}_QUEUE_USERNAME
-  value: "default"
-{{- else if $externalQueueSet }}
-{{- if $externalQueue.host }}
-- name: {{ $name }}_QUEUE_HOST
-  value: {{ include "oneuptime.envValue" (toString $externalQueue.host) }}
-{{- end }}
-{{- if $externalQueue.port }}
-- name: {{ $name }}_QUEUE_PORT
-  value: {{ $externalQueue.port | toString | quote }}
-{{- end }}
-{{- with include "oneuptime.externalPasswordSecret" (dict "Path" "externalValkey.queue" "Config" $externalQueue "Secret" (printf "%s-external-valkey-queue" $.Release.Name)) }}
-- name: {{ $name }}_QUEUE_PASSWORD
-  valueFrom:
-    secretKeyRef:
-      {{- . | nindent 6 }}
-{{- end }}
-{{- if not (kindIs "invalid" $externalQueue.database) }}
-{{- if ne (toString $externalQueue.database) "" }}
-- name: {{ $name }}_QUEUE_DB
-  value: {{ $externalQueue.database | toString | quote }}
-{{- end }}
-{{- end }}
-{{- if $externalQueue.username }}
-- name: {{ $name }}_QUEUE_USERNAME
-  value: {{ include "oneuptime.envValue" (toString $externalQueue.username) }}
-{{- end }}
-{{- if $externalQueueSentinel.enabled }}
-{{- $queueSentinelNodes := $externalQueueSentinel.nodes }}
-- name: {{ $name }}_QUEUE_SENTINELS
-  value: {{ include "oneuptime.envValue" (ternary (join "," $queueSentinelNodes) (toString $queueSentinelNodes) (kindIs "slice" $queueSentinelNodes)) }}
-- name: {{ $name }}_QUEUE_SENTINEL_NAME
-  value: {{ include "oneuptime.envValue" (trim (toString $externalQueueSentinel.masterName)) }}
-{{- if (($externalQueueSentinel.existingSecret).name) }}
-- name: {{ $name }}_QUEUE_SENTINEL_PASSWORD
-  valueFrom:
-    secretKeyRef:
-      name: {{ $externalQueueSentinel.existingSecret.name | quote }}
-      key: {{ ($externalQueueSentinel.existingSecret.passwordKey | default "sentinel-password") | quote }}
-{{- else if $externalQueueSentinel.password }}
-- name: {{ $name }}_QUEUE_SENTINEL_PASSWORD
-  valueFrom:
-    secretKeyRef:
-      name: {{ printf "%s-%s" $.Release.Name "external-valkey-queue" }}
-      key: sentinel-password
-{{- end }}
-{{- end }}
-{{- end }}
-{{- end }}
-
 # Postgres configuration
 {{- /* enabled: whether OneUptime connects to CloudNativePG, which it does not while migrateFrom moves the data there before the cutover (oneuptime.postgres.onCnpg). */}}
 {{- $cnpg := set (deepCopy $.Values.postgresOperator.cnpg) "enabled" (eq (include "oneuptime.postgres.onCnpg" $) "true") }}
@@ -5555,17 +5412,9 @@ up for, not measured throughput. docs/sizing.md.
 {{- end -}}
 {{- $valkey := include "oneuptime.valkey" . | fromYaml -}}
 {{- if $valkey.enabled -}}
-{{- $lines = append $lines (printf "  Valkey (cache): built in, 1 pod, %s." (ternary "persisted to a volume" "in memory only" (not (not (($valkey.master).persistence).enabled)))) -}}
+{{- $lines = append $lines (printf "  Valkey: built in, 1 pod, %s." (ternary "persisted to a volume" "in memory only" (not (not (($valkey.master).persistence).enabled)))) -}}
 {{- else -}}
-{{- $lines = append $lines "  Valkey (cache): your own (externalValkey)." -}}
-{{- end -}}
-{{- $queueValkey := include "oneuptime.valkeyQueue" . | fromYaml -}}
-{{- if $queueValkey.enabled -}}
-{{- $lines = append $lines "  Valkey (queues): built in, 1 pod, persisted to a volume (valkey.queue)." -}}
-{{- else if (($V.externalValkey).queue).host -}}
-{{- $lines = append $lines "  Valkey (queues): your own (externalValkey.queue)." -}}
-{{- else -}}
-{{- $lines = append $lines "  Valkey (queues): shares the cache Valkey - see valkey.queue." -}}
+{{- $lines = append $lines "  Valkey: your own (externalValkey)." -}}
 {{- end -}}
 {{- join "\n" $lines -}}
 {{- end -}}

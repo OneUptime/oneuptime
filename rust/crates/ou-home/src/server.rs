@@ -676,6 +676,9 @@ pub fn build_home_router(state: Arc<HomeState>, runtime_state: RuntimeState) -> 
             state.clone(),
             security_headers_middleware,
         ))
+        // Reached through the fallback below, unrouted: the route each request matched is
+        // noted here for the HTTP metrics (`http.route`), as Express's `req.route` named it.
+        .layer(middleware::from_fn(ou_runtime::http_metrics_middleware))
         .with_state(state);
     // Each request reaches the route Express would have given it (`routing.rs`), whatever
     // the case of its path and with or without one trailing slash.
@@ -1801,6 +1804,7 @@ mod tests {
     use axum::body::Body;
     use axum::http::Request;
     use http_body_util::BodyExt;
+    use ou_runtime::app_metrics::http;
     use tempfile::tempdir;
     use tower::ServiceExt;
 
@@ -2511,6 +2515,35 @@ mod tests {
             .await?;
         assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn each_page_is_counted_in_the_http_metrics_under_its_route(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let counted = |route: &str, code: &str, class: &str| {
+            http::SERVER_REQUEST_COUNT.sum_of(&[
+                ("http.request.method", "GET"),
+                ("http.route", route),
+                ("http.response.status_code", code),
+                ("status_class", class),
+            ])
+        };
+        let air_gapped = || counted("/enterprise/air-gapped", "200", "2xx");
+        let before = air_gapped();
+        let app = open_app(HomeState::new(HomeServerConfig::default())?);
+        let (status, _, _) = get_text(&app, "/enterprise/air-gapped").await?;
+        assert_eq!(status, StatusCode::OK);
+        // Written as Express took it, the same page and the same route.
+        let (status, _, _) = get_text(&app, "/Enterprise/Air-Gapped/").await?;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _, _) = get_text(&app, "/no-such-page-for-the-metrics").await?;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Each once, under the route the pages' router matched: never twice, never as
+        // unmatched, which only a page no route takes is.
+        assert_eq!(air_gapped() - before, 2.0);
+        assert!(counted(http::UNMATCHED_ROUTE, "404", "4xx") >= 1.0);
         Ok(())
     }
 

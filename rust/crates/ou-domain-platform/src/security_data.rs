@@ -48,6 +48,9 @@ use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::trial_features::{assert_may_use, TrialHeldBackFeature};
 use ou_db_pg::{find_table, DatabaseRequestType};
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_security::{
+    RateLimitDecision, SecurityBlocklistFeedRateLimit, SECURITY_BLOCKLIST_FEED_RATE_LIMITED_MESSAGE,
+};
 use ou_wire::ExceptionCode;
 use ou_workers::queues::QueueName;
 use serde_json::{json, Map, Value};
@@ -3254,6 +3257,24 @@ async fn handle_blocklist_feed_fetch(
         return PlatformError::MethodNotAllowed {
             message: "A blocklist feed is read with GET on its full URL.".to_string(),
             allow: BLOCKLIST_FEED_ALLOWED_METHODS,
+        }
+        .into_response();
+    }
+
+    // Counted before anything reads the feed (`SecurityBlocklistFeedRateLimit`), per feed and
+    // address and per address; an address that cannot be told shares one bucket.
+    let feed_key = SecurityBlocklistFeedRateLimit::resolve_feed_key(feed_id);
+    let client_ip = headers.client_ip().unwrap_or("unknown");
+    if let RateLimitDecision::RateLimited {
+        retry_after_seconds,
+        ..
+    } = SecurityBlocklistFeedRateLimit::new(Arc::clone(&state.rate_limit_store))
+        .consume(&feed_key, client_ip)
+        .await
+    {
+        return PlatformError::TooManyRequests {
+            message: SECURITY_BLOCKLIST_FEED_RATE_LIMITED_MESSAGE.to_string(),
+            retry_after_secs: retry_after_seconds.max(1),
         }
         .into_response();
     }

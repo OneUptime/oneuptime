@@ -1045,7 +1045,18 @@ async fn microsoft_teams_channels_are_opened_posted_in_and_tell_who_is_on_call()
         card.to_string().contains("✅ Current State: **Resolved**"),
         "{card}"
     );
-    assert_eq!(card["actions"].as_array().map(Vec::len), Some(1));
+    // What is left to press: Add Note, which opens the note card, and the link.
+    let titles: Vec<&str> = card["actions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|action| action["title"].as_str())
+        .collect();
+    assert_eq!(titles, ["📄 Add Note", "🔗 View Incident"], "{card}");
+    assert_eq!(
+        card["actions"][0]["data"],
+        json!({ "action": "AddIncidentNote", "actionValue": incident.id })
+    );
     let edit = &world.calls("PUT /v3/conversations/")[0].path;
     assert!(
         edit.contains(&format!(

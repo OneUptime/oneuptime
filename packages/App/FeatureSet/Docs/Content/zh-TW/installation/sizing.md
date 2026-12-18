@@ -90,7 +90,7 @@ PostgreSQL 儲存的是您的設定和運作狀態，而不是遙測資料，因
 
 ## Valkey：快取、佇列與工作階段
 
-快取層執行 [Valkey](https://valkey.io)（Redis 7.2 的 BSD 授權分支），用作快取、工作佇列和工作階段儲存。任何支援 Redis 通訊協定的伺服器都可以取代它，下面的規模建議同樣適用。它 **受記憶體限制**，持久化 **預設關閉**：它不是權威資料來源，可以重建。請依佇列深度和同時工作階段數決定規模；大多數部署有 2–8 GB 記憶體就夠了。Chart 為它設定 4 Gi 的記憶體限制，並把它的資料上限定為其中的 75%，即 3 GiB（`valkey.maxmemory`），達到上限後它會拒絕寫入。它的逐出原則是 `noeviction`，因此在持續負載下佇列積壓時要留意它的記憶體。`scale` 設定檔為 `medium` 或更大時，新安裝還會執行第二個只用於佇列的 Valkey（`valkey.queue`），它保存在磁碟區上，因此重新啟動後佇列中的工作仍在。除非您為它另外設定資源，它使用與快取相同的資源；是否執行由 `valkey.queue.enabled` 決定。
+快取層執行 [Valkey](https://valkey.io)（Redis 7.2 的 BSD 授權分支），用作快取、工作佇列和工作階段儲存。任何支援 Redis 通訊協定的伺服器都可以取代它，下面的規模建議同樣適用。它 **受記憶體限制**，持久化 **預設關閉**：它不是權威資料來源，可以重建。請依佇列深度和同時工作階段數決定規模；大多數部署有 2–8 GB 記憶體就夠了。Chart 為它設定 4 Gi 的記憶體限制，並把它的資料上限定為其中的 75%，即 3 GiB（`valkey.maxmemory`），達到上限後它會拒絕寫入。它的逐出原則是 `noeviction`，因此在持續負載下佇列積壓時要留意它的記憶體。
 
 ## 應用程式的運算資源
 
@@ -164,18 +164,16 @@ app:
 | --- | --- | --- | --- | --- | --- | --- |
 | 最多 7 GB | 15 天 | `small` | 50Gi，設定檔預設 | 25Gi，設定檔預設 | 2.0 個 CPU、4.1 GiB | `docker-compose.yml` |
 | 最多 7 GB | 30 天 | `small` | 100Gi | 25Gi，設定檔預設 | 2.0 個 CPU、4.1 GiB | `docker-compose.yml` |
-| 最多 30 GB | 15 天 | `medium` | 200Gi，設定檔預設 | 100Gi，設定檔預設 | 10.4 個 CPU、21.3 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
-| 最多 30 GB | 30 天 | `medium` | 400Gi | 100Gi，設定檔預設 | 10.4 個 CPU、21.3 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
-| 最多 30 GB | 90 天 | `medium` | 1200Gi | 100Gi，設定檔預設 | 10.4 個 CPU、21.3 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
-| 最多 100 GB | 30 天 | `large` | 2 個分片各 1Ti，設定檔預設 | 500Gi，設定檔預設 | 45.5 個 CPU、148.0 GiB | 無 |
-| 最多 100 GB | 90 天 | `large` | 2 個分片各 2Ti | 500Gi，設定檔預設 | 45.5 個 CPU、148.0 GiB | 無 |
-| 最多 400 GB | 90 天 | `petabyte` | 4 個分片各 4Ti，設定檔預設 | 2Ti，設定檔預設 | 121.4 個 CPU、381.0 GiB | 無 |
+| 最多 30 GB | 15 天 | `medium` | 200Gi，設定檔預設 | 100Gi，設定檔預設 | 10.2 個 CPU、20.3 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
+| 最多 30 GB | 30 天 | `medium` | 400Gi | 100Gi，設定檔預設 | 10.2 個 CPU、20.3 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
+| 最多 30 GB | 90 天 | `medium` | 1200Gi | 100Gi，設定檔預設 | 10.2 個 CPU、20.3 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
+| 最多 100 GB | 30 天 | `large` | 2 個分片各 1Ti，設定檔預設 | 500Gi，設定檔預設 | 44.5 個 CPU、132.0 GiB | 無 |
+| 最多 100 GB | 90 天 | `large` | 2 個分片各 2Ti | 500Gi，設定檔預設 | 44.5 個 CPU、132.0 GiB | 無 |
+| 最多 400 GB | 90 天 | `petabyte` | 4 個分片各 4Ti，設定檔預設 | 2Ti，設定檔預設 | 119.4 個 CPU、349.0 GiB | 無 |
 
 ClickHouse 的磁碟區大小來自 [儲存公式](#儲存公式)，而非實際測量的安裝：請觀察您自己的磁碟並調整，如 [先測量再決定](#先測量再決定) 所述。`large` 和 `petabyte` 列在新安裝上需要 `highAvailability: true`：它會在 Altinity operator 上執行 ClickHouse，使用設定檔的分片數，每個分片兩個副本。表中的磁碟區是每個副本的大小，以 `clickhouseOperator.altinity.persistence.size` 設定，PostgreSQL 的則以 `postgresOperator.cnpg.persistence.size` 設定。
 
 這些要求是 OneUptime 的 Pod 和內建資料庫在 Pod 數量最少時（自動擴縮新增任何 Pod 之前）的要求。使用 `highAvailability` 時，operator 會以更多 Pod 執行資料庫，每個 Pod 有自己的要求：三個 PostgreSQL 執行個體、每個 ClickHouse 分片兩個副本，以及三個 ClickHouse Keeper 節點。Docker Compose 在一台伺服器上執行所有內容，因此最多到 `medium`，並使用該列所列的檔案（請參閱 [Docker Compose](/docs/installation/docker-compose)）。
-
-這些是新安裝的要求，從 `medium` 起包含佇列專用的 Valkey（`valkey.queue`）。對於沒有它也在執行的安裝，`helm upgrade` 到某個設定檔不會新增它，除非 `valkey.queue.enabled` 如此設定；這樣的安裝在 `medium` 上要求 10.2 個 CPU、20.3 GiB，在 `large` 上要求 44.5 個 CPU、132.0 GiB，在 `petabyte` 上要求 119.4 個 CPU、349.0 GiB。
 
 設定檔只決定新磁碟區的大小。對於已有磁碟區的安裝，請設定較大的大小並執行 `helm upgrade`：在儲存類別允許的情況下，Chart 會就地擴充每個磁碟區。
 
@@ -189,7 +187,7 @@ Chart 內建的資料儲存預設以 **單一執行個體** 執行，在每個 `
 | --- | --- |
 | **PostgreSQL** | `highAvailability: true` 會在內建的 [CloudNativePG](https://cloudnative-pg.io) operator（`postgresOperator.cnpg.enabled`）上執行它，使用 **3 個執行個體**（`postgresOperator.cnpg.instances`）：一個主要執行個體和兩個熱待命執行個體，並自動容錯移轉。 |
 | **ClickHouse** | `highAvailability: true` 會在內建的 [Altinity](https://github.com/Altinity/clickhouse-operator) operator（`clickhouseOperator.altinity.enabled`）上執行它，使用 **每個分片 2 個或更多副本**（`clickhouseOperator.altinity.cluster.replicasCount`）。它內建的 ClickHouse Keeper 執行 **3 個節點** 以形成仲裁。當單一節點的磁碟或記憶體成為瓶頸時，再新增分片（`shardsCount`）。 |
-| **Valkey** | `highAvailability: true` 會為佇列提供一個專屬的 Valkey，放在磁碟區上，但 Chart 不會複寫 Valkey：快取仍是 **單一 Pod**。若要讓快取能夠容錯移轉，請讓 OneUptime 指向您自己的、搭配 Sentinel 的 Redis 或 Valkey（`externalValkey.sentinel`），或指向代管服務的主要端點（`externalValkey`），而不是叢集模式的端點。 |
+| **Valkey** | Chart 不會複寫 Valkey：快取仍是**單一 Pod**。若要讓快取能夠容錯移轉，請讓 OneUptime 指向您自己的、搭配 Sentinel 的 Redis 或 Valkey（`externalValkey.sentinel`），或指向代管服務的主要端點（`externalValkey`），而不是叢集模式的端點。 |
 
 > [!WARNING]
 > `highAvailability: true` 不會搬移任何資料。在現有安裝上，單一執行個體資料庫會留在原處，安裝說明會輸出把每個資料庫搬到其 operator 上的升級步驟，如 Chart 指南所述：[PostgreSQL](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) 和 [ClickHouse](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md)。自行開啟任一 operator 都會啟動一個新的空白資料庫，因此在資料搬移之前，Chart 會拒絕這麼做。

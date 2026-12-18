@@ -2,8 +2,10 @@
 //! fields & ClickHouse log sessions (`#14156`), Meraki `NetworkControllerApplianceLink`
 //! (`#14157`), and Network Naming preview redaction (`#13942`).
 
-use crate::monitors_parity::{is_device_address_monitor_type, is_device_url_monitor_type};
 use crate::network_alert_policy_engine::{MonitorPlanCheck, PolicyEngine, PolicyRunContext};
+use crate::network_import::names::DeviceNameSource;
+use crate::network_manufacturer::{refresh_manufacturer, ManufacturerInputs, MANUFACTURER_INPUTS};
+use crate::network_site_assignment::assign_site;
 use crate::state::NetworkDeviceRecord;
 use crate::DomainError;
 use async_trait::async_trait;
@@ -15,7 +17,7 @@ use ou_db_ch::{
 };
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, ModelHooks,
-    OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, UpdateBy,
+    OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PgService, UpdateBy,
 };
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
@@ -32,9 +34,6 @@ pub const MAX_NETWORK_DEVICE_CUSTOM_OIDS: usize = 100;
 
 /// Maximum custom SNMP tables allowed on a single `NetworkDevice`.
 pub const MAX_NETWORK_DEVICE_CUSTOM_TABLES: usize = 20;
-
-/// Maximum length of a `NetworkDevice.name` column (`varchar(100)`).
-pub const MAX_NETWORK_DEVICE_NAME_LEN: usize = 100;
 
 /// Maximum sites deletable in a single `delete-empty-sites` request (`#14160`).
 pub const DELETE_EMPTY_SITES_MAX: usize = 10_000;
@@ -754,139 +753,6 @@ pub fn host_log_file_name(host_identifier: &str, session_id: &str) -> String {
     }
 }
 
-/// Cloud resource candidate for Host <-> CloudResource 1-to-1 matching (`#14156`).
-#[derive(Debug, Clone)]
-pub struct CloudMachineCandidate {
-    pub id: String,
-    pub name: String,
-    pub cloud_provider: String,
-    pub cloud_account_id: String,
-    pub cloud_region: String,
-    pub cloud_resource_type: String,
-    pub provider_resource_id: String,
-    pub telemetry_attributes: Option<Value>,
-    pub cloud_properties: Option<Value>,
-}
-
-/// Host candidate for Host <-> CloudResource 1-to-1 matching (`#14156`).
-#[derive(Debug, Clone)]
-pub struct HostCloudCandidate {
-    pub id: String,
-    pub name: String,
-    pub host_identifier: String,
-    pub host_id: String,
-    pub cloud_provider: String,
-    pub cloud_account_id: String,
-    pub cloud_region: String,
-    pub kubernetes_cluster_id: Option<String>,
-    pub is_archived: bool,
-}
-
-fn norm_azure_region(raw: &str) -> String {
-    raw.chars()
-        .filter(|c| !c.is_whitespace())
-        .map(|c| c.to_ascii_lowercase())
-        .collect()
-}
-
-/// Whether `host` and `cr` represent the same cloud VM (AWS EC2, GCP GCE, Azure VM).
-pub fn host_matches_cloud_resource(host: &HostCloudCandidate, cr: &CloudMachineCandidate) -> bool {
-    if host.is_archived || host.kubernetes_cluster_id.is_some() {
-        return false;
-    }
-    let host_id = host.host_id.trim();
-    if host_id.is_empty() {
-        return false;
-    }
-    let hp = host.cloud_provider.trim().to_ascii_lowercase();
-    let cp = cr.cloud_provider.trim().to_ascii_lowercase();
-    let rtype = cr.cloud_resource_type.trim().to_ascii_lowercase();
-
-    if hp == "aws" && cp == "aws" {
-        if !rtype.contains("ec2") && rtype != "instance" {
-            return false;
-        }
-        let expected_suffix = format!(
-            ":ec2:{}:{}:instance/{}",
-            host.cloud_region.trim().to_ascii_lowercase(),
-            host.cloud_account_id.trim().to_ascii_lowercase(),
-            host_id.to_ascii_lowercase()
-        );
-        let prid = cr.provider_resource_id.trim().to_ascii_lowercase();
-        return prid.starts_with("arn:") && prid.ends_with(&expected_suffix);
-    }
-
-    if (hp == "gcp" || hp == "google" || hp == "google_cloud")
-        && (cp == "gcp" || cp == "google" || cp == "google_cloud")
-    {
-        if !rtype.contains("gce_instance") && !rtype.contains("compute") {
-            return false;
-        }
-        if !host
-            .cloud_account_id
-            .trim()
-            .eq_ignore_ascii_case(cr.cloud_account_id.trim())
-            || !host
-                .cloud_region
-                .trim()
-                .eq_ignore_ascii_case(cr.cloud_region.trim())
-        {
-            return false;
-        }
-        let attr_match = cr
-            .telemetry_attributes
-            .as_ref()
-            .and_then(|v| v.get("resource.instance_id"))
-            .and_then(Value::as_str)
-            .is_some_and(|id| id.trim().eq_ignore_ascii_case(host_id));
-        let prid_match = cr
-            .provider_resource_id
-            .trim()
-            .ends_with(&format!("/{host_id}"));
-        return attr_match || prid_match;
-    }
-
-    if hp == "azure" && cp == "azure" {
-        if !rtype.contains("virtualmachine") {
-            return false;
-        }
-        if !host
-            .cloud_account_id
-            .trim()
-            .eq_ignore_ascii_case(cr.cloud_account_id.trim())
-            || norm_azure_region(&host.cloud_region) != norm_azure_region(&cr.cloud_region)
-        {
-            return false;
-        }
-        return cr
-            .cloud_properties
-            .as_ref()
-            .and_then(|v| v.get("vmId"))
-            .and_then(Value::as_str)
-            .is_some_and(|vm_id| vm_id.trim().eq_ignore_ascii_case(host_id));
-    }
-
-    false
-}
-
-/// Strips `ruleId` and `ruleName` from network naming preview items when caller cannot read
-/// `NetworkDeviceNamingRule` (`#13942`).
-pub fn redact_naming_preview_items(items: Vec<Value>, can_read_naming_rules: bool) -> Vec<Value> {
-    if can_read_naming_rules {
-        return items;
-    }
-    items
-        .into_iter()
-        .map(|mut item| {
-            if let Some(obj) = item.as_object_mut() {
-                obj.remove("ruleId");
-                obj.remove("ruleName");
-            }
-            item
-        })
-        .collect()
-}
-
 /// Formats an epoch millisecond timestamp as RFC-3339 with millisecond precision.
 pub fn iso_from_ms(ms: i64) -> String {
     DateTime::<Utc>::from_timestamp_millis(ms)
@@ -895,7 +761,7 @@ pub fn iso_from_ms(ms: i64) -> String {
 }
 
 // ============================================================================
-// #14429 — Shared Network Normalization, Pattern Matching & Naming Rules
+// #14429 — Shared Network Normalization & Pattern Matching
 // ============================================================================
 
 /// Validates and normalizes a MAC address into lowercase colon-separated form
@@ -1005,360 +871,6 @@ fn wildcard_match(text: &str, pattern: &str) -> bool {
     pi == p.len()
 }
 
-/// Normalized `NetworkDeviceNamingRule` loaded from PostgreSQL.
-#[derive(Debug, Clone)]
-pub struct SavedNamingRule {
-    pub id: Uuid,
-    pub name: String,
-    pub priority: i32,
-    pub ip_match_target: Option<String>,
-    pub discovered_name_pattern: Option<String>,
-    pub mac_address_pattern: Option<String>,
-    pub vendor_pattern: Option<String>,
-    pub name_pattern: String,
-    pub lookup_key: Option<String>,
-    pub lookup_entries: HashMap<String, String>,
-    pub site_ids: HashSet<Uuid>,
-}
-
-/// Candidate device or discovered host evaluated against saved naming rules.
-#[derive(Debug, Clone, Default)]
-pub struct NamingCandidate {
-    pub key: String,
-    pub current_name: String,
-    pub discovered_name: String,
-    pub hostname: String,
-    pub ip_address: String,
-    pub mac_address: Option<String>,
-    pub vendor: Option<String>,
-    pub model: Option<String>,
-    pub serial_number: Option<String>,
-    pub site_id: Option<Uuid>,
-    pub site_name: Option<String>,
-    pub site_code: Option<String>,
-}
-
-/// Outcome of evaluating saved naming rules on one candidate, matching
-/// TypeScript `DeviceNamingOutcome` (`Packages/Common/Types/NetworkDevice/DeviceNaming.ts`).
-#[derive(Debug, Clone)]
-pub struct EvaluatedDeviceName {
-    pub outcome: &'static str,
-    pub proposed_name: Option<String>,
-    pub rule_id: Option<String>,
-    pub rule_name: Option<String>,
-    pub missing_tokens: Vec<String>,
-}
-
-/// Loads enabled `NetworkDeviceNamingRule` rows (plus their site scopes) ordered by `priority ASC, createdAt ASC`.
-pub async fn load_enabled_naming_rules(
-    pool: &PgPool,
-    project_id: Uuid,
-) -> Result<Vec<SavedNamingRule>, sqlx::Error> {
-    let rows = sqlx::query(
-        r#"SELECT "_id", "name", "priority", "ipMatchTarget", "discoveredNamePattern",
-                  "macAddressPattern", "vendorPattern", "namePattern",
-                  "lookupKey", "lookupEntries"
-           FROM "NetworkDeviceNamingRule"
-           WHERE "projectId" = $1
-             AND "isEnabled" = TRUE
-             AND "deletedAt" IS NULL
-           ORDER BY "priority" ASC, "createdAt" ASC, "_id" ASC"#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await?;
-
-    let mut site_map: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
-    if !rows.is_empty() {
-        let rule_ids: Vec<Uuid> = rows
-            .iter()
-            .filter_map(|r| r.try_get::<Uuid, _>("_id").ok())
-            .collect();
-        let site_rows = sqlx::query(
-            r#"SELECT "networkDeviceNamingRuleId", "networkSiteId"
-               FROM "NetworkDeviceNamingRuleSite"
-               WHERE "networkDeviceNamingRuleId" = ANY($1)"#,
-        )
-        .bind(&rule_ids)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-        for sr in site_rows {
-            if let (Ok(rid), Ok(sid)) = (
-                sr.try_get::<Uuid, _>("networkDeviceNamingRuleId"),
-                sr.try_get::<Uuid, _>("networkSiteId"),
-            ) {
-                site_map.entry(rid).or_default().insert(sid);
-            }
-        }
-    }
-
-    let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
-        let id: Uuid = row.try_get("_id")?;
-        let mut lookup_entries = HashMap::new();
-        if let Ok(Some(val)) = row.try_get::<Option<Value>, _>("lookupEntries") {
-            match val {
-                Value::Object(map) => {
-                    for (k, v) in map {
-                        if let Some(s) = v.as_str() {
-                            lookup_entries.insert(k.trim().to_ascii_lowercase(), s.to_string());
-                        }
-                    }
-                }
-                Value::Array(arr) => {
-                    for item in arr {
-                        if let (Some(k), Some(v)) = (
-                            item.get("key")
-                                .or_else(|| item.get("match"))
-                                .and_then(Value::as_str),
-                            item.get("value")
-                                .or_else(|| item.get("name"))
-                                .and_then(Value::as_str),
-                        ) {
-                            lookup_entries.insert(k.trim().to_ascii_lowercase(), v.to_string());
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        out.push(SavedNamingRule {
-            id,
-            name: row.try_get("name")?,
-            priority: row.try_get("priority").unwrap_or(0),
-            ip_match_target: row.try_get("ipMatchTarget").ok().flatten(),
-            discovered_name_pattern: row.try_get("discoveredNamePattern").ok().flatten(),
-            mac_address_pattern: row.try_get("macAddressPattern").ok().flatten(),
-            vendor_pattern: row.try_get("vendorPattern").ok().flatten(),
-            name_pattern: row.try_get("namePattern")?,
-            lookup_key: row.try_get("lookupKey").ok().flatten(),
-            lookup_entries,
-            site_ids: site_map.remove(&id).unwrap_or_default(),
-        });
-    }
-    Ok(out)
-}
-
-/// Evaluates saved naming rules against `candidate`, returning exact `DeviceNamingOutcome`
-/// values (`Named`, `FollowsRules`, `NoMatchingRule`, `MissingValue`, `NameTaken`, `NameTooLong`).
-pub fn evaluate_naming_rules_for_candidate(
-    rules: &[SavedNamingRule],
-    candidate: &NamingCandidate,
-    taken_names: &HashSet<String>,
-) -> EvaluatedDeviceName {
-    let matched = rules.iter().find(|r| naming_rule_matches(r, candidate));
-    let Some(rule) = matched else {
-        return EvaluatedDeviceName {
-            outcome: "NoMatchingRule",
-            proposed_name: None,
-            rule_id: None,
-            rule_name: None,
-            missing_tokens: Vec::new(),
-        };
-    };
-
-    let (rendered, missing) = render_naming_pattern(rule, candidate);
-    if !missing.is_empty() || rendered.trim().is_empty() {
-        return EvaluatedDeviceName {
-            outcome: "MissingValue",
-            proposed_name: None,
-            rule_id: Some(rule.id.to_string()),
-            rule_name: Some(rule.name.clone()),
-            missing_tokens: missing,
-        };
-    }
-
-    let final_name = rendered.trim().to_string();
-    if final_name.len() > MAX_NETWORK_DEVICE_NAME_LEN {
-        return EvaluatedDeviceName {
-            outcome: "NameTooLong",
-            proposed_name: Some(final_name),
-            rule_id: Some(rule.id.to_string()),
-            rule_name: Some(rule.name.clone()),
-            missing_tokens: Vec::new(),
-        };
-    }
-
-    if !candidate.current_name.is_empty() && final_name == candidate.current_name {
-        return EvaluatedDeviceName {
-            outcome: "FollowsRules",
-            proposed_name: Some(final_name),
-            rule_id: Some(rule.id.to_string()),
-            rule_name: Some(rule.name.clone()),
-            missing_tokens: Vec::new(),
-        };
-    }
-
-    if taken_names.contains(&final_name.to_ascii_lowercase()) {
-        return EvaluatedDeviceName {
-            outcome: "NameTaken",
-            proposed_name: Some(final_name),
-            rule_id: Some(rule.id.to_string()),
-            rule_name: Some(rule.name.clone()),
-            missing_tokens: Vec::new(),
-        };
-    }
-
-    EvaluatedDeviceName {
-        outcome: "Named",
-        proposed_name: Some(final_name),
-        rule_id: Some(rule.id.to_string()),
-        rule_name: Some(rule.name.clone()),
-        missing_tokens: Vec::new(),
-    }
-}
-
-fn naming_rule_matches(rule: &SavedNamingRule, c: &NamingCandidate) -> bool {
-    if !rule.site_ids.is_empty() && !c.site_id.is_some_and(|sid| rule.site_ids.contains(&sid)) {
-        return false;
-    }
-    if let Some(target) = rule
-        .ip_match_target
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if !ip_matches_cidr(&c.ip_address, target)
-            && !matches_network_pattern(&c.ip_address, target)
-        {
-            return false;
-        }
-    }
-    if let Some(pat) = rule
-        .discovered_name_pattern
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let hay = if !c.discovered_name.is_empty() {
-            &c.discovered_name
-        } else {
-            &c.hostname
-        };
-        if !matches_network_pattern(hay, pat) {
-            return false;
-        }
-    }
-    if let Some(pat) = rule
-        .mac_address_pattern
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let Some(mac) = c.mac_address.as_deref() else {
-            return false;
-        };
-        if !matches_network_pattern(mac, pat) {
-            return false;
-        }
-    }
-    if let Some(pat) = rule
-        .vendor_pattern
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let Some(vendor) = c.vendor.as_deref() else {
-            return false;
-        };
-        if !matches_network_pattern(vendor, pat) {
-            return false;
-        }
-    }
-    true
-}
-
-fn render_naming_pattern(rule: &SavedNamingRule, c: &NamingCandidate) -> (String, Vec<String>) {
-    let mut out = String::new();
-    let mut missing = Vec::new();
-    let mut rest = rule.name_pattern.as_str();
-
-    let ip_octets: Vec<&str> = c.ip_address.split('.').collect();
-    let short_host = c
-        .discovered_name
-        .split('.')
-        .next()
-        .filter(|s| !s.is_empty())
-        .or_else(|| c.hostname.split('.').next())
-        .unwrap_or("");
-    let mac_compact: String = c
-        .mac_address
-        .as_deref()
-        .unwrap_or("")
-        .chars()
-        .filter(char::is_ascii_hexdigit)
-        .collect();
-    let lookup_val = rule.lookup_key.as_deref().and_then(|lk| {
-        let key_val = match lk {
-            "ip" | "ipAddress" => Some(c.ip_address.as_str()),
-            "mac" | "macAddress" => c.mac_address.as_deref(),
-            "hostname" | "discoveredName" => Some(c.discovered_name.as_str()),
-            "vendor" => c.vendor.as_deref(),
-            "siteCode" => c.site_code.as_deref(),
-            "siteName" => c.site_name.as_deref(),
-            _ => None,
-        }?;
-        rule.lookup_entries
-            .get(&key_val.trim().to_ascii_lowercase())
-            .map(String::as_str)
-    });
-
-    while let Some(open) = rest.find('{') {
-        out.push_str(&rest[..open]);
-        let after_open = &rest[open + 1..];
-        let is_double = after_open.starts_with('{');
-        let token_start = if is_double {
-            &after_open[1..]
-        } else {
-            after_open
-        };
-        let close_delim = if is_double { "}}" } else { "}" };
-        let Some(close) = token_start.find(close_delim) else {
-            out.push_str(&rest[open..]);
-            rest = "";
-            break;
-        };
-        let token = token_start[..close].trim();
-        let val: Option<String> =
-            match token {
-                "discoveredName" | "sysName" => (!c.discovered_name.is_empty())
-                    .then(|| c.discovered_name.clone())
-                    .or_else(|| (!c.hostname.is_empty()).then(|| c.hostname.clone())),
-                "hostname" | "host" => (!c.hostname.is_empty())
-                    .then(|| c.hostname.clone())
-                    .or_else(|| (!c.discovered_name.is_empty()).then(|| c.discovered_name.clone())),
-                "shortName" | "shortHostname" => {
-                    (!short_host.is_empty()).then(|| short_host.to_string())
-                }
-                "ip" | "ipAddress" => (!c.ip_address.is_empty()).then(|| c.ip_address.clone()),
-                "octet1" => ip_octets.first().map(|s| (*s).to_string()),
-                "octet2" => ip_octets.get(1).map(|s| (*s).to_string()),
-                "octet3" => ip_octets.get(2).map(|s| (*s).to_string()),
-                "octet4" => ip_octets.get(3).map(|s| (*s).to_string()),
-                "mac" | "macAddress" => c.mac_address.clone().filter(|s| !s.is_empty()),
-                "macLast4" => (mac_compact.len() >= 4)
-                    .then(|| mac_compact[mac_compact.len() - 4..].to_string()),
-                "macLast6" => (mac_compact.len() >= 6)
-                    .then(|| mac_compact[mac_compact.len() - 6..].to_string()),
-                "vendor" => c.vendor.clone().filter(|s| !s.is_empty()),
-                "model" | "deviceModel" => c.model.clone().filter(|s| !s.is_empty()),
-                "serial" | "serialNumber" => c.serial_number.clone().filter(|s| !s.is_empty()),
-                "site" | "siteName" => c.site_name.clone().filter(|s| !s.is_empty()),
-                "siteCode" => c.site_code.clone().filter(|s| !s.is_empty()),
-                "lookup" | "mapped" => lookup_val.map(str::to_string),
-                _ => None,
-            };
-        match val {
-            Some(v) => out.push_str(&v),
-            None => missing.push(token.to_string()),
-        }
-        rest = &token_start[close + close_delim.len()..];
-    }
-    out.push_str(rest);
-    (out, missing)
-}
-
 // ============================================================================
 // #14429 — Network Alert Policy Scope & Reconciliation Engine
 // ============================================================================
@@ -1447,221 +959,6 @@ fn parse_uuid_list(val: Option<&Value>) -> Vec<Uuid> {
         _ => {}
     }
     out
-}
-
-struct CreateDeviceMonitorParams<'a> {
-    project_id: Uuid,
-    device_id: Uuid,
-    probe_id: Option<Uuid>,
-    name: &'a str,
-    monitor_type: &'a str,
-    monitor_steps: Option<&'a Value>,
-    monitoring_interval: &'a str,
-    minimum_probe_agreement: Option<i32>,
-    default_status_id: Option<Uuid>,
-    template_id: Option<Uuid>,
-    policy_id: Option<Uuid>,
-}
-
-async fn create_device_monitor_row(
-    pool: &PgPool,
-    params: CreateDeviceMonitorParams<'_>,
-) -> Result<Uuid, sqlx::Error> {
-    let monitor_id = Uuid::new_v4();
-    let slug = format!(
-        "{}-{}",
-        slugify_short(params.name),
-        &monitor_id.to_string()[..8]
-    );
-    let truncated_name: String = params.name.chars().take(100).collect();
-
-    sqlx::query(
-        r#"INSERT INTO "Monitor" (
-               "_id", "projectId", "name", "slug", "monitorType",
-               "monitorSteps", "monitoringInterval", "minimumProbeAgreement",
-               "currentMonitorStatusId", "networkDeviceId", "autoProvisionedNetworkDeviceId",
-               "monitorTemplateId", "networkAlertPolicyId",
-               "disableActiveMonitoring", "isArchived",
-               "version", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES (
-               $1, $2, $3, $4, $5,
-               $6, $7, $8,
-               $9, $10, $10,
-               $11, $12,
-               FALSE, FALSE,
-               1, 'System', NOW(), NOW()
-           )"#,
-    )
-    .bind(monitor_id)
-    .bind(params.project_id)
-    .bind(&truncated_name)
-    .bind(&slug)
-    .bind(params.monitor_type)
-    .bind(params.monitor_steps)
-    .bind(params.monitoring_interval)
-    .bind(params.minimum_probe_agreement)
-    .bind(params.default_status_id)
-    .bind(params.device_id)
-    .bind(params.template_id)
-    .bind(params.policy_id)
-    .execute(pool)
-    .await?;
-
-    // Link MonitorNetworkDevice row as well.
-    let _ = sqlx::query(
-        r#"INSERT INTO "MonitorNetworkDevice" (
-               "_id", "projectId", "monitorId", "networkDeviceId",
-               "version", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, $2, $3, $4, 1, 'System', NOW(), NOW())
-           ON CONFLICT DO NOTHING"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(params.project_id)
-    .bind(monitor_id)
-    .bind(params.device_id)
-    .execute(pool)
-    .await;
-
-    // Seed initial MonitorStatusTimeline row when operational status exists.
-    if let Some(status_id) = params.default_status_id {
-        let _ = sqlx::query(
-            r#"INSERT INTO "MonitorStatusTimeline" (
-                   "_id", "projectId", "monitorId", "monitorStatusId",
-                   "startsAt", "isOwnerNotified",
-                   "version", "createdByActorType", "createdAt", "updatedAt"
-               ) VALUES ($1, $2, $3, $4, NOW(), TRUE, 1, 'System', NOW(), NOW())"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(params.project_id)
-        .bind(monitor_id)
-        .bind(status_id)
-        .execute(pool)
-        .await;
-    }
-
-    // Attach MonitorProbe if the device has a probe and this monitor type is probed.
-    if let Some(probe_id) = params.probe_id {
-        let _ = sqlx::query(
-            r#"INSERT INTO "MonitorProbe" (
-                   "_id", "projectId", "monitorId", "probeId", "isEnabled",
-                   "nextPingAt", "version", "createdByActorType", "createdAt", "updatedAt"
-               ) VALUES ($1, $2, $3, $4, TRUE, NOW(), 1, 'System', NOW(), NOW())
-               ON CONFLICT DO NOTHING"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(params.project_id)
-        .bind(monitor_id)
-        .bind(probe_id)
-        .execute(pool)
-        .await;
-    }
-
-    Ok(monitor_id)
-}
-
-fn format_policy_monitor_name(device_name: &str, tpl_name: &str, policy_name: &str) -> String {
-    let suffix = if !tpl_name.trim().is_empty() {
-        tpl_name.trim()
-    } else {
-        policy_name.trim()
-    };
-    if suffix.is_empty() {
-        device_name.to_string()
-    } else {
-        format!("{device_name} — {suffix}")
-    }
-}
-
-fn slugify_short(name: &str) -> String {
-    let mut s = String::new();
-    for ch in name.chars() {
-        if ch.is_ascii_alphanumeric() {
-            s.push(ch.to_ascii_lowercase());
-        } else if !s.ends_with('-') && !s.is_empty() {
-            s.push('-');
-        }
-        if s.len() >= 60 {
-            break;
-        }
-    }
-    let trimmed = s.trim_matches('-');
-    if trimmed.is_empty() {
-        "device".to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
-
-fn customize_steps_for_device(
-    template_steps: Option<&Value>,
-    monitor_type: &str,
-    device_address: &str,
-) -> Option<Value> {
-    let mut steps = template_steps?.clone();
-    let addr = device_address.trim();
-    if addr.is_empty() {
-        return Some(steps);
-    }
-    let Some(arr) = steps
-        .pointer_mut("/value/monitorStepsInstanceArray")
-        .and_then(Value::as_array_mut)
-    else {
-        return Some(steps);
-    };
-    for step_wrap in arr {
-        let Some(step) = step_wrap.get_mut("value").and_then(Value::as_object_mut) else {
-            continue;
-        };
-        if is_device_address_monitor_type(monitor_type) {
-            let dest_type = if addr.parse::<IpAddr>().is_ok() {
-                "IP"
-            } else {
-                "Hostname"
-            };
-            step.insert(
-                "monitorDestination".to_string(),
-                json!({ "_type": dest_type, "value": addr }),
-            );
-        } else if is_device_url_monitor_type(monitor_type) {
-            if let Some(existing_url) = step
-                .get("monitorDestination")
-                .and_then(|d| {
-                    d.get("value")
-                        .and_then(Value::as_str)
-                        .or_else(|| d.as_str())
-                })
-                .and_then(|s| url::Url::parse(s).ok())
-            {
-                let mut replaced = existing_url;
-                let host_str = if addr.contains(':') && !addr.starts_with('[') {
-                    format!("[{addr}]")
-                } else {
-                    addr.to_string()
-                };
-                if replaced.set_host(Some(&host_str)).is_ok() {
-                    step.insert(
-                        "monitorDestination".to_string(),
-                        json!({ "_type": "URL", "value": replaced.as_str() }),
-                    );
-                }
-            }
-        }
-    }
-    Some(steps)
-}
-
-async fn load_default_operational_status_id(pool: &PgPool, project_id: Uuid) -> Option<Uuid> {
-    sqlx::query_scalar::<_, Uuid>(
-        r#"SELECT "_id" FROM "MonitorStatus"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY COALESCE("isOperationalState", FALSE) DESC, "priority" ASC NULLS LAST, "_id" ASC
-           LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
 }
 
 // ============================================================================
@@ -1846,481 +1143,6 @@ pub async fn request_network_site_rollups(pool: &PgPool, project_id: Uuid, site_
 /// [`request_network_site_rollups`] of one site.
 pub async fn request_network_site_rollup(pool: &PgPool, project_id: Uuid, site_id: Uuid) {
     request_network_site_rollups(pool, project_id, &[site_id]).await;
-}
-
-// ============================================================================
-// #14429 — Discovery Scan Requeue, Auto-Import & Discovery Import Runner
-// ============================================================================
-
-/// Executes one `NetworkDeviceDiscoveryImport` job (`Queued` -> `Running` -> `Completed`/`Failed`),
-/// creating `NetworkDevice` rows (applying enabled naming rules) and optional `Monitor` rows
-/// from the chosen `MonitorTemplate`, returning the `DiscoveryImportView` JSON (`#14429`).
-pub async fn run_discovery_import_job(pool: &PgPool, import_id: Uuid) -> Result<Value, DbError> {
-    let claimed = sqlx::query(
-        r#"UPDATE "NetworkDeviceDiscoveryImport"
-           SET "status" = 'Running',
-               "startedAt" = COALESCE("startedAt", NOW()),
-               "updatedAt" = NOW()
-           WHERE "_id" = $1
-             AND "status" = 'Queued'
-             AND "deletedAt" IS NULL
-           RETURNING "_id", "projectId", "networkDeviceDiscoveryScanId", "settings",
-                     "hosts", "results", "progress", "monitorTemplateName", "retryOfImportId",
-                     "resumeCount", "createdAt", "startedAt""#,
-    )
-    .bind(import_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-
-    let Some(row) = claimed else {
-        // Already running/completed — return current view.
-        return load_discovery_import_view(pool, import_id)
-            .await?
-            .ok_or_else(|| DbError::NotFound("Discovery import not found.".to_string()));
-    };
-
-    let project_id: Uuid = row
-        .try_get("projectId")
-        .map_err(|e| DbError::Database(e.to_string()))?;
-    let scan_id: Option<Uuid> = row.try_get("networkDeviceDiscoveryScanId").ok().flatten();
-    let settings: Value = row.try_get("settings").unwrap_or_else(|_| json!({}));
-    let hosts: Vec<Value> = row
-        .try_get::<Value, _>("hosts")
-        .ok()
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default();
-
-    let source = settings
-        .get("source")
-        .and_then(Value::as_str)
-        .unwrap_or(if scan_id.is_some() {
-            "scan"
-        } else {
-            "discovered-devices"
-        });
-    let alerting = settings
-        .get("alerting")
-        .and_then(Value::as_str)
-        .unwrap_or("None");
-    let template_id = settings
-        .get("monitorTemplateId")
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::parse_str(s.trim()).ok());
-    let default_site_id = settings
-        .get("siteId")
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::parse_str(s.trim()).ok());
-    let default_probe_id = settings
-        .get("probeId")
-        .and_then(Value::as_str)
-        .and_then(|s| Uuid::parse_str(s.trim()).ok());
-    let polling_interval = settings
-        .get("pollingIntervalInMinutes")
-        .and_then(Value::as_i64)
-        .and_then(|v| i32::try_from(v).ok())
-        .unwrap_or(5);
-
-    let naming_rules = load_enabled_naming_rules(pool, project_id)
-        .await
-        .unwrap_or_default();
-
-    let existing_devices: Vec<(Uuid, String, String)> = sqlx::query_as(
-        r#"SELECT "_id", "name", "hostname"
-           FROM "NetworkDevice"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    let mut taken_names: HashSet<String> = existing_devices
-        .iter()
-        .map(|(_, name, _)| name.to_ascii_lowercase())
-        .collect();
-    let mut device_by_host: HashMap<String, Uuid> = existing_devices
-        .iter()
-        .map(|(id, _, host)| (host.trim().to_ascii_lowercase(), *id))
-        .collect();
-
-    // Load monitor template if requested.
-    let template_meta = if alerting == "MonitorTemplate" {
-        if let Some(tid) = template_id {
-            sqlx::query(
-                r#"SELECT "templateName", "monitorType", "monitorSteps", "monitoringInterval",
-                          "minimumProbeAgreement"
-                   FROM "MonitorTemplate"
-                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-            )
-            .bind(tid)
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten()
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    let default_status_id = if template_meta.is_some() {
-        load_default_operational_status_id(pool, project_id).await
-    } else {
-        None
-    };
-
-    let total = hosts.len();
-    let mut processed = 0usize;
-    let mut devices_created = 0usize;
-    let mut devices_skipped = 0usize;
-    let mut devices_failed = 0usize;
-    let mut monitors_created = 0usize;
-    let mut monitors_failed = 0usize;
-    let mut result_items: Vec<Value> = Vec::with_capacity(total);
-    let mut last_beat = std::time::Instant::now();
-
-    for host in &hosts {
-        // A live import says so as it goes, so the sweep never takes it for one whose worker
-        // died (`DISCOVERY_IMPORT_STALE_RUNNING_MS`).
-        if last_beat.elapsed() >= std::time::Duration::from_secs(15) {
-            last_beat = std::time::Instant::now();
-            let _ = sqlx::query(
-                r#"UPDATE "NetworkDeviceDiscoveryImport"
-                   SET "progress" = $2, "updatedAt" = NOW()
-                   WHERE "_id" = $1 AND "status" = 'Running' AND "deletedAt" IS NULL"#,
-            )
-            .bind(import_id)
-            .bind(json!({
-                "total": total,
-                "processed": processed,
-                "devicesCreated": devices_created,
-                "devicesSkipped": devices_skipped,
-                "devicesFailed": devices_failed,
-                "monitorsCreated": monitors_created,
-                "monitorsFailed": monitors_failed,
-            }))
-            .execute(pool)
-            .await;
-        }
-        processed += 1;
-        let ip = host
-            .get("ipAddress")
-            .or_else(|| host.get("hostname"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        let explicit_device_id = host
-            .get("deviceId")
-            .or_else(|| host.get("networkDeviceId"))
-            .and_then(Value::as_str)
-            .and_then(|s| Uuid::parse_str(s.trim()).ok());
-        let discovered_name = host
-            .get("sysName")
-            .or_else(|| host.get("discoveredName"))
-            .or_else(|| host.get("name"))
-            .and_then(Value::as_str)
-            .unwrap_or(&ip)
-            .trim()
-            .to_string();
-        let mac_raw = host.get("macAddress").and_then(Value::as_str);
-        let mac_norm = mac_raw.and_then(|m| normalize_mac_address(m).ok());
-        let vendor = host
-            .get("vendor")
-            .and_then(Value::as_str)
-            .map(ToString::to_string);
-        let host_probe_id = host
-            .get("probeId")
-            .and_then(Value::as_str)
-            .and_then(|s| Uuid::parse_str(s.trim()).ok())
-            .or(default_probe_id);
-
-        let device_id_opt = if source == "devices" {
-            explicit_device_id
-        } else if ip.is_empty() {
-            devices_failed += 1;
-            result_items.push(json!({
-                "key": discovered_name,
-                "status": "Failed",
-                "error": "Host has no IP address or hostname.",
-            }));
-            continue;
-        } else if let Some(&existing_id) = device_by_host.get(&ip.to_ascii_lowercase()) {
-            devices_skipped += 1;
-            Some(existing_id)
-        } else {
-            let candidate = NamingCandidate {
-                key: ip.clone(),
-                current_name: String::new(),
-                discovered_name: discovered_name.clone(),
-                hostname: ip.clone(),
-                ip_address: ip.clone(),
-                mac_address: mac_norm.clone(),
-                vendor: vendor.clone(),
-                site_id: default_site_id,
-                ..NamingCandidate::default()
-            };
-            let evaluated =
-                evaluate_naming_rules_for_candidate(&naming_rules, &candidate, &taken_names);
-            let final_name = evaluated
-                .proposed_name
-                .filter(|_| evaluated.outcome == "Named")
-                .unwrap_or_else(|| {
-                    if !discovered_name.is_empty() {
-                        discovered_name.clone()
-                    } else {
-                        ip.clone()
-                    }
-                });
-            let name_trimmed: String = final_name
-                .chars()
-                .take(MAX_NETWORK_DEVICE_NAME_LEN)
-                .collect();
-            let new_dev_id = Uuid::new_v4();
-            let slug = format!(
-                "{}-{}",
-                slugify_short(&name_trimmed),
-                &new_dev_id.to_string()[..8]
-            );
-            match sqlx::query(
-                r#"INSERT INTO "NetworkDevice" (
-                       "_id", "projectId", "name", "slug", "hostname",
-                       "probeId", "siteId", "macAddress", "vendor",
-                       "sysName", "discoveredName", "ruleAssignedName",
-                       "pollingIntervalInMinutes", "isPollingEnabled", "nextPollAt",
-                       "version", "createdByActorType", "createdAt", "updatedAt"
-                   ) VALUES (
-                       $1, $2, $3, $4, $5,
-                       $6, $7, $8, $9,
-                       $10, $10, $11,
-                       $12, TRUE, NOW(),
-                       1, 'System', NOW(), NOW()
-                   )"#,
-            )
-            .bind(new_dev_id)
-            .bind(project_id)
-            .bind(&name_trimmed)
-            .bind(&slug)
-            .bind(&ip)
-            .bind(host_probe_id)
-            .bind(default_site_id)
-            .bind(&mac_norm)
-            .bind(&vendor)
-            .bind(&discovered_name)
-            .bind((evaluated.outcome == "Named").then_some(name_trimmed.as_str()))
-            .bind(polling_interval)
-            .execute(pool)
-            .await
-            {
-                Ok(_) => {
-                    taken_names.insert(name_trimmed.to_ascii_lowercase());
-                    device_by_host.insert(ip.to_ascii_lowercase(), new_dev_id);
-                    devices_created += 1;
-                    Some(new_dev_id)
-                }
-                Err(err) => {
-                    devices_failed += 1;
-                    result_items.push(json!({
-                        "key": ip,
-                        "status": "Failed",
-                        "error": format!("Could not create network device: {err}"),
-                    }));
-                    None
-                }
-            }
-        };
-
-        let mut created_monitor_id: Option<Uuid> = None;
-        // A device the template has given a monitor already - by this import before its worker
-        // stopped, or otherwise - keeps it: an import picked up again makes nothing twice.
-        let existing_monitor: Option<Uuid> = match (device_id_opt, template_id) {
-            (Some(did), Some(tid)) if template_meta.is_some() => sqlx::query_scalar(
-                r#"SELECT "_id" FROM "Monitor"
-                   WHERE "projectId" = $1 AND "monitorTemplateId" = $2 AND "deletedAt" IS NULL
-                     AND ("autoProvisionedNetworkDeviceId" = $3 OR "networkDeviceId" = $3)
-                   LIMIT 1"#,
-            )
-            .bind(project_id)
-            .bind(tid)
-            .bind(did)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?,
-            _ => None,
-        };
-        if existing_monitor.is_some() {
-            created_monitor_id = existing_monitor;
-        } else if let (Some(did), Some(tpl)) = (device_id_opt, template_meta.as_ref()) {
-            let tpl_name: String = tpl.try_get("templateName").unwrap_or_default();
-            let tpl_type: String = tpl
-                .try_get("monitorType")
-                .unwrap_or_else(|_| "Network Device".to_string());
-            let tpl_steps: Option<Value> = tpl.try_get("monitorSteps").ok().flatten();
-            let tpl_interval: String = tpl
-                .try_get::<Option<String>, _>("monitoringInterval")
-                .ok()
-                .flatten()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| "*/5 * * * *".to_string());
-            let tpl_min_agreement: Option<i32> =
-                tpl.try_get("minimumProbeAgreement").ok().flatten();
-            let dev_name_for_mon = if !discovered_name.is_empty() {
-                discovered_name.as_str()
-            } else {
-                ip.as_str()
-            };
-            let mon_name = format_policy_monitor_name(dev_name_for_mon, &tpl_name, "");
-            let steps = customize_steps_for_device(tpl_steps.as_ref(), &tpl_type, &ip);
-            match create_device_monitor_row(
-                pool,
-                CreateDeviceMonitorParams {
-                    project_id,
-                    device_id: did,
-                    probe_id: host_probe_id,
-                    name: &mon_name,
-                    monitor_type: &tpl_type,
-                    monitor_steps: steps.as_ref(),
-                    monitoring_interval: &tpl_interval,
-                    minimum_probe_agreement: tpl_min_agreement,
-                    default_status_id,
-                    template_id,
-                    policy_id: None,
-                },
-            )
-            .await
-            {
-                Ok(mid) => {
-                    monitors_created += 1;
-                    created_monitor_id = Some(mid);
-                }
-                Err(_) => {
-                    monitors_failed += 1;
-                }
-            }
-        }
-
-        if let Some(did) = device_id_opt {
-            result_items.push(json!({
-                "key": if !ip.is_empty() { ip } else { did.to_string() },
-                "networkDeviceId": did.to_string(),
-                "monitorId": created_monitor_id.map(|u| u.to_string()),
-                "status": "Imported",
-            }));
-        }
-    }
-
-    let final_status = if devices_failed > 0 && devices_created == 0 && monitors_created == 0 {
-        "Failed"
-    } else {
-        "Completed"
-    };
-    let progress_json = json!({
-        "total": total,
-        "processed": processed,
-        "devicesCreated": devices_created,
-        "devicesSkipped": devices_skipped,
-        "devicesFailed": devices_failed,
-        "monitorsCreated": monitors_created,
-        "monitorsFailed": monitors_failed,
-    });
-    let results_json = json!({
-        "items": result_items,
-        "devicesCreated": devices_created,
-        "devicesSkipped": devices_skipped,
-        "devicesFailed": devices_failed,
-        "monitorsCreated": monitors_created,
-        "monitorsFailed": monitors_failed,
-    });
-
-    sqlx::query(
-        r#"UPDATE "NetworkDeviceDiscoveryImport"
-           SET "status" = $2,
-               "results" = $3,
-               "progress" = $4,
-               "completedAt" = NOW(),
-               "updatedAt" = NOW()
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(import_id)
-    .bind(final_status)
-    .bind(&results_json)
-    .bind(&progress_json)
-    .execute(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-
-    load_discovery_import_view(pool, import_id)
-        .await?
-        .ok_or_else(|| DbError::NotFound("Discovery import not found.".to_string()))
-}
-
-/// Loads a `DiscoveryImportView` JSON object matching `Packages/Common/Types/NetworkDevice/DiscoveryImport.ts`.
-pub async fn load_discovery_import_view(
-    pool: &PgPool,
-    import_id: Uuid,
-) -> Result<Option<Value>, DbError> {
-    let row = sqlx::query(
-        r#"SELECT "_id", "projectId", "networkDeviceDiscoveryScanId", "status",
-                  "settings", "results", "progress", "monitorTemplateName", "error",
-                  "stopRequestedAt", "resumeCount", "retryOfImportId",
-                  "createdAt", "startedAt", "completedAt"
-           FROM "NetworkDeviceDiscoveryImport"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(import_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-
-    Ok(row.map(|r| discovery_import_row_to_view(&r)))
-}
-
-/// Serializes one `NetworkDeviceDiscoveryImport` PG row into the exact TypeScript `DiscoveryImportView` JSON.
-pub fn discovery_import_row_to_view(row: &sqlx::postgres::PgRow) -> Value {
-    let id: Uuid = row.try_get("_id").unwrap_or_else(|_| Uuid::nil());
-    let project_id: Uuid = row.try_get("projectId").unwrap_or_else(|_| Uuid::nil());
-    let scan_id: Option<Uuid> = row.try_get("networkDeviceDiscoveryScanId").ok().flatten();
-    let status: String = row.try_get("status").unwrap_or_default();
-    let settings: Value = row.try_get("settings").unwrap_or_else(|_| json!({}));
-    let results: Value = row.try_get("results").unwrap_or_else(|_| json!({}));
-    let progress: Value = row.try_get("progress").unwrap_or_else(|_| json!({}));
-    let template_name: Option<String> = row.try_get("monitorTemplateName").ok().flatten();
-    let error: Option<String> = row.try_get("error").ok().flatten();
-    let stop_requested: Option<DateTime<Utc>> = row.try_get("stopRequestedAt").ok().flatten();
-    let resume_count: i32 = row.try_get("resumeCount").unwrap_or(0);
-    let retry_of: Option<Uuid> = row.try_get("retryOfImportId").ok().flatten();
-    let created_at: Option<DateTime<Utc>> = row.try_get("createdAt").ok().flatten();
-    let started_at: Option<DateTime<Utc>> = row.try_get("startedAt").ok().flatten();
-    let completed_at: Option<DateTime<Utc>> = row.try_get("completedAt").ok().flatten();
-
-    let imported_count = progress
-        .get("devicesCreated")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-
-    json!({
-        "id": id.to_string(),
-        "projectId": project_id.to_string(),
-        "scanId": scan_id.map(|u| u.to_string()),
-        "networkDeviceDiscoveryScanId": scan_id.map(|u| u.to_string()),
-        "status": status,
-        "settings": settings,
-        "results": results,
-        "progress": progress,
-        "importedCount": imported_count,
-        "monitorTemplateName": template_name,
-        "error": error,
-        "isStopRequested": stop_requested.is_some(),
-        "resumeCount": resume_count,
-        "retryOfImportId": retry_of.map(|u| u.to_string()),
-        "createdAt": created_at.map(|d| d.to_rfc3339()),
-        "createdAtMs": created_at.map(|d| d.timestamp_millis()).unwrap_or(0),
-        "startedAt": started_at.map(|d| d.to_rfc3339()),
-        "completedAt": completed_at.map(|d| d.to_rfc3339()),
-    })
 }
 
 // ============================================================================
@@ -2735,6 +1557,84 @@ struct NetworkDeviceUpdateCarry {
     project_id: Uuid,
     old_site_id: Option<Uuid>,
     new_site_id: Option<Uuid>,
+    /// Whether the write changes what the site rules look at, and none of where the device is.
+    reapplies_site_rules: bool,
+    /// Whether it changes what the manufacturer is worked out of.
+    changes_manufacturer: bool,
+    /// Whether it changes what alert policies cover a device by.
+    changes_policies: bool,
+}
+
+/// What alert policies cover a device by (`isAlertPolicyRelevantWrite`).
+const ALERT_POLICY_COLUMNS: [&str; 9] = [
+    "siteId",
+    "site",
+    "networkDeviceRoleId",
+    "networkDeviceRole",
+    "labels",
+    "isArchived",
+    "monitoringMethod",
+    "probeId",
+    "probe",
+];
+
+/// The devices one write reconciles with the policies at once; more are left to the sweep
+/// (`MAX_INLINE_RECONCILE_DEVICES`).
+const MAX_INLINE_RECONCILE_DEVICES: usize = 5;
+
+/// What the site assignment rules look at of a device (`SITE_RULE_IDENTITY_COLUMNS`).
+const SITE_RULE_COLUMNS: [&str; 4] = ["hostname", "name", "sysName", "dnsName"];
+
+/// Puts the device where the site rules put it. A failure is logged: the device is written.
+async fn assign_site_by_rules(service: &PgService, pool: &PgPool, device_id: Uuid) {
+    if let Err(err) = assign_site(service, pool, device_id).await {
+        tracing::error!("The site rules could not be applied to network device {device_id}: {err}");
+    }
+}
+
+/// What a create says of the name discovery or a rule gave the device
+/// (`recordDiscoveredNameOnCreate`): a rule's name is kept as one only while it is the
+/// device's, and the discovered name is the device's unless a rule named it.
+fn record_discovered_name(data: &mut PgRow) -> Result<(), DbError> {
+    let text = |data: &PgRow, column: &str| {
+        data.get(column)
+            .and_then(Value::as_str)
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+    };
+    let source = match data.get("discoveredNameSource") {
+        None | Some(Value::Null) => None,
+        Some(_) => match text(data, "discoveredNameSource") {
+            None => None,
+            Some(source) => Some(DeviceNameSource::read(Some(&source)).ok_or_else(|| {
+                DbError::BadData(
+                    "Discovered Name Source must be one of: system-name, netbios-name, dns-name, address."
+                        .to_string(),
+                )
+            })?),
+        },
+    };
+    let name = text(data, "name");
+    let is_named_by_rule = name.is_some() && text(data, "ruleAssignedName") == name;
+    let discovered_name = if is_named_by_rule {
+        text(data, "discoveredName")
+    } else {
+        name
+    };
+    if !is_named_by_rule {
+        data.remove("ruleAssignedName");
+    }
+    match (source, discovered_name) {
+        (Some(source), Some(discovered_name)) => {
+            data.insert("discoveredNameSource".to_string(), json!(source.as_str()));
+            data.insert("discoveredName".to_string(), json!(discovered_name));
+        }
+        _ => {
+            data.remove("discoveredNameSource");
+            data.remove("discoveredName");
+        }
+    }
+    Ok(())
 }
 
 struct NetworkDeviceDeleteCarry {
@@ -2759,6 +1659,11 @@ impl ModelHooks for NetworkDeviceHooks {
             create_by.data.insert("macAddress".to_string(), json!(norm));
         }
         enforce_device_oid_limits(&create_by.data)?;
+        record_discovered_name(&mut create_by.data)?;
+        let manufacturer = ManufacturerInputs::of_row(&create_by.data).manufacturer();
+        create_by
+            .data
+            .insert("manufacturer".to_string(), json!(manufacturer));
 
         let is_monitor_backed = create_by
             .data
@@ -2814,12 +1719,16 @@ impl ModelHooks for NetworkDeviceHooks {
             return Ok(created_row);
         };
         if let Some(project_id) = json_uuid_field(&created_row, "projectId") {
-            PolicyEngine::new(ctx.service, pool, &self.plans)
-                .sync_project(project_id)
-                .await;
+            // Its site first: the alert policies of the site are the device's.
+            let device_id = json_uuid_field(&created_row, "_id");
             if let Some(site_id) = json_uuid_field(&created_row, "siteId") {
                 request_network_site_rollup(pool, project_id, site_id).await;
+            } else if let Some(device_id) = device_id {
+                assign_site_by_rules(ctx.service, pool, device_id).await;
             }
+            PolicyEngine::new(ctx.service, pool, &self.plans)
+                .sync_devices(project_id, device_id.as_slice())
+                .await;
         }
         Ok(created_row)
     }
@@ -2848,7 +1757,8 @@ impl ModelHooks for NetworkDeviceHooks {
             return Ok(OnUpdate::new(update_by));
         };
         let cur = sqlx::query(
-            r#"SELECT "projectId", "siteId", COALESCE("monitoringMethod", 'Probe') AS "monitoringMethod"
+            r#"SELECT "projectId", "siteId", COALESCE("monitoringMethod", 'Probe') AS "monitoringMethod",
+                      "hostname", "name", "sysName", "dnsName"
                FROM "NetworkDevice"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
@@ -2910,11 +1820,27 @@ impl ModelHooks for NetworkDeviceHooks {
                 .insert("nextPollAt".to_string(), json!(Utc::now().to_rfc3339()));
         }
 
-        let new_site_id = if update_by.data.contains_key("siteId") {
+        let moves = update_by.data.contains_key("siteId");
+        let new_site_id = if moves {
             json_uuid_field(&update_by.data, "siteId")
         } else {
             old_site_id
         };
+        let identity = |value: Option<&str>| value.unwrap_or_default().trim().to_lowercase();
+        let reapplies_site_rules = !moves
+            && SITE_RULE_COLUMNS.iter().any(|column| {
+                update_by.data.get(*column).is_some_and(|value| {
+                    let stored: Option<&str> = cur_row.try_get(*column).ok().flatten();
+                    old_site_id.is_none() || identity(value.as_str()) != identity(stored)
+                })
+            });
+        let writes = |columns: &[&str]| {
+            columns
+                .iter()
+                .any(|column| update_by.data.contains_key(*column))
+        };
+        let changes_manufacturer = writes(&MANUFACTURER_INPUTS);
+        let changes_policies = writes(&ALERT_POLICY_COLUMNS);
 
         Ok(OnUpdate::with_carry_forward(
             update_by,
@@ -2922,6 +1848,9 @@ impl ModelHooks for NetworkDeviceHooks {
                 project_id,
                 old_site_id,
                 new_site_id,
+                reapplies_site_rules,
+                changes_manufacturer,
+                changes_policies,
             }),
         ))
     }
@@ -2930,7 +1859,7 @@ impl ModelHooks for NetworkDeviceHooks {
         &self,
         ctx: HookContext<'_>,
         on_update: &mut OnUpdate,
-        _updated_ids: &[Uuid],
+        updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
         let Some(carry) = on_update.carry_forward.take::<NetworkDeviceUpdateCarry>() else {
             return Ok(());
@@ -2938,9 +1867,23 @@ impl ModelHooks for NetworkDeviceHooks {
         let Some(pool) = ctx.service.primary_pool() else {
             return Ok(());
         };
-        PolicyEngine::new(ctx.service, pool, &self.plans)
-            .sync_project(carry.project_id)
-            .await;
+        if carry.reapplies_site_rules {
+            for device_id in updated_ids {
+                assign_site_by_rules(ctx.service, pool, *device_id).await;
+            }
+        }
+        if carry.changes_manufacturer {
+            if let Err(err) = refresh_manufacturer(pool, updated_ids).await {
+                tracing::error!(
+                    "The updated network devices' makers were not worked out again: {err}"
+                );
+            }
+        }
+        if carry.changes_policies && updated_ids.len() <= MAX_INLINE_RECONCILE_DEVICES {
+            PolicyEngine::new(ctx.service, pool, &self.plans)
+                .sync_devices(carry.project_id, updated_ids)
+                .await;
+        }
         if let Some(old_s) = carry.old_site_id {
             request_network_site_rollup(pool, carry.project_id, old_s).await;
         }
@@ -3213,73 +2156,5 @@ mod tests {
         assert_eq!(ranked["appliances"][0]["isLikely"], true);
         assert_eq!(ranked["appliances"][0]["likenessReason"], "name");
         assert_eq!(ranked["appliances"][1]["isLikely"], false);
-    }
-
-    #[test]
-    fn host_cloud_matching_covers_aws_gcp_azure() {
-        let aws_host = HostCloudCandidate {
-            id: "h1".into(),
-            name: "web-1".into(),
-            host_identifier: "web-1".into(),
-            host_id: "i-0123456789abcdef0".into(),
-            cloud_provider: "aws".into(),
-            cloud_account_id: "123456789012".into(),
-            cloud_region: "us-east-1".into(),
-            kubernetes_cluster_id: None,
-            is_archived: false,
-        };
-        let aws_cr = CloudMachineCandidate {
-            id: "c1".into(),
-            name: "web-1-ec2".into(),
-            cloud_provider: "AWS".into(),
-            cloud_account_id: "123456789012".into(),
-            cloud_region: "us-east-1".into(),
-            cloud_resource_type: "aws_ec2_instance".into(),
-            provider_resource_id: "arn:aws:ec2:us-east-1:123456789012:instance/i-0123456789abcdef0"
-                .into(),
-            telemetry_attributes: None,
-            cloud_properties: None,
-        };
-        assert!(host_matches_cloud_resource(&aws_host, &aws_cr));
-
-        let azure_host = HostCloudCandidate {
-            cloud_provider: "azure".into(),
-            cloud_account_id: "sub-1".into(),
-            cloud_region: "East US".into(),
-            host_id: "VM-UUID-1".into(),
-            ..aws_host
-        };
-        let azure_cr = CloudMachineCandidate {
-            id: "c2".into(),
-            name: "vm-1".into(),
-            cloud_provider: "Azure".into(),
-            cloud_account_id: "sub-1".into(),
-            cloud_region: "eastus".into(),
-            cloud_resource_type: "Microsoft.Compute/virtualMachines".into(),
-            provider_resource_id: "/subscriptions/sub-1/vm".into(),
-            telemetry_attributes: None,
-            cloud_properties: Some(json!({ "vmId": "vm-uuid-1" })),
-        };
-        assert!(host_matches_cloud_resource(&azure_host, &azure_cr));
-    }
-
-    #[test]
-    fn naming_preview_redaction_strips_rule_metadata_when_unpermitted() {
-        let items = vec![json!({
-            "key": "k1",
-            "discoveredName": "sw-01",
-            "outcome": "renamed",
-            "name": "nyc-sw-01",
-            "ruleId": "r1",
-            "ruleName": "Secret Rule",
-        })];
-        let redacted = redact_naming_preview_items(items.clone(), false);
-        assert!(redacted[0].get("ruleId").is_none());
-        assert!(redacted[0].get("ruleName").is_none());
-        assert_eq!(redacted[0]["name"], "nyc-sw-01");
-
-        let unredacted = redact_naming_preview_items(items, true);
-        assert_eq!(unredacted[0]["ruleId"], "r1");
-        assert_eq!(unredacted[0]["ruleName"], "Secret Rule");
     }
 }
