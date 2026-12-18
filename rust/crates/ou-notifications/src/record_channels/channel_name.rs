@@ -68,6 +68,20 @@ impl ChannelNameParts {
             after_prefix: name,
         }
     }
+
+    /// `forTest`: the channel a rule's test opens, named as the rule names a record's with a few
+    /// random letters for the record: `prod-abcde`, or `test-abcde` for a rule without a prefix.
+    pub(crate) fn for_test(random_text: &str) -> Self {
+        let random = to_record_part(random_text);
+        Self {
+            after_prefix: random_text.to_string(),
+            own_name: if random.is_empty() {
+                "test".to_string()
+            } else {
+                format!("test-{random}")
+            },
+        }
+    }
 }
 
 /// What a record is called in a channel name made from its kind (`RECORD_WORDS`).
@@ -281,6 +295,18 @@ mod tests {
         assert_eq!(
             channel_name(In::Slack, "", &named(Kind::OnCallDutyPolicy, "!!!"), 1),
             "on-call-policy"
+        );
+    }
+
+    #[test]
+    fn a_rule_s_test_opens_a_channel_named_as_its_records_are() {
+        let parts = ChannelNameParts::for_test("AbCdE");
+        assert_eq!(channel_name(In::Slack, "", &parts, 1), "test-abcde");
+        assert_eq!(channel_name(In::Slack, "prod-", &parts, 1), "prod-abcde");
+        assert_eq!(channel_name(In::Slack, "", &parts, 2), "test-abcde-2");
+        assert_eq!(
+            channel_name(In::Slack, "", &ChannelNameParts::for_test("!!"), 1),
+            "test"
         );
     }
 

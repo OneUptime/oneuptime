@@ -12,10 +12,10 @@
 //! on until Data Observability is off too, as the stores it finds are the databases and buckets
 //! Data Observability suggests and watches.
 
+use super::ai::owner_notice::{self, NoticeOutcome};
 use super::discovery::discover_project;
 use super::evaluator::evaluate_project;
 use super::grouper::Grouper;
-use super::integrations::send_held_notice;
 use super::jobs::{
     queue_discovery, queue_evaluation, HeldOwnerNotice, DISCOVER_PROJECT_JOB, EVALUATE_PROJECT_JOB,
     GROUP_ISSUES_JOB, NOTIFY_OWNERS_JOB,
@@ -217,13 +217,24 @@ impl DomainJobExecutor for DataSecurityExecutor {
                 let Some(notice) = HeldOwnerNotice::read(payload) else {
                     return Ok(done(0, "The job holds no notice".into()));
                 };
-                let sent = send_held_notice(&self.deps, &notice)
+                let store = notice.data_store_id;
+                let outcome = owner_notice::send(&self.deps, &notice, Utc::now())
                     .await
                     .map_err(|error| failed(error.to_string()))?;
-                Ok(done(
-                    sent,
-                    format!("Emailed {sent} owners of store {}", notice.data_store_id),
-                ))
+                Ok(match outcome {
+                    NoticeOutcome::Sent { emailed } => done(
+                        emailed,
+                        format!("Emailed {emailed} owners of store {store}"),
+                    ),
+                    NoticeOutcome::Waiting => done(
+                        0,
+                        format!("The owners' email of store {store} waits for OneUptime AI's work"),
+                    ),
+                    NoticeOutcome::Nothing => done(
+                        0,
+                        format!("The owners' email of store {store} has nothing to send"),
+                    ),
+                })
             }
             other => Err(failed(format!("{other} is no job of Data Security's"))),
         }

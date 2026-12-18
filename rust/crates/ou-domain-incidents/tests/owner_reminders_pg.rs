@@ -582,8 +582,7 @@ async fn an_incident_reminder_tells_its_owner_writes_its_card_and_posts_it_as_th
         Some(vec![WorkspaceUpdateKind::Reminders])
     );
     assert_eq!(&posted[0].markdown, card);
-    // With Join call, Add Note and View Incident under it: Add Note in Slack only, whose press
-    // opens the note dialog.
+    // With Join call, Add Note and View Incident under it, in Slack and in Microsoft Teams.
     let both = vec![WorkspaceType::Slack, WorkspaceType::MicrosoftTeams];
     assert_eq!(
         posted[0].blocks,
@@ -602,7 +601,7 @@ async fn an_incident_reminder_tells_its_owner_writes_its_card_and_posts_it_as_th
                 action_id: "AddIncidentNote".to_string(),
                 value: incident.to_string(),
                 is_primary: false,
-                workspaces: vec![WorkspaceType::Slack],
+                workspaces: both.clone(),
             },
             WorkspaceButton {
                 title: "🔗 View Incident".to_string(),

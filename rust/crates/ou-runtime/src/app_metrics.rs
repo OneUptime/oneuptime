@@ -696,6 +696,239 @@ pub mod http {
     }
 }
 
+/// The jobs OneUptime queues and runs in the background, as AppMetrics.ts defines them.
+/// `messaging.destination.name` is the queue and `messaging.operation.name` the job;
+/// `messaging.system` is `bullmq`, Node's name for its job queue.
+pub mod worker {
+    use std::collections::BTreeMap;
+    use std::sync::{Once, OnceLock};
+
+    use parking_lot::Mutex;
+
+    use super::{
+        attributes_of, counter, gauge, histogram, up_down_counter, Attributes, Metric,
+        WORKER_JOB_DURATION_BUCKETS_IN_MS,
+    };
+
+    /// `messaging.system`, as Node named its job queue.
+    pub const SYSTEM: &str = "bullmq";
+
+    const JOB: &[&str] = &[
+        "messaging.system",
+        "messaging.destination.name",
+        "messaging.operation.name",
+    ];
+    const RUN: &[&str] = &[
+        "messaging.system",
+        "messaging.destination.name",
+        "messaging.operation.name",
+        "outcome",
+    ];
+    const QUEUE: &[&str] = &["messaging.system", "messaging.destination.name"];
+
+    pub static JOB_COUNT: Metric = counter(
+        "worker.job.count",
+        "1",
+        RUN,
+        "Number of background worker jobs processed, partitioned by queue, job name and outcome.",
+    );
+    pub static JOB_DURATION: Metric = histogram(
+        "worker.job.duration",
+        "ms",
+        RUN,
+        WORKER_JOB_DURATION_BUCKETS_IN_MS,
+        "Duration of background worker job execution.",
+    );
+    pub static JOB_ACTIVE: Metric = up_down_counter(
+        "worker.job.active",
+        "1",
+        JOB,
+        "Number of worker jobs currently executing.",
+    );
+    pub static JOB_WAIT_DURATION: Metric = histogram(
+        "worker.job.wait.duration",
+        "ms",
+        JOB,
+        WORKER_JOB_DURATION_BUCKETS_IN_MS,
+        "Queue wait time from a BullMQ job becoming eligible until a worker starts executing it.",
+    );
+    pub static JOB_RETRY_COUNT: Metric = counter(
+        "worker.job.retry.count",
+        "1",
+        JOB,
+        "Number of BullMQ job retries started (attemptsMade > 0), partitioned by queue and job name.",
+    );
+    pub static JOB_STALLED_COUNT: Metric = counter(
+        "worker.job.stalled.count",
+        "1",
+        QUEUE,
+        "Number of BullMQ jobs detected as stalled (lock expired before completion), partitioned by queue.",
+    );
+    pub static ERROR_COUNT: Metric = counter(
+        "worker.error.count",
+        "1",
+        QUEUE,
+        "Number of BullMQ worker-level errors (connection or fetch-loop failures), partitioned by queue.",
+    );
+    pub static ENQUEUE_COUNT: Metric = counter(
+        "queue.enqueue.count",
+        "1",
+        &["messaging.system", "messaging.destination.name", "outcome"],
+        "Number of jobs added to BullMQ queues, partitioned by destination queue and outcome.",
+    );
+    pub static QUEUE_SIZE: Metric = gauge(
+        "queue.size",
+        "1",
+        &["messaging.system", "messaging.destination.name", "state"],
+        "Number of BullMQ jobs in each queue, partitioned by job state.",
+    );
+
+    /// Every background-job metric the Monitor OneUptime page lists, in its order.
+    pub static ALL: [&Metric; 9] = [
+        &JOB_COUNT,
+        &JOB_DURATION,
+        &JOB_ACTIVE,
+        &JOB_WAIT_DURATION,
+        &JOB_RETRY_COUNT,
+        &JOB_STALLED_COUNT,
+        &ERROR_COUNT,
+        &ENQUEUE_COUNT,
+        &QUEUE_SIZE,
+    ];
+
+    /// Those this release does not record: the jobs queued.
+    pub static NOT_RECORDED: [&Metric; 1] = [&ENQUEUE_COUNT];
+
+    /// How many jobs a queue holds now, by the `state` of `queue.size`, as Node's
+    /// `readQueueStats` counted a BullMQ queue's.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct QueueSizes {
+        /// Ready to run, waiting for a worker (`waiting`, BullMQ's prioritized jobs among them).
+        pub waiting: u64,
+        /// Running now (`active`).
+        pub active: u64,
+        /// Waiting for their time, such as a retry after its backoff (`delayed`).
+        pub delayed: u64,
+        /// A scheduled job's next run, queued ahead of its time (`scheduled`).
+        pub scheduled: u64,
+        /// Failed for good, kept as long as the queue keeps a failed job (`failed`).
+        pub failed: u64,
+    }
+
+    impl QueueSizes {
+        /// Each state's count, by its name in `queue.size`, in Node's order.
+        pub fn by_state(&self) -> [(&'static str, u64); 5] {
+            [
+                ("waiting", self.waiting),
+                ("active", self.active),
+                ("delayed", self.delayed),
+                ("scheduled", self.scheduled),
+                ("failed", self.failed),
+            ]
+        }
+
+        /// Adds `other`'s counts to these.
+        pub fn add(&mut self, other: &QueueSizes) {
+            self.waiting += other.waiting;
+            self.active += other.active;
+            self.delayed += other.delayed;
+            self.scheduled += other.scheduled;
+            self.failed += other.failed;
+        }
+    }
+
+    /// Each queue's sizes as read last, by the queue's name.
+    fn queue_sizes() -> &'static Mutex<BTreeMap<String, QueueSizes>> {
+        static SIZES: OnceLock<Mutex<BTreeMap<String, QueueSizes>>> = OnceLock::new();
+        SIZES.get_or_init(Mutex::default)
+    }
+
+    /// Keeps `sizes`, by queue, as what `queue.size` reports until the next reading. A queue
+    /// left out is reported as nothing, as Node observed nothing of a queue it could not read.
+    pub fn set_queue_sizes(sizes: BTreeMap<String, QueueSizes>) {
+        static OBSERVED: Once = Once::new();
+        OBSERVED.call_once(|| QUEUE_SIZE.observe(observed_queue_sizes));
+        *queue_sizes().lock() = sizes;
+    }
+
+    /// What `queue.size` reads: each queue's count in each state.
+    fn observed_queue_sizes() -> Vec<(f64, Attributes)> {
+        queue_sizes()
+            .lock()
+            .iter()
+            .flat_map(|(queue, sizes)| {
+                sizes.by_state().map(|(state, count)| {
+                    let attributes = attributes_of(&[
+                        ("messaging.system", SYSTEM),
+                        ("messaging.destination.name", queue.as_str()),
+                        ("state", state),
+                    ]);
+                    (count as f64, attributes)
+                })
+            })
+            .collect()
+    }
+
+    /// How a job's run ended (`outcome`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Outcome {
+        /// It ran to its end.
+        Success,
+        /// It failed.
+        Failure,
+        /// It failed for its time limit.
+        Timeout,
+        /// It went back to its queue, to run later.
+        Delayed,
+    }
+
+    impl Outcome {
+        /// The outcome's name, as the metrics say it.
+        pub fn as_str(self) -> &'static str {
+            match self {
+                Self::Success => "success",
+                Self::Failure => "failure",
+                Self::Timeout => "timeout",
+                Self::Delayed => "delayed",
+            }
+        }
+    }
+
+    /// Whether `text` is a UUID, in either case.
+    fn is_uuid(text: &str) -> bool {
+        text.len() == 36
+            && text.char_indices().all(|(at, c)| match at {
+                8 | 13 | 18 | 23 => c == '-',
+                _ => c.is_ascii_hexdigit(),
+            })
+    }
+
+    /// A job's name as the metrics say it (`getMetricJobName` in QueueWorker.ts), so the names
+    /// stay a few: a job named by a workflow run's id is `ExecuteWorkflow` on the `Workflow`
+    /// queue, and one that resumes a run `ResumeWorkflow`; on another queue, `dynamic`.
+    pub fn job_name(queue: &str, raw: &str) -> String {
+        let name = if raw.is_empty() { "unknown" } else { raw };
+        let split = name
+            .len()
+            .checked_sub("-resume".len())
+            .and_then(|at| Some((name.get(..at)?, name.get(at..)?)));
+        let (id, resumes) = match split {
+            Some((id, suffix)) if suffix.eq_ignore_ascii_case("-resume") && is_uuid(id) => {
+                (id, true)
+            }
+            _ => (name, false),
+        };
+        if !is_uuid(id) {
+            return name.to_string();
+        }
+        match (queue == "Workflow", resumes) {
+            (true, true) => "ResumeWorkflow".to_string(),
+            (true, false) => "ExecuteWorkflow".to_string(),
+            (false, _) => "dynamic".to_string(),
+        }
+    }
+}
+
 /// The jobs OneUptime runs on a schedule, as AppMetrics.ts defines them. `cron.job` is the
 /// job's name, and `cron.runner` what started the run, by Node's names: `bullmq` for a run the
 /// workers take from the job queue, `node_cron` for one a server starts on its own timer.
@@ -792,6 +1025,145 @@ pub mod cron {
     pub fn record_skipped_for_held_lock(job: &str) {
         SKIPPED_COUNT.add(1.0, &[("cron.job", job), ("reason", HELD_BY_ANOTHER_RUN)]);
         record_run(job, Runner::Queue, Outcome::Skipped, Duration::ZERO);
+    }
+}
+
+/// The answers to the status checks, the lines OneUptime logs and the errors it meets, as
+/// StatusAPI.ts, Logger.ts, Telemetry.ts and LogExportQueue.ts define them.
+pub mod health {
+    use tracing::Level;
+
+    use super::{counter, gauge, Metric};
+
+    pub static CHECK_SUCCESS: Metric = counter(
+        "status.check.success",
+        "1",
+        &[],
+        "Status check success counter",
+    );
+    pub static READY_SUCCESS: Metric = counter(
+        "status.ready.success",
+        "1",
+        &[],
+        "Ready check success counter",
+    );
+    pub static READY_FAILED: Metric = counter(
+        "status.ready.failed",
+        "1",
+        &[],
+        "Ready check failure counter",
+    );
+    pub static LIVE_SUCCESS: Metric = counter(
+        "status.live.success",
+        "1",
+        &[],
+        "Live check success counter",
+    );
+    pub static LIVE_FAILED: Metric =
+        counter("status.live.failed", "1", &[], "Live check failure counter");
+    pub static DEPENDENCY_CHECK_COUNT: Metric = counter(
+        "status.dependency.check.count",
+        "1",
+        &["dependency", "outcome"],
+        "Number of datastore dependency health checks handled (/status/database, /status/analytics-database, /status/global-cache), partitioned by dependency and outcome.",
+    );
+    pub static LOG_COUNT: Metric = counter(
+        "oneuptime.log.count",
+        "1",
+        &["severity"],
+        "Number of log records emitted by this service, partitioned by severity.",
+    );
+    pub static FAULT_COUNT: Metric = counter(
+        "oneuptime.fault.count",
+        "1",
+        &["error.class", "error.type"],
+        "Faults by fault domain and type, including the ones deliberately kept out of the Issues list.",
+    );
+    pub static LOG_PROCESSED: Metric = counter(
+        "otel.sdk.processor.log.processed",
+        "1",
+        &["error.type"],
+        "Number of log records processed by the OTLP log export queue, including queue-full drops and export failures.",
+    );
+    pub static LOG_QUEUE_SIZE: Metric = gauge(
+        "otel.sdk.processor.log.queue.size",
+        "1",
+        &[],
+        "Number of log records currently buffered in the OTLP log export queue.",
+    );
+    pub static LOG_QUEUE_CAPACITY: Metric = gauge(
+        "otel.sdk.processor.log.queue.capacity",
+        "1",
+        &[],
+        "Maximum number of log records the OTLP log export queue can buffer before dropping.",
+    );
+
+    /// Every metric of the page's health checks, logs and faults table, in its order.
+    pub static ALL: [&Metric; 11] = [
+        &CHECK_SUCCESS,
+        &READY_SUCCESS,
+        &READY_FAILED,
+        &LIVE_SUCCESS,
+        &LIVE_FAILED,
+        &DEPENDENCY_CHECK_COUNT,
+        &LOG_COUNT,
+        &FAULT_COUNT,
+        &LOG_PROCESSED,
+        &LOG_QUEUE_SIZE,
+        &LOG_QUEUE_CAPACITY,
+    ];
+
+    /// Those this release does not record: the errors it meets, by Node's fault domains, and
+    /// the log lines it sends over OTLP, which it does not send.
+    pub static NOT_RECORDED: [&Metric; 4] = [
+        &FAULT_COUNT,
+        &LOG_PROCESSED,
+        &LOG_QUEUE_SIZE,
+        &LOG_QUEUE_CAPACITY,
+    ];
+
+    /// A datastore `/status/...` checks (`dependency`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Dependency {
+        /// PostgreSQL, at `/status/database`.
+        Database,
+        /// ClickHouse, at `/status/analytics-database`.
+        AnalyticsDatabase,
+        /// Valkey, at `/status/global-cache`.
+        GlobalCache,
+    }
+
+    impl Dependency {
+        /// The dependency's name, as the metrics say it.
+        pub fn as_str(self) -> &'static str {
+            match self {
+                Self::Database => "database",
+                Self::AnalyticsDatabase => "analytics_database",
+                Self::GlobalCache => "global_cache",
+            }
+        }
+    }
+
+    /// Counts one answer to `dependency`'s check: a success when it answered.
+    pub fn record_dependency_check(dependency: Dependency, answered: bool) {
+        let outcome = if answered { "success" } else { "failure" };
+        DEPENDENCY_CHECK_COUNT.add(
+            1.0,
+            &[("dependency", dependency.as_str()), ("outcome", outcome)],
+        );
+    }
+
+    /// Counts one line logged at `level`, by its severity in lower case, as Node's logger
+    /// counted each record it emitted.
+    pub fn record_log_line(level: &Level) {
+        let severity = match level.as_str() {
+            "ERROR" => "error",
+            "WARN" => "warn",
+            "INFO" => "info",
+            "DEBUG" => "debug",
+            _ => "trace",
+        };
+        LOG_COUNT.add(1.0, &[("severity", severity)]);
     }
 }
 
@@ -1235,31 +1607,48 @@ mod tests {
     /// The rows of a table of the Monitor OneUptime page whose metrics' names start with
     /// `prefix`: name, type, unit and attributes.
     fn page_rows(prefix: &str) -> Vec<(String, String, String, Vec<String>)> {
-        let text = page_text("en");
-        let cell = |text: &str| text.trim().trim_matches('`').to_string();
         let row_start = format!("| `{prefix}");
-        text.lines()
+        page_text("en")
+            .lines()
             .filter(|line| line.starts_with(&row_start))
-            .map(|line| {
-                let cells: Vec<&str> = line.split('|').map(str::trim).collect();
-                let attributes = cells
-                    .get(4)
-                    .map(|given| {
-                        given
-                            .split(',')
-                            .map(cell)
-                            .filter(|name| !name.is_empty() && name != "—")
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                (
-                    cell(cells.get(1).copied().unwrap_or_default()),
-                    cell(cells.get(2).copied().unwrap_or_default()),
-                    cell(cells.get(3).copied().unwrap_or_default()),
-                    attributes,
-                )
-            })
+            .map(row_of)
             .collect()
+    }
+
+    /// The rows of the table under `heading` on the English page: name, type, unit and
+    /// attributes.
+    fn rows_under(heading: &str) -> Vec<(String, String, String, Vec<String>)> {
+        let text = page_text("en");
+        let at = text.find(&format!("\n{heading}\n")).unwrap_or_default();
+        text[at + 1..]
+            .lines()
+            .skip(1)
+            .take_while(|line| !line.starts_with('#'))
+            .filter(|line| line.starts_with("| `"))
+            .map(row_of)
+            .collect()
+    }
+
+    /// A metric's row of the page: name, type, unit and attributes.
+    fn row_of(line: &str) -> (String, String, String, Vec<String>) {
+        let cell = |text: &str| text.trim().trim_matches('`').to_string();
+        let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+        let attributes = cells
+            .get(4)
+            .map(|given| {
+                given
+                    .split(',')
+                    .map(cell)
+                    .filter(|name| !name.is_empty() && name != "—")
+                    .collect()
+            })
+            .unwrap_or_default();
+        (
+            cell(cells.get(1).copied().unwrap_or_default()),
+            cell(cells.get(2).copied().unwrap_or_default()),
+            cell(cells.get(3).copied().unwrap_or_default()),
+            attributes,
+        )
     }
 
     fn defined_rows(metrics: &[&'static Metric]) -> Vec<(String, String, String, Vec<String>)> {
@@ -1338,6 +1727,227 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn each_worker_metric_is_the_one_the_monitor_oneuptime_page_lists() {
+        let mut rows = page_rows("worker.");
+        rows.extend(page_rows("queue."));
+        assert_eq!(rows, defined_rows(&worker::ALL));
+        for metric in worker::ALL {
+            assert_eq!(
+                metric.kind == MetricKind::Histogram,
+                !metric.bounds.is_empty(),
+                "{}",
+                metric.name
+            );
+        }
+    }
+
+    #[test]
+    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_the_worker_metrics() {
+        for (language, note) in notes_before_each_table("| `worker.job.count`") {
+            for metric in worker::ALL {
+                let named = note.contains(&format!("`{}`", metric.name));
+                let left_out = worker::NOT_RECORDED
+                    .iter()
+                    .any(|not_recorded| not_recorded.name == metric.name);
+                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
+            }
+            // Nor does the backlog alert, which reads `queue.size`, say it is not recorded.
+            assert!(
+                !page_text(&language).contains("does not record `queue.size`"),
+                "{language}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_monitor_oneuptime_page_says_which_of_its_tables_this_release_records() {
+        let text = page_text("en");
+        let defined: BTreeSet<&str> = http::ALL
+            .iter()
+            .chain(worker::ALL.iter())
+            .chain(cron::ALL.iter())
+            .chain(health::ALL.iter())
+            .chain(probe::ALL.iter())
+            .map(|metric| metric.name)
+            .collect();
+        let note = text
+            .lines()
+            .find(|line| line.starts_with("This release records the tables of"))
+            .unwrap_or_default()
+            .to_lowercase();
+        let (recorded, not_recorded) = note
+            .split_once("it does not record the other tables yet")
+            .unwrap_or_default();
+        let metrics = text
+            .split("\n## The metrics\n")
+            .nth(1)
+            .and_then(|after| after.split("\n## ").next())
+            .unwrap_or_default();
+        let headings: Vec<&str> = metrics
+            .lines()
+            .filter(|line| line.starts_with("### "))
+            .collect();
+        assert!(headings.len() >= 12, "{headings:?}");
+        for heading in headings {
+            let table = heading.trim_start_matches("### ").to_lowercase();
+            let records_some = rows_under(heading)
+                .iter()
+                .any(|(name, ..)| defined.contains(name.as_str()));
+            let (says_so, other) = if records_some {
+                (recorded, not_recorded)
+            } else {
+                (not_recorded, recorded)
+            };
+            assert!(says_so.contains(&table), "{table}: {note}");
+            assert!(!other.contains(&table), "{table}: {note}");
+        }
+        // And in every language, word for word until it is translated.
+        for (language, _) in notes_before_each_table("| `http.server.request.count`") {
+            assert!(
+                page_text(&language).contains(
+                    text.lines()
+                        .find(|line| line.starts_with("This release records the tables of"))
+                        .unwrap_or("absent")
+                ),
+                "{language}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_health_metric_is_the_one_the_monitor_oneuptime_page_lists() {
+        assert_eq!(
+            rows_under("### Health checks, logs and faults"),
+            defined_rows(&health::ALL)
+        );
+        for metric in health::ALL {
+            assert!(metric.bounds.is_empty(), "{}", metric.name);
+        }
+    }
+
+    #[test]
+    fn each_monitor_oneuptime_page_says_what_this_release_leaves_out_of_the_health_metrics() {
+        for (language, note) in notes_before_each_table("| `status.check.success`") {
+            for metric in health::ALL {
+                let named = note.contains(&format!("`{}`", metric.name));
+                let left_out = health::NOT_RECORDED
+                    .iter()
+                    .any(|not_recorded| not_recorded.name == metric.name);
+                assert_eq!(named, left_out, "{language}: {}\n{note}", metric.name);
+            }
+        }
+    }
+
+    #[test]
+    fn a_dependency_check_and_a_log_line_are_counted_by_what_the_page_names() {
+        health::record_dependency_check(health::Dependency::AnalyticsDatabase, false);
+        health::record_dependency_check(health::Dependency::GlobalCache, true);
+        assert_eq!(
+            health::DEPENDENCY_CHECK_COUNT
+                .sum_of(&[("dependency", "analytics_database"), ("outcome", "failure"),]),
+            1.0
+        );
+        assert_eq!(
+            health::DEPENDENCY_CHECK_COUNT
+                .sum_of(&[("dependency", "global_cache"), ("outcome", "success")]),
+            1.0
+        );
+        assert_eq!(health::Dependency::Database.as_str(), "database");
+        for (level, severity) in [
+            (tracing::Level::ERROR, "error"),
+            (tracing::Level::WARN, "warn"),
+            (tracing::Level::INFO, "info"),
+            (tracing::Level::DEBUG, "debug"),
+            (tracing::Level::TRACE, "trace"),
+        ] {
+            let before = health::LOG_COUNT.sum_of(&[("severity", severity)]);
+            health::record_log_line(&level);
+            assert_eq!(
+                health::LOG_COUNT.sum_of(&[("severity", severity)]) - before,
+                1.0,
+                "{severity}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_queue_is_reported_by_state_until_a_reading_leaves_it_out() {
+        let sized = worker::QueueSizes {
+            waiting: 3,
+            active: 1,
+            delayed: 2,
+            scheduled: 4,
+            failed: 5,
+        };
+        worker::set_queue_sizes(BTreeMap::from([
+            ("Test:Sized".to_string(), sized),
+            ("Test:Empty".to_string(), worker::QueueSizes::default()),
+        ]));
+        let text = prometheus_text();
+        assert!(text.contains("# TYPE queue_size gauge\n"), "{text}");
+        for (state, count) in sized.by_state() {
+            assert!(
+                text.contains(&format!(
+                    "queue_size{{messaging_destination_name=\"Test:Sized\",messaging_system=\"bullmq\",state=\"{state}\"}} {count}\n"
+                )),
+                "{text}"
+            );
+        }
+        // A queue with no job is reported too, at zero, as Node reported each queue it had.
+        assert!(
+            text.contains(
+                "queue_size{messaging_destination_name=\"Test:Empty\",messaging_system=\"bullmq\",state=\"waiting\"} 0\n"
+            ),
+            "{text}"
+        );
+        let sent = exported("queue.size").unwrap_or_default();
+        assert_eq!(
+            sent["gauge"]["dataPoints"].as_array().map(Vec::len),
+            Some(10)
+        );
+        assert_eq!(sent["unit"], "1");
+
+        // A queue the last reading left out, as one that could not be read, is reported as
+        // nothing rather than as its last size.
+        worker::set_queue_sizes(BTreeMap::from([("Test:Sized".to_string(), sized)]));
+        assert!(!prometheus_text().contains("Test:Empty"));
+        worker::set_queue_sizes(BTreeMap::new());
+        assert!(!prometheus_text().contains("queue_size{"));
+        assert!(exported("queue.size").is_none());
+
+        let mut sum = sized;
+        sum.add(&sized);
+        assert_eq!(sum.failed, 10);
+        assert_eq!(sum.waiting, 6);
+    }
+
+    #[test]
+    fn a_job_is_named_as_node_named_it_for_the_metrics() {
+        let run = "0b5e6a3c-1f2d-4e5f-8a9b-0c1d2e3f4a5b";
+        assert_eq!(worker::job_name("Workflow", run), "ExecuteWorkflow");
+        assert_eq!(
+            worker::job_name("Workflow", &format!("{run}-resume")),
+            "ResumeWorkflow"
+        );
+        assert_eq!(
+            worker::job_name("Workflow", &format!("{}-RESUME", run.to_uppercase())),
+            "ResumeWorkflow"
+        );
+        assert_eq!(worker::job_name("Worker", run), "dynamic");
+        assert_eq!(
+            worker::job_name("Worker", "Incident:SendNotifications"),
+            "Incident:SendNotifications"
+        );
+        assert_eq!(worker::job_name("Worker", ""), "unknown");
+        assert_eq!(
+            worker::job_name("Worker", "not-a-uuid-resume"),
+            "not-a-uuid-resume"
+        );
+        assert_eq!(worker::job_name("Worker", "é-resume"), "é-resume");
+        assert_eq!(worker::Outcome::Delayed.as_str(), "delayed");
     }
 
     #[test]

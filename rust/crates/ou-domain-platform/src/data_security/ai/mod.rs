@@ -1,0 +1,29 @@
+//! OneUptime AI's work in Data Security (Node's `Server/Utils/AI/DataSecurity` at `9d77202ce4e`).
+//!
+//! Every new or reopened issue is worked on as the project's AI switches and its Data Security AI
+//! rules say ([`engine`]): OneUptime AI's analysis of it ([`analysis`]) - written from what
+//! OneUptime's own records say ([`dossier`], [`input`]), asked in OneUptime's words ([`prompt`])
+//! through the one Data Security call ([`call`]), read strictly ([`strict_answer`]) and held to
+//! its facts ([`facts`]) - and one record of what each kind of work did, or why it did nothing
+//! ([`decision`]). The store's owners' email waits for it, and carries what each owner may read
+//! of it ([`owner_notice`], [`reader`]).
+//!
+//! [`executor`] runs the job.
+
+pub mod analysis;
+pub mod call;
+pub mod check_texts;
+pub mod data;
+pub mod decision;
+pub mod dossier;
+pub mod engine;
+pub mod executor;
+pub mod facts;
+pub mod input;
+pub mod instruction_like;
+pub mod owner_notice;
+pub mod plan;
+pub mod prompt;
+pub mod reader;
+pub mod rule_match;
+pub mod strict_answer;

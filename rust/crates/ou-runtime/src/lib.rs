@@ -28,7 +28,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use tracing_subscriber::fmt::writer::BoxMakeWriter;
-use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::Registry;
 
@@ -285,24 +285,50 @@ fn retry_after_503(mut resp: Response) -> Response {
     no_store_response(resp)
 }
 
-async fn status_ok() -> Response {
+/// `{"status":"ok"}`: what each status check answers when it holds.
+fn ok_answer() -> Response {
     no_store_response((StatusCode::OK, Json(json!({ "status": "ok" }))).into_response())
 }
 
+/// `/status`, counted in `status.check.success` (Node's StatusAPI).
+async fn status_ok() -> Response {
+    app_metrics::health::CHECK_SUCCESS.add(1.0, &[]);
+    ok_answer()
+}
+
+/// `/status/live`, counted in `status.live.success` or `status.live.failed`.
 async fn status_live(State(state): State<RuntimeState>) -> Response {
     match (state.live_check)() {
-        Ok(()) => status_ok().await,
-        Err(reason) => no_store_response(
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "status": "error", "error": reason })),
+        Ok(()) => {
+            app_metrics::health::LIVE_SUCCESS.add(1.0, &[]);
+            ok_answer()
+        }
+        Err(reason) => {
+            app_metrics::health::LIVE_FAILED.add(1.0, &[]);
+            no_store_response(
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "status": "error", "error": reason })),
+                )
+                    .into_response(),
             )
-                .into_response(),
-        ),
+        }
     }
 }
 
+/// `/status/ready`, counted in `status.ready.success`, or in `status.ready.failed` whatever
+/// kept it from being ready: still starting, shutting down, or a datastore not answering.
 async fn status_ready(State(state): State<RuntimeState>) -> Response {
+    let answer = ready_answer(&state);
+    if answer.status() == StatusCode::OK {
+        app_metrics::health::READY_SUCCESS.add(1.0, &[]);
+    } else {
+        app_metrics::health::READY_FAILED.add(1.0, &[]);
+    }
+    answer
+}
+
+fn ready_answer(state: &RuntimeState) -> Response {
     match state.gate.state() {
         GateState::Starting { waiting_for } => retry_after_503(
             (
@@ -325,7 +351,7 @@ async fn status_ready(State(state): State<RuntimeState>) -> Response {
                 .into_response(),
         ),
         GateState::Open => match (state.ready_check)() {
-            Ok(()) => status_ok().await,
+            Ok(()) => ok_answer(),
             Err(reason) => retry_after_503(
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -755,13 +781,29 @@ pub fn init_tracing_with(json_logs: bool, stream: LogStream, directives: &str) {
     let installed = if json_logs {
         Registry::default()
             .with(filter)
+            .with(LogLineCounter)
             .with(logs.json())
             .try_init()
     } else {
-        Registry::default().with(filter).with(logs).try_init()
+        Registry::default()
+            .with(filter)
+            .with(LogLineCounter)
+            .with(logs)
+            .try_init()
     };
     if installed.is_ok() {
         log_level::install_log_level_switch(switch);
+    }
+}
+
+/// Counts each line the logs let through in `oneuptime.log.count`, by its severity, as
+/// Node's logger counted each record it emitted. Behind the level filter, it never sees a
+/// line the filter keeps out.
+struct LogLineCounter;
+
+impl<S: tracing::Subscriber> Layer<S> for LogLineCounter {
+    fn on_event(&self, event: &tracing::Event<'_>, _context: Context<'_, S>) {
+        app_metrics::health::record_log_line(event.metadata().level());
     }
 }
 
@@ -819,11 +861,14 @@ pub fn log_filter_directives(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use app_metrics::health;
     use axum::body::Body;
     use axum::routing::post;
     use http_body_util::BodyExt;
+    use std::sync::atomic::AtomicBool;
     use std::time::Duration;
     use tower::ServiceExt;
+    use tracing_subscriber::EnvFilter;
 
     async fn read_body(resp: Response) -> String {
         let bytes = resp
@@ -1093,6 +1138,116 @@ mod tests {
             0.0
         );
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn each_status_answer_is_counted_as_node_counted_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let datastores_answer = Arc::new(AtomicBool::new(true));
+        let answering = Arc::clone(&datastores_answer);
+        let process_alive = Arc::new(AtomicBool::new(true));
+        let alive = Arc::clone(&process_alive);
+        let state = RuntimeState::new("api", "OneUptime", "18.8.0", "abc1234")
+            .with_ready_check(Arc::new(move || {
+                if answering.load(Ordering::SeqCst) {
+                    Ok(())
+                } else {
+                    Err("PostgreSQL is not ready".to_string())
+                }
+            }))
+            .with_live_check(Arc::new(move || {
+                if alive.load(Ordering::SeqCst) {
+                    Ok(())
+                } else {
+                    Err("a queue worker stopped taking jobs".to_string())
+                }
+            }));
+        state.gate().set_waiting_for("postgres");
+        let app = build_runtime_router(state.clone(), Router::new());
+        let status_of = |uri: &'static str| {
+            let app = app.clone();
+            async move {
+                let request = Request::builder().uri(uri).body(Body::empty())?;
+                Ok::<_, Box<dyn std::error::Error>>(app.oneshot(request).await?.status())
+            }
+        };
+        let counts = || {
+            [
+                &health::CHECK_SUCCESS,
+                &health::READY_SUCCESS,
+                &health::READY_FAILED,
+                &health::LIVE_SUCCESS,
+                &health::LIVE_FAILED,
+            ]
+            .map(|metric| metric.sum_of(&[]))
+        };
+        let before = counts();
+
+        // Still starting: not ready.
+        assert_eq!(
+            status_of("/status/ready").await?,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        state.gate().open();
+        assert_eq!(status_of("/status/ready").await?, StatusCode::OK);
+        assert_eq!(status_of("/api/status/ready").await?, StatusCode::OK);
+        // A datastore that does not answer: not ready.
+        datastores_answer.store(false, Ordering::SeqCst);
+        assert_eq!(
+            status_of("/status/ready").await?,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(status_of("/status").await?, StatusCode::OK);
+        assert_eq!(status_of("/status/live").await?, StatusCode::OK);
+        process_alive.store(false, Ordering::SeqCst);
+        assert_eq!(
+            status_of("/status/live").await?,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        // Shutting down: not ready, whatever the datastores say.
+        datastores_answer.store(true, Ordering::SeqCst);
+        state.gate().begin_shutdown();
+        assert_eq!(
+            status_of("/status/ready").await?,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        let after = counts();
+        let counted: Vec<f64> = after
+            .iter()
+            .zip(before.iter())
+            .map(|(after, before)| after - before)
+            .collect();
+        // status, ready (twice) and not ready (three times), live and not live.
+        assert_eq!(counted, vec![1.0, 2.0, 3.0, 1.0, 1.0]);
+        assert!(
+            app_metrics::prometheus_text().contains("\n# TYPE status_ready_failed_total counter\n"),
+            "served for Prometheus"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn each_line_the_logs_let_through_is_counted_by_its_severity() {
+        let counted = |severity: &str| health::LOG_COUNT.sum_of(&[("severity", severity)]);
+        let before = ["info", "warn", "error", "debug"].map(counted);
+        let logs = Registry::default()
+            .with(EnvFilter::new("info"))
+            .with(LogLineCounter);
+        tracing::subscriber::with_default(logs, || {
+            tracing::info!("one line");
+            tracing::warn!("a warning");
+            tracing::error!("an error");
+            tracing::error!("another error");
+            tracing::debug!("a line the filter keeps out");
+        });
+        let after = ["info", "warn", "error", "debug"].map(counted);
+        let lines: Vec<f64> = after
+            .iter()
+            .zip(before.iter())
+            .map(|(after, before)| after - before)
+            .collect();
+        assert_eq!(lines, vec![1.0, 1.0, 2.0, 0.0]);
     }
 
     #[tokio::test]
