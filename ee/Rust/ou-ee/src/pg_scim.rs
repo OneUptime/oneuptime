@@ -44,6 +44,8 @@ use ou_auth::default_notification_settings::{
 };
 use ou_auth::leave_cleanup::cleanup_user_on_project_leave;
 use ou_auth::oidc::is_valid_email;
+use ou_auth::sso_provider_writes::ProviderTeamGrantHooks;
+use ou_db_pg::grant_ceiling::SsoProviderKind;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, HookContext, HookRegistryError, ModelHooks, OnCreate,
     OnUpdate, PgHookRegistry, PgRow, UpdateBy,
@@ -320,6 +322,12 @@ pub fn register_scim_model_hooks(
 ) -> Result<(), HookRegistryError> {
     let hooks: Arc<dyn ModelHooks> = Arc::new(ScimBearerTokenHooks::new(encryption_secret));
     registry.register(PROJECT_SCIM_TABLE, Arc::clone(&hooks))?;
+    // A SCIM connection can add people to any team of its project, Owners included: only
+    // someone who may hand on every permission saves one (Node's `SsoProviderTeamGrant`).
+    registry.register_additional(
+        PROJECT_SCIM_TABLE,
+        Arc::new(ProviderTeamGrantHooks::new(SsoProviderKind::Scim)),
+    )?;
     registry.register(STATUS_PAGE_SCIM_TABLE, hooks)
 }
 

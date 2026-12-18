@@ -13,13 +13,24 @@ use crate::SqlMigration;
 /// migration advisory lock. Append new migrations here in ascending
 /// millisecond-timestamp order; see `Docs/migrations/README.md`.
 pub fn rust_schema_migrations() -> Vec<SqlMigration> {
-    vec![SqlMigration {
-        timestamp: 1_809_354_000_000,
-        name: "AddGlobalConfigBlockedEmailDomains".to_string(),
-        sql: include_str!("../migrations/1809354000000-AddGlobalConfigBlockedEmailDomains.sql")
+    vec![
+        SqlMigration {
+            timestamp: 1_809_354_000_000,
+            name: "AddGlobalConfigBlockedEmailDomains".to_string(),
+            sql: include_str!("../migrations/1809354000000-AddGlobalConfigBlockedEmailDomains.sql")
+                .to_string(),
+            non_transactional: false,
+        },
+        SqlMigration {
+            timestamp: 1_809_354_500_000,
+            name: "DatabaseServerDiscoverySourceAsNode".to_string(),
+            sql: include_str!(
+                "../migrations/1809354500000-DatabaseServerDiscoverySourceAsNode.sql"
+            )
             .to_string(),
-        non_transactional: false,
-    }]
+            non_transactional: false,
+        },
+    ]
 }
 
 #[cfg(test)]

@@ -98,10 +98,18 @@ async fn a_saml_provider_is_asked_to_force_a_fresh_sign_in() -> TestResult {
         req_id.starts_with(SAML_SIGN_IN_AGAIN_REQUEST_PREFIX),
         "{req_id}"
     );
+    let key = &app.state.config.token_signing_key;
     assert!(
-        read_saml_sign_in_again_request_id(&app.state.config.token_signing_key, req_id).is_some(),
+        read_saml_sign_in_again_request_id(key, SAML_PROVIDER, req_id).is_some(),
         "signed request ID should verify"
     );
+    // An answer through another provider of the server names no request of this one.
+    assert!(read_saml_sign_in_again_request_id(
+        key,
+        "5e000000-0000-4000-8000-0000000000ee",
+        req_id
+    )
+    .is_none());
     for plain in ["", "?signInAgain=true", "?reauthenticate=true&mobile=true"] {
         let request = authn_request(&location(&app, &format!("{start}{plain}")).await?)?;
         assert!(
