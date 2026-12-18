@@ -438,7 +438,8 @@ impl VercelMonitors<'_> {
         monitor.insert("monitorSteps".to_string(), json!(built.monitor_steps));
         let created = self.create(project_id, "Monitor", monitor).await?;
         let id = created.and_then(|id| Uuid::parse_str(&id).ok());
-        id.ok_or_else(|| "the new monitor has no ID".to_string())
+        id.ok_or("the new monitor has no ID")
+            .map_err(str::to_string)
     }
 
     /// The monitor on the resource's status page (`addToStatusPage`), best effort like the page

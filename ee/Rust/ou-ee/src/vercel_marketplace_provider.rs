@@ -887,9 +887,7 @@ impl VercelProvider {
         page.insert("name".to_string(), json!(name));
         page.insert("pageTitle".to_string(), json!(name));
         page.insert("isPublicStatusPage".to_string(), json!(true));
-        if let Some(owner) = owner {
-            page.insert("createdByUserId".to_string(), json!(owner.to_string()));
-        }
+        page.extend(owner.map(|owner| ("createdByUserId".to_string(), json!(owner.to_string()))));
         let props = InteractionProps {
             tenant_id: Some(project_id.to_string()),
             ..InteractionProps::root()

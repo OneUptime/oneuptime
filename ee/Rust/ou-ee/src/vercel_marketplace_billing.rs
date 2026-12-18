@@ -1018,9 +1018,8 @@ impl VercelBilling<'_> {
         vercel_project_id: &str,
     ) -> Result<Option<String>, String> {
         let installation = self.find_installation(installation_id).await?;
-        let installation = installation
-            .ok_or_else(|| format!("Vercel installation {installation_id} is not on record."))?;
-        let credentials = self.credentials(&installation)?;
+        let not_on_record = format!("Vercel installation {installation_id} is not on record.");
+        let credentials = self.credentials(&installation.ok_or(not_on_record)?)?;
         let domain = self.api.production_domain(&credentials, vercel_project_id);
         domain.await.map_err(vercel_said)
     }
