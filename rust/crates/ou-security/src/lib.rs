@@ -17,7 +17,9 @@ mod node_text;
 pub mod normalized_event;
 pub mod rate_limit;
 pub mod record_reading;
+pub mod siem_events;
 pub mod sigma;
+pub mod telemetry_signals;
 mod valkey_counters;
 pub mod watchlist;
 

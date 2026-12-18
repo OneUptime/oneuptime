@@ -93,10 +93,7 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/cloud-savings/fix-in-code", "#14929"),
     // #14511: the Security product's routes that refuse (ou_app::not_ported).
     ("POST", "/api/detection-rule/draft-with-ai", "#14511"),
-    ("POST", "/api/detection-rule/late-arrivals", "#14511"),
-    ("POST", "/api/detection-rule/retention", "#14511"),
     ("POST", "/api/detection-rule/retrohunt", "#14511"),
-    ("POST", "/api/detection-rule/uncounted", "#14511"),
     ("POST", "/api/security-automatic-response-policy/overview", "#14511"),
     ("POST", "/api/security-block-cloud-waf/candidates", "#14511"),
     ("POST", "/api/security-block-cloud-waf/check-access", "#14511"),
@@ -132,7 +129,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/security-event/attack-campaigns/network-challenge", "#14511"),
     ("POST", "/api/security-event/attack-campaigns/network-check", "#14511"),
     ("POST", "/api/security-event/attack-campaigns/of-case-address", "#14511"),
-    ("POST", "/api/security-log-lines/check", "#14511"),
     ("POST", "/api/security-protected-entity/automatic", "#14511"),
     ("POST", "/api/security-trusted-proxies/automatic", "#14511"),
     ("POST", "/api/security-user-erasure-request/progress", "#14511"),
