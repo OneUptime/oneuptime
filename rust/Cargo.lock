@@ -2153,6 +2153,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "oneuptime-sip-voice-gateway"
+version = "18.8.0"
+dependencies = [
+ "ou-config",
+ "ou-sip-gateway",
+ "serde_json",
+ "tokio",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "openssl-probe"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3894,6 +3905,41 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "ou-sip-gateway"
+version = "18.8.0"
+dependencies = [
+ "aes",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "hex",
+ "hmac 0.12.1",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "md-5 0.10.6",
+ "ou-config",
+ "ou-http-kit",
+ "rand 0.8.8",
+ "rcgen",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+ "subtle",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "tracing",
  "uuid",
 ]
 

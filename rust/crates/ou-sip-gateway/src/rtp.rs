@@ -1,0 +1,736 @@
+//! RFC 3550 RTP and RFC 4733 DTMF over UDP (`RtpSession.ts`).
+//!
+//! A session streams 20 ms (160 samples at 8000 Hz) G.711 frames and listens
+//! at the same time for keypad presses:
+//!   1. RFC 4733 telephone-event packets (first, for an immediate barge-in);
+//!   2. tones in the G.711 audio, with the Goertzel detector (the fallback).
+//!
+//! It also relays audio between two calls, the B2BUA bridge of an inbound call.
+
+use std::borrow::Cow;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::Duration;
+
+use tokio::net::UdpSocket;
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, MissedTickBehavior};
+
+use crate::g711::{decode_alaw, decode_mulaw, encode_alaw, encode_mulaw};
+use crate::goertzel::GoertzelDtmfStream;
+use crate::js;
+use crate::sdp::NegotiatedCodec;
+use crate::srtp::SrtpContext;
+use crate::GatewayError;
+
+/// Samples in one 20 ms frame at 8000 Hz.
+pub const RTP_SAMPLES_PER_FRAME: usize = 160;
+const RTP_FRAME_INTERVAL_MS: f64 = 20.0;
+
+/// The key an RFC 4733 event code stands for.
+pub fn rfc4733_digit(code: u8) -> Option<char> {
+    match code {
+        0..=9 => char::from_digit(u32::from(code), 10),
+        10 => Some('*'),
+        11 => Some('#'),
+        12 => Some('A'),
+        13 => Some('B'),
+        14 => Some('C'),
+        15 => Some('D'),
+        _ => None,
+    }
+}
+
+fn rfc4733_code(digit: &str) -> Option<u8> {
+    let upper = digit.to_uppercase();
+    (0..=15).find(|code| rfc4733_digit(*code).is_some_and(|key| key.to_string() == upper))
+}
+
+/// An RTP packet (`encodeRtpPacket`): version 2, no padding, extension or CSRC.
+pub fn encode_rtp_packet(
+    payload_type: u64,
+    marker: bool,
+    sequence_number: u16,
+    timestamp: u32,
+    ssrc: u32,
+    payload: &[u8],
+) -> Vec<u8> {
+    let mut packet = Vec::with_capacity(12 + payload.len());
+    packet.push(0x80);
+    let pt = u8::try_from(payload_type & 0x7f).unwrap_or_default();
+    packet.push(if marker { 0x80 | pt } else { pt });
+    packet.extend_from_slice(&sequence_number.to_be_bytes());
+    packet.extend_from_slice(&timestamp.to_be_bytes());
+    packet.extend_from_slice(&ssrc.to_be_bytes());
+    packet.extend_from_slice(payload);
+    packet
+}
+
+/// What an RFC 4733 event packet carries.
+#[derive(Debug, Clone)]
+pub struct Rfc4733Event<'a> {
+    pub payload_type: u64,
+    pub digit: &'a str,
+    pub end_of_event: bool,
+    /// The tone's volume; 10 when unset.
+    pub volume: Option<u8>,
+    /// The event's duration in timestamp units; 800 when unset.
+    pub duration: Option<u16>,
+    pub sequence_number: u16,
+    pub timestamp: u32,
+    pub ssrc: u32,
+}
+
+/// An RFC 4733 telephone-event packet (`encodeRfc4733EventPacket`), marked
+/// unless it ends the event.
+pub fn encode_rfc4733_event_packet(event: &Rfc4733Event<'_>) -> Result<Vec<u8>, GatewayError> {
+    let Some(code) = rfc4733_code(event.digit) else {
+        return Err(GatewayError::Message(format!(
+            "Unsupported RFC 4733 DTMF digit \"{}\".",
+            event.digit
+        )));
+    };
+    let mut payload = [0_u8; 4];
+    payload[0] = code;
+    payload[1] = if event.end_of_event { 0x80 } else { 0x00 } | (event.volume.unwrap_or(10) & 0x3f);
+    payload[2..4].copy_from_slice(&event.duration.unwrap_or(800).to_be_bytes());
+    Ok(encode_rtp_packet(
+        event.payload_type,
+        !event.end_of_event,
+        event.sequence_number,
+        event.timestamp,
+        event.ssrc,
+        &payload,
+    ))
+}
+
+/// One RTP packet a session received, its payload decrypted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncomingRtpFrame {
+    pub payload_type: u8,
+    pub marker: bool,
+    pub timestamp: u32,
+    pub payload: Vec<u8>,
+}
+
+type RawListener = Arc<dyn Fn(&IncomingRtpFrame) + Send + Sync>;
+type DtmfListener = Arc<dyn Fn(char) + Send + Sync>;
+
+struct RtpState {
+    socket: Option<Arc<UdpSocket>>,
+    local_port: u16,
+    sequence_number: u16,
+    timestamp: u32,
+    remote_ip: String,
+    remote_port: u64,
+    remote_addr: Option<SocketAddr>,
+    codec: NegotiatedCodec,
+    codec_pt: u8,
+    telephone_event_pt: Option<u64>,
+    last_rfc4733_timestamp: Option<u32>,
+    goertzel: GoertzelDtmfStream,
+    playback_stopped: bool,
+    dtmf_listeners: Vec<DtmfListener>,
+    raw_listeners: Vec<(u64, RawListener)>,
+    next_listener_id: u64,
+    srtp_send: Option<SrtpContext>,
+    srtp_receive: Option<SrtpContext>,
+    is_closed: bool,
+}
+
+struct RtpInner {
+    ssrc: u32,
+    state: Mutex<RtpState>,
+    /// Counts up each time playback is stopped, so a frame wait wakes.
+    stop_signal: watch::Sender<u64>,
+    receiver: Mutex<Option<JoinHandle<()>>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// Node's message for a send to a port no socket has.
+fn bad_port(port: u64) -> GatewayError {
+    GatewayError::Message(format!(
+        "Port should be > 0 and < 65536. Received type number ({port})."
+    ))
+}
+
+async fn resolve_ipv4(host: &str, port: u64) -> Option<SocketAddr> {
+    let port = u16::try_from(port).ok().filter(|port| *port > 0)?;
+    if let Ok(ip) = host.parse::<Ipv4Addr>() {
+        return Some(SocketAddr::from((ip, port)));
+    }
+    tokio::net::lookup_host((host, port))
+        .await
+        .ok()?
+        .find(SocketAddr::is_ipv4)
+}
+
+impl RtpInner {
+    fn state(&self) -> MutexGuard<'_, RtpState> {
+        lock(&self.state)
+    }
+
+    fn telephone_event_pt(&self) -> Option<u64> {
+        self.state().telephone_event_pt
+    }
+
+    fn codec_pt(&self) -> u8 {
+        self.state().codec_pt
+    }
+
+    fn send_payload(
+        &self,
+        payload: &[u8],
+        payload_type: Option<u64>,
+        marker: bool,
+        timestamp_delta: Option<u32>,
+    ) {
+        let (socket, addr, packet) = {
+            let mut st = self.state();
+            if st.socket.is_none() || st.is_closed || st.remote_ip.is_empty() || st.remote_port == 0
+            {
+                return;
+            }
+            let pt = payload_type.unwrap_or(u64::from(st.codec_pt));
+            let raw = encode_rtp_packet(pt, marker, st.sequence_number, st.timestamp, self.ssrc, payload);
+            let packet = match st.srtp_send.as_mut() {
+                Some(tx) => match tx.protect(&raw) {
+                    Ok(protected) => protected,
+                    Err(_) => return,
+                },
+                None => raw,
+            };
+            st.sequence_number = st.sequence_number.wrapping_add(1);
+            st.timestamp = st
+                .timestamp
+                .wrapping_add(timestamp_delta.unwrap_or(RTP_SAMPLES_PER_FRAME as u32));
+            (st.socket.clone(), st.remote_addr, packet)
+        };
+        if let (Some(socket), Some(addr)) = (socket, addr) {
+            // Fire and forget, as Node's dgram send was: a full buffer drops the frame.
+            let _ = socket.try_send_to(&packet, addr);
+        }
+    }
+
+    fn handle_incoming(&self, raw_packet: &[u8]) {
+        let (frame, raw_listeners, digits, dtmf_listeners) = {
+            let mut st = self.state();
+            if st.is_closed {
+                return;
+            }
+            let packet: Cow<'_, [u8]> = match st.srtp_receive.as_mut() {
+                // Unauthenticated, tampered or replayed SRTP is dropped.
+                Some(rx) => match rx.unprotect(raw_packet) {
+                    Some(plain) => Cow::Owned(plain),
+                    None => return,
+                },
+                None => Cow::Borrowed(raw_packet),
+            };
+            if packet.len() < 12 || (packet[0] >> 6) & 0x03 != 2 {
+                return;
+            }
+            let csrc_count = usize::from(packet[0] & 0x0f);
+            let has_extension = packet[0] & 0x10 != 0;
+            let payload_type = packet[1] & 0x7f;
+            let timestamp = u32::from_be_bytes([packet[4], packet[5], packet[6], packet[7]]);
+            let mut offset = 12 + csrc_count * 4;
+            if has_extension && offset + 4 <= packet.len() {
+                let words = usize::from(u16::from_be_bytes([packet[offset + 2], packet[offset + 3]]));
+                offset += 4 + words * 4;
+            }
+            if offset >= packet.len() {
+                return;
+            }
+            let frame = IncomingRtpFrame {
+                payload_type,
+                marker: packet[1] & 0x80 != 0,
+                timestamp,
+                payload: packet[offset..].to_vec(),
+            };
+
+            let mut digits = Vec::new();
+            let is_telephone_event = st.telephone_event_pt == Some(u64::from(payload_type))
+                && frame.payload.len() >= 4;
+            if is_telephone_event {
+                // One key per event: its packets share the event's timestamp.
+                if let Some(digit) = rfc4733_digit(frame.payload[0]) {
+                    if st.last_rfc4733_timestamp != Some(timestamp) {
+                        st.last_rfc4733_timestamp = Some(timestamp);
+                        digits.push(digit);
+                    }
+                }
+            } else if payload_type == 0 || payload_type == 8 {
+                let pcm = if payload_type == 8 {
+                    decode_alaw(&frame.payload)
+                } else {
+                    decode_mulaw(&frame.payload)
+                };
+                if let Some(digit) = st.goertzel.push_frame(&pcm, 8000.0) {
+                    digits.push(digit);
+                }
+            }
+
+            let raw_listeners: Vec<RawListener> =
+                st.raw_listeners.iter().map(|(_, l)| Arc::clone(l)).collect();
+            (frame, raw_listeners, digits, st.dtmf_listeners.clone())
+        };
+
+        for listener in raw_listeners {
+            listener(&frame);
+        }
+        for digit in digits {
+            for listener in &dtmf_listeners {
+                listener(digit);
+            }
+        }
+    }
+
+    fn stop_playback(&self) {
+        self.state().playback_stopped = true;
+        self.stop_signal.send_modify(|generation| *generation = generation.wrapping_add(1));
+    }
+
+    fn close(&self) {
+        {
+            let mut st = self.state();
+            if st.is_closed {
+                return;
+            }
+            st.is_closed = true;
+            st.playback_stopped = true;
+            st.dtmf_listeners.clear();
+            st.raw_listeners.clear();
+            st.socket = None;
+        }
+        self.stop_signal.send_modify(|generation| *generation = generation.wrapping_add(1));
+        if let Some(receiver) = lock(&self.receiver).take() {
+            receiver.abort();
+        }
+    }
+}
+
+/// One call leg's RTP (`RtpSession`): its socket, codec, SRTP keys and
+/// listeners. Closed when dropped.
+pub struct RtpSession {
+    inner: Arc<RtpInner>,
+}
+
+impl std::fmt::Debug for RtpSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let st = self.inner.state();
+        f.debug_struct("RtpSession")
+            .field("local_port", &st.local_port)
+            .field("remote_ip", &st.remote_ip)
+            .field("remote_port", &st.remote_port)
+            .field("codec", &st.codec)
+            .field("srtp", &(st.srtp_send.is_some() && st.srtp_receive.is_some()))
+            .finish()
+    }
+}
+
+impl Default for RtpSession {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RtpSession {
+    pub fn new() -> Self {
+        let (stop_signal, _) = watch::channel(0);
+        Self {
+            inner: Arc::new(RtpInner {
+                ssrc: rand::random::<u32>(),
+                state: Mutex::new(RtpState {
+                    socket: None,
+                    local_port: 0,
+                    sequence_number: rand::random::<u16>(),
+                    timestamp: rand::random::<u32>(),
+                    remote_ip: String::new(),
+                    remote_port: 0,
+                    remote_addr: None,
+                    codec: NegotiatedCodec::Pcmu,
+                    codec_pt: 0,
+                    telephone_event_pt: Some(101),
+                    last_rfc4733_timestamp: None,
+                    goertzel: GoertzelDtmfStream::new(2),
+                    playback_stopped: false,
+                    dtmf_listeners: Vec::new(),
+                    raw_listeners: Vec::new(),
+                    next_listener_id: 0,
+                    srtp_send: None,
+                    srtp_receive: None,
+                    is_closed: false,
+                }),
+                stop_signal,
+                receiver: Mutex::new(None),
+            }),
+        }
+    }
+
+    /// Binds the session's UDP socket (`open`): a random even port of
+    /// `port_min..=port_max`, trying the next even ones while they are taken,
+    /// else any free port.
+    pub async fn open(
+        &self,
+        bind_ip: &str,
+        port_min: Option<f64>,
+        port_max: Option<f64>,
+    ) -> Result<u16, GatewayError> {
+        let min = port_min.unwrap_or(0.0);
+        let max = port_max.unwrap_or(0.0);
+        let mut bound = None;
+        if min > 0.0 && max >= min {
+            let span = ((max - min) / 2.0).floor().max(1.0);
+            let mut candidate = min + 2.0 * (rand::random::<f64>() * span).floor();
+            while candidate <= max {
+                if js::is_integer(candidate) && (0.0..=65_535.0).contains(&candidate) {
+                    // An integer in range.
+                    let port = candidate as u16;
+                    if let Ok(socket) = UdpSocket::bind((bind_ip, port)).await {
+                        bound = Some(socket);
+                        break;
+                    }
+                }
+                candidate += 2.0;
+            }
+        }
+        let socket = match bound {
+            Some(socket) => socket,
+            None => UdpSocket::bind((bind_ip, 0)).await?,
+        };
+        let local_port = socket.local_addr()?.port();
+        let socket = Arc::new(socket);
+
+        let weak = Arc::downgrade(&self.inner);
+        let reader = Arc::clone(&socket);
+        let receiver = tokio::spawn(async move {
+            let mut buf = vec![0_u8; 65_536];
+            loop {
+                match reader.recv_from(&mut buf).await {
+                    Ok((len, _)) => {
+                        let Some(inner) = weak.upgrade() else {
+                            break;
+                        };
+                        inner.handle_incoming(buf.get(..len).unwrap_or_default());
+                    }
+                    Err(_) => tokio::time::sleep(Duration::from_millis(1)).await,
+                }
+            }
+        });
+
+        let mut st = self.inner.state();
+        if st.is_closed {
+            receiver.abort();
+            return Err(GatewayError::Message("RTP session closed.".to_string()));
+        }
+        st.socket = Some(socket);
+        st.local_port = local_port;
+        drop(st);
+        if let Some(previous) = lock(&self.inner.receiver).replace(receiver) {
+            previous.abort();
+        }
+        Ok(local_port)
+    }
+
+    pub fn local_port(&self) -> u16 {
+        self.inner.state().local_port
+    }
+
+    pub fn codec(&self) -> NegotiatedCodec {
+        self.inner.state().codec
+    }
+
+    pub fn codec_payload_type(&self) -> u8 {
+        self.inner.codec_pt()
+    }
+
+    pub fn telephone_event_payload_type(&self) -> Option<u64> {
+        self.inner.telephone_event_pt()
+    }
+
+    /// Calls `listener` with every packet received; returns its id for
+    /// [`Self::remove_raw_listener`].
+    pub fn on_raw_frame(&self, listener: impl Fn(&IncomingRtpFrame) + Send + Sync + 'static) -> u64 {
+        let mut st = self.inner.state();
+        st.next_listener_id += 1;
+        let id = st.next_listener_id;
+        st.raw_listeners.push((id, Arc::new(listener)));
+        id
+    }
+
+    pub fn remove_raw_listener(&self, id: u64) {
+        self.inner
+            .state()
+            .raw_listeners
+            .retain(|(listener_id, _)| *listener_id != id);
+    }
+
+    /// Encrypts what the session sends with `send` and decrypts what it
+    /// receives with `receive` (`configureSrtp`).
+    pub fn configure_srtp(&self, send: SrtpContext, receive: SrtpContext) {
+        let mut st = self.inner.state();
+        st.srtp_send = Some(send);
+        st.srtp_receive = Some(receive);
+    }
+
+    pub fn is_srtp_active(&self) -> bool {
+        let st = self.inner.state();
+        st.srtp_send.is_some() && st.srtp_receive.is_some()
+    }
+
+    /// Sends one payload (`sendPayload`): the codec's payload type unless
+    /// `payload_type` says another, the timestamp moving by
+    /// `timestamp_delta` (160 when unset).
+    pub fn send_payload(
+        &self,
+        payload: &[u8],
+        payload_type: Option<u64>,
+        marker: bool,
+        timestamp_delta: Option<u32>,
+    ) {
+        self.inner
+            .send_payload(payload, payload_type, marker, timestamp_delta);
+    }
+
+    /// Where the session sends, and in what (`configureRemote`).
+    pub async fn configure_remote(
+        &self,
+        remote_ip: &str,
+        remote_port: u64,
+        codec: NegotiatedCodec,
+        codec_payload_type: u8,
+        telephone_event_payload_type: Option<u64>,
+    ) {
+        let addr = resolve_ipv4(remote_ip, remote_port).await;
+        let mut st = self.inner.state();
+        st.remote_ip = remote_ip.to_string();
+        st.remote_port = remote_port;
+        st.remote_addr = addr;
+        st.codec = codec;
+        st.codec_pt = codec_payload_type;
+        st.telephone_event_pt = telephone_event_payload_type;
+    }
+
+    /// Calls `listener` with each key pressed (`onDtmf`).
+    pub fn on_dtmf(&self, listener: impl Fn(char) + Send + Sync + 'static) {
+        self.inner.state().dtmf_listeners.push(Arc::new(listener));
+    }
+
+    /// Ends the audio being played (`stopPlayback`): the barge-in.
+    pub fn stop_playback(&self) {
+        self.inner.stop_playback();
+    }
+
+    /// A weak handle, for a listener to stop this session's playback with.
+    pub fn handle(&self) -> RtpHandle {
+        RtpHandle(Arc::downgrade(&self.inner))
+    }
+
+    /// Plays `pcm16` (8 kHz mono) in 20 ms frames, one every
+    /// `frame_interval_ms` (20 when unset), until it ends or playback is
+    /// stopped (`streamPcm16Audio`). Returns at once when the session has no
+    /// socket or no remote yet.
+    pub async fn stream_pcm16_audio(
+        &self,
+        pcm16: &[i16],
+        frame_interval_ms: Option<f64>,
+    ) -> Result<(), GatewayError> {
+        let codec = {
+            let mut st = self.inner.state();
+            if st.socket.is_none() || st.is_closed || st.remote_ip.is_empty() || st.remote_port == 0
+            {
+                return Ok(());
+            }
+            if st.remote_port > 65_535 {
+                return Err(bad_port(st.remote_port));
+            }
+            st.playback_stopped = false;
+            st.codec
+        };
+        let encoded = if codec == NegotiatedCodec::Pcma {
+            encode_alaw(pcm16)
+        } else {
+            encode_mulaw(pcm16)
+        };
+        let silence = if codec == NegotiatedCodec::Pcma { 0xd5 } else { 0xff };
+        let interval = Duration::from_millis(js::timer_delay_ms(
+            frame_interval_ms.unwrap_or(RTP_FRAME_INTERVAL_MS),
+        ));
+
+        let mut stop = self.inner.stop_signal.subscribe();
+        let mut ticker = tokio::time::interval_at(Instant::now() + interval, interval);
+        ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut offset = 0;
+        let mut first_frame = true;
+
+        loop {
+            if self.should_stop() || offset >= encoded.len() {
+                return Ok(());
+            }
+            let end = (offset + RTP_SAMPLES_PER_FRAME).min(encoded.len());
+            let mut payload = encoded[offset..end].to_vec();
+            payload.resize(RTP_SAMPLES_PER_FRAME, silence);
+            offset += RTP_SAMPLES_PER_FRAME;
+            self.send_frame(&payload, first_frame);
+
+            if first_frame {
+                first_frame = false;
+                if offset >= encoded.len() || self.should_stop() {
+                    return Ok(());
+                }
+            }
+
+            tokio::select! {
+                _ = ticker.tick() => {}
+                changed = stop.changed() => {
+                    if changed.is_err() {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+
+    fn should_stop(&self) -> bool {
+        let st = self.inner.state();
+        st.playback_stopped || st.is_closed || st.socket.is_none()
+    }
+
+    fn send_frame(&self, payload: &[u8], marker: bool) {
+        self.inner.send_payload(payload, None, marker, None);
+    }
+
+    /// Closes the socket and drops the listeners (`close`).
+    pub fn close(&self) {
+        self.inner.close();
+    }
+}
+
+impl Drop for RtpSession {
+    fn drop(&mut self) {
+        self.inner.close();
+    }
+}
+
+/// A weak handle to a session, which a listener may hold without keeping it open.
+#[derive(Clone)]
+pub struct RtpHandle(Weak<RtpInner>);
+
+impl std::fmt::Debug for RtpHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("RtpHandle").finish()
+    }
+}
+
+impl RtpHandle {
+    pub fn stop_playback(&self) {
+        if let Some(inner) = self.0.upgrade() {
+            inner.stop_playback();
+        }
+    }
+}
+
+/// Two sessions relaying to each other (`bridgeRtpSessions`); unbridged
+/// when dropped.
+pub struct RtpBridge {
+    a: Weak<RtpInner>,
+    b: Weak<RtpInner>,
+    a_listener: u64,
+    b_listener: u64,
+}
+
+impl std::fmt::Debug for RtpBridge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RtpBridge").finish()
+    }
+}
+
+impl RtpBridge {
+    /// Stops relaying.
+    pub fn unbridge(&self) {
+        for (session, id) in [(&self.a, self.a_listener), (&self.b, self.b_listener)] {
+            if let Some(inner) = session.upgrade() {
+                inner
+                    .state()
+                    .raw_listeners
+                    .retain(|(listener_id, _)| *listener_id != id);
+            }
+        }
+    }
+}
+
+impl Drop for RtpBridge {
+    fn drop(&mut self) {
+        self.unbridge();
+    }
+}
+
+fn relay(src: Weak<RtpInner>, dst: Weak<RtpInner>) -> impl Fn(&IncomingRtpFrame) + Send + Sync {
+    move |frame: &IncomingRtpFrame| {
+        let (Some(src), Some(dst)) = (src.upgrade(), dst.upgrade()) else {
+            return;
+        };
+        if let Some(src_dtmf_pt) = src.telephone_event_pt() {
+            if u64::from(frame.payload_type) == src_dtmf_pt {
+                if let Some(dst_dtmf_pt) = dst.telephone_event_pt() {
+                    dst.send_payload(&frame.payload, Some(dst_dtmf_pt), frame.marker, Some(0));
+                }
+                return;
+            }
+        }
+        if frame.payload_type != 0 && frame.payload_type != 8 {
+            return;
+        }
+        let dst_pt = dst.codec_pt();
+        let delta = |payload: &[u8]| u32::try_from(payload.len()).unwrap_or(u32::MAX);
+        if frame.payload_type == dst_pt {
+            dst.send_payload(
+                &frame.payload,
+                Some(u64::from(dst_pt)),
+                frame.marker,
+                Some(delta(&frame.payload)),
+            );
+            return;
+        }
+        // PCMU <-> PCMA between PBXs that chose different G.711 codecs.
+        let pcm = if frame.payload_type == 8 {
+            decode_alaw(&frame.payload)
+        } else {
+            decode_mulaw(&frame.payload)
+        };
+        let transcoded = if dst_pt == 8 {
+            encode_alaw(&pcm)
+        } else {
+            encode_mulaw(&pcm)
+        };
+        dst.send_payload(
+            &transcoded,
+            Some(u64::from(dst_pt)),
+            frame.marker,
+            Some(delta(&transcoded)),
+        );
+    }
+}
+
+/// Relays G.711 audio both ways between two sessions, transcoding PCMU and
+/// PCMA when the legs chose different ones, and RFC 4733 events across
+/// (`bridgeRtpSessions`).
+pub fn bridge_rtp_sessions(leg_a: &RtpSession, leg_b: &RtpSession) -> RtpBridge {
+    let a = Arc::downgrade(&leg_a.inner);
+    let b = Arc::downgrade(&leg_b.inner);
+    let a_listener = leg_a.on_raw_frame(relay(a.clone(), b.clone()));
+    let b_listener = leg_b.on_raw_frame(relay(b.clone(), a.clone()));
+    RtpBridge {
+        a,
+        b,
+        a_listener,
+        b_listener,
+    }
+}
