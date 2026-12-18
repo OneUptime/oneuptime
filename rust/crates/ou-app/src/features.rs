@@ -42,6 +42,7 @@ use ou_ai::external_mcp::check::ExternalMcpSettings;
 use ou_ai::external_mcp::store::PgExternalMcpServerStore;
 use ou_ai::external_mcp::toolkit::ExternalMcpAccess;
 use ou_analytics_api::caller::AuthenticatedCallers;
+use ou_analytics_api::compatible_query_limit::CompatibleQueryRateLimit;
 use ou_analytics_api::read_scope::PgResourceScopeStore;
 use ou_analytics_api::scope::SnappedWindowCache;
 use ou_analytics_api::telemetry_exception_ai::{
@@ -109,7 +110,7 @@ use ou_runtime::{GracefulShutdownBudget, StartupGate};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, McpOAuthRateLimitConfig,
     OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig, RateLimitStore,
-    RequestBodyLimit, WrongClusterKeyLimit,
+    RequestBodyLimit, WrongClusterKeyLimit, WrongComponentKeyLimit,
 };
 use ou_telemetry::{OtlpIngestService, ProductionOtlpRuntime};
 use ou_workers::{
@@ -1464,6 +1465,23 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
             context.datastores.postgres.clone(),
         ),
     ));
+    // The Network check: the hosts the server's settings use, reached as its
+    // own requests reach them, through its outbound proxies (#14868).
+    let state = state
+        .with_network_check_options(ou_admin::network_check::NetworkCheckOptions::from_env(env))
+        .with_network_settings(Arc::new(
+            ou_workers::network_settings::HealthNetworkSettings::new(
+                context.datastores.postgres.clone(),
+                Arc::new(env.clone()),
+                Some(Arc::new(crate::mail::mail_service(
+                    context.config,
+                    env,
+                    context.database,
+                    Some(context.datastores.cache_backend()),
+                ))),
+                context.edition.is_enterprise(),
+            ),
+        ));
     // Where the server's Slack and Microsoft Teams apps stand, for each problem of either.
     let state = state.with_workspace_app_source(Arc::new(
         ou_workers::executors::workspace_app_health::HealthWorkspaceApps::new(
@@ -1659,7 +1677,7 @@ const INCIDENTS_ROUTER: &str = "ou_domain_incidents::build_router (incidents, al
 const PLATFORM_ROUTER: &str = "ou_domain_platform::build_api_router (status pages, dashboards, forms, workspaces, security and data; under /api, the feeds left to the frontends) on PgPlatformStore and CacheRateLimitStore, telling callers apart with the shared PgAuthResolver";
 
 /// The analytics API's name in the report.
-const ANALYTICS_ROUTER: &str = "ou_analytics_api::analytics_router (the ClickHouse models' API, telemetry, PromQL and LogQL, and OneUptime AI's checks of an exception; under /api) on ClickHouse, SnappedWindowCache, the project's AiService and ServerProducts, telling callers apart with the shared PgAuthResolver";
+const ANALYTICS_ROUTER: &str = "ou_analytics_api::analytics_router (the ClickHouse models' API, telemetry, PromQL and LogQL with each project's queries a minute counted in Valkey, and OneUptime AI's checks of an exception; under /api) on ClickHouse, SnappedWindowCache, the project's AiService and ServerProducts, telling callers apart with the shared PgAuthResolver";
 
 /// Shared AI stores & LLM service wired into both `ou_ai` and `ou_domain_incidents`.
 struct AiCore {
@@ -2132,6 +2150,11 @@ fn ai(
     .with_llm_provider_store(ai_core.store.clone() as Arc<dyn ou_ai::store::LlmProviderStore>)
     // Testing a provider the project added is held back from a trial without a card.
     .with_trial_gate(context.database.trial_gate())
+    // A coding agent is told what OneUptime remembers of the repository it works in, from the
+    // lessons kept in the shared cache (#14464).
+    .with_lesson_store(ou_ai::code_fix::lessons::store::LessonStore::new(
+        context.datastores.cache_backend(),
+    ))
     .with_log_store(log_store)
     .with_notifier(ai_core.notifier)
     .with_dashboard_url(ai_core.dashboard_url)
@@ -2194,7 +2217,20 @@ fn ai(
     state_builder = state_builder.with_connection_tokens_kept_off_global_runners(
         keeps_connection_tokens_off_global_runners(context),
     );
+    // The different wrong keys each client sends for an AI agent or a Runner on the code-fix
+    // routes, counted in Valkey with the Runner routes' count.
+    state_builder = state_builder.with_wrong_component_keys(
+        Arc::new(WrongComponentKeyLimit::new(
+            Arc::new(CacheRateLimitStore::new(context.datastores.app_cache())),
+            context.signing_key.active_key(),
+        )),
+        ClientIpResolver::from_env(context.env),
+    );
     let pipeline_state = Arc::new(state_builder);
+    let pipeline_wiring = vec![(
+        "counts_wrong_agent_keys_together",
+        pipeline_state.counts_wrong_agent_keys_together(),
+    )];
     // The approval inbox, each kind of approval decided through its own engine (#14411).
     let inbox_parts = approval_inbox_parts(context);
     let products = inbox_parts.products.clone();
@@ -2232,6 +2268,7 @@ fn ai(
                 .merge(closed_loop),
         ),
     );
+    builder.wired(AI_PIPELINES_ROUTER, pipeline_wiring);
     if !ai_core.has_charger {
         builder.lacks(
             feature_set,
@@ -2379,12 +2416,24 @@ fn analytics_state(
 ) -> Arc<AnalyticsApiState> {
     let scopes = PgResourceScopeStore::new(context.datastores.postgres.clone());
     let callers = AuthenticatedCallers::new(resolver, Arc::new(scopes));
+    // Each project's Prometheus- and Loki-compatible queries a minute, counted in Valkey,
+    // which every server shares (`COMPATIBLE_QUERY_RATE_LIMIT_PER_MINUTE`).
+    let mut warnings = Vec::new();
+    let query_limit = CompatibleQueryRateLimit::from_env(
+        Arc::new(CacheRateLimitStore::new(context.datastores.app_cache())),
+        context.env,
+        &mut warnings,
+    );
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
     Arc::new(
         AnalyticsApiState::new(context.datastores.clickhouse.clone(), Arc::new(callers))
             .with_cache(SnappedWindowCache::new(context.datastores.cache_backend()))
             .with_pg_pool(context.datastores.postgres.clone())
             .with_encryption_secret(keys::encryption_secret(context.env))
-            .with_previous_encryption_secret(context.env.previous_encryption_secret()),
+            .with_previous_encryption_secret(context.env.previous_encryption_secret())
+            .with_compatible_query_limit(Arc::new(query_limit)),
     )
 }
 
@@ -2398,6 +2447,10 @@ fn analytics(
 ) {
     let feature_set = Some(FeatureSet::BaseApi);
     let state = analytics_state(context, resolver);
+    let wiring = vec![(
+        "limits_compatible_queries",
+        state.compatible_query_limit().is_some(),
+    )];
     let mut warnings = Vec::new();
     let products = ServerProducts::from_env(context.database.service(), context.env, &mut warnings);
     for warning in &warnings {
@@ -2425,6 +2478,7 @@ fn analytics(
         ANALYTICS_ROUTER,
         not_served_yet(Router::new().nest("/api", router)),
     );
+    builder.wired(ANALYTICS_ROUTER, wiring);
 }
 
 /// The cost report routes' name in the report.
@@ -2993,7 +3047,12 @@ fn telemetry(context: &Context<'_>, builder: &mut Builder) {
     builder.mount(
         feature_set,
         "ou_ingest::probe_ingest::router (/probe-ingest, /ingestor and the root: probes register, stay alive and take their monitors from Node's tables)",
-        probes::router(context.env, context.datastores, context.database),
+        probes::router(
+            context.env,
+            context.datastores,
+            context.database,
+            context.signing_key.active_key(),
+        ),
     );
     builder.mount(
         feature_set,
@@ -3360,10 +3419,18 @@ fn runbook(context: &Context<'_>, builder: &mut Builder) {
         step_executor,
         security,
         Some(context.auth.clone()),
-        Some(limits),
+        Some(Arc::clone(&limits)),
         "runbook:",
         context.datastores.cache_backend(),
     );
+    // The different wrong Runner keys each client sends, counted in Valkey with every other
+    // route that takes a Runner's or an AI agent's key.
+    pg_runbook
+        .server_state()
+        .set_wrong_component_keys(Arc::new(WrongComponentKeyLimit::new(
+            limits,
+            context.signing_key.active_key(),
+        )));
     // A Database Agent's databases, handed out and their collections recorded (#11148).
     pg_runbook.server_state().set_data_observability(Arc::new(
         crate::data_observability_desk::DataObservabilityDesk::new(

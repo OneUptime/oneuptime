@@ -525,10 +525,10 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
     },
     NotPortedHook {
         table: "SecurityCasePullRequest",
-        when: &[When::Create, When::Delete],
-        gap: Gap::NotRun,
+        when: &[When::Create],
+        gap: Gap::Partial,
         issue: 14524,
-        missing: "Checked a linked pull request (case, cap, address, connected readable repository, not linked, open), filled its details, wrote case timeline entries and matched merges to deploys.",
+        missing: "Matched a pull request that was merged already when it was linked to the deploy that shipped it, and said on the case's timeline that OneUptime follows it to its deploy and then checks the attack is turned away.",
     },
     NotPortedHook {
         table: "VMwareVCenter",

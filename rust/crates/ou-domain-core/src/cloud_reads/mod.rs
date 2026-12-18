@@ -14,6 +14,8 @@
 pub mod aws_catalog;
 pub mod aws_cloudwatch;
 pub mod aws_read;
+pub mod azure_catalog;
+pub mod azure_metrics;
 pub mod azure_read;
 pub mod payload;
 pub mod resource_sync;

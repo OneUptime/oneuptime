@@ -12,7 +12,7 @@ use crate::telemetry_writer::TelemetryWriterClient;
 use crate::wal::{LocalDiskWal, WalRecord};
 use flate2::write::GzEncoder;
 use flate2::Compression;
-use ou_config::{ConfigWarning, EnvSource};
+use ou_config::{ClickHouseReadEndpoint, ConfigWarning, EnvSource};
 use ou_runtime::app_metrics::telemetry_ingest;
 use parking_lot::Mutex;
 use reqwest::Client;
@@ -135,6 +135,11 @@ pub struct ClickHouseConfig {
     /// the migrations' `distributed_ddl_task_timeout`
     /// (`CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS`); none by default.
     pub statement_settings: Vec<(&'static str, String)>,
+    /// Where this client's reads go (`CLICKHOUSE_READ_HOST`, #14692), while
+    /// inserts, DDL and every other statement go to `url`, as the Node
+    /// release's read pool and ingest pool split them; none reads from `url`
+    /// too.
+    pub read_endpoint: Option<ClickHouseReadEndpoint>,
 }
 
 /// Requests other than inserts open at once, by default (Node's 100).
@@ -170,6 +175,7 @@ impl std::fmt::Debug for ClickHouseConfig {
             )
             .field("idle_connection_ttl", &self.idle_connection_ttl)
             .field("read_ceilings", &self.read_ceilings)
+            .field("read_endpoint", &self.read_endpoint)
             .finish()
     }
 }
@@ -216,6 +222,7 @@ impl ClickHouseConfig {
             idle_connection_ttl: DEFAULT_IDLE_CONNECTION_TTL,
             read_ceilings: Vec::new(),
             statement_settings: Vec::new(),
+            read_endpoint: None,
         }
     }
 
@@ -1240,6 +1247,64 @@ fn read_streamed_row(line: &[u8]) -> Result<Option<Value>, ClickHouseError> {
     Ok(Some(row))
 }
 
+/// `request`, sent as `username` with `password`, if it has one.
+fn with_credentials(
+    request: reqwest::RequestBuilder,
+    username: &str,
+    password: &str,
+) -> reqwest::RequestBuilder {
+    let request = request.header("X-ClickHouse-User", username);
+    if password.is_empty() {
+        request
+    } else {
+        request.header("X-ClickHouse-Key", password)
+    }
+}
+
+/// The statements that only read, by their first word.
+const READ_KEYWORDS: [&str; 7] = [
+    "SELECT", "WITH", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "EXISTS",
+];
+
+/// Whether `sql` only reads, so a read endpoint may serve it: its first word,
+/// past comments and opening brackets, is one of a read's. Anything else - an
+/// `INSERT` (from a `SELECT` too), DDL, `ALTER ... DELETE`, `SYSTEM` and
+/// `OPTIMIZE` - is the primary's.
+fn is_read_statement(sql: &str) -> bool {
+    let mut rest = sql.trim_start();
+    loop {
+        rest = if let Some(line) = rest.strip_prefix("--") {
+            line.split_once('\n').map_or("", |(_, after)| after)
+        } else if let Some(block) = rest.strip_prefix("/*") {
+            block.split_once("*/").map_or("", |(_, after)| after)
+        } else if let Some(inside) = rest.strip_prefix('(') {
+            inside
+        } else {
+            break;
+        }
+        .trim_start();
+    }
+    let word: String = rest
+        .chars()
+        .take_while(char::is_ascii_alphabetic)
+        .collect::<String>()
+        .to_ascii_uppercase();
+    READ_KEYWORDS.contains(&word.as_str())
+}
+
+/// Whether `sql` reads ClickHouse's own tables (`system.*`): the state of
+/// the server it is sent to - its disks, parts, merges, mutations, replicas
+/// and clusters - which the primary, where the writes go, has to tell.
+fn reads_server_state(sql: &str) -> bool {
+    let lower = sql.to_ascii_lowercase();
+    lower.match_indices("system.").any(|(at, _)| {
+        lower[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|before| !(before.is_ascii_alphanumeric() || matches!(before, '_' | '.')))
+    })
+}
+
 /// An insert's body, compressed as `compression` says.
 fn compress_insert_body(
     ndjson_bytes: &[u8],
@@ -1363,22 +1428,68 @@ impl ClickHouseClient {
         &self.config.insert_settings
     }
 
+    /// Whether this client's reads go to a read endpoint
+    /// (`CLICKHOUSE_READ_HOST`).
+    pub fn reads_elsewhere(&self) -> bool {
+        self.config.read_endpoint.is_some()
+    }
+
+    /// This client, reading from the primary too, whatever
+    /// `CLICKHOUSE_READ_HOST` says: for what acts on what it reads (an
+    /// erasure checked after its deletes, retention, data pruning, schema
+    /// migrations) and for the primary's own state, such as its disks and
+    /// parts, as the Node release read those over its primary connections.
+    pub fn reading_from_primary(&self) -> Self {
+        let mut client = self.clone();
+        client.config.read_endpoint = None;
+        client
+    }
+
     fn apply_auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        let req = req.header("X-ClickHouse-User", &self.config.username);
-        if self.config.password.is_empty() {
-            req
-        } else {
-            req.header("X-ClickHouse-Key", &self.config.password)
+        with_credentials(req, &self.config.username, &self.config.password)
+    }
+
+    /// The request that sends the statement `sql`, as its user: to the read
+    /// endpoint when `sql` only reads, reads no `system` table, and there is
+    /// one (`CLICKHOUSE_READ_HOST`), which is then asked to read its own copy
+    /// where it has one (`prefer_localhost_replica`, as Node asked), else to
+    /// the primary.
+    fn statement_post(&self, path: &str, sql: &str) -> reqwest::RequestBuilder {
+        match self
+            .config
+            .read_endpoint
+            .as_ref()
+            .filter(|_| is_read_statement(sql) && !reads_server_state(sql))
+        {
+            Some(read) => with_credentials(
+                self.http.post(format!("{}{path}", read.url)),
+                &read.username,
+                &read.password,
+            )
+            .query(&[("prefer_localhost_replica", "1")]),
+            None => self.apply_auth(self.http.post(format!("{}{path}", self.config.url))),
         }
     }
 
-    /// Health ping (`GET /ping`).
+    /// Health ping (`GET /ping`): of the primary, and of the read endpoint
+    /// when there is one, as nothing can be read while it is down.
     pub async fn ping(&self) -> Result<(), ClickHouseError> {
-        let resp = self
-            .http
-            .get(format!("{}/ping", self.config.url))
-            .send()
-            .await?;
+        self.ping_at(&self.config.url).await?;
+        let Some(read) = &self.config.read_endpoint else {
+            return Ok(());
+        };
+        self.ping_at(&read.url).await.map_err(|error| {
+            let reads = format!("the read endpoint (CLICKHOUSE_READ_HOST): {error}");
+            if error.is_timeout() {
+                ClickHouseError::Timeout(reads)
+            } else {
+                ClickHouseError::Http(reads)
+            }
+        })
+    }
+
+    async fn ping_at(&self, url: &str) -> Result<(), ClickHouseError> {
+        let resp = self.http.get(format!("{url}/ping")).send().await?;
         if resp.status().is_success() {
             Ok(())
         } else {
@@ -1391,23 +1502,20 @@ impl ClickHouseClient {
 
     /// Executes a raw DDL/DML statement against ClickHouse.
     pub async fn execute(&self, sql: &str) -> Result<String, ClickHouseError> {
-        self.post(
-            format!("{}/?database={}", self.config.url, self.config.database),
-            sql,
-        )
-        .await
+        self.post(&format!("/?database={}", self.config.database), sql)
+            .await
     }
 
     /// Executes a statement outside the configured database: one that names
     /// its database itself, or creates it.
     pub async fn execute_on_server(&self, sql: &str) -> Result<String, ClickHouseError> {
-        self.post(format!("{}/", self.config.url), sql).await
+        self.post("/", sql).await
     }
 
-    async fn post(&self, url: String, sql: &str) -> Result<String, ClickHouseError> {
+    async fn post(&self, path: &str, sql: &str) -> Result<String, ClickHouseError> {
         let _turn = self.request_turn().await?;
         let resp = self
-            .apply_auth(self.http.post(url))
+            .statement_post(path, sql)
             .query(&self.config.statement_settings)
             .body(sql.to_string())
             .send()
@@ -1600,9 +1708,7 @@ impl ClickHouseClient {
             query_pairs.push((format!("param_{k}"), wire));
         }
 
-        self.apply_auth(self.http.post(format!("{}/", self.config.url)))
-            .query(&query_pairs)
-            .body(sql)
+        self.statement_post("/", &sql).query(&query_pairs).body(sql)
     }
 
     async fn execute_statement_with_format(
@@ -1656,7 +1762,7 @@ impl ClickHouseClient {
         let ceilings = self.read_ceiling_params();
         let _turn = self.request_turn().await?;
         let resp = self
-            .apply_auth(self.http.post(format!("{}/", self.config.url)))
+            .statement_post("/", &query)
             .query(&[
                 ("database", self.config.database.as_str()),
                 ("readonly", "1"),
@@ -1699,7 +1805,7 @@ impl ClickHouseClient {
         pairs.extend_from_slice(settings);
         let _turn = self.request_turn().await?;
         let resp = self
-            .apply_auth(self.http.post(format!("{}/", self.config.url)))
+            .statement_post("/", sql)
             .query(&pairs)
             .body(sql.to_string())
             .send()
@@ -2163,6 +2269,232 @@ impl FlushedBatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_statement_reads_by_its_first_word() {
+        for read in [
+            "SELECT 1",
+            "  select 1",
+            "WITH 1 AS one SELECT one",
+            "-- why\n/* and how */ (SELECT 1) UNION ALL (SELECT 2)",
+            "SHOW CREATE TABLE t",
+            "DESCRIBE TABLE t",
+            "DESC t",
+            "EXPLAIN SELECT 1",
+            "EXISTS TABLE t",
+        ] {
+            assert!(is_read_statement(read), "{read}");
+        }
+        for write in [
+            "INSERT INTO t SELECT 1",
+            "ALTER TABLE t DELETE WHERE 1",
+            "CREATE TABLE t (x UInt8) ENGINE = Memory",
+            "DROP TABLE t",
+            "OPTIMIZE TABLE t FINAL",
+            "SYSTEM FLUSH LOGS",
+            "TRUNCATE TABLE t",
+            "-- SELECT\nDELETE FROM t WHERE 1",
+            "",
+        ] {
+            assert!(!is_read_statement(write), "{write}");
+        }
+    }
+
+    #[test]
+    fn a_read_of_a_system_table_is_the_servers_own_state() {
+        for own in [
+            "SELECT * FROM system.disks",
+            "SELECT count() FROM clusterAllReplicas('prod', system.parts)",
+            "select name from SYSTEM.replicas",
+            "SELECT 1 FROM system.mutations WHERE is_done = 0",
+        ] {
+            assert!(reads_server_state(own), "{own}");
+        }
+        for telemetry in [
+            "SELECT * FROM oneuptime.Log",
+            "SELECT body FROM Log WHERE attributes['os.system.name'] = 'x'",
+            "SELECT 1 FROM file_system.t",
+        ] {
+            assert!(!reads_server_state(telemetry), "{telemetry}");
+        }
+    }
+
+    /// What a [`RecordingServer`] was sent: the request line, the ClickHouse
+    /// user and key headers, and the body.
+    #[derive(Debug, Clone)]
+    struct Recorded {
+        line: String,
+        user: String,
+        key: String,
+        body: String,
+    }
+
+    /// An HTTP server on a local port that answers every request `200 OK`
+    /// with `1` and keeps what it was sent.
+    struct RecordingServer {
+        url: String,
+        seen: Arc<Mutex<Vec<Recorded>>>,
+    }
+
+    impl RecordingServer {
+        async fn start() -> std::io::Result<Self> {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let url = format!("http://{}", listener.local_addr()?);
+            let seen: Arc<Mutex<Vec<Recorded>>> = Arc::new(Mutex::new(Vec::new()));
+            let kept = Arc::clone(&seen);
+            tokio::spawn(async move {
+                while let Ok((mut socket, _)) = listener.accept().await {
+                    let kept = Arc::clone(&kept);
+                    tokio::spawn(async move {
+                        let mut raw = Vec::new();
+                        let mut buf = [0_u8; 4096];
+                        let (head, body_start) = loop {
+                            let Ok(read) = socket.read(&mut buf).await else {
+                                return;
+                            };
+                            if read == 0 {
+                                return;
+                            }
+                            raw.extend_from_slice(&buf[..read]);
+                            if let Some(at) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break (String::from_utf8_lossy(&raw[..at]).into_owned(), at + 4);
+                            }
+                        };
+                        let header = |name: &str| {
+                            head.lines()
+                                .find_map(|line| {
+                                    let (key, value) = line.split_once(':')?;
+                                    key.trim()
+                                        .eq_ignore_ascii_case(name)
+                                        .then(|| value.trim().to_string())
+                                })
+                                .unwrap_or_default()
+                        };
+                        let length: usize = header("content-length").parse().unwrap_or(0);
+                        while raw.len() < body_start + length {
+                            let Ok(read) = socket.read(&mut buf).await else {
+                                return;
+                            };
+                            if read == 0 {
+                                break;
+                            }
+                            raw.extend_from_slice(&buf[..read]);
+                        }
+                        let end = (body_start + length).min(raw.len());
+                        kept.lock().push(Recorded {
+                            line: head.lines().next().unwrap_or_default().to_string(),
+                            user: header("x-clickhouse-user"),
+                            key: header("x-clickhouse-key"),
+                            body: String::from_utf8_lossy(&raw[body_start..end]).into_owned(),
+                        });
+                        let _ = socket
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n1\n")
+                            .await;
+                    });
+                }
+            });
+            Ok(Self { url, seen })
+        }
+
+        fn seen(&self) -> Vec<Recorded> {
+            self.seen.lock().clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn reads_go_to_clickhouse_read_host_and_everything_else_to_the_primary(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let primary = RecordingServer::start().await?;
+        let reads = RecordingServer::start().await?;
+        let mut config = ClickHouseConfig::new(primary.url.clone());
+        config.username = "writer".to_string();
+        config.password = "w-key".to_string();
+        config.read_endpoint = Some(ClickHouseReadEndpoint {
+            url: reads.url.clone(),
+            username: "reader".to_string(),
+            password: "r-key".to_string(),
+        });
+        let client = ClickHouseClient::new(config)?;
+        assert!(client.reads_elsewhere());
+
+        client.execute("SELECT 1").await?;
+        client
+            .query_with_settings("WITH 2 AS two SELECT two", &[])
+            .await?;
+        client.execute("ALTER TABLE t DELETE WHERE 1").await?;
+        client
+            .execute("SELECT free_space FROM system.disks")
+            .await?;
+        client
+            .insert_json_each_row_bytes("t", b"{\"x\":1}\n")
+            .await?;
+        // What acts on what it reads reads the primary.
+        let on_primary = client.reading_from_primary();
+        assert!(!on_primary.reads_elsewhere());
+        on_primary.execute("SELECT 3").await?;
+        client.ping().await?;
+
+        let read_bodies: Vec<String> = reads.seen().iter().map(|r| r.body.clone()).collect();
+        assert_eq!(read_bodies, ["SELECT 1", "WITH 2 AS two SELECT two", ""]);
+        for read in reads.seen() {
+            if read.line.starts_with("POST") {
+                assert_eq!((read.user.as_str(), read.key.as_str()), ("reader", "r-key"));
+                assert!(
+                    read.line.contains("prefer_localhost_replica=1"),
+                    "{}",
+                    read.line
+                );
+            } else {
+                assert!(read.line.starts_with("GET /ping"), "{}", read.line);
+            }
+        }
+        let primary_seen = primary.seen();
+        let primary_bodies: Vec<&str> = primary_seen
+            .iter()
+            .filter(|r| r.line.starts_with("POST"))
+            .map(|r| {
+                if r.line.contains("INSERT") {
+                    "insert"
+                } else {
+                    r.body.as_str()
+                }
+            })
+            .collect();
+        assert_eq!(
+            primary_bodies,
+            [
+                "ALTER TABLE t DELETE WHERE 1",
+                "SELECT free_space FROM system.disks",
+                "insert",
+                "SELECT 3"
+            ]
+        );
+        assert!(primary_seen
+            .iter()
+            .filter(|r| r.line.starts_with("POST"))
+            .all(|r| r.user == "writer"
+                && r.key == "w-key"
+                && !r.line.contains("prefer_localhost_replica")));
+        assert!(primary_seen.iter().any(|r| r.line.starts_with("GET /ping")));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn without_a_read_endpoint_every_statement_goes_to_the_primary(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let primary = RecordingServer::start().await?;
+        let client = ClickHouseClient::new(ClickHouseConfig::new(primary.url.clone()))?;
+        assert!(!client.reads_elsewhere());
+        client.execute("SELECT 1").await?;
+        client.ping().await?;
+        let lines: Vec<String> = primary.seen().iter().map(|r| r.line.clone()).collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines
+            .iter()
+            .all(|line| !line.contains("prefer_localhost_replica")));
+        Ok(())
+    }
 
     #[test]
     fn wal_records_go_to_clickhouse_in_inserts_of_at_most_telemetry_fanin_max_batch_rows() {

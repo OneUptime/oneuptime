@@ -22,6 +22,8 @@ import InstallationHealthUtil, {
   INSTALLATION_HEALTH_MONITORS,
   INSTALLATION_HEALTH_MONITORS_CHECKED_BY_NO_OTHER_PROBE,
   INSTALLATION_HEALTH_MONITORS_CHECKED_FROM_FEWER_PROBES,
+  INSTALLATION_HEALTH_NETWORK_SERVICE_TITLES,
+  INSTALLATION_HEALTH_NETWORK_WORDS,
   INSTALLATION_HEALTH_ON_CALL_PAGES,
   INSTALLATION_HEALTH_SECONDS,
   INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS,
@@ -541,6 +543,20 @@ const catalogue: () => Record<string, unknown> = (): Record<
           calls: TWILIO_CALLBACKS_NOT_REACHING_WORDS.calls,
           both: TWILIO_CALLBACKS_NOT_REACHING_WORDS.both,
         },
+        // The Network check's findings (network_page.rs): each by what happened, and each feature's title.
+        network: {
+          refused: INSTALLATION_HEALTH_NETWORK_WORDS.refused,
+          timedOut: INSTALLATION_HEALTH_NETWORK_WORDS.timedOut,
+          noRoute: INSTALLATION_HEALTH_NETWORK_WORDS.noRoute,
+          directFix: INSTALLATION_HEALTH_NETWORK_WORDS.directFix,
+          tlsHandshake: INSTALLATION_HEALTH_NETWORK_WORDS.tlsHandshake.words,
+          tlsHandshakeFix: INSTALLATION_HEALTH_NETWORK_WORDS.tlsHandshake.fix,
+          dnsWithoutResolvers:
+            INSTALLATION_HEALTH_NETWORK_WORDS.dnsWithoutResolvers.words,
+          dnsWithoutResolversFix:
+            INSTALLATION_HEALTH_NETWORK_WORDS.dnsWithoutResolvers.fix,
+        },
+        networkServices: INSTALLATION_HEALTH_NETWORK_SERVICE_TITLES,
         // The Slack and Microsoft Teams apps (workspace_apps.rs): each problem's words, and each app's title.
         workspaceApp: Object.fromEntries(
           Object.values(WorkspaceAppProblem).map(

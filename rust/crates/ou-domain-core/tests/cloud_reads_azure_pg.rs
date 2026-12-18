@@ -7,6 +7,9 @@
 //!   the catalog does not know;
 //! - within the hour the next read lists nothing and keeps the resources it holds seen; past it,
 //!   a resource no longer listed in a subscription listed in full is archived;
+//! - the virtual machine's key metrics are read with the metrics its definitions offer, kept in
+//!   the connection's state, and handed to the metrics ingest as the azure_monitor receiver
+//!   writes them; the next read asks from where the last one stopped;
 //! - a refused credential fails the read.
 
 use async_trait::async_trait;
@@ -49,6 +52,8 @@ struct FakeAzure {
     database_gone: Mutex<bool>,
     /// Every sign-in is refused.
     refuse: Mutex<bool>,
+    /// The queries of the metric calls.
+    metric_queries: Mutex<Vec<String>>,
 }
 
 fn json_response(status: StatusCode, body: Value) -> Response {
@@ -79,6 +84,52 @@ async fn handle(State(fake): State<Arc<FakeAzure>>, uri: Uri, _body: Bytes) -> R
             ]}),
         );
     }
+    if path == format!("/azure{VM}/providers/Microsoft.Insights/metricDefinitions") {
+        return json_response(
+            StatusCode::OK,
+            json!({ "value": [
+                { "name": { "value": "Percentage CPU" }, "unit": "Percent", "primaryAggregationType": "Average",
+                  "supportedAggregationTypes": ["Average", "Minimum", "Maximum"],
+                  "metricAvailabilities": [{ "timeGrain": "PT1M" }, { "timeGrain": "PT1H" }] },
+                { "name": { "value": "Network In Total" }, "unit": "Bytes", "primaryAggregationType": "Total",
+                  "metricAvailabilities": [{ "timeGrain": "PT1M" }] }
+            ]}),
+        );
+    }
+    if path == format!("/azure{VM}/providers/Microsoft.Insights/metrics") {
+        let query = uri.query().unwrap_or_default().to_string();
+        fake.metric_queries.lock().push(query.clone());
+        let names = query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("metricnames="))
+            .map(|names| {
+                percent_encoding::percent_decode_str(names)
+                    .decode_utf8_lossy()
+                    .to_string()
+            })
+            .unwrap_or_default();
+        let value: Vec<Value> = names
+            .split(',')
+            .map(|name| {
+                let field = if name == "Percentage CPU" {
+                    "average"
+                } else {
+                    "total"
+                };
+                let point = |at: &str, value: f64| {
+                    let mut point = serde_json::Map::new();
+                    point.insert("timeStamp".to_string(), Value::from(at));
+                    point.insert(field.to_string(), Value::from(value));
+                    Value::Object(point)
+                };
+                json!({ "name": { "value": name }, "unit": "Percent", "timeseries": [{ "data": [
+                    point("2026-12-18T09:00:00Z", 12.5),
+                    point("2026-12-18T09:01:00Z", 40.0)
+                ]}]})
+            })
+            .collect();
+        return json_response(StatusCode::OK, json!({ "value": value }));
+    }
     if path == format!("/azure/subscriptions/{SUBSCRIPTION}/resources") {
         let mut value = vec![
             json!({ "id": VM, "name": "web-01", "type": "Microsoft.Compute/virtualMachines", "location": "westeurope" }),
@@ -107,14 +158,17 @@ async fn start_fake_azure() -> Result<(Arc<FakeAzure>, String), AnyError> {
     Ok((fake, format!("http://{address}")))
 }
 
-/// An ingest that takes everything: an Azure read hands it nothing yet.
+/// What the read handed the metrics ingest.
 #[derive(Debug, Default)]
-struct NoIngest;
+struct RecordingIngest {
+    imported: Mutex<Vec<Value>>,
+}
 
 #[async_trait]
-impl TelemetryImporter for NoIngest {
-    async fn import_metrics(&self, _: Uuid, _: &str, _: &Value) -> Result<usize, String> {
-        Ok(0)
+impl TelemetryImporter for RecordingIngest {
+    async fn import_metrics(&self, _: Uuid, _: &str, payload: &Value) -> Result<usize, String> {
+        self.imported.lock().push(payload.clone());
+        Ok(1)
     }
 
     async fn import_logs(&self, _: Uuid, _: &str, _: &Value) -> Result<usize, String> {
@@ -129,6 +183,7 @@ impl TelemetryImporter for NoIngest {
 struct World {
     pool: PgPool,
     fake: Arc<FakeAzure>,
+    ingest: Arc<RecordingIngest>,
     reading: CloudReading,
     project_id: Uuid,
     connection_id: Uuid,
@@ -166,12 +221,13 @@ async fn world(pool: PgPool, now: DateTime<Utc>) -> Result<World, AnyError> {
             ..PgServiceConfig::default()
         },
     );
+    let ingest = Arc::new(RecordingIngest::default());
     let deps = ExecutorDeps::new(
         pool.clone(),
         Arc::new(service),
         Arc::new(LocalCacheBackend::new(1_000)),
     )
-    .with_telemetry_importer(Arc::new(NoIngest) as Arc<dyn TelemetryImporter>);
+    .with_telemetry_importer(Arc::clone(&ingest) as Arc<dyn TelemetryImporter>);
     let reading = CloudReading {
         deps,
         clouds: Ok(Clouds::local(
@@ -208,6 +264,7 @@ async fn world(pool: PgPool, now: DateTime<Utc>) -> Result<World, AnyError> {
     Ok(World {
         pool,
         fake,
+        ingest,
         reading,
         project_id,
         connection_id,
@@ -388,5 +445,94 @@ async fn a_refused_credential_fails_the_read() -> TestResult {
         pulled.last_error
     );
     assert!(w.resources().await?.is_empty());
+    Ok(())
+}
+
+/// The points of a stored metric in the exports, with the ARM id each is of.
+fn points_of(payloads: &[Value], metric: &str) -> Vec<(String, f64)> {
+    let mut points = Vec::new();
+    for payload in payloads {
+        for resource in payload["resourceMetrics"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+        {
+            for entry in resource["scopeMetrics"][0]["metrics"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+            {
+                if entry["name"] != metric {
+                    continue;
+                }
+                for point in entry["gauge"]["dataPoints"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default()
+                {
+                    let arm_id = point["attributes"]
+                        .as_array()
+                        .map(Vec::as_slice)
+                        .unwrap_or_default()
+                        .iter()
+                        .find(|attribute| attribute["key"] == "azuremonitor.resource_id")
+                        .and_then(|attribute| attribute["value"]["stringValue"].as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    if let Some(value) = point["asDouble"].as_f64() {
+                        points.push((arm_id, value));
+                    }
+                }
+            }
+        }
+    }
+    points
+}
+
+#[tokio::test]
+async fn the_key_metrics_are_read_as_the_definitions_offer_and_carry_on() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    let imported = w.ingest.imported.lock().clone();
+    assert_eq!(
+        points_of(&imported, "azure_percentage_cpu_average"),
+        vec![(VM.to_string(), 12.5), (VM.to_string(), 40.0)]
+    );
+    assert_eq!(
+        points_of(&imported, "azure_network_in_total_total"),
+        vec![(VM.to_string(), 12.5), (VM.to_string(), 40.0)]
+    );
+    assert_eq!(pulled.summary["pointsWritten"], 4, "{}", pulled.summary);
+    // The selection is kept, as an Azure stream's decoder reads it too.
+    let kept = &pulled.state["azureMetricDefinitions"]["microsoft.compute/virtualmachines"];
+    assert_eq!(kept["metrics"][0]["name"], "Percentage CPU", "{kept}");
+    assert_eq!(kept["metrics"][0]["grain"], "PT1M", "{kept}");
+    // The minute's window moved on to where it read to.
+    assert_eq!(
+        pulled.state["cursors"]["60"], "2026-12-18T10:03:00.000Z",
+        "{}",
+        pulled.state
+    );
+    // Average and Total are not both served by each metric: two calls.
+    let queries = w.fake.metric_queries.lock().clone();
+    assert_eq!(queries.len(), 2, "{queries:?}");
+    assert!(
+        queries.iter().all(|query| query
+            .contains("timespan=2026-12-18T09%3A03%3A00.000Z%2F2026-12-18T10%3A03%3A00.000Z")),
+        "{queries:?}"
+    );
+
+    // The next read asks from where the last one stopped.
+    let pulled = w.read(now + Duration::minutes(15)).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    let queries = w.fake.metric_queries.lock().clone();
+    assert!(
+        queries[2..].iter().all(|query| query
+            .contains("timespan=2026-12-18T10%3A03%3A00.000Z%2F2026-12-18T10%3A18%3A00.000Z")),
+        "{queries:?}"
+    );
     Ok(())
 }

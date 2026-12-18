@@ -17,8 +17,9 @@
 //! - `SecurityEntityRisk:Refresh`, `RecomputeProject` (`#14474` Finding 7)
 //! - `SecurityCases:ReviewAiHolds`, `WorkCasesWithAi`, `CheckResponseTargets`
 //!   (`security_case_targets`), `CheckResponseSteps`, `CheckResponseStepsNow`,
-//!   `FollowLinkedPullRequests`, `SendAiWeeklyDigest`, `SendNotification`
-//!   (`security_case_notifications`), `CloseSourceAlerts` (`#14475` Findings 5, 6, 7)
+//!   `SendAiWeeklyDigest`, `SendNotification` (`security_case_notifications`),
+//!   `CloseSourceAlerts` (`#14475` Findings 5, 6, 7); `FollowLinkedPullRequests` is
+//!   [`crate::security_case_pull_request_follower`]'s
 //! - `SecurityBlocklist:CheckFeedsAreRead` (`security_blocklist_feed_health`), `PurgeFeedFetches`
 //!   (`#14475` Finding 7)
 
@@ -1918,14 +1919,6 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
                     summary: format!(
                         "Verified block enforcement response steps ({confirmed} cases confirmed)"
                     ),
-                })
-            }
-            "SecurityCases:FollowLinkedPullRequests" => {
-                // Never stamp fake followedAt without checking real PR status!
-                Ok(JobExecutionResult {
-                    records_processed: 0,
-                    summary: "No GitHub PR client configured; linked PR statuses left unmutated"
-                        .to_string(),
                 })
             }
             "SecurityCases:SendNotification" => {
