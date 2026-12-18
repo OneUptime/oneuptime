@@ -7,6 +7,9 @@
 //! writes truthful `lastPulledAt` / `lastSuccessfulPullAt` / `lastError` / `lastPullResult`
 //! outcomes — never falsely showing a connection as "Working".
 
+use crate::cloud_costs::accounts::{
+    keep_accounts, load_account_rows, refresh_account_summary, Finder,
+};
 use crate::cloud_costs::lane::{run_costs, CostLane};
 use crate::cloud_costs::records::ReadBudget;
 use crate::cloud_parity::normalize_cloud_provider;
@@ -35,6 +38,7 @@ use ou_telemetry::cloud_connection_service::ensure_cloud_connection_service;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
@@ -791,6 +795,8 @@ async fn read_aws_connection(
         }
     };
 
+    keep_read_accounts(pool, reading, connection, &read, &synced, now).await;
+
     let mut warnings = read.warnings.clone();
     if synced.has_more {
         warnings.push(MORE_RESOURCES_WARNING.to_string());
@@ -869,6 +875,60 @@ async fn read_aws_connection(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// The connection's accounts, kept on every read (`CloudConnectionLanes.keepAccounts`): one row
+/// for each account the read reached, and each one's resources counted again when the read
+/// added or archived any. Never fails the read: what cannot be kept is logged.
+async fn keep_read_accounts(
+    pool: &PgPool,
+    reading: &CloudReading,
+    connection: ReadConnection<'_>,
+    read: &CloudReadResult,
+    synced: &SyncResult,
+    now: DateTime<Utc>,
+) {
+    let name: String = connection
+        .row
+        .try_get::<Option<String>, _>("name")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let finder = Finder {
+        project_id: connection.project_id,
+        connection_id: connection.connection_id,
+        connection_name: &name,
+        provider: "aws",
+        base_url: &reading.base_url,
+    };
+    let kept = keep_accounts(pool, &finder, &read.accounts, &BTreeMap::new(), now).await;
+    if synced.new_resources == 0 && synced.archived_resources == 0 {
+        return;
+    }
+    let rows = match load_account_rows(pool, connection.project_id, "aws").await {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::error!(
+                "Cloud connection {}: its accounts could not be read: {error}",
+                connection.connection_id
+            );
+            return;
+        }
+    };
+    for account_id in &kept {
+        let Some(row) = rows.get(&account_id.to_lowercase()) else {
+            continue;
+        };
+        if let Err(error) =
+            refresh_account_summary(pool, connection.project_id, "aws", row.id, &row.account_id)
+                .await
+        {
+            tracing::error!(
+                "Cloud connection {}: account {account_id}'s resources could not be counted: {error}",
+                connection.connection_id
+            );
+        }
+    }
 }
 
 /// A read that failed: what the connection held before stays on its list, the status says it

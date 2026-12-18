@@ -486,6 +486,25 @@ async fn a_read_keeps_the_accounts_resources_and_hands_their_metrics_to_the_inge
         })
     );
 
+    // The account it read, kept, with its resources counted.
+    let (count, counted): (Option<i32>, Option<Value>) = sqlx::query_as(
+        r#"SELECT "resourceCount", "resourceSummary" FROM "CloudAccount"
+           WHERE "projectId" = $1 AND "provider" = 'aws' AND "accountId" = $2"#,
+    )
+    .bind(w.project_id)
+    .bind(ACCOUNT)
+    .fetch_one(&w.pool)
+    .await?;
+    assert_eq!(count, Some(1));
+    assert_eq!(
+        counted,
+        Some(json!({
+            "resourceCount": 1,
+            "types": [{ "type": "AWS::EC2::Instance", "count": 1 }],
+            "regions": [{ "region": REGION, "count": 1 }],
+        }))
+    );
+
     // The metrics, under the connection's service, from the window's start.
     let service = w.service_name().await?;
     assert_eq!(service.as_deref(), Some("Production AWS"));
