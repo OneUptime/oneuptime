@@ -39,6 +39,7 @@ ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-tz.workspace = true
 ou-workers = { version = "18.8.0", path = "../ou-workers" }
 ou-network-events.workspace = true
+ou-runtime.workspace = true
 parking_lot.workspace = true
 rand.workspace = true
 regex-automata.workspace = true

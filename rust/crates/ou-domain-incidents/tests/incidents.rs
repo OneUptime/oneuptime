@@ -1861,16 +1861,13 @@ async fn ai_activity_requests_name_kinds_parts_and_outcomes_as_node_does() -> Te
             &format!("The outcome must be one of the outcomes of {part}, as the page counts them."),
         );
     }
+    // The Data Security parts are read from Node's tables through the app's database service:
+    // `tests/ai_outcomes_pg.rs` asks them.
     for (part, outcome) in [
         ("pages", "holding"),
         ("remediationFixes", "skipped"),
         ("pullRequestFixes", "awaitingDeploy"),
         ("rootCauses", "wrong"),
-        ("dataSecurityAnalyses", "analyzed"),
-        ("dataSecurityChanges", "undone"),
-        ("dataSecurityProposals", "dismissed"),
-        ("issueVerdicts", "cannotTell"),
-        ("leaks", "foundAfter"),
     ] {
         let (status, body) = w
             .post(uri, &owner, json!({ "part": part, "outcome": outcome }))

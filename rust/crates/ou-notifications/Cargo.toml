@@ -22,6 +22,7 @@ ou-auth.workspace = true
 ou-base-api.workspace = true
 ou-cache.workspace = true
 ou-db-pg.workspace = true
+ou-delivery-ledger.workspace = true
 ou-http-kit.workspace = true
 ou-i18n.workspace = true
 ou-markdown.workspace = true
