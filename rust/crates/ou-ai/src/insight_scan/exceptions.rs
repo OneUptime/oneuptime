@@ -441,7 +441,7 @@ pub fn evaluate_exception_spike(
 /// Each exception's group fingerprints: its own, then those of the exceptions merged into
 /// it, the most recently seen first (Node's `TelemetryExceptionService.getGroupFingerprints`).
 /// A failed read counts each by its own.
-async fn group_fingerprints(
+pub(crate) async fn group_fingerprints(
     pool: &PgPool,
     project_id: Uuid,
     exceptions: &[(Uuid, String)],
