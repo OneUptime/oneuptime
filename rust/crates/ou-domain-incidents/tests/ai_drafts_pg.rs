@@ -1204,6 +1204,11 @@ async fn a_draft_reads_what_was_said_in_the_incidents_channel() -> TestResult {
 }
 
 const ALERT_RESOLVED: &str = "77777777-7777-4777-8777-777777777775";
+/// The incidents' state timeline: its table, its record's column and its state's.
+const INCIDENT_TIMELINE: (&str, &str, &str) =
+    ("IncidentStateTimeline", "incidentId", "incidentStateId");
+/// The alerts' state timeline.
+const ALERT_TIMELINE: (&str, &str, &str) = ("AlertStateTimeline", "alertId", "alertStateId");
 const RUN_INC_3: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1";
 const RUN_ALERT_1: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2";
 const RUN_ALERT_2: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee3";
@@ -1228,15 +1233,13 @@ impl World {
         Ok(None)
     }
 
-    /// Moves `record` of `timeline` into `state` as a person does, with the root cause the
-    /// Resolve dialog wrote, if any.
+    /// Moves `record` along `timeline` - its table, its record's column and its state's - into
+    /// `state` as a person does, with the root cause the Resolve dialog wrote, if any.
     async fn move_to(
         &self,
         service: &PgService,
-        timeline: &str,
-        record_column: &str,
+        (timeline, record_column, state_column): (&str, &str, &str),
         record: &str,
-        state_column: &str,
         state: &str,
         written_root_cause: Option<&str>,
     ) -> TestResult {
@@ -1290,10 +1293,8 @@ async fn an_investigation_is_graded_against_the_root_cause_written_as_its_incide
 
     w.move_to(
         &service,
-        "IncidentStateTimeline",
-        "incidentId",
+        INCIDENT_TIMELINE,
         INC_3,
-        "incidentStateId",
         INC_RESOLVED,
         Some("The connection pool was exhausted by deploy 42."),
     )
@@ -1350,27 +1351,11 @@ async fn an_alert_is_graded_only_against_a_root_cause_people_wrote() -> TestResu
     *w.llm.reply.lock() = Some("I would call this PARTIAL.".to_string());
 
     // A monitor opened the alert and wrote its root cause: nothing people wrote to grade against.
-    w.move_to(
-        &service,
-        "AlertStateTimeline",
-        "alertId",
-        ALERT_1,
-        "alertStateId",
-        ALERT_RESOLVED,
-        None,
-    )
-    .await?;
+    w.move_to(&service, ALERT_TIMELINE, ALERT_1, ALERT_RESOLVED, None)
+        .await?;
     // A person declared this one, and its root cause is theirs.
-    w.move_to(
-        &service,
-        "AlertStateTimeline",
-        "alertId",
-        ALERT_2,
-        "alertStateId",
-        ALERT_RESOLVED,
-        None,
-    )
-    .await?;
+    w.move_to(&service, ALERT_TIMELINE, ALERT_2, ALERT_RESOLVED, None)
+        .await?;
     assert_eq!(w.grade_of(RUN_ALERT_2).await?.as_deref(), Some("Partial"));
     let asked = w.asked()?;
     assert_eq!(asked.alert_id, Some(uuid(ALERT_2)?));
@@ -1405,10 +1390,8 @@ async fn a_run_graded_before_or_an_answer_that_is_no_one_grade_keeps_what_it_had
     // A run is graded once.
     w.move_to(
         &service,
-        "IncidentStateTimeline",
-        "incidentId",
+        INCIDENT_TIMELINE,
         INC_3,
-        "incidentStateId",
         INC_RESOLVED,
         Some("The pool ran out."),
     )
@@ -1416,10 +1399,8 @@ async fn a_run_graded_before_or_an_answer_that_is_no_one_grade_keeps_what_it_had
     // An answer with two grades in it is no grade.
     w.move_to(
         &service,
-        "IncidentStateTimeline",
-        "incidentId",
+        INCIDENT_TIMELINE,
         INC_2,
-        "incidentStateId",
         INC_RESOLVED,
         Some("A replica fell behind."),
     )
