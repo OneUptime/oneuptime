@@ -276,7 +276,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "InstanceHealth:RecordFindings",
         14998,
-        "Records what this release's checks of OneUptime Health find, and keeps their answer for the Admin Dashboard to serve; Node also wrote the upgrade reports, and its checks found more.",
+        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node's checks found more.",
     ),
     partial(
         "LlmObservability:PullConnection",
