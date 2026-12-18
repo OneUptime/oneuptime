@@ -781,12 +781,18 @@ impl ClosedLoopTools<'_> {
                     ("insightType".to_owned(), text_or_null(row, "insightType")),
                     ("status".to_owned(), text_or_null(row, "status")),
                     ("severity".to_owned(), text_or_null(row, "severity")),
-                    ("classification".to_owned(), text_or_null(row, "classification")),
+                    (
+                        "classification".to_owned(),
+                        text_or_null(row, "classification"),
+                    ),
                     ("humanVerdict".to_owned(), text_or_null(row, "humanVerdict")),
                     ("humanVerdictAt".to_owned(), iso_of(row, "humanVerdictAt")),
                     ("serviceId".to_owned(), id_of("telemetryServiceId")),
                     ("serviceName".to_owned(), or_null(service.text)),
-                    ("telemetryExceptionId".to_owned(), id_of("telemetryExceptionId")),
+                    (
+                        "telemetryExceptionId".to_owned(),
+                        id_of("telemetryExceptionId"),
+                    ),
                     ("traceId".to_owned(), text_or_null(row, "traceId")),
                     ("metricName".to_owned(), or_null(metric.text)),
                     (
@@ -800,13 +806,17 @@ impl ClosedLoopTools<'_> {
                     ("lastSeenAt".to_owned(), iso_of(row, "lastSeenAt")),
                     ("triageAiRunId".to_owned(), id_of("triageAiRunId")),
                     ("fixAiRunId".to_owned(), id_of("fixAiRunId")),
-                    ("triageCompletedAt".to_owned(), iso_of(row, "triageCompletedAt")),
+                    (
+                        "triageCompletedAt".to_owned(),
+                        iso_of(row, "triageCompletedAt"),
+                    ),
                 ]);
                 if !triage.text.is_empty() {
                     item.insert("triageSummary".to_owned(), json!(triage.text));
                 }
                 if insight_id.is_some() {
-                    let detail = redact_text(text("detailMarkdown"), Some(MAX_MARKDOWN_FIELD_LENGTH));
+                    let detail =
+                        redact_text(text("detailMarkdown"), Some(MAX_MARKDOWN_FIELD_LENGTH));
                     redaction_count += detail.count;
                     is_truncated |= detail.is_cut;
                     if !detail.text.is_empty() {
@@ -981,7 +991,16 @@ impl ClosedLoopTools<'_> {
         let select = Map::from_iter([("_id".to_owned(), json!(true))]);
         let found = self
             .service
-            .find_by(table, query, Some(&select), None, 0, 1, &caller.props, false)
+            .find_by(
+                table,
+                query,
+                Some(&select),
+                None,
+                0,
+                1,
+                &caller.props,
+                false,
+            )
             .await
             .map_err(|error| redacted_refusal(status_of(&error), &error.to_string()))?;
         Ok(!found.rows.is_empty())
@@ -1090,7 +1109,8 @@ impl ClosedLoopTools<'_> {
                     true => Value::Null,
                     false => json!(text),
                 };
-                let rationale = redact_text(text("rationaleMarkdown"), Some(MAX_MARKDOWN_FIELD_LENGTH));
+                let rationale =
+                    redact_text(text("rationaleMarkdown"), Some(MAX_MARKDOWN_FIELD_LENGTH));
                 let note = redact_text(text("verificationNote"), Some(MAX_SUMMARY_SNIPPET_LENGTH));
                 let rule = redact_text(text("ruleNameSnapshot"), None);
                 let runbook = redact_text(text("runbookNameSnapshot"), None);
@@ -1098,8 +1118,12 @@ impl ClosedLoopTools<'_> {
                     redact_optional_json(row.get("commandPlan"), MAX_PLAN_JSON_LENGTH);
                 let (mcp_plan, mcp_count, mcp_cut) =
                     redact_optional_json(row.get("mcpToolCallPlan"), MAX_PLAN_JSON_LENGTH);
-                redaction_count +=
-                    rationale.count + note.count + rule.count + runbook.count + command_count + mcp_count;
+                redaction_count += rationale.count
+                    + note.count
+                    + rule.count
+                    + runbook.count
+                    + command_count
+                    + mcp_count;
                 is_truncated |= rationale.is_cut || note.is_cut || command_cut || mcp_cut;
 
                 let id = ou_db_pg::relation_id::read(row.get("_id").unwrap_or(&Value::Null))
@@ -1107,17 +1131,31 @@ impl ClosedLoopTools<'_> {
                 let incident = id_of("incidentId");
                 let alert = id_of("alertId");
                 let subject_path = match (incident.as_str(), alert.as_str()) {
-                    (Some(incident), _) => Some(format!("incidents/{}", encode_uri_component(incident))),
+                    (Some(incident), _) => {
+                        Some(format!("incidents/{}", encode_uri_component(incident)))
+                    }
                     (None, Some(alert)) => Some(format!("alerts/{}", encode_uri_component(alert))),
                     (None, None) => None,
                 };
                 let mut item = Map::from_iter([
                     ("id".to_owned(), json!(id)),
                     ("status".to_owned(), text_or_null(row, "status")),
-                    ("executionMode".to_owned(), text_or_null(row, "executionMode")),
-                    ("suggestionType".to_owned(), text_or_null(row, "suggestionType")),
-                    ("verificationStatus".to_owned(), text_or_null(row, "verificationStatus")),
-                    ("verificationCompletedAt".to_owned(), iso_of(row, "verificationCompletedAt")),
+                    (
+                        "executionMode".to_owned(),
+                        text_or_null(row, "executionMode"),
+                    ),
+                    (
+                        "suggestionType".to_owned(),
+                        text_or_null(row, "suggestionType"),
+                    ),
+                    (
+                        "verificationStatus".to_owned(),
+                        text_or_null(row, "verificationStatus"),
+                    ),
+                    (
+                        "verificationCompletedAt".to_owned(),
+                        iso_of(row, "verificationCompletedAt"),
+                    ),
                 ]);
                 if !note.text.is_empty() {
                     item.insert("verificationNote".to_owned(), json!(note.text));
@@ -1129,7 +1167,10 @@ impl ClosedLoopTools<'_> {
                     ("runbookName".to_owned(), or_null(runbook.text)),
                     ("savedAsRunbookId".to_owned(), id_of("savedAsRunbookId")),
                     ("ruleName".to_owned(), or_null(rule.text)),
-                    ("kubernetesClusterId".to_owned(), id_of("kubernetesClusterId")),
+                    (
+                        "kubernetesClusterId".to_owned(),
+                        id_of("kubernetesClusterId"),
+                    ),
                     ("resourceType".to_owned(), text_or_null(row, "resourceType")),
                     ("resourceId".to_owned(), id_of("resourceId")),
                     ("aiRunId".to_owned(), id_of("aiRunId")),
@@ -1166,7 +1207,9 @@ impl ClosedLoopTools<'_> {
         };
         let mut citation = Map::from_iter([(
             "label".to_owned(),
-            json!(format!("Auto-Remediation Suggestions ({returned} of {total})")),
+            json!(format!(
+                "Auto-Remediation Suggestions ({returned} of {total})"
+            )),
         )]);
         if let Some(url) = dashboard_url(self.dashboard_base_url, &caller.project_id, &sub_path) {
             citation.insert("url".to_owned(), json!(url));
@@ -1769,7 +1812,10 @@ mod tests {
         theirs.sort_unstable();
         assert_eq!(ours, theirs);
         let schema = list_ai_insights_input_schema();
-        assert_eq!(schema["properties"]["insightType"]["enum"], json!(INSIGHT_TYPES));
+        assert_eq!(
+            schema["properties"]["insightType"]["enum"],
+            json!(INSIGHT_TYPES)
+        );
         let named: Vec<&str> = schema["properties"]
             .as_object()
             .map(|properties| properties.keys().map(String::as_str).collect())
@@ -1797,7 +1843,10 @@ mod tests {
     #[test]
     fn text_is_redacted_and_held_to_its_length() {
         let nothing = redact_text(None, Some(10));
-        assert_eq!((nothing.text.as_str(), nothing.count, nothing.is_cut), ("", 0, false));
+        assert_eq!(
+            (nothing.text.as_str(), nothing.count, nothing.is_cut),
+            ("", 0, false)
+        );
         assert_eq!(redact_text(Some(""), None).text, "");
         let kept = redact_text(Some("short"), Some(10));
         assert_eq!((kept.text.as_str(), kept.is_cut), ("short", false));
@@ -1817,7 +1866,10 @@ mod tests {
             (Some(value.clone()), 0, false)
         );
         assert_eq!(redact_optional_json(None, 8000), (None, 0, false));
-        assert_eq!(redact_optional_json(Some(&json!("text")), 8000), (None, 0, false));
+        assert_eq!(
+            redact_optional_json(Some(&json!("text")), 8000),
+            (None, 0, false)
+        );
         let (cut, _, is_cut) = redact_optional_json(Some(&value), 10);
         assert_eq!((cut, is_cut), (Some(json!("{\"count\":\u{2026}")), true));
     }

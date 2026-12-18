@@ -1000,8 +1000,8 @@ async fn describe_resource_takes_nodes_resource_and_list_resources_says_what_is_
 }
 
 #[test]
-fn list_ai_insights_is_offered_read_only_in_the_closed_loop_sre_and_telemetry_toolsets() -> TestResult
-{
+fn list_ai_insights_is_offered_read_only_in_the_closed_loop_sre_and_telemetry_toolsets(
+) -> TestResult {
     let catalog = McpCatalog::build_from_schema_ir();
     let tool = catalog
         .find_tool("list_ai_insights")

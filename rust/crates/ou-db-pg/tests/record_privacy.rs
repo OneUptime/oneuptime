@@ -596,7 +596,10 @@ async fn fixes(service: &PgService, people: &People) -> TestResult {
         let on_private = json!({ "incidentId": PRIVATE });
         assert_eq!(count(service, name, on_private, &reader).await?, 0);
         let id = uuid::Uuid::parse_str(FIX_ON_PRIVATE)?;
-        assert_eq!(service.find_one_by_id(fixes, id, None, &reader).await?, None);
+        assert_eq!(
+            service.find_one_by_id(fixes, id, None, &reader).await?,
+            None
+        );
         let by_status = ["status".to_string()];
         let groups = service
             .count_by_group(fixes, Map::new(), &by_status, &reader, false)

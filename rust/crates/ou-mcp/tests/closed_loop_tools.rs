@@ -904,7 +904,8 @@ async fn insight(
     fields: Value,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let id = Uuid::new_v4().to_string();
-    let seen = (Utc::now() - ChronoDuration::days(days)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let seen =
+        (Utc::now() - ChronoDuration::days(days)).to_rfc3339_opts(SecondsFormat::Millis, true);
     let mut row = json!({
         "_id": id, "version": 1, "projectId": project, "title": title,
         "insightType": "ExceptionSpike", "status": "Detected", "severity": "High",
@@ -1024,7 +1025,13 @@ async fn insights_are_listed_as_far_as_the_caller_may_read_them_and_the_ai_runs_
     assert_eq!(listed["success"], json!(true));
     assert_eq!(listed["tool"], json!(LIST_AI_INSIGHTS_TOOL_NAME));
     assert_eq!(
-        (&listed["returnedCount"], &listed["totalCount"], &listed["skip"], &listed["limit"], &listed["hasMore"]),
+        (
+            &listed["returnedCount"],
+            &listed["totalCount"],
+            &listed["skip"],
+            &listed["limit"],
+            &listed["hasMore"]
+        ),
         (&json!(1), &json!(1), &json!(0), &json!(20), &json!(false))
     );
     let first = &listed["insights"][0];
@@ -1037,7 +1044,12 @@ async fn insights_are_listed_as_far_as_the_caller_may_read_them_and_the_ai_runs_
     assert_eq!(first["triageAiRunId"], json!(investigation));
     assert_eq!(first["fixAiRunId"], Value::Null);
     assert_eq!(first["humanVerdict"], Value::Null);
-    assert!(first["lastSeenAt"].as_str().is_some_and(|at| at.ends_with('Z')), "{first}");
+    assert!(
+        first["lastSeenAt"]
+            .as_str()
+            .is_some_and(|at| at.ends_with('Z')),
+        "{first}"
+    );
     // A list holds a triage summary to 600 characters, and says it cut one.
     let triage = first["triageSummary"].as_str().unwrap_or_default();
     assert_eq!(triage.chars().count(), 600, "{triage}");
@@ -1338,11 +1350,24 @@ async fn suggestions_are_listed_only_about_incidents_and_alerts_the_caller_sees(
     // and the alert's, the latest first.
     let (failed, listed) = list_suggestions(&app, &keys.writer_a, json!({})).await?;
     assert!(!failed, "{listed}");
-    assert_eq!(suggestion_ids(&listed), [on_alert.as_str(), &on_public], "{listed}");
-    assert_eq!(listed["success"], json!(true));
-    assert_eq!(listed["tool"], json!(LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME));
     assert_eq!(
-        (&listed["returnedCount"], &listed["totalCount"], &listed["skip"], &listed["limit"], &listed["hasMore"]),
+        suggestion_ids(&listed),
+        [on_alert.as_str(), &on_public],
+        "{listed}"
+    );
+    assert_eq!(listed["success"], json!(true));
+    assert_eq!(
+        listed["tool"],
+        json!(LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME)
+    );
+    assert_eq!(
+        (
+            &listed["returnedCount"],
+            &listed["totalCount"],
+            &listed["skip"],
+            &listed["limit"],
+            &listed["hasMore"]
+        ),
         (&json!(2), &json!(2), &json!(0), &json!(20), &json!(false))
     );
     let fixed = &listed["suggestions"][0];
@@ -1365,14 +1390,24 @@ async fn suggestions_are_listed_only_about_incidents_and_alerts_the_caller_sees(
         fixed["commandPlan"],
         json!({ "steps": [{ "command": "rm -rf /var/log/old" }] })
     );
-    assert!(fixed["createdAt"].as_str().is_some_and(|at| at.ends_with('Z')), "{fixed}");
-    assert_eq!(fixed["url"], json!(format!("{DASHBOARD}/{PROJECT_A}/alerts/{alert}")));
+    assert!(
+        fixed["createdAt"]
+            .as_str()
+            .is_some_and(|at| at.ends_with('Z')),
+        "{fixed}"
+    );
+    assert_eq!(
+        fixed["url"],
+        json!(format!("{DASHBOARD}/{PROJECT_A}/alerts/{alert}"))
+    );
     let proposed = &listed["suggestions"][1];
     assert_eq!(proposed["runbookName"], json!("Restart checkout"));
     assert!(proposed.get("rationaleMarkdown").is_none(), "{proposed}");
     assert_eq!(
         proposed["url"],
-        json!(format!("{DASHBOARD}/{PROJECT_A}/incidents/{public_incident}"))
+        json!(format!(
+            "{DASHBOARD}/{PROJECT_A}/incidents/{public_incident}"
+        ))
     );
     assert_eq!(
         listed["citation"],
@@ -1423,10 +1458,8 @@ async fn suggestions_are_listed_only_about_incidents_and_alerts_the_caller_sees(
         [from_chat.as_str(), &on_alert, &on_private, &on_public],
         "{theirs}"
     );
-    let about_private = serde_json::Map::from_iter([(
-        "incidentId".to_owned(),
-        json!(private_incident),
-    )]);
+    let about_private =
+        serde_json::Map::from_iter([("incidentId".to_owned(), json!(private_incident))]);
     let one = backend
         .execute_tool_reporting_status(&catalog, tool, &about_private, &signed_in)
         .await
@@ -1438,7 +1471,9 @@ async fn suggestions_are_listed_only_about_incidents_and_alerts_the_caller_sees(
     );
     assert_eq!(
         one["citation"]["url"],
-        json!(format!("{DASHBOARD}/{PROJECT_A}/incidents/{private_incident}"))
+        json!(format!(
+            "{DASHBOARD}/{PROJECT_A}/incidents/{private_incident}"
+        ))
     );
 
     // By the alert, by status in any case, by verification, and a page of one.
@@ -1460,7 +1495,10 @@ async fn suggestions_are_listed_only_about_incidents_and_alerts_the_caller_sees(
     assert_eq!(suggestion_ids(&verified), [on_alert.as_str()]);
     let (_, page) = list_suggestions(&app, &keys.writer_a, json!({ "limit": 1 })).await?;
     assert_eq!(suggestion_ids(&page), [on_alert.as_str()]);
-    assert_eq!((&page["totalCount"], &page["hasMore"]), (&json!(2), &json!(true)));
+    assert_eq!(
+        (&page["totalCount"], &page["hasMore"]),
+        (&json!(2), &json!(true))
+    );
     // A read-only key reads them too; another project's key reads its own.
     let (failed, read_only) = list_suggestions(&app, &keys.read_only_a, json!({})).await?;
     assert!(!failed, "{read_only}");

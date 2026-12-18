@@ -442,7 +442,9 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
             name.starts_with("sre_")
                 || matches!(
                     name,
-                    "get_ai_investigation" | "list_ai_insights" | "list_auto_remediation_suggestions"
+                    "get_ai_investigation"
+                        | "list_ai_insights"
+                        | "list_auto_remediation_suggestions"
                 )
         }
         "closed-loop" => matches!(
