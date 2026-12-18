@@ -775,16 +775,17 @@ async fn seed_team(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<Team> {
     .execute(pool)
     .await?;
 
-    // Slack, and two Service Level Objective rules: one that picks the status's "Budget
-    // exhausted" (#slo-status, C_STATUS), and one with no change condition, which posts the
-    // error budget policy's changes only (#slo-policy, C_POLICY).
+    // Slack, with its bot's user, which posting as the bot needs, and two Service Level
+    // Objective rules: one that picks the status's "Budget exhausted" (#slo-status, C_STATUS),
+    // and one with no change condition, which posts the error budget policy's changes only
+    // (#slo-policy, C_POLICY).
     let auth_table = find_table("WorkspaceProjectAuthToken").ok_or("WorkspaceProjectAuthToken")?;
     let mut auth = serde_json::Map::new();
     auth.insert("projectId".to_string(), json!(project_id.to_string()));
     auth.insert("workspaceType".to_string(), json!("Slack"));
     auth.insert("workspaceProjectId".to_string(), json!("T_SLO"));
     auth.insert("authToken".to_string(), json!("xoxb-slo-token"));
-    auth.insert("miscData".to_string(), json!({}));
+    auth.insert("miscData".to_string(), json!({ "botUserId": "U_ONEUPTIME" }));
     service
         .create(auth_table, auth, &InteractionProps::root(), Vec::new())
         .await?;
