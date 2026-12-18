@@ -2,7 +2,8 @@
 //! (`NetworkDeviceDiscovery:SyncDiscoveredDeviceInventory`), as Node's
 //! `DiscoveredDeviceInventorySync` pins it: matched by MAC, or by address in the same site while
 //! the sighting is current; written as discovered details, never over the device's own columns;
-//! kept while the list says the same, dropped when it stops saying it.
+//! kept while the list says the same, dropped when it stops saying it. Who made each device is
+//! worked out again from them (`refreshManufacturer`), as the Devices list reads it.
 
 use crate::support::{deps, keyless, run_job, TestResult};
 use ou_domain_core::infra_jobs::discovered_inventory::SYNC_DISCOVERED_DEVICE_INVENTORY;
@@ -59,6 +60,13 @@ async fn details(
     device: Uuid,
 ) -> Result<(Option<Value>, Option<String>), sqlx::Error> {
     sqlx::query_as(r#"SELECT "discoveredDetails", "vendor" FROM "NetworkDevice" WHERE "_id" = $1"#)
+        .bind(device)
+        .fetch_one(pool)
+        .await
+}
+
+async fn manufacturer(pool: &PgPool, device: Uuid) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar(r#"SELECT "manufacturer" FROM "NetworkDevice" WHERE "_id" = $1"#)
         .bind(device)
         .fetch_one(pool)
         .await
@@ -143,6 +151,14 @@ async fn the_lists_maker_and_name_are_copied_onto_the_device_it_matches() -> Tes
     );
     assert!(camera_details.get("clientName").is_none());
     assert_eq!(details(&pool, stale_camera).await?.0, None);
+    // Who made each is worked out again: the maker a device was given stays its maker, and the
+    // list's is the maker of one that was given none.
+    assert_eq!(
+        manufacturer(&pool, register).await?.as_deref(),
+        Some("Typed by hand")
+    );
+    assert_eq!(manufacturer(&pool, camera).await?.as_deref(), Some("Axis"));
+    assert_eq!(manufacturer(&pool, stale_camera).await?, None);
 
     // A second run while the list says the same writes nothing.
     let read_at = register_details["vendor"]["readAt"].clone();
@@ -164,5 +180,10 @@ async fn the_lists_maker_and_name_are_copied_onto_the_device_it_matches() -> Tes
     let camera_details = camera_details.ok_or("still written")?;
     assert!(camera_details.get("vendor").is_none());
     assert_eq!(camera_details["sysName"]["value"], "cam");
+    assert_eq!(
+        manufacturer(&pool, camera).await?,
+        None,
+        "nothing names the camera's maker any more"
+    );
     Ok(())
 }

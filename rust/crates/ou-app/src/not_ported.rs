@@ -327,13 +327,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14464,
     },
     NotPortedRoute {
-        answer: "Opening a pull request for a saving is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/cloud-savings/fix-in-code",
-        ],
-        issue: 14929,
-    },
-    NotPortedRoute {
         answer: "Opening a revert pull request for a deploy regression is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/ai-insight/deploy-regression-revert",
@@ -689,13 +682,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::NotRun,
         issue: 14521,
         missing: "Recorded each revoked status page reader session's end, with reason and address, in the project's audit log.",
-    },
-    NotPortedHook {
-        table: "UserOnCallLogTimeline",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14525,
-        missing: "Drew the run's chat message and the step's channel list again when a page was answered on an alternative phone provider's keypad or by a custom channel's button: those answers are written straight to the table.",
     },
     NotPortedHook {
         table: "UserSession",

@@ -222,6 +222,21 @@ impl App {
         })
     }
 
+    /// The same server, with `change` made to its state before it starts.
+    pub fn changed(
+        self,
+        change: impl FnOnce(IdentityAppState) -> IdentityAppState,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        drop(self.router);
+        let state = Arc::into_inner(self.state).ok_or("the server has started")?;
+        let state = Arc::new(change(state));
+        Ok(Self {
+            router: build_identity_router(state.clone()),
+            state,
+            ..self
+        })
+    }
+
     pub async fn send(
         &self,
         req: Request<Body>,

@@ -1,28 +1,622 @@
-//! Imports of discovered hosts run as jobs, and their backstop
-//! (`NetworkDeviceDiscovery:RunDiscoveryImports`, `NetworkDeviceDiscovery:SweepDiscoveryImports`),
-//! as Node's `DiscoveryImportRunner.sweep` pins it: an import whose worker died is picked up
-//! again where it stopped, making nothing twice, up to three times; then, and for one that
-//! never started, it is failed saying what was kept.
+//! Imports of discovered hosts (`NetworkDeviceDiscovery:RunDiscoveryImports`,
+//! `NetworkDeviceDiscovery:SweepDiscoveryImports`), as Node's `DiscoveryImportRunner` pins them:
+//! asked for by a person, run as them host by host with what came of each kept, picked up again
+//! where a worker left one, stopped, tried again, and failed with what it made kept.
 
-use crate::support::{deps, keyless, run_job, TestResult};
-use ou_domain_core::infra_jobs::discovery_imports::{
-    run_project_imports, IMPORT_STOPPED_TOO_OFTEN_MESSAGE, IMPORT_WAITED_TOO_LONG_MESSAGE,
-    SWEEP_DISCOVERY_IMPORTS,
+use crate::support::{deps, keyless, run_job, AnyError, TestResult};
+use ou_config::EnvSource;
+use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_core::infra_jobs::discovery_imports::SWEEP_DISCOVERY_IMPORTS;
+use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
+use ou_domain_core::network_controller_device_add::{PersonProps, PgPersonProps};
+use ou_domain_core::network_import::model::{ImportRow, ImportStatus};
+use ou_domain_core::network_import::runner::{
+    Finish, ImportError, ImportRunner, RunnerTiming, STOPPED_TOO_OFTEN, WAITED_TOO_LONG,
 };
-use serde_json::json;
-use sqlx::{PgConnection, PgPool};
+use ou_domain_core::network_import::start::Asker;
+use ou_domain_core::network_import::store;
+use ou_model_hooks::ModelHookDeps;
+use ou_testkit::TestPgDatabase;
+use ou_workers::execution::JobDeadline;
+use serde_json::{json, Map, Value};
+use sqlx::{PgConnection, PgPool, Row};
+use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
-async fn project(conn: &mut PgConnection) -> Result<Uuid, sqlx::Error> {
-    sqlx::query_scalar(
-        r#"INSERT INTO "Project" ("name", "slug", "version") VALUES ('Network', 'network-' || gen_random_uuid(), 1)
-           RETURNING "_id""#,
-    )
-    .fetch_one(conn)
-    .await
+/// The records' service with the hooks the server's has.
+fn service(pool: &PgPool) -> Result<PgService, AnyError> {
+    let mut hooks = PgHookRegistry::new();
+    ou_model_hooks::register_model_hooks(&mut hooks, &ModelHookDeps::new())?;
+    ou_domain_core::network_parity::register_network_hooks(&mut hooks)?;
+    Ok(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ))
 }
 
-/// An import of `project`, `status`, picked up `resumes` times, created and written minutes ago.
+/// A project with an owner who imports, a probe, a Ping template, and a finished scan.
+struct Fleet {
+    pool: PgPool,
+    service: PgService,
+    plans: MonitorPlanCheck,
+    props: InteractionProps,
+    project: Uuid,
+    user: Uuid,
+    team: Uuid,
+    probe: Uuid,
+    template: Uuid,
+    scan: Uuid,
+}
+
+async fn insert_id(
+    conn: &mut PgConnection,
+    sql: &'static str,
+    project: Uuid,
+) -> Result<Uuid, sqlx::Error> {
+    sqlx::query_scalar(sql).bind(project).fetch_one(conn).await
+}
+
+/// The people who asked for imports, as one run of the job reads them: afresh, so that a
+/// permission taken away before the run is not served from what an earlier read kept.
+fn person_reader(pool: &PgPool) -> PgPersonProps {
+    PgPersonProps::new(pool.clone(), &EnvSource::default(), false)
+}
+
+async fn fleet(db: &TestPgDatabase, pool: &PgPool) -> Result<Fleet, AnyError> {
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
+    let mut conn = keyless(db).await?;
+    let project: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" ("name", "slug", "version")
+           VALUES ('Retail', 'retail-' || gen_random_uuid(), 1) RETURNING "_id""#,
+    )
+    .fetch_one(&mut conn)
+    .await?;
+    let user: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "User" ("email", "name", "slug", "version")
+           VALUES ('owner-' || gen_random_uuid() || '@example.com', 'Ada', 'ada-' || gen_random_uuid(), 1)
+           RETURNING "_id""#,
+    )
+    .fetch_one(&mut conn)
+    .await?;
+    let team = insert_id(
+        &mut conn,
+        r#"INSERT INTO "Team" ("version", "projectId", "name", "slug")
+           VALUES (1, $1, 'Owners', 'owners-' || gen_random_uuid()) RETURNING "_id""#,
+        project,
+    )
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES (1, $1, $2, $3, true)"#,
+    )
+    .bind(project)
+    .bind(team)
+    .bind(user)
+    .execute(&mut conn)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" ("version", "projectId", "teamId", "permission", "isBlockPermission")
+           VALUES (1, $1, $2, 'ProjectOwner', false)"#,
+    )
+    .bind(project)
+    .bind(team)
+    .execute(&mut conn)
+    .await?;
+    let probe = insert_id(
+        &mut conn,
+        r#"INSERT INTO "Probe" ("version", "projectId", "key", "name", "slug", "probeVersion", "isGlobalProbe")
+           VALUES (1, $1, 'key-' || gen_random_uuid(), 'Store probe', 'probe-' || gen_random_uuid(), '1.0.0', false)
+           RETURNING "_id""#,
+        project,
+    )
+    .await?;
+    insert_id(
+        &mut conn,
+        r#"INSERT INTO "MonitorStatus" ("version", "projectId", "name", "slug", "color", "priority", "isOperationalState")
+           VALUES (1, $1, 'Operational', 'operational-' || gen_random_uuid(), '#2ab57d', 1, true) RETURNING "_id""#,
+        project,
+    )
+    .await?;
+    let template: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorTemplate" ("version", "projectId", "templateName", "slug", "monitorType",
+             "monitorName", "monitorSteps")
+           VALUES (1, $1, 'Reachable', 'reachable-' || gen_random_uuid(), 'Ping', 'Ping', $2) RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(json!({
+        "_type": "MonitorSteps",
+        "value": { "monitorStepsInstanceArray": [
+            { "_type": "MonitorStep", "value": { "id": "s1", "monitorDestination": { "_type": "Hostname", "value": "device" } } }
+        ] }
+    }))
+    .fetch_one(&mut conn)
+    .await?;
+    let scan: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "NetworkDeviceDiscoveryScan" ("projectId", "probeId", "name", "cidr", "status",
+             "startedAt", "completedAt", "snmpConfigs", "discoveredDevices", "version")
+           VALUES ($1, $2, 'Store 12', '10.0.0.0/24', 'Completed', now() - interval '10 minutes',
+             now() - interval '5 minutes', $3, $4, 1) RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(probe)
+    .bind(json!([{ "id": "a", "snmpVersion": "V2c", "snmpCommunityString": "public" }]))
+    .bind(json!([
+        { "ipAddress": "10.0.0.1", "sysName": "core-1", "sysObjectId": "1.3.6.1.4.1.9.1.1", "snmpReachable": true, "snmpConfigId": "a" },
+        { "ipAddress": "10.0.0.2", "sysName": "core-1", "snmpReachable": true, "snmpConfigId": "a" },
+        { "ipAddress": "10.0.0.3", "snmpReachable": false },
+        { "ipAddress": "10.0.0.4", "sysName": "camera", "snmpReachable": true }
+    ]))
+    .fetch_one(&mut conn)
+    .await?;
+    let props = person_reader(pool)
+        .props(&user.to_string(), project)
+        .await?
+        .map_err(|refusal| refusal.message().to_string())?;
+    Ok(Fleet {
+        service: service(pool)?,
+        plans: MonitorPlanCheck::off(),
+        pool: pool.clone(),
+        props,
+        project,
+        user,
+        team,
+        probe,
+        template,
+        scan,
+    })
+}
+
+impl Fleet {
+    fn asker(&self) -> Asker<'_> {
+        Asker {
+            service: &self.service,
+            pool: &self.pool,
+            plans: &self.plans,
+            project_id: self.project,
+            props: &self.props,
+        }
+    }
+
+    /// A runner reading the person through `person`.
+    fn runner<'a>(&'a self, person: &'a PgPersonProps) -> ImportRunner<'a> {
+        ImportRunner {
+            service: &self.service,
+            pool: &self.pool,
+            plans: &self.plans,
+            person,
+            timing: RunnerTiming {
+                flush_every: Duration::ZERO,
+                read_person_every: Duration::ZERO,
+                ..RunnerTiming::default()
+            },
+        }
+    }
+
+    /// What a person asks of the scan's hosts at `addresses`, each given the Ping monitor.
+    fn body(&self, addresses: &[&str]) -> Result<Map<String, Value>, AnyError> {
+        let body = json!({
+            "scanId": self.scan.to_string(),
+            "ipAddresses": addresses,
+            "settings": {
+                "pollingIntervalInMinutes": 10, "alerting": "MonitorTemplate",
+                "monitorTemplateId": self.template.to_string()
+            }
+        });
+        Ok(body.as_object().cloned().ok_or("a body is an object")?)
+    }
+
+    /// One run of the project's import job, which reads the people who asked afresh.
+    async fn run(&self) -> Result<u64, AnyError> {
+        let person = person_reader(&self.pool);
+        Ok(self
+            .runner(&person)
+            .run_project(self.project, &JobDeadline::none())
+            .await?)
+    }
+
+    async fn import(&self, id: Uuid) -> Result<ImportRow, AnyError> {
+        Ok(store::read_import(&self.pool, id, true)
+            .await?
+            .ok_or("the import is there")?)
+    }
+
+    /// The import as the dialog reads it, every host listed.
+    async fn view(&self, id: Uuid) -> Result<Value, AnyError> {
+        Ok(self.import(id).await?.view(Some(self.user), true))
+    }
+
+    async fn device(&self, hostname: &str) -> Result<Value, AnyError> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT to_jsonb(d) FROM "NetworkDevice" d
+               WHERE "projectId" = $1 AND "hostname" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(self.project)
+        .bind(hostname)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    async fn count(&self, table: &str) -> Result<i64, AnyError> {
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT COUNT(*) FROM "{table}" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#
+        )))
+        .bind(self.project)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+}
+
+fn outcomes(view: &Value) -> Vec<(String, String, String)> {
+    let text = |result: &Value, key: &str| result[key].as_str().unwrap_or_default().to_string();
+    view["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|result| {
+            (
+                text(result, "name"),
+                text(result, "device"),
+                text(result, "monitor"),
+            )
+        })
+        .collect()
+}
+
+fn outcome(name: &str, device: &str, monitor: &str) -> (String, String, String) {
+    (name.to_string(), device.to_string(), monitor.to_string())
+}
+
+#[tokio::test]
+async fn an_import_makes_each_hosts_device_and_monitor_as_the_person_who_asked() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let fleet = fleet(&db, &pool).await?;
+    let body = fleet.body(&["10.0.0.1", "10.0.0.2", "10.0.0.3"])?;
+    let id = fleet
+        .asker()
+        .import_scan(&body)
+        .await
+        .map_err(|err| err.message().to_string())?;
+    // Asked for, nothing is made yet: the dialog shows what waits.
+    let queued = fleet.view(id).await?;
+    assert_eq!(queued["status"], json!("Queued"));
+    assert_eq!(queued["progress"]["hosts"], json!(3));
+    assert_eq!(queued["progress"]["hostsDone"], json!(0));
+    assert_eq!(queued["monitorTemplateName"], json!("Reachable"));
+    assert_eq!(fleet.count("NetworkDevice").await?, 0);
+    let jobs: i64 = sqlx::query_scalar(
+        r#"SELECT count(*) FROM "ou_jobs" WHERE "payload" ->> 'jobName' = 'NetworkDeviceDiscovery:RunDiscoveryImports'
+             AND "payload" -> 'data' ->> 'projectId' = $1"#,
+    )
+    .bind(fleet.project.to_string())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(jobs, 1);
+
+    assert_eq!(fleet.run().await?, 1);
+    let view = fleet.view(id).await?;
+    assert_eq!(view["status"], json!("Completed"), "{view}");
+    assert_eq!(view["source"], json!("scan"));
+    assert_eq!(view["isMine"], json!(true));
+    assert_eq!(view["createdByUserName"], json!("Ada"));
+    // Two hosts answer to one name: the second goes by it with its address.
+    assert_eq!(
+        outcomes(&view),
+        [
+            outcome("core-1", "Created", "Created"),
+            outcome("core-1 (10.0.0.2)", "Created", "Created"),
+            outcome("10.0.0.3", "Created", "Created"),
+        ]
+    );
+    assert_eq!(
+        view["progress"],
+        json!({
+            "hosts": 3, "hostsDone": 3, "devicesCreated": 3, "devicesAlreadyAdded": 0,
+            "devicesFailed": 0, "devicesNotReached": 0, "monitorsRequested": 3, "monitorsCreated": 3,
+            "monitorsAlreadyThere": 0, "monitorsFailed": 0, "monitorsSkipped": 0
+        })
+    );
+
+    let device = fleet.device("10.0.0.1").await?;
+    assert_eq!(device["name"], json!("core-1"));
+    assert_eq!(device["discoveredName"], json!("core-1"));
+    assert_eq!(device["discoveredNameSource"], json!("system-name"));
+    assert_eq!(device["probeId"], json!(fleet.probe.to_string()));
+    assert_eq!(device["pollingIntervalInMinutes"], json!(10));
+    assert_eq!(device["createdByUserId"], json!(fleet.user.to_string()));
+    assert_eq!(device["manufacturer"], json!("Cisco"));
+    assert_eq!(
+        device["discoveredDetails"]["sysName"]["readBy"]["name"],
+        json!("Store 12")
+    );
+    // Its credentials are the scan's, and no plaintext is stored.
+    assert_eq!(device["snmpVersion"], json!("V2c"));
+    let community = device["snmpCommunityString"].as_str().unwrap_or_default();
+    assert!(!community.is_empty() && community != "public");
+    // One that answered ping alone has none.
+    let ping_only = fleet.device("10.0.0.3").await?;
+    assert_eq!(ping_only["snmpCommunityString"], Value::Null);
+
+    // Each has the template's monitor, checking its own address from the scan's probe.
+    let monitor = sqlx::query(
+        r#"SELECT m."name", m."monitorType", m."createdByUserId",
+                  m."monitorSteps" #>> '{value,monitorStepsInstanceArray,0,value,monitorDestination,value}' AS "address",
+                  ARRAY(SELECT p."probeId" FROM "MonitorProbe" p
+                        WHERE p."monitorId" = m."_id" AND p."deletedAt" IS NULL) AS "probes"
+           FROM "Monitor" m JOIN "NetworkDevice" d ON d."_id" = m."autoProvisionedNetworkDeviceId"
+           WHERE d."hostname" = '10.0.0.1' AND d."projectId" = $1"#,
+    )
+    .bind(fleet.project)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(monitor.try_get::<String, _>("name")?, "core-1 - Ping");
+    assert_eq!(monitor.try_get::<String, _>("address")?, "10.0.0.1");
+    assert_eq!(
+        monitor.try_get::<Option<Uuid>, _>("createdByUserId")?,
+        Some(fleet.user)
+    );
+    assert_eq!(monitor.try_get::<Vec<Uuid>, _>("probes")?, [fleet.probe]);
+
+    // Imported again, nothing is made twice.
+    let again = fleet
+        .asker()
+        .import_scan(&body)
+        .await
+        .map_err(|err| err.message().to_string())?;
+    fleet.run().await?;
+    let view = fleet.view(again).await?;
+    assert_eq!(view["progress"]["devicesAlreadyAdded"], json!(3));
+    assert_eq!(view["progress"]["monitorsAlreadyThere"], json!(3));
+    assert_eq!(
+        (
+            fleet.count("NetworkDevice").await?,
+            fleet.count("Monitor").await?
+        ),
+        (3, 3)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_import_goes_on_where_it_stopped_hands_over_and_is_stopped_at_its_next_host(
+) -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let fleet = fleet(&db, &pool).await?;
+    let body = fleet.body(&["10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4"])?;
+    let ask = || async {
+        fleet
+            .asker()
+            .import_scan(&body)
+            .await
+            .map_err(|err| AnyError::from(err.message().to_string()))
+    };
+    let id = ask().await?;
+    // Out of time after the first host: what came of it is kept, and the next job goes on.
+    let looks = std::sync::atomic::AtomicU32::new(0);
+    let after_one = || looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0;
+    let person = person_reader(&pool);
+    assert_eq!(
+        fleet.runner(&person).run_import(id, &after_one).await?,
+        Finish::Handover
+    );
+    let view = fleet.view(id).await?;
+    assert_eq!(view["status"], json!("Running"));
+    assert_eq!(view["progress"]["hostsDone"], json!(1));
+    assert_eq!(fleet.count("NetworkDevice").await?, 1);
+
+    // Picked up again, it goes on from the second; a person stops it there.
+    store::request_stop(&pool, id).await?;
+    assert_eq!(fleet.view(id).await?["isStopRequested"], json!(true));
+    assert_eq!(fleet.run().await?, 1);
+    let view = fleet.view(id).await?;
+    assert_eq!(view["status"], json!("Stopped"));
+    assert_eq!(view["progress"]["devicesCreated"], json!(1));
+    assert_eq!(view["progress"]["devicesNotReached"], json!(3));
+    assert_eq!(
+        view["results"][1]["deviceError"],
+        json!("The import was stopped.")
+    );
+    assert_eq!(fleet.count("NetworkDevice").await?, 1);
+
+    // Retry takes the hosts it did not reach, and those alone.
+    let earlier = fleet.import(id).await?;
+    let retried = fleet
+        .asker()
+        .retry(&earlier)
+        .await
+        .map_err(|err| err.message().to_string())?;
+    let view = fleet.view(retried).await?;
+    assert_eq!(view["retryOfImportId"], json!(id.to_string()));
+    assert_eq!(view["progress"]["hosts"], json!(3));
+    fleet.run().await?;
+    assert_eq!(
+        fleet.view(retried).await?["progress"]["devicesCreated"],
+        json!(3)
+    );
+    let nothing_left = fleet.asker().retry(&fleet.import(retried).await?).await;
+    assert!(
+        matches!(nothing_left, Err(ImportError::BadData(message)) if message.contains("nothing to try again"))
+    );
+
+    // One that waits is stopped at once.
+    let waiting = ask().await?;
+    fleet
+        .asker()
+        .stop(&fleet.import(waiting).await?)
+        .await
+        .map_err(|err| err.message().to_string())?;
+    assert_eq!(fleet.import(waiting).await?.status, ImportStatus::Stopped);
+    assert_eq!(fleet.run().await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_import_is_run_as_what_its_person_may_do_now() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let fleet = fleet(&db, &pool).await?;
+    let body = fleet.body(&["10.0.0.1", "10.0.0.3"])?;
+    let id = fleet
+        .asker()
+        .import_scan(&body)
+        .await
+        .map_err(|err| err.message().to_string())?;
+    let mut conn = keyless(&db).await?;
+    // They may make devices and no monitors by the time it runs.
+    sqlx::query(
+        r#"UPDATE "TeamPermission" SET "permission" = 'CreateNetworkDevice' WHERE "teamId" = $1"#,
+    )
+    .bind(fleet.team)
+    .execute(&mut conn)
+    .await?;
+    fleet.run().await?;
+    let view = fleet.view(id).await?;
+    assert_eq!(view["status"], json!("Failed"), "{view}");
+    assert!(view["error"]
+        .as_str()
+        .is_some_and(|error| error.contains("may not create monitors")));
+    assert_eq!(fleet.count("NetworkDevice").await?, 0);
+    // Asked again as they were when they signed in, to be run as they are.
+    fleet
+        .asker()
+        .import_scan(&body)
+        .await
+        .map_err(|err| err.message().to_string())?;
+
+    // They left the project.
+    sqlx::query(r#"DELETE FROM "TeamMember" WHERE "userId" = $1"#)
+        .bind(fleet.user)
+        .execute(&mut conn)
+        .await?;
+    fleet.run().await?;
+    let failed: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "error" FROM "NetworkDeviceDiscoveryImport"
+           WHERE "projectId" = $1 AND "status" = 'Failed' ORDER BY "createdAt" DESC"#,
+    )
+    .bind(fleet.project)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        failed.first().map(String::as_str),
+        Some("The person who asked for this import is no longer a member of the project, so it was stopped. What it created is kept.")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn discovered_devices_are_imported_by_their_rules_names_and_devices_given_monitors(
+) -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let fleet = fleet(&db, &pool).await?;
+    let mut conn = keyless(&db).await?;
+    let site: Uuid = insert_id(
+        &mut conn,
+        r#"INSERT INTO "NetworkSite" ("version", "projectId", "name", "slug", "code", "nextRollupDueAt")
+           VALUES (1, $1, 'Unit 1216', 'unit-' || gen_random_uuid(), '1216', now()) RETURNING "_id""#,
+        fleet.project,
+    )
+    .await?;
+    let switch: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "NetworkDevice" ("version", "projectId", "name", "slug", "hostname", "probeId", "siteId")
+           VALUES (1, $1, 'UN1216-01', 'switch-' || gen_random_uuid(), '10.0.9.1', $2, $3) RETURNING "_id""#,
+    )
+    .bind(fleet.project)
+    .bind(fleet.probe)
+    .bind(site)
+    .fetch_one(&mut conn)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "NetworkDeviceNamingRule" ("version", "projectId", "name", "isEnabled", "priority", "namePattern")
+           VALUES (1, $1, 'Units', true, 1, 'UN{site.code}-{nn}')"#,
+    )
+    .bind(fleet.project)
+    .execute(&mut conn)
+    .await?;
+    let mut endpoints = Vec::new();
+    for (mac, ip) in [
+        ("aa:bb:cc:00:00:01", Some("10.0.0.21")),
+        ("aa:bb:cc:00:00:02", Some("10.0.0.22")),
+        ("aa:bb:cc:00:00:03", None),
+    ] {
+        let id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "NetworkEndpoint" ("version", "projectId", "macAddress", "ipAddress", "vendor",
+                 "siteId", "attachedNetworkDeviceId", "lastSeenAt")
+               VALUES (1, $1, $2, $3, 'Zebra', $4, $5, now()) RETURNING "_id""#,
+        )
+        .bind(fleet.project)
+        .bind(mac)
+        .bind(ip)
+        .bind(site)
+        .bind(switch)
+        .fetch_one(&mut conn)
+        .await?;
+        endpoints.push(id.to_string());
+    }
+    let body = json!({ "endpointIds": endpoints, "settings": { "applyVendorTemplates": false } });
+    let id = fleet
+        .asker()
+        .import_endpoints(body.as_object().ok_or("a body")?)
+        .await
+        .map_err(|err| err.message().to_string())?;
+    fleet.run().await?;
+    let view = fleet.view(id).await?;
+    assert_eq!(view["source"], json!("discoveredDevices"));
+    // The lowest numbers no device has, in the list's order; no address, no device.
+    assert_eq!(
+        outcomes(&view),
+        [
+            outcome("UN1216-02", "Created", "NotRequested"),
+            outcome("UN1216-03", "Created", "NotRequested"),
+        ]
+    );
+    let device = fleet.device("10.0.0.21").await?;
+    for (column, value) in [
+        ("ruleAssignedName", json!("UN1216-02")),
+        ("discoveredName", json!("10.0.0.21")),
+        ("discoveredNameSource", json!("address")),
+        ("macAddress", json!("aa:bb:cc:00:00:01")),
+        ("isMacAddressLearned", json!(true)),
+        ("siteId", json!(site.to_string())),
+        ("probeId", json!(fleet.probe.to_string())),
+        ("manufacturer", json!("Zebra")),
+    ] {
+        assert_eq!(device[column], value, "{column}");
+    }
+
+    // Devices already there are given the template's monitor; one that is gone is not.
+    let ids = [
+        switch.to_string(),
+        device["_id"].as_str().unwrap_or_default().to_string(),
+    ];
+    let body = json!({ "deviceIds": ids, "monitorTemplateId": fleet.template.to_string() });
+    let id = fleet
+        .asker()
+        .monitor_devices(body.as_object().ok_or("a body")?)
+        .await
+        .map_err(|err| err.message().to_string())?;
+    sqlx::query(r#"UPDATE "NetworkDevice" SET "isArchived" = true WHERE "_id" = $1"#)
+        .bind(switch)
+        .execute(&mut conn)
+        .await?;
+    fleet.run().await?;
+    let view = fleet.view(id).await?;
+    assert_eq!(view["source"], json!("devices"));
+    assert_eq!(
+        outcomes(&view),
+        [
+            outcome("UN1216-01", "AlreadyAdded", "Skipped"),
+            outcome("UN1216-02", "AlreadyAdded", "Created"),
+        ]
+    );
+    Ok(())
+}
+
+/// An import of `project`, `status`, picked up `resumes` times, created and written minutes
+/// ago, the first of its two hosts done.
 async fn insert_import(
     conn: &mut PgConnection,
     project: Uuid,
@@ -30,20 +624,19 @@ async fn insert_import(
     resumes: i32,
     created_minutes_ago: i32,
     updated_minutes_ago: i32,
-    settings: serde_json::Value,
 ) -> Result<Uuid, sqlx::Error> {
     sqlx::query_scalar(
         r#"INSERT INTO "NetworkDeviceDiscoveryImport" ("projectId", "status", "settings", "hosts",
              "results", "progress", "resumeCount", "version", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3,
-             '[{"ipAddress": "10.0.0.1", "sysName": "core-1"}, {"ipAddress": "10.0.0.2"}]'::jsonb,
-             '{}'::jsonb, '{"total": 2, "processed": 0}'::jsonb, $4, 1,
-             now() - make_interval(mins => $5::int), now() - make_interval(mins => $6::int))
+           VALUES ($1, $2, '{"alerting": "None"}'::jsonb,
+             '[{"ipAddress": "10.0.0.1"}, {"ipAddress": "10.0.0.2"}]'::jsonb,
+             '[{"ipAddress": "10.0.0.1", "name": "core-1", "isPingOnly": false, "device": "Created", "monitor": "NotRequested"},
+               {"ipAddress": "10.0.0.2", "name": "core-2", "isPingOnly": false, "device": "Pending", "monitor": "NotRequested"}]'::jsonb,
+             '{}'::jsonb, $3, 1, now() - make_interval(mins => $4::int), now() - make_interval(mins => $5::int))
            RETURNING "_id""#,
     )
     .bind(project)
     .bind(status)
-    .bind(settings)
     .bind(resumes)
     .bind(created_minutes_ago)
     .bind(updated_minutes_ago)
@@ -51,72 +644,64 @@ async fn insert_import(
     .await
 }
 
-async fn import_row(
-    pool: &PgPool,
-    import: Uuid,
-) -> Result<(String, i32, Option<String>), sqlx::Error> {
-    sqlx::query_as(
-        r#"SELECT "status", "resumeCount", "error" FROM "NetworkDeviceDiscoveryImport" WHERE "_id" = $1"#,
-    )
-    .bind(import)
-    .fetch_one(pool)
-    .await
-}
-
 #[tokio::test]
-async fn a_stalled_import_is_picked_up_again_a_few_times_then_failed() -> TestResult {
+async fn a_stalled_import_is_picked_up_again_a_few_times_then_failed_with_what_it_made(
+) -> TestResult {
     let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     ou_jobs::PgJobQueue::new(pool.clone())
         .ensure_schema()
         .await?;
     let mut conn = keyless(&db).await?;
-    let project = project(&mut conn).await?;
-    let settings = json!({"source": "discoveredDevices", "alerting": "None"});
-    // Its worker died ten minutes ago.
-    let stalled = insert_import(&mut conn, project, "Running", 0, 15, 10, settings.clone()).await?;
-    // Still writing: a live import is left alone.
-    let live = insert_import(&mut conn, project, "Running", 0, 15, 1, settings.clone()).await?;
-    // Picked up three times already, and stalled again.
-    let doomed = insert_import(&mut conn, project, "Running", 3, 60, 10, settings.clone()).await?;
-    // Never started, for seven hours.
-    let forgotten = insert_import(
-        &mut conn,
-        project,
-        "Queued",
-        0,
-        7 * 60,
-        7 * 60,
-        settings.clone(),
+    let project: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" ("name", "slug", "version")
+           VALUES ('Network', 'network-' || gen_random_uuid(), 1) RETURNING "_id""#,
     )
+    .fetch_one(&mut conn)
     .await?;
-    // Never started, for ten minutes: its job is queued again.
-    let waiting = insert_import(&mut conn, project, "Queued", 0, 10, 10, settings).await?;
+    // Its worker died ten minutes ago.
+    let stalled = insert_import(&mut conn, project, "Running", 0, 15, 10).await?;
+    // Still writing: a live import is left alone.
+    let live = insert_import(&mut conn, project, "Running", 0, 15, 1).await?;
+    // Picked up three times already, and stalled again.
+    let doomed = insert_import(&mut conn, project, "Running", 3, 60, 10).await?;
+    // Never started, for seven hours; and for ten minutes.
+    let forgotten = insert_import(&mut conn, project, "Queued", 0, 7 * 60, 7 * 60).await?;
+    let waiting = insert_import(&mut conn, project, "Queued", 0, 10, 10).await?;
     run_job(&deps(&pool), SWEEP_DISCOVERY_IMPORTS).await??;
+
+    let row = |id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            let import = store::read_import(&pool, id, false)
+                .await?
+                .ok_or("the import is there")?;
+            Ok::<_, AnyError>((
+                import.status,
+                import.resume_count,
+                import.error.clone(),
+                import.view(None, true),
+            ))
+        }
+    };
+    // It stays under way: its job goes on from the host it did not get to.
+    let (status, resumes, error, view) = row(stalled).await?;
+    assert_eq!((status, resumes, error), (ImportStatus::Running, 1, None));
+    assert_eq!(view["progress"]["hostsDone"], json!(1));
+    let (status, resumes, ..) = row(live).await?;
+    assert_eq!((status, resumes), (ImportStatus::Running, 0));
+    let (status, _, error, view) = row(doomed).await?;
     assert_eq!(
-        import_row(&pool, stalled).await?,
-        ("Queued".to_string(), 1, None)
+        (status, error.as_deref()),
+        (ImportStatus::Failed, Some(STOPPED_TOO_OFTEN))
     );
+    assert_eq!(view["progress"]["devicesCreated"], json!(1));
+    assert_eq!(view["progress"]["devicesNotReached"], json!(1));
+    let (status, _, error, _) = row(forgotten).await?;
     assert_eq!(
-        import_row(&pool, live).await?,
-        ("Running".to_string(), 0, None)
+        (status, error.as_deref()),
+        (ImportStatus::Failed, Some(WAITED_TOO_LONG))
     );
-    assert_eq!(
-        import_row(&pool, doomed).await?,
-        (
-            "Failed".to_string(),
-            3,
-            Some(IMPORT_STOPPED_TOO_OFTEN_MESSAGE.to_string())
-        )
-    );
-    assert_eq!(
-        import_row(&pool, forgotten).await?,
-        (
-            "Failed".to_string(),
-            0,
-            Some(IMPORT_WAITED_TOO_LONG_MESSAGE.to_string())
-        )
-    );
-    assert_eq!(import_row(&pool, waiting).await?.0, "Queued");
+    assert_eq!(row(waiting).await?.0, ImportStatus::Queued);
     let queued: i64 = sqlx::query_scalar(
         r#"SELECT count(*) FROM "ou_jobs" WHERE "payload" ->> 'jobName' = 'NetworkDeviceDiscovery:RunDiscoveryImports'
              AND "payload" -> 'data' ->> 'projectId' = $1"#,
@@ -125,25 +710,7 @@ async fn a_stalled_import_is_picked_up_again_a_few_times_then_failed() -> TestRe
     .fetch_one(&pool)
     .await?;
     assert_eq!(queued, 1, "one job for the project");
-
-    // The project's job runs its imports, the one picked up again included: what it made
-    // before its worker died is found, not made twice.
-    sqlx::query(
-        r#"INSERT INTO "NetworkDevice" ("projectId", "name", "slug", "hostname", "version")
-           VALUES ($1, 'core-1', 'core-1-' || gen_random_uuid(), '10.0.0.1', 1)"#,
-    )
-    .bind(project)
-    .execute(&pool)
-    .await?;
-    let ran = run_project_imports(&pool, Some(project)).await?;
-    assert_eq!(ran, 2, "the stalled import and the waiting one");
-    assert_eq!(import_row(&pool, stalled).await?.0, "Completed");
-    let hosts: Vec<String> = sqlx::query_scalar(
-        r#"SELECT "hostname" FROM "NetworkDevice" WHERE "projectId" = $1 AND "deletedAt" IS NULL ORDER BY "hostname""#,
-    )
-    .bind(project)
-    .fetch_all(&pool)
-    .await?;
-    assert_eq!(hosts, vec!["10.0.0.1", "10.0.0.2"], "each address once");
+    // The one under way goes before those that wait.
+    assert_eq!(store::next_import(&pool, project).await?, Some(stalled));
     Ok(())
 }

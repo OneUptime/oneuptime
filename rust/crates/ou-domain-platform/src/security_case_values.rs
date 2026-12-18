@@ -59,9 +59,11 @@ pub(crate) const PRIORITY_FLAGS: [&str; 5] = [
 /// A row of a project's case priorities or statuses, as Node's `StateOrder` reads it, with
 /// what the server's messages and targets read of it.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct StateRow {
-    pub(crate) id: Uuid,
-    pub(crate) name: String,
+pub struct StateRow {
+    /// Its id.
+    pub id: Uuid,
+    /// Its name, as the project gives it.
+    pub name: String,
     pub(crate) color: Option<String>,
     pub(crate) order: Option<f64>,
     pub(crate) created_at: Option<DateTime<Utc>>,
@@ -154,7 +156,7 @@ impl NotificationChoice {
 
 /// A project's case priorities and statuses (`ProjectSecurityCaseValues`).
 #[derive(Debug, Clone, Default)]
-pub(crate) struct CaseValues {
+pub struct CaseValues {
     pub(crate) priorities: Vec<StateRow>,
     pub(crate) statuses: Vec<StateRow>,
 }
@@ -168,7 +170,7 @@ pub(crate) fn read_target_minutes(value: Option<i64>) -> Option<i64> {
 impl CaseValues {
     /// The project's priorities and statuses, as `getProjectPriorities` and
     /// `getProjectStatuses` read them.
-    pub(crate) async fn read(pool: &PgPool, project_id: Uuid) -> Result<Self, String> {
+    pub async fn read(pool: &PgPool, project_id: Uuid) -> Result<Self, String> {
         let read = |table_name: &'static str, flags: &'static [&'static str], has_targets: bool| async move {
             let columns: Vec<String> = flags.iter().map(|f| format!(r#""{f}""#)).collect();
             let targets = if has_targets {
@@ -244,7 +246,7 @@ impl CaseValues {
     // ---------- Priorities (`SecurityCasePriorities`) ----------
 
     /// The priority `id` names, among the project's (`find`).
-    pub(crate) fn priority(&self, id: Option<Uuid>) -> Option<&StateRow> {
+    pub fn priority(&self, id: Option<Uuid>) -> Option<&StateRow> {
         let id = id?;
         self.priorities.iter().find(|row| row.id == id)
     }
@@ -375,7 +377,7 @@ impl CaseValues {
     // ---------- Statuses (`SecurityCaseStatuses`) ----------
 
     /// The status `id` names, among the project's (`find`).
-    pub(crate) fn status(&self, id: Option<Uuid>) -> Option<&StateRow> {
+    pub fn status(&self, id: Option<Uuid>) -> Option<&StateRow> {
         let id = id?;
         self.statuses.iter().find(|row| row.id == id)
     }
@@ -409,7 +411,7 @@ impl CaseValues {
     }
 
     /// Whether a case in status `id` is closed; false for an unknown status (`isClosed`).
-    pub(crate) fn is_closed(&self, id: Option<Uuid>) -> bool {
+    pub fn is_closed(&self, id: Option<Uuid>) -> bool {
         self.status_stage(id) == Some(CLOSED_STATUS)
     }
 
