@@ -647,7 +647,7 @@ pub async fn run_data_observability_job(
     }
 }
 
-/// Real executor for all 25 `DataSecurity:*` cron fan-outs and one-off jobs.
+/// The `DataSecurity:*` jobs `ou-domain-platform` registers no executor of its own for.
 pub async fn run_data_security_job(
     deps: &ExecutorDeps,
     job_name: &str,
@@ -696,15 +696,11 @@ pub async fn run_data_security_job(
             }
             Ok(u64::try_from(stores.len()).unwrap_or(0))
         }
-        "DataSecurity:Discover"
-        | "DataSecurity:ScanTelemetry"
-        | "DataSecurity:EvaluateAll"
+        "DataSecurity:ScanTelemetry"
         | "DataSecurity:ProposeStoreOwners"
         | "DataSecurity:DraftRecordsOfProcessing" => {
             let target_job = match job_name {
-                "DataSecurity:Discover" => "DataSecurity:DiscoverProject",
                 "DataSecurity:ScanTelemetry" => "DataSecurity:ScanProjectTelemetry",
-                "DataSecurity:EvaluateAll" => "DataSecurity:EvaluateProject",
                 "DataSecurity:ProposeStoreOwners" => "DataSecurity:ProposeProjectStoreOwners",
                 _ => "DataSecurity:DraftRecords",
             };
@@ -783,39 +779,6 @@ pub async fn run_data_security_job(
             .await
             .map_err(failed)?;
             Ok(res.rows_affected())
-        }
-        "DataSecurity:NotifyOwners" => {
-            let issues: Vec<(Uuid, Uuid, String, String)> = sqlx::query_as(
-                r#"SELECT "_id", "projectId", "title", "severity"
-                   FROM "DataSecurityIssue"
-                   WHERE "deletedAt" IS NULL
-                     AND COALESCE("isOwnerNotified", FALSE) = FALSE
-                     AND "status" = 'Open'
-                   ORDER BY "createdAt" ASC
-                   LIMIT 50"#,
-            )
-            .fetch_all(&deps.pool)
-            .await
-            .map_err(failed)?;
-            let mut notified = 0u64;
-            for (issue_id, project_id, title, severity) in issues {
-                let claimed = sqlx::query(
-                    r#"UPDATE "DataSecurityIssue"
-                       SET "isOwnerNotified" = TRUE, "updatedAt" = NOW()
-                       WHERE "_id" = $1 AND COALESCE("isOwnerNotified", FALSE) = FALSE"#,
-                )
-                .bind(issue_id)
-                .execute(&deps.pool)
-                .await
-                .map_err(failed)?;
-                if claimed.rows_affected() > 0 {
-                    let subj = format!("[Data Security - {severity}] {title}");
-                    let msg = format!("A {severity} data security issue was detected: {title}.");
-                    let _ = notify_project_members(deps, project_id, &subj, &msg).await;
-                    notified += 1;
-                }
-            }
-            Ok(notified)
         }
         "DataSecurity:ScanStore" => {
             let Some(store_id) = data
