@@ -82,6 +82,62 @@ pub struct ValkeyTls {
     pub key: Option<String>,
 }
 
+/// How long a connection to Valkey may take, and a command on it
+/// (`VALKEY_CONNECT_TIMEOUT_MS` and `VALKEY_COMMAND_TIMEOUT_MS`, or Node's
+/// `REDIS_*` names, the `VALKEY_` one winning, #14400).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ValkeyTimeouts {
+    /// The TCP connection and its TLS handshake (default 10 s, as ioredis's
+    /// `connectTimeout` and fred's own).
+    pub connect: Duration,
+    /// A command on the command client, never on the subscriber: none when
+    /// unset or 0, as before (Node's default was 10 s).
+    pub command: Option<Duration>,
+}
+
+impl Default for ValkeyTimeouts {
+    fn default() -> Self {
+        Self {
+            connect: Duration::from_millis(DEFAULT_VALKEY_CONNECT_TIMEOUT_MS),
+            command: None,
+        }
+    }
+}
+
+/// How long a connection to Valkey may take when nothing says (ms).
+pub const DEFAULT_VALKEY_CONNECT_TIMEOUT_MS: u64 = 10_000;
+
+impl ValkeyTimeouts {
+    /// The timeouts `env` sets: the connect timeout a whole number of 1 or
+    /// more, the command timeout of 0 or more; else the default, with a
+    /// warning.
+    pub fn from_env(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> Self {
+        let connect = env.parse_int(
+            &cache_setting_name(env, "CONNECT_TIMEOUT_MS"),
+            i64::try_from(DEFAULT_VALKEY_CONNECT_TIMEOUT_MS).unwrap_or(i64::MAX),
+            Some(1),
+            None,
+            warnings,
+        );
+        let command = env.parse_int(
+            &cache_setting_name(env, "COMMAND_TIMEOUT_MS"),
+            0,
+            Some(0),
+            None,
+            warnings,
+        );
+        Self {
+            connect: Duration::from_millis(
+                u64::try_from(connect).unwrap_or(DEFAULT_VALKEY_CONNECT_TIMEOUT_MS),
+            ),
+            command: u64::try_from(command)
+                .ok()
+                .filter(|ms| *ms > 0)
+                .map(Duration::from_millis),
+        }
+    }
+}
+
 /// Default Valkey/Redis Sentinel TCP port (`DEFAULT_REDIS_SENTINEL_PORT`).
 pub const DEFAULT_SENTINEL_PORT: u16 = 26379;
 
@@ -939,10 +995,26 @@ impl ValkeyCacheBackend {
     /// when a CA or client certificate holds no PEM certificate, or a key no PEM private
     /// key.
     pub async fn connect_with_tls(url: &str, tls: &ValkeyTls) -> Result<Self, CacheError> {
+        Self::connect_with(url, tls, ValkeyTimeouts::default()).await
+    }
+
+    /// Connects as [`connect_with_tls`](Self::connect_with_tls) does, each
+    /// connection taking at most `timeouts.connect`, and each command of the
+    /// command client `timeouts.command`; the subscriber's wait for messages
+    /// is never cut short.
+    ///
+    /// # Errors
+    ///
+    /// As [`connect_with_tls`](Self::connect_with_tls).
+    pub async fn connect_with(
+        url: &str,
+        tls: &ValkeyTls,
+        timeouts: ValkeyTimeouts,
+    ) -> Result<Self, CacheError> {
         let config = valkey_config(url, tls)?;
-        let client = Builder::from_config(config.clone()).build()?;
+        let client = client_builder(config.clone(), timeouts.connect, timeouts.command).build()?;
         client.init().await?;
-        let subscriber = Builder::from_config(config).build()?;
+        let subscriber = client_builder(config, timeouts.connect, None).build()?;
         subscriber.init().await?;
         Ok(Self { client, subscriber })
     }
@@ -1139,6 +1211,18 @@ const LRANGE_LUA: &str = "return redis.call('LRANGE', KEYS[1], ARGV[1], ARGV[2])
 
 /// `HDEL KEYS[1]` of every field in `ARGV`.
 const HDEL_LUA: &str = "return redis.call('HDEL', KEYS[1], unpack(ARGV))";
+
+/// A builder of a client of `config` whose connections take at most
+/// `connect`, and its commands `command` (none: no limit).
+fn client_builder(config: Config, connect: Duration, command: Option<Duration>) -> Builder {
+    let mut builder = Builder::from_config(config);
+    builder
+        .with_connection_config(|connection| connection.connection_timeout = connect)
+        .with_performance_config(|performance| {
+            performance.default_command_timeout = command.unwrap_or(Duration::ZERO);
+        });
+    builder
+}
 
 /// The client configuration for `url`. fred gives a TLS URL a connector made with
 /// `ClientConfig::builder()`, which panics in a binary holding both of rustls' crypto

@@ -1,7 +1,7 @@
 //! Whether OneUptime AI may run a kubectl command with nobody asked, on a
 //! cluster set up as it is (Node's `KubectlPolicy.tokenize`,
-//! `evaluateCommand`, `evaluateForAutoExecution`, `matchesAllowlist` and
-//! `getNamedObject`).
+//! `evaluateCommand`, `evaluateForAutoExecution`, `matchesAllowlist`,
+//! `describeAllowlistPatternProblem` and `getNamedObject`).
 //!
 //! A read and a safe write may; a riskier one only where the cluster bypasses
 //! approvals or its allowlist names it, word by word. A write in a protected
@@ -9,8 +9,9 @@
 //! says.
 
 use crate::kubectl_policy::{
-    command_targets, evaluate_args, is_command_ai_may_run, js_trim, normalize_kind, parse_args,
-    KubectlCommandTier, KubectlPolicyResult, NO_VERB_MESSAGE, SUBCOMMAND_VERBS,
+    command_targets, evaluate_args, is_command_ai_may_run, is_js_space, js_trim, normalize_kind,
+    parse_args, KubectlCommandTier, KubectlPolicyResult, NO_VERB_MESSAGE,
+    SUBCOMMAND_REQUIRED_VERBS, SUBCOMMAND_VERBS,
 };
 
 /// The longest command, in UTF-16 units.
@@ -155,27 +156,138 @@ fn is_allowlisted(args: &[String], allowlist: &[String]) -> bool {
 }
 
 /// The words of an allowlist entry, or none when it can match no command that
-/// runs (`readAllowlistEntry`).
+/// runs: what [`read_allowlist_entry`] makes of it.
 fn entry_words(entry: &str) -> Option<Vec<String>> {
-    if entry.encode_utf16().count() > MAX_ALLOWLIST_PATTERN_LENGTH {
-        return None;
+    read_allowlist_entry(entry).ok()
+}
+
+/// Why `entry` can never pre-approve a kubectl command, for the person who
+/// wrote it, or `None` when it may (`describeAllowlistPatternProblem`). The
+/// one definition of an entry: a save of a cluster's allowlist is refused in
+/// these words, and what matches commands against one skips every entry
+/// refused here.
+pub fn allowlist_entry_problem(entry: &str) -> Option<String> {
+    read_allowlist_entry(entry).err()
+}
+
+/// The words of an allowlist entry without the optional leading "kubectl", or
+/// why it can match no command that runs (`readAllowlistEntry`). A verb and a
+/// subcommand decide what kind of change runs: neither is ever a `*`, kubectl
+/// reads both in lowercase only, and the verb is one OneUptime AI may run.
+pub fn read_allowlist_entry(entry: &str) -> Result<Vec<String>, String> {
+    let shown = js_trim(entry);
+    if shown.is_empty() {
+        return Err("An allowlist entry cannot be blank.".to_string());
     }
-    let words = tokenize(entry).ok().filter(|words| words.len() > 1)?;
-    let parsed = parse_args(&words);
-    let verb = parsed.positionals.first()?;
-    // The verb and its subcommand decide what kind of change runs: neither
-    // is ever a `*`, and kubectl reads both in lowercase only.
-    let is_written_out =
-        |word: &str| !word.contains(['*', ' ', '\t']) && word == word.to_lowercase();
-    let subcommand = parsed.positionals.get(1);
-    let names_a_command = is_written_out(verb)
-        && is_command_ai_may_run(verb)
-        && (!SUBCOMMAND_VERBS.contains(&verb.as_str())
-            || match subcommand {
-                Some(subcommand) => is_written_out(subcommand),
-                None => !matches!(verb.as_str(), "rollout" | "set" | "create"),
-            });
-    (names_a_command && parsed.violation.is_none() && !parsed.overrides_objects()).then_some(words)
+    if entry.encode_utf16().count() > MAX_ALLOWLIST_PATTERN_LENGTH {
+        return Err(format!(
+            "An allowlist entry can be at most {MAX_ALLOWLIST_PATTERN_LENGTH} characters long."
+        ));
+    }
+    let names_no_command = || {
+        format!(
+            "\"{shown}\" names no kubectl command: write out the command it pre-approves, such as \"kubectl set image deployment/web * -n web\"."
+        )
+    };
+    let args = match tokenize(entry) {
+        Ok(args) => args,
+        Err(reason) if reason == NO_VERB_MESSAGE => return Err(names_no_command()),
+        Err(reason) => {
+            return Err(format!(
+                "\"{shown}\" cannot be read as one kubectl command: {reason}"
+            ))
+        }
+    };
+    // Quotes around a whole command (a pasted JSON list, a quoted line) make
+    // it one word.
+    let quoted_words = || {
+        format!(
+            "\"{shown}\" has quotes around several words where the kubectl verb goes, so they are read as one word (as in a pasted JSON list, or a full command in quotes). Write each entry on its own line without quotes or brackets, such as kubectl set image deployment/web * -n web."
+        )
+    };
+    if let [only] = args.as_slice() {
+        return Err(if only.contains(is_js_space) {
+            quoted_words()
+        } else {
+            format!(
+                "\"{shown}\" is only one word after the optional \"kubectl\", so it could only match a one-word command, and a one-word command is never pre-approved (a read runs anyway; kubectl refuses a write verb with nothing to act on). Write out the full command it pre-approves, such as \"kubectl set image deployment/web * -n web\"."
+            )
+        });
+    }
+    let parsed = parse_args(&args);
+    let Some(verb) = parsed.positionals.first() else {
+        return Err(names_no_command());
+    };
+    if verb.contains(is_js_space) {
+        return Err(quoted_words());
+    }
+    if verb.contains('*') {
+        return Err(format!(
+            "\"{shown}\" has a * where the kubectl verb goes. A * stands for exactly one word, and the first word is the verb (the leading \"kubectl\" is optional and never needs a wildcard), so write the verb out, as in \"kubectl set image deployment/web * -n web\"."
+        ));
+    }
+    let lowercase_verb = verb.to_lowercase();
+    if *verb != lowercase_verb {
+        return Err(format!(
+            "\"{shown}\" can never match a command that runs: kubectl matches commands case-sensitively, so \"{verb}\" is not kubectl {lowercase_verb} (write the verb in lowercase)."
+        ));
+    }
+    if !is_command_ai_may_run(verb) {
+        return Err(format!(
+            "\"{shown}\" can never match a command that runs: kubectl {verb} is not a command OneUptime AI may run."
+        ));
+    }
+    if SUBCOMMAND_VERBS.contains(&verb.as_str()) {
+        let example = subcommand_example(verb);
+        match parsed.positionals.get(1) {
+            None if SUBCOMMAND_REQUIRED_VERBS.contains(&verb.as_str()) => {
+                return Err(format!(
+                    "\"{shown}\" names no kubectl {verb} subcommand: write it out{example}."
+                ));
+            }
+            None => {}
+            Some(subcommand) if subcommand.contains('*') => {
+                return Err(format!(
+                    "\"{shown}\" has a * where the kubectl {verb} subcommand goes: a * stands for exactly one word, and the subcommand decides what kind of change runs, so write it out{example}."
+                ));
+            }
+            Some(subcommand) => {
+                let lowercase_subcommand = subcommand.to_lowercase();
+                if *subcommand != lowercase_subcommand {
+                    return Err(format!(
+                        "\"{shown}\" can never match a command that runs: kubectl matches commands case-sensitively, so \"{subcommand}\" is not the kubectl {verb} {lowercase_subcommand} command (write the subcommand in lowercase)."
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(violation) = &parsed.violation {
+        return Err(format!(
+            "\"{shown}\" can never match a command that runs: {violation}."
+        ));
+    }
+    // Refused when the command is judged rather than when it is read, so
+    // every command such an entry could match is denied all the same.
+    if let Some(flag) = parsed.object_override_flag() {
+        return Err(format!(
+            "\"{shown}\" can never match a command that runs: the --{flag} flag is never allowed for OneUptime AI, because --overrides lets kubectl expose create an object of any kind, in any namespace, instead of the Service the command names."
+        ));
+    }
+    Ok(args)
+}
+
+/// How a command of `verb` with its subcommand written out reads, for a
+/// refusal that asks for one (`subcommandExample`).
+fn subcommand_example(verb: &str) -> String {
+    let example = match verb {
+        "rollout" => "restart deployment/web -n web",
+        "set" => "image deployment/web * -n web",
+        "create" => "job manual-run --from=cronjob/nightly -n web",
+        "auth" => "can-i get pods",
+        "top" => "pod -n web",
+        _ => return String::new(),
+    };
+    format!(", as in \"kubectl {verb} {example}\"")
 }
 
 fn is_flag(word: &str) -> bool {

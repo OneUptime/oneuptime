@@ -11,7 +11,9 @@ use ou_app::datastores::{
 };
 use ou_app::health::check_postgres_with_tls;
 use ou_app::AppError;
-use ou_cache::{AtomicCacheBackend, AttemptPace, LocalCacheBackend, PacedAttempt, ValkeyTls};
+use ou_cache::{
+    AtomicCacheBackend, AttemptPace, LocalCacheBackend, PacedAttempt, ValkeyTimeouts, ValkeyTls,
+};
 use ou_config::{ClickHouseSettings, ClickHouseTls, EnvSource, PostgresSettings, PostgresTls};
 use ou_http_kit::testing::{run_again, TestCa};
 use sqlx::postgres::{PgPoolOptions, PgSslMode};
@@ -183,7 +185,13 @@ fn a_clickhouse_client_is_made_from_the_settings() {
 #[tokio::test]
 async fn valkey_is_waited_for_then_given_up_on() -> TestResult {
     let url = format!("redis://127.0.0.1:{}", closed_port()?);
-    let refused = connect_valkey(&url, &ValkeyTls::default(), Duration::from_millis(1200)).await;
+    let refused = connect_valkey(
+        &url,
+        &ValkeyTls::default(),
+        ValkeyTimeouts::default(),
+        Duration::from_millis(1200),
+    )
+    .await;
     assert!(
         matches!(refused, Err(AppError::Datastore(message)) if message.contains("could not be reached"))
     );
@@ -197,7 +205,13 @@ async fn valkey_is_waited_for_then_given_up_on() -> TestResult {
         }
     });
     let url = format!("redis://{address}");
-    let unanswered = connect_valkey(&url, &ValkeyTls::default(), Duration::from_millis(500)).await;
+    let unanswered = connect_valkey(
+        &url,
+        &ValkeyTls::default(),
+        ValkeyTimeouts::default(),
+        Duration::from_millis(500),
+    )
+    .await;
     held.abort();
     assert!(
         matches!(unanswered, Err(AppError::Datastore(message)) if message.contains("did not answer"))

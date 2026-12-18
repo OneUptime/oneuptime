@@ -8,9 +8,10 @@
 //! key also has a short TTL, so a test that fails half-way leaves nothing behind.
 
 use fred::prelude::{Builder, ClientLike, Config, KeysInterface, PubsubInterface};
+use fred::types::{ClusterHash, CustomCommand};
 use ou_cache::{
     AtomicCacheBackend, CacheBackend, CacheError, DistributedLock, LockLease, PubSubBackend,
-    ValkeyCacheBackend, ValkeyTls, INCREMENT_WITH_EXPIRY_LUA,
+    ValkeyCacheBackend, ValkeyTimeouts, ValkeyTls, INCREMENT_WITH_EXPIRY_LUA,
 };
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -896,5 +897,93 @@ async fn a_hash_field_is_set_with_the_hash_s_expiry_and_taken_out() -> TestResul
     let ttl: i64 = valkey.client().ttl(&key).await?;
     assert!((0..=1).contains(&ttl), "{ttl}");
     valkey.delete(&key).await?;
+    Ok(())
+}
+
+#[test]
+fn valkey_timeouts_are_read_with_node_names_and_the_valkey_one_wins() {
+    let read = |pairs: &[(&str, &str)]| {
+        let mut warnings = Vec::new();
+        let env = ou_config::EnvSource::from_pairs(pairs.iter().copied());
+        (
+            ValkeyTimeouts::from_env(&env, &mut warnings),
+            warnings.len(),
+        )
+    };
+    // Unset: fred's own 10 s to connect, and no limit on a command, as before.
+    assert_eq!(read(&[]), (ValkeyTimeouts::default(), 0));
+    assert_eq!(ValkeyTimeouts::default().connect, Duration::from_secs(10));
+    assert_eq!(ValkeyTimeouts::default().command, None);
+    let set = read(&[
+        ("VALKEY_CONNECT_TIMEOUT_MS", "2500"),
+        ("VALKEY_COMMAND_TIMEOUT_MS", "750"),
+    ]);
+    assert_eq!(
+        set,
+        (
+            ValkeyTimeouts {
+                connect: Duration::from_millis(2500),
+                command: Some(Duration::from_millis(750)),
+            },
+            0
+        )
+    );
+    // Node's REDIS_ names, while the VALKEY_ ones are unset.
+    let redis = read(&[
+        ("REDIS_CONNECT_TIMEOUT_MS", "1500"),
+        ("REDIS_COMMAND_TIMEOUT_MS", "500"),
+        ("VALKEY_COMMAND_TIMEOUT_MS", "900"),
+    ])
+    .0;
+    assert_eq!(redis.connect, Duration::from_millis(1500));
+    assert_eq!(redis.command, Some(Duration::from_millis(900)));
+    // 0 is no limit on a command; a connect timeout must be 1 or more.
+    let zero = read(&[
+        ("VALKEY_CONNECT_TIMEOUT_MS", "0"),
+        ("VALKEY_COMMAND_TIMEOUT_MS", "0"),
+    ]);
+    assert_eq!(zero, (ValkeyTimeouts::default(), 1));
+}
+
+#[tokio::test]
+async fn a_command_that_outlasts_valkey_command_timeout_ms_fails() -> TestResult {
+    let Some(url) = valkey_url("a_command_that_outlasts_valkey_command_timeout_ms_fails")? else {
+        return Ok(());
+    };
+    let key = format!("ou-cache-test:{}:command-timeout", Uuid::new_v4());
+    let timeouts = ValkeyTimeouts {
+        command: Some(Duration::from_millis(300)),
+        ..ValkeyTimeouts::default()
+    };
+    let limited = ValkeyCacheBackend::connect_with(&url, &ValkeyTls::default(), timeouts).await?;
+    // BLPOP on a list nobody fills blocks for two seconds, or until the command times out.
+    let started = std::time::Instant::now();
+    let blpop = || CustomCommand::new_static("BLPOP", ClusterHash::FirstKey, true);
+    let blocked: Result<Option<(String, String)>, _> = limited
+        .client()
+        .custom(blpop(), vec![key.clone(), "2".to_string()])
+        .await;
+    assert!(blocked.is_err(), "{blocked:?}");
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        started.elapsed()
+    );
+    // Without one, the same command waits out the second it asks for.
+    let unlimited =
+        ValkeyCacheBackend::connect_with(&url, &ValkeyTls::default(), ValkeyTimeouts::default())
+            .await?;
+    let waited: Option<(String, String)> = unlimited
+        .client()
+        .custom(blpop(), vec![key.clone(), "1".to_string()])
+        .await?;
+    assert_eq!(waited, None);
+    // The subscriber is never held to it: it keeps hearing what is published.
+    let channel = format!("{key}:channel");
+    let mut heard = limited.subscribe(&channel).await?;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    unlimited.publish(&channel, "after".to_string()).await?;
+    let message = timeout(Duration::from_secs(5), heard.recv()).await?;
+    assert_eq!(message.as_deref(), Some("after"));
     Ok(())
 }

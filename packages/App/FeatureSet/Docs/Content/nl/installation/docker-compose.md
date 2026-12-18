@@ -1915,7 +1915,7 @@ Gebeurt het opnieuw, controleer dan of autovacuum aan staat, voor PostgreSQL en 
 
 PostgreSQL kan antwoorden terwijl de query's van OneUptime mislukken: elke verbinding van de eigen pool van OneUptime wordt bezet gehouden, door trage of geblokkeerde query's, dus wacht elke query op een verbinding en mislukt hij. OneUptime-gezondheid opent dan één eigen verbinding, buiten de pool, en meldt dat de pool vol is terwijl PostgreSQL antwoordt. Wachten op locks en de lange transacties van PostgreSQL in OneUptime-gezondheid noemen de sessies die in de weg zitten: beëindig die eerst. Een pool die vol was toen de controle begon en toen die eindigde, met wachtende query's, is het bekijken waard, ook als de query's nog doorkomen.
 
-De pool van elke container bevat `DATABASE_MAX_OPEN_CONNECTIONS` verbindingen, standaard 20. Heeft OneUptime er meer nodig, verhoog het dan in `config.env` binnen de `max_connections` van PostgreSQL (`POSTGRES_MAX_CONNECTIONS`, standaard 500), met ruimte voor de pool van elke container, en voer daarna `npm start` uit.
+De pool van elke container bevat `DATABASE_MAX_OPEN_CONNECTIONS` verbindingen, standaard 50. Heeft OneUptime er meer nodig, verhoog het dan in `config.env` binnen de `max_connections` van PostgreSQL (`POSTGRES_MAX_CONNECTIONS`, standaard 500), met ruimte voor de pool van elke container, en voer daarna `npm start` uit.
 :::
 
 :::details De schijf van PostgreSQL raakt vol
