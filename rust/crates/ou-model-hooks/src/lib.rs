@@ -25,7 +25,9 @@ pub mod card_facts;
 pub mod cloud_account;
 pub mod cloud_cost_report;
 pub mod cloud_resource;
+pub mod code_repository;
 pub mod column_value;
+pub mod column_writers;
 pub mod created_entries;
 pub mod custom_role_sync;
 pub mod dashboard;
@@ -287,6 +289,10 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
             Arc::new(runbook::RunbookHooks::new(deps.postgres.clone())),
         ),
         (
+            "CodeRepository",
+            Arc::new(code_repository::CodeRepositoryHooks),
+        ),
+        (
             "BackupSetting",
             Arc::new(backup_setting::BackupSettingHooks),
         ),
@@ -340,7 +346,9 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         ("Probe", Arc::new(resource_defaults::ProbeHooks)),
         (
             "TelemetryIngestionKey",
-            Arc::new(resource_defaults::TelemetryIngestionKeyHooks),
+            Arc::new(resource_defaults::TelemetryIngestionKeyHooks::new(
+                deps.cache.clone(),
+            )),
         ),
         (
             "OnCallDutyPolicyScheduleLayer",
@@ -533,6 +541,7 @@ mod tests {
             "DashboardPlaylist",
             "Form",
             "Runbook",
+            "CodeRepository",
             "BackupSetting",
             "DataAlert",
             "MetricType",

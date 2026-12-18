@@ -1556,33 +1556,6 @@ pub async fn check_microsoft_teams_app(
     )))
 }
 
-/// `MicrosoftTeams:SyncReactionNotes`: advances reaction-sync cursor for active
-/// Teams-connected workspaces when Teams Graph credentials are configured.
-pub async fn sync_microsoft_teams_reaction_notes(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    if deps
-        .env
-        .get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_ID")
-        .is_none()
-    {
-        return Ok(0);
-    }
-    let _ = deps
-        .cache
-        .set(
-            "teams-reaction-notes-last-sync",
-            Utc::now().to_rfc3339(),
-            DAY_TTL,
-        )
-        .await;
-    Ok(0)
-}
-
 /// `PushNotification:CheckExpoPushReceipts`: polls Expo or OneUptime's Push
 /// Relay `/receipts` for due pending push tickets, updates `PushNotificationLog`
 /// and `UserOnCallLogTimeline`, deactivates `DeviceNotRegistered` devices by
