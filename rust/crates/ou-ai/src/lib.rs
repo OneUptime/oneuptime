@@ -17,6 +17,9 @@
 //!   OneUptime AI calls one without asking (Node's `ExternalMcpServerTool`).
 //! - `auto_remediation`: what follows a fix OneUptime AI proposes or makes, worked every minute by
 //!   the background jobs: a fix its run left undone is settled, saying why.
+//! - `adaptive_autonomy`: how much OneUptime AI may do without asking, as its record earns it: a
+//!   rule whose fixes stopped helping asks again, and a detector people keep dismissing is held
+//!   to a higher bar (Node's `AdaptiveAutonomyEvaluator`).
 //! - `agentic`: Reusable `AgenticStepRunner` with bounded 22-tool read-only observability toolbox,
 //!   external read-only MCP tool dispatch, and JSON Schema structured output extraction + repair.
 //! - `pipelines`: Axum HTTP router and domain services for Ask AI Chat, SRE Investigations,
@@ -34,6 +37,7 @@
 //! - `service`: one way for any crate to call a project's configured LLM provider, as Node's
 //!   `AIService.executeWithLogging` does: [`ProjectLlm`], and [`AiService`] over the stores.
 
+pub mod adaptive_autonomy;
 pub(crate) mod agent_command;
 pub mod agentic;
 pub mod ai_context;
@@ -211,21 +215,18 @@ pub use notifications::{
 pub use ou_code_host::github::app::GitHubApp;
 pub use pipelines::{
     build_app_pipelines_router, AiState, AutoMergeDecision, AutoMergeEligibilityGate,
-    ClosedLoopEventNotification, ClosedLoopEventPublisher, CodeFixTaskRecord, CommandPolicyVerdict,
-    ConfidenceLevel, ConfidenceSignal, GitOpsInspector, GlobalLlmEntry, InvestigationGrade,
-    InvestigationGrader, InvestigationRecord, InvestigationSubjectLock, InvestigationTldr,
-    LiveAiBillingCharger, OpenPullRequestCap, PostmortemMemoryExtractor, RemediationHandoff,
-    RemediationHandoffState, SecurityCaseAiRecord,
+    ClosedLoopEventNotification, ClosedLoopEventPublisher, CodeFixTaskRecord, ConfidenceLevel,
+    ConfidenceSignal, GlobalLlmEntry, InvestigationGrade, InvestigationGrader, InvestigationRecord,
+    InvestigationSubjectLock, InvestigationTldr, LiveAiBillingCharger, OpenPullRequestCap,
+    PostmortemMemoryExtractor, RemediationHandoff, RemediationHandoffState, SecurityCaseAiRecord,
 };
 pub use project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 pub use redaction::{RedactionOptions, RedactionResult, ToolResultSerializer};
 pub use remediation::{
     approve_and_execute_suggestion_pg, command_plan_is_risky, compute_approval_step,
     compute_remediation_plan_fingerprint, determine_approvals_needed, enqueue_ou_job,
-    evaluate_adaptive_autonomy_policy, is_valid_plan_fingerprint, post_remediation_feed,
-    start_runbook_execution_in_pg, AdaptiveAutonomyEvaluation, ApproveSuggestionOutcome,
-    ADAPTIVE_AUTONOMY_COOLDOWN_HOURS, ADAPTIVE_AUTONOMY_MIN_SETTLED_RUNS,
-    ADAPTIVE_AUTONOMY_MIN_VERIFIED_RATIO, ALREADY_APPROVED_FIRST_MESSAGE,
+    is_valid_plan_fingerprint, post_remediation_feed, start_runbook_execution_in_pg,
+    ApproveSuggestionOutcome, ALREADY_APPROVED_FIRST_MESSAGE,
     MAX_AUTO_EXECUTIONS_PER_RULE_PER_HOUR, MAX_SUGGESTIONS_PER_SUBJECT, PLAN_CHANGED_MESSAGE,
     REMEDIATION_PLAN_FINGERPRINT_LENGTH,
 };

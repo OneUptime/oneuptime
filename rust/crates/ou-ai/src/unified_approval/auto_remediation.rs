@@ -21,6 +21,7 @@ use super::{
     UnifiedApprovalEngine, UnifiedApprovalItem, UnifiedApprovalRiskLevel, UnifiedApprovalStatus,
     PREVIEW_MAX_LENGTH,
 };
+use crate::auto_remediation::approval::{Approver, Person};
 use crate::remediation::{
     approve_and_execute_suggestion_pg, command_plan_is_risky, compute_approval_step,
     compute_remediation_plan_fingerprint, determine_approvals_needed, is_valid_plan_fingerprint,
@@ -327,11 +328,16 @@ impl AutoRemediationApprovals {
             .await?;
         let project_uuid = Uuid::parse_str(&context.project_id)
             .map_err(|_| AiError::BadData("Invalid projectId".to_string()))?;
+        // The person's own permissions decide what the fix may change, as on the fix's card.
+        let approver = Approver::Person(Person {
+            service: &self.service,
+            props: &context.props,
+        });
         let outcome = approve_and_execute_suggestion_pg(
             &self.pool,
             project_uuid,
             suggestion_id,
-            Uuid::parse_str(&context.user_id).ok(),
+            approver,
             request.plan_fingerprint.as_deref(),
             request.expected_approval_step.as_deref(),
             approval_source(request.from.as_deref()),
@@ -382,11 +388,6 @@ impl AutoRemediationApprovals {
             "suggestionType": outcome.suggestion_type,
             "isWaitingForSecondApproval": waiting,
             "runbookExecutionId": outcome.runbook_execution_id.map(|id| id.to_string()),
-            "dispatchedJobIds": outcome
-                .dispatched_job_ids
-                .iter()
-                .map(Uuid::to_string)
-                .collect::<Vec<_>>(),
         }));
         Ok(result)
     }

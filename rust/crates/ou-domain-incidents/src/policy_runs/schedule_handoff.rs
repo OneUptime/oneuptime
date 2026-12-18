@@ -35,6 +35,7 @@ use ou_cache::redis_semaphore::Semaphore;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::whatsapp_templates::{build_whatsapp_template_message, WhatsAppTemplateId};
+use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
 use ou_workers::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService, UserWhatsAppPayload,
@@ -42,6 +43,7 @@ use ou_workers::user_notifications::{
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// The notification setting a person is told under when they are on call now
@@ -303,12 +305,17 @@ pub struct HandoffDeps<'a> {
     pub locks: &'a Semaphore,
     /// The policies' feeds and channels.
     pub channels: &'a PolicyChannels,
+    /// What keeps the Slack user groups and Microsoft Teams tags that follow a schedule in
+    /// step: the server's, which puts whoever comes on call in them at once (Node's
+    /// `requestSyncForSchedules`). Without it they are left due for their own job's next round.
+    pub user_groups: Option<&'a Arc<WorkspaceUserGroupSync>>,
 }
 
 impl std::fmt::Debug for HandoffDeps<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HandoffDeps")
             .field("public_base_url", &self.public_base_url)
+            .field("user_groups", &self.user_groups.is_some())
             .finish_non_exhaustive()
     }
 }

@@ -1,7 +1,12 @@
-//! The fix pull request of an incident's or alert's investigation, from the record's AI card
-//! (Node's `AIInvestigationAPI`): `POST /ai-investigation/code-fix-suggestion`, what the
-//! Remediation step says about it, and `POST /ai-investigation/create-fix-task`, the person's
-//! click that queues it ([`crate::code_fix::fix_from_incident`]).
+//! The fixes OneUptime AI offers from a record's AI card and from a trace (Node's
+//! `AIInvestigationAPI`): `POST /ai-investigation/code-fix-suggestion`, what the Remediation step
+//! says about the fix pull request of an incident's or alert's investigation, and
+//! `POST /ai-investigation/create-fix-task`, the person's click that queues it
+//! ([`crate::code_fix::fix_from_incident`]); `performance-fix-suggestion` and
+//! `create-performance-fix-task`, the same for a trace's performance fix
+//! ([`crate::code_fix::fix_performance`]); `telemetry-improvement-suggestion` and
+//! `create-telemetry-improvement-task`, for a service's logging or tracing
+//! ([`crate::code_fix::telemetry_improvement`]).
 //!
 //! Both act inside the one project the request is for, with the person's permissions pinned to
 //! it. The click also takes what approving one of the record's fixes takes when the record is
@@ -14,6 +19,7 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::Json;
 use chrono::Utc;
+use ou_code_host::task_type::CodeFixTaskType;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{DatabaseRequestType, PgService};
@@ -23,7 +29,13 @@ use uuid::Uuid;
 use crate::code_fix::fix_from_incident::{
     create_fix_task, suggestion_for_subject, FixAsked, FixSubject,
 };
+use crate::code_fix::fix_performance::{
+    create_from_trace, suggestion_for_trace, PerformanceFixAsked,
+};
 use crate::code_fix::suggested_fixes::SuggestedFixes;
+use crate::code_fix::telemetry_improvement::{
+    create_improvement, suggestion_for_service, ImprovementAsked,
+};
 use crate::investigation_card::{
     assert_subject_readable, bad_data, displayed_run_id, refuse_while_product_off, viewer,
     CardError, SubjectKind, TenantCheck, Viewer,
@@ -225,6 +237,151 @@ pub async fn investigation_code_fix_suggestion(
     )
     .await?;
     Ok(Json(suggestion.to_json()))
+}
+
+/// The trace a body names (`traceId`).
+fn trace_id(body: &Map<String, Value>) -> Result<&str, CardError> {
+    body.get("traceId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| bad_data("traceId is required."))
+}
+
+/// `POST /ai-investigation/performance-fix-suggestion`: what the trace page offers for one
+/// trace - "Fix performance with AI" with the finding it would fix, the one step in the way,
+/// the fix on its way or done, or nothing - read in the request's own project, its spans as
+/// the person may read them. Body: `{ traceId }`.
+pub async fn investigation_performance_fix_suggestion(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, CardError> {
+    let viewer = viewer(&state, &headers, &body, TenantCheck::Scoped).await?;
+    let trace_id = trace_id(&body)?;
+    let fixes = suggested_fixes(&state)?;
+    let suggestion = suggestion_for_trace(fixes, viewer.tenant, trace_id, &viewer.props).await?;
+    Ok(Json(suggestion.to_json()))
+}
+
+/// `POST /ai-investigation/create-performance-fix-task`: the person's click on "Fix
+/// performance with AI". Body: `{ traceId, repositoryId? }`. Answers `{ aiRunId }`.
+pub async fn investigation_create_performance_fix_task(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, CardError> {
+    if let Some(products) = state.server_products() {
+        products.assert_product_is_on(ProductKey::Code).await?;
+    }
+    let viewer = viewer(&state, &headers, &body, TenantCheck::Scoped).await?;
+    let trace_id = trace_id(&body)?;
+    let picked_repository_id = picked_repository_id(&body)?;
+    let fixes = suggested_fixes(&state)?;
+    let run_id = create_from_trace(
+        fixes,
+        PerformanceFixAsked {
+            project_id: viewer.tenant,
+            trace_id,
+            user_id: viewer.user_id,
+            person: &viewer.props,
+            picked_repository_id,
+        },
+    )
+    .await?;
+    Ok(Json(json!({ "aiRunId": run_id.to_string() })))
+}
+
+/// What both telemetry-improvement routes read (`readTelemetryImprovementRequest`): the service,
+/// the recipe, and that the person may read the service.
+async fn improvement_asked(
+    fixes: &SuggestedFixes,
+    body: &Map<String, Value>,
+    viewer: &Viewer,
+) -> Result<(Uuid, CodeFixTaskType), CardError> {
+    let service_id = body
+        .get("telemetryServiceId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| bad_data("telemetryServiceId is required."))?;
+    let task_type = match body.get("taskType").and_then(Value::as_str) {
+        Some("ImproveLogging") => CodeFixTaskType::ImproveLogging,
+        Some("ImproveTracing") => CodeFixTaskType::ImproveTracing,
+        _ => {
+            return Err(bad_data(
+                "taskType must be ImproveLogging or ImproveTracing.",
+            ))
+        }
+    };
+    let not_found = || bad_data("Telemetry service not found (or you do not have access to it).");
+    let service_id = Uuid::parse_str(service_id)
+        .ok()
+        .filter(|_| is_uuid(service_id))
+        .ok_or_else(not_found)?;
+    let table = find_table("Service").ok_or_else(not_found)?;
+    let query = Map::from_iter([("_id".to_string(), json!(service_id.to_string()))]);
+    let select = Map::from_iter([("_id".to_string(), json!(true))]);
+    let found = fixes
+        .db()
+        .find_by(
+            table,
+            query,
+            Some(&select),
+            None,
+            0,
+            1,
+            &viewer.props,
+            false,
+        )
+        .await?;
+    if found.rows.is_empty() {
+        return Err(not_found());
+    }
+    Ok((service_id, task_type))
+}
+
+/// `POST /ai-investigation/telemetry-improvement-suggestion`: what a service's Logs or Traces
+/// page offers for "Improve logging / tracing with AI". Body: `{ telemetryServiceId, taskType }`.
+pub async fn investigation_telemetry_improvement_suggestion(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, CardError> {
+    let viewer = viewer(&state, &headers, &body, TenantCheck::Scoped).await?;
+    let fixes = suggested_fixes(&state)?;
+    let (service_id, task_type) = improvement_asked(fixes, &body, &viewer).await?;
+    let suggestion =
+        suggestion_for_service(fixes, viewer.tenant, service_id, task_type, &viewer.props).await?;
+    Ok(Json(suggestion.to_json()))
+}
+
+/// `POST /ai-investigation/create-telemetry-improvement-task`: the person's click on "Improve
+/// logging / tracing with AI". Body: `{ telemetryServiceId, taskType, repositoryId? }`. Answers
+/// `{ aiRunId }`.
+pub async fn investigation_create_telemetry_improvement_task(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, CardError> {
+    if let Some(products) = state.server_products() {
+        products.assert_product_is_on(ProductKey::Code).await?;
+    }
+    let viewer = viewer(&state, &headers, &body, TenantCheck::Scoped).await?;
+    let picked_repository_id = picked_repository_id(&body)?;
+    let fixes = suggested_fixes(&state)?;
+    let (service_id, task_type) = improvement_asked(fixes, &body, &viewer).await?;
+    let run_id = create_improvement(
+        fixes,
+        ImprovementAsked {
+            project_id: viewer.tenant,
+            service_id,
+            task_type,
+            user_id: viewer.user_id,
+            person: &viewer.props,
+            picked_repository_id,
+        },
+    )
+    .await?;
+    Ok(Json(json!({ "aiRunId": run_id.to_string() })))
 }
 
 #[cfg(test)]
