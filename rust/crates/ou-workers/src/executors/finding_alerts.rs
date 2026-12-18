@@ -33,7 +33,8 @@
 //!
 //! Before the findings, the server's own subjects are told
 //! (`server_alert_subjects`): its email, SMS, calls, push, WhatsApp and
-//! Telegram, its custom channels, its global probes and global Runners, its
+//! Telegram, its custom channels, its global probes - none reporting, or one
+//! stopped while another reports - and global Runners, its
 //! background work, Valkey, PostgreSQL's connections, ClickHouse's insert
 //! backpressure and its disk. Node's other subjects are not told yet: what
 //! was kept of them in
@@ -106,13 +107,15 @@ const SETUP_FINDING_PREFIX: &str = "setup-";
 /// `server_alert_subjects`), or that are of no use to tell
 /// (`FINDING_KINDS_TOLD_ELSEWHERE`). Node told more kinds by their subjects,
 /// which are not told here yet: the Slack and Teams apps, the global probes
-/// behind or stopped, and the App replicas refusing probe work. Their
-/// findings are told as findings until they are.
-pub const FINDING_KINDS_TOLD_ELSEWHERE: [&str; 12] = [
+/// behind, and the App replicas refusing probe work. Their findings are told
+/// as findings until they are.
+pub const FINDING_KINDS_TOLD_ELSEWHERE: [&str; 13] = [
     // WhatsApp and Telegram (`ServerAlertSubject::WhatsApp`, `Telegram`).
     "extended-sending-channel-failing",
     // `ServerAlertSubject::CustomChannels`.
     "custom-channel-failing",
+    // `ServerAlertSubject::GlobalProbesDisconnected` (#12953).
+    "global-probe-disconnected",
     // `ServerAlertSubject::GlobalRunners` (#12963).
     "global-runner-silent",
     // The background work.
