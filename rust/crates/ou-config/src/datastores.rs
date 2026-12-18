@@ -233,6 +233,99 @@ impl DatastoreConfig {
     }
 }
 
+/// How the server's PostgreSQL connections are held, as the Node release's
+/// pool held them (`Server/Infrastructure/Postgres/DataSourceOptions.ts`,
+/// #14400): the session settings each connection asks for when it opens, and
+/// the pool's own timings. Each is read only when it is set: unset, the
+/// server keeps what it did before these were read (no time limits, JIT as
+/// the server has it, sqlx's pool timings), so no install changes on upgrade
+/// (#14725 is to bring Node's defaults back). They hold the server's pool,
+/// never `oneuptime migrate`'s.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PostgresSessionSettings {
+    /// `DATABASE_STATEMENT_TIMEOUT_MS`: `statement_timeout`; 0 or unset, none.
+    pub statement_timeout_ms: u64,
+    /// `DATABASE_LOCK_TIMEOUT_MS`: `lock_timeout`; 0 or unset, none.
+    pub lock_timeout_ms: u64,
+    /// `DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS`:
+    /// `idle_in_transaction_session_timeout`; 0 or unset, none.
+    pub idle_in_transaction_session_timeout_ms: u64,
+    /// `DATABASE_IDLE_SESSION_TIMEOUT_MS`: `idle_session_timeout`
+    /// (PostgreSQL 14 or later); 0 or unset, none.
+    pub idle_session_timeout_ms: u64,
+    /// `DATABASE_DISABLE_JIT`: `jit = off`; false or unset, the server's own.
+    pub disable_jit: bool,
+    /// `DATABASE_KEEPALIVE_INITIAL_DELAY_MS`: PostgreSQL probes a connection
+    /// idle this long (`tcp_keepalives_idle`, in whole seconds, rounded up), so
+    /// the backend of a client that died is closed; 0 or unset, the operating
+    /// system's.
+    pub keepalive_initial_delay_ms: u64,
+    /// `DATABASE_IDLE_TIMEOUT_MS`: how long the pool keeps a connection that
+    /// is idle (0: for ever); unset, sqlx's 10 minutes.
+    pub idle_timeout_ms: Option<u64>,
+    /// `DATABASE_CONNECTION_MAX_LIFETIME_MS`: how old a connection the pool
+    /// hands out may be (0: any age); unset, sqlx's 30 minutes.
+    pub max_lifetime_ms: Option<u64>,
+    /// `DATABASE_SLOW_QUERY_LOG_THRESHOLD_MS`: a statement slower than this
+    /// is logged as a warning (0: none is); unset, sqlx's 1 second.
+    pub slow_statement_ms: Option<u64>,
+}
+
+impl PostgresSessionSettings {
+    /// The settings `env` sets, each a whole number of 0 or more (or true or
+    /// false), else unset with a warning, as Node's `parseIntEnvVar` and
+    /// `parseBooleanEnvVar` read them.
+    pub fn from_env(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> Self {
+        let mut read = |key: &str| {
+            env.get_non_empty(key)?;
+            let value = env.parse_int(key, -1, Some(0), None, warnings);
+            u64::try_from(value).ok()
+        };
+        Self {
+            statement_timeout_ms: read("DATABASE_STATEMENT_TIMEOUT_MS").unwrap_or(0),
+            lock_timeout_ms: read("DATABASE_LOCK_TIMEOUT_MS").unwrap_or(0),
+            idle_in_transaction_session_timeout_ms: read("DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS")
+                .unwrap_or(0),
+            idle_session_timeout_ms: read("DATABASE_IDLE_SESSION_TIMEOUT_MS").unwrap_or(0),
+            keepalive_initial_delay_ms: read("DATABASE_KEEPALIVE_INITIAL_DELAY_MS").unwrap_or(0),
+            idle_timeout_ms: read("DATABASE_IDLE_TIMEOUT_MS"),
+            max_lifetime_ms: read("DATABASE_CONNECTION_MAX_LIFETIME_MS"),
+            slow_statement_ms: read("DATABASE_SLOW_QUERY_LOG_THRESHOLD_MS"),
+            disable_jit: env.parse_switch("DATABASE_DISABLE_JIT", false, false, warnings),
+        }
+    }
+
+    /// The settings a connection asks for as it opens (libpq's `options`
+    /// startup parameter, `-c name=value` each), in Node's units: none when
+    /// nothing is set. Behind PgBouncer they need `options` in its
+    /// `ignore_startup_parameters`, which the chart's and Docker Compose's
+    /// PgBouncer have: it then accepts them and drops them, as it did
+    /// Node's.
+    pub fn startup_options(&self) -> Vec<(&'static str, String)> {
+        let mut options = Vec::new();
+        let mut milliseconds = |name: &'static str, ms: u64| {
+            if ms > 0 {
+                options.push((name, ms.to_string()));
+            }
+        };
+        milliseconds("statement_timeout", self.statement_timeout_ms);
+        milliseconds("lock_timeout", self.lock_timeout_ms);
+        milliseconds(
+            "idle_in_transaction_session_timeout",
+            self.idle_in_transaction_session_timeout_ms,
+        );
+        milliseconds("idle_session_timeout", self.idle_session_timeout_ms);
+        if self.keepalive_initial_delay_ms > 0 {
+            let seconds = self.keepalive_initial_delay_ms.div_ceil(1000);
+            options.push(("tcp_keepalives_idle", seconds.to_string()));
+        }
+        if self.disable_jit {
+            options.push(("jit", "off".to_string()));
+        }
+        options
+    }
+}
+
 /// How many connections a server process's PostgreSQL pool opens at most:
 /// `DATABASE_MAX_OPEN_CONNECTIONS`, a whole number of 1 or more, as Node's
 /// pool read it, else `default` (#14400). Docker Compose and the Helm chart
@@ -432,6 +525,77 @@ mod tests {
         assert_eq!(read.postgres.password, "");
         assert_eq!(read.postgres.tls.and_then(|tls| tls.key_pem), None);
         Ok(())
+    }
+
+    #[test]
+    fn unset_session_settings_ask_for_nothing_new() {
+        let mut warnings = Vec::new();
+        let session = PostgresSessionSettings::from_env(&EnvSource::new(), &mut warnings);
+        assert_eq!(session, PostgresSessionSettings::default());
+        assert!(session.startup_options().is_empty());
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn session_settings_are_asked_for_in_nodes_units() {
+        let mut warnings = Vec::new();
+        let session = PostgresSessionSettings::from_env(
+            &env(&[
+                ("DATABASE_STATEMENT_TIMEOUT_MS", "30000"),
+                ("DATABASE_LOCK_TIMEOUT_MS", "3000"),
+                ("DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS", "60000"),
+                ("DATABASE_IDLE_SESSION_TIMEOUT_MS", "300000"),
+                ("DATABASE_DISABLE_JIT", "true"),
+                ("DATABASE_KEEPALIVE_INITIAL_DELAY_MS", "9500"),
+                ("DATABASE_IDLE_TIMEOUT_MS", "30000"),
+                ("DATABASE_CONNECTION_MAX_LIFETIME_MS", "0"),
+                ("DATABASE_SLOW_QUERY_LOG_THRESHOLD_MS", "250"),
+            ]),
+            &mut warnings,
+        );
+        assert!(warnings.is_empty());
+        let options: Vec<(&str, String)> = session.startup_options();
+        let expected = [
+            ("statement_timeout", "30000"),
+            ("lock_timeout", "3000"),
+            ("idle_in_transaction_session_timeout", "60000"),
+            ("idle_session_timeout", "300000"),
+            ("tcp_keepalives_idle", "10"),
+            ("jit", "off"),
+        ];
+        assert_eq!(
+            options,
+            expected.map(|(name, value)| (name, value.to_string()))
+        );
+        assert_eq!(session.idle_timeout_ms, Some(30_000));
+        assert_eq!(session.max_lifetime_ms, Some(0));
+        assert_eq!(session.slow_statement_ms, Some(250));
+    }
+
+    #[test]
+    fn a_session_setting_that_is_no_whole_number_warns_and_stays_unset() {
+        let mut warnings = Vec::new();
+        let session = PostgresSessionSettings::from_env(
+            &env(&[
+                ("DATABASE_STATEMENT_TIMEOUT_MS", "30s"),
+                ("DATABASE_LOCK_TIMEOUT_MS", "-1"),
+                ("DATABASE_IDLE_TIMEOUT_MS", "soon"),
+                ("DATABASE_DISABLE_JIT", "maybe"),
+                ("DATABASE_IDLE_SESSION_TIMEOUT_MS", "0"),
+            ]),
+            &mut warnings,
+        );
+        assert_eq!(session, PostgresSessionSettings::default());
+        let keys: Vec<&str> = warnings.iter().map(|w| w.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "DATABASE_STATEMENT_TIMEOUT_MS",
+                "DATABASE_LOCK_TIMEOUT_MS",
+                "DATABASE_IDLE_TIMEOUT_MS",
+                "DATABASE_DISABLE_JIT"
+            ]
+        );
     }
 
     #[test]

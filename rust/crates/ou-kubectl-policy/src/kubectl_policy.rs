@@ -84,6 +84,10 @@ const GLOBAL_FLAGS: &[&str] = &["n", "namespace", "request-timeout", "match-serv
 pub(crate) const SUBCOMMAND_VERBS: &[&str] =
     &["rollout", "set", "create", "auth", "cluster-info", "top"];
 
+/// The verbs whose subcommand has to be written out for the command to run at
+/// all (`SUBCOMMAND_REQUIRED_VERBS`).
+pub(crate) const SUBCOMMAND_REQUIRED_VERBS: &[&str] = &["rollout", "set", "create"];
+
 const STREAMING_FLAGS: &[&str] = &["w", "watch", "watch-only", "follow"];
 
 const OBJECT_OVERRIDE_FLAGS: &[&str] = &["overrides", "override-type"];
@@ -790,10 +794,16 @@ const KIND_ALIASES: &[(&str, &str)] = &[
     ("prioritylevelconfiguration", "prioritylevelconfiguration"),
 ];
 
+/// Whether JavaScript reads `c` as white space (`/\s/`, `trim()`): Unicode's,
+/// without U+0085 and with U+FEFF.
+pub(crate) fn is_js_space(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}'
+}
+
 /// JavaScript's `trim()`: its white space is Unicode's, without U+0085 and
 /// with U+FEFF.
 pub fn js_trim(text: &str) -> &str {
-    text.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}')
+    text.trim_matches(is_js_space)
 }
 
 /// `normalizeKubectlFlagName`: kubectl reads `_` in a flag name as `-`.
@@ -834,9 +844,13 @@ impl ParsedArgs {
         self.positionals.get(index).map_or("", String::as_str)
     }
 
-    /// Whether a flag has kubectl make other objects than the command names.
-    pub(crate) fn overrides_objects(&self) -> bool {
-        OBJECT_OVERRIDE_FLAGS.iter().any(|flag| self.has(flag))
+    /// The first flag that has kubectl make other objects than the command
+    /// names, if one is given.
+    pub(crate) fn object_override_flag(&self) -> Option<&'static str> {
+        OBJECT_OVERRIDE_FLAGS
+            .iter()
+            .copied()
+            .find(|flag| self.has(flag))
     }
 }
 
