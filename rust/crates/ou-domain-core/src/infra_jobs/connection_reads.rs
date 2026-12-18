@@ -405,7 +405,7 @@ pub async fn read_single_cloud_connection(
             &reading.clouds,
             reading.deps.telemetry_importer.as_ref(),
         ) {
-            let connection = ReadConnection {
+            let connection = CloudReadConnection {
                 row: &row,
                 connection_id,
                 project_id,
@@ -588,7 +588,7 @@ pub async fn read_single_cloud_connection(
 
 /// A connection as its read began.
 #[derive(Clone, Copy)]
-struct ReadConnection<'a> {
+struct CloudReadConnection<'a> {
     row: &'a sqlx::postgres::PgRow,
     connection_id: Uuid,
     project_id: Uuid,
@@ -689,7 +689,7 @@ async fn run_aws_read(
     reading: &CloudReading,
     clouds: &Clouds,
     importer: &dyn ou_workers::TelemetryImporter,
-    connection: ReadConnection<'_>,
+    connection: CloudReadConnection<'_>,
     settings: &ConnectionSettings,
     now: DateTime<Utc>,
 ) -> Result<AwsRead, CloudError> {
@@ -748,7 +748,7 @@ async fn read_aws_connection(
     reading: &CloudReading,
     clouds: &Clouds,
     importer: &dyn ou_workers::TelemetryImporter,
-    connection: ReadConnection<'_>,
+    connection: CloudReadConnection<'_>,
     now: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
     let started = Instant::now();
@@ -879,7 +879,7 @@ async fn read_aws_connection(
 async fn keep_read_accounts(
     pool: &PgPool,
     reading: &CloudReading,
-    connection: ReadConnection<'_>,
+    connection: CloudReadConnection<'_>,
     read: &CloudReadResult,
     synced: &SyncResult,
     now: DateTime<Utc>,
@@ -931,7 +931,7 @@ async fn keep_read_accounts(
 /// failed, and its read state is left as it was.
 async fn record_failed_read(
     pool: &PgPool,
-    connection: ReadConnection<'_>,
+    connection: CloudReadConnection<'_>,
     message: &str,
     failure_kind: &str,
     started: Instant,
