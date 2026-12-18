@@ -2,13 +2,13 @@
 //! shared by whoever asks meanwhile, cut to what each caller may read, with the dismissed ones
 //! set apart.
 
-use super::facts::{read_dismissals, read_facts, Blockers};
+use super::facts::{read_dismissals, read_facts};
 use super::model::{
     apply_dismissals, counts, facts_for_reader, findings_for_record, get_setup_health_findings,
     has_private_event, iso, record_ids, redact_findings, Answer, Facts, Finding, Readable,
     RecordAnswer, RecordKind, READ_KINDS, SETUP_HEALTH_CACHE_TTL_IN_MS,
 };
-use super::{SetupHealthSettings, NOT_SERVED_INHERITED_RESOURCES};
+use super::SetupHealthSettings;
 use crate::state::{DomainError, IncidentsDomainState};
 use crate::who_is_told::reader::read_hidden_from_caller;
 use chrono::{DateTime, Duration, Utc};
@@ -31,8 +31,7 @@ const LIMIT_PER_PROJECT: u32 = 10_000;
 /// What a caller waiting on a computation is told when it stopped without an answer.
 const STOPPED: &str = "Setup Health stopped working this project's findings out before it finished. Try again in a moment.";
 
-/// A project's findings, as worked out at `checked_at` (`ProjectFindings`), with what they
-/// leave out.
+/// A project's findings, as worked out at `checked_at` (`ProjectFindings`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectFindings {
     /// The findings, in the order they are shown.
@@ -45,8 +44,6 @@ pub struct ProjectFindings {
     /// private record: a person who may not read it is told them again without it
     /// ([`findings_for_caller`]).
     pub facts: Option<Arc<Facts>>,
-    /// What the findings leave out.
-    pub blockers: Blockers,
 }
 
 type Outcome = Option<Result<Arc<ProjectFindings>, DomainError>>;
@@ -150,17 +147,16 @@ async fn compute(
 ) -> Result<ProjectFindings, DomainError> {
     let pool = pool_of(state)?;
     let settings = state.setup_health.settings();
-    let read = read_facts(&pool, state, &settings, project).await?;
-    let findings = get_setup_health_findings(&read.facts);
-    let monitor_count = read.facts.chains.len();
-    let checked_at = iso(read.facts.now);
-    let facts = has_private_event(&read.facts).then(|| Arc::new(read.facts));
+    let facts = read_facts(&pool, state, &settings, project).await?;
+    let findings = get_setup_health_findings(&facts);
+    let monitor_count = facts.chains.len();
+    let checked_at = iso(facts.now);
+    let facts = has_private_event(&facts).then(|| Arc::new(facts));
     Ok(ProjectFindings {
         findings,
         monitor_count,
         checked_at,
         facts,
-        blockers: read.blockers,
     })
 }
 
@@ -240,24 +236,6 @@ pub async fn project_findings(
         let _previous = tell.send_replace(Some(worked));
     });
     wait(outcome).await
-}
-
-/// The refusal of an answer the findings leave something out of: whom a monitor's incidents
-/// and alerts page, while an owner or label rule inherits from a resource.
-fn refusal_of_answer(blockers: &Blockers) -> Option<&'static str> {
-    (!blockers.chain_monitor_ids.is_empty()).then_some(NOT_SERVED_INHERITED_RESOURCES)
-}
-
-/// The refusal of a record's answer its findings leave something out of: what a monitor's
-/// incidents and alerts page is about the monitor and the policies they page. The people
-/// paged and the server are no record with a page.
-fn refusal_of_record(blockers: &Blockers, kind: RecordKind, id: &str) -> Option<&'static str> {
-    let is_left_out = match kind {
-        RecordKind::Monitor => blockers.chain_monitor_ids.contains(id),
-        RecordKind::OnCallDutyPolicy => !blockers.chain_monitor_ids.is_empty(),
-        _ => false,
-    };
-    is_left_out.then_some(NOT_SERVED_INHERITED_RESOURCES)
 }
 
 /// The table a record kind is read from for a caller.
@@ -429,9 +407,6 @@ pub async fn answer_for_caller(
     refresh: bool,
 ) -> Result<Answer, DomainError> {
     let computed = project_findings(state, project, refresh).await?;
-    if let Some(refusal) = refusal_of_answer(&computed.blockers) {
-        return Err(DomainError::BadData(refusal.to_string()));
-    }
     let pool = pool_of(state)?;
     let findings = findings_for_caller(&pool, &computed, props).await?;
     let readable = read_readable(&pool, state, project, props, &findings).await;
@@ -457,9 +432,6 @@ pub async fn answer_for_record(
     refresh: bool,
 ) -> Result<RecordAnswer, DomainError> {
     let computed = project_findings(state, project, refresh).await?;
-    if let Some(refusal) = refusal_of_record(&computed.blockers, kind, id) {
-        return Err(DomainError::BadData(refusal.to_string()));
-    }
     let nothing = || RecordAnswer {
         findings: Vec::new(),
         checked_at: computed.checked_at.clone(),
@@ -489,45 +461,6 @@ pub async fn answer_for_record(
 mod tests {
     use super::*;
 
-    fn blockers(monitors: &[&str]) -> Blockers {
-        Blockers {
-            chain_monitor_ids: monitors.iter().map(|id| (*id).to_string()).collect(),
-        }
-    }
-
-    #[test]
-    fn an_answer_is_refused_while_a_rule_inherits_what_its_chains_leave_out() {
-        assert_eq!(refusal_of_answer(&blockers(&[])), None);
-        assert_eq!(
-            refusal_of_answer(&blockers(&["m"])),
-            Some(NOT_SERVED_INHERITED_RESOURCES)
-        );
-    }
-
-    #[test]
-    fn a_record_is_refused_only_when_its_own_findings_would_be_left_out() {
-        let some = blockers(&["m"]);
-        assert_eq!(
-            refusal_of_record(&some, RecordKind::Monitor, "m"),
-            Some(NOT_SERVED_INHERITED_RESOURCES)
-        );
-        assert_eq!(refusal_of_record(&some, RecordKind::Monitor, "other"), None);
-        assert_eq!(
-            refusal_of_record(&some, RecordKind::OnCallDutyPolicy, "p"),
-            Some(NOT_SERVED_INHERITED_RESOURCES)
-        );
-        assert_eq!(
-            refusal_of_record(&some, RecordKind::OnCallDutyPolicySchedule, "s"),
-            None
-        );
-        assert_eq!(refusal_of_record(&some, RecordKind::StatusPage, "s"), None);
-        let none = blockers(&[]);
-        assert_eq!(
-            refusal_of_record(&none, RecordKind::OnCallDutyPolicy, "p"),
-            None
-        );
-    }
-
     #[test]
     fn kept_findings_last_a_minute() {
         let hub = SetupHealthHub::default();
@@ -538,7 +471,6 @@ mod tests {
             monitor_count: 0,
             checked_at: iso(at),
             facts: None,
-            blockers: Blockers::default(),
         });
         hub.keep("p", Arc::clone(&findings), at);
         assert_eq!(hub.kept("p", at + Duration::seconds(60)), Some(findings));

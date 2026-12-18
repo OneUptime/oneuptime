@@ -16,6 +16,7 @@ fn unreachable() -> TestResult<Datastores> {
     Ok(Datastores {
         postgres: unreachable_pool()?,
         postgres_tls: PostgresTlsInfo::default(),
+        read_replica: None,
         clickhouse: clickhouse_client(&ClickHouseSettings {
             url: format!("http://127.0.0.1:{}", closed_port()?),
             username: "default".into(),

@@ -492,7 +492,7 @@ async fn fluent_ingest(
             &headers,
             &req,
             decoded.len() as u64,
-            OverBudget::Refused,
+            OverBudget::Refused(TelemetryIngestSurface::Fluent),
         )
         .await?;
     }
@@ -1137,7 +1137,7 @@ async fn syslog_http_ingest(
             &headers,
             &req,
             decoded.len() as u64,
-            OverBudget::Refused,
+            OverBudget::Refused(TelemetryIngestSurface::Syslog),
         )
         .await?;
     }
@@ -3978,7 +3978,7 @@ async fn vercel_log_drain_ingest(
             &headers,
             &req,
             decoded.len() as u64,
-            OverBudget::Refused,
+            OverBudget::Refused(TelemetryIngestSurface::VercelLogDrain),
         )
         .await?;
     }
@@ -4108,7 +4108,7 @@ async fn pyroscope_ingest(
         &headers,
         &otlp_profiles,
         raw_profile.len() as u64,
-        OverBudget::Refused,
+        OverBudget::Refused(TelemetryIngestSurface::Pyroscope),
     )
     .await?;
 
@@ -4166,7 +4166,7 @@ async fn pyroscope_push_ingest(
                 &headers,
                 &otlp_req,
                 raw_profile.len() as u64,
-                OverBudget::Refused,
+                OverBudget::Refused(TelemetryIngestSurface::Pyroscope),
             )
             .await?;
         }
@@ -4479,7 +4479,7 @@ async fn security_events_ingest(
         &policy.id,
         BudgetSignal::SecurityEvents,
         decoded.len() as u64,
-        OverBudget::Refused,
+        OverBudget::Refused(TelemetryIngestSurface::SecurityEvents),
     )
     .await?;
     let explicit_format_raw = query

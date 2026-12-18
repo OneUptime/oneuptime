@@ -878,7 +878,7 @@ impl GitLabApi {
 
 /// A merge request as the API answers it, or `None` for one that is not
 /// (`readMergeRequest`).
-fn read_merge_request(raw: &Value) -> Option<CodeHostPullRequestDetails> {
+pub(crate) fn read_merge_request(raw: &Value) -> Option<CodeHostPullRequestDetails> {
     let merge_request = raw.as_object()?;
     let number = positive_integer(merge_request.get("iid"))?;
     let author = merge_request.get("author").and_then(Value::as_object);
@@ -901,7 +901,52 @@ fn read_merge_request(raw: &Value) -> Option<CodeHostPullRequestDetails> {
         is_from_fork: source_project.is_empty()
             || target_project.is_empty()
             || source_project != target_project,
+        changed_files_count: read_changes_count(merge_request.get("changes_count")),
+        changed_line_count: 0,
+        updated_at: read_string(merge_request.get("updated_at")),
+        labels: Vec::new(),
+        body: None,
+        diff_refs: read_diff_refs(merge_request.get("diff_refs")),
     })
+}
+
+/// GitLab's count of a merge request's files (`readChangesCount`): a text (`"12"`), or
+/// `"1000+"` past what it counts - read as that many. 0 when it says nothing.
+pub fn read_changes_count(raw: Option<&Value>) -> u64 {
+    let text = match raw {
+        Some(Value::Number(number)) => number.to_string(),
+        other => read_string(other),
+    };
+    let digits = text.strip_suffix('+').unwrap_or(&text);
+    super::types::safe_integer(super::types::js_number(Some(&Value::String(
+        digits.to_string(),
+    ))))
+    .filter(|count| *count > 0)
+    .and_then(|count| u64::try_from(count).ok())
+    .unwrap_or(0)
+}
+
+/// A full commit SHA, as GitLab names a diff's commits (`COMMIT_SHA`): 40 or 64 hexadecimal
+/// characters.
+fn is_full_commit_sha(sha: &str) -> bool {
+    (sha.len() == 40 || sha.len() == 64) && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// A merge request diff's three commits, as GitLab answers them (`readDiffRefs`), or none for
+/// an answer that does not have all three: nothing can be placed on a line of a diff not
+/// known.
+pub fn read_diff_refs(raw: Option<&Value>) -> Option<super::types::CodeHostDiffRefs> {
+    let refs = raw?.as_object()?;
+    let sha = |key: &str| read_string(refs.get(key));
+    let (base_sha, start_sha, head_sha) = (sha("base_sha"), sha("start_sha"), sha("head_sha"));
+    [&base_sha, &start_sha, &head_sha]
+        .iter()
+        .all(|sha| is_full_commit_sha(sha))
+        .then_some(super::types::CodeHostDiffRefs {
+            base_sha,
+            start_sha,
+            head_sha,
+        })
 }
 
 /// A membership's access level: -1 for none, or one that is not active.

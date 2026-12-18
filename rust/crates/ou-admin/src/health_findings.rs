@@ -28,6 +28,7 @@ use ou_cache::{CacheBackend, CacheError};
 use ou_config::setup::{EncryptionSettings, InstallKind};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
+use ou_db_pg::ReplicaReads;
 use ou_jobs::{
     PgJobQueue, QueueWorkerRelease, OVERDUE_SCHEDULED_JOB_AFTER, QUEUE_WORKER_HEARTBEAT_PREFIX,
 };
@@ -84,6 +85,7 @@ use crate::probe_scheduling::PROBE_SCHEDULING_METRICS_KEY;
 use crate::probe_work_refusals::{probe_work_findings, read_work_refusals, PROBE_WORK_REFUSED};
 use crate::process_health::{process_findings, ProcessFleet, PROCESSES_CHECK, PROCESS_FINDINGS};
 use crate::process_registry::{read_fleet, ProcessRegistryKeys};
+use crate::read_replica::{read_replica_finding, POSTGRES_READ_REPLICA};
 use crate::receiving_history::{
     read_receiving_history, receiving_findings, unchecked_receiving_finding, ReceivingHistory,
     RECEIVING_CHECK, RECEIVING_FINDINGS,
@@ -199,6 +201,7 @@ pub const MONITORED_QUEUES: [&str; 3] = [PAGING_QUEUE, NOTIFICATIONS_QUEUE, "Wor
 /// `crate::health_history`).
 const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("postgres", "postgres"),
+    (POSTGRES_READ_REPLICA, "postgres"),
     ("clickhouse", "clickhouse"),
     ("valkey", "valkey"),
     ("clickhouse-disk", "clickhouse-disk"),
@@ -641,6 +644,7 @@ fn first_line(text: &str) -> String {
 #[derive(Clone)]
 pub struct PgInstallationHealthFindings {
     pool: PgPool,
+    read_replica: Option<ReplicaReads>,
     clickhouse: Option<Arc<ClickHouseClient>>,
     cache: Option<Arc<dyn CacheBackend>>,
     thresholds: HealthThresholds,
@@ -689,6 +693,7 @@ impl PgInstallationHealthFindings {
     pub fn new(pool: PgPool) -> Self {
         Self {
             pool,
+            read_replica: None,
             clickhouse: None,
             cache: None,
             thresholds: HealthThresholds::default(),
@@ -849,6 +854,13 @@ impl PgInstallationHealthFindings {
         self
     }
 
+    /// Attaches PostgreSQL's read replica (`DATABASE_READ_REPLICA_HOST`), when there is one:
+    /// the PostgreSQL check asks whether it answers, and says when it failed reads.
+    pub fn with_read_replica(mut self, replica: Option<ReplicaReads>) -> Self {
+        self.read_replica = replica;
+        self
+    }
+
     /// Attaches a ClickHouse client for live connectivity and `system.disks` checks.
     pub fn with_clickhouse(mut self, clickhouse: Arc<ClickHouseClient>) -> Self {
         self.clickhouse = Some(clickhouse);
@@ -938,7 +950,7 @@ impl PgInstallationHealthFindings {
         let pg_start = Instant::now();
         let mut clickhouse_checks = Checks::default();
         let mut valkey_checks = Checks::default();
-        let ((pg_ping, pg_latency_ms), clickhouse, valkey) = tokio::join!(
+        let ((pg_ping, pg_latency_ms), clickhouse, valkey, read_replica) = tokio::join!(
             async {
                 let ping = ping_postgres(&self.pool).await;
                 (
@@ -948,7 +960,17 @@ impl PgInstallationHealthFindings {
             },
             self.check_clickhouse(&mut clickhouse_checks),
             self.check_valkey(&mut valkey_checks),
+            // PostgreSQL's read replica, when there is one (Node's `postgres-read-replica`).
+            async {
+                match &self.read_replica {
+                    Some(replica) => read_replica_finding(replica, self.install_kind).await,
+                    None => None,
+                }
+            },
         );
+        if let Some(found) = read_replica {
+            checks.push(found);
+        }
         let postgres = match pg_ping {
             Ok(()) => {
                 let active_connections = sqlx::query_scalar::<_, i64>(

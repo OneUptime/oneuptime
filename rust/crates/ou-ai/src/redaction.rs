@@ -5,15 +5,11 @@
 //! Ported as Node has them: the JWT, Bearer token, private key, AWS access key, GitHub token,
 //! Slack token, Google API key, hex and `password=...` rules, each of which also reads the text
 //! with its percent-escapes read (`PercentDecodedText`) and hides what it finds there as it is
-//! written; and the email rule's own pattern.
-//!
-//! Standing in until Data Security's detectors (packages/Common/Utils/DataSecurity: the detectors,
-//! `TextReadings`, `ScrubIpAddress`) have a Rust port, which none of this workspace's crates has:
-//! Node finds email addresses in every script and reading, and IP addresses, card numbers, phone
-//! numbers and Social Security numbers, with those detectors. Here an email address is the
-//! pattern's alone, read as written; an IP address is a dotted IPv4 address that is public; a
-//! card number is the grouped pattern's, or 13 to 19 digits that pass the Luhn check; a Social
-//! Security number is `NNN-NN-NNNN`; and no phone number is hidden.
+//! written; and the email, IP address, card, phone number and Social Security number rules, which
+//! find what Data Security's own detectors and readings find (`crate::redaction_readings`): email
+//! addresses in every script and reading, IPv4 and IPv6 addresses as an IP Address scrub rule
+//! finds them, card numbers in every script's digits and every reading, phone numbers and the
+//! spellings of a Social Security number, a field's name hinting what its value holds.
 //!
 //! `redact` runs the rules alone, as Node's does. `redact_and_omit_embedded_data` - Node's
 //! `redactAndOmitEmbeddedData`, which every caller that redacts text for a model goes through -
@@ -21,16 +17,15 @@
 //! first, and long runs of base64 last.
 
 use crate::llm::{is_js_white_space, skip_whitespace};
-use crate::prompt_text;
-use ou_http_kit::{classify_ip, AddressTier};
+use crate::{prompt_text, redaction_readings};
 use serde_json::{Map, Value};
-use std::net::{IpAddr, Ipv4Addr};
 
 /// Options controlling what `ToolResultSerializer::redact` scrubs.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RedactionOptions {
-    /// Node's `keepSecurityObservables`: email addresses, IP addresses and long hex digests (file
-    /// hashes) are kept for security triage, while secrets, keys, cards and SSNs are still hidden.
+    /// Node's `keepSecurityObservables`: email addresses, IP addresses, phone numbers and long hex
+    /// digests (file hashes) are kept for security triage, while secrets, keys, cards and SSNs
+    /// are still hidden.
     pub keep_security_observables: bool,
 }
 
@@ -57,13 +52,24 @@ impl ToolResultSerializer {
     /// Node's `redact`: `text` by Node's rules, in their order; a value one rule hid is a
     /// placeholder the next reads. Embedded data is read as any other text.
     pub fn redact_with_options(text: &str, opts: RedactionOptions) -> RedactionResult {
+        Self::redact_in_field(text, opts, None)
+    }
+
+    /// Node's `redact` of the value of the field `field` (`RedactionOptions.field`, a row's
+    /// column): the field's name hints what its value holds - under `user.phone` a national
+    /// number needs no word beside it to be one.
+    pub fn redact_in_field(
+        text: &str,
+        opts: RedactionOptions,
+        field: Option<&str>,
+    ) -> RedactionResult {
         let mut current = text.to_string();
         let mut count = 0usize;
         for rule in RULES {
             if opts.keep_security_observables && rule.is_security_observable() {
                 continue;
             }
-            let (next, hidden) = rule.apply(&current);
+            let (next, hidden) = rule.apply(&current, field);
             current = next;
             count += hidden;
         }
@@ -79,7 +85,18 @@ impl ToolResultSerializer {
     /// last, because a secret glued to one would otherwise lose its first part, and with it the
     /// shape a rule knows it by. What was left out is no value hidden, and is not counted.
     pub fn redact_and_omit_embedded_data(text: &str, opts: RedactionOptions) -> RedactionResult {
-        let redacted = Self::redact_with_options(&prompt_text::omit_data_urls(text).text, opts);
+        Self::redact_field_and_omit_embedded_data(text, opts, None)
+    }
+
+    /// [`Self::redact_and_omit_embedded_data`] of the value of the field `field`
+    /// (`redactAndOmitEmbeddedData(value, { ...options, field })`, as a row's values are
+    /// serialized).
+    pub fn redact_field_and_omit_embedded_data(
+        text: &str,
+        opts: RedactionOptions,
+        field: Option<&str>,
+    ) -> RedactionResult {
+        let redacted = Self::redact_in_field(&prompt_text::omit_data_urls(text).text, opts, field);
         RedactionResult {
             text: prompt_text::omit_encoded_runs(&redacted.text)
                 .text
@@ -133,9 +150,8 @@ enum Rule {
     Ranges(Ranges),
 }
 
-/// Node's `REDACTION_RULES`, in their order. Its `phone-number` rule, between the card and Social
-/// Security number rules, has no port: see the module's note.
-const RULES: [Rule; 13] = [
+/// Node's `REDACTION_RULES`, in their order.
+const RULES: [Rule; 14] = [
     Rule::Pattern(Pattern::Jwt),
     Rule::Pattern(Pattern::Bearer),
     Rule::Ranges(Ranges::PrivateKey),
@@ -146,24 +162,28 @@ const RULES: [Rule; 13] = [
     Rule::Ranges(Ranges::Email),
     Rule::Ranges(Ranges::IpAddress),
     Rule::Ranges(Ranges::CreditCard),
+    Rule::Ranges(Ranges::PhoneNumber),
     Rule::Ranges(Ranges::UsSsn),
     Rule::Pattern(Pattern::HexSecret),
     Rule::Pattern(Pattern::KeyValueSecret),
 ];
 
 impl Rule {
-    /// Node's `SECURITY_OBSERVABLE_RULE_NAMES` (its `phone-number` aside).
+    /// Node's `SECURITY_OBSERVABLE_RULE_NAMES`.
     fn is_security_observable(self) -> bool {
         matches!(
             self,
-            Rule::Ranges(Ranges::Email | Ranges::IpAddress) | Rule::Pattern(Pattern::HexSecret)
+            Rule::Ranges(Ranges::Email | Ranges::IpAddress | Ranges::PhoneNumber)
+                | Rule::Pattern(Pattern::HexSecret)
         )
     }
 
-    fn apply(self, text: &str) -> (String, usize) {
+    fn apply(self, text: &str, field: Option<&str>) -> (String, usize) {
         match self {
             Rule::Pattern(pattern) => pattern.apply(text),
-            Rule::Ranges(ranges) => replace_ranges(text, &ranges.find(text), ranges.placeholder()),
+            Rule::Ranges(ranges) => {
+                replace_ranges(text, &ranges.find(text, field), ranges.placeholder())
+            }
         }
     }
 }
@@ -484,6 +504,7 @@ enum Ranges {
     Email,
     IpAddress,
     CreditCard,
+    PhoneNumber,
     UsSsn,
 }
 
@@ -494,21 +515,22 @@ impl Ranges {
             Ranges::Email => "[redacted-email]",
             Ranges::IpAddress => "[redacted-ip]",
             Ranges::CreditCard => "[redacted-card]",
+            Ranges::PhoneNumber => "[redacted-phone]",
             Ranges::UsSsn => "[redacted-ssn]",
         }
     }
 
-    fn find(self, text: &str) -> Vec<(usize, usize)> {
+    /// Where the rule's values are in `text`, the value of the field `field` if it is one.
+    fn find(self, text: &str, field: Option<&str>) -> Vec<(usize, usize)> {
         match self {
             Ranges::PrivateKey => private_key_blocks(text),
-            Ranges::Email => email_address_ranges(text),
-            Ranges::IpAddress => public_ipv4_ranges(text),
-            Ranges::CreditCard => {
-                let mut found = grouped_card_ranges(text);
-                found.extend(luhn_card_ranges(text));
-                merge_ranges(found)
+            Ranges::Email => redaction_readings::email_address_ranges(text),
+            Ranges::IpAddress => redaction_readings::ip_address_ranges(text),
+            Ranges::CreditCard => redaction_readings::card_number_ranges(text, field),
+            Ranges::PhoneNumber => {
+                redaction_readings::detected_number_ranges("phone-number", text, field)
             }
-            Ranges::UsSsn => ssn_ranges(text),
+            Ranges::UsSsn => redaction_readings::detected_number_ranges("us-ssn", text, field),
         }
     }
 }
@@ -553,184 +575,6 @@ fn key_line(text: &str, from: usize, marker: &str) -> Option<(usize, usize)> {
         search = start + 1;
     }
     None
-}
-
-/// Node's `SERIALIZER_EMAIL_PATTERN`,
-/// `[A-Za-z0-9_%+][A-Za-z0-9._%+-]{0,63}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}`, read as written.
-fn email_address_ranges(text: &str) -> Vec<(usize, usize)> {
-    let bytes = text.as_bytes();
-    let mut ranges = Vec::new();
-    let mut at = 0usize;
-    while at < bytes.len() {
-        match email_address_at(bytes, at) {
-            Some(end) => {
-                ranges.push((at, end));
-                at = end;
-            }
-            None => at += 1,
-        }
-    }
-    ranges
-}
-
-fn email_address_at(bytes: &[u8], at: usize) -> Option<usize> {
-    let starts_local = |byte: u8| byte.is_ascii_alphanumeric() || b"_%+".contains(&byte);
-    if !starts_local(bytes[at]) {
-        return None;
-    }
-    let local = run_of(bytes, at + 1, |byte| {
-        starts_local(byte) || b".-".contains(&byte)
-    });
-    let at_sign = at + 1 + local;
-    if local > 63 || bytes.get(at_sign) != Some(&b'@') {
-        return None;
-    }
-    let domain_start = at_sign + 1;
-    let domain = run_of(bytes, domain_start, |byte| {
-        byte.is_ascii_alphanumeric() || b".-".contains(&byte)
-    });
-    // The longest domain that a dot and two letters or more follow.
-    (1..domain.min(253) + 1).rev().find_map(|length| {
-        let dot = domain_start + length;
-        let letters = run_of(bytes, dot + 1, |byte| byte.is_ascii_alphabetic()).min(63);
-        (bytes.get(dot) == Some(&b'.') && letters >= 2).then_some(dot + 1 + letters)
-    })
-}
-
-/// Standing in for `ScrubIpAddress.findRanges`: a dotted IPv4 address that is public.
-fn public_ipv4_ranges(text: &str) -> Vec<(usize, usize)> {
-    let bytes = text.as_bytes();
-    let mut ranges = Vec::new();
-    let mut at = 0usize;
-    while at < bytes.len() {
-        let starts =
-            bytes[at].is_ascii_digit() && !(at > 0 && bytes[at - 1].is_ascii_alphanumeric());
-        let end = at + run_of(bytes, at, |byte| byte.is_ascii_digit() || byte == b'.');
-        let is_public = starts
-            && !bytes.get(end).is_some_and(u8::is_ascii_alphanumeric)
-            && text[at..end].matches('.').count() == 3
-            && text[at..end]
-                .parse::<Ipv4Addr>()
-                .is_ok_and(|ip| classify_ip(IpAddr::V4(ip)) == AddressTier::Public);
-        if is_public {
-            ranges.push((at, end));
-            at = end;
-        } else {
-            at += 1;
-        }
-    }
-    ranges
-}
-
-/// Node's `SERIALIZER_CARD_PATTERN`, `\b\d{4}[ -]\d{4}[ -]\d{4}[ -]\d{4}\b`.
-fn grouped_card_ranges(text: &str) -> Vec<(usize, usize)> {
-    let shape = |index: usize, byte: u8| {
-        if index % 5 == 4 {
-            byte == b' ' || byte == b'-'
-        } else {
-            byte.is_ascii_digit()
-        }
-    };
-    fixed_shape_ranges(text, 19, shape, is_word_edge)
-}
-
-/// Standing in for `US_SSN_DETECTORS`: `NNN-NN-NNNN` with no digit before or after it.
-fn ssn_ranges(text: &str) -> Vec<(usize, usize)> {
-    let shape = |index: usize, byte: u8| {
-        if index == 3 || index == 6 {
-            byte == b'-'
-        } else {
-            byte.is_ascii_digit()
-        }
-    };
-    // At the start the byte before is no digit; at the end the byte there is none.
-    let no_digit_beside = |bytes: &[u8], at: usize| {
-        !(at > 0 && bytes[at - 1].is_ascii_digit())
-            || !bytes.get(at).is_some_and(u8::is_ascii_digit)
-    };
-    fixed_shape_ranges(text, 11, shape, no_digit_beside)
-}
-
-/// Every run of `length` bytes, each what the shape wants at its place, whose start and end
-/// are both edges, left to right.
-fn fixed_shape_ranges(
-    text: &str,
-    length: usize,
-    shape: impl Fn(usize, u8) -> bool,
-    is_edge: impl Fn(&[u8], usize) -> bool,
-) -> Vec<(usize, usize)> {
-    let bytes = text.as_bytes();
-    let mut ranges = Vec::new();
-    let mut at = 0usize;
-    while at < bytes.len() {
-        let end = at + length;
-        let fits = bytes.get(at..end).is_some_and(|candidate| {
-            candidate
-                .iter()
-                .enumerate()
-                .all(|(index, &byte)| shape(index, byte))
-        });
-        if fits && is_edge(bytes, at) && is_edge(bytes, end) {
-            ranges.push((at, end));
-            at = end;
-        } else {
-            at += 1;
-        }
-    }
-    ranges
-}
-
-/// Standing in for `CARD_NUMBER_DETECTORS`: 13 to 19 digits, spaces and dashes between them,
-/// passing the Luhn check.
-fn luhn_card_ranges(text: &str) -> Vec<(usize, usize)> {
-    let bytes = text.as_bytes();
-    let mut ranges = Vec::new();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let boundary_ok = i == 0 || !bytes[i - 1].is_ascii_digit();
-        if boundary_ok && bytes[i].is_ascii_digit() {
-            let mut j = i;
-            let mut digits = Vec::new();
-            while j < bytes.len()
-                && (bytes[j].is_ascii_digit() || bytes[j] == b'-' || bytes[j] == b' ')
-            {
-                if bytes[j].is_ascii_digit() {
-                    digits.push(bytes[j] - b'0');
-                }
-                j += 1;
-                if digits.len() > 19 {
-                    break;
-                }
-            }
-            while j > i && !bytes[j - 1].is_ascii_digit() {
-                j -= 1;
-            }
-            if (13..=19).contains(&digits.len()) && luhn_valid(&digits) {
-                ranges.push((i, j));
-                i = j;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    ranges
-}
-
-fn luhn_valid(digits: &[u8]) -> bool {
-    let mut sum = 0u32;
-    let mut double = false;
-    for &d in digits.iter().rev() {
-        let mut v = u32::from(d);
-        if double {
-            v *= 2;
-            if v > 9 {
-                v -= 9;
-            }
-        }
-        sum += v;
-        double = !double;
-    }
-    sum.is_multiple_of(10)
 }
 
 /// Node's `mergeRanges`: sorted, and those that overlap made one (those that only touch kept

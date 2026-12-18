@@ -929,10 +929,6 @@ export const TELEMETRY_AI_SWITCHES: Readonly<
       description: translationKey(
         "Every hour OneUptime looks through your traces for slow and failing operations and missing tracing, and files them in Insights. Changes no code.",
       ),
-      // Not looked for by the server's scan yet (#14466).
-      note: translationKey(
-        "This server does not look through traces for slow and failing operations or missing tracing yet.",
-      ),
     },
     {
       column: "enableAutomaticTraceRemediation",

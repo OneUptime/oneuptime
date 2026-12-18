@@ -54,10 +54,11 @@
 //!   inserts, so ingest pauses (`TelemetryInsertBackpressure.isActive`,
 //!   the marker the telemetry writer keeps in Valkey);
 //! - `clickhouseDisk`: ClickHouse's fullest disk almost full
-//!   (`readClickhouseDisks`, `readClickhouseDiskSettings`).
-//!
-//! Node's other subject is not told yet, and what was kept of it is kept as
-//! it was: backups (see `ServerAlerts:TellMasterAdmins` in `not_ported.rs`).
+//!   (`readClickhouseDisks`, `readClickhouseDiskSettings`);
+//! - `backups`: the server's backups fail or stop, as the server setup
+//!   checklist's Backups step reads them (`BackupAlerts`, [`read_backups`]);
+//!   told again a day on, but scheduled backups a master admin turned off,
+//!   told once (#13089).
 
 use std::collections::BTreeMap;
 
@@ -93,6 +94,10 @@ use ou_admin::probe_scheduling::PROBE_SCHEDULING_METRICS_KEY;
 use ou_admin::probe_work_refusals::{
     read_work_refusals, refused_probe_count, refusing_since, ProbeWorkRefusals,
 };
+use ou_admin::server_setup_backups::{
+    evaluate_backups, read_backup_schedule, read_backup_script_run, read_last_backup, BackupFacts,
+    BackupMadeBy, BackupScheduleStop, BackupsStatus, BACKUPS_FEATURE, BACKUP_STALE_AFTER_DAYS,
+};
 use ou_admin::valkey_health::{
     read_valkey_health, valkey_pressure, ValkeyPressure, COUNTER_READINGS_KEY,
     DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT,
@@ -110,7 +115,7 @@ pub const SERVER_ALERT_MIN_INTERVAL: Duration = Duration::hours(1);
 pub const SERVER_ALERT_REMINDER: Duration = Duration::hours(24);
 
 /// The subjects told here, in Node's order (`SUBJECTS`).
-pub const SUBJECTS_TOLD: [ServerAlertSubject; 19] = [
+pub const SUBJECTS_TOLD: [ServerAlertSubject; 20] = [
     ServerAlertSubject::Email,
     ServerAlertSubject::Sms,
     ServerAlertSubject::Call,
@@ -130,6 +135,7 @@ pub const SUBJECTS_TOLD: [ServerAlertSubject; 19] = [
     ServerAlertSubject::PostgresConnections,
     ServerAlertSubject::ClickhouseBackpressure,
     ServerAlertSubject::ClickhouseDisk,
+    ServerAlertSubject::Backups,
 ];
 
 /// The queues of paging, notifications and the scheduled jobs (`BACKGROUND_WORK_QUEUES`).
@@ -809,6 +815,9 @@ pub struct SubjectSignals {
     /// Where the server's Microsoft Teams app stands; none when it was not
     /// read (`ServerAlertWorkspaceAppsSignal`).
     pub microsoft_teams_app: Option<WorkspaceAppStatus>,
+    /// Where the server's backups stand; none when they could not be read,
+    /// or there is nothing to say of them (`ServerAlertBackupsSignal`).
+    pub backups: Option<BackupsSignal>,
 }
 
 impl SubjectSignals {
@@ -830,6 +839,7 @@ impl SubjectSignals {
             slack_app: None,
             probe_work_refusals: None,
             microsoft_teams_app: None,
+            backups: None,
         }
     }
 }
@@ -1249,8 +1259,18 @@ pub async fn read_subject_signals(
         Some(valkey) => read_work_refusals(valkey, PROBE_SCHEDULING_METRICS_KEY, now).await,
         None => None,
     };
+    // Where the server's backups stand, as the setup checklist's Backups step
+    // reads them (`BackupsAlertReader.read`).
+    let backups = match read_backups(pool, features, now).await {
+        Ok(backups) => backups,
+        Err(err) => {
+            tracing::warn!(error = %err, "Could not read where the server's backups stand; master admins are told nothing of them this time.");
+            None
+        }
+    };
     SubjectSignals {
         sending,
+        backups,
         probe_work_refusals,
         global_probes,
         global_probes_behind,
@@ -1429,6 +1449,10 @@ pub fn condition(
             .clickhouse_disk
             .as_ref()
             .map(|signal| condition_of(signal.is_failing)),
+        ServerAlertSubject::Backups => signals
+            .backups
+            .as_ref()
+            .map(|signal| condition_of(signal.is_failing)),
         _ => None,
     }
 }
@@ -1558,8 +1582,10 @@ pub fn plan(
         let notice = notice_of(subject, &told, signals);
         let tells = notice.as_ref().is_some_and(|notice| notice.tell.is_some());
         // Failing still, a day after it was told: told once more, unless a
-        // global probe stopped since, which is a change.
-        let is_reminder = !tells && is_reminder_due(&told, condition, now);
+        // global probe stopped since, which is a change, or a master admin
+        // turned scheduled backups off, told once (#13089).
+        let is_reminder =
+            !tells && is_reminder_due(&told, condition, now) && is_reminded_daily(subject, signals);
         if let Some(notice) = &notice {
             let kept = if tells || told.told == condition {
                 SubjectState {
@@ -1728,6 +1754,9 @@ pub fn text(
             server,
             signals.custom_channels.as_deref().unwrap_or_default(),
         ),
+        ServerAlertSubject::Backups => {
+            backups_text(is_failing, server, signals.backups.as_ref(), now)
+        }
         ServerAlertSubject::ProbeWorkRefused => probe_work_refused_text(
             is_failing,
             server,
@@ -2025,6 +2054,188 @@ fn workspace_app_text(
         None => format!("{app} stopped working. {SERVER_ALERT_SEE_WHY}"),
     };
     (format!("{app} stopped working"), body)
+}
+
+/// Where the server's backups stand, for the Outage Notifications
+/// (`ServerAlertBackupsSignal`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupsSignal {
+    pub is_failing: bool,
+    /// Out of date: no backup for longer than [`BACKUP_STALE_AFTER_DAYS`],
+    /// or scheduled backups that stopped ([`Self::schedule_stop`]).
+    pub is_stale: bool,
+    /// Why the last backup failed, in OneUptime's own words.
+    pub reason: Option<String>,
+    /// When the last backup the step read finished.
+    pub last_backup_at: Option<DateTime<Utc>>,
+    /// Working on a master admin's word that the server is backed up.
+    pub is_confirmed: bool,
+    /// Why the Enterprise Edition's scheduled backups made no backup lately,
+    /// when that is why they are out of date (#13089).
+    pub schedule_stop: Option<BackupScheduleStop>,
+}
+
+/// What the Backups step says, as the Outage Notifications tell it
+/// (`BackupAlerts.evaluate`): failing, or out of date; working, made or on a
+/// master admin's word; nothing to say while backups were never set up, or
+/// of a failed backup the server made itself, which the Enterprise
+/// Edition's own `BackupNotifications` emails. What restoring them proved is
+/// said by the step and OneUptime Health alone (`getBackupsCheck`).
+pub fn backups_signal(facts: &BackupFacts, now: DateTime<Utc>) -> Option<BackupsSignal> {
+    let check = evaluate_backups(facts, now);
+    let signal = BackupsSignal {
+        is_failing: false,
+        is_stale: false,
+        reason: None,
+        last_backup_at: check.time,
+        is_confirmed: false,
+        schedule_stop: None,
+    };
+    match check.status {
+        BackupsStatus::Failing if check.made_by == Some(BackupMadeBy::Schedule) => None,
+        BackupsStatus::Failing => Some(BackupsSignal {
+            is_failing: true,
+            reason: check.reason.map(str::to_string).or(check.error),
+            ..signal
+        }),
+        BackupsStatus::Stale => Some(BackupsSignal {
+            is_failing: true,
+            is_stale: true,
+            schedule_stop: check.schedule_stop,
+            ..signal
+        }),
+        BackupsStatus::Done => Some(signal),
+        BackupsStatus::Confirmed => Some(BackupsSignal {
+            last_backup_at: None,
+            is_confirmed: true,
+            ..signal
+        }),
+        BackupsStatus::NotSetUp => None,
+    }
+}
+
+/// Where the server's backups stand (`BackupsAlertReader.read`), from what
+/// the setup checklist's Backups step reads: `npm run backup`'s last run, the
+/// last backup the server made and the schedule it is judged by, and a
+/// master admin's word that the server is backed up. An error when the last
+/// backup or its schedule could not be read: backups that could not be
+/// judged are never said to have failed, stopped or worked.
+pub async fn read_backups(
+    pool: &PgPool,
+    features: &dyn EnterpriseFeatures,
+    now: DateTime<Utc>,
+) -> Result<Option<BackupsSignal>, sqlx::Error> {
+    let row: Option<(Option<Value>, Option<Value>)> = sqlx::query_as(
+        r#"SELECT "backupScriptLastRun", "serverSetupChoices" FROM "GlobalConfig" WHERE "_id" = $1"#,
+    )
+    .bind(GLOBAL_CONFIG_ID)
+    .fetch_optional(pool)
+    .await?;
+    let (script_run, choices) = row.unwrap_or_default();
+    // The one choice the step takes (`readChoices`): confirmed, and when.
+    let confirmed_at = choices
+        .as_ref()
+        .and_then(|choices| choices.pointer("/choices/backups"))
+        .filter(|choice| choice.get("kind").and_then(Value::as_str) == Some("confirmed"))
+        .and_then(|choice| parse(choice.get("at").and_then(Value::as_str)));
+    let is_enterprise = features.is_enterprise_edition();
+    let facts = BackupFacts {
+        last_backup: read_last_backup(pool).await?,
+        // None without the Enterprise Edition, or with backups not set up (#13089).
+        schedule: read_backup_schedule(
+            pool,
+            is_enterprise,
+            features.is_feature_active(BACKUPS_FEATURE),
+        )
+        .await?,
+        restore_drills: None,
+        last_script_backup: read_backup_script_run(script_run.as_ref()),
+        has_scheduled_backups: is_enterprise,
+        confirmed_at,
+    };
+    Ok(backups_signal(&facts, now))
+}
+
+/// Whether a subject that stays failing is told again a day on
+/// (`isRemindedDaily`): each is, but scheduled backups a master admin turned
+/// off, which one of them chose (#13089).
+fn is_reminded_daily(subject: ServerAlertSubject, signals: &SubjectSignals) -> bool {
+    subject != ServerAlertSubject::Backups
+        || signals
+            .backups
+            .as_ref()
+            .and_then(|backups| backups.schedule_stop)
+            != Some(BackupScheduleStop::TurnedOff)
+}
+
+/// Where a backups message says to look (`BackupAlerts`' `SEE_WHY`).
+const BACKUPS_SEE_WHY: &str = "See Server Setup in the Admin Dashboard.";
+
+/// The server's backups (`BackupAlerts.getText`): failing, in the step's own
+/// sentence; stopped - on a schedule, and why - for how long, never since
+/// what time; or working again.
+fn backups_text(
+    is_failing: bool,
+    server: &str,
+    signal: Option<&BackupsSignal>,
+    now: DateTime<Utc>,
+) -> (String, String) {
+    let ago = signal
+        .and_then(|signal| signal.last_backup_at)
+        .map(|at| for_how_long(now - at));
+    if !is_failing {
+        let body = if signal.is_some_and(|signal| signal.is_confirmed) {
+            format!("A master admin confirmed {server} is backed up.")
+        } else if let Some(ago) = &ago {
+            format!("A backup of {server} finished {ago} ago.")
+        } else {
+            format!("{server} is backed up again.")
+        };
+        return (format!("Backups of {server} work again"), body);
+    }
+    let stale = signal.filter(|signal| signal.is_stale);
+    if let Some(stop) = stale.and_then(|signal| signal.schedule_stop) {
+        let last_one = ago
+            .as_ref()
+            .map(|ago| format!(" The last one finished {ago} ago."))
+            .unwrap_or_default();
+        let said = match stop {
+            BackupScheduleStop::Unlicensed => format!(
+                "Scheduled backups of {server} stopped: the license no longer includes backups.{last_one}"
+            ),
+            BackupScheduleStop::TurnedOff => {
+                format!("Scheduled backups of {server} were turned off.{last_one}")
+            }
+            BackupScheduleStop::Late => match &ago {
+                Some(ago) => format!(
+                    "The last scheduled backup of {server} finished {ago} ago, longer ago than its schedule allows."
+                ),
+                None => format!(
+                    "Scheduled backups of {server} are late: none ran when its schedule said."
+                ),
+            },
+        };
+        return (
+            format!("Backups of {server} stopped"),
+            format!("{said} {BACKUPS_SEE_WHY}"),
+        );
+    }
+    if stale.is_some() {
+        let body = match &ago {
+            Some(ago) => format!(
+                "Nothing has backed up {server} for {ago}: its last backup is more than {BACKUP_STALE_AFTER_DAYS} days old. {BACKUPS_SEE_WHY}"
+            ),
+            None => format!(
+                "Nothing has backed up {server} for more than {BACKUP_STALE_AFTER_DAYS} days. {BACKUPS_SEE_WHY}"
+            ),
+        };
+        return (format!("Backups of {server} stopped"), body);
+    }
+    let body = match signal.and_then(|signal| signal.reason.as_deref()) {
+        Some(reason) => format!("On {server}: {reason} {BACKUPS_SEE_WHY}"),
+        None => format!("On {server}, the last backup did not finish. {BACKUPS_SEE_WHY}"),
+    };
+    (format!("Backups of {server} are failing"), body)
 }
 
 /// The replicas refusing work a message names; the rest are counted
@@ -3745,7 +3956,7 @@ mod tests {
         let stored = json!({
             "email": {"told": "failing", "toldAt": "2026-12-01T00:00:00.000Z", "triedAt": "2026-12-01T00:00:00.000Z", "since": "2026-11-30T00:00:00.000Z"},
             "sms": {"told": "nope"},
-            "backups": {"told": "failing", "toldAt": null},
+            "healthFindings": {"told": "failing", "toldAt": null},
             "findings": {},
         });
         let state = read_subject_states(Some(&stored));
@@ -3789,6 +4000,305 @@ mod tests {
             now + Duration::hours(1)
         ));
         assert!(!is_told_by(None, ServerAlertCondition::Failing, now));
+        Ok(())
+    }
+
+    fn script_run(
+        at: DateTime<Utc>,
+        succeeded: bool,
+    ) -> ou_admin::server_setup_backups::BackupScriptRun {
+        ou_admin::server_setup_backups::BackupScriptRun {
+            at,
+            succeeded,
+            clickhouse: None,
+            is_refused_for_room: false,
+            offsite: None,
+            restore_checks: None,
+            is_kubernetes: false,
+        }
+    }
+
+    fn scripted(run: ou_admin::server_setup_backups::BackupScriptRun) -> BackupFacts {
+        BackupFacts {
+            last_script_backup: Some(run),
+            ..BackupFacts::default()
+        }
+    }
+
+    fn backups_text_of(
+        is_failing: bool,
+        signal: Option<&BackupsSignal>,
+        now: DateTime<Utc>,
+    ) -> (String, String) {
+        backups_text(is_failing, "status.example.com", signal, now)
+    }
+
+    /// Node's `BackupAlerts.evaluate` and `getText`: a run that failed is
+    /// failing in the step's words; a week without one, stopped, for how
+    /// long; one made, or a master admin's word, works again; never set up,
+    /// or a failed backup the server made itself, says nothing.
+    #[test]
+    fn backups_that_fail_or_stop_are_told_in_the_steps_words_and_back_again() -> TestResult {
+        let now = at("2026-12-16T12:00:00.000Z")?;
+        let failed = backups_signal(&scripted(script_run(now - Duration::hours(3), false)), now);
+        assert_eq!(
+            failed,
+            Some(BackupsSignal {
+                is_failing: true,
+                is_stale: false,
+                reason: Some(ou_admin::server_setup_backups::words::SCRIPT_FAILED.to_string()),
+                last_backup_at: Some(now - Duration::hours(3)),
+                is_confirmed: false,
+                schedule_stop: None,
+            })
+        );
+        assert_eq!(
+            backups_text_of(true, failed.as_ref(), now),
+            (
+                "Backups of status.example.com are failing".to_string(),
+                "On status.example.com: npm run backup did not finish a backup. Run it on the server to see why. See Server Setup in the Admin Dashboard.".to_string()
+            )
+        );
+        let no_room = backups_signal(
+            &scripted(ou_admin::server_setup_backups::BackupScriptRun {
+                is_refused_for_room: true,
+                ..script_run(now - Duration::hours(3), false)
+            }),
+            now,
+        );
+        assert_eq!(
+            no_room.and_then(|signal| signal.reason).as_deref(),
+            Some(ou_admin::server_setup_backups::words::SCRIPT_NO_ROOM)
+        );
+
+        let stale = backups_signal(&scripted(script_run(now - Duration::days(8), true)), now);
+        assert_eq!(
+            stale
+                .as_ref()
+                .map(|signal| (signal.is_failing, signal.is_stale, signal.schedule_stop)),
+            Some((true, true, None))
+        );
+        assert_eq!(
+            backups_text_of(true, stale.as_ref(), now),
+            (
+                "Backups of status.example.com stopped".to_string(),
+                "Nothing has backed up status.example.com for 8 days: its last backup is more than 7 days old. See Server Setup in the Admin Dashboard.".to_string()
+            )
+        );
+
+        let done = backups_signal(&scripted(script_run(now - Duration::hours(2), true)), now);
+        assert_eq!(done.as_ref().map(|signal| signal.is_failing), Some(false));
+        assert_eq!(
+            backups_text_of(false, done.as_ref(), now),
+            (
+                "Backups of status.example.com work again".to_string(),
+                "A backup of status.example.com finished 2 hours ago.".to_string()
+            )
+        );
+        let confirmed = backups_signal(
+            &BackupFacts {
+                confirmed_at: Some(now - Duration::hours(1)),
+                ..scripted(script_run(now - Duration::hours(48), false))
+            },
+            now,
+        );
+        assert_eq!(
+            confirmed
+                .as_ref()
+                .map(|signal| (signal.is_failing, signal.is_confirmed)),
+            Some((false, true))
+        );
+        assert_eq!(
+            backups_text_of(false, confirmed.as_ref(), now).1,
+            "A master admin confirmed status.example.com is backed up."
+        );
+
+        // Never set up: the step's warning is enough.
+        assert_eq!(backups_signal(&BackupFacts::default(), now), None);
+        // A failed backup the server made is its own BackupNotifications' to email.
+        let scheduled = |succeeded: bool| BackupFacts {
+            last_backup: Some(ou_admin::server_setup_backups::LastBackup {
+                succeeded,
+                finished_at: Some(now - Duration::hours(1)),
+                error: (!succeeded).then(|| "pg_dump: connection refused".to_string()),
+            }),
+            has_scheduled_backups: true,
+            ..BackupFacts::default()
+        };
+        assert_eq!(backups_signal(&scheduled(false), now), None);
+        assert_eq!(
+            backups_signal(&scheduled(true), now).map(|signal| signal.is_failing),
+            Some(false)
+        );
+        Ok(())
+    }
+
+    fn scheduled_backup(
+        now: DateTime<Utc>,
+        hours_ago: i64,
+        is_enabled: bool,
+        is_licensed: bool,
+        next_backup_at: Option<DateTime<Utc>>,
+    ) -> BackupFacts {
+        BackupFacts {
+            last_backup: Some(ou_admin::server_setup_backups::LastBackup {
+                succeeded: true,
+                finished_at: Some(now - Duration::hours(hours_ago)),
+                error: None,
+            }),
+            schedule: Some(ou_admin::server_setup_backups::BackupSchedule {
+                is_enabled,
+                frequency: ou_admin::server_setup_backups::BackupFrequency::Daily,
+                next_backup_at,
+                is_licensed,
+            }),
+            has_scheduled_backups: true,
+            ..BackupFacts::default()
+        }
+    }
+
+    /// Scheduled backups that stopped say why (#13089): the license, a
+    /// master admin turning them off, or none for longer than the schedule
+    /// allows; for how long since the last one, when that is known.
+    #[test]
+    fn scheduled_backups_that_stopped_say_why() -> TestResult {
+        let now = at("2026-12-16T12:00:00.000Z")?;
+        for (facts, stop, body) in [
+            (
+                scheduled_backup(now, 3, true, false, None),
+                BackupScheduleStop::Unlicensed,
+                "Scheduled backups of status.example.com stopped: the license no longer includes backups. The last one finished 3 hours ago. See Server Setup in the Admin Dashboard.",
+            ),
+            (
+                scheduled_backup(now, 3, false, true, None),
+                BackupScheduleStop::TurnedOff,
+                "Scheduled backups of status.example.com were turned off. The last one finished 3 hours ago. See Server Setup in the Admin Dashboard.",
+            ),
+            (
+                scheduled_backup(now, 50, true, true, None),
+                BackupScheduleStop::Late,
+                "The last scheduled backup of status.example.com finished 2 days ago, longer ago than its schedule allows. See Server Setup in the Admin Dashboard.",
+            ),
+        ] {
+            let signal = backups_signal(&facts, now);
+            assert_eq!(
+                signal.as_ref().map(|signal| (signal.is_failing, signal.is_stale, signal.schedule_stop)),
+                Some((true, true, Some(stop)))
+            );
+            assert_eq!(
+                backups_text_of(true, signal.as_ref(), now),
+                ("Backups of status.example.com stopped".to_string(), body.to_string())
+            );
+        }
+        // Late with no finish known: never for how long.
+        let mut unknown = scheduled_backup(now, 0, true, true, Some(now - Duration::hours(30)));
+        if let Some(last) = unknown.last_backup.as_mut() {
+            last.finished_at = None;
+        }
+        let signal = backups_signal(&unknown, now);
+        assert_eq!(
+            signal.as_ref().and_then(|signal| signal.schedule_stop),
+            Some(BackupScheduleStop::Late)
+        );
+        assert_eq!(
+            signal.as_ref().and_then(|signal| signal.last_backup_at),
+            None
+        );
+        assert_eq!(
+            backups_text_of(true, signal.as_ref(), now).1,
+            "Scheduled backups of status.example.com are late: none ran when its schedule said. See Server Setup in the Admin Dashboard."
+        );
+        // On time: working, and no stop named.
+        let on_time = backups_signal(
+            &scheduled_backup(now, 3, true, true, Some(now + Duration::hours(21))),
+            now,
+        );
+        assert_eq!(
+            on_time.map(|signal| (signal.is_failing, signal.schedule_stop)),
+            Some((false, None))
+        );
+        // A master admin's word after they stopped: working again.
+        let confirmed = backups_signal(
+            &BackupFacts {
+                confirmed_at: Some(now - Duration::hours(1)),
+                ..scheduled_backup(now, 3, false, true, None)
+            },
+            now,
+        );
+        assert_eq!(
+            confirmed.map(|signal| (signal.is_confirmed, signal.schedule_stop)),
+            Some((true, None))
+        );
+        Ok(())
+    }
+
+    /// Backups that stop are told once, and again a day on while they stay
+    /// stopped - but scheduled backups a master admin turned off, which are
+    /// told once (#13089).
+    #[test]
+    fn backups_turned_off_are_told_once_and_any_other_stop_again_a_day_on() -> TestResult {
+        let now = at("2026-12-16T12:00:00.000Z")?;
+        // The newest backup finished 50 hours ago: late for a daily schedule.
+        for (stop, is_enabled) in [
+            (BackupScheduleStop::TurnedOff, false),
+            (BackupScheduleStop::Late, true),
+        ] {
+            let facts = scheduled_backup(now, 50, is_enabled, true, None);
+            let signals_at = |at: DateTime<Utc>| {
+                let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
+                signals.backups = backups_signal(&facts, at);
+                signals
+            };
+            let working: SubjectStates = [(
+                ServerAlertSubject::Backups.name(),
+                SubjectState {
+                    told: ServerAlertCondition::Working,
+                    told_at: Some(iso(now - Duration::days(7))),
+                    tried_at: Some(iso(now - Duration::days(7))),
+                    about: None,
+                    since: None,
+                },
+            )]
+            .into_iter()
+            .collect();
+            let told = plan_at(&signals_at(now), &working, now);
+            let messages: Vec<&SubjectMessage> = told
+                .messages
+                .iter()
+                .filter(|message| message.subject == ServerAlertSubject::Backups)
+                .collect();
+            assert_eq!(messages.len(), 1, "{stop:?}");
+            assert_eq!(messages[0].condition, ServerAlertCondition::Failing);
+            assert!(!messages[0].is_reminder);
+            assert_eq!(
+                signals_at(now)
+                    .backups
+                    .and_then(|signal| signal.schedule_stop),
+                Some(stop)
+            );
+            let after = after_sending(&told.state, messages[0], true, now);
+            let backups_at = |hours: i64| {
+                let later = now + Duration::hours(hours);
+                plan_at(&signals_at(later), &after, later)
+                    .messages
+                    .into_iter()
+                    .filter(|message| message.subject == ServerAlertSubject::Backups)
+                    .collect::<Vec<_>>()
+            };
+            assert!(backups_at(6).is_empty());
+            if stop == BackupScheduleStop::TurnedOff {
+                assert!(backups_at(24).is_empty());
+                assert!(backups_at(24 * 7).is_empty());
+            } else {
+                let reminder = backups_at(24);
+                assert_eq!(reminder.len(), 1);
+                assert!(reminder[0].is_reminder);
+                assert_eq!(
+                    reminder[0].since.as_deref(),
+                    Some("2026-12-16T12:00:00.000Z")
+                );
+            }
+        }
         Ok(())
     }
 }

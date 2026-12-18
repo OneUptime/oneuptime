@@ -98,28 +98,11 @@ pub struct NotPortedHook {
 /// answer; each entry's routes sorted.
 pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
     NotPortedRoute {
-        // Every list widget whose records PostgreSQL keeps is served; the trace and log
-        // lists read the telemetry store.
-        answer: "A public dashboard's trace and log lists are not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/dashboard/resource-list/:dashboardId/:resourceType",
-        ],
-        issue: 15351,
-    },
-    NotPortedRoute {
         answer: "Approving OneUptime AI case actions is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-response/actions/:actionId/approve",
         ],
         issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Approving or denying an action Ask AI proposed is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/ai-chat/respond-to-approval",
-            "POST /api/ai-investigation/conversation/respond-to-approval",
-        ],
-        issue: 14462,
     },
     NotPortedRoute {
         answer: "Attack campaigns are not served by this OneUptime server yet.",
@@ -139,15 +122,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-block/check",
         ],
         issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Checking whom your monitors' incidents and alerts would page, while an owner or label rule inherits from hosts, clusters or services, is not served by this OneUptime server yet.",
-        routes: &[
-            "GET /api/setup-health",
-            "GET /api/setup-health/record",
-            "GET /api/setup-health/summary",
-        ],
-        issue: 14672,
     },
     NotPortedRoute {
         answer: "Cloud WAFs are not served by this OneUptime server yet.",
@@ -171,7 +145,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-observability/lineage/expand",
             "POST /api/data-observability/lineage/map",
             "POST /api/data-observability/pipelines/lineage",
-            "POST /api/data-observability/reconciliations/:id/sync",
             "POST /api/data-observability/tables/lineage",
             "POST /api/data-observability/tables/lineage/answer",
             "POST /api/data-observability/watched-tables",
@@ -481,20 +454,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14887,
         missing: "Said in the incident's feed and channels that a video call started, with its Join button and who or which rule started it, and took back what was posted of a deleted call.",
-    },
-    NotPortedHook {
-        table: "Monitor",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14853,
-        missing: "Wrote a new monitor's first status in its feed in Node's words, and posted it in the Slack, Microsoft Teams, Mattermost and Matrix channels its notification rules open, right after its \"Monitor Created\" message.",
-    },
-    NotPortedHook {
-        table: "OnCallDutyPolicy",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14853,
-        missing: "Said in Node's words, and posted in the Slack, Microsoft Teams, Mattermost and Matrix channels its rules opened, who was added to or removed from its escalation rules.",
     },
     NotPortedHook {
         table: "OpenStackCloud",

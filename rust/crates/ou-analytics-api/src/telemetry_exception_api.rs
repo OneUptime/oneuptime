@@ -25,6 +25,10 @@ use ou_db_ch::{
     format_clickhouse_datetime, parse_datetime_value, ChParamType, ParamOptions, QuerySettings,
     Statement,
 };
+use ou_telemetry::exception_merge::{
+    merge_exceptions, record_exception_activity, ExceptionMergeError, ExceptionTakeIn,
+    LockedExceptionRow, MergeActor, LOCKED_ROW_SELECT,
+};
 use ou_wire::copy_safe_json_value;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
@@ -1368,121 +1372,6 @@ async fn exception_similar(
 // 5, 6, 7. Merge, Unmerge, Merge-Split (`TelemetryExceptionMerge.ts`)
 // ============================================================================
 
-#[derive(Debug, Clone)]
-struct LockedExceptionRow {
-    id: String,
-    project_id: String,
-    primary_entity_id: String,
-    merged_into_id: Option<String>,
-    former_fingerprint_of_id: Option<String>,
-    occurance_count: i32,
-    first_seen_at: Option<DateTime<Utc>>,
-    last_seen_at: Option<DateTime<Utc>>,
-    first_seen_in_release: Option<String>,
-    last_seen_in_release: Option<String>,
-    unhandled: bool,
-}
-
-impl<'r> FromRow<'r, PgRow> for LockedExceptionRow {
-    fn from_row(row: &'r PgRow) -> Result<Self, sqlx::Error> {
-        Ok(Self {
-            id: row.try_get("id")?,
-            project_id: row.try_get("projectId")?,
-            primary_entity_id: row.try_get("primaryEntityId")?,
-            merged_into_id: row.try_get("mergedIntoId")?,
-            former_fingerprint_of_id: row.try_get("formerFingerprintOfId")?,
-            occurance_count: row.try_get("occuranceCount")?,
-            first_seen_at: row.try_get("firstSeenAt")?,
-            last_seen_at: row.try_get("lastSeenAt")?,
-            first_seen_in_release: row.try_get("firstSeenInRelease")?,
-            last_seen_in_release: row.try_get("lastSeenInRelease")?,
-            unhandled: row.try_get("unhandled")?,
-        })
-    }
-}
-
-#[derive(Debug, Default, Clone)]
-struct ExceptionTakeIn {
-    occurance_count: i32,
-    first_seen_at: Option<DateTime<Utc>>,
-    last_seen_at: Option<DateTime<Utc>>,
-    first_seen_in_release: Option<String>,
-    last_seen_in_release: Option<String>,
-    unhandled: bool,
-}
-
-impl ExceptionTakeIn {
-    fn fold_row(&mut self, row: &LockedExceptionRow) {
-        self.occurance_count = self
-            .occurance_count
-            .saturating_add(row.occurance_count.max(0));
-        self.unhandled = self.unhandled || row.unhandled;
-        if let Some(first) = row.first_seen_at {
-            if self.first_seen_at.is_none_or(|cur| first < cur) {
-                self.first_seen_at = Some(first);
-                if let Some(ref rel) = row.first_seen_in_release {
-                    if !rel.is_empty() {
-                        self.first_seen_in_release = Some(rel.clone());
-                    }
-                }
-            }
-        }
-        if let Some(last) = row.last_seen_at {
-            if self.last_seen_at.is_none_or(|cur| last > cur) {
-                self.last_seen_at = Some(last);
-                if let Some(ref rel) = row.last_seen_in_release {
-                    if !rel.is_empty() {
-                        self.last_seen_in_release = Some(rel.clone());
-                    }
-                }
-            }
-        }
-    }
-}
-
-const LOCKED_ROW_SELECT: &str = r#"
-SELECT "_id"::text AS "id",
-       "projectId"::text AS "projectId",
-       "primaryEntityId"::text AS "primaryEntityId",
-       "fingerprint",
-       "mergedIntoTelemetryExceptionId"::text AS "mergedIntoId",
-       "formerFingerprintOfTelemetryExceptionId"::text AS "formerFingerprintOfId",
-       COALESCE("occuranceCount", 0)::int AS "occuranceCount",
-       "firstSeenAt",
-       "lastSeenAt",
-       "firstSeenInRelease",
-       "lastSeenInRelease",
-       COALESCE("unhandled", false) AS "unhandled"
-FROM "TelemetryException"
-"#;
-
-async fn record_exception_activity(
-    pool: &PgPool,
-    project_id: &str,
-    exception_id: &str,
-    activity_type: &str,
-    user_id: Option<&str>,
-    related_id: Option<&str>,
-) {
-    let valid_user = user_id.filter(|u| Uuid::parse_str(u).is_ok());
-    let valid_related = related_id.filter(|r| Uuid::parse_str(r).is_ok());
-    let _ = sqlx::query(
-        r#"INSERT INTO "TelemetryExceptionActivity" (
-               "projectId", "telemetryExceptionId", "activityType",
-               "userId", "relatedTelemetryExceptionId",
-               "version", "isAssigneeNotified", "createdByActorType"
-           )
-           VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5::uuid, 1, true, 'User')"#,
-    )
-    .bind(project_id)
-    .bind(exception_id)
-    .bind(activity_type)
-    .bind(valid_user)
-    .bind(valid_related)
-    .execute(pool)
-    .await;
-}
-
 async fn execute_merge(
     pool: &PgPool,
     project_id: &str,
@@ -1546,194 +1435,23 @@ async fn execute_merge(
         }
     }
 
-    let valid_user = user_id.filter(|u| Uuid::parse_str(u).is_ok());
-    let mut tx = pool
-        .begin()
+    let result = merge_exceptions(pool, survivor_id, merged_ids, MergeActor::person(user_id))
         .await
-        .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
-
-    let lock_sql = format!(
-        r#"{LOCKED_ROW_SELECT}
-           WHERE ("_id" = ANY($1::uuid[]) OR "mergedIntoTelemetryExceptionId" = ANY($2::uuid[]))
-             AND "deletedAt" IS NULL
-           ORDER BY "projectId", "primaryEntityId", "fingerprint"
-           FOR UPDATE"#
-    );
-    let rows: Vec<LockedExceptionRow> = sqlx::query_as(sqlx::AssertSqlSafe(lock_sql))
-        .bind(&all_ids)
-        .bind(merged_ids)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
-
-    let Some(survivor) = rows
-        .iter()
-        .find(|r| r.id.eq_ignore_ascii_case(survivor_id))
-        .cloned()
-    else {
-        return Err(AnalyticsApiError::BadData(
-            "Exception not found".to_string(),
-        ));
-    };
-
-    if survivor.former_fingerprint_of_id.is_some() {
-        return Err(AnalyticsApiError::BadData(
-            "A former fingerprint row cannot be merged directly.".to_string(),
-        ));
-    }
-    if survivor.merged_into_id.is_some() {
-        return Err(AnalyticsApiError::BadData(
-            "This exception was merged into another one. Merge into that one instead.".to_string(),
-        ));
-    }
-
-    let mut taken_in = ExceptionTakeIn::default();
-    let mut merged_outcomes = Vec::with_capacity(merged_ids.len());
-    let mut moved_for_activity: Vec<String> = Vec::new();
-    let mut any_merged = false;
-
-    for mid in merged_ids {
-        let Some(row) = rows.iter().find(|r| r.id.eq_ignore_ascii_case(mid)) else {
-            return Err(AnalyticsApiError::BadData(
-                "Exception not found".to_string(),
-            ));
-        };
-        if row.former_fingerprint_of_id.is_some() {
-            return Err(AnalyticsApiError::BadData(
-                "A former fingerprint row cannot be merged directly.".to_string(),
-            ));
-        }
-        if !row.project_id.eq_ignore_ascii_case(&survivor.project_id)
-            || !row
-                .primary_entity_id
-                .eq_ignore_ascii_case(&survivor.primary_entity_id)
-        {
-            return Err(AnalyticsApiError::BadData(
-                "Only exceptions of the same service can be merged.".to_string(),
-            ));
-        }
-        if let Some(ref existing_target) = row.merged_into_id {
-            if existing_target.eq_ignore_ascii_case(&survivor.id) {
-                merged_outcomes.push(json!({
-                    "telemetryExceptionId": row.id,
-                    "outcome": "already-merged",
-                }));
-                continue;
-            }
-            return Err(AnalyticsApiError::BadData(
-                "One of these exceptions is already merged into another exception.".to_string(),
-            ));
-        }
-
-        let members_count: i32 = rows
-            .iter()
-            .filter(|m| same_id(m.merged_into_id.as_deref(), Some(&row.id)))
-            .map(|m| m.occurance_count.max(0))
-            .sum();
-
-        taken_in.fold_row(row);
-        any_merged = true;
-        moved_for_activity.push(row.id.clone());
-
-        sqlx::query(
-            r#"UPDATE "TelemetryException"
-               SET "mergedIntoTelemetryExceptionId" = $1::uuid,
-                   "mergedAt" = now(),
-                   "mergedByUserId" = $2::uuid,
-                   "occuranceCount" = GREATEST(0, COALESCE("occuranceCount", 0) - $3),
-                   "updatedAt" = now()
-               WHERE "_id" = $4::uuid"#,
-        )
-        .bind(&survivor.id)
-        .bind(valid_user)
-        .bind(members_count)
-        .bind(&row.id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
-
-        // Re-point transitive members directly to the new survivor.
-        sqlx::query(
-            r#"UPDATE "TelemetryException"
-               SET "mergedIntoTelemetryExceptionId" = $1::uuid,
-                   "updatedAt" = now()
-               WHERE "mergedIntoTelemetryExceptionId" = $2::uuid
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(&survivor.id)
-        .bind(&row.id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
-
-        merged_outcomes.push(json!({
-            "telemetryExceptionId": row.id,
-            "outcome": "merged",
-        }));
-    }
-
-    if any_merged {
-        let first_rel = taken_in.first_seen_in_release.as_deref().unwrap_or("");
-        let last_rel = taken_in.last_seen_in_release.as_deref().unwrap_or("");
-        sqlx::query(
-            r#"UPDATE "TelemetryException"
-               SET "occuranceCount" = COALESCE("occuranceCount", 0) + $1,
-                   "firstSeenInRelease" = CASE
-                     WHEN $2::text <> '' AND ("firstSeenAt" IS NULL OR ($3::timestamptz IS NOT NULL AND $3::timestamptz < "firstSeenAt"))
-                       THEN $2::text
-                     ELSE "firstSeenInRelease"
-                   END,
-                   "lastSeenInRelease" = CASE
-                     WHEN $4::text <> '' AND ("lastSeenAt" IS NULL OR ($5::timestamptz IS NOT NULL AND $5::timestamptz > "lastSeenAt"))
-                       THEN $4::text
-                     ELSE "lastSeenInRelease"
-                   END,
-                   "firstSeenAt" = LEAST("firstSeenAt", $3::timestamptz),
-                   "lastSeenAt" = GREATEST("lastSeenAt", $5::timestamptz),
-                   "unhandled" = COALESCE("unhandled", false) OR $6::boolean,
-                   "updatedAt" = now()
-               WHERE "_id" = $7::uuid"#,
-        )
-        .bind(taken_in.occurance_count)
-        .bind(first_rel)
-        .bind(taken_in.first_seen_at)
-        .bind(last_rel)
-        .bind(taken_in.last_seen_at)
-        .bind(taken_in.unhandled)
-        .bind(&survivor.id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
-    }
-
-    tx.commit()
-        .await
-        .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
-
-    for moved_id in &moved_for_activity {
-        record_exception_activity(
-            pool,
-            &survivor.project_id,
-            &survivor.id,
-            "Merged",
-            valid_user,
-            Some(moved_id),
-        )
-        .await;
-        record_exception_activity(
-            pool,
-            &survivor.project_id,
-            moved_id,
-            "MergedInto",
-            valid_user,
-            Some(&survivor.id),
-        )
-        .await;
-    }
+        .map_err(|err| match err {
+            ExceptionMergeError::Refused(message) => AnalyticsApiError::BadData(message),
+            ExceptionMergeError::Database(err) => AnalyticsApiError::Internal(err.to_string()),
+        })?;
 
     Ok(json!({
-        "telemetryExceptionId": survivor.id,
-        "merged": merged_outcomes,
+        "telemetryExceptionId": result.telemetry_exception_id,
+        "merged": result
+            .merged
+            .iter()
+            .map(|entry| json!({
+                "telemetryExceptionId": entry.telemetry_exception_id,
+                "outcome": entry.outcome.as_str(),
+            }))
+            .collect::<Vec<_>>(),
     }))
 }
 
@@ -2148,22 +1866,26 @@ async fn exception_unmerge(
         .await
         .map_err(|e| AnalyticsApiError::Internal(e.to_string()))?;
 
-    record_exception_activity(
-        pool,
-        &locked_merged.project_id,
-        &locked_merged.id,
-        "Unmerged",
-        caller.user_id.as_deref(),
-        Some(&actual_survivor_id),
-    )
-    .await;
+    // On the survivor: the other was unmerged from it. On the one taken out: it was unmerged
+    // from the survivor, which tells OneUptime never to merge it back on its own
+    // (`TelemetryExceptionSplitHeal`).
+    let actor = MergeActor::person(caller.user_id.as_deref());
     record_exception_activity(
         pool,
         &locked_merged.project_id,
         &actual_survivor_id,
         "Unmerged",
-        caller.user_id.as_deref(),
+        &actor,
         Some(&locked_merged.id),
+    )
+    .await;
+    record_exception_activity(
+        pool,
+        &locked_merged.project_id,
+        &locked_merged.id,
+        "UnmergedFrom",
+        &actor,
+        Some(&actual_survivor_id),
     )
     .await;
 

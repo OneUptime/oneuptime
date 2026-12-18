@@ -736,6 +736,7 @@ fn executor_deps_watching(
             Some(Arc::new(composition.datastores.clickhouse.clone())),
             Some(Arc::clone(&cache)),
         )
+        .with_read_replica(composition.datastores.read_replica.clone())
         .with_scheduled_jobs(scheduled_jobs)
         .with_update_source(Some(Arc::new(
             ou_workers::update_check::HealthUpdates::new(
