@@ -1053,3 +1053,90 @@ async fn the_server_s_whatsapp_failing_is_found_from_where_it_stands() -> TestRe
     assert!(!ids(&report).contains(&"extended-sending-channel-failing-telegram"));
     Ok(())
 }
+
+/// Twilio's callbacks refused are found from what the App servers counted
+/// in the cache, and callbacks not arriving from the SMS still waiting for
+/// theirs (#14998, the Node release's `twilioCallbackFindings`): a keypad
+/// press refused an hour ago is to fix, and ten SMS sent since and left at
+/// Sending, with nothing arriving after them, are Twilio not reaching this
+/// server.
+#[tokio::test]
+async fn twilio_callbacks_refused_and_not_arriving_are_found() -> TestResult {
+    use ou_admin::twilio_callbacks::TWILIO_CALLBACKS_CHECK;
+    use ou_cache::LocalCacheBackend;
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    let cache = Arc::new(LocalCacheBackend::new(1000));
+    let hour = now.timestamp().div_euclid(3600);
+    cache
+        .set(
+            &format!("twilio-callbacks-refusals-keypad-{hour}"),
+            "2".to_string(),
+            std::time::Duration::from_secs(3600),
+        )
+        .await?;
+    cache
+        .set(
+            "twilio-callbacks-last-refusal-keypad",
+            json!({"at": (now - Duration::minutes(60)).timestamp_millis(), "reason": "The signature did not match."}).to_string(),
+            std::time::Duration::from_secs(3600),
+        )
+        .await?;
+    let project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug")
+           VALUES ($1, NOW(), NOW(), 1, 'Paging', 'paging')"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    for minutes_ago in 40..50 {
+        sqlx::query(
+            r#"INSERT INTO "SmsLog" ("_id", "createdAt", "updatedAt", "version", "projectId",
+                                     "toNumber", "status", "statusCallbackToken")
+               VALUES ($1, NOW() - make_interval(mins => $2), NOW(), 1, $3,
+                       '+15550001111', 'Sending', 'token')"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(minutes_ago)
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    }
+
+    let report = PgInstallationHealthFindings::new(pool)
+        .with_cache(cache as Arc<dyn CacheBackend>)
+        .evaluate_detailed()
+        .await;
+    assert!(
+        report
+            .checked
+            .iter()
+            .any(|checked| checked == TWILIO_CALLBACKS_CHECK),
+        "{:?}",
+        report.unchecked
+    );
+    let twilio: Vec<(&str, InstallationHealthLevel)> = report
+        .findings
+        .iter()
+        .filter(|finding| finding.id.starts_with("twilio-callbacks"))
+        .map(|finding| (finding.id.as_str(), finding.level))
+        .collect();
+    assert_eq!(
+        twilio,
+        [
+            (
+                "twilio-callbacks-refused-keypad",
+                InstallationHealthLevel::Fix
+            ),
+            (
+                "twilio-callbacks-not-reaching",
+                InstallationHealthLevel::Warn
+            ),
+        ]
+    );
+    Ok(())
+}

@@ -5032,8 +5032,27 @@ impl PgService {
         props: &InteractionProps,
         include_deleted: bool,
     ) -> Result<CountResult, DbError> {
-        let mut count_by = CountBy::new(query, props.clone());
-        let privacy = service_narrowing(table.table_name, props, ServiceRequest::Count);
+        self.count_with(
+            table,
+            CountBy::new(query, props.clone()),
+            up_to,
+            include_deleted,
+        )
+        .await
+    }
+
+    /// Node's `countBy`: `count_by`, as a `CountBy` asks it - held, beside the caller's
+    /// permissions and the table's own privacy filters, to what it is narrowed by
+    /// (`CountBy::narrowed_by`), as `find_with` holds a read. A count beside a read narrowed so
+    /// counts what the read reaches.
+    pub async fn count_with(
+        &self,
+        table: &'static PgTableDescriptor,
+        mut count_by: CountBy,
+        up_to: Option<u64>,
+        include_deleted: bool,
+    ) -> Result<CountResult, DbError> {
+        let privacy = service_narrowing(table.table_name, &count_by.props, ServiceRequest::Count);
         count_by.narrowed_by.extend(privacy);
         let count_by = self.count_as_hooks_leave_it(table, count_by).await?;
         let props = &count_by.props;
@@ -7528,6 +7547,22 @@ impl PgService {
         )
         .await;
         self.emit_realtime(table, op, record_id, tenant_id).await;
+    }
+
+    /// Tells the audit log of a write made round a table's hooks - labels a rule added to a
+    /// record, a page's own change of one (Node's `AuditLogService.recordUpdate` and
+    /// `recordDelete`, which such a write calls itself) - as a write of the record by `props`.
+    /// Like every audit entry, it never fails what it records.
+    pub async fn record_in_audit_log(
+        &self,
+        table: &PgTableDescriptor,
+        op: DatabaseRequestType,
+        record_id: &str,
+        project_id: Option<&str>,
+        props: &InteractionProps,
+    ) {
+        self.emit_audit(table, op, record_id, project_id.map(str::to_string), props)
+            .await;
     }
 
     /// The audit log's entry of a change to a record written around `update_by` - the labels a

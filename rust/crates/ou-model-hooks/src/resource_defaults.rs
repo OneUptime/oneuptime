@@ -13,6 +13,8 @@
 //! - `IncidentCustomField` (`IncidentCustomFieldService`: unique `variableKey` generation + immutability)
 //! - `WorkspaceNotificationRule` (`WorkspaceNotificationRuleService`: default `updatesToPost` for On-Call rules)
 
+use crate::cache_generations::{bump_cache_generations, DEFAULT_GENERATION_TTL};
+use crate::deps::HookCache;
 use crate::js;
 use crate::monitor_probe::is_probable_monitor;
 use crate::monitor_steps_identity::assign_monitor_steps_ids;
@@ -2041,6 +2043,10 @@ fn validate_expires_at(value: Option<&Value>) -> Result<Option<String>, DbError>
     ))
 }
 
+/// The Valkey namespace of the ingestion keys' generations, which the ingest
+/// processes read each key under (`TELEMETRY_INGESTION_KEY_GENERATION_NAMESPACE`).
+pub const TELEMETRY_INGESTION_KEY_GENERATION_NAMESPACE: &str = "telemetry-ingestion-key-generation";
+
 /// `TelemetryIngestionKey` hooks (`TelemetryIngestionKeyService`):
 /// - On create: defaults `secretKey`, `keyType` (`Server`, `Browser`, `Mobile`), validates
 ///   `allowedOrigins`, `pinnedServiceName`, `requestsPerMinuteLimit`, and `expiresAt`, and
@@ -2048,8 +2054,41 @@ fn validate_expires_at(value: Option<&Value>) -> Result<Option<String>, DbError>
 /// - On update: forbids `keyType` changes, validates `allowedOrigins` (forbidding emptying a
 ///   `Browser` key's list), trims/nulls `pinnedServiceName` (forbidding unpinning `Mobile` keys),
 ///   and coerces/validates `requestsPerMinuteLimit` and `expiresAt`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct TelemetryIngestionKeyHooks;
+/// - After an update or a delete: starts a new generation of each key (`forgetKeys`), so every
+///   process that keeps what it read of a key reads it again within a second, instead of serving
+///   a key turned off or deleted for as long as it keeps it.
+#[derive(Clone, Default)]
+pub struct TelemetryIngestionKeyHooks {
+    cache: Option<Arc<dyn HookCache>>,
+}
+
+impl std::fmt::Debug for TelemetryIngestionKeyHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TelemetryIngestionKeyHooks")
+            .field("cache", &self.cache.is_some())
+            .finish()
+    }
+}
+
+impl TelemetryIngestionKeyHooks {
+    /// Hooks that start the keys' new generations in `cache` (none without one).
+    pub fn new(cache: Option<Arc<dyn HookCache>>) -> Self {
+        Self { cache }
+    }
+
+    /// `forgetKeys`: a new generation of each key, under its lower-cased id.
+    async fn forget_keys(&self, ids: &[Uuid]) {
+        if let Some(cache) = &self.cache {
+            bump_cache_generations(
+                cache.as_ref(),
+                TELEMETRY_INGESTION_KEY_GENERATION_NAMESPACE,
+                ids.iter().map(|id| id.to_string().to_ascii_lowercase()),
+                DEFAULT_GENERATION_TTL,
+            )
+            .await;
+        }
+    }
+}
 
 #[async_trait]
 impl ModelHooks for TelemetryIngestionKeyHooks {
@@ -2202,6 +2241,36 @@ impl ModelHooks for TelemetryIngestionKeyHooks {
         }
 
         Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_update_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.forget_keys(updated_ids).await;
+        Ok(())
+    }
+
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.forget_keys(deleted_ids).await;
+        Ok(())
+    }
+
+    async fn on_hard_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.forget_keys(deleted_ids).await;
+        Ok(())
     }
 }
 

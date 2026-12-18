@@ -192,7 +192,10 @@ fn build_parts(
         approval_store: Arc::new(ApprovalStore::new(approval_storage)),
         integration_backend: Arc::new(integration_backend),
         oauth_refresher: Arc::new(oauth_refresher),
-    });
+    })
+    // A run of a workflow with a step that runs code or calls out is held back from a trial
+    // without a card.
+    .with_trial_gate(database.trial_gate());
     WorkflowParts {
         engine: Arc::new(engine),
         store,

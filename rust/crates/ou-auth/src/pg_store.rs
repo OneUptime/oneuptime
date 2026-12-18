@@ -1119,7 +1119,8 @@ impl IdentityStore for PgIdentityStore {
     async fn get_global_settings(&self) -> Result<GlobalAuthSettings, AuthError> {
         let row = sqlx::query(
             r#"SELECT "disableSignup", "requireSsoForLogin", "requireTwoFactorAuthForMasterAdmins",
-               "disableMagicLinkLogin" FROM "GlobalConfig" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+               "disableMagicLinkLogin", "blockedEmailDomains" FROM "GlobalConfig"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(Uuid::nil())
         .fetch_optional(&self.pool)
@@ -1138,6 +1139,12 @@ impl IdentityStore for PgIdentityStore {
             simulate_config_outage: false,
             first_account_setup_token: self.first_account_setup_token.read().clone(),
             disable_magic_link_login: read("disableMagicLinkLogin")?,
+            blocked_email_domains: match &row {
+                Some(row) => row
+                    .try_get::<Option<String>, _>("blockedEmailDomains")
+                    .map_err(failed)?,
+                None => None,
+            },
         })
     }
 
