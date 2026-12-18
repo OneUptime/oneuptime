@@ -8,4 +8,5 @@ mod server_setup_backups;
 mod status_health;
 mod stored_answer;
 mod support;
+mod telemetry_refusals;
 mod tls_certificates;
