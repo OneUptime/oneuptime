@@ -400,7 +400,8 @@ impl NotificationRouterState {
             None => Arc::new(call_keypad::InMemoryKeypadReplayGuard::new()),
         };
         let keypad: Arc<dyn call_keypad::CallKeypadHandler> = Arc::new(
-            call_keypad::PgCallKeypadHandler::new(pool, Arc::clone(&data_store), replay_guard),
+            call_keypad::PgCallKeypadHandler::new(pool, Arc::clone(&data_store), replay_guard)
+                .with_keypad_answers(self.keypad_answers.clone()),
         );
         if self.user_emails.is_none() {
             self.user_emails = Some(Arc::new(PgUserEmails::new(service)));

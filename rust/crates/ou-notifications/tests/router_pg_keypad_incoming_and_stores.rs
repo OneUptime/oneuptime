@@ -17,8 +17,8 @@ use axum::http::{header, Request, StatusCode};
 use chrono::Utc;
 use ou_base_api::ProjectAuthState;
 use ou_db_pg::{
-    PgService, PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission,
+    DbError, PgService, PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
 };
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -27,10 +27,12 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::{EmailStore, PgEmailStore};
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::on_call_answers::{OnCallKeypadAnswers, OnCallKeypadAnswersRelay};
 use ou_notifications::router::{
     sign_on_call_keypad_token, CallKeypadPrompt, NotificationRouterState,
 };
 use ou_notifications::voice_sms::{compute_twilio_signature, TwilioClient};
+use parking_lot::Mutex;
 use router_support::{
     post_json, post_json_with_headers, router, send, FakeProvider, RecordingMailTransport,
     TestAuthFixture, TestResult,
@@ -1304,5 +1306,183 @@ async fn live_pg_project_smtp_config_logs_per_log_callbacks_and_subscriber_previ
         .execute(&pool)
         .await;
 
+    Ok(())
+}
+
+/// What the incidents domain was asked to answer, and answers: the page passes on, but is
+/// never acknowledged by this fake.
+#[derive(Debug, Default)]
+struct RecordedAnswers {
+    asked: Mutex<Vec<(&'static str, Uuid)>>,
+}
+
+#[async_trait]
+impl OnCallKeypadAnswers for RecordedAnswers {
+    async fn acknowledge(&self, timeline_id: Uuid, _: &[&str], _: &str) -> Result<bool, DbError> {
+        self.asked.lock().push(("acknowledge", timeline_id));
+        Ok(false)
+    }
+
+    async fn pass_on(&self, timeline_id: Uuid) -> Result<bool, DbError> {
+        self.asked.lock().push(("pass on", timeline_id));
+        Ok(true)
+    }
+}
+
+/// Once the server has handed the notification router the incidents domain's answers, a key
+/// pressed on the router's own keypad route is answered by them - not by writing the page's
+/// rows here: a 1 the domain did not take is said to be not acknowledged, and leaves the rows
+/// as they were; a 2 it passed on is said to be escalated.
+#[tokio::test]
+async fn keypad_presses_are_answered_by_the_incidents_domain_once_it_is_set() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let svc = pg_service(&pool);
+    let (project_id, user_id, policy_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (exec_id, exec_tl_id, user_log_id, tl_id) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let twilio_token = "project-specific-twilio-auth-token-4321";
+    seed_project(&pool, project_id, "Keypad Answers Project").await?;
+    seed_user(
+        &pool,
+        user_id,
+        &format!("oncall-{}@example.com", user_id.simple()),
+        true,
+    )
+    .await?;
+    seed_call_sms_config(
+        &pool,
+        Uuid::new_v4(),
+        project_id,
+        "AC22222222222222222222222222222222",
+        twilio_token,
+        "+14155550122",
+    )
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, 'Primary On-Call', $3, NOW(), NOW(), 1)"#,
+    )
+    .bind(policy_id)
+    .bind(project_id)
+    .bind(format!("ocp-{}", policy_id.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "projectId", "onCallDutyPolicyId", "status",
+               "statusMessage", "userNotificationEventType", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, 'Executing', 'Paging', 'Incident Created', NOW(), NOW(), 1)"#,
+    )
+    .bind(exec_id)
+    .bind(project_id)
+    .bind(policy_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyExecutionLogTimeline" ("_id", "projectId", "onCallDutyPolicyExecutionLogId",
+               "status", "statusMessage", "userNotificationEventType", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, 'Executing', 'Paging', 'Incident Created', NOW(), NOW(), 1)"#,
+    )
+    .bind(exec_tl_id)
+    .bind(project_id)
+    .bind(exec_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserOnCallLog" ("_id", "projectId", "userId", "onCallDutyPolicyExecutionLogId",
+               "onCallDutyPolicyExecutionLogTimelineId", "status", "statusMessage",
+               "userNotificationEventType", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, $5, 'Executing', 'Paging', 'Incident Created', NOW(), NOW(), 1)"#,
+    )
+    .bind(user_log_id)
+    .bind(project_id)
+    .bind(user_id)
+    .bind(exec_id)
+    .bind(exec_tl_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserOnCallLogTimeline" ("_id", "projectId", "userId", "userNotificationLogId",
+               "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "status",
+               "statusMessage", "userNotificationEventType", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, $5, $6, 'Sent', 'Call placed', 'Incident Created', NOW(), NOW(), 1)"#,
+    )
+    .bind(tl_id)
+    .bind(project_id)
+    .bind(user_id)
+    .bind(user_log_id)
+    .bind(exec_id)
+    .bind(exec_tl_id)
+    .execute(&pool)
+    .await?;
+
+    let recorded = Arc::new(RecordedAnswers::default());
+    let relay = OnCallKeypadAnswersRelay::default();
+    assert!(relay.fill(Arc::clone(&recorded) as Arc<dyn OnCallKeypadAnswers>));
+    let app = router(
+        NotificationRouterState {
+            twilio_public_base_url: PUBLIC_BASE.to_owned(),
+            keypad_signing_secret: KEYPAD_SECRET.to_owned(),
+            keypad_answers: relay,
+            ..NotificationRouterState::default()
+        }
+        .with_pg_stores(pool.clone(), svc, None),
+    );
+    let mut answers = Map::new();
+    answers.insert(
+        "1".to_owned(),
+        json!({ "sayMessage": "You have acknowledged this incident. Good bye." }),
+    );
+    answers.insert(
+        "2".to_owned(),
+        json!({ "sayMessage": "You escalated this incident. Good bye." }),
+    );
+    // Each press is of a call of its own: its token names its own voice, so the two differ.
+    let press = |digit: &str, voice: &str| -> Result<Request<Body>, Box<dyn std::error::Error>> {
+        let token = sign_on_call_keypad_token(
+            KEYPAD_SECRET,
+            &tl_id.to_string(),
+            &answers,
+            None,
+            Some(voice),
+            Utc::now(),
+        )
+        .ok_or("failed to sign the keypad token")?;
+        let path = format!("/api/notification/call/gather-input/{tl_id}?token={token}");
+        let public = format!("{PUBLIC_BASE}/notification/call/gather-input/{tl_id}?token={token}");
+        let digits = BTreeMap::from([("Digits".to_owned(), vec![digit.to_owned()])]);
+        signed_twilio_form_request(&path, &public, twilio_token, &digits)
+    };
+
+    let acknowledged = send(&app, press("1", "Polly.Joanna-Neural")?).await?;
+    assert_eq!(acknowledged.status, StatusCode::OK);
+    assert!(
+        acknowledged.text().contains("could not be acknowledged"),
+        "{}",
+        acknowledged.text()
+    );
+    let status: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#)
+            .bind(tl_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(status, "Sent", "the router wrote nothing itself");
+
+    let escalated = send(&app, press("2", "Polly.Matthew-Neural")?).await?;
+    assert_eq!(escalated.status, StatusCode::OK);
+    assert!(
+        escalated.text().contains("You escalated this incident."),
+        "{}",
+        escalated.text()
+    );
+    assert_eq!(
+        *recorded.asked.lock(),
+        vec![("acknowledge", tl_id), ("pass on", tl_id)]
+    );
     Ok(())
 }
