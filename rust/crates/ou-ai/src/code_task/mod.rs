@@ -18,6 +18,9 @@
 //! - `GET /ai-agent-task-pull-request/outcome-stats`: how AI's pull requests fared.
 //! - `POST /ai-readiness/code-fix` ([`readiness::build_ai_readiness_router`], a router of its
 //!   own): whether OneUptime AI can fix code in the project at all.
+//! - `POST /telemetry-ai/readiness`, `/logs`, `/fix-suggestion` and `/fix` ([`telemetry_ai`]):
+//!   the AI section of a telemetry product's menu - whether OneUptime AI can open pull requests
+//!   for the product's problems, and what it did with them.
 //!
 //! Every route is a member's: the caller is resolved as Node's `UserMiddleware` resolves it,
 //! then must be a person in the project (`CommonAPI.assertAuthenticatedProjectMember`); a
@@ -44,6 +47,7 @@ mod runners;
 mod source_links;
 mod stack_repository;
 pub mod telemetry;
+pub mod telemetry_ai;
 mod writes;
 
 pub(crate) use present::is_valid_branch_name;
@@ -338,6 +342,13 @@ pub fn build_code_task_router(state: Arc<CodeTaskApiState>) -> Router {
             "/ai-agent-task-pull-request/outcome-stats",
             get(pull_requests::outcome_stats),
         )
+        .route("/telemetry-ai/readiness", post(telemetry_ai::readiness))
+        .route("/telemetry-ai/logs", post(telemetry_ai::logs))
+        .route(
+            "/telemetry-ai/fix-suggestion",
+            post(telemetry_ai::fix_suggestion),
+        )
+        .route("/telemetry-ai/fix", post(telemetry_ai::fix))
         .with_state(state)
 }
 
