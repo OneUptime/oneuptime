@@ -54,6 +54,7 @@ use crate::admin_health::build_admin_health_summary;
 use crate::answers::{exception_answer, request_id};
 use crate::delivery_ledger;
 use crate::master_admin_auth::MasterAdminPrincipal;
+use crate::read_replica::read_replica_diagnostics;
 use crate::receiving_history;
 use crate::scheduled_jobs::{scheduled_jobs_answer, ScheduledJobsUnread};
 use crate::AdminState;
@@ -1547,6 +1548,9 @@ async fn build_support_bundle(state: &AdminState) -> Value {
     .and_then(|answer| serde_json::to_value(answer).ok())
     .unwrap_or(Value::Null);
     let instance_health_logs = collect_instance_health_logs(state, 100).await;
+    // PostgreSQL's read replica: whether it answers, the reads it failed and where the reads it
+    // could serve went (Node's `postgresReadReplica`).
+    let read_replica = read_replica_diagnostics(state.read_replica()).await;
 
     let (backup_last_run, host_checks) = match state.postgres_pool() {
         Some(pool) => {
@@ -1582,6 +1586,7 @@ async fn build_support_bundle(state: &AdminState) -> Value {
         "migrations": migrations,
         "clickhouseCapacity": ch_capacity,
         "clickhouseMutations": ch_mutations,
+        "postgresReadReplica": read_replica,
         "runningProcesses": running_processes,
         "processes": processes,
         "fleet": fleet,
