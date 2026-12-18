@@ -4,7 +4,12 @@
 
 mod api;
 mod connection_tests;
+mod hosts;
 mod infra;
 mod network_devices;
 mod network_rules;
+mod openstack;
 mod probe_work;
+mod storage_arrays;
+mod vcenters;
+mod xcp_ng;

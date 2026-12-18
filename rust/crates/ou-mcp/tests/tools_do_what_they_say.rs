@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
 use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_db_pg::UserPermission;
 use ou_mcp::*;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
@@ -174,6 +175,7 @@ const RUN_HERE: &[&str] = &[
     "query_runbooks",
     "query_rum_applications",
     "query_rum_web_vitals",
+    "query_ai_insights",
     "query_telemetry_resources",
     "query_resource_telemetry",
     "query_containers",
@@ -341,6 +343,7 @@ fn the_investigating_tools_are_offered_read_only_and_in_nodes_toolsets() -> Test
         ("query_runbooks", &["workflows"]),
         ("query_rum_applications", &["telemetry"]),
         ("query_rum_web_vitals", &["telemetry"]),
+        ("query_ai_insights", &["telemetry"]),
         ("query_telemetry_resources", &["infrastructure"]),
         ("query_resource_telemetry", &["telemetry", "infrastructure"]),
         ("query_containers", &["infrastructure"]),
@@ -614,7 +617,7 @@ async fn a_backend_never_answers_ok_for_a_tool_it_cannot_run() -> TestResult {
     tool.name = "invite_people".to_string();
     let ctx = ToolExecutionContext {
         project_id: Some(PROJECT.to_string()),
-        permissions: BTreeSet::from(["ProjectOwner".to_string()]),
+        permissions: vec![UserPermission::allow("ProjectOwner")],
         can_write: true,
         ..ToolExecutionContext::default()
     };
@@ -647,7 +650,7 @@ fn state() -> (Arc<McpState>, Arc<InMemoryMcpBackend>) {
         ApiKeyIdentity {
             project_id: Some(PROJECT.to_string()),
             key_name: "RW Key".to_string(),
-            permissions: BTreeSet::from(["ProjectOwner".to_string()]),
+            permissions: vec![UserPermission::allow("ProjectOwner")],
             can_write: true,
             is_master_admin: false,
         },
