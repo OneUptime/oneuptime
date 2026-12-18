@@ -1924,7 +1924,8 @@ mod tests {
             [
                 "**Error log in payments**",
                 "",
-                "- Message: `Payment provider returned <num>`",
+                // A tag's opening is kept from reading as HTML, as Node's FeedMarkdown keeps it.
+                "- Message: `Payment provider returned <\u{2060}num>`",
                 "- In the last hour: 340 times, at Error and Fatal",
                 "- The service's Error and Fatal logs in that hour: 900",
                 "- Logged in 12 traces",
