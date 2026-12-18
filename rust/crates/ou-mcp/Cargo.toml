@@ -70,5 +70,7 @@ ou-runbook.workspace = true
 # queue the run goes on.
 ou-jobs.workspace = true
 ou-workflow = { version = "18.8.0", path = "../ou-workflow" }
+# get_change_details reads a repository's history from a GitLab server of a test's own.
+ou-code-host = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 tower.workspace = true
