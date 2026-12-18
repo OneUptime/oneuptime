@@ -101,6 +101,7 @@ pub fn router(
         crate::billing_enabled(context.env),
         context.database.licensing(),
     );
+    let setup_health_features = Arc::clone(&enterprise_features);
     // How a save of a schedule's layers and a write of a user override tell the people they
     // put on call at once, through their notification settings, as the workers' hand-off does,
     // and put them in the Slack user groups and Microsoft Teams tags that follow the schedule.
@@ -241,6 +242,8 @@ pub fn router(
         app_version: Some(context.env.app_version()),
         env: context.env.clone(),
         cache: Some(context.datastores.cache_backend()),
+        // Who is told names a custom channel only while a page would reach it.
+        enterprise_features: Some(setup_health_features),
     });
     let wiring = state.wiring();
     // The MCP server's get_ai_outcomes reads AI Results through the readers of its routes.

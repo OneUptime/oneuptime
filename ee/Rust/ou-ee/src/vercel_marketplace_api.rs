@@ -138,16 +138,33 @@ impl VercelMarketplaceApi {
     }
 
     /// The resource's OneUptime project was deleted: the resource is deleted on Vercel too
-    /// (`deleteResource`).
+    /// (`deleteResource`). One Vercel no longer has is gone already.
     pub async fn delete_resource(
         &self,
         installation: &VercelCredentials,
         resource_id: &str,
     ) -> Result<(), MarketplaceApiError> {
         let path = format!("/resources/{}", encode_uri_component(resource_id));
-        self.call(installation, Method::DELETE, &path, None)
-            .await
-            .map(|_| ())
+        match self.call(installation, Method::DELETE, &path, None).await {
+            Err(err) if err.is_not_found() => Ok(()),
+            answer => answer.map(|_| ()),
+        }
+    }
+
+    /// The domain a Vercel project's production deployment is served on
+    /// (`getProductionDomain`): a verified production domain that is not a redirect, the
+    /// team's own before a `.vercel.app` one. `None` while it has none yet.
+    pub async fn production_domain(
+        &self,
+        installation: &VercelCredentials,
+        vercel_project_id: &str,
+    ) -> Result<Option<String>, MarketplaceApiError> {
+        let path = format!(
+            "/v9/projects/{}/domains?production=true&verified=true&redirects=false&order=ASC&limit=100",
+            encode_uri_component(vercel_project_id)
+        );
+        let answer = self.send(installation, Method::GET, &path, None).await?;
+        Ok(production_domain_of(&answer))
     }
 
     /// One call about the installation, its JSON answer, `{}` for none; an answer that is
@@ -163,6 +180,17 @@ impl VercelMarketplaceApi {
             "/v1/installations/{}{path}",
             encode_uri_component(&installation.installation_id)
         );
+        self.send(installation, method, &path, body).await
+    }
+
+    /// One call to `path` of Vercel's API with the installation's token.
+    async fn send(
+        &self,
+        installation: &VercelCredentials,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Map<String, Value>, MarketplaceApiError> {
         let mut request = self
             .http
             .request(method.clone(), format!("{}{path}", self.base_url))
@@ -202,9 +230,53 @@ impl VercelMarketplaceApi {
     }
 }
 
+/// The production domain in Vercel's list of a project's domains (`getProductionDomain`):
+/// verified, not a redirect, the team's own before a `.vercel.app` one.
+fn production_domain_of(answer: &Map<String, Value>) -> Option<String> {
+    let names: Vec<String> = answer
+        .get("domains")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|domain| domain["verified"] != json!(false))
+        .filter(|domain| domain["redirect"].as_str().is_none_or(str::is_empty))
+        .filter_map(|domain| domain["name"].as_str().filter(|name| !name.is_empty()))
+        .map(str::to_lowercase)
+        .collect();
+    let own = names.iter().find(|name| !name.ends_with(".vercel.app"));
+    own.or(names.first()).cloned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_projects_production_domain_is_its_own_verified_one_before_vercels() {
+        let of = |domains: Value| {
+            production_domain_of(
+                &json!({ "domains": domains })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+            )
+        };
+        assert_eq!(
+            of(json!([
+                { "name": "web.vercel.app", "verified": true },
+                { "name": "WWW.Acme.test", "redirect": "acme.test" },
+                { "name": "unverified.acme.test", "verified": false },
+                { "name": "Acme.test", "verified": true, "redirect": null },
+            ])),
+            Some("acme.test".to_string())
+        );
+        assert_eq!(
+            of(json!([{ "name": "web.vercel.app" }, { "name": "" }, 7])),
+            Some("web.vercel.app".to_string())
+        );
+        assert_eq!(of(json!([])), None);
+        assert_eq!(production_domain_of(&Map::new()), None);
+    }
 
     #[tokio::test]
     async fn vercel_not_reached_is_said_and_asked_again_later(

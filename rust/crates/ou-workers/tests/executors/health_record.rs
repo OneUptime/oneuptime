@@ -485,3 +485,164 @@ async fn the_weekly_digest_is_sent_only_when_a_check_found_something_this_week()
     assert_eq!(run.skipped, Some(DigestSkipped::TurnedOff));
     Ok(())
 }
+
+/// A change of the server's change log, as the server writes one.
+async fn changed(
+    pool: &PgPool,
+    kind: &str,
+    at: DateTime<Utc>,
+    app_version: &str,
+    metadata: Value,
+) -> Result<Uuid, Box<dyn std::error::Error>> {
+    ou_db_pg::instance_change_events::write_instance_change_event(
+        pool,
+        &ou_db_pg::instance_change_events::InstanceChangeEventToWrite {
+            kind: kind.to_string(),
+            occurred_at: at,
+            app_version: Some(app_version.to_string()),
+            actor_user_id: None,
+            summary: format!("{kind} on {app_version}"),
+            metadata: Some(metadata),
+            dedupe_key: None,
+        },
+    )
+    .await?;
+    let id: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "InstanceChangeEvent" WHERE "kind" = $1 AND "occurredAt" = $2"#,
+    )
+    .bind(kind)
+    .bind(at)
+    .fetch_one(pool)
+    .await?;
+    Ok(id)
+}
+
+/// Once the new release has run for 15 minutes, the upgrade gets one
+/// Upgrade entry in Instance Logs, with the releases, how long it took from
+/// its migrations' start, the migrations it applied and the findings that
+/// came and went - Partial, as something to fix came with it - and every
+/// master admin an email of it (#12894, Node's `recordUpgradeReports`). A
+/// version change already reported, or too young, gets none.
+#[tokio::test]
+async fn an_upgrade_that_settled_is_reported_once_in_the_log_and_to_master_admins() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mailbox = Arc::new(crate::fixtures::Mailbox::default());
+    let (base, _cache) = deps(&pool, Vec::new());
+    let deps = with_host(base).with_mail_service(crate::fixtures::mail_to(&pool, &mailbox));
+    crate::fixtures::server_email(&pool).await?;
+    create_master_admin(&pool, "admin@example.com").await?;
+    // To the millisecond, as the change log is read back by its time.
+    let now = chrono::DurationRound::duration_trunc(Utc::now(), Duration::milliseconds(1))
+        .unwrap_or_else(|_| Utc::now());
+
+    // The last check before the upgrade began found one thing to fix; the
+    // checks after it found another, and no longer the first.
+    record_check(
+        &pool,
+        &check(
+            now - Duration::minutes(40),
+            &[("self-heartbeat-not-taken", FIX)],
+            &[],
+        ),
+    )
+    .await?;
+    for minutes in [10, 5] {
+        record_check(
+            &pool,
+            &check(
+                now - Duration::minutes(minutes),
+                &[("background-jobs-failing", FIX)],
+                &[],
+            ),
+        )
+        .await?;
+    }
+    // Its migrations began 28 minutes ago, applied two, and 18.4.0 started 20 minutes ago.
+    sqlx::query(
+        r#"INSERT INTO "MigrationRun" ("version", "appVersion", "runner", "status", "startedAt", "heartbeatAt")
+           VALUES (1, '18.4.0', 'app', 'succeeded', $1, $1)"#,
+    )
+    .bind(now - Duration::minutes(28))
+    .execute(&pool)
+    .await?;
+    changed(
+        &pool,
+        "migrations-ran",
+        now - Duration::minutes(25),
+        "18.4.0",
+        json!({ "migrations": ["AddUpgradeReports1809273000000", "AddColumn1809273010000"], "migrationCount": 2 }),
+    )
+    .await?;
+    let version_change = changed(
+        &pool,
+        "version-changed",
+        now - Duration::minutes(20),
+        "18.4.0",
+        json!({ "fromVersion": "18.3.0" }),
+    )
+    .await?;
+
+    let written =
+        ou_workers::executors::upgrade_reports::record_upgrade_reports(&deps, now).await?;
+    assert_eq!(written, 1);
+    let (status, message, metadata): (String, String, Value) = sqlx::query_as(
+        r#"SELECT "status", "message", "metadata" FROM "InstanceHealthLog" WHERE "eventType" = 'Upgrade'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(status, "Partial");
+    let title = |id: &str| finding(id, FIX, InstallKind::DockerCompose).build().title;
+    assert_eq!(
+        message,
+        format!(
+            "OneUptime upgraded from 18.3.0 to 18.4.0. It took 8 minutes, from the start of its migrations to 18.4.0 starting. It applied 2 schema migrations. New in OneUptime Health since the upgrade: {}. Cleared since the upgrade: {}.",
+            title("background-jobs-failing"),
+            title("self-heartbeat-not-taken"),
+        )
+    );
+    assert_eq!(
+        metadata["versionChangeId"],
+        json!(version_change.to_string())
+    );
+    assert_eq!(metadata["fromVersion"], "18.3.0");
+    assert_eq!(metadata["startedBy"], "migrations");
+    assert_eq!(metadata["migrationCount"], 2);
+    assert_eq!(
+        metadata["findingsAppeared"][0]["key"],
+        "background-jobs-failing"
+    );
+    let emails = mailbox.sent.lock().clone();
+    assert_eq!(emails.len(), 1, "{emails:?}");
+    assert_eq!(emails[0].to, "admin@example.com");
+    assert_eq!(
+        emails[0].subject,
+        "OneUptime upgraded from 18.3.0 to 18.4.0"
+    );
+    assert!(
+        emails[0]
+            .html
+            .contains("https://status.example.com/admin/health/instance-logs"),
+        "{}",
+        emails[0].html
+    );
+
+    // Reported once.
+    assert_eq!(
+        ou_workers::executors::upgrade_reports::record_upgrade_reports(&deps, now).await?,
+        0
+    );
+    // A version change that has not run for 15 minutes yet waits.
+    changed(
+        &pool,
+        "version-changed",
+        now - Duration::minutes(10),
+        "18.5.0",
+        json!({ "fromVersion": "18.4.0" }),
+    )
+    .await?;
+    assert_eq!(
+        ou_workers::executors::upgrade_reports::record_upgrade_reports(&deps, now).await?,
+        0
+    );
+    Ok(())
+}
