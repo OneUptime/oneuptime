@@ -89,7 +89,7 @@ async fn fetch(
         max_duration: None,
         poll_interval_in_minutes: 15,
     };
-    Ok(connector(Provider::AwsSecurityHub, api.clone())?
+    Ok(connector(Provider::AwsSecurityHub, api.clone())
         .fetch_events(&usual(), window, &options)
         .await?)
 }
@@ -99,7 +99,7 @@ async fn test(api: &Arc<FakeApi>, settings: &ConnectorSettings) -> Outcome<TestR
         request_timeout: StdDuration::from_secs(30),
         skip_availability: false,
     };
-    Ok(connector(Provider::AwsSecurityHub, api.clone())?
+    Ok(connector(Provider::AwsSecurityHub, api.clone())
         .test_connection(settings, &options)
         .await)
 }
@@ -404,7 +404,7 @@ async fn no_error_holds_the_secret_or_the_session_token() -> Outcome {
 #[tokio::test]
 async fn settings_that_cannot_work_are_refused_by_the_name_the_form_gives_them() -> Outcome {
     let api = endpoint(Vec::new());
-    let hub = connector(Provider::AwsSecurityHub, api.clone())?;
+    let hub = connector(Provider::AwsSecurityHub, api.clone());
     let key = json!({ "secretAccessKey": SECRET });
     for (given, says) in [
         (
