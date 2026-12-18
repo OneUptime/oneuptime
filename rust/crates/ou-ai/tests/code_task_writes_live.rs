@@ -1565,7 +1565,10 @@ async fn a_regressed_fix_is_reverted_by_a_task_its_runner_takes_and_only_once() 
     let (status, body) = h.post(path, &h.viewer, asked.clone()).await?;
     assert_eq!(
         (status, body["error"].clone()),
-        refusal(StatusCode::FORBIDDEN, CODE_TASK_ASK_REFUSED_MESSAGE)
+        refusal(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            CODE_TASK_ASK_REFUSED_MESSAGE
+        )
     );
     assert_eq!(h.count_runs().await?, runs_before);
 
