@@ -13,6 +13,8 @@ mod argv_guard;
 pub mod js_json;
 pub mod kubectl_policy;
 pub mod kubectl_write_scope;
+mod unattended;
 
 pub use argv_guard::{KubectlArgvGuard, KUBECTL_DENIED_LONG_FLAGS};
 pub use kubectl_policy::{KubectlCommandTier, KubectlPolicyResult};
+pub use unattended::{evaluate_command, named_object, refusal_unattended, tokenize, NamedObject};
