@@ -756,15 +756,25 @@ async fn twelve_step_auth_refusal_order_and_policies() -> TestResult {
             rate_bytes_per_sec: Some(100),
         },
     );
-    assert!(
-        authorize_budget_after_body(&auth_srv, BudgetSignal::Logs, 80, &budget)
-            .await
-            .is_ok()
-    );
-    let err = authorize_budget_after_body(&auth_srv, BudgetSignal::Logs, 50, &budget)
-        .await
-        .err()
-        .ok_or("expected project total rate limit")?;
+    assert!(authorize_budget_after_body(
+        &auth_srv,
+        TelemetryIngestSurface::OtelLogs,
+        BudgetSignal::Logs,
+        80,
+        &budget
+    )
+    .await
+    .is_ok());
+    let err = authorize_budget_after_body(
+        &auth_srv,
+        TelemetryIngestSurface::OtelLogs,
+        BudgetSignal::Logs,
+        50,
+        &budget,
+    )
+    .await
+    .err()
+    .ok_or("expected project total rate limit")?;
     assert_eq!(err.status, StatusCode::TOO_MANY_REQUESTS);
     assert!(err.retry_after_seconds.is_some());
     let br = err
@@ -784,10 +794,16 @@ async fn twelve_step_auth_refusal_order_and_policies() -> TestResult {
             rate_bytes_per_sec: None,
         },
     );
-    let err = authorize_budget_after_body(&auth_srv, BudgetSignal::Logs, 250, &budget2)
-        .await
-        .err()
-        .ok_or("expected project signal daily cap")?;
+    let err = authorize_budget_after_body(
+        &auth_srv,
+        TelemetryIngestSurface::OtelLogs,
+        BudgetSignal::Logs,
+        250,
+        &budget2,
+    )
+    .await
+    .err()
+    .ok_or("expected project signal daily cap")?;
     assert_eq!(err.status, StatusCode::FORBIDDEN);
     assert_eq!(err.retry_after_seconds, None);
     let br = err
@@ -807,10 +823,16 @@ async fn twelve_step_auth_refusal_order_and_policies() -> TestResult {
             rate_bytes_per_sec: Some(100),
         },
     );
-    let err = authorize_budget_after_body(&auth_srv, BudgetSignal::Logs, 150, &budget3)
-        .await
-        .err()
-        .ok_or("expected key signal rate cap")?;
+    let err = authorize_budget_after_body(
+        &auth_srv,
+        TelemetryIngestSurface::OtelLogs,
+        BudgetSignal::Logs,
+        150,
+        &budget3,
+    )
+    .await
+    .err()
+    .ok_or("expected key signal rate cap")?;
     assert_eq!(err.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(
         err.budget_refusal.as_ref().map(|b| b.scope),
@@ -818,11 +840,15 @@ async fn twelve_step_auth_refusal_order_and_policies() -> TestResult {
     );
 
     // Zero bytes passes through
-    assert!(
-        authorize_budget_after_body(&auth_srv, BudgetSignal::Logs, 0, &budget2)
-            .await
-            .is_ok()
-    );
+    assert!(authorize_budget_after_body(
+        &auth_srv,
+        TelemetryIngestSurface::OtelLogs,
+        BudgetSignal::Logs,
+        0,
+        &budget2
+    )
+    .await
+    .is_ok());
 
     Ok(())
 }
@@ -843,10 +869,16 @@ async fn refusal_response_formatting_otlp_protobuf_json_and_non_otlp() -> TestRe
         resolved_client_origin: None,
         counted: ou_telemetry::auth::BatchCount::default(),
     };
-    let refusal = authorize_budget_after_body(&auth, BudgetSignal::Traces, 50, &budget)
-        .await
-        .err()
-        .ok_or("expected refusal")?;
+    let refusal = authorize_budget_after_body(
+        &auth,
+        TelemetryIngestSurface::OtelTraces,
+        BudgetSignal::Traces,
+        50,
+        &budget,
+    )
+    .await
+    .err()
+    .ok_or("expected refusal")?;
 
     // 1. OTLP Protobuf -> google.rpc.Status { code: 8, message }
     let pb_headers = hmap(&[("content-type", "application/x-protobuf")])?;
@@ -905,10 +937,16 @@ async fn refusal_response_formatting_otlp_protobuf_json_and_non_otlp() -> TestRe
             rate_bytes_per_sec: None,
         },
     );
-    let day_refusal = authorize_budget_after_body(&auth, BudgetSignal::Logs, 10, &budget_day)
-        .await
-        .err()
-        .ok_or("expected daily refusal")?;
+    let day_refusal = authorize_budget_after_body(
+        &auth,
+        TelemetryIngestSurface::OtelLogs,
+        BudgetSignal::Logs,
+        10,
+        &budget_day,
+    )
+    .await
+    .err()
+    .ok_or("expected daily refusal")?;
     let day_resp =
         format_refusal_response(&day_refusal, TelemetryIngestSurface::Fluent, &json_headers);
     assert_eq!(day_resp.status, StatusCode::FORBIDDEN);
@@ -1223,10 +1261,16 @@ async fn auth_edge_cases_mobile_session_replay_resource_ai_and_budget_caps() -> 
             rate_bytes_per_sec: None,
         },
     );
-    let err = authorize_budget_after_body(&auth, BudgetSignal::Metrics, 150, &budget)
-        .await
-        .err()
-        .ok_or("expected project total daily cap")?;
+    let err = authorize_budget_after_body(
+        &auth,
+        TelemetryIngestSurface::OtelMetrics,
+        BudgetSignal::Metrics,
+        150,
+        &budget,
+    )
+    .await
+    .err()
+    .ok_or("expected project total daily cap")?;
     assert_eq!(err.status, StatusCode::FORBIDDEN);
     assert_eq!(
         err.budget_refusal.as_ref().map(|b| (b.scope, b.kind)),
@@ -1245,10 +1289,16 @@ async fn auth_edge_cases_mobile_session_replay_resource_ai_and_budget_caps() -> 
             rate_bytes_per_sec: Some(50),
         },
     );
-    let err = authorize_budget_after_body(&auth, BudgetSignal::Profiles, 80, &budget_sr)
-        .await
-        .err()
-        .ok_or("expected project signal rate cap")?;
+    let err = authorize_budget_after_body(
+        &auth,
+        TelemetryIngestSurface::OtelProfiles,
+        BudgetSignal::Profiles,
+        80,
+        &budget_sr,
+    )
+    .await
+    .err()
+    .ok_or("expected project signal rate cap")?;
     assert_eq!(err.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(
         err.budget_refusal.as_ref().map(|b| (b.scope, b.kind)),
@@ -1264,10 +1314,16 @@ async fn auth_edge_cases_mobile_session_replay_resource_ai_and_budget_caps() -> 
             rate_bytes_per_sec: None,
         },
     );
-    let err = authorize_budget_after_body(&auth, BudgetSignal::SecurityEvents, 60, &budget_kd)
-        .await
-        .err()
-        .ok_or("expected key signal daily cap")?;
+    let err = authorize_budget_after_body(
+        &auth,
+        TelemetryIngestSurface::SecurityEvents,
+        BudgetSignal::SecurityEvents,
+        60,
+        &budget_kd,
+    )
+    .await
+    .err()
+    .ok_or("expected key signal daily cap")?;
     assert_eq!(err.status, StatusCode::FORBIDDEN);
     assert_eq!(
         err.budget_refusal.as_ref().map(|b| (b.scope, b.kind)),

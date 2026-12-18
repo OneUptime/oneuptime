@@ -335,18 +335,18 @@ På Kubernetes vises en innstilling som er satt ulikt for ulike deler av OneUpti
 | `DATABASE_MAX_QUEUE_JOB_CONNECTIONS` | How many of its PostgreSQL connections a server's queue jobs hold at once, never more than DATABASE_MAX_OPEN_CONNECTIONS. Unset, what a fifth of the pool for requests and the probes' shares leave: 28 of 50. On a server that takes no ingress traffic (RECEIVES_INGRESS_TRAFFIC=false), the whole pool. | a whole number, 1 or more |  |  | npm start / helm upgrade |
 | `DATABASE_MIGRATION_BACKUP_TIMEOUT_MINUTES` | How long the migrations of an upgrade wait for the backup taken before them, in minutes, with the Enterprise Edition's backups set up. | a whole number, 1 or more | `60` | `migrate.preUpgradeBackup.timeoutMinutes` | npm start / helm upgrade |
 | `DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS` | How long a schema migration that ran out of DATABASE_MIGRATION_LOCK_TIMEOUT_MS keeps being tried again before the migrations fail; 0 never tries again. | a whole number of milliseconds, 0 or more | `600000` |  | npm start / helm upgrade |
-| `DATABASE_MIGRATION_LOCK_TIMEOUT_MS` | How long a statement of a schema migration waits for a lock before the migration rolls back and is tried again. Unset or 0, as long as it takes. | a whole number of milliseconds, 0 or more |  |  | npm start / helm upgrade |
+| `DATABASE_MIGRATION_LOCK_TIMEOUT_MS` | How long a statement of a schema migration waits for a lock before the migration rolls back and is tried again; 0 waits as long as it takes. Keep it below DATABASE_LOCK_TIMEOUT_MS, so the server's queries queued behind a migration are delayed, not failed. | a whole number of milliseconds, 0 or more | `2000` |  | npm start / helm upgrade |
 | `DATABASE_MIGRATION_WAIT_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more | `900000` |  | npm start / helm upgrade |
-| `DATABASE_READ_REPLICA_HOST` |  | text |  |  | npm start / helm upgrade |
-| `DATABASE_READ_REPLICA_PASSWORD` |  | a secret |  |  | npm start / helm upgrade |
-| `DATABASE_READ_REPLICA_PORT` |  | text |  |  | npm start / helm upgrade |
-| `DATABASE_READ_REPLICA_USERNAME` |  | a secret |  |  | npm start / helm upgrade |
+| `DATABASE_READ_REPLICA_HOST` | A read replica of DATABASE_HOST the API reads from: counts, and the pages and records of timelines, feeds and logs, while the replica is at most a second behind and no write of the last 5 seconds could be missed. Writes, and every other read, go to DATABASE_HOST. Unset, everything goes to DATABASE_HOST. With CloudNativePG running more than one instance, the chart sets it. | text |  | `externalPostgres.readReplica.host` | npm start / helm upgrade |
+| `DATABASE_READ_REPLICA_PASSWORD` | The password of the user the reads go to DATABASE_READ_REPLICA_HOST as; unset, DATABASE_PASSWORD. | a secret |  |  | npm start / helm upgrade |
+| `DATABASE_READ_REPLICA_PORT` | The port of DATABASE_READ_REPLICA_HOST; unset, DATABASE_PORT. | a whole number |  | `externalPostgres.readReplica.port` | npm start / helm upgrade |
+| `DATABASE_READ_REPLICA_USERNAME` | The user the reads go to DATABASE_READ_REPLICA_HOST as; unset, DATABASE_USERNAME. | a secret |  |  | npm start / helm upgrade |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` |  | text |  |  | npm start / helm upgrade |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | The databases telemetry and container discovery may add to a project on their own; databases added by hand and archived ones do not count. 0 adds none. | a whole number, 0 or more | `500` |  | npm start / helm upgrade |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` |  | text |  |  | npm start / helm upgrade |
 | `DATABASE_SERVER_MIN_CALLS` |  | text |  |  | npm start / helm upgrade |
 | `DATABASE_SLOW_QUERY_LOG_THRESHOLD_MS` | A statement of the server slower than this is logged as a warning; 0 logs none. | a whole number of milliseconds, 0 or more | `1000` |  | npm start / helm upgrade |
-| `DATABASE_STATEMENT_TIMEOUT_MS` | How long one statement of the server may run before PostgreSQL cancels it (statement_timeout). Unset or 0, no limit. | a whole number of milliseconds, 0 or more |  |  | npm start / helm upgrade |
+| `DATABASE_STATEMENT_TIMEOUT_MS` | How long one statement of the server may run before PostgreSQL cancels it (statement_timeout); 0 runs it as long as it takes. Migrations and backups run on connections of their own, without it. | a whole number of milliseconds, 0 or more | `30000` |  | npm start / helm upgrade |
 | `REDIS_COMMAND_TIMEOUT_MS` |  | a whole number of milliseconds, 0 or more |  |  | npm start / helm upgrade |
 | `REDIS_CONNECT_TIMEOUT_MS` |  | a whole number of milliseconds, 1 or more |  |  | npm start / helm upgrade |
 | `REDIS_DB` |  | text |  |  | npm start / helm upgrade |
@@ -525,6 +525,8 @@ På Kubernetes vises en innstilling som er satt ulikt for ulike deler av OneUpti
 | `PUBLIC_DASHBOARD_RATE_LIMIT_PER_DASHBOARD_PER_WINDOW` |  | a whole number, 1 or more | `600` |  | npm start / helm upgrade |
 | `PUBLIC_DASHBOARD_RATE_LIMIT_PER_IP_PER_WINDOW` |  | a whole number, 1 or more | `1800` |  | npm start / helm upgrade |
 | `PUBLIC_DASHBOARD_RATE_LIMIT_WINDOW_SECONDS` |  | a whole number of seconds, 1 or more | `60` |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | The invitations to private status pages, dashboards and forms every project together may send one address in PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS (an hour). Past it, an invitation is answered that it cannot be sent now. | a whole number, 1 or more | `50` |  | npm start / helm upgrade |
+| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | The invitations to its private status pages, dashboards and forms one project may send one address in PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS (an hour). | a whole number, 1 or more | `10` |  | npm start / helm upgrade |
 | `PUBLIC_MESSAGE_RATE_LIMIT_MAGIC_LINKS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
 | `PUBLIC_MESSAGE_RATE_LIMIT_MAGIC_LINKS_PER_IP` |  | text |  |  | npm start / helm upgrade |
 | `PUBLIC_MESSAGE_RATE_LIMIT_PASSWORD_RESETS_PER_CONTACT` |  | text |  |  | npm start / helm upgrade |
@@ -1104,7 +1106,7 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `CLICKHOUSE_COMPRESSION_RESPONSE` | OneUptime does not ask ClickHouse to compress its answers, so there is nothing to turn off. |  | 18.7.0 |
 | `CLICKHOUSE_INSERT_JSON_COMPACT` | OneUptime sends rows to ClickHouse as JSONEachRow, the format this setting switched back to, so there is nothing to switch. |  | 18.7.0 |
 | `CRITICAL_WORKER_NODE_MAX_HEAP_MB` | OneUptime's services run no Node.js any more, so there is no heap to size. | `criticalWorker.nodeMaxHeapMb` | 18.7.0 |
-| `DATABASE_QUERY_TIMEOUT_MS` | OneUptime does not cut off a long query on its side yet: a query runs until it ends or PostgreSQL's own time limits end it (#14725). |  | 18.7.0 |
+| `DATABASE_QUERY_TIMEOUT_MS` | OneUptime does not cut off a long query on its side: PostgreSQL's statement_timeout ends it (DATABASE_STATEMENT_TIMEOUT_MS, 30 s by default), or the one set on the database role behind a pooler (#15434). |  | 18.7.0 |
 | `DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS` | A job waits for a PostgreSQL connection as long as a request does: DATABASE_CONNECTION_TIMEOUT_MS sets both. |  | 18.7.0 |
 | `DISABLE_TELEMETRY_FOR_TEST_SERVER` | The test server sends no telemetry of its own, so there is nothing to turn off. | `testServer.disableTelemetryCollection` | 18.7.0 |
 | `ENABLE_PROFILING_FOR_TEST_SERVER` | The test server has no profiler, so there is nothing to turn on. | `testServer.enableProfiling` | 18.7.0 |
@@ -1140,8 +1142,6 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP` | OneUptime limits the requests to the license page per license key and per IP address, and does not count the links it emails yet (#14689). |  | 18.7.0 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_CONTACT` | OneUptime lets at most 20 people follow a form request, and does not count the invites a follow-up emails to one address or from one IP address yet (#14689). |  | 18.7.0 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_IP` | OneUptime lets at most 20 people follow a form request, and does not count the invites a follow-up emails to one address or from one IP address yet (#14689). |  | 18.7.0 |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | OneUptime does not limit the invitation emails one address receives yet (#14689). |  | 18.7.0 |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | OneUptime does not limit the invitation emails one address receives yet (#14689). |  | 18.7.0 |
 | `PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP` | OneUptime limits the text messages status page sign-ups and management links send with the limits of the sign-ups and management links, and has no separate limit for text messages yet (#14689). |  | 18.7.0 |
 | `PUBSUB_BATCH_MAX_PENDING_MIB` | OneUptime writes each Pub/Sub push to its telemetry writer as it arrives, and answers 503 when the writer is full, so no pushes wait in a batch. |  | 18.7.0 |
 | `RECORDING_RULE_CONCURRENCY` | OneUptime computes recording rules one at a time, and does not compute several at once yet (#14693). |  | 18.7.0 |

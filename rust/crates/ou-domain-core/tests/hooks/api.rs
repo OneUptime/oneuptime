@@ -1,6 +1,7 @@
 //! The generic CRUD API over a fresh database with Node's schema, as the server mounts it, with
 //! the model hooks a test registers: one project, its owner, and requests in the owner's
-//! session as the Dashboard sends them, or in a master admin's.
+//! session as the Dashboard sends them, in a master admin's, or with an API key of the
+//! project's.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -35,7 +36,14 @@ pub struct Api {
     pub project: Uuid,
     owner_jwt: String,
     master_admin_jwt: String,
+    resolver: Arc<InMemoryAuthResolver>,
     _db: TestPgDatabase,
+}
+
+/// Who makes a request: someone signed in, or an API key.
+enum Caller<'a> {
+    Session(&'a str),
+    ApiKey(Uuid),
 }
 
 /// What the server tells probes of the work waiting for them, in a cache of the test's own.
@@ -188,7 +196,7 @@ impl Api {
         register(&mut hooks)?;
         let app = BaseApiRouter::build(BaseApiConfig {
             executor: Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            auth_resolver: resolver,
+            auth_resolver: resolver.clone(),
             service_config: PgServiceConfig {
                 hooks,
                 ..PgServiceConfig::default()
@@ -203,8 +211,30 @@ impl Api {
             project,
             owner_jwt,
             master_admin_jwt,
+            resolver,
             _db: db,
         }))
+    }
+
+    /// A new API key of the project's, holding `permissions` in it, as the project's API keys
+    /// page makes one.
+    pub fn api_key(&self, permissions: &[&str]) -> Uuid {
+        let key = Uuid::new_v4();
+        self.resolver.add_project_api_key(
+            key,
+            self.project.to_string(),
+            Uuid::new_v4().to_string(),
+            "Deploy pipeline",
+            UserTenantAccessPermission {
+                is_sso_sign_in_awaited: false,
+                permissions: permissions
+                    .iter()
+                    .map(|permission| UserPermission::allow(*permission))
+                    .collect(),
+            },
+            false,
+        );
+        key
     }
 
     /// The project owner's request, and the API's answer: its status and body.
@@ -214,13 +244,14 @@ impl Api {
         uri: &str,
         body: Option<Value>,
     ) -> Res<(StatusCode, Value)> {
-        self.ask_in(&self.owner_jwt, method, uri, body).await
+        self.ask_in(Caller::Session(&self.owner_jwt), method, uri, body)
+            .await
     }
 
-    /// A request in the session `jwt` signs, and the API's answer: its status and body.
+    /// A request `caller` makes, and the API's answer: its status and body.
     async fn ask_in(
         &self,
-        jwt: &str,
+        caller: Caller<'_>,
         method: Method,
         uri: &str,
         body: Option<Value>,
@@ -228,8 +259,11 @@ impl Api {
         let mut builder = Request::builder()
             .method(method)
             .uri(uri)
-            .header("cookie", format!("user-token={jwt}"))
             .header(HEADER_PROJECT_ID, self.project.to_string());
+        builder = match caller {
+            Caller::Session(jwt) => builder.header("cookie", format!("user-token={jwt}")),
+            Caller::ApiKey(key) => builder.header("apikey", key.to_string()),
+        };
         let body = match body {
             Some(body) => {
                 builder = builder.header("content-type", "application/json");
@@ -276,7 +310,24 @@ impl Api {
         data: Value,
     ) -> Res<(StatusCode, Value)> {
         self.ask_in(
-            &self.master_admin_jwt,
+            Caller::Session(&self.master_admin_jwt),
+            Method::PUT,
+            &format!("/api/{path}/{id}"),
+            Some(serde_json::json!({ "data": data })),
+        )
+        .await
+    }
+
+    /// `PUT /api/<path>/<id>` with `{ "data": data }`, made with the API key `key`.
+    pub async fn update_with_api_key(
+        &self,
+        key: Uuid,
+        path: &str,
+        id: &str,
+        data: Value,
+    ) -> Res<(StatusCode, Value)> {
+        self.ask_in(
+            Caller::ApiKey(key),
             Method::PUT,
             &format!("/api/{path}/{id}"),
             Some(serde_json::json!({ "data": data })),

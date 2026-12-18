@@ -108,12 +108,38 @@ impl std::fmt::Debug for BaseApiConfig {
     }
 }
 
+/// Why a create route refuses a create before it makes it (what a [`CreateGate`] answers):
+/// the error the route answers with, as it answers its others, and the `Retry-After` a limit
+/// tells the caller to wait.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateRefusal {
+    /// What the request is told.
+    pub error: DbError,
+    /// How many seconds to wait before asking again, when a limit refused it.
+    pub retry_after_seconds: Option<u64>,
+}
+
+/// What a create route asks before it creates, once it knows who asks (Node's
+/// `BaseAPI.onBeforeCreate`): a refusal is the route's answer, and nothing is created.
+#[async_trait]
+pub trait CreateGate: Send + Sync {
+    /// Whether the caller `props` names may go on to create a `table` record, in the request
+    /// that came with `headers`.
+    async fn before_create(
+        &self,
+        table: &'static PgTableDescriptor,
+        props: &InteractionProps,
+        headers: &HeaderMap,
+    ) -> Result<(), CreateRefusal>;
+}
+
 /// Shared runtime state held by every mounted `BaseApiRouter` handler.
 #[derive(Clone)]
 pub struct BaseApiState {
     service: Arc<PgService>,
     auth_resolver: Arc<dyn AuthResolver>,
     markdown_resolver: Arc<dyn MarkdownFilesResolver>,
+    create_gate: Option<Arc<dyn CreateGate>>,
 }
 
 impl std::fmt::Debug for BaseApiState {
@@ -164,6 +190,18 @@ impl BaseApiRouter {
 
     /// Builds the Axum `Router` and returns exact mounted route statistics.
     pub fn build_with_summary(config: BaseApiConfig) -> (Router, MountedRouteSummary) {
+        Self::build_gated(config, None)
+    }
+
+    /// [`Self::build`], with `gate` asked before each create the routes make.
+    pub fn build_with_create_gate(config: BaseApiConfig, gate: Arc<dyn CreateGate>) -> Router {
+        Self::build_gated(config, Some(gate)).0
+    }
+
+    fn build_gated(
+        config: BaseApiConfig,
+        create_gate: Option<Arc<dyn CreateGate>>,
+    ) -> (Router, MountedRouteSummary) {
         let mut pg_service = PgService::new(config.executor, config.service_config);
         for (table_name, hooks) in config.hooks {
             pg_service.register_hooks(table_name, hooks);
@@ -174,6 +212,7 @@ impl BaseApiRouter {
             markdown_resolver: config
                 .markdown_files_resolver
                 .unwrap_or_else(|| Arc::new(NoopMarkdownFilesResolver)),
+            create_gate,
         };
 
         let prefix = config.mount_prefix.trim_end_matches('/').to_string();
@@ -814,10 +853,22 @@ async fn handle_create(
         Ok(b) => b,
         Err(e) => return error_response(&e, req_id.as_deref()),
     };
+    let gate_headers = state.create_gate.as_ref().map(|_| headers.clone());
     let props = match auth_for(state, headers, qp, Some(body.clone())).await {
         Ok(p) => p,
         Err(e) => return refusal_response(&e, req_id.as_deref()),
     };
+    if let (Some(gate), Some(headers)) = (state.create_gate.as_ref(), gate_headers.as_ref()) {
+        if let Err(refusal) = gate.before_create(table, &props, headers).await {
+            let mut answer = error_response(&refusal.error, req_id.as_deref());
+            if let Some(seconds) = refusal.retry_after_seconds {
+                answer
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from(seconds.max(1)));
+            }
+            return answer;
+        }
+    }
 
     let mut data = match body.get("data").and_then(Value::as_object) {
         Some(obj) => obj.clone(),
@@ -2734,6 +2785,7 @@ mod tests {
             service: Arc::new(PgService::new(exec.clone(), PgServiceConfig::default())),
             auth_resolver: auth.clone(),
             markdown_resolver: Arc::new(NoopMarkdownFilesResolver),
+            create_gate: None,
         };
         assert!(format!("{debug_state:?}").contains("BaseApiState"));
         let resp_503 = error_response(

@@ -18,15 +18,37 @@ use chrono::Utc;
 use ou_db_pg::{DbError, EditionWriteGate};
 use serde_json::{Map, Value};
 
-use crate::licensing::{EnterpriseLicenseFeatures, EnterpriseLicenseStatus, EnterpriseLicensing};
+use crate::licensing::{
+    EnterpriseLicenseFeatures, EnterpriseLicenseSnapshot, EnterpriseLicenseStatus,
+    EnterpriseLicensing,
+};
 
-/// Node's Community Edition refusal message (`EnterpriseEdition.ts`).
-pub const COMMUNITY_EDITION_MESSAGE: &str =
-    "This is a OneUptime Enterprise Edition feature and is not available in the Community Edition.";
+/// Node's Community Edition refusal message (`EnterpriseEdition.ts`), and
+/// its lapsed or unlicensed Enterprise refusal message, as every Enterprise
+/// refusal says them.
+pub use ou_db_pg::enterprise_features::{COMMUNITY_EDITION_MESSAGE, LICENSE_REQUIRED_MESSAGE};
 
-/// Node's lapsed/unlicensed Enterprise refusal message (`EnterpriseEdition.ts`).
-pub const LICENSE_REQUIRED_MESSAGE: &str =
-    "This OneUptime Enterprise feature needs a valid Enterprise license that includes it.";
+/// Whether the license `snapshot` lets `feature` be used (the license half of
+/// Node's `EnterpriseEdition.isFeatureAvailable`): failing closed, so a
+/// license not loaded yet, missing, expired, invalid, past its grace period
+/// or leaving the feature out does not.
+pub fn license_entitles(snapshot: Option<&EnterpriseLicenseSnapshot>, feature: &str) -> bool {
+    let Some(snapshot) = snapshot else {
+        return false;
+    };
+    if !snapshot.is_usable()
+        || (snapshot.status == EnterpriseLicenseStatus::Grace
+            && snapshot.grace_ends_at.is_some_and(|end| Utc::now() >= end))
+    {
+        return false;
+    }
+    match &snapshot.features {
+        EnterpriseLicenseFeatures::All => true,
+        EnterpriseLicenseFeatures::Listed(list) => {
+            feature != "*" && list.iter().any(|f| f == "*" || f == feature)
+        }
+    }
+}
 
 /// Tables whose telemetry retention columns are Enterprise-gated
 /// (`TELEMETRY_RETENTION_RESOURCE_TABLE_NAMES` in `EnterpriseEdition.ts`).
@@ -192,30 +214,11 @@ impl AppEditionWriteGate {
                 COMMUNITY_EDITION_MESSAGE.to_string(),
             ));
         }
-        let Some(snapshot) = self
+        let snapshot = self
             .licensing
             .get()
-            .and_then(|provider| provider.cached_snapshot())
-        else {
-            return Err(DbError::PaymentRequired(
-                LICENSE_REQUIRED_MESSAGE.to_string(),
-            ));
-        };
-        if !snapshot.is_usable()
-            || (snapshot.status == EnterpriseLicenseStatus::Grace
-                && snapshot.grace_ends_at.is_some_and(|end| Utc::now() >= end))
-        {
-            return Err(DbError::PaymentRequired(
-                LICENSE_REQUIRED_MESSAGE.to_string(),
-            ));
-        }
-        let covered = match &snapshot.features {
-            EnterpriseLicenseFeatures::All => true,
-            EnterpriseLicenseFeatures::Listed(list) => {
-                feature != "*" && list.iter().any(|f| f == "*" || f == feature)
-            }
-        };
-        if !covered {
+            .and_then(|provider| provider.cached_snapshot());
+        if !license_entitles(snapshot.as_ref(), feature) {
             return Err(DbError::PaymentRequired(
                 LICENSE_REQUIRED_MESSAGE.to_string(),
             ));
@@ -249,10 +252,7 @@ impl EditionWriteGate for AppEditionWriteGate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::licensing::{
-        EnterpriseLicenseSnapshot, EnterpriseLicenseStatus, EnterpriseLicenseVerification,
-        SeatUsage,
-    };
+    use crate::licensing::{EnterpriseLicenseVerification, SeatUsage};
     use async_trait::async_trait;
     use serde_json::json;
 

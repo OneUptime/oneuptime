@@ -336,7 +336,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 कोई मेट्रिक तब दिखता है जब OneUptime उसे पहली बार दर्ज करता है: प्रोब का मेट्रिक सिर्फ़ प्रोब में, और जॉब का मेट्रिक तब जब कोई जॉब चलता है।
 
-This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, workflows, runbooks, the runner and AI, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
 
 ### HTTP अनुरोध
 
@@ -354,7 +354,7 @@ This release records the tables of HTTP requests, background jobs and queues, sc
 
 ### बैकग्राउंड जॉब और क्यू
 
-वे जॉब जिन्हें OneUptime PostgreSQL में क्यू में डालता है और बैकग्राउंड में चलाता है: टेलीमेट्री इंजेशन, सूचनाएँ, ऑन-कॉल पेजिंग, मॉनिटर के नतीजे और बाकी। `messaging.destination.name` क्यू है, और `messaging.operation.name` जॉब। This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
+वे जॉब जिन्हें OneUptime PostgreSQL में क्यू में डालता है और बैकग्राउंड में चलाता है: टेलीमेट्री इंजेशन, सूचनाएँ, ऑन-कॉल पेजिंग, मॉनिटर के नतीजे और बाकी। `messaging.destination.name` क्यू है, और `messaging.operation.name` जॉब।
 
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |
@@ -448,7 +448,7 @@ This release records the answers to the status checks and the lines OneUptime lo
 
 ### टेलीमेट्री इंजेशन
 
-वे लॉग, मेट्रिक्स, ट्रेस और बाकी जो OneUptime अपने प्रोजेक्ट के लिए लेता है। `telemetry.signal` उसका प्रकार है, जैसे `logs` या `traces`, और `telemetry.surface` यह कि वह कैसे आया: OTLP, कोई संगत एंडपॉइंट, कोई अपलोड। This release records the requests each route and protocol takes in, the MQTT clients connected, the records kept and dropped, the rows written to ClickHouse, the batches the write-ahead log hands on and the telemetry writer's work; decoded sizes are those of OTLP's own payloads, over HTTP and gRPC. It does not record yet `telemetry.ingest.rejected.count`, `oneuptime.telemetry.fanin.buffered_rows`, `oneuptime.telemetry.fanin.pending_bytes`, `oneuptime.telemetry.fanin.active_inserts`, `oneuptime.telemetry.fanin.capacity_waiters`, `oneuptime.security.address_vault.write.count` and `oneuptime.security.user_vault.write.count`. A Rust server decodes each payload while it answers its request and keeps none waiting in a queue, so it records none of `oneuptime.telemetry.body_store.operation.count`, `oneuptime.telemetry.body_store.operation.duration`, `oneuptime.telemetry.body_store.bytes`, `oneuptime.telemetry.decode_budget.wait.duration`, `oneuptime.telemetry.decode_budget.inflight_bytes` and `oneuptime.telemetry.decode_budget.waiting`.
+वे लॉग, मेट्रिक्स, ट्रेस और बाकी जो OneUptime अपने प्रोजेक्ट के लिए लेता है। `telemetry.signal` उसका प्रकार है, जैसे `logs` या `traces`, और `telemetry.surface` यह कि वह कैसे आया: OTLP, कोई संगत एंडपॉइंट, कोई अपलोड। This release records the requests each route and protocol takes in, the MQTT clients connected, the records kept and dropped, the rows written to ClickHouse, the batches the write-ahead log hands on and what it holds, and the telemetry writer's work; decoded sizes are those of OTLP's own payloads, over HTTP and gRPC. Of the requests and batches refused, it counts those refused for their key, a budget or the telemetry queue, those over OTLP's size and those answered while ingestion is switched off, and not yet those MQTT refuses or the batches ClickHouse refuses once they were taken in. The rows waiting to be written are those still in memory: once in the write-ahead log on disk, they are counted in the bytes waiting until ClickHouse has them. A Rust server decodes each payload while it answers its request and keeps none waiting in a queue, so it records none of `oneuptime.telemetry.body_store.operation.count`, `oneuptime.telemetry.body_store.operation.duration`, `oneuptime.telemetry.body_store.bytes`, `oneuptime.telemetry.decode_budget.wait.duration`, `oneuptime.telemetry.decode_budget.inflight_bytes` and `oneuptime.telemetry.decode_budget.waiting`. It refuses a write when its buffer is full rather than holding it, so it records no `oneuptime.telemetry.fanin.capacity_waiters`, and it keeps no address or user a scrub rule hid for Security Events, so it records neither `oneuptime.security.address_vault.write.count` nor `oneuptime.security.user_vault.write.count`.
 
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |
@@ -571,6 +571,8 @@ This release records the answers to the status checks and the lines OneUptime lo
 | `oneuptime.realtime.before_write.decision.skipped.count` | काउंटर | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type` | वे बदलाव जिनके लिए किसी के पढ़ने की अनुमति जाँचने की ज़रूरत नहीं पड़ी |
 
 ### वर्कफ़्लो, रनबुक, Runner और AI
+
+This release records the workflow runs and components, the runbook runs and steps, the calls to AI models and the tools OneUptime AI and its MCP server ran, and not yet the jobs a runner ran, which a runner records itself: `oneuptime.runner.job.count`, `oneuptime.runner.job.duration` and `oneuptime.runner.job.active`.
 
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |

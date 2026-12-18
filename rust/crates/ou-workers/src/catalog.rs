@@ -539,19 +539,22 @@ impl DomainJobExecutor for NoRustExecutor {
 /// its network jobs roll sites up, add a Meraki organization's devices, import and age out
 /// what discovery found and provision alert policies' monitors through the services' hooks,
 /// its network controller and device management connections' reads store what Meraki and the
-/// device management services list,
+/// device management services list, its OpenStack capacity job works out each reporting cloud's
+/// capacity snapshot and series (`ou_domain_core::infra_jobs::openstack_capacity`),
 /// `ou_domain_incidents`' reminders follow the reminder rules it matches, and its incidents'
 /// call transcripts are got from the providers, read by OneUptime AI and posted, and taken back
 /// with the sign-in they were read through (`ou_app::call_transcripts`),
 /// `ou_domain_platform` evaluates SLOs, polls the security products a project is connected
 /// to and closes a closed case's alerts in them, follows the pull requests linked to security
-/// cases on their code hosts, and, for Data Security, finds each project's data stores,
-/// evaluates them, samples their content, groups their issues and tells their owners
+/// cases on their code hosts, runs scheduled hunts as the people who set them, and, for Data
+/// Security, finds each project's data stores, evaluates them, samples their content, groups
+/// their issues and tells their owners
 /// (`ou_domain_platform::data_security::executor::JOBS`),
 /// `ou_domain_security` takes a security playbook run's steps on its case and queues again
 /// or fails the runs their queue or worker lost, `ou_telemetry_jobs` meters telemetry usage and
 /// publishes it as metrics, erases the session recordings people ask to have erased, publishes
-/// the session replay budgets and works out the values of the measurements projects define, and
+/// the session replay budgets, works out the values of the measurements projects define and
+/// merges back the exceptions a failed lookup split before #11027, and
 /// `ou_monitor` judges the monitors checked on a schedule rather than by a result (telemetry,
 /// Probe Status, and silent Server, Incoming Request and Incoming Email ones), and keeps how far
 /// behind each probe is. The
@@ -620,6 +623,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "NetworkDeviceDiscovery:SyncDiscoveredDeviceInventory",
     "NetworkSite:RecomputeDueRollups",
     "NetworkSite:RecomputeStaleRollups",
+    "OpenStack:RefreshCapacity",
     "Probe:UpdateBehind",
     "ProbeStatusMonitor:CheckProbeStatus",
     "Rum:ProcessSessionErasureRequests",
@@ -629,6 +633,8 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "SecurityCases:FollowLinkedPullRequests",
     "SecurityEvents:PollSecurityEventConnections",
     "SecurityEvents:RunSecurityEventConnection",
+    "SecurityHunts:RunScheduledHunts",
+    "SecurityHunts:SendNotification",
     "SecurityPlaybooks:RecoverRuns",
     "SecurityPlaybooks:RunPlaybook",
     "ServerMonitor:CheckOnlineStatus",
@@ -638,6 +644,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "StatusPageCerts:OrderSSL",
     "StatusPageCerts:RenewCerts",
     "StatusPageCerts:VerifyCnameWhoseCnameisNotVerified",
+    "TelemetryException:MergeBackExceptionsSplitByFailedLookups",
     "TelemetryIngestionBudget:PublishTelemetryIngestionBudgetMetrics",
     "TelemetryMonitor:MonitorTelemetryMonitor",
     "TelemetryUsage:MeterTelemetryUsage",

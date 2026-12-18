@@ -2060,7 +2060,11 @@ version = "18.8.0"
 dependencies = [
  "axum",
  "clap",
+ "futures",
+ "http",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "ou-app",
  "ou-cache",
  "ou-codegen",
@@ -2217,6 +2221,7 @@ dependencies = [
  "hex",
  "http",
  "http-body-util",
+ "ou-command-redaction",
  "ou-config",
  "ou-database-agent",
  "ou-db-ch",
@@ -2266,15 +2271,19 @@ dependencies = [
  "ou-code-host",
  "ou-config",
  "ou-crypto",
+ "ou-data-classifier",
  "ou-db-ch",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-i18n",
  "ou-jobs",
  "ou-kubectl-policy",
  "ou-log-redaction",
  "ou-markdown",
  "ou-model-hooks",
+ "ou-resource-policy",
  "ou-runbook",
+ "ou-runtime",
  "ou-schema-ir",
  "ou-security",
  "ou-security-connectors",
@@ -2623,6 +2632,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-command-redaction"
+version = "18.8.0"
+dependencies = [
+ "fancy-regex",
+ "ou-resource-policy",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ou-config"
 version = "18.8.0"
 dependencies = [
@@ -2796,6 +2815,7 @@ dependencies = [
  "ou-markdown",
  "ou-model-hooks",
  "ou-notifications",
+ "ou-openstack",
  "ou-schema-ir",
  "ou-security",
  "ou-telemetry",
@@ -2853,6 +2873,7 @@ dependencies = [
  "ou-model-hooks",
  "ou-monitor-text",
  "ou-notifications",
+ "ou-runtime",
  "ou-schema-ir",
  "ou-testkit",
  "ou-tz",
@@ -2901,6 +2922,7 @@ dependencies = [
  "ou-database-agent",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-domain-incidents",
  "ou-domain-platform",
  "ou-http-kit",
@@ -3236,6 +3258,7 @@ name = "ou-jobs"
 version = "18.8.0"
 dependencies = [
  "chrono",
+ "ou-runtime",
  "ou-testkit",
  "serde",
  "serde_json",
@@ -3306,6 +3329,8 @@ dependencies = [
  "ou-http-kit",
  "ou-model-hooks",
  "ou-monitor",
+ "ou-runbook",
+ "ou-runtime",
  "ou-sandbox",
  "ou-schema-ir",
  "ou-security",
@@ -3357,6 +3382,7 @@ dependencies = [
  "ou-http-kit",
  "ou-kubectl-policy",
  "ou-markdown",
+ "ou-runtime",
  "ou-sandbox",
  "ou-schema-ir",
  "ou-security",
@@ -3393,6 +3419,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-domain-core",
  "ou-http-kit",
  "ou-jobs",
@@ -3497,6 +3524,17 @@ dependencies = [
  "url",
  "uuid",
  "webpki-roots 0.26.11",
+]
+
+[[package]]
+name = "ou-openstack"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "flate2",
+ "ou-kubernetes",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3651,6 +3689,7 @@ dependencies = [
  "ou-base-api",
  "ou-cache",
  "ou-code-host",
+ "ou-command-redaction",
  "ou-config",
  "ou-crypto",
  "ou-database-agent",
@@ -3660,6 +3699,7 @@ dependencies = [
  "ou-kubectl-policy",
  "ou-markdown",
  "ou-model-hooks",
+ "ou-resource-policy",
  "ou-runtime",
  "ou-sandbox",
  "ou-security",
@@ -4048,6 +4088,7 @@ dependencies = [
  "ou-jobs",
  "ou-markdown",
  "ou-notifications",
+ "ou-runtime",
  "ou-sandbox",
  "ou-schema-ir",
  "ou-security",
@@ -4068,6 +4109,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "unicode-normalization",
  "url",
  "uuid",
 ]

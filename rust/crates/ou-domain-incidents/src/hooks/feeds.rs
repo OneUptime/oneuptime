@@ -16,6 +16,7 @@
 //!   `ScheduledMaintenanceFeed` items via `register_additional`).
 
 use super::records::add_owners;
+use super::state_on_update::SCHEDULED_MAINTENANCE_STATE;
 use super::{
     columns, find_rows, id_of, is_set, lifecycle, moved_together, object, project_of, refuse,
     IncidentsHookDeps,
@@ -43,7 +44,7 @@ use ou_model_hooks::alert_feed::ALERT_FEED;
 use ou_model_hooks::entry_words::owner_changed;
 use ou_model_hooks::feed::{
     create_feed_item, team_name, text_markdown, user_markdown, FeedItem, FeedTable, BLUE_500,
-    GRAY_500, ON_CALL_DUTY_POLICY_FEED, RED_500, SCHEDULED_MAINTENANCE_FEED,
+    GRAY_500, RED_500, SCHEDULED_MAINTENANCE_FEED,
 };
 use ou_model_hooks::incident_episode_feed::INCIDENT_EPISODE_FEED;
 use ou_model_hooks::incident_feed::{FeedApiKeyActor, INCIDENT_FEED};
@@ -53,6 +54,7 @@ use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
 use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use ou_model_hooks::state_changes::{in_background, StateChange};
 use ou_model_hooks::{card_facts, record_follow_up};
+use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
 use ou_workers::consumers::record_created_follow_up::{
     EPISODE_MEMBERS_ADDED_POST_JOB, RECORD_STATE_CHANGE_FOLLOW_UP_JOB,
 };
@@ -125,7 +127,7 @@ async fn enqueue_follow_up_job(pool: &PgPool, job_name: &str, data: Value, idemp
         "jobName": job_name,
         "data": data,
     });
-    if let Err(err) = sqlx::query(
+    let queued = sqlx::query(
         r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at")
            VALUES ($1, $2, 'queued', $3, NOW())
            ON CONFLICT DO NOTHING"#,
@@ -134,8 +136,12 @@ async fn enqueue_follow_up_job(pool: &PgPool, job_name: &str, data: Value, idemp
     .bind(payload)
     .bind(idempotency_key)
     .execute(pool)
-    .await
-    {
+    .await;
+    count_enqueue(
+        QueueName::RecordCreatedFollowUp.as_str(),
+        Enqueued::of_insert(&queued.as_ref().map(|done| done.rows_affected())),
+    );
+    if let Err(err) = queued {
         // Unit test DBs built solely from `baseline/schema.sql` may not have `ou_jobs`;
         // log loudly so production issues are always visible without aborting the record write.
         warn!(
@@ -228,10 +234,10 @@ pub(crate) async fn enqueue_episode_members_added_post(
 }
 
 // ============================================================================
-// Shared Feed Writers (Incident, Alert, Episodes, ScheduledMaintenance, OnCall)
+// Shared Feed Writers (Incident, Alert, Episodes, ScheduledMaintenance)
 // ============================================================================
 
-/// Which of the six feed-bearing record families a feed write targets.
+/// Which of the five feed-bearing record families a feed write targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FeedRecordKind {
     Incident,
@@ -239,7 +245,6 @@ pub(crate) enum FeedRecordKind {
     IncidentEpisode,
     AlertEpisode,
     ScheduledMaintenance,
-    OnCallDutyPolicy,
 }
 
 impl FeedRecordKind {
@@ -250,7 +255,6 @@ impl FeedRecordKind {
             Self::IncidentEpisode => INCIDENT_EPISODE_FEED,
             Self::AlertEpisode => ALERT_EPISODE_FEED,
             Self::ScheduledMaintenance => SCHEDULED_MAINTENANCE_FEED,
-            Self::OnCallDutyPolicy => ON_CALL_DUTY_POLICY_FEED,
         }
     }
 }
@@ -330,30 +334,6 @@ pub(crate) async fn read_user_display_name(ctx: HookContext<'_>, user_id: &str) 
         }
     }
     "User".to_string()
-}
-
-/// Reads a team's name for feed entries.
-pub(crate) async fn read_team_name(ctx: HookContext<'_>, team_id: &str) -> String {
-    if team_id.is_empty() {
-        return "a team".to_string();
-    }
-    let rows = find_rows(
-        ctx,
-        "Team",
-        object([("_id", json!(team_id))]),
-        columns(&["name"]),
-        None,
-        1,
-    )
-    .await
-    .unwrap_or_default();
-    rows.first()
-        .and_then(|r| r.get("name"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("a team")
-        .to_string()
 }
 
 // ============================================================================
@@ -1311,6 +1291,11 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        // A state the update writes moves the event: held to its timeline's rule before
+        // anything is written.
+        SCHEDULED_MAINTENANCE_STATE
+            .check_move(ctx, &mut update_by)
+            .await?;
         lifecycle::resolve_maintenance_subscriber_reminder_on_update(ctx, &mut update_by).await?;
 
         let watches = update_by.data.contains_key("title")
@@ -1343,6 +1328,10 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
         if updated_ids.is_empty() {
             return Ok(());
         }
+        // A state the update wrote is a change of the event's state, recorded on its timeline.
+        SCHEDULED_MAINTENANCE_STATE
+            .record_move(ctx, &on_update.update_by, updated_ids)
+            .await?;
         let Some(snapshot) = on_update.carry_forward.take::<UpdatedMaintenanceSnapshot>() else {
             return Ok(());
         };

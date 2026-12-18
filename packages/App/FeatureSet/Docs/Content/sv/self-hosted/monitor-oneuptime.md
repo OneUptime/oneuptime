@@ -336,7 +336,7 @@ Varje attribut har ett av ett fåtal värden, till exempel en kös namn eller en
 
 Ett mätvärde dyker upp när OneUptime registrerar det första gången: en sonds bara i sonderna, och ett jobbs när ett jobb körs.
 
-This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+This release records the tables of HTTP requests, background jobs and queues, scheduled jobs, health checks, logs and faults, telemetry ingestion, workflows, runbooks, the runner and AI, and probes, but for what the note above each leaves out. It does not record the other tables yet, so their metrics, and the panels and alerts that read them, stay empty: databases; Valkey, caches and locks; notifications and on-call; live updates; and sign-ins, limits, billing and integrations. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
 
 ### HTTP-begäranden
 
@@ -354,7 +354,7 @@ Varje begäran som en OneUptime-server besvarar, och varje begäran den gör til
 
 ### Bakgrundsjobb och köer
 
-De jobb som OneUptime köar i PostgreSQL och kör i bakgrunden: intagning av telemetri, aviseringar, jourutlarmningar, monitorernas resultat och resten. `messaging.destination.name` är kön, och `messaging.operation.name` jobbet. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
+De jobb som OneUptime köar i PostgreSQL och kör i bakgrunden: intagning av telemetri, aviseringar, jourutlarmningar, monitorernas resultat och resten. `messaging.destination.name` är kön, och `messaging.operation.name` jobbet.
 
 | Mätvärde | Typ | Enhet | Attribut | Vad det mäter |
 | --- | --- | --- | --- | --- |
@@ -448,7 +448,7 @@ This release records the answers to the status checks and the lines OneUptime lo
 
 ### Intagning av telemetri
 
-De loggar, mätvärden, spår och resten som OneUptime tar emot för sina projekt. `telemetry.signal` är sorten, till exempel `logs` eller `traces`, och `telemetry.surface` hur den kom in: OTLP, en kompatibel slutpunkt, en uppladdning. This release records the requests each route and protocol takes in, the MQTT clients connected, the records kept and dropped, the rows written to ClickHouse, the batches the write-ahead log hands on and the telemetry writer's work; decoded sizes are those of OTLP's own payloads, over HTTP and gRPC. It does not record yet `telemetry.ingest.rejected.count`, `oneuptime.telemetry.fanin.buffered_rows`, `oneuptime.telemetry.fanin.pending_bytes`, `oneuptime.telemetry.fanin.active_inserts`, `oneuptime.telemetry.fanin.capacity_waiters`, `oneuptime.security.address_vault.write.count` and `oneuptime.security.user_vault.write.count`. A Rust server decodes each payload while it answers its request and keeps none waiting in a queue, so it records none of `oneuptime.telemetry.body_store.operation.count`, `oneuptime.telemetry.body_store.operation.duration`, `oneuptime.telemetry.body_store.bytes`, `oneuptime.telemetry.decode_budget.wait.duration`, `oneuptime.telemetry.decode_budget.inflight_bytes` and `oneuptime.telemetry.decode_budget.waiting`.
+De loggar, mätvärden, spår och resten som OneUptime tar emot för sina projekt. `telemetry.signal` är sorten, till exempel `logs` eller `traces`, och `telemetry.surface` hur den kom in: OTLP, en kompatibel slutpunkt, en uppladdning. This release records the requests each route and protocol takes in, the MQTT clients connected, the records kept and dropped, the rows written to ClickHouse, the batches the write-ahead log hands on and what it holds, and the telemetry writer's work; decoded sizes are those of OTLP's own payloads, over HTTP and gRPC. Of the requests and batches refused, it counts those refused for their key, a budget or the telemetry queue, those over OTLP's size and those answered while ingestion is switched off, and not yet those MQTT refuses or the batches ClickHouse refuses once they were taken in. The rows waiting to be written are those still in memory: once in the write-ahead log on disk, they are counted in the bytes waiting until ClickHouse has them. A Rust server decodes each payload while it answers its request and keeps none waiting in a queue, so it records none of `oneuptime.telemetry.body_store.operation.count`, `oneuptime.telemetry.body_store.operation.duration`, `oneuptime.telemetry.body_store.bytes`, `oneuptime.telemetry.decode_budget.wait.duration`, `oneuptime.telemetry.decode_budget.inflight_bytes` and `oneuptime.telemetry.decode_budget.waiting`. It refuses a write when its buffer is full rather than holding it, so it records no `oneuptime.telemetry.fanin.capacity_waiters`, and it keeps no address or user a scrub rule hid for Security Events, so it records neither `oneuptime.security.address_vault.write.count` nor `oneuptime.security.user_vault.write.count`.
 
 | Mätvärde | Typ | Enhet | Attribut | Vad det mäter |
 | --- | --- | --- | --- | --- |
@@ -571,6 +571,8 @@ De sidor som personer har öppna följer posterna de visar genom liveuppdatering
 | `oneuptime.realtime.before_write.decision.skipped.count` | Räknare | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type` | Ändringar för vilka ingens läsbehörighet behövde kontrolleras |
 
 ### Arbetsflöden, runbooks, Runnern och AI
+
+This release records the workflow runs and components, the runbook runs and steps, the calls to AI models and the tools OneUptime AI and its MCP server ran, and not yet the jobs a runner ran, which a runner records itself: `oneuptime.runner.job.count`, `oneuptime.runner.job.duration` and `oneuptime.runner.job.active`.
 
 | Mätvärde | Typ | Enhet | Attribut | Vad det mäter |
 | --- | --- | --- | --- | --- |

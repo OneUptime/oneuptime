@@ -71,15 +71,19 @@ pub mod probe_work_refusals;
 pub mod process_health;
 pub mod process_registry;
 pub mod raised_log_level_audit;
+mod read_replica;
 pub mod receiving_history;
 pub mod runtime_config;
 pub mod scheduled_jobs;
+pub mod server_setup_backups;
 pub mod shared_visitor_addresses;
 pub mod status_health;
+pub mod stored_answer;
 pub mod text;
 pub mod tls_certificates;
 pub mod twilio_callbacks;
 pub mod update_available;
+pub mod upgrade_report;
 pub mod valkey_health;
 pub mod version_util;
 pub mod workspace_apps;
@@ -99,6 +103,7 @@ use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
+use ou_db_pg::ReplicaReads;
 use ou_security::{ClientIpResolver, ClusterKeyAuthorization, RateLimitStore};
 use parking_lot::RwLock;
 use serde_json::Value;
@@ -135,6 +140,7 @@ pub struct AdminState {
     /// The cluster key the ingress's route takes.
     pub cluster_key: Arc<ClusterKeyAuthorization>,
     postgres: Option<PgPool>,
+    read_replica: Option<ReplicaReads>,
     clickhouse: Option<Arc<ClickHouseClient>>,
     cache: Option<Arc<dyn CacheBackend>>,
     auth_resolver: Option<Arc<dyn AuthResolver>>,
@@ -174,6 +180,9 @@ pub struct AdminState {
     workspace_apps: Option<Arc<dyn workspace_apps::WorkspaceAppSource>>,
     process_registry_keys: process_registry::ProcessRegistryKeys,
     enterprise_features: Arc<dyn EnterpriseFeatures>,
+    /// The live check of OneUptime Health running now, which the Admin
+    /// Dashboard's concurrent asks share (`runLive`).
+    live_answers: stored_answer::LiveAnswers,
 }
 
 /// What OneUptime Health reads of this server's settings (#14399).
@@ -444,6 +453,7 @@ impl AdminState {
             )),
             cluster_key: services.cluster_key,
             postgres: None,
+            read_replica: None,
             clickhouse: None,
             cache: None,
             auth_resolver: None,
@@ -477,6 +487,7 @@ impl AdminState {
             workspace_apps: None,
             enterprise_features: Arc::new(CommunityEditionFeatures),
             process_registry_keys: process_registry::ProcessRegistryKeys::default(),
+            live_answers: stored_answer::LiveAnswers::default(),
         }
     }
 
@@ -763,6 +774,19 @@ impl AdminState {
         self.postgres.as_ref()
     }
 
+    /// Attaches PostgreSQL's read replica (`DATABASE_READ_REPLICA_HOST`), when
+    /// there is one: OneUptime Health and the support bundle say whether it
+    /// answers, and where the reads it could serve went.
+    pub fn with_read_replica(mut self, replica: Option<ReplicaReads>) -> Self {
+        self.read_replica = replica;
+        self
+    }
+
+    /// Returns PostgreSQL's read replica, if there is one.
+    pub(crate) fn read_replica(&self) -> Option<&ReplicaReads> {
+        self.read_replica.as_ref()
+    }
+
     /// Returns the attached ClickHouse client, if any.
     pub fn clickhouse_client(&self) -> Option<&Arc<ClickHouseClient>> {
         self.clickhouse.as_ref()
@@ -839,6 +863,12 @@ impl AdminState {
         self.cache.as_ref()
     }
 
+    /// The live check of OneUptime Health running now, if any, which
+    /// concurrent asks share.
+    pub fn live_answers(&self) -> &stored_answer::LiveAnswers {
+        &self.live_answers
+    }
+
     /// Returns the attached [`AuthResolver`], if any.
     pub fn auth_resolver(&self) -> Option<&Arc<dyn AuthResolver>> {
         self.auth_resolver.as_ref()
@@ -889,7 +919,8 @@ impl AdminState {
             .with_extended_channel_source(self.extended_channels.clone())
             .with_workspace_app_source(self.workspace_apps.clone())
             .with_probe_scheduling_key(self.probe_scheduling_cache_key())
-            .with_process_registry_keys(self.process_registry_keys.clone());
+            .with_process_registry_keys(self.process_registry_keys.clone())
+            .with_read_replica(self.read_replica.clone());
         if let Some(ref ch) = self.clickhouse {
             eval = eval.with_clickhouse(Arc::clone(ch));
         }
@@ -962,7 +993,7 @@ pub fn build_admin_router(state: AdminState) -> Router {
 
     // Dual-auth paths: GET accepts master admin session or master API key;
     // POST accepts the installation's cluster key (`Doctor.js`, `SupportBundle.js`, `ou-ops`).
-    let doctor_route = get(admin_health::handle_get_health)
+    let doctor_route = get(admin_health::handle_get_doctor)
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_master_admin_or_api_key,

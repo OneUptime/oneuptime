@@ -63,7 +63,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     // #14462: OneUptime AI's answers and drafts.
     // #14464: the Code product.
     ("POST", "/api/ai-agent-task-pull-request/retry-regressed-fix", "#14464"),
-    ("POST", "/api/ai-agent-task-pull-request/revert-pull-request", "#14464"),
     ("POST", "/api/code-task/review-again/{}", "#14464"),
     ("POST", "/api/code-task/review-pull-request/{}", "#14464"),
     // #14466: Test connection of the AI provider accounts and company AI tools whose connector
@@ -102,7 +101,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/security-event-connection/{}/blocking/turn-off", "#14511"),
     ("POST", "/api/security-event-connection/{}/blocking/turn-on", "#14511"),
     ("POST", "/api/security-event-connection/{}/crowdsec/lift-ban", "#14511"),
-    ("POST", "/api/security-event-destination/test", "#14511"),
     ("POST", "/api/security-event/attack-campaigns", "#14511"),
     ("POST", "/api/security-event/attack-campaigns/block", "#14511"),
     ("POST", "/api/security-event/attack-campaigns/block-check", "#14511"),
@@ -124,7 +122,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/data-observability/lineage/expand", "#14516"),
     ("POST", "/api/data-observability/lineage/map", "#14516"),
     ("POST", "/api/data-observability/pipelines/lineage", "#14516"),
-    ("POST", "/api/data-observability/reconciliations/{}/sync", "#14516"),
     ("POST", "/api/data-observability/tables/lineage", "#14516"),
     ("POST", "/api/data-observability/watched-tables", "#14516"),
     ("POST", "/api/data-security-ai-proposal/{}/approve", "#14516"),
@@ -170,11 +167,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/security-case/{}/exposure-assessment/held-for", "#14516"),
     ("POST", "/api/security-case/{}/exposure-assessment/people", "#14516"),
     ("POST", "/api/security-case/{}/exposure-assessment/read-logs", "#14516"),
-    // #14672: Setup Health, which refuses an answer a check it does not work
-    // out yet would change (ou_app::not_ported).
-    ("ANY", "/api/setup-health", "#14672"),
-    ("ANY", "/api/setup-health/record", "#14672"),
-    ("ANY", "/api/setup-health/summary", "#14672"),
 ];
 
 /// The routes the clients call that the Enterprise Edition's module serves

@@ -7,18 +7,29 @@
 //! the columns or the order. The whole read is built here from the one stored widget the page
 //! draws, as it draws it: the records its settings name (its kinds, filters and row cap), the
 //! columns it shows and the order it lists them in. A request adds only what the page itself
-//! may pick: a column the widget can be sorted by (a header click), and the values of the
+//! may pick: a column the widget can be sorted by (a header click), the values of the
 //! dashboard's own Telemetry Attribute and Project Label variables, each held to what its
-//! definition allows. The route then holds every read to the dashboard's project.
+//! definition allows, and for a trace or log list the time window the page shows. The route
+//! then holds every read to the dashboard's project: PostgreSQL's records, and the spans and
+//! logs of the telemetry store.
 
+use crate::telemetry_field_readers::log_query_attributes;
 use crate::PlatformError;
+use chrono::{DateTime, SecondsFormat, Utc};
+use ou_analytics_api::base_api::serialize_analytics_row_for_wire;
+use ou_analytics_api::hashed_address::{bind_query_for_hashed_addresses, HashedAddressSignal};
+use ou_db_ch::{
+    ClickHouseClient, ClickHouseError, FindRequest, SortOrder as TelemetrySortOrder,
+    StatementGenerator,
+};
 use ou_db_pg::{
-    column_expr_sql, compile_branches_where, find_table, join_table_columns, quote_ident,
-    quote_table_ident, DbError, ParamBinder, PgRow, ScopedQueryBranch, SqlParam,
+    column_expr_sql, compile_branches_where, find_table, quote_ident, quote_table_ident, DbError,
+    ParamBinder, PgRow, ScopedQueryBranch, SqlParam,
 };
 use ou_db_pg::{FindBy, InteractionProps, PgService};
 use ou_model_hooks::state_order;
-use ou_schema_ir::PgTableDescriptor;
+use ou_schema_ir::{find_ch_table, PgTableDescriptor};
+use ou_security::log_parsers::js::js_date_parse;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
@@ -33,8 +44,8 @@ use uuid::Uuid;
 pub enum ResourceStore {
     /// A PostgreSQL table.
     Postgres(&'static str),
-    /// The telemetry store (spans and logs).
-    Telemetry,
+    /// A table of the telemetry store (spans and logs).
+    Telemetry(&'static str),
 }
 
 /// One resource type a public dashboard's widgets list, and the widgets that list it. The
@@ -133,12 +144,12 @@ pub const PUBLIC_DASHBOARD_RESOURCES: &[PublicDashboardResource] = &[
     ),
     PublicDashboardResource {
         resource_type: "span",
-        store: ResourceStore::Telemetry,
+        store: ResourceStore::Telemetry("SpanItemV3"),
         widgets: &["TraceList"],
     },
     PublicDashboardResource {
         resource_type: "log",
-        store: ResourceStore::Telemetry,
+        store: ResourceStore::Telemetry("LogItemV3"),
         widgets: &["LogStream"],
     },
     pg("slo", "ServiceLevelObjective", &["Slo"]),
@@ -162,7 +173,11 @@ pub fn find_public_dashboard_resource(
 // ============================================================================
 
 const DEFAULT_LIST_LIMIT: u32 = 25;
+/// `DEFAULT_TELEMETRY_LIMIT`: the rows a trace or log list shows when its widget names none.
+const DEFAULT_TELEMETRY_LIMIT: u32 = 50;
 const DEFAULT_NETWORK_MAP_MAX_SITES: u32 = 250;
+/// The longest text a telemetry window's date may be (`validDate`).
+const MAX_TELEMETRY_DATE_LENGTH: usize = 128;
 /// `LIMIT_PER_PROJECT`.
 const LIMIT_PER_PROJECT: u32 = 10_000;
 /// `SLO_WIDGET_NAME_MATCH_LIMIT`: one SLO to show, and one more to say a name is shared.
@@ -1610,6 +1625,22 @@ fn sort_spec(component_type: &str) -> Option<SortSpec> {
             ),
             text_column("array", &["storageArray.name"]),
         ]),
+        // Spans in the dashboard's window. Status is the span status code: Error (2) worst,
+        // then Ok (1), then Unset (0).
+        "TraceList" => SortSpec {
+            columns: vec![
+                fields_column("name", vec![field("name", DESC, false)]),
+                fields_column("duration", vec![field("durationUnixNano", DESC, false)]),
+                fields_column("status", vec![field("statusCode", DESC, false)]),
+                fields_column("time", vec![field("startTime", DESC, false)]),
+            ],
+            default_sort: ("time", true),
+            then_by: vec![TieBreak {
+                path: "startTime",
+                order: DESC,
+                nulls_last: false,
+            }],
+        },
         _ => return None,
     };
     Some(spec)
@@ -1932,8 +1963,6 @@ pub struct ResourceListPolicy {
     pub component_type: String,
     /// The records it lists.
     pub query: Map<String, Value>,
-    /// Labels each record must carry one of, per group, beside `query`.
-    pub label_groups: Option<Vec<Vec<String>>>,
     /// The columns it shows.
     pub select: Map<String, Value>,
     /// Their order, for a widget the sort registry does not order.
@@ -1965,11 +1994,12 @@ impl ResourceListPolicy {
 struct PolicyDraft {
     resource_type: &'static str,
     query: Map<String, Value>,
-    label_groups: Option<Vec<Vec<String>>>,
     sort: Option<Vec<SortTerm>>,
     limit: u32,
     resolved_state_filter: Option<ResolvedStateFilter>,
     attribute_to_column: &'static [(&'static str, &'static str)],
+    /// Whether the dashboard's variables narrow the list's attributes (the log stream).
+    interpolate_attribute_map: bool,
     slo_target: Option<SloTarget>,
 }
 
@@ -1993,11 +2023,11 @@ fn list_draft(
     PolicyDraft {
         resource_type,
         query,
-        label_groups: None,
         sort: None,
         limit: stored_limit(args.get("maxRows"), fallback_limit, LIMIT_PER_PROJECT),
         resolved_state_filter: None,
         attribute_to_column: &[],
+        interpolate_attribute_map: false,
         slo_target: None,
     }
 }
@@ -2090,6 +2120,26 @@ const SLO_LIST_ATTRIBUTE_TO_COLUMN: &[(&str, &str)] = &[("sloName", "name")];
 
 /// `MONITOR_LIST_STATUS_FILTER_VALUES`.
 const MONITOR_LIST_STATUS_FILTER_VALUES: &[&str] = &["operational", "non-operational"];
+/// The span statuses a trace list may be kept to: Unset, Ok and Error (`SpanStatus`).
+const SPAN_STATUS_FILTER_VALUES: &[&str] = &["0", "1", "2"];
+/// The severities a log stream may be kept to (`LogSeverity`'s names).
+const LOG_SEVERITY_FILTER_VALUES: &[&str] =
+    &["Trace", "Debug", "Information", "Warning", "Error", "Fatal"];
+/// `NOT_A_HOST_RESOURCE_ATTRIBUTE_KEYS`: the resource attributes whose value says the telemetry
+/// is not a host's own - Kubernetes, a container engine, a container or an application's SDK.
+const NOT_A_HOST_RESOURCE_ATTRIBUTE_KEYS: &[&str] = &[
+    "k8s.cluster.name",
+    "k8s.namespace.name",
+    "k8s.node.name",
+    "k8s.node.uid",
+    "k8s.pod.name",
+    "k8s.pod.uid",
+    "k8s.deployment.name",
+    "container.runtime",
+    "container.id",
+    "telemetry.sdk.name",
+    "telemetry.sdk.language",
+];
 /// `SLO_LIST_STATUS_FILTER_VALUES` (`SloStatus`).
 const SLO_LIST_STATUS_FILTER_VALUES: &[&str] = &[
     "Budget Exhausted",
@@ -2168,7 +2218,10 @@ fn apply_label_filter(draft: &mut PolicyDraft, filter: Option<LabelFilter>) {
             draft.query.insert("labels".to_string(), includes(&ids));
         }
         Some(LabelFilter::AnyOfEachGroup(groups)) => {
-            draft.label_groups = Some(groups);
+            draft.query.insert(
+                "labels".to_string(),
+                json!({ "_type": "IncludesAnyOfGroups", "value": groups }),
+            );
         }
         None => {}
     }
@@ -2242,7 +2295,6 @@ fn build_network_map_policy(args: &Map<String, Value>) -> Result<PolicyDraft, Pl
     Ok(PolicyDraft {
         resource_type: "network-site",
         query,
-        label_groups: None,
         sort: Some(vec![SortTerm {
             path: "name".to_string(),
             order: ASC,
@@ -2252,6 +2304,7 @@ fn build_network_map_policy(args: &Map<String, Value>) -> Result<PolicyDraft, Pl
         limit: (max_sites + 1).min(LIMIT_PER_PROJECT),
         resolved_state_filter: None,
         attribute_to_column: &[],
+        interpolate_attribute_map: false,
         slo_target: None,
     })
 }
@@ -2568,6 +2621,179 @@ fn build_docker_swarm_service_policy(
     ))
 }
 
+// ============================================================================
+// The trace and log lists (`buildTracePolicy`, `buildLogPolicy`)
+// ============================================================================
+
+/// `validDate`: text of at most 128 characters that JavaScript's `new Date(text)` reads. A date
+/// in a request's JSON is text: nothing revives it into a date before it is read here.
+fn valid_date(value: Option<&Value>, key: &str) -> Result<DateTime<Utc>, PlatformError> {
+    match value {
+        Some(Value::String(text)) if js_len(text) <= MAX_TELEMETRY_DATE_LENGTH => {
+            js_date_parse(text)
+        }
+        _ => None,
+    }
+    .ok_or_else(|| {
+        bad(format!(
+            "Public dashboard telemetry {key} range contains an invalid date."
+        ))
+    })
+}
+
+/// `requiredTimeRange`: the window a trace or log list reads, the one part of a visitor's
+/// `query` the route takes - two valid dates, the first before the last, both ends in the range.
+/// A `query` that is no object reads as one without the window, as Node's revival of it does.
+fn required_time_range(requested_query: Option<&Value>, key: &str) -> Result<Value, PlatformError> {
+    let Some(range) = requested_query
+        .and_then(Value::as_object)
+        .and_then(|query| query.get(key))
+    else {
+        return Err(bad(format!(
+            "Public dashboard telemetry query requires {key}."
+        )));
+    };
+    let Some(("InBetween", range)) = typed(range) else {
+        return Err(bad(format!(
+            "Public dashboard telemetry {key} must be an InBetween range."
+        )));
+    };
+    let start = valid_date(range.get("startValue"), key)?;
+    let end = valid_date(range.get("endValue"), key)?;
+    if start >= end {
+        return Err(bad(format!(
+            "Public dashboard telemetry {key} range is invalid."
+        )));
+    }
+    let at = |time: DateTime<Utc>| Value::String(time.to_rfc3339_opts(SecondsFormat::Millis, true));
+    Ok(json!({ "_type": "InBetween", "startValue": at(start), "endValue": at(end) }))
+}
+
+/// `getDashboardResourceScopeAttributes`: the attribute filter that keeps a query to one kind of
+/// resource's telemetry, on the resource attributes as stored (`resource.<key>`) - the kind's
+/// identity is not empty, and each attribute that rules a row out of the kind is. None for a
+/// kind this server does not know.
+fn resource_scope_attributes(scope: &str) -> Vec<(String, Value)> {
+    let (identity, excluded): (&str, &[&str]) = match scope {
+        "KubernetesCluster" => ("k8s.cluster.name", &[]),
+        "Host" => ("host.name", NOT_A_HOST_RESOURCE_ATTRIBUTE_KEYS),
+        "DockerSwarmCluster" => ("docker.swarm.cluster.name", &[]),
+        "ProxmoxCluster" => ("proxmox.cluster.name", &[]),
+        "OpenStackCloud" => ("openstack.cloud.name", &[]),
+        "VMwareVCenter" => ("vmware.vcenter.name", &[]),
+        "XcpNgPool" => ("xcp_ng.pool.id", &[]),
+        "CephCluster" => ("ceph.cluster.name", &[]),
+        "StorageArray" => ("storage.array.name", &[]),
+        _ => return Vec::new(),
+    };
+    let stored = |key: &str| format!("resource.{key}");
+    std::iter::once((stored(identity), not_null()))
+        .chain(excluded.iter().map(|key| (stored(key), is_null())))
+        .collect()
+}
+
+/// `DashboardVariableInterpolation.applyToAttributes`: each Telemetry Attribute variable's pick
+/// on its own key, and the kind of resource a scoped variable picks among on the keys the list
+/// does not filter itself - "All" of a scoped variable is all of its kind, never the project.
+fn apply_variables_to_attributes(
+    source: Map<String, Value>,
+    variables: &[ListVariable],
+) -> Map<String, Value> {
+    let mut next = source;
+    for variable in variables {
+        if !variable.is_telemetry_attribute() {
+            continue;
+        }
+        let Some(key) = variable.attribute_key.as_deref().filter(|k| !k.is_empty()) else {
+            continue;
+        };
+        let scope_attributes = variable
+            .resource_scope
+            .as_deref()
+            .map(resource_scope_attributes)
+            .unwrap_or_default();
+        for (scope_key, value) in &scope_attributes {
+            // The variable's own key follows its pick, below.
+            if scope_key == key || next.contains_key(scope_key) {
+                continue;
+            }
+            next.insert(scope_key.clone(), value.clone());
+        }
+        match variable.resolve_value() {
+            None => match scope_attributes
+                .iter()
+                .find(|(scope_key, _)| scope_key == key)
+            {
+                Some((_, value)) => {
+                    next.insert(key.to_string(), value.clone());
+                }
+                None => {
+                    next.remove(key);
+                }
+            },
+            Some(ResolvedVariableValue::Multi(values)) => {
+                next.insert(key.to_string(), includes(&values));
+            }
+            Some(ResolvedVariableValue::Scalar(value)) => {
+                next.insert(key.to_string(), Value::String(value));
+            }
+        }
+    }
+    next
+}
+
+/// Spans in the dashboard's window, of the status the widget names (`buildTracePolicy`).
+fn build_trace_policy(
+    args: &Map<String, Value>,
+    requested_query: Option<&Value>,
+) -> Result<PolicyDraft, PlatformError> {
+    let mut query = query_of(vec![(
+        "startTime",
+        required_time_range(requested_query, "startTime")?,
+    )]);
+    if let Some(status) = optional_enum(args, "statusFilter", SPAN_STATUS_FILTER_VALUES)? {
+        let code: i64 = status.parse().unwrap_or_default();
+        query.insert("statusCode".to_string(), json!(code));
+    }
+    Ok(list_draft("span", query, args, DEFAULT_TELEMETRY_LIMIT))
+}
+
+/// Logs in the dashboard's window, of the severity, body and attributes the widget names,
+/// newest first; the dashboard's variables narrow their attributes as on the page
+/// (`buildLogPolicy`).
+fn build_log_policy(
+    args: &Map<String, Value>,
+    requested_query: Option<&Value>,
+) -> Result<PolicyDraft, PlatformError> {
+    let mut query = query_of(vec![(
+        "time",
+        required_time_range(requested_query, "time")?,
+    )]);
+    if let Some(severity) = optional_enum(args, "severityFilter", LOG_SEVERITY_FILTER_VALUES)? {
+        query.insert("severityText".to_string(), Value::String(severity));
+    }
+    if let Some(body) = optional_string(args, "bodyContains", true)? {
+        query.insert("body".to_string(), Value::String(body));
+    }
+    if let Some(filter) = optional_string(args, "attributeFilterQuery", true)? {
+        // Only the search's attribute filters: its words and columns are the stream's own
+        // settings' to name.
+        if let Value::Object(attributes) = log_query_attributes(&filter) {
+            if !attributes.is_empty() {
+                query.insert("attributes".to_string(), Value::Object(attributes));
+            }
+        }
+    }
+    let mut draft = list_draft("log", query, args, DEFAULT_TELEMETRY_LIMIT);
+    draft.sort = Some(vec![SortTerm {
+        path: "time".to_string(),
+        order: DESC,
+        nulls_last: false,
+    }]);
+    draft.interpolate_attribute_map = true;
+    Ok(draft)
+}
+
 /// `PublicDashboardSloWidget.readTarget`: the one SLO the widget shows - the id it is pinned
 /// to, or the name the visitor picked in the Telemetry Attribute variable it follows.
 fn read_slo_target(
@@ -2675,7 +2901,6 @@ fn build_slo_policy(
     Ok(PolicyDraft {
         resource_type: "slo",
         query,
-        label_groups: None,
         sort: Some(vec![SortTerm {
             path: "name".to_string(),
             order: ASC,
@@ -2684,6 +2909,7 @@ fn build_slo_policy(
         limit,
         resolved_state_filter: None,
         attribute_to_column: &[],
+        interpolate_attribute_map: false,
         slo_target: Some(target),
     })
 }
@@ -2744,6 +2970,7 @@ fn build_draft(
     component_type: &str,
     args: &Map<String, Value>,
     variables: &[ListVariable],
+    requested_query: Option<&Value>,
 ) -> Result<PolicyDraft, PlatformError> {
     match component_type {
         "IncidentList" => build_incident_or_alert_policy(
@@ -2873,6 +3100,8 @@ fn build_draft(
         "StorageArrayHardwareList" => build_storage_array_hardware_policy(args),
         "DockerSwarmNodeList" => build_docker_swarm_node_policy(args),
         "DockerSwarmServiceList" => build_docker_swarm_service_policy(args),
+        "TraceList" => build_trace_policy(args, requested_query),
+        "LogStream" => build_log_policy(args, requested_query),
         "Slo" => build_slo_policy(args, variables),
         "SloList" => build_slo_list_policy(args, variables),
         other => Err(bad(format!(
@@ -3046,6 +3275,10 @@ fn select_for_component(component_type: &str) -> Result<Map<String, Value>, Plat
             "desiredReplicas": true, "runningReplicas": true, "image": true, "isReady": true,
             "dockerSwarmClusterId": true, "dockerSwarmCluster": { "name": true },
         }),
+        "TraceList" => json!({
+            "startTime": true, "name": true, "statusCode": true, "durationUnixNano": true,
+        }),
+        "LogStream" => json!({ "time": true, "severityText": true, "body": true }),
         // The SLO's headline numbers: its definition stays private.
         "Slo" => json!({
             "_id": true, "name": true, "targetPercentage": true,
@@ -3070,11 +3303,12 @@ fn select_for_component(component_type: &str) -> Result<Map<String, Value>, Plat
 /// draws (`widget`, a component of the drawn config), with the dashboard's drawn variables and
 /// the visitor's picks of them. Nothing the request sends picks a project, a kind, a filter, a
 /// field or a row cap; its sort is taken only when it names one of the widget's own sortable
-/// columns.
+/// columns, and of its `query` a trace or log list takes only the window it reads.
 pub fn build_policy(
     widget: &Value,
     drawn_variables: &[Map<String, Value>],
     requested_variables: Option<&Value>,
+    requested_query: Option<&Value>,
     requested_sort: Option<&Value>,
 ) -> Result<ResourceListPolicy, PlatformError> {
     let Some(widget) = widget.as_object() else {
@@ -3088,10 +3322,21 @@ pub fn build_policy(
         _ => return Err(bad("Dashboard widget has no component type.")),
     };
     let variables = resolve_variable_selections(drawn_variables, requested_variables)?;
-    let draft = build_draft(&component_type, args, &variables)?;
+    let draft = build_draft(&component_type, args, &variables, requested_query)?;
     let mut query = draft.query;
     if !draft.attribute_to_column.is_empty() {
         apply_variables_to_columns(&mut query, &variables, draft.attribute_to_column);
+    }
+    if draft.interpolate_attribute_map {
+        let attributes = match query.remove("attributes") {
+            None => Map::new(),
+            Some(Value::Object(attributes)) => attributes,
+            Some(_) => return Err(bad("Log attributes filter must be an object.")),
+        };
+        let attributes = apply_variables_to_attributes(attributes, &variables);
+        if !attributes.is_empty() {
+            query.insert("attributes".to_string(), Value::Object(attributes));
+        }
     }
     let spec = sort_spec(&component_type);
     let sort_choice = spec.as_ref().map(|spec| {
@@ -3110,7 +3355,6 @@ pub fn build_policy(
         resource_type: draft.resource_type,
         component_type,
         query,
-        label_groups: draft.label_groups,
         select,
         sort,
         limit: draft.limit,
@@ -3199,44 +3443,6 @@ fn sort_term_sql(table: &PgTableDescriptor, term: &SortTerm) -> Result<String, P
     Ok(format!("{expression} {direction}"))
 }
 
-/// Records carrying at least one label of each group (`IncludesAnyOfGroups`: groups ANDed, the
-/// labels of a group ORed; an empty group matches nothing).
-fn label_groups_sql(
-    table: &PgTableDescriptor,
-    groups: &[Vec<String>],
-    binder: &mut ParamBinder,
-) -> Result<String, PlatformError> {
-    let relation = table
-        .relations()
-        .iter()
-        .find(|r| r.property_name == "labels" && r.relation_type == "many-to-many")
-        .ok_or_else(|| bad("IncludesAnyOfGroups requires a many-to-many entity relation."))?;
-    let join_table = relation
-        .join_table
-        .ok_or_else(|| bad("IncludesAnyOfGroups requires a many-to-many entity relation."))?;
-    let (source, target) = join_table_columns(table, relation);
-    let mut parts = Vec::with_capacity(groups.len());
-    for group in groups {
-        if group.is_empty() {
-            parts.push("FALSE".to_string());
-            continue;
-        }
-        let mut ids = Vec::with_capacity(group.len());
-        for id in group {
-            ids.push(ou_db_pg::validate_uuid(id).map_err(read_error)?);
-        }
-        let alias = binder.next_alias("g");
-        let placeholder = binder.push(SqlParam::UuidArray(ids));
-        parts.push(format!(
-            "EXISTS (SELECT 1 FROM {} {alias} WHERE {alias}.{} = t0.\"_id\" AND {alias}.{} = ANY({placeholder}::uuid[]))",
-            quote_ident(join_table).map_err(read_error)?,
-            quote_ident(&source).map_err(read_error)?,
-            quote_ident(&target).map_err(read_error)?,
-        ));
-    }
-    Ok(format!("({})", parts.join(" AND ")))
-}
-
 fn bind_params<'q>(
     mut query: sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>,
     params: &'q [SqlParam],
@@ -3260,13 +3466,12 @@ fn bind_params<'q>(
 }
 
 /// The ids of one step's rows, in its order: the step's query as the server's query compiler
-/// reads every list's, the labels it must carry, and the order - which may run through a
-/// related record's field and keep empty values last, as the widget's does.
+/// reads every list's, and the order - which may run through a related record's field and keep
+/// empty values last, as the widget's does.
 async fn read_ordered_ids(
     pool: &sqlx::PgPool,
     table: &'static PgTableDescriptor,
     step: &ReadStep,
-    label_groups: Option<&[Vec<String>]>,
     limit: u32,
 ) -> Result<Vec<Uuid>, PlatformError> {
     let mut binder = ParamBinder::new();
@@ -3274,7 +3479,7 @@ async fn read_ordered_ids(
         query: step.query.clone(),
         scope_predicates: Vec::new(),
     };
-    let mut conditions = vec![compile_branches_where(
+    let condition = compile_branches_where(
         table,
         "t0",
         &[branch],
@@ -3282,10 +3487,7 @@ async fn read_ordered_ids(
         false,
         &mut binder,
     )
-    .map_err(read_error)?];
-    if let Some(groups) = label_groups {
-        conditions.push(label_groups_sql(table, groups, &mut binder)?);
-    }
+    .map_err(read_error)?;
     let mut order = Vec::with_capacity(step.sort.len() + 1);
     for term in &step.sort {
         order.push(sort_term_sql(table, term)?);
@@ -3296,7 +3498,7 @@ async fn read_ordered_ids(
     let sql = format!(
         "SELECT t0.\"_id\" AS \"_id\" FROM {} t0 WHERE {} ORDER BY {} LIMIT {limit_placeholder}",
         quote_table_ident(table.table_name).map_err(read_error)?,
-        conditions.join(" AND "),
+        condition,
         order.join(", "),
     );
     let params = binder.into_params();
@@ -3472,11 +3674,132 @@ pub async fn read_list(
             pool,
             table,
             &held,
-            policy.label_groups.as_deref(),
             u32::try_from(wanted).unwrap_or(u32::MAX),
         )
         .await?;
         let step_rows = read_rows_by_id(service, table, project_id, &ids, &policy.select).await?;
+        rows.extend(step_rows.into_iter().take(wanted));
+    }
+    Ok(rows)
+}
+
+/// What a trace or log list is read from: the telemetry store, and the PostgreSQL that keeps
+/// the project's scrub rules with the key their address tokens are made with.
+#[derive(Clone, Copy)]
+pub struct TelemetryStore<'a> {
+    /// The telemetry store, when the server has one.
+    pub client: Option<&'a ClickHouseClient>,
+    /// The PostgreSQL that keeps the project's scrub rules.
+    pub pg_pool: Option<&'a sqlx::PgPool>,
+    /// The key an IP Address rule's hashed tokens are made with.
+    pub encryption_secret: &'a str,
+}
+
+// The key stays out of what a log line or a test failure prints.
+impl std::fmt::Debug for TelemetryStore<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TelemetryStore")
+            .field("has_client", &self.client.is_some())
+            .field("has_pg_pool", &self.pg_pool.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A read the telemetry store refused keeps its reason when it is the query's; anything else it
+/// says stays in the server's log.
+fn telemetry_error(err: ClickHouseError) -> PlatformError {
+    match err {
+        ClickHouseError::BadQuery(message) => PlatformError::BadData(message),
+        other => {
+            tracing::warn!(error = %other, "A public dashboard list could not be read.");
+            database_unavailable()
+        }
+    }
+}
+
+/// `readDashboardWidgetListInSteps` over the telemetry store, for a trace or log list: each step
+/// read as every root read of spans and logs is (`AnalyticsDatabaseService.findBy`) - a search
+/// for an IP address also matching the project's hashed tokens for it
+/// (`HashedAddressSearch.bindQuery`), the widget's columns and `_id`, in the step's order - until
+/// the widget has its rows. Every read is held to `project_id`.
+pub async fn read_telemetry_list(
+    store: TelemetryStore<'_>,
+    table_name: &str,
+    project_id: &str,
+    steps: &[ReadStep],
+    policy: &ResourceListPolicy,
+) -> Result<Vec<Value>, PlatformError> {
+    let Some(client) = store.client else {
+        tracing::warn!(
+            table = table_name,
+            "A public dashboard list reads the telemetry store, which this server has no client of."
+        );
+        return Err(database_unavailable());
+    };
+    let Some(table) = find_ch_table(table_name) else {
+        tracing::warn!(
+            table = table_name,
+            "A public dashboard list names no telemetry table."
+        );
+        return Err(database_unavailable());
+    };
+    let signal = HashedAddressSignal::from_table_name(table_name);
+    let select: Vec<String> = policy
+        .select
+        .iter()
+        .filter(|(_, shown)| shown.as_bool() == Some(true))
+        .map(|(column, _)| column.clone())
+        .collect();
+    let mut rows: Vec<Value> = Vec::new();
+    for step in steps {
+        let wanted = (policy.limit as usize).saturating_sub(rows.len());
+        if wanted == 0 {
+            break;
+        }
+        let mut query = step.query.clone();
+        query.insert(
+            "projectId".to_string(),
+            Value::String(project_id.to_string()),
+        );
+        if let Some(signal) = signal {
+            bind_query_for_hashed_addresses(
+                &mut query,
+                store.pg_pool,
+                store.encryption_secret,
+                Some(project_id),
+                false,
+                signal,
+            )
+            .await;
+        }
+        let sort = step
+            .sort
+            .iter()
+            .map(|term| {
+                let order = match term.order {
+                    SortOrder::Ascending => TelemetrySortOrder::Asc,
+                    SortOrder::Descending => TelemetrySortOrder::Desc,
+                };
+                (term.path.clone(), order)
+            })
+            .collect();
+        let compiled = StatementGenerator::new(table, client.database())
+            .to_find_statement(&FindRequest {
+                query,
+                select: select.clone(),
+                sort,
+                group_by: Vec::new(),
+                limit: u32::try_from(wanted).unwrap_or(u32::MAX),
+                skip: 0,
+            })
+            .map_err(telemetry_error)?;
+        let mut step_rows = client
+            .query_statement_json_values(&compiled.statement, &compiled.settings)
+            .await
+            .map_err(telemetry_error)?;
+        for row in &mut step_rows {
+            serialize_analytics_row_for_wire(table, row);
+        }
         rows.extend(step_rows.into_iter().take(wanted));
     }
     Ok(rows)
@@ -3497,7 +3820,7 @@ mod tests {
     }
 
     fn policy(component_type: &str, arguments: Value) -> Result<ResourceListPolicy, PlatformError> {
-        build_policy(&widget(component_type, arguments), &[], None, None)
+        build_policy(&widget(component_type, arguments), &[], None, None, None)
     }
 
     fn term(path: &str, order: SortOrder, nulls_last: bool) -> SortTerm {
@@ -3517,25 +3840,391 @@ mod tests {
 
     #[test]
     fn every_registered_widget_builds_a_policy_for_its_own_resource() -> TestResult {
+        let window = json!({
+            "_type": "InBetween",
+            "startValue": "2026-12-18T10:00:00.000Z",
+            "endValue": "2026-12-18T11:00:00.000Z",
+        });
+        let query = json!({ "startTime": window, "time": window });
         for resource in PUBLIC_DASHBOARD_RESOURCES {
-            if resource.store == ResourceStore::Telemetry {
-                continue;
-            }
             for component_type in resource.widgets {
                 let arguments = if *component_type == "Slo" {
                     json!({ "serviceLevelObjectiveId": "22222222-2222-4222-8222-222222222222" })
                 } else {
                     json!({})
                 };
-                let built = policy(component_type, arguments)?;
+                let built = build_policy(
+                    &widget(component_type, arguments),
+                    &[],
+                    None,
+                    Some(&query),
+                    None,
+                )?;
                 assert_eq!(
                     built.resource_type, resource.resource_type,
                     "{component_type}"
                 );
-                assert!(built.select.contains_key("_id"), "{component_type}");
+                // A record is read by its id; a span or log by the columns its list shows,
+                // beside the `_id` every telemetry read adds.
+                if matches!(resource.store, ResourceStore::Postgres(_)) {
+                    assert!(built.select.contains_key("_id"), "{component_type}");
+                }
             }
         }
         Ok(())
+    }
+
+    fn window(start: &str, end: &str) -> Value {
+        json!({ "_type": "InBetween", "startValue": start, "endValue": end })
+    }
+
+    fn telemetry_policy(
+        component_type: &str,
+        arguments: Value,
+        query: &Value,
+    ) -> Result<ResourceListPolicy, PlatformError> {
+        build_policy(
+            &widget(component_type, arguments),
+            &[],
+            None,
+            Some(query),
+            None,
+        )
+    }
+
+    #[test]
+    fn trace_list_reads_the_spans_of_its_window_and_status() -> TestResult {
+        let range = window("2026-12-18T10:00:00.000Z", "2026-12-18T11:00:00.000Z");
+        // Of the visitor's query only the window is read: no project, column or filter of theirs.
+        let query = json!({
+            "startTime": range,
+            "projectId": "33333333-3333-4333-8333-333333333333",
+            "statusCode": 0,
+            "name": "secret",
+        });
+        let built = telemetry_policy(
+            "TraceList",
+            json!({ "statusFilter": "2", "maxRows": 10 }),
+            &query,
+        )?;
+        assert_eq!(built.resource_type, "span");
+        assert_eq!(
+            Value::Object(built.query.clone()),
+            json!({ "startTime": range, "statusCode": 2 })
+        );
+        assert_eq!(built.limit, 10);
+        assert_eq!(
+            Value::Object(built.select.clone()),
+            json!({ "startTime": true, "name": true, "statusCode": true, "durationUnixNano": true })
+        );
+        // Newest first, unless the widget or a header click names another of its columns.
+        assert_eq!(built.sort, vec![term("startTime", DESC, false)]);
+        let by_duration = build_policy(
+            &widget("TraceList", json!({ "sort": "name:asc" })),
+            &[],
+            None,
+            Some(&query),
+            Some(&json!("duration:asc")),
+        )?;
+        assert_eq!(
+            by_duration.sort,
+            vec![
+                term("durationUnixNano", ASC, false),
+                term("startTime", DESC, false)
+            ]
+        );
+        let stored = telemetry_policy("TraceList", json!({ "sort": "name:asc" }), &query)?;
+        assert_eq!(
+            stored.sort,
+            vec![term("name", ASC, false), term("startTime", DESC, false)]
+        );
+        let unset = telemetry_policy("TraceList", json!({ "statusFilter": "" }), &query)?;
+        assert!(!unset.query.contains_key("statusCode"));
+        assert_eq!(unset.limit, DEFAULT_TELEMETRY_LIMIT);
+        assert_eq!(
+            message(telemetry_policy(
+                "TraceList",
+                json!({ "statusFilter": "3" }),
+                &query
+            )),
+            "Dashboard widget statusFilter is invalid."
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_telemetry_window_is_two_valid_dates_in_order() -> TestResult {
+        let trace = |query: Value| message(telemetry_policy("TraceList", json!({}), &query));
+        let requires = "Public dashboard telemetry query requires startTime.";
+        assert_eq!(
+            message(build_policy(
+                &widget("TraceList", json!({})),
+                &[],
+                None,
+                None,
+                None
+            )),
+            requires
+        );
+        // A query that is no object holds no window, as Node revives it.
+        for query in [
+            json!({}),
+            json!("startTime"),
+            json!([1]),
+            json!(5),
+            json!(null),
+        ] {
+            assert_eq!(trace(query), requires);
+        }
+        let not_a_range = "Public dashboard telemetry startTime must be an InBetween range.";
+        for range in [
+            json!(null),
+            json!("2026-12-18T10:00:00.000Z"),
+            json!({ "_type": "Search", "value": "x" }),
+        ] {
+            assert_eq!(trace(json!({ "startTime": range })), not_a_range);
+        }
+        let invalid_date = "Public dashboard telemetry startTime range contains an invalid date.";
+        let long = format!("2026-12-18T10:00:00.000Z{}", " ".repeat(105));
+        for start in [
+            json!({ "_type": "DateTime", "value": "2026-12-18T10:00:00.000Z" }),
+            json!(1_734_516_000_000_i64),
+            json!("not a date"),
+            json!(long),
+        ] {
+            let range = json!({ "_type": "InBetween", "startValue": start, "endValue": "2026-12-18T11:00:00.000Z" });
+            assert_eq!(trace(json!({ "startTime": range })), invalid_date);
+        }
+        let invalid_range = "Public dashboard telemetry startTime range is invalid.";
+        for (start, end) in [
+            ("2026-12-18T10:00:00.000Z", "2026-12-18T10:00:00.000Z"),
+            ("2026-12-18T11:00:00.000Z", "2026-12-18T10:00:00.000Z"),
+        ] {
+            assert_eq!(
+                trace(json!({ "startTime": window(start, end) })),
+                invalid_range
+            );
+        }
+        // The dates JavaScript reads, written as one: to the millisecond, in UTC, both ends in
+        // the window whatever the request says of its end.
+        let mut range = window(
+            "Fri, 18 Dec 2026 10:00:00 GMT",
+            "2026-12-18T13:30:00.123456+02:00",
+        );
+        range["includesEnd"] = json!(false);
+        let built = telemetry_policy("TraceList", json!({}), &json!({ "startTime": range }))?;
+        assert_eq!(
+            built.query["startTime"],
+            window("2026-12-18T10:00:00.000Z", "2026-12-18T11:30:00.123Z")
+        );
+        // A log stream reads its window under `time`.
+        assert_eq!(
+            message(telemetry_policy(
+                "LogStream",
+                json!({}),
+                &json!({ "startTime": window("2026-12-18T10:00:00Z", "2026-12-18T11:00:00Z") })
+            )),
+            "Public dashboard telemetry query requires time."
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn log_stream_reads_the_logs_its_settings_name_newest_first() -> TestResult {
+        let range = window("2026-12-18T10:00:00.000Z", "2026-12-18T11:00:00.000Z");
+        let query = json!({ "time": range, "severityText": "Debug", "body": "secret" });
+        let built = telemetry_policy(
+            "LogStream",
+            json!({
+                "severityFilter": "Error",
+                "bodyContains": "  timeout  ",
+                "attributeFilterQuery": "@k8s.pod.name:web-1 severity:debug some words",
+                "maxRows": "20",
+            }),
+            &query,
+        )?;
+        assert_eq!(built.resource_type, "log");
+        assert_eq!(
+            Value::Object(built.query.clone()),
+            json!({
+                "time": range,
+                "severityText": "Error",
+                "body": "timeout",
+                "attributes": { "k8s.pod.name": "web-1" },
+            })
+        );
+        assert_eq!(built.limit, 20);
+        assert_eq!(
+            Value::Object(built.select.clone()),
+            json!({ "time": true, "severityText": true, "body": true })
+        );
+        // A log stream has no sortable column: a header click changes nothing.
+        let clicked = build_policy(
+            &widget("LogStream", json!({})),
+            &[],
+            None,
+            Some(&query),
+            Some(&json!("time:asc")),
+        )?;
+        assert_eq!(clicked.sort, vec![term("time", DESC, false)]);
+        assert_eq!(clicked.sort_choice, None);
+        assert_eq!(
+            Value::Object(clicked.query.clone()),
+            json!({ "time": range })
+        );
+        // A search that filters no attribute filters none.
+        let words = telemetry_policy(
+            "LogStream",
+            json!({ "attributeFilterQuery": "severity:error words" }),
+            &query,
+        )?;
+        assert!(!words.query.contains_key("attributes"));
+        assert_eq!(
+            message(telemetry_policy(
+                "LogStream",
+                json!({ "severityFilter": "error" }),
+                &query
+            )),
+            "Dashboard widget severityFilter is invalid."
+        );
+        assert_eq!(
+            message(telemetry_policy(
+                "LogStream",
+                json!({ "bodyContains": 5 }),
+                &query
+            )),
+            "Dashboard widget bodyContains must be a string."
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_log_streams_attributes_follow_the_dashboards_variables() -> TestResult {
+        let query =
+            json!({ "time": window("2026-12-18T10:00:00.000Z", "2026-12-18T11:00:00.000Z") });
+        let variables = drawn(json!([
+            { "id": "pod", "name": "pod", "type": "Telemetry Attribute", "attributeKey": "k8s.pod.name" },
+            { "id": "ns", "name": "ns", "type": "Telemetry Attribute", "attributeKey": "k8s.namespace.name", "isMultiSelect": true },
+        ]));
+        let stream = widget(
+            "LogStream",
+            json!({ "attributeFilterQuery": "@k8s.pod.name:web-1 @team:core" }),
+        );
+        let attributes = |requested: Value| -> Result<Value, PlatformError> {
+            let built = build_policy(&stream, &variables, Some(&requested), Some(&query), None)?;
+            Ok(built
+                .query
+                .get("attributes")
+                .cloned()
+                .unwrap_or(Value::Null))
+        };
+        assert_eq!(
+            attributes(json!([
+                { "id": "pod", "selectedValue": "web-2" },
+                { "id": "ns", "selectedValues": ["a", "b"] },
+            ]))?,
+            json!({
+                "k8s.pod.name": "web-2",
+                "team": "core",
+                "k8s.namespace.name": includes(&["a", "b"]),
+            })
+        );
+        // "All" lifts the widget's own filter on the key.
+        assert_eq!(
+            attributes(json!([{ "id": "pod", "selectedValue": "" }]))?,
+            json!({ "team": "core" })
+        );
+        // A stream whose last attribute filter "All" lifts filters no attribute at all.
+        let plain = widget(
+            "LogStream",
+            json!({ "attributeFilterQuery": "@k8s.pod.name:web-1" }),
+        );
+        let lifted = build_policy(
+            &plain,
+            &variables,
+            Some(&json!([{ "id": "pod", "selectedValue": "" }])),
+            Some(&query),
+            None,
+        )?;
+        assert!(!lifted.query.contains_key("attributes"));
+        // A trace list reads no variable.
+        let traces = build_policy(
+            &widget("TraceList", json!({})),
+            &variables,
+            Some(&json!([{ "id": "pod", "selectedValue": "web-2" }])),
+            Some(&json!({ "startTime": query["time"] })),
+            None,
+        )?;
+        assert!(!traces.query.contains_key("attributes"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_scoped_variable_keeps_a_log_stream_to_its_kind() -> TestResult {
+        let query =
+            json!({ "time": window("2026-12-18T10:00:00.000Z", "2026-12-18T11:00:00.000Z") });
+        let variables = drawn(json!([
+            { "id": "host", "name": "Host", "type": "Telemetry Attribute", "attributeKey": "resource.host.name", "resourceScope": "Host" },
+        ]));
+        // The widget filters one of the kind's keys itself: its filter stands.
+        let stream = widget(
+            "LogStream",
+            json!({ "attributeFilterQuery": "@resource.container.id:abc" }),
+        );
+        let attributes = |requested: Option<Value>| -> Result<Map<String, Value>, PlatformError> {
+            let built = build_policy(&stream, &variables, requested.as_ref(), Some(&query), None)?;
+            Ok(built
+                .query
+                .get("attributes")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default())
+        };
+        let mut expected = Map::new();
+        for key in NOT_A_HOST_RESOURCE_ATTRIBUTE_KEYS {
+            expected.insert(format!("resource.{key}"), is_null());
+        }
+        expected.insert("resource.container.id".to_string(), json!("abc"));
+        // "All" of the kind is every host's logs, never the project's.
+        let mut all = expected.clone();
+        all.insert("resource.host.name".to_string(), not_null());
+        assert_eq!(attributes(None)?, all);
+        let mut picked = expected;
+        picked.insert("resource.host.name".to_string(), json!("web-01"));
+        assert_eq!(
+            attributes(Some(json!([{ "id": "host", "selectedValue": "web-01" }])))?,
+            picked
+        );
+        // A kind this server does not know scopes nothing.
+        let unknown = drawn(json!([
+            { "id": "host", "name": "Host", "type": "Telemetry Attribute", "attributeKey": "resource.host.name", "resourceScope": "Mainframe" },
+        ]));
+        let built = build_policy(&stream, &unknown, None, Some(&query), None)?;
+        assert_eq!(
+            built.query["attributes"],
+            json!({ "resource.container.id": "abc" })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn each_kind_of_resource_names_its_telemetry() {
+        assert_eq!(
+            resource_scope_attributes("KubernetesCluster"),
+            vec![("resource.k8s.cluster.name".to_string(), not_null())]
+        );
+        assert_eq!(
+            resource_scope_attributes("XcpNgPool"),
+            vec![("resource.xcp_ng.pool.id".to_string(), not_null())]
+        );
+        let host = resource_scope_attributes("Host");
+        assert_eq!(host.len(), 12);
+        assert_eq!(host[0], ("resource.host.name".to_string(), not_null()));
+        assert!(host[1..].iter().all(|(_, value)| *value == is_null()));
+        for scope in DASHBOARD_RESOURCE_SCOPES {
+            assert!(!resource_scope_attributes(scope).is_empty(), "{scope}");
+        }
+        assert!(resource_scope_attributes("Mainframe").is_empty());
     }
 
     #[test]
@@ -3595,6 +4284,7 @@ mod tests {
                 &json!({ "componentType": "HostList" }),
                 &[],
                 None,
+                None,
                 None
             )),
             "Dashboard widget arguments must be an object."
@@ -3641,7 +4331,7 @@ mod tests {
     #[test]
     fn a_viewer_sort_is_taken_only_for_a_column_the_widget_has() -> TestResult {
         let monitor = widget("MonitorList", json!({ "sort": "name:desc" }));
-        let picked = build_policy(&monitor, &[], None, Some(&json!("status:desc")))?;
+        let picked = build_policy(&monitor, &[], None, None, Some(&json!("status:desc")))?;
         assert_eq!(
             picked.sort,
             vec![
@@ -3656,7 +4346,7 @@ mod tests {
             json!({ "name": "DESC" }),
             json!("status"),
         ] {
-            let built = build_policy(&monitor, &[], None, Some(&ignored))?;
+            let built = build_policy(&monitor, &[], None, None, Some(&ignored))?;
             assert_eq!(built.sort, vec![term("name", DESC, true)], "{ignored}");
         }
         Ok(())
@@ -3790,7 +4480,7 @@ mod tests {
             { "id": "v3", "selectedValue": "ignored" },
             { "id": "nobody", "selectedValue": "ignored" },
         ]);
-        let built = build_policy(&host, &variables, Some(&requested), None)?;
+        let built = build_policy(&host, &variables, Some(&requested), None, None)?;
         assert_eq!(built.query["name"], json!("web-1"));
         assert_eq!(built.query["hostIdentifier"], includes(&["a", "b"]));
         // "All" ("") lifts the filter.
@@ -3798,6 +4488,7 @@ mod tests {
             &host,
             &variables,
             Some(&json!([{ "id": "v1", "selectedValue": "" }])),
+            None,
             None,
         )?;
         assert!(!all.query.contains_key("name"));
@@ -3815,6 +4506,7 @@ mod tests {
             &variables,
             Some(&json!([{ "id": "v1", "selectedValue": null }])),
             None,
+            None,
         )?;
         assert_eq!(built.query["name"], json!("7"));
         Ok(())
@@ -3823,7 +4515,8 @@ mod tests {
     #[test]
     fn requested_variable_picks_are_bounded() {
         let host = widget("HostList", json!({}));
-        let try_with = |requested: Value| message(build_policy(&host, &[], Some(&requested), None));
+        let try_with =
+            |requested: Value| message(build_policy(&host, &[], Some(&requested), None, None));
         assert_eq!(
             try_with(json!({ "id": "v" })),
             "Public dashboard variable selections must be an array."
@@ -3870,14 +4563,14 @@ mod tests {
             &variables,
             Some(&json!([{ "id": "labels", "selectedValues": [label_a] }])),
             None,
+            None,
         )?;
         assert_eq!(
-            built.label_groups,
-            Some(vec![vec![fixed.to_string()], vec![label_a.to_string()]])
+            built.query["labels"],
+            json!({ "_type": "IncludesAnyOfGroups", "value": [[fixed], [label_a]] })
         );
-        assert!(!built.query.contains_key("labels"));
         // No pick: the widget's own labels.
-        let none = build_policy(&monitor, &variables, None, None)?;
+        let none = build_policy(&monitor, &variables, None, None, None)?;
         assert_eq!(none.query["labels"], includes(&[fixed]));
         // A label the variable does not offer is refused.
         assert_eq!(
@@ -3885,13 +4578,14 @@ mod tests {
                 &monitor,
                 &variables,
                 Some(&json!([{ "id": "labels", "selectedValues": [fixed] }])),
+                None,
                 None
             )),
             "Choose up to 100 labels offered by this dashboard variable, or select All."
         );
         // A widget that follows a variable the dashboard does not draw is refused.
         assert_eq!(
-            message(build_policy(&monitor, &[], None, None)),
+            message(build_policy(&monitor, &[], None, None, None)),
             "The monitor widget's label variable is missing or is not a project label variable. Edit the widget to select a label variable."
         );
         Ok(())
@@ -3905,7 +4599,7 @@ mod tests {
             { "id": "v1", "type": "Telemetry Attribute", "attributeKey": "k".repeat(1025) },
         ]));
         assert_eq!(
-            message(build_policy(&host, &variables, None, None)),
+            message(build_policy(&host, &variables, None, None, None)),
             "Stored dashboard variable is malformed."
         );
     }
@@ -3949,12 +4643,13 @@ mod tests {
             &variables,
             Some(&json!([{ "id": "slo", "selectedValue": "Checkout" }])),
             None,
+            None,
         )?;
         assert_eq!(selected.query["name"], json!("Checkout"));
         assert_eq!(selected.query["isArchived"], json!(false));
         assert_eq!(selected.limit, 2);
         assert_eq!(
-            message(build_policy(&follows, &variables, None, None)),
+            message(build_policy(&follows, &variables, None, None, None)),
             SLO_WIDGET_NO_SELECTION
         );
         assert_eq!(message(policy("Slo", json!({}))), SLO_WIDGET_NOT_CONFIGURED);
@@ -3970,7 +4665,7 @@ mod tests {
             "Dashboard widget sloMetric is invalid."
         );
         assert_eq!(
-            message(build_policy(&follows, &[], None, None)),
+            message(build_policy(&follows, &[], None, None, None)),
             SLO_WIDGET_VARIABLE_MISSING
         );
         Ok(())

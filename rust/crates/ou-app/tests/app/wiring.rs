@@ -236,6 +236,14 @@ async fn the_composed_server_holds_the_real_part_of_every_feature() -> TestResul
             .and_then(|wired| wired.has(part))
     };
 
+    // Each add of a notification method that sends a code is counted before it is made.
+    assert_eq!(
+        has(
+            "ou_base_api::BaseApiRouter",
+            "limits_notification_method_adds"
+        ),
+        Some(true)
+    );
     // Each project's Prometheus- and Loki-compatible queries a minute are counted.
     assert_eq!(
         has(
@@ -318,6 +326,14 @@ async fn the_composed_server_holds_the_real_part_of_every_feature() -> TestResul
         has(
             "ou_runbook::server_api::build_router",
             "serves_data_observability"
+        ),
+        Some(true)
+    );
+    // An AI job's output is stored with what a model is never shown masked too.
+    assert_eq!(
+        has(
+            "ou_runbook::server_api::build_router",
+            "redacts_ai_job_text_for_models"
         ),
         Some(true)
     );

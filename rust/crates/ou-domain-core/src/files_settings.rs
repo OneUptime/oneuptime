@@ -27,6 +27,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
+use ou_admin::server_setup_backups::{
+    evaluate_backups, read_backup_schedule, read_backup_script_run, read_last_backup,
+    read_restore_drills, restore_checks_json, with_restore_checks, BackupFacts, BackupsCheck,
+    BackupsStatus, BACKUPS_FEATURE,
+};
 use ou_auth::HttpProtocol;
 use ou_base_api::session_token::is_uuid_text;
 use ou_base_api::HEADER_PROJECT_ID;
@@ -1076,10 +1081,22 @@ async fn global_config_sending_status(
         call,
         push,
     } = server_channel_statuses(&cfg);
+    // What OneUptime Health found in the Workers' latest check, counted from
+    // the answer they keep (#12790, `readInstallationHealthCounts`): the
+    // banner on a master admin's pages, the count beside OneUptime Health,
+    // and where /admin lands. None when no check of the last 15 minutes is kept.
+    let health = match state.cache.as_deref() {
+        Some(cache) => {
+            let now =
+                chrono::DateTime::from_timestamp_millis(state.now_ms()).unwrap_or_else(Utc::now);
+            ou_admin::stored_answer::read_health_finding_counts(cache, now).await
+        }
+        None => None,
+    };
     Ok(Json(json!({
         "channels": [email, sms, call, push],
         "globalProbes": Value::Null,
-        "health": Value::Null,
+        "health": health,
         "emailConfigured": cfg.email_configured,
         "twilioConfigured": cfg.twilio_configured,
     })))
@@ -1581,6 +1598,25 @@ async fn build_setup_checklist_answer(
         (row, is_finished)
     };
 
+    // Backups (`evaluateBackups`), with what restoring them proved
+    // (`withRestoreChecks`); a fact that could not be read is said so.
+    let mut unreadable: Vec<&'static str> = Vec::new();
+    let backups_check_row = {
+        let confirmed_at = choice_entry("backups")
+            .filter(|choice| choice.get("kind").and_then(Value::as_str) == Some("confirmed"))
+            .and_then(|choice| {
+                choice
+                    .get("at")
+                    .and_then(Value::as_str)
+                    .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                    .map(|at| at.with_timezone(&Utc))
+            });
+        let facts = backup_facts_of(state, &cfg, confirmed_at, &mut unreadable).await;
+        // The clock the confirmation is dated by.
+        let now = chrono::DateTime::from_timestamp_millis(state.now_ms()).unwrap_or_else(Utc::now);
+        let check = with_restore_checks(evaluate_backups(&facts, now), &facts, now);
+        backups_row(&check, &facts, &state.config, choice_entry("backups"))
+    };
     let https_done = state.config.http_protocol == HttpProtocol::Https;
     let signups_done = cfg.disable_signup;
     let outage_done = !cfg.server_alert_destinations.is_empty();
@@ -1637,6 +1673,7 @@ async fn build_setup_checklist_answer(
     ] {
         let (mut row, is_finished) = match channel_checks.remove(id) {
             Some((status, check)) => channel_row(id, tier, status, check),
+            None if id == "backups" => backups_check_row.clone(),
             None => make_check(id, tier, done, status_ov, reason, tests),
         };
         // Each app, where it stands and why it fails: what the row says under
@@ -1679,11 +1716,125 @@ async fn build_setup_checklist_answer(
         None => false,
     };
 
-    Ok(json!({
+    let mut answer = json!({
         "checks": checks,
         "openRequired": open_required,
         "isHiddenForReader": is_hidden_for_reader,
-    }))
+    });
+    // The facts that could not be read, taken as not set up (#12759).
+    if let (false, Some(answer)) = (unreadable.is_empty(), answer.as_object_mut()) {
+        answer.insert("unreadable".to_string(), json!(unreadable));
+    }
+    Ok(answer)
+}
+
+/// What the Backups step reads (`ServerSetupChecklist.readFacts`): the last
+/// run `npm run backup`, or a Kubernetes install's own backups, told the
+/// server of; the last backup the server made, its schedule and its restore
+/// drills, where it keeps them; and a master admin's confirmation. What
+/// could not be read is added to `unreadable` in Node's words, and taken as
+/// none.
+async fn backup_facts_of(
+    state: &CoreDomainState,
+    cfg: &GlobalConfigState,
+    confirmed_at: Option<chrono::DateTime<Utc>>,
+    unreadable: &mut Vec<&'static str>,
+) -> BackupFacts {
+    let is_enterprise = state.enterprise_features.is_enterprise_edition();
+    let is_licensed = state.enterprise_features.is_feature_active(BACKUPS_FEATURE);
+    let mut facts = BackupFacts {
+        last_script_backup: read_backup_script_run(cfg.backup_script_last_run.as_ref()),
+        has_scheduled_backups: is_enterprise,
+        confirmed_at,
+        ..BackupFacts::default()
+    };
+    let Some(pool) = state.store.pg_pool() else {
+        return facts;
+    };
+    let (last_backup, schedule, restore_drills) = tokio::join!(
+        read_last_backup(pool),
+        read_backup_schedule(pool, is_enterprise, is_licensed),
+        read_restore_drills(pool, is_enterprise, is_licensed),
+    );
+    facts.last_backup = read_or_none(last_backup, "the last backup", unreadable);
+    facts.schedule = read_or_none(schedule, "the backup schedule", unreadable);
+    facts.restore_drills = read_or_none(restore_drills, "the restore drills", unreadable);
+    facts
+}
+
+/// A fact the checklist read, or none when it could not be read, which
+/// `unreadable` then names (`ServerSetupChecklist.orDefault`, #12759).
+fn read_or_none<T>(
+    read: Result<Option<T>, sqlx::Error>,
+    what: &'static str,
+    unreadable: &mut Vec<&'static str>,
+) -> Option<T> {
+    read.unwrap_or_else(|err| {
+        tracing::warn!(error = %err, "Server setup checklist could not read {what}.");
+        unreadable.push(what);
+        None
+    })
+}
+
+/// The Backups step as the checklist answers it (`result` with
+/// `withBackupFacts`): its status, when, why it fails, the choice to confirm
+/// the server is backed up while it would count, and what the Admin
+/// Dashboard's lines under it read.
+fn backups_row(
+    check: &BackupsCheck,
+    facts: &BackupFacts,
+    config: &crate::state::CoreDomainConfig,
+    choice: Option<Value>,
+) -> (Value, bool) {
+    let status = check.status.as_str();
+    let is_finished = check.is_finished();
+    // A choice is shown only while the step stands on it, and offered while
+    // the step is open and the choice would count, or to undo it.
+    let choice = choice.filter(|_| check.status == BackupsStatus::Confirmed);
+    let can_choose =
+        (choice.is_some() || (!is_finished && check.is_choice_applicable)).then_some("confirmed");
+    let mut row = json!({
+        "id": "backups",
+        "tier": "recommended",
+        "status": status,
+        "isFinished": is_finished,
+        "time": check.time.map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+        "sentThrough": Value::Null,
+        "reason": check.reason.map(str::to_string).or_else(|| check.error.clone()),
+        "channels": [],
+        "choice": choice,
+        "canChoose": can_choose,
+        "tests": [],
+        "hasScheduledBackups": facts.has_scheduled_backups,
+        "installKind": ou_admin::health_catalogue::install_kind_name(config.install_kind),
+    });
+    if let Some(row) = row.as_object_mut() {
+        if let Some(made_by) = check.made_by {
+            row.insert("backupMadeBy".to_string(), json!(made_by.as_str()));
+        }
+        if check.is_refused_for_room {
+            row.insert("backupRefused".to_string(), json!("no-room"));
+        }
+        if let Some(offsite) = check.offsite {
+            row.insert("backupOffsite".to_string(), json!(offsite.as_str()));
+        }
+        if let Some(stop) = check.schedule_stop {
+            row.insert("backupScheduleStop".to_string(), json!(stop.as_str()));
+        }
+        if let Some(next) = check.next_backup_at {
+            row.insert(
+                "nextBackupAt".to_string(),
+                json!(next.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+            );
+        }
+        if let Some(said) = check.restore_checks.as_ref().and_then(restore_checks_json) {
+            row.insert("restoreChecks".to_string(), said);
+        }
+        if check.is_restore_unproven {
+            row.insert("isRestoreUnproven".to_string(), json!(true));
+        }
+    }
+    (row, is_finished)
 }
 
 async fn global_config_setup_checklist(

@@ -432,7 +432,8 @@ async fn the_logs_list_what_oneuptime_ai_did_with_the_lanes_problems() -> TestRe
 }
 
 #[tokio::test]
-async fn fix_with_ai_on_a_finding_offers_nothing_and_is_refused_as_not_served() -> TestResult {
+async fn fix_with_ai_on_a_finding_of_a_lane_not_ported_offers_nothing_and_is_refused_as_not_served(
+) -> TestResult {
     let h = ou_testkit::or_skip!(harness().await?);
     let none = json!({
         "offer": "None",
@@ -441,7 +442,8 @@ async fn fix_with_ai_on_a_finding_offers_nothing_and_is_refused_as_not_served() 
         "repositories": [],
         "taskId": null
     });
-    for insight in [INSIGHT_SLOW, INSIGHT_HOTSPOT] {
+    // A trace finding filed with no evidence to fix by offers nothing either.
+    for insight in [INSIGHT_LOGS, INSIGHT_HOTSPOT, INSIGHT_SLOW] {
         let (status, body) = h
             .post(
                 "/telemetry-ai/fix-suggestion",
@@ -452,11 +454,12 @@ async fn fix_with_ai_on_a_finding_offers_nothing_and_is_refused_as_not_served() 
         assert_eq!(body, none);
     }
 
-    // A lane whose fix Node planned: not served here, and nothing is started.
+    // A lane whose fix Node planned and this server does not: not served here, and nothing is
+    // started.
     let (status, body) = h
         .post(
             "/telemetry-ai/fix",
-            json!({ "insightId": INSIGHT_SLOW, "repositoryId": REPO_WEB }),
+            json!({ "insightId": INSIGHT_LOGS, "repositoryId": REPO_WEB }),
         )
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");

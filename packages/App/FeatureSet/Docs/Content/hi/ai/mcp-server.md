@@ -376,7 +376,7 @@ This server does not offer the following tools of OneUptime's MCP server yet. Th
 - **Data Observability**: `get_data_table_freshness`, `get_data_table_lineage`
 - **Setting things up**: `set_up_website_monitoring`, `set_up_monitor`, `set_up_service_monitor`, `set_up_slo`, `apply_setup_health_fix`, `set_up_paging`, `add_to_on_call_policy`, `invite_people`, `publish_status_page`, `set_how_to_reach_me`, `add_monitors_to_status_page`, `who_is_told`
 - **Data Security**: `query_data_security_proposals`, `draft_data_security_rule`, `scrub_data_security_finding`, `judge_data_security_finding`, `change_data_security_issue`, `set_data_store_owners`, `save_data_security_rule`, `respond_on_data_store`, `fix_data_security_issue_with_ai`, `decide_data_security_proposal`
-- **AI and automation**: `watch_pull_request_in_production`, `get_pull_request_production_verdict`, `trigger_runbook`, `trigger_workflow`
+- **AI and automation**: `watch_pull_request_in_production`, `get_pull_request_production_verdict`, `trigger_workflow`
 - **Investigating**: `query_feature_flag_impact`, `find_code_for_exception`, `search_code`, `read_code_file`, `get_change_details`
 
 Every other tool this page names works.
@@ -394,7 +394,7 @@ Every other tool this page names works.
 
 **`oneuptime_whoami`** टूल वह प्रोजेक्ट लौटाता है जिसके आपके क्रेडेंशियल हैं (उसकी ID और नाम)। साइन इन किए क्लाइंट के लिए यह यह भी बताता है कि वह किसके रूप में साइन इन है और क्या वह बदलाव कर सकता है। एजेंट के लिए दिशा पाने का यह एक अच्छा पहला कॉल है, और चूंकि बनाने वाले टूल `projectId` क्रेडेंशियल से लेते हैं, एजेंट को कभी प्रोजेक्ट ID नहीं देनी पड़ती।
 
-**`get_setup_health`** टूल जांचता है कि प्रोजेक्ट में क्या गलत कॉन्फ़िगर है या अधूरा है (ऑन-कॉल नीति के बिना मॉनिटर, असत्यापित सूचना विधियाँ, डिस्कनेक्ट प्रोब, बिना मॉनिटर वाले स्थिति पृष्ठ) और प्रत्येक निष्कर्ष के लिए अनुशंसित समाधान लौटाता है। यह कुछ भी नहीं बदलता। It answers a client that signed in, as the Setup health page answers a member of the project, and refuses an API key. While this server does not work out every check of Setup Health yet, it refuses an answer that one of those checks would change, rather than leave the check out ([issue 14672](https://github.com/OneUptime/oneuptime/issues/14672)).
+**`get_setup_health`** टूल जांचता है कि प्रोजेक्ट में क्या गलत कॉन्फ़िगर है या अधूरा है (ऑन-कॉल नीति के बिना मॉनिटर, असत्यापित सूचना विधियाँ, डिस्कनेक्ट प्रोब, बिना मॉनिटर वाले स्थिति पृष्ठ) और प्रत्येक निष्कर्ष के लिए अनुशंसित समाधान लौटाता है। यह कुछ भी नहीं बदलता। It answers a client that signed in, as the Setup health page answers a member of the project, and refuses an API key.
 
 **`oneuptime_call_read_tool`** टूल `oneuptime_list_resources` के माध्यम से खोजे गए किसी भी प्रोजेक्ट रीड-ओनली टूल को चलाता है — जैसे `list_security_events`, `get_runbook` या `get_data_table_lineage` — भले ही वह डिफ़ॉल्ट `core` टूलसेट में सीधे सूचीबद्ध न हो। `tool` और एक वैकल्पिक `arguments` ऑब्जेक्ट पास करें। यह कुछ भी नहीं बदलता और राइट टूल को अस्वीकार करता है; `core` के बाहर के राइट टूल कॉल करने के लिए `?toolsets=all` या किसी डोमेन टूलसेट से कनेक्ट करें।
 
@@ -439,6 +439,8 @@ A tool reads what the API key or the person signed in may read in the dashboard,
 The **`confirm_or_dismiss_insight`** tool does what the **Confirm** and **Dismiss** buttons of an insight do: `verdict: "Confirmed"` says the finding was worth raising, and `verdict: "Dismissed"` says it was not and closes the insight. Confirming a dismissed insight opens it again. Your answers tell OneUptime which of its findings help. It changes the insight, so a read-only connection cannot use it; to list it, connect with `?toolsets=closed-loop`.
 
 The **`start_code_task`** tool asks AI to work in a repository, as the request box in **Code** does: `message` says what to investigate or fix, and an `incidentId`, `alertId` or `aiInsightId` gives it what you are looking at. It is held to what asking in **Code** is held to: the project's plan, permission to edit the repository, AI switched on in the project, the repository's connection, an LLM provider, the day's limits and a Runner online. The task starts from the repository's main branch, or from `baseBranch`, and opens a pull request when it changes code; `list_code_tasks` shows how it goes. It starts work, so a read-only connection cannot use it; to list it, connect with `?toolsets=closed-loop`.
+
+The **`trigger_runbook`** tool starts a run of a runbook, as **Run** on its page does: `runbookId` names it, an `incidentId`, `alertId` or `scheduledMaintenanceId` links the run to what it is about, and `inputs` gives its steps their values. It is held to what starting a run in the dashboard is held to: permission to run runbooks, a grant whose labels reach the runbook, an incident, alert or maintenance event you can read, and for a private incident or alert, its owners. It starts work, so a read-only connection cannot use it; to list it, connect with `?toolsets=closed-loop` or `?toolsets=workflows`.
 
 ## चीज़ें सेट अप करने के टूल
 

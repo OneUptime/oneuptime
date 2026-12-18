@@ -12,8 +12,9 @@ use ou_notifications::router::NotificationRouterState;
 use ou_notifications::voice_sms::TwilioClient;
 use ou_notifications::whatsapp_store::InMemoryWhatsAppStatusStore;
 use router_support::{
-    assert_unexplained, keyed_router, post_json, post_json_with_headers, router, send, serve,
-    FakeProvider, RecordingMailTransport, Reply, TestAuthFixture, TestResult,
+    assert_unexplained, counted_fields, keyed_router, post_json, post_json_with_headers, router,
+    send, serve, FakeProvider, OwnLedger, RecordingMailTransport, Reply, TestAuthFixture,
+    TestResult,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -971,5 +972,59 @@ async fn server_test_send_reports_not_set_up_and_rejects_unknown_channel() -> Te
     .await?;
     assert_eq!(unknown_reply.status, StatusCode::BAD_REQUEST);
     assert_eq!(unknown_reply.error()?, "unsupported test send channel");
+    Ok(())
+}
+
+/// The master admin's test SMS is counted for OneUptime Health > Delivery as Node's
+/// `ServerTestSendService` counted it (#14868), through the senders a real SMS goes through:
+/// on the server's own settings, sent, or failed with Twilio's code. One that is not set up is
+/// answered before anything is sent, and is not counted.
+#[tokio::test]
+async fn the_server_s_test_sms_is_counted_on_its_own_settings() -> TestResult {
+    let Some(ledger) = OwnLedger::install().await? else {
+        return Ok(());
+    };
+    let auth = TestAuthFixture::build()?;
+    let ma_bearer = format!("Bearer {}", auth.master_admin_token);
+    let taking = FakeProvider::start(StatusCode::CREATED, r#"{"sid":"SM9"}"#).await?;
+    let refusing = FakeProvider::start(StatusCode::BAD_REQUEST, r#"{"code":21211}"#).await?;
+    for (twilio, result) in [
+        (Some(&taking), "accepted"),
+        (Some(&refusing), "refused"),
+        (None, "not-set-up"),
+    ] {
+        let twilio_client = twilio.map(|twilio| {
+            Arc::new(TwilioClient::new(
+                "AC1",
+                "tok",
+                "+15550001111",
+                Some(twilio.base_url.clone()),
+            ))
+        });
+        let app = router(
+            NotificationRouterState {
+                twilio_client,
+                ..NotificationRouterState::default()
+            }
+            .with_auth_resolver(Arc::clone(&auth.resolver) as _),
+        );
+        let reply = post_json_with_headers(
+            &app,
+            "/server-test/sms",
+            &[("authorization", &ma_bearer)],
+            &json!({ "toPhone": "+14155550100" }),
+        )
+        .await?;
+        assert_eq!(reply.json()?["result"], result);
+    }
+
+    let read = ledger.counted(2).await?;
+    assert_eq!(
+        counted_fields(&read),
+        vec![
+            ("sms|server|0|failed|twilio:21211".to_string(), 1),
+            ("sms|server|0|sent|".to_string(), 1),
+        ]
+    );
     Ok(())
 }

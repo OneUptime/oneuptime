@@ -12,6 +12,7 @@ use crate::executors::support::{failed, ExecutorDeps};
 use crate::user_notifications::{ChannelDispatcher, NotificationAbout};
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, Utc};
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -45,6 +46,10 @@ async fn enqueue_named_one_off(
     .bind(idempotency_key)
     .execute(pool)
     .await;
+    count_enqueue(
+        queue,
+        Enqueued::of_insert(&res.as_ref().map(|done| done.rows_affected())),
+    );
     match res {
         Ok(r) => r.rows_affected() > 0,
         Err(err) => {
@@ -278,7 +283,8 @@ pub async fn cleanup_stale_message_queues(
     Ok(res.rows_affected())
 }
 
-/// `OpenStack:RefreshCapacity`, `OpenStack:RefreshUsage`, `OpenStack:SendProjectNotices`.
+/// `OpenStack:RefreshUsage`, `OpenStack:SendProjectNotices`; `OpenStack:RefreshCapacity` is
+/// refused here, being a domain crate's.
 pub async fn run_openstack_job(
     deps: &ExecutorDeps,
     job_name: &str,
@@ -289,32 +295,11 @@ pub async fn run_openstack_job(
     }
     let now = Utc::now();
     match job_name {
-        "OpenStack:RefreshCapacity" => {
-            let res = sqlx::query(
-                r#"UPDATE "OpenStackCloud"
-                   SET "capacitySnapshot" = jsonb_build_object(
-                           'refreshedAt', $1::text,
-                           'vcpuAllocated', COALESCE("vcpuAllocated", 0),
-                           'vcpuCapacity', COALESCE("vcpuCapacity", 0),
-                           'memoryAllocatedBytes', COALESCE("memoryAllocatedBytes", 0),
-                           'memoryCapacityBytes', COALESCE("memoryCapacityBytes", 0)
-                       ),
-                       "updatedAt" = NOW()
-                   WHERE "_id" IN (
-                       SELECT "_id" FROM "OpenStackCloud"
-                       WHERE "deletedAt" IS NULL
-                         AND COALESCE("isArchived", FALSE) = FALSE
-                       ORDER BY "_id" ASC
-                       LIMIT $2
-                   )"#,
-            )
-            .bind(now.to_rfc3339())
-            .bind(BATCH_LIMIT)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            Ok(res.rows_affected())
-        }
+        // Worked out by `ou_domain_core::infra_jobs::openstack_capacity`, which the server
+        // registers over this one (`RUN_BY_A_DOMAIN_CRATE`).
+        "OpenStack:RefreshCapacity" => Err(HandlerError::Failed(
+            "OpenStack:RefreshCapacity is run by ou_domain_core's capacity refresh, which this process did not register.".to_string(),
+        )),
         "OpenStack:RefreshUsage" => {
             let res = sqlx::query(
                 r#"UPDATE "OpenStackCloud"
@@ -1006,48 +991,6 @@ pub async fn evaluate_detection_rules(
         evaluated = evaluated.saturating_add(res.rows_affected());
     }
     Ok(evaluated)
-}
-
-/// `SecurityHunts:SendNotification`: delivers owner notifications for completed
-/// `SecurityHuntRun` rows that found matching events.
-pub async fn send_security_hunt_notifications(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let runs: Vec<(Uuid, Uuid, String, i32)> = sqlx::query_as(
-        r#"SELECT r."_id", r."projectId", h."name", COALESCE(r."eventCount", 0)
-           FROM "SecurityHuntRun" r
-           INNER JOIN "SecurityHunt" h ON h."_id" = r."securityHuntId" AND h."deletedAt" IS NULL
-           WHERE r."deletedAt" IS NULL
-             AND r."error" IS NULL
-             AND COALESCE(r."eventCount", 0) > 0
-             AND r."createdAt" >= $1
-           ORDER BY r."createdAt" ASC
-           LIMIT 50"#,
-    )
-    .bind(Utc::now() - ChronoDuration::hours(24))
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let mut notified = 0u64;
-    for (run_id, project_id, hunt_name, event_count) in runs {
-        let key = format!("security-hunt-notified:{run_id}");
-        if deps.cache.get(&key).await.ok().flatten().is_some() {
-            continue;
-        }
-        let _ = deps.cache.set(&key, "1".to_string(), DAY_TTL).await;
-        let subj = format!("Security Hunt matched: {hunt_name} ({event_count} events)");
-        let msg = format!(
-            "Scheduled security hunt \"{hunt_name}\" matched {event_count} security event(s)."
-        );
-        let _ = notify_project_members(deps, project_id, &subj, &msg).await;
-        notified += 1;
-    }
-    Ok(notified)
 }
 
 /// `SecurityEntityRisk:Refresh` & `SecurityEntityRisk:RecomputeProject`: decays

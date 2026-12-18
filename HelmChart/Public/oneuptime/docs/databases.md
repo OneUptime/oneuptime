@@ -245,7 +245,10 @@ writes while standbys are missing, on fewer copies; the default (CloudNativePG's
 When `postgresOperator.cnpg.instances > 1`, this chart automatically wires
 `DATABASE_READ_REPLICA_HOST` and `DATABASE_READ_REPLICA_PORT` to `-ro` for
 runtime pods (control explicitly with `postgresOperator.cnpg.readReplica.enabled`,
-or configure `externalPostgres.readReplica` for external PostgreSQL).
+or configure `externalPostgres.readReplica` for external PostgreSQL). OneUptime
+reads the API's counts, and the pages of timelines, feeds and logs, from it while
+the replica is at most a second behind and no write of the last 5 seconds could
+be missed; everything else goes to the primary.
 
 **Backups.** Enable scheduled, online volume-snapshot backups — native, with no
 object store or extra components:

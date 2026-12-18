@@ -9,7 +9,8 @@ use ou_db_ch::{
     ClickHouseError, CountRequest, FindRequest, LogProjectionRouter, LogProjectionTarget,
     MetricRollupRouter, MetricRouteTarget, MetricRoutingHints, SortOrder, SpanProjectionRouter,
     SpanProjectionTarget, Statement, StatementGenerator, TopKConfig, TopKRankBy,
-    BOUND_WATCHLIST_OP_TYPE, MAX_WILDCARD_PATTERNS, QUERY_OR_GROUPS_KEY,
+    BOUND_WATCHLIST_OP_TYPE, MAX_GROUP_BY_ATTRIBUTE_KEYS, MAX_WILDCARD_PATTERNS,
+    QUERY_OR_GROUPS_KEY,
 };
 use ou_schema_ir::{ch_tables, find_ch_table};
 use serde_json::{json, Map, Value};
@@ -889,7 +890,38 @@ fn aggregation_intervals_timezones_percentiles_group_by_attrs_and_top_k(
         assert!(plain.statement.sql.contains("sum(value)"));
     }
 
-    // Error cases: > 4 groupByAttributeKeys, topK count == 0 / > MAX_TOP_K_GROUPS, invalid agg column
+    // Node's MetricService grouped by up to ten attribute keys; OpenStack's capacity history
+    // reads five (its region and four labels).
+    let keys = |count: usize| -> Vec<String> { (0..count).map(|i| format!("k{i}")).collect() };
+    let grouped_by = |group_by_attribute_keys: Vec<String>| AggregateRequest {
+        query: Map::new(),
+        start_timestamp: base,
+        end_timestamp: base + Duration::hours(1),
+        aggregation_type: AggregationType::Max,
+        aggregate_column_name: "value".into(),
+        aggregation_timestamp_column_name: "time".into(),
+        aggregation_interval: None,
+        timezone: None,
+        group_by: vec![],
+        group_by_attribute_keys,
+        include_sample_attributes: false,
+        top_k: None,
+        sort: vec![],
+        limit: 10,
+        skip: 0,
+    };
+    let five = mgen.to_aggregate_statement(&grouped_by(keys(5)))?;
+    assert!(
+        five.statement.sql.contains("__attr_grp_4"),
+        "{}",
+        five.statement.sql
+    );
+    assert!(mgen
+        .to_aggregate_statement(&grouped_by(keys(MAX_GROUP_BY_ATTRIBUTE_KEYS)))
+        .is_ok());
+
+    // Error cases: > MAX_GROUP_BY_ATTRIBUTE_KEYS groupByAttributeKeys, topK count == 0 / >
+    // MAX_TOP_K_GROUPS, invalid agg column
     assert!(mgen
         .to_aggregate_statement(&AggregateRequest {
             query: Map::new(),
@@ -901,13 +933,7 @@ fn aggregation_intervals_timezones_percentiles_group_by_attrs_and_top_k(
             aggregation_interval: None,
             timezone: None,
             group_by: vec![],
-            group_by_attribute_keys: vec![
-                "a".into(),
-                "b".into(),
-                "c".into(),
-                "d".into(),
-                "e".into()
-            ],
+            group_by_attribute_keys: keys(MAX_GROUP_BY_ATTRIBUTE_KEYS + 1),
             include_sample_attributes: false,
             top_k: None,
             sort: vec![],
@@ -1011,6 +1037,51 @@ fn deep_operator_scope_attribute_filter_and_edge_case_coverage(
     let sec_where = sgen.to_where_statement(&sec_full, Some("se"))?;
     assert!(sec_where.sql.contains("hasAny("));
     assert!(sec_where.sql.contains("toIntervalSecond(86400)"));
+
+    // What arrived is Node's three terms (`isDetectionArrivalCandidate`), with no bound on when
+    // it happened: a source's clock may run ahead of its arrival. Both ends whole seconds.
+    let arrival_only = sgen.to_where_statement(
+        &as_map(json!({
+            "securityEventArrival": {
+                "arrivedAfter": "2026-05-01T00:00:00.700Z",
+                "arrivedUntil": "2026-05-01T02:00:00.200Z"
+            }
+        }))?,
+        None,
+    )?;
+    // `createdAt > after AND createdAt <= until AND time >= createdAt - 1 day`: two moments and
+    // the columns, each bound.
+    let mut bound: Vec<&String> = arrival_only.params.values().collect();
+    bound.sort();
+    assert_eq!(
+        bound,
+        vec![
+            "2026-05-01 00:00:00",
+            "2026-05-01 02:00:00",
+            "createdAt",
+            "createdAt",
+            "createdAt",
+            "time"
+        ]
+    );
+    assert_eq!(
+        arrival_only.sql.matches(" AND ").count(),
+        3,
+        "{}",
+        arrival_only.sql
+    );
+    assert!(arrival_only.sql.ends_with(" - toIntervalSecond(86400))"));
+    // Within the same second once whole: no range, so nothing.
+    let same_second = sgen.to_where_statement(
+        &as_map(json!({
+            "securityEventArrival": {
+                "arrivedAfter": "2026-05-01T00:00:00.200Z",
+                "arrivedUntil": "2026-05-01T00:00:00.900Z"
+            }
+        }))?,
+        None,
+    )?;
+    assert_eq!(same_second.sql, " AND 0");
 
     // Single attributeValue branch & empty scope branch & reversed/malformed arrival
     let sec_single = as_map(json!({

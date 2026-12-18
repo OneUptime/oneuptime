@@ -20,6 +20,7 @@ use ou_db_pg::{
     DbError, PgService, PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission,
     UserPermission, UserTenantAccessPermission,
 };
+use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
 use ou_notifications::email_settings::{
@@ -34,8 +35,8 @@ use ou_notifications::router::{
 };
 use ou_notifications::voice_sms::{compute_twilio_signature, TwilioClient};
 use router_support::{
-    assert_unexplained, post_json, post_json_with_headers, router, send, FakeProvider,
-    RecordingMailTransport, TestAuthFixture, TestResult,
+    assert_unexplained, counted_fields, failed_projects, post_json, post_json_with_headers, router,
+    send, FakeProvider, OwnLedger, RecordingMailTransport, TestAuthFixture, TestResult,
 };
 use serde_json::{json, Map};
 use sqlx::{PgPool, Row};
@@ -1691,5 +1692,83 @@ async fn status_callbacks_are_judged_by_the_servers_own_checks_in_live_pg() -> T
     let forged = send(&app, twilio_callback(&wrong_token, delivered)?).await?;
     assert_eq!(forged.status, StatusCode::FORBIDDEN);
     assert_eq!(checks.checked()?.len(), 5);
+    Ok(())
+}
+
+/// What the providers report later is counted for OneUptime Health > Delivery
+/// (#14868, the Node release's `recordDelivery` in its callbacks): an SMS that
+/// never arrived, on the project's own account its callback's address names,
+/// with Twilio's code, once however often Twilio says it; a call answered, on
+/// the server's own.
+#[tokio::test]
+async fn what_the_providers_report_later_is_counted_once() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some(ledger) = OwnLedger::install().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    seed_project(&pool, project_id, "Reports Project").await?;
+    let (sms_log_id, sms_token) = (Uuid::new_v4(), "sms-report-token-0123456789abcdef");
+    sqlx::query(
+        r#"INSERT INTO "SmsLog" ("_id", "version", "projectId", "toNumber", "status", "statusCallbackToken")
+           VALUES ($1, 1, $2, '+14155550999', 'Sent', $3)"#,
+    )
+    .bind(sms_log_id)
+    .bind(project_id)
+    .bind(sms_token)
+    .execute(&pool)
+    .await?;
+    let (call_log_id, call_token) = (Uuid::new_v4(), "call-report-token-0123456789abcdef");
+    sqlx::query(
+        r#"INSERT INTO "CallLog" ("_id", "version", "projectId", "toNumber", "callData", "status", "statusCallbackToken")
+           VALUES ($1, 1, $2, '+14155550999', '{}'::jsonb, 'Calling', $3)"#,
+    )
+    .bind(call_log_id)
+    .bind(project_id)
+    .bind(call_token)
+    .execute(&pool)
+    .await?;
+    let checks = Arc::new(RecordingChecks {
+        answer: Mutex::new(Ok(true)),
+        checked: Mutex::new(Vec::new()),
+    });
+    let app = router(
+        NotificationRouterState {
+            twilio_public_base_url: PUBLIC_BASE.to_owned(),
+            twilio_status_callback_checks: Some(Arc::clone(&checks) as _),
+            ..NotificationRouterState::default()
+        }
+        .with_pg_stores(pool.clone(), pg_service(&pool), None),
+    );
+    let sms_path = format!(
+        "/api/notification/sms/status-callback/{sms_log_id}/{sms_token}?providerConfig=project"
+    );
+    let undelivered = "MessageStatus=undelivered&ErrorCode=30003";
+    for _ in 0..2 {
+        let answered = send(&app, twilio_callback(&sms_path, undelivered)?).await?;
+        assert_eq!(answered.status, StatusCode::OK);
+    }
+    assert_eq!(
+        log_status(&pool, "SmsLog", sms_log_id).await?,
+        "Undelivered"
+    );
+    let call_path = format!("/call/status-callback/{call_log_id}/{call_token}");
+    let completed = send(&app, twilio_callback(&call_path, "CallStatus=completed")?).await?;
+    assert_eq!(completed.status, StatusCode::OK);
+
+    // Counted once, however often Twilio said it.
+    let read = ledger.counted(2).await?;
+    assert_eq!(
+        counted_fields(&read),
+        vec![
+            ("call|server|0|answered|".to_string(), 1),
+            ("sms|project|0|undelivered|twilio:30003".to_string(), 1),
+        ],
+        "{read:?}"
+    );
+    let failed = failed_projects(&read, DeliveryChannel::Sms, DeliveryConfig::Project);
+    assert_eq!(failed, 1);
     Ok(())
 }

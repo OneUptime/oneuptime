@@ -39,8 +39,10 @@ pub const EXCEPTION_SCOPE_TIME_SLACK_MINUTES: i64 = 5;
 pub const EXCEPTION_SCOPE_DEFAULT_LOOKBACK_DAYS: i64 = 7;
 /// Maximum groups allowed in `topK.count` (`LIMIT_PER_PROJECT`).
 pub const MAX_TOP_K_GROUPS: u32 = 10_000;
-/// Maximum attribute keys allowed in `groupByAttributeKeys`.
-pub const MAX_GROUP_BY_ATTRIBUTE_KEYS: usize = 4;
+/// Maximum attribute keys allowed in `groupByAttributeKeys`: Node's `MetricService`
+/// (`MAX_GROUP_BY_ATTRIBUTE_KEYS`), the one reader that grouped by them. OpenStack's capacity
+/// history is grouped by five (`OpenStack:RefreshCapacity`).
+pub const MAX_GROUP_BY_ATTRIBUTE_KEYS: usize = 10;
 
 const SORT_KEY_PAGE_BOUND_ALIAS: &str = "__sort_key_page_bound";
 const SORT_KEY_PAGE_VALUES_ALIAS: &str = "__sort_key_page_values";
@@ -1297,6 +1299,11 @@ fn top_groups_statement(
     ));
     stmt.push_param(ChParamType::Int32, top_k.count.to_string());
     Ok(stmt)
+}
+
+/// A moment to the whole second, as `createdAt` keeps when a row arrived (`floorToSecond`).
+fn floor_to_second(at: DateTime<Utc>) -> DateTime<Utc> {
+    DateTime::from_timestamp(at.timestamp(), 0).unwrap_or(at)
 }
 
 /// Complete Schema-IR-driven ClickHouse query compiler for all 35 ClickHouse tables.
@@ -2990,11 +2997,16 @@ impl<'a> StatementGenerator<'a> {
             stmt.push_sql(" AND 0");
             return Ok(());
         };
+        // Whole seconds, as `createdAt` keeps an arrival (`readSecurityEventArrivalRange`).
+        let (after, until) = (floor_to_second(after), floor_to_second(until));
         if until <= after {
             stmt.push_sql(" AND 0");
             return Ok(());
         }
-        let happened_after = after - ChronoDuration::hours(24);
+        // What arrived in the range, within a day of when it happened - the condition a
+        // scheduled detection rule judges what arrived with (`isDetectionArrivalCandidate`),
+        // and no bound on when it happened besides: a source's clock may run ahead of its
+        // arrival, and the read's own `time` range holds it to the parts of the table it is in.
         stmt.push_sql(" AND (");
         stmt.push_column_ref("createdAt", table_alias);
         stmt.push_sql(" > ");
@@ -3007,18 +3019,7 @@ impl<'a> StatementGenerator<'a> {
         stmt.push_column_ref("time", table_alias);
         stmt.push_sql(" >= ");
         stmt.push_column_ref("createdAt", table_alias);
-        stmt.push_sql(" - toIntervalSecond(86400) AND ");
-        stmt.push_column_ref("time", table_alias);
-        stmt.push_sql(" >= ");
-        stmt.push_param(
-            ChParamType::DateTime,
-            format_clickhouse_datetime(happened_after),
-        );
-        stmt.push_sql(" AND ");
-        stmt.push_column_ref("time", table_alias);
-        stmt.push_sql(" <= ");
-        stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(until));
-        stmt.push_sql(")");
+        stmt.push_sql(" - toIntervalSecond(86400))");
         Ok(())
     }
 

@@ -128,9 +128,31 @@ pub struct CodeHostPullRequestStatus {
     pub ci: Option<CodeHostCiSummary>,
 }
 
-/// A pull (or merge) request, as a command on it is carried out
-/// (`CodeHostPullRequestDetails`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The three commits of a merge request's diff, as GitLab answers them (`CodeHostDiffRefs`):
+/// what a comment on one of its lines is placed by.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodeHostDiffRefs {
+    pub base_sha: String,
+    pub start_sha: String,
+    pub head_sha: String,
+}
+
+/// A comment on one line a pull request changes (`CodeHostLineComment`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodeHostLineComment {
+    /// The file, as the pull request leaves it.
+    pub path: String,
+    /// Its name before the pull request renamed it.
+    pub old_path: Option<String>,
+    /// The line, in the file as the pull request leaves it.
+    pub line: u64,
+    /// What is said of it.
+    pub body: String,
+}
+
+/// A pull (or merge) request, as a command on it is carried out and a production review reads
+/// it (`CodeHostPullRequestDetails`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CodeHostPullRequestDetails {
     /// Its number in the repository (GitLab's `iid`).
     pub number: i64,
@@ -157,6 +179,18 @@ pub struct CodeHostPullRequestDetails {
     /// Whether its branch is in another repository, or is no branch at all: nothing can be
     /// pushed to it.
     pub is_from_fork: bool,
+    /// How many files it changes, as the server counts them (GitLab's `1000+` as 1000).
+    pub changed_files_count: u64,
+    /// The lines it adds and removes, where the server says (Forgejo's and Gitea's).
+    pub changed_line_count: u64,
+    /// When it last changed, as the server wrote it.
+    pub updated_at: String,
+    /// Its labels' names, where the server says them with it (GitHub's).
+    pub labels: Vec<String>,
+    /// What it says, where the server says it with it (GitHub's).
+    pub body: Option<String>,
+    /// GitLab's: the version of its diff a comment on a line is placed on.
+    pub diff_refs: Option<CodeHostDiffRefs>,
 }
 
 /// A file a pull request changes (`CodeHostChangedFile`).
@@ -287,4 +321,103 @@ mod tests {
         );
         assert_eq!(read_moment(Some(&json!("yesterday"))), None);
     }
+}
+
+/// The most commits a deploy's range keeps, as GitHub's does (`CODE_HOST_MAX_COMMITS`).
+pub const CODE_HOST_MAX_COMMITS: usize = 30;
+
+/// The most files a deploy's range, or a commit, keeps (`CODE_HOST_MAX_FILES`).
+pub const CODE_HOST_MAX_FILES: usize = 50;
+
+/// The most digits of a pull request's number read from a commit message
+/// (`MAX_REFERENCE_DIGITS`).
+const MAX_REFERENCE_DIGITS: usize = 9;
+
+/// One commit, as a deploy's list of them says it (`CodeHostCommitSummary`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodeHostCommitSummary {
+    /// Its SHA.
+    pub sha: String,
+    /// The first line of its message.
+    pub message: String,
+    /// Who wrote it.
+    pub author_name: String,
+    /// Their account on the server, when it says.
+    pub author_login: Option<String>,
+    /// When it was written, as the server wrote it.
+    pub date: Option<String>,
+    /// The pull (or merge) requests its message names: `(#482)`, `Merge pull request #482`,
+    /// GitLab's `See merge request x!12`.
+    pub pull_request_numbers: Vec<u64>,
+}
+
+/// A file a commit, or a range of them, changed (`CodeHostCommitFile`). Forgejo and Gitea
+/// say which files and how, not how many lines: their counts are none.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodeHostCommitFile {
+    /// Its path.
+    pub path: String,
+    /// `added`, `removed`, `modified` or `renamed`.
+    pub status: String,
+    /// The lines it adds.
+    pub additions: Option<u64>,
+    /// The lines it removes.
+    pub deletions: Option<u64>,
+}
+
+/// What a deploy shipped since the one before it: the commits from one to the other, newest
+/// first, and the files they changed (`CodeHostCommitRange`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodeHostCommitRange {
+    /// `ahead` (the head has commits the base does not), `behind` (the head is older than the
+    /// base: a rollback), `identical` or, on GitHub and an old Gitea, `diverged`.
+    pub status: String,
+    /// How many commits the range has.
+    pub total_commits: u64,
+    /// The newest first, at most [`CODE_HOST_MAX_COMMITS`].
+    pub commits: Vec<CodeHostCommitSummary>,
+    /// At most [`CODE_HOST_MAX_FILES`].
+    pub files: Vec<CodeHostCommitFile>,
+    /// Whether it has more commits or files than are listed.
+    pub is_truncated: bool,
+}
+
+/// A pull (or merge) request a commit came from (`CodeHostPullRequestSummary`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodeHostPullRequestSummary {
+    /// Its number.
+    pub number: u64,
+    /// Its title.
+    pub title: String,
+    /// Who opened it.
+    pub author_login: Option<String>,
+    /// When it was merged.
+    pub merged_at: Option<String>,
+    /// Where a person reads it.
+    pub url: String,
+}
+
+/// The pull requests a commit's message names the way Forgejo and Gitea (and GitHub) write
+/// them when they merge one: "Title (#12)", "Merge pull request 'Title' (#12) from ..." - each
+/// `(#` followed by digits and `)`, in order, once each (`CodeHostText.readParenthesizedNumbers`).
+pub fn read_parenthesized_numbers(message: &str) -> Vec<u64> {
+    let mut numbers: Vec<u64> = Vec::new();
+    for (start, _) in message.match_indices("(#") {
+        let digits: String = message
+            .get(start + 2..)
+            .unwrap_or_default()
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .take(MAX_REFERENCE_DIGITS)
+            .collect();
+        let closes = message
+            .get(start + 2 + digits.len()..)
+            .is_some_and(|rest| rest.starts_with(')'));
+        if let (true, Ok(number)) = (closes, digits.parse::<u64>()) {
+            if number > 0 && !numbers.contains(&number) {
+                numbers.push(number);
+            }
+        }
+    }
+    numbers
 }
