@@ -51,9 +51,12 @@ fn answer_of(status: StatusCode, headers: &[(&str, &str)], body: String) -> Answ
     answer
 }
 
-/// What a stand-in saw: each request's method, path and headers, and a body's size.
+/// One request a stand-in saw: its method, path and headers, and its body's size.
+type SeenRequest = (String, String, BTreeMap<String, String>, Option<u64>);
+
+/// What a stand-in saw.
 #[derive(Debug, Clone, Default)]
-struct Seen(Arc<Mutex<Vec<(String, String, BTreeMap<String, String>, Option<u64>)>>>);
+struct Seen(Arc<Mutex<Vec<SeenRequest>>>);
 
 impl Seen {
     fn paths(&self) -> Vec<String> {

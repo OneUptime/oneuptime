@@ -1652,15 +1652,10 @@ async fn ask_grpc_within(target: &AddressCheckTarget) -> AddressCheckAnswer {
     let status = response.status().as_u16();
     let mut headers = headers_of(response.headers());
     let mut body = response.into_body();
-    loop {
-        match body.frame().await {
-            Some(Ok(frame)) => {
-                if let Some(trailers) = frame.trailers_ref() {
-                    headers.extend(headers_of(trailers));
-                }
-            }
-            // Read and dropped: the answer's status is all that counts.
-            Some(Err(_)) | None => break,
+    // The data is read and dropped: the answer's status and trailers are all that count.
+    while let Some(Ok(frame)) = body.frame().await {
+        if let Some(trailers) = frame.trailers_ref() {
+            headers.extend(headers_of(trailers));
         }
     }
     AddressCheckAnswer {
