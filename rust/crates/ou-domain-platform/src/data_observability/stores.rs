@@ -154,7 +154,8 @@ async fn read_page_stores(
     with_paths_only: bool,
 ) -> Result<Vec<PageStore>, sqlx::Error> {
     let kinds: Vec<String> = kinds.iter().map(|kind| (*kind).to_string()).collect();
-    let rows = sqlx::query(&format!(
+    // Composed only of this file's constants: no value is spliced in.
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT s."_id", s."name", {}, s."isTableHealthEnabled", p."name" AS "probeName",
                   s."tableHealthStatus", s."tableHealthMessage", s."tableHealthCollectedAt",
                   s."tableHealthAttemptedAt", s."tableHealthAssetCount",
@@ -167,7 +168,7 @@ async fn read_page_stores(
            ORDER BY s."name" ASC, s."_id" ASC
            LIMIT $4"#,
         WayIn::COLUMNS
-    ))
+    )))
     .bind(project_id)
     .bind(&kinds)
     .bind(with_paths_only)
@@ -616,14 +617,15 @@ pub async fn source_suggestions(
             WayIn::COLUMNS
         )
     };
-    let rows = sqlx::query(&format!(
+    // Composed only of this file's constants: no value is spliced in.
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "{} UNION ALL {}",
         select(r#"s."discoveredFrom" = ANY($2)"#),
         select(
             r#"s."kind" = ANY($3) AND s."tableHealthRemovedAt" IS NOT NULL
                AND (s."discoveredFrom" IS NULL OR NOT (s."discoveredFrom" = ANY($2)))"#
         ),
-    ))
+    )))
     .bind(project_id)
     .bind(&discoveries)
     .bind(&kinds)

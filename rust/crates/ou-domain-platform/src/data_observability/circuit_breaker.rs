@@ -418,6 +418,7 @@ pub fn switched_off_answer(request: &CircuitBreakerRequest, now: DateTime<Utc>) 
 }
 
 /// The breaker, asked by a caller of what they may read.
+#[derive(Debug)]
 pub struct CircuitBreaker<'a> {
     /// The records' service, hooks and all.
     pub service: &'a PgService,

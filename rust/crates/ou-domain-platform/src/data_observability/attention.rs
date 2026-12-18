@@ -914,31 +914,32 @@ async fn add_open_alerts(
     let ids = |pick: fn(&Subject) -> Option<Uuid>| -> Vec<Uuid> {
         subjects.iter().filter_map(pick).collect()
     };
-    let rows: Result<Vec<(Uuid, Option<Uuid>, Option<Uuid>, Option<Uuid>)>, sqlx::Error> =
-        sqlx::query_as(
-            r#"SELECT "alertId", "dataAssetId", "dataPipelineId", "dataStoreId" FROM "DataAlert"
+    // An alert, and the table, pipeline or store it is about.
+    type AlertSubjectRow = (Uuid, Option<Uuid>, Option<Uuid>, Option<Uuid>);
+    let rows: Result<Vec<AlertSubjectRow>, sqlx::Error> = sqlx::query_as(
+        r#"SELECT "alertId", "dataAssetId", "dataPipelineId", "dataStoreId" FROM "DataAlert"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL
                  AND ("dataAssetId" = ANY($2) OR "dataPipelineId" = ANY($3)
                       OR ("dataStoreId" = ANY($4) AND "dataAssetId" IS NULL))
                ORDER BY "createdAt" DESC
                LIMIT $5"#,
-        )
-        .bind(scope.project_id)
-        .bind(ids(|subject| match subject {
-            Subject::Table(id) => Some(*id),
-            _ => None,
-        }))
-        .bind(ids(|subject| match subject {
-            Subject::Pipeline(id) => Some(*id),
-            _ => None,
-        }))
-        .bind(ids(|subject| match subject {
-            Subject::Database(id) => Some(*id),
-            _ => None,
-        }))
-        .bind(i64::from(MAX_ALERTS_READ) * 3)
-        .fetch_all(pool)
-        .await;
+    )
+    .bind(scope.project_id)
+    .bind(ids(|subject| match subject {
+        Subject::Table(id) => Some(*id),
+        _ => None,
+    }))
+    .bind(ids(|subject| match subject {
+        Subject::Pipeline(id) => Some(*id),
+        _ => None,
+    }))
+    .bind(ids(|subject| match subject {
+        Subject::Database(id) => Some(*id),
+        _ => None,
+    }))
+    .bind(i64::from(MAX_ALERTS_READ) * 3)
+    .fetch_all(pool)
+    .await;
     let rows = match rows.map_err(db) {
         Ok(rows) => rows,
         Err(error) => {

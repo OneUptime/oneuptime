@@ -588,7 +588,9 @@ impl TableUsageDiscovery {
         }
         let ids: Vec<Uuid> = last_reads.keys().copied().collect();
         for page in ids.chunks(NOTE_READS_PAGE_SIZE) {
-            let assets: Vec<(Uuid, Option<DateTime<Utc>>, Option<DateTime<Utc>>)> = sqlx::query_as(
+            // A table, when it was last read and since when it is unread.
+            type AssetReadRow = (Uuid, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+            let assets: Vec<AssetReadRow> = sqlx::query_as(
                 r#"SELECT "_id", "lastReadAt", "unreadSince" FROM "DataAsset"
                        WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
             )

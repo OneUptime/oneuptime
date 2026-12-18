@@ -85,7 +85,7 @@ pub fn scan_now_refusal(facts: &ScanFacts) -> Option<String> {
     if facts.is_archived {
         return said(ARCHIVED);
     }
-    let is_scannable = kind_info(&facts.kind).is_some_and(|info| info.is_content_scannable);
+    let is_scannable = kind_info(&facts.kind).is_some_and(|info| info.content_scannable);
     let Some(probe) = &facts.scan_probe else {
         if !is_scannable || !WORKER_CLAIMED_KINDS.contains(&facts.kind.as_str()) {
             return said(KIND_NOT_SCANNABLE);

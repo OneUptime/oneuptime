@@ -23,8 +23,7 @@ use crate::state::{
 };
 use crate::telemetry_reads::service_filter_of;
 use crate::unserved::{
-    refusing, refusing_actions, refusing_each, Check, Envelope, Holding, Model, Permissions,
-    Unserved,
+    refusing, refusing_actions, refusing_each, Check, Holding, Model, Permissions, Unserved,
 };
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal, assert_can_write,

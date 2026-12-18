@@ -51,6 +51,7 @@ pub(crate) fn any_of(ids: impl IntoIterator<Item = Uuid>) -> Value {
 
 /// The caller's reads of the project's tables, checks and pipelines
 /// (`DataObservabilityReadScope.get`).
+#[derive(Debug)]
 pub struct ReadScope<'a> {
     /// The project.
     pub project_id: Uuid,

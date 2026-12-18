@@ -6,7 +6,7 @@
 //! which nothing scans or checks, so they would only count as never checked.
 
 use super::kinds::{DECLARED_KINDS, TELEMETRY_KINDS};
-use super::resolution::{is_verified_fix, resolution};
+use super::resolution::{is_verified_fix, resolved as resolution};
 use chrono::NaiveDate;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};

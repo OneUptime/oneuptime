@@ -71,6 +71,7 @@ fn refuse<T>(why: impl Into<String>) -> Result<T, DbError> {
 }
 
 /// Who changes a database, and where the change is written.
+#[derive(Debug)]
 pub struct StoreDesk<'a> {
     /// The records' service, hooks and all.
     pub service: &'a PgService,
@@ -118,7 +119,7 @@ impl Store {
     fn is_sampled(&self) -> bool {
         self.is_content_scan_enabled
             && kind_info(&self.kind).is_some_and(|info| {
-                info.is_content_scannable && info.provider == provider::SELF_MANAGED
+                info.content_scannable && info.provider == provider::SELF_MANAGED
             })
     }
 
