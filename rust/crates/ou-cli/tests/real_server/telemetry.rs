@@ -882,23 +882,70 @@ async fn cloud_cost_breakdown_and_export_say_what_clickhouse_holds(
     assert_eq!(total, format!("{start} to {end}, net: 120.5 USD"));
     server.forget_sent();
 
-    // A breakdown by a view's cost groups, which this server does not serve yet: its refusal,
-    // as OneUptime gives it.
+    // A breakdown by a view's cost groups: each group's share of what ClickHouse holds, and
+    // what no group takes. Compute takes EC2; S3 is in no group.
     let view = "7c1f5b6d-2e3f-4a4b-9cad-1e2f3a4b5c6d";
+    let compute = "7c1f5b6d-2e3f-4a4b-9cad-1e2f3a4b5c6e";
+    let ec2_rule = json!([{
+        "conditions": [{
+            "field": "service",
+            "operator": "is",
+            "values": ["Amazon Elastic Compute Cloud"],
+        }],
+    }]);
+    server
+        .run_sql(&format!(
+            r#"INSERT INTO "CloudCostView" (_id, version, "projectId", name, "grouping") VALUES
+                 ('{view}', 1, '{PROJECT_ID}', 'By workload', 'Rules');
+               INSERT INTO "CloudCostGroup" (_id, version, "projectId", "cloudCostViewId", name, "order", rules, "isShared", "sharedSplit") VALUES
+                 ('{compute}', 1, '{PROJECT_ID}', '{view}', 'Compute', 1, '{ec2_rule}'::jsonb, false, 'Proportional');"#
+        ))
+        .await?;
     let groups = server
         .cli(&["cloud-cost", "breakdown", "--by", "group", "--view", view])
         .await;
-    assert_eq!(groups.exit_code, CliExitCode::GeneralError, "{groups:?}");
-    assert!(
-        groups.stderr.starts_with(
-            "API error (400): A breakdown by cost group is not served by this OneUptime server yet."
-        ),
-        "{groups:?}"
-    );
+    assert_eq!(groups.exit_code, CliExitCode::Success, "{groups:?}");
     let sent = server.bodies("POST", "/api/cloud-cost/breakdown");
     assert_eq!(
         (&sent[0]["by"], &sent[0]["cloudCostViewId"]),
         (&json!("group"), &json!(view))
+    );
+    let (_, answer) = server
+        .ask(
+            reqwest::Method::POST,
+            "/api/cloud-cost/breakdown",
+            API_KEY,
+            Some(sent[0].clone()),
+        )
+        .await?;
+    let (rows, total) = rows_and_total(&groups)?;
+    assert_eq!(
+        rows,
+        format!(
+            "[\n  {{\n    \"name\": \"Compute\",\n    \"key\": \"{compute}\",\n    \"amount\": 100.46,\n    \"previousAmount\": 80,\n    \"change\": \"25.6%\"\n  }},\n  {{\n    \"name\": \"Unallocated\",\n    \"key\": \"not-in-group\",\n    \"amount\": 20.04,\n    \"previousAmount\": 0,\n    \"change\": \"\"\n  }}\n]"
+        )
+    );
+    assert_eq!(total, total_line(&answer));
+    server.forget_sent();
+
+    // A view the project does not have: OneUptime's 404, and the CLI's exit for it.
+    let missing_view = "7c1f5b6d-2e3f-4a4b-9cad-1e2f3a4b5c6f";
+    let missing = server
+        .cli(&[
+            "cloud-cost",
+            "breakdown",
+            "--by",
+            "group",
+            "--view",
+            missing_view,
+        ])
+        .await;
+    assert_eq!(missing.exit_code, CliExitCode::NotFound, "{missing:?}");
+    assert!(
+        missing
+            .stderr
+            .contains("API error (404): This cost view was not found."),
+        "{missing:?}"
     );
     server.forget_sent();
 

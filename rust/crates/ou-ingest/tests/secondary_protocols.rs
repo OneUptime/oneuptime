@@ -6,14 +6,14 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use http_body_util::BodyExt;
 use ou_ingest::auth::{
-    CloudStreamConnection, IngestSignal, IoTDeviceCredential, OidcClaims,
-    ProductAnalyticsAppPolicy, TelemetryKeyPolicy, TelemetryState,
+    CloudStreamConnection, IngestSignal, IoTDeviceCredential, OidcClaims, TelemetryKeyPolicy,
+    TelemetryState,
 };
 use ou_ingest::secondary::{
     self, parse_syslog_message, AzureEventHubsProcessor, MqttBroker, MqttPacket, SyslogListener,
     FIREHOSE_MAX_WIRE_BYTES, MAX_K8S_COST_ALLOCATIONS, MQTT_CONNACK_ACCEPTED,
     MQTT_CONNACK_BAD_CREDENTIALS, MQTT_CONNACK_UNAVAILABLE, MQTT_SUBACK_FAILURE, OPAMP_MAX_BYTES,
-    PRODUCT_ANALYTICS_MAX_BATCH_BYTES, PUBSUB_MAX_WIRE_BYTES,
+    PUBSUB_MAX_WIRE_BYTES,
 };
 use ou_ingest::wire::{hmac_sha1_hex, hmac_sha256_hex, ProtoReader, ProtoWriter};
 use serde_json::{json, Value};
@@ -842,26 +842,6 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
     browser.allowed_origins = vec!["https://shop.example".to_string()];
     store.upsert_key(browser);
     store.set_cluster_key("cluster-secret-key-xyz");
-    state.analytics_apps.write().insert(
-        "shop-app".to_string(),
-        ProductAnalyticsAppPolicy {
-            project_id: "proj-1".to_string(),
-            app_identifier: "shop-app".to_string(),
-            enabled: true,
-            require_consent: true,
-            allowed_origins: vec!["https://shop.example".to_string()],
-        },
-    );
-    state.analytics_apps.write().insert(
-        "off-app".to_string(),
-        ProductAnalyticsAppPolicy {
-            project_id: "proj-1".to_string(),
-            app_identifier: "off-app".to_string(),
-            enabled: false,
-            require_consent: false,
-            allowed_origins: Vec::new(),
-        },
-    );
 
     let app = secondary::router(state.clone());
 
@@ -1092,93 +1072,6 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
         StatusCode::OK
     );
     assert_eq!(buffer.rows_for_table("KubernetesCostAllocationV1").len(), 1);
-
-    // 5. Product Analytics Events `/session-replay/v1/events`: 202 accepted, 202 dup, 204 stop, 409 consent, 422 origin
-    let pa_body = r#"{"batchId":"b-1","consentState":"Granted","events":[{"name":"page_view"}]}"#;
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/events")
-                .header("x-oneuptime-token", "browser-secret")
-                .header("x-oneuptime-app-identifier", "shop-app")
-                .header("origin", "https://shop.example")
-                .body(Body::from(pa_body))?,
-        )
-        .await?
-        .0,
-        StatusCode::ACCEPTED
-    );
-    // Duplicate batchId -> 202 without writing twice
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/events")
-                .header("x-oneuptime-token", "browser-secret")
-                .header("x-oneuptime-app-identifier", "shop-app")
-                .header("origin", "https://shop.example")
-                .body(Body::from(pa_body))?,
-        )
-        .await?
-        .0,
-        StatusCode::ACCEPTED
-    );
-    assert_eq!(buffer.rows_for_table("RumProductAnalyticsEventV1").len(), 1);
-
-    // Missing consent -> 409; Disabled app -> 204 stop; Disallowed origin -> 403
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/events")
-                .header("x-oneuptime-token", "browser-secret")
-                .header("x-oneuptime-app-identifier", "shop-app")
-                .header("origin", "https://shop.example")
-                .body(Body::from(
-                    r#"{"batchId":"b-2","consentState":"Unknown","events":[]}"#
-                ))?,
-        )
-        .await?
-        .0,
-        StatusCode::CONFLICT
-    );
-    let (st204, hdr204, _) = send(
-        &app,
-        Request::builder()
-            .method(Method::POST)
-            .uri("/session-replay/v1/events")
-            .header("x-oneuptime-token", "browser-secret")
-            .header("x-oneuptime-app-identifier", "off-app")
-            .header("origin", "https://shop.example")
-            .body(Body::from(r#"{"events":[]}"#))?,
-    )
-    .await?;
-    assert_eq!(st204, StatusCode::NO_CONTENT);
-    assert_eq!(
-        hdr204
-            .get("x-oneuptime-replay-reason")
-            .and_then(|v| v.to_str().ok()),
-        Some("disabled")
-    );
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/events")
-                .header("x-oneuptime-token", "browser-secret")
-                .header("x-oneuptime-app-identifier", "shop-app")
-                .header("origin", "https://evil.example")
-                .body(Body::from(pa_body))?,
-        )
-        .await?
-        .0,
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
 
     // 6. Fivetran HMAC-SHA256 webhook (200 valid, 403 mismatch) & Airbyte webhook
     let ft_body = br#"{"event":"sync_end","status":"SUCCESSFUL"}"#;
@@ -2483,26 +2376,6 @@ async fn secondary_pyroscope_specialized_feeds_and_writer_edge_cases() -> TestRe
     store.upsert_key(dis_k);
     store.upsert_key(TelemetryKeyPolicy::server("k-br-s", "proj-s", "br-spec"));
     store.set_cluster_key("cluster-spec-secret-999");
-    state.analytics_apps.write().insert(
-        "pa-gated".to_string(),
-        ProductAnalyticsAppPolicy {
-            project_id: "proj-s".to_string(),
-            app_identifier: "pa-gated".to_string(),
-            enabled: true,
-            require_consent: true,
-            allowed_origins: vec!["https://ok.app".to_string()],
-        },
-    );
-    state.analytics_apps.write().insert(
-        "pa-off".to_string(),
-        ProductAnalyticsAppPolicy {
-            project_id: "proj-s".to_string(),
-            app_identifier: "pa-off".to_string(),
-            enabled: false,
-            require_consent: false,
-            allowed_origins: Vec::new(),
-        },
-    );
     let app = secondary::router(state.clone());
 
     // 1. Pyroscope edge cases: Bearer auth, Basic user-only, multipart (valid + missing file),
@@ -2829,152 +2702,6 @@ async fn secondary_pyroscope_specialized_feeds_and_writer_edge_cases() -> TestRe
         StatusCode::BAD_REQUEST
     );
 
-    // 5. Product Analytics Events edge cases (>512KiB, missing app-id, bad recorder kind,
-    //    rn-view-tree invalid/valid mobile id, malformed/non-object JSON, disabled 204, origin 403, consent 409, duplicate 202)
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/events")
-                .header("x-oneuptime-token", "br-spec")
-                .header("x-oneuptime-app-identifier", "pa-gated")
-                .body(Body::from(vec![
-                    b'x';
-                    PRODUCT_ANALYTICS_MAX_BATCH_BYTES + 1
-                ]))?,
-        )
-        .await?
-        .0,
-        StatusCode::PAYLOAD_TOO_LARGE
-    );
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/events")
-                .header("x-oneuptime-token", "br-spec")
-                .body(Body::from("{}"))?,
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/events")
-                .header("x-oneuptime-token", "br-spec")
-                .header("x-oneuptime-app-identifier", "pa-gated")
-                .header("x-oneuptime-replay-recorder-kind", "invalid")
-                .body(Body::from("{}"))?,
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/events")
-                .header("x-oneuptime-token", "br-spec")
-                .header("x-oneuptime-app-identifier", "pa-gated")
-                .header("x-oneuptime-replay-recorder-kind", "rn-view-tree")
-                .header("x-oneuptime-mobile-app-identifier", "nodot")
-                .body(Body::from("{}"))?,
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
-    for body in ["{bad", "[]"] {
-        assert_eq!(
-            send(
-                &app,
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/session-replay/v1/events")
-                    .header("x-oneuptime-token", "br-spec")
-                    .header("x-oneuptime-app-identifier", "pa-gated")
-                    .header("x-oneuptime-replay-recorder-kind", "rn-view-tree")
-                    .header("x-oneuptime-mobile-app-identifier", "com.ok.app")
-                    .body(Body::from(body))?,
-            )
-            .await?
-            .0,
-            StatusCode::BAD_REQUEST
-        );
-    }
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/events")
-                .header("x-oneuptime-token", "br-spec")
-                .header("x-oneuptime-app-identifier", "pa-off")
-                .body(Body::from("{}"))?,
-        )
-        .await?
-        .0,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/events")
-                .header("x-oneuptime-token", "br-spec")
-                .header("x-oneuptime-app-identifier", "pa-gated")
-                .header("origin", "https://evil.app")
-                .body(Body::from(r#"{"consentState":"Granted","events":[]}"#))?,
-        )
-        .await?
-        .0,
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        send(
-            &app,
-            Request::builder()
-                .method(Method::POST)
-                .uri("/session-replay/v1/events")
-                .header("x-oneuptime-token", "br-spec")
-                .header("x-oneuptime-app-identifier", "pa-gated")
-                .header("origin", "https://ok.app")
-                .body(Body::from(r#"{"consentState":"Unknown","events":[]}"#))?,
-        )
-        .await?
-        .0,
-        StatusCode::CONFLICT
-    );
-    // Duplicate batchId -> 202 duplicate
-    for _ in 0..2 {
-        assert_eq!(
-            send(
-                &app,
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/session-replay/v1/events")
-                    .header("x-oneuptime-token", "br-spec")
-                    .header("x-oneuptime-app-identifier", "pa-gated")
-                    .header("origin", "https://ok.app")
-                    .body(Body::from(
-                        r#"{"batchId":"dup-1","consentState":"Granted","events":[{"name":"click"}]}"#,
-                    ))?,
-            )
-            .await?
-            .0,
-            StatusCode::ACCEPTED
-        );
-    }
-
     // 6. Fivetran refusal paths: non-UUID, unknown UUID, disabled key, missing sig
     for uri in [
         "/fivetran/v1/webhook/not-a-uuid",
@@ -3104,7 +2831,6 @@ async fn secondary_pyroscope_specialized_feeds_and_writer_edge_cases() -> TestRe
         ("/openlineage/api/v1/lineage", StatusCode::OK),
         ("/dbt/v1/artifacts", StatusCode::OK),
         ("/kubernetes-cost/ingest", StatusCode::OK),
-        ("/session-replay/v1/events", StatusCode::OK),
         ("/fivetran/v1/webhook/any", StatusCode::OK),
         ("/airbyte/v1/webhook/any", StatusCode::OK),
         ("/dsyms/v1/upload", StatusCode::OK),
@@ -3561,45 +3287,6 @@ async fn cloud_streams_feeds_and_profiles_take_their_remaining_inputs_as_pinned(
         buffer.rows_for_table("MetricItemV3").len(),
         metrics_before + 1
     );
-
-    // Product analytics: an app with allowed origins takes a batch that
-    // names no origin, an app with none or with no policy takes any batch,
-    // and a batch with no batchId is not deduplicated.
-    state.analytics_apps.write().insert(
-        "pa-open".to_string(),
-        ProductAnalyticsAppPolicy {
-            project_id: "proj-c".to_string(),
-            app_identifier: "pa-open".to_string(),
-            enabled: true,
-            require_consent: false,
-            allowed_origins: vec!["https://ok.app".to_string()],
-        },
-    );
-    state.analytics_apps.write().insert(
-        "pa-any".to_string(),
-        ProductAnalyticsAppPolicy {
-            project_id: "proj-c".to_string(),
-            app_identifier: "pa-any".to_string(),
-            enabled: true,
-            require_consent: false,
-            allowed_origins: Vec::new(),
-        },
-    );
-    for app_id in ["pa-open", "pa-open", "pa-any", "pa-unknown"] {
-        let (status, _, answer) = send(
-            &app,
-            post("/session-replay/v1/events")
-                .header("x-oneuptime-token", "br-c")
-                .header("x-oneuptime-app-identifier", app_id)
-                .body(Body::from(r#"{"events":[{"name":"click"}]}"#))?,
-        )
-        .await?;
-        assert_eq!(status, StatusCode::ACCEPTED, "{app_id}");
-        assert_eq!(
-            serde_json::from_slice::<Value>(&answer)?,
-            json!({"reason": "accepted"})
-        );
-    }
 
     // Fivetran and Airbyte record a body that is not JSON as {}.
     let body = b"not json";
