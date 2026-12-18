@@ -31,9 +31,10 @@ use axum::Json;
 use chrono::{DateTime, Utc};
 use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
 use ou_db_ch::{is_permanent_clickhouse_insert_error, ClickHouseError, WalRecord, ROWS_REFUSED};
+use ou_runtime::app_metrics::telemetry_ingest;
 use serde_json::{json, Value};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Once};
+use std::time::{Duration, Instant};
 
 /// The posts a writer holds at once by default
 /// (`DEFAULT_WRITER_MAX_INFLIGHT_REQUESTS`).
@@ -150,10 +151,56 @@ pub fn estimate_writer_request_bytes(headers: &HeaderMap) -> u64 {
     held.min(most)
 }
 
-/// `POST /telemetry-writer/insert`, once the cluster key is checked.
+/// `POST /telemetry-writer/insert`, once the cluster key is checked. A post let in is counted
+/// by its table and outcome (`accepted`, `rejected`, `error`), as Node's route counted it; one
+/// refused for the writer being full is counted apart, as shed.
 pub(crate) async fn telemetry_writer_insert(
     State(state): State<TelemetryState>,
     request: Request,
+) -> Result<Response, Response> {
+    observe_writer_inflight(&state);
+    let started = Instant::now();
+    let mut table = None;
+    let answered = take_writer_insert(&state, request, &mut table).await;
+    let status = match &answered {
+        Ok(response) | Err(response) => response.status(),
+    };
+    if status != StatusCode::TOO_MANY_REQUESTS {
+        let outcome = match status.as_u16() {
+            200..=299 => "accepted",
+            400..=499 => "rejected",
+            _ => "error",
+        };
+        let attributes = [
+            ("db.collection.name", table.as_deref().unwrap_or("unknown")),
+            ("outcome", outcome),
+        ];
+        telemetry_ingest::WRITER_REQUEST_COUNT.add(1.0, &attributes);
+        telemetry_ingest::WRITER_REQUEST_DURATION
+            .record(started.elapsed().as_secs_f64() * 1000.0, &attributes);
+    }
+    answered
+}
+
+/// Reads the posts and bytes this writer holds as gauges, from its first post on (Node's
+/// `registerTelemetryWriterGauges`).
+fn observe_writer_inflight(state: &TelemetryState) {
+    static OBSERVED: Once = Once::new();
+    OBSERVED.call_once(|| {
+        let shedding = Arc::clone(&state.shedding);
+        telemetry_ingest::WRITER_INFLIGHT
+            .observe(move || vec![(shedding.writer_inflight_requests() as f64, Vec::new())]);
+        let shedding = Arc::clone(&state.shedding);
+        telemetry_ingest::WRITER_INFLIGHT_BYTES
+            .observe(move || vec![(shedding.writer_inflight_bytes() as f64, Vec::new())]);
+    });
+}
+
+/// The answer to a post; `table` is set to the table it names once that is read.
+async fn take_writer_insert(
+    state: &TelemetryState,
+    request: Request,
+    table: &mut Option<String>,
 ) -> Result<Response, Response> {
     if state.shedding.is_writer_forwarding_enabled() {
         return Err(json_error(
@@ -164,6 +211,7 @@ pub(crate) async fn telemetry_writer_insert(
     let (parts, body) = request.into_parts();
     let held = estimate_writer_request_bytes(&parts.headers);
     let Some(_admitted) = state.shedding.try_acquire_writer(held) else {
+        telemetry_ingest::WRITER_SHED_COUNT.add(1.0, &[]);
         state.writer_sheds.record(Utc::now()).await;
         return Err(json_error(
             StatusCode::TOO_MANY_REQUESTS,
@@ -188,9 +236,9 @@ pub(crate) async fn telemetry_writer_insert(
         .to_ascii_lowercase()
         .contains("ndjson");
     let (batch, rows) = if is_ndjson {
-        read_ndjson(body)?
+        read_ndjson(body, table)?
     } else {
-        read_envelope(&body)?
+        read_envelope(&body, table)?
     };
     known_writer_table(&batch.table)?;
 
@@ -272,7 +320,10 @@ fn refused_insert(table: &str, rows: usize, error: &ClickHouseError) -> Response
 /// rows follow, then the rows, handed on as they came. They are ClickHouse's
 /// to read; here each only has to look like a JSON object, and all of them to
 /// be there.
-fn read_ndjson(body: Vec<u8>) -> Result<(WalRecord, usize), Unreadable> {
+fn read_ndjson(
+    body: Vec<u8>,
+    named: &mut Option<String>,
+) -> Result<(WalRecord, usize), Unreadable> {
     let start = body
         .iter()
         .position(|byte| !byte.is_ascii_whitespace())
@@ -285,6 +336,7 @@ fn read_ndjson(body: Vec<u8>) -> Result<(WalRecord, usize), Unreadable> {
         .map_err(|_| Unreadable::Post("Invalid NDJSON metadata line."))?;
     let table =
         table_of(&header).ok_or(Unreadable::Post("tableName is required in NDJSON header."))?;
+    *named = Some(table.clone());
     let rows = body.get(end + 1..).unwrap_or_default();
     let (mut count, mut are_objects) = (0, true);
     for line in rows.split(|byte| *byte == b'\n') {
@@ -310,9 +362,13 @@ fn read_ndjson(body: Vec<u8>) -> Result<(WalRecord, usize), Unreadable> {
 
 /// A post of one JSON object with its rows: what an older release sends, or
 /// one with `TELEMETRY_WRITER_NDJSON=false`.
-fn read_envelope(body: &[u8]) -> Result<(WalRecord, usize), Unreadable> {
+fn read_envelope(
+    body: &[u8],
+    named: &mut Option<String>,
+) -> Result<(WalRecord, usize), Unreadable> {
     let envelope: Value = serde_json::from_slice(body)
         .map_err(|_| Unreadable::Post("Invalid JSON writer insert body."))?;
+    *named = table_of(&envelope);
     let rows = envelope
         .get("rows")
         .and_then(Value::as_array)
@@ -384,11 +440,13 @@ mod tests {
     #[test]
     fn rows_are_handed_on_as_they_came() -> Result<(), Unreadable> {
         let body = b"{\"tableName\":\"LogItemV3\",\"rowCount\":2}\n{\"a\": 1}\n\n{\"a\":2}\n";
-        let (batch, rows) = read_ndjson(body.to_vec())?;
+        let (batch, rows) = read_ndjson(body.to_vec(), &mut None)?;
         assert_eq!((batch.table.as_str(), rows), ("LogItemV3", 2));
         assert_eq!(batch.payload, b"{\"a\": 1}\n\n{\"a\":2}\n");
-        let (batch, rows) =
-            read_envelope(br#"{"tableName":"LogItemV3","rows":[{"a":1},{"a":2}]}"#)?;
+        let (batch, rows) = read_envelope(
+            br#"{"tableName":"LogItemV3","rows":[{"a":1},{"a":2}]}"#,
+            &mut None,
+        )?;
         assert_eq!((batch.table.as_str(), rows), ("LogItemV3", 2));
         assert_eq!(batch.payload, b"{\"a\":1}\n{\"a\":2}\n");
         Ok(())
@@ -403,7 +461,7 @@ mod tests {
             "{\"tableName\":\"\"}\n",
             "{\"tableName\":\"LogItemV3\",\"rowCount\":2}\n{\"a\":1}\n",
         ] {
-            let read = read_ndjson(post.as_bytes().to_vec());
+            let read = read_ndjson(post.as_bytes().to_vec(), &mut None);
             assert!(matches!(read, Err(Unreadable::Post(_))), "{post}: {read:?}");
         }
         for post in [
@@ -411,13 +469,13 @@ mod tests {
             r#"{"tableName":"LogItemV3"}"#,
             r#"{"tableName":"","rows":[]}"#,
         ] {
-            let read = read_envelope(post.as_bytes());
+            let read = read_envelope(post.as_bytes(), &mut None);
             assert!(matches!(read, Err(Unreadable::Post(_))), "{post}: {read:?}");
         }
         // Rows that are no JSON objects are refused themselves, and the answer says so.
-        let ndjson = read_ndjson(b"{\"tableName\":\"LogItemV3\"}\n{bad\n".to_vec());
+        let ndjson = read_ndjson(b"{\"tableName\":\"LogItemV3\"}\n{bad\n".to_vec(), &mut None);
         assert_eq!(ndjson, Err(Unreadable::Rows("Malformed NDJSON row.")));
-        let envelope = read_envelope(br#"{"tableName":"LogItemV3","rows":["a"]}"#);
+        let envelope = read_envelope(br#"{"tableName":"LogItemV3","rows":["a"]}"#, &mut None);
         assert!(matches!(envelope, Err(Unreadable::Rows(_))), "{envelope:?}");
     }
 
@@ -440,8 +498,10 @@ mod tests {
             );
         }
         // The name is read as the post gives it, so the check sees it whole.
-        let read =
-            read_ndjson(b"{\"tableName\":\" LogItemV3 SELECT 1 -- \"}\n{\"a\":1}\n".to_vec());
+        let read = read_ndjson(
+            b"{\"tableName\":\" LogItemV3 SELECT 1 -- \"}\n{\"a\":1}\n".to_vec(),
+            &mut None,
+        );
         assert_eq!(
             read.map(|(batch, rows)| (batch.table, rows)),
             Ok(("LogItemV3 SELECT 1 --".to_string(), 1))
