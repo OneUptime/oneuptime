@@ -36,6 +36,7 @@ use crate::service_map_details::{ok, read_body, server_failure, thrown};
 use crate::state::PlatformDomainState;
 use crate::telemetry_field_readers::{
     does_drop_filter_reach_query, monitor_readers, slo_readers, DropFilterReading, ReadQuery,
+    ReaderQuestion,
 };
 use crate::unserved::{holds_any_of, Check, Unserved};
 use crate::{PlatformError, RequestHeaders};
@@ -710,7 +711,7 @@ async fn run_count(
 /// The scans of Security Events that read a project's records of the signal
 /// (`findSecurityEventsSources`): "Your logs" reads every log line and follows one into its
 /// request's span, the Traces source reads every span. `None` when it could not be read.
-async fn security_events_sources(
+pub(crate) async fn security_events_sources(
     pool: &PgPool,
     project_id: Uuid,
     signal: Signal,
@@ -1053,10 +1054,11 @@ async fn find_impact(
     };
     let service = dashboard_pg_service(pool, state);
     let reaches = |query: &ReadQuery| does_drop_filter_reach_query(&reading, query);
+    let question = ReaderQuestion::Query(&reaches);
     let (count, monitors, slos) = tokio::join!(
         count_records(state, pool, props, &asked),
-        monitor_readers(&service, props, project_id, &reaches),
-        slo_readers(pool, &service, props, project_id, &reaches),
+        monitor_readers(&service, props, project_id, question),
+        slo_readers(pool, &service, props, project_id, question),
     );
     impact["count"] = count.to_json();
     for (kind, readers) in [("Monitor", monitors), ("ServiceLevelObjective", slos)] {
