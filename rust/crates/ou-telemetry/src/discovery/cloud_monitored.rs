@@ -89,6 +89,16 @@ fn hash(value: &str) -> String {
 
 /// `getCloudResourceTypeDescriptor`: a type as the catalogue writes it, and what it is
 /// called.
+/// A resource type as the catalog spells it, whatever case it came in - so one type is stored
+/// and filtered under one spelling; a type the catalog does not list as it came, trimmed
+/// (`getCanonicalCloudResourceType`).
+pub fn canonical_cloud_resource_type(provider: &str, resource_type: &str) -> String {
+    catalogued_type(provider, resource_type).map_or_else(
+        || trim_js(resource_type).to_string(),
+        |(name, _)| name.to_string(),
+    )
+}
+
 fn catalogued_type(provider: &str, resource_type: &str) -> Option<(&'static str, &'static str)> {
     let resource_type = trim_js(resource_type);
     TYPE_LABELS

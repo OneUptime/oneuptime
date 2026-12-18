@@ -44,7 +44,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use super::access::Repository;
-use super::context::{carried_records, read_list, ContextBuilder};
+use super::context::{carried_records, read_list, ContextBuilder, ContextInput};
 use super::fix_retry;
 use super::present::{
     is_js_space, is_valid_branch_name, js_trim, read_request, state_of, utf16_len, utf16_prefix,
@@ -652,6 +652,8 @@ pub(crate) struct StartedTask<'a> {
     pub(crate) ai_insight_id: Option<Uuid>,
     /// The problems it is a fix of that no column of it names (`holdsTo`).
     pub(crate) holds_to: &'a [Problem],
+    /// The branch it starts from, when it is not the repository's main branch.
+    pub(crate) base_branch: Option<&'a str>,
 }
 
 /// `CodeTaskRuns.start`: a new task - its first turn - written only while no fix of a problem it
@@ -682,12 +684,16 @@ pub(crate) async fn start_task(
         }
     }
     let title = title_from_message(started.message);
+    let mut request = json!({ "message": started.message, "context": started.context });
+    if let (Some(branch), Some(object)) = (started.base_branch, request.as_object_mut()) {
+        object.insert("baseBranch".to_string(), json!(branch));
+    }
     let created = TaskRuns { state, project_id }
         .create(NewTurn {
             user_id: started.user_id,
             repository_id: started.repository_id,
             task_id: None,
-            request: json!({ "message": started.message, "context": started.context }),
+            request,
             title: Some(&title),
             ai_insight_id: started.ai_insight_id,
         })
@@ -796,6 +802,131 @@ pub(crate) async fn start_for(
         repository.repository_name.as_deref().unwrap_or_default(),
     );
     Ok((task_id, full_name))
+}
+
+/// A task an agent asks to start over MCP (`start_code_task`), its repository read as the
+/// agent may read it and held to what asking in Code is held to, and the incident and alert it
+/// names read as the agent may read them: ready to start once the agent's own checks pass
+/// (Node's `handleStartCodeTask`, before `CodeTaskRuns.start`).
+#[derive(Debug, Clone)]
+pub struct PreparedTask {
+    repository: Repository,
+    context: Vec<Value>,
+}
+
+impl PreparedTask {
+    /// The repository the task is asked in.
+    pub fn repository_id(&self) -> Uuid {
+        self.repository.id
+    }
+
+    /// The repository's name in OneUptime, when it has one.
+    pub fn repository_name(&self) -> Option<&str> {
+        self.repository.name.as_deref()
+    }
+}
+
+/// An agent's task started: its id, its title, and its status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentTaskStarted {
+    pub task_id: Uuid,
+    pub title: String,
+    /// `Queued`: a Runner takes it next.
+    pub status: &'static str,
+    /// The branch it starts from, when it is not the repository's main branch.
+    pub base_branch: Option<String>,
+}
+
+/// `CodeTaskRuns.readMessage`: what an agent asks AI to do, trimmed, not empty, not over the
+/// limit.
+pub fn read_task_message(raw: Option<&Value>) -> Result<String, DbError> {
+    read_message(raw)
+}
+
+/// `CodeTaskBranchName.read`: the branch an agent asks the task to start from - none when it
+/// names none.
+pub fn read_task_branch(raw: Option<&Value>) -> Result<Option<String>, DbError> {
+    read_branch(raw)
+}
+
+/// The task `props` asks for in the repository `repository_id`, about the records `records`
+/// names: the repository as they may read it, refused unless AI can work in it for them now
+/// (`CodeTaskAccess.getReadableRepository`, `canAskInRepository`, `CodeTaskGate.assertCanStart`),
+/// and each record read into the task's context as they may read it
+/// (`CodeTaskContextBuilder.build`).
+pub(crate) async fn prepare_for_agent(
+    state: &CodeTaskApiState,
+    props: &InteractionProps,
+    project_id: Uuid,
+    repository_id: Uuid,
+    records: &[(&'static str, Uuid)],
+) -> Result<PreparedTask, DbError> {
+    let repository = state
+        .access(props, project_id)
+        .get_readable_repository(repository_id)
+        .await?;
+    assert_can_start(state, props, project_id, &repository).await?;
+    let inputs: Vec<ContextInput> = records
+        .iter()
+        .map(|(kind, id)| ContextInput::Record { kind, id: *id })
+        .collect();
+    let context = if inputs.is_empty() {
+        Vec::new()
+    } else {
+        ContextBuilder {
+            db: &state.db,
+            props,
+            project_id,
+            telemetry: state.telemetry.as_deref(),
+            source_maps: Some(state.pool()),
+        }
+        .build(&inputs)
+        .await?
+    };
+    Ok(PreparedTask {
+        repository,
+        context,
+    })
+}
+
+/// Starts `prepared`, asking `message`, from `picked_branch` when it is not the repository's
+/// main branch, on behalf of the insight `insight` when the agent named one it may read
+/// (`CodeTaskRuns.start`, [`start_task`]): a queued turn, with the records its context names
+/// carried - refused while a fix of that insight is on its way.
+pub(crate) async fn start_prepared(
+    state: &CodeTaskApiState,
+    props: &InteractionProps,
+    project_id: Uuid,
+    prepared: PreparedTask,
+    message: &str,
+    picked_branch: Option<String>,
+    insight: Option<Uuid>,
+) -> Result<AgentTaskStarted, DbError> {
+    // Node's agent names a branch without asking the Git server for it: the Runner says when it
+    // is not there.
+    let base_branch = picked_branch
+        .filter(|branch| Some(branch) != prepared.repository.main_branch_name.as_ref());
+    let task_id = start_task(
+        state,
+        project_id,
+        StartedTask {
+            user_id: user_of(props),
+            repository_id: prepared.repository.id,
+            message,
+            context: prepared.context,
+            ai_insight_id: insight,
+            holds_to: &[],
+            base_branch: base_branch.as_deref(),
+        },
+    )
+    .await?;
+    let title = title_from_message(message);
+    Ok(AgentTaskStarted {
+        task_id,
+        title: utf16_prefix(&title, 500).to_string(),
+        status: "Queued",
+        base_branch,
+    })
 }
 
 /// `POST /code-task/create` (`createTask`): ask AI something in a repository - a new task.
