@@ -849,7 +849,8 @@ async fn live_pg_alternative_provider_dispatch_and_all_13_authenticated_callback
 /// another project's token or application changes nothing of them and hears none of their text,
 /// while the project's own and the installation's still do.
 #[tokio::test]
-async fn live_pg_a_projects_provider_secret_reports_only_on_its_own_projects_messages() -> TestResult {
+async fn live_pg_a_projects_provider_secret_reports_only_on_its_own_projects_messages() -> TestResult
+{
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -865,10 +866,30 @@ async fn live_pg_a_projects_provider_secret_reports_only_on_its_own_projects_mes
     let sinch_secret_beta = STANDARD.encode(b"sinch-secret-of-beta-4567");
     let cfg_table = find_table("ProjectCallSMSConfig").ok_or("ProjectCallSMSConfig missing")?;
     for (project, provider, config, secrets) in [
-        (alpha, "AwsEndUserMessaging", json!({}), json!({ "webhookVerifyToken": "aws-tok-alpha" })),
-        (beta, "AwsEndUserMessaging", json!({}), json!({ "webhookVerifyToken": "aws-tok-beta" })),
-        (alpha, "AzureCommunicationServices", json!({}), json!({ "webhookSecret": "az-sec-alpha" })),
-        (beta, "AzureCommunicationServices", json!({}), json!({ "webhookSecret": "az-sec-beta" })),
+        (
+            alpha,
+            "AwsEndUserMessaging",
+            json!({}),
+            json!({ "webhookVerifyToken": "aws-tok-alpha" }),
+        ),
+        (
+            beta,
+            "AwsEndUserMessaging",
+            json!({}),
+            json!({ "webhookVerifyToken": "aws-tok-beta" }),
+        ),
+        (
+            alpha,
+            "AzureCommunicationServices",
+            json!({}),
+            json!({ "webhookSecret": "az-sec-alpha" }),
+        ),
+        (
+            beta,
+            "AzureCommunicationServices",
+            json!({}),
+            json!({ "webhookSecret": "az-sec-beta" }),
+        ),
         (
             alpha,
             "Sinch",
@@ -993,7 +1014,10 @@ async fn live_pg_a_projects_provider_secret_reports_only_on_its_own_projects_mes
     assert_eq!(read_call_status(&pool, &call).await?, "Calling");
     let heard = sinch_voice(&app, ace, beta_app, "2026-12-15T00:00:02.000Z").await?;
     assert_eq!(heard.status, StatusCode::OK);
-    assert_eq!(heard.json()?["instructions"][0]["text"], "Beta's database is down.");
+    assert_eq!(
+        heard.json()?["instructions"][0]["text"],
+        "Beta's database is down."
+    );
     let ended = sinch_voice(&app, dice, beta_app, "2026-12-15T00:00:03.000Z").await?;
     assert_eq!(ended.status, StatusCode::OK);
     assert_eq!(read_call_status(&pool, &call).await?, "Busy");

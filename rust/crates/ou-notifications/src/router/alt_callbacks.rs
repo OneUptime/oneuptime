@@ -1895,26 +1895,26 @@ pub async fn handle_sinch_voice_callback(
     let signed_by: Vec<Option<String>> = apps
         .iter()
         .filter(|app| {
-        verify_sinch_voice_callback_signature(
-            "POST",
-            path,
-            &raw_body,
-            content_type,
-            ts_header,
-            auth_header,
-            &app.application_key,
-            &app.application_secret,
-        ) || (rewritten_path != path
-            && verify_sinch_voice_callback_signature(
+            verify_sinch_voice_callback_signature(
                 "POST",
-                &rewritten_path,
+                path,
                 &raw_body,
                 content_type,
                 ts_header,
                 auth_header,
                 &app.application_key,
                 &app.application_secret,
-            ))
+            ) || (rewritten_path != path
+                && verify_sinch_voice_callback_signature(
+                    "POST",
+                    &rewritten_path,
+                    &raw_body,
+                    content_type,
+                    ts_header,
+                    auth_header,
+                    &app.application_key,
+                    &app.application_secret,
+                ))
         })
         .map(|app| app.project_id.clone())
         .collect();
