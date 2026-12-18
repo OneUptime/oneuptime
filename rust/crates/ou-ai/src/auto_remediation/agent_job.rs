@@ -1,0 +1,604 @@
+//! A command of a fix as the job its agent runs: handed over, waited for, and read back (what a
+//! fix's commands use of Node's `RunnerJobService`, `KubectlJobRunner` and
+//! `ResourceCommandJobRunner`).
+//!
+//! A kubectl command is for its cluster's Kubernetes AI agent, a resource's command for that
+//! resource's, and a shell command for one of the project's Runners: always the one the plan
+//! names, so an agent that was replaced is never handed a command composed for its predecessor.
+
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use ou_model_hooks::js;
+use serde_json::{json, Value};
+use sqlx::postgres::PgRow;
+use sqlx::{PgConnection, PgPool, Row};
+use uuid::Uuid;
+
+use super::command_plan::{CommandRun, CommandRunStatus, CommandStepType, PlanCommand};
+use super::iso_time;
+use super::suggestion::Suggestion;
+use crate::command_switches::{self, Switch};
+use crate::redaction::{RedactionOptions, ToolResultSerializer};
+use crate::toolbox::{validate_command_tokens, AI_COMMANDS_OFF_ENQUEUE_MESSAGE};
+
+/// How long an agent has to take a job.
+const CLAIM_TIMEOUT_SECONDS: i64 = 60;
+/// What a job is given beyond its agent's time to take it and its command's to run.
+const WAIT_SLACK_SECONDS: i64 = 5;
+/// How long a read of an object may take.
+const READ_TIMEOUT_MS: i32 = 30_000;
+/// How often a job that is waited for is looked at.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+/// The most commands a project's fixes run in an hour on a lane: shell commands and kubectl
+/// together, and resources' apart.
+const MAX_COMMANDS_PER_HOUR: i64 = 30;
+/// The most of what a command printed that its plan keeps.
+const MAX_STORED_OUTPUT_CHARS: usize = 6000;
+/// Where an agent says it stopped the kubectl it had started.
+const KUBECTL_KILLED_PREFIX: &str = "Killed (timeout";
+/// What is said of a command on another host.
+const REMOVED_SSH_COMMAND_MESSAGE: &str = "OneUptime AI no longer runs SSH commands: they reached a host with a runbook credential, and runbook credentials were removed.";
+
+/// Why a command was not handed to its agent.
+#[derive(Debug, thiserror::Error)]
+pub enum HandOverError {
+    /// It may not run: why, in a sentence.
+    #[error("{0}")]
+    Refused(String),
+    /// The database did not answer.
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
+fn refused(reason: impl Into<String>) -> HandOverError {
+    HandOverError::Refused(reason.into())
+}
+
+/// A job of a fix's command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentJob {
+    /// Its id.
+    pub id: Uuid,
+    /// How it stands (`RunnerJobStatus`).
+    pub status: String,
+    /// What the command printed.
+    pub output: Option<String>,
+    /// What it exited with.
+    pub exit_code: Option<i32>,
+    /// Why it failed.
+    pub error_message: Option<String>,
+    /// Whether an agent took it.
+    pub was_taken: bool,
+    claim_deadline_at: Option<DateTime<Utc>>,
+    lease_expires_at: Option<DateTime<Utc>>,
+}
+
+/// Whether the command of an ended job ran (`KubectlRunState`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ran {
+    /// It ran, and said how it ended: it exited, or it succeeded.
+    ToItsEnd,
+    /// It started, and was stopped before its end.
+    InPart,
+    /// It certainly never started.
+    Never,
+    /// An agent took it, and nothing came back.
+    Unknown,
+}
+
+const COLUMNS: &str = r#""_id", "status", "output", "exitCode", "errorMessage", "claimDeadlineAt",
+    "leaseExpiresAt",
+    ("claimedAt" IS NOT NULL OR "startedAt" IS NOT NULL OR "assignedAgentId" IS NOT NULL) AS "wasTaken""#;
+
+impl AgentJob {
+    fn of_row(row: &PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            id: row.try_get("_id")?,
+            status: row.try_get("status")?,
+            output: row.try_get("output")?,
+            exit_code: row.try_get("exitCode")?,
+            error_message: row.try_get("errorMessage")?,
+            was_taken: row.try_get("wasTaken")?,
+            claim_deadline_at: row.try_get("claimDeadlineAt")?,
+            lease_expires_at: row.try_get("leaseExpiresAt")?,
+        })
+    }
+
+    /// The job `id`, if it is there.
+    pub async fn read(pool: &PgPool, id: Uuid) -> Result<Option<Self>, sqlx::Error> {
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT {COLUMNS} FROM "RunnerJob" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+        )))
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+        row.as_ref().map(Self::of_row).transpose()
+    }
+
+    /// The job a command was handed over as: the one its run names, else the last of `step` for
+    /// `fix`.
+    pub async fn of_run(
+        pool: &PgPool,
+        fix: &Suggestion,
+        run: &CommandRun,
+        step: &str,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        if let Some(id) = &run.runner_job_id {
+            return match Uuid::parse_str(id) {
+                Ok(id) => Self::read(pool, id).await,
+                Err(_) => Ok(None),
+            };
+        }
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT {COLUMNS} FROM "RunnerJob"
+               WHERE "projectId" = $1 AND "autoRemediationSuggestionId" = $2
+                 AND "origin" = 'AiRemediation' AND "stepId" = $3 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC LIMIT 1"#
+        )))
+        .bind(fix.project_id)
+        .bind(fix.id)
+        .bind(step)
+        .fetch_optional(pool)
+        .await?;
+        row.as_ref().map(Self::of_row).transpose()
+    }
+
+    /// Whether it ended.
+    pub fn has_ended(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "Succeeded" | "Failed" | "TimedOut" | "Cancelled"
+        )
+    }
+
+    /// Whether its command succeeded.
+    pub fn succeeded(&self) -> bool {
+        self.status == "Succeeded"
+    }
+
+    /// Whether its command ran: never said to have not when it may have (`getRunStateOfJobRow`).
+    pub fn ran(&self) -> Ran {
+        let printed = self
+            .output
+            .as_deref()
+            .is_some_and(|output| !output.trim().is_empty());
+        let was_stopped = self
+            .error_message
+            .as_deref()
+            .is_some_and(|message| message.starts_with(KUBECTL_KILLED_PREFIX));
+        match self.status.as_str() {
+            _ if !self.has_ended() => Ran::Unknown,
+            "Succeeded" => Ran::ToItsEnd,
+            _ if self.exit_code.is_some() => Ran::ToItsEnd,
+            _ if printed || was_stopped => Ran::InPart,
+            "TimedOut" if self.was_taken => Ran::Unknown,
+            _ => Ran::Never,
+        }
+    }
+
+    /// Writes how the job went on `run`, the run of a command or, where `is_undo`, of its undo
+    /// (`settleFromJob`).
+    pub fn settle(&self, run: &mut CommandRun, is_undo: bool, now: DateTime<Utc>) {
+        run.status = if self.succeeded() {
+            CommandRunStatus::Succeeded
+        } else {
+            CommandRunStatus::Failed
+        };
+        run.runner_job_id = Some(self.id.to_string());
+        run.completed_at = Some(iso_time(now));
+        run.exit_code = self.exit_code.map(i64::from);
+        run.output = Some(stored_output(self.output.as_deref().unwrap_or_default()));
+        run.error_message = (!self.succeeded()).then(|| {
+            self.error_message.clone().unwrap_or_else(|| {
+                format!(
+                    "{} ended with status {}.",
+                    if is_undo { "Rollback" } else { "Command" },
+                    self.status
+                )
+            })
+        });
+    }
+}
+
+/// What a command printed, with no secret in it, as much of it as a plan keeps (`capOutput`).
+fn stored_output(output: &str) -> String {
+    let output =
+        ToolResultSerializer::redact_and_omit_embedded_data(output, RedactionOptions::default())
+            .text;
+    if js::length(&output) <= MAX_STORED_OUTPUT_CHARS {
+        return output;
+    }
+    format!(
+        "{}\n... [output truncated]",
+        js::slice(&output, MAX_STORED_OUTPUT_CHARS)
+    )
+}
+
+/// Waits for the job `id` of `command`, or of its undo, to end (`pollUntilTerminal`).
+pub async fn wait_until_ended(
+    pool: &PgPool,
+    id: Uuid,
+    command: &PlanCommand,
+) -> Result<AgentJob, sqlx::Error> {
+    wait(pool, id, command.timeout_in_ms, &|is_waiting, is_silent| {
+        silence(command, is_waiting, is_silent)
+    })
+    .await
+}
+
+/// Waits for the job `id` to end, giving up on it when no agent takes it, when the one that did
+/// goes quiet, and when its time is over: the job then says `why`, by whether it still waited
+/// for an agent and whether its agent went quiet.
+async fn wait(
+    pool: &PgPool,
+    id: Uuid,
+    timeout_in_ms: i64,
+    why: &(dyn Fn(bool, bool) -> String + Send + Sync),
+) -> Result<AgentJob, sqlx::Error> {
+    let gives_up_at = Utc::now()
+        + chrono::Duration::seconds(CLAIM_TIMEOUT_SECONDS + WAIT_SLACK_SECONDS)
+        + chrono::Duration::milliseconds(timeout_in_ms);
+    loop {
+        let job = AgentJob::read(pool, id)
+            .await?
+            .ok_or(sqlx::Error::RowNotFound)?;
+        if job.has_ended() {
+            return Ok(job);
+        }
+        let now = Utc::now();
+        let is_waiting = job.status == "Pending";
+        let deadline = if is_waiting {
+            job.claim_deadline_at
+        } else {
+            job.lease_expires_at
+        };
+        let is_silent = deadline.is_some_and(|at| now > at);
+        if is_silent || now > gives_up_at {
+            // The agent's own answer wins, if it comes first.
+            sqlx::query(
+                r#"UPDATE "RunnerJob"
+                   SET "status" = 'TimedOut', "errorMessage" = $2, "completedAt" = now(),
+                       "updatedAt" = now(), "version" = "version" + 1
+                   WHERE "_id" = $1
+                     AND "status" NOT IN ('Succeeded', 'Failed', 'TimedOut', 'Cancelled')"#,
+            )
+            .bind(id)
+            .bind(why(is_waiting, is_silent))
+            .execute(pool)
+            .await?;
+            continue;
+        }
+        tokio::time::sleep(LOOK_EVERY).await;
+    }
+}
+
+/// Asks the agent of `cluster` the read `text`, as the step `step` of `fix`, and waits for its
+/// answer: none when the cluster has no agent to ask now, OneUptime AI is off, or the cluster's
+/// AI fixes are: a fix reads only what it may fix (`command_switches`).
+pub async fn read_through_agent(
+    pool: &PgPool,
+    fix: &Suggestion,
+    cluster: Uuid,
+    text: &str,
+    step: &str,
+) -> Result<Option<AgentJob>, sqlx::Error> {
+    let Ok(args) = ou_kubectl_policy::tokenize(text) else {
+        return Ok(None);
+    };
+    if command_switches::check_cluster(pool, fix.project_id, cluster, Switch::Fixes)
+        .await
+        .is_err()
+    {
+        return Ok(None);
+    }
+    let job: Option<Uuid> = sqlx::query_scalar(
+        r#"INSERT INTO "RunnerJob" ("version", "projectId", "stepId", "runsOnGlobalRunner",
+               "status", "stepType", "origin", "script", "payload", "timeoutInMs",
+               "claimDeadlineAt", "aiRunId", "autoRemediationSuggestionId",
+               "kubernetesClusterId", "targetKubernetesAiAgentId")
+           SELECT 1, c."projectId", $3, FALSE, 'Pending', 'Kubectl', 'AiInvestigation', $4,
+                  jsonb_build_object('clusterId', c."_id", 'clusterIdentifier',
+                      c."clusterIdentifier", 'program', 'kubectl', 'args', $5::jsonb,
+                      'command', $4::text, 'tier', 'Read'),
+                  $6, now() + make_interval(secs => $7), $8, $9, c."_id", a."_id"
+           FROM "KubernetesCluster" c
+           INNER JOIN "Project" p ON p."_id" = c."projectId" AND p."deletedAt" IS NULL
+             AND COALESCE(p."enableAi", TRUE)
+           INNER JOIN "KubernetesAiAgent" a ON a."kubernetesClusterId" = c."_id"
+             AND a."connectionStatus" = 'connected' AND a."deletedAt" IS NULL
+           WHERE c."_id" = $1 AND c."projectId" = $2 AND c."deletedAt" IS NULL
+           ORDER BY a."lastAliveAt" DESC NULLS LAST LIMIT 1
+           RETURNING "_id""#,
+    )
+    .bind(cluster)
+    .bind(fix.project_id)
+    .bind(step)
+    .bind(text)
+    .bind(json!(args))
+    .bind(READ_TIMEOUT_MS)
+    .bind(CLAIM_TIMEOUT_SECONDS as f64)
+    .bind(fix.ai_run_id)
+    .bind(fix.id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(job) = job else {
+        return Ok(None);
+    };
+    let answer = wait(pool, job, i64::from(READ_TIMEOUT_MS), &|_, _| {
+        "The cluster's Kubernetes AI agent did not answer this read in time.".to_string()
+    })
+    .await?;
+    Ok(Some(answer))
+}
+
+/// What is said of a job nothing more is heard of (`describeRunnerJobTimeout`).
+fn silence(command: &PlanCommand, is_waiting: bool, is_silent: bool) -> String {
+    let (who, what, place) = match command.step_type {
+        CommandStepType::Kubectl => (
+            "The cluster's Kubernetes AI agent".to_string(),
+            "this kubectl command",
+            "cluster",
+        ),
+        CommandStepType::ResourceCommand => {
+            let kind = command.resource_type;
+            (
+                format!(
+                    "The {}",
+                    kind.map_or("resource's AI agent", |kind| kind.agent_display_name())
+                ),
+                "the command",
+                kind.map_or("resource", |kind| kind.noun()),
+            )
+        }
+        CommandStepType::Bash | CommandStepType::Ssh => (
+            format!("The Runner \"{}\"", command.runner_name_snapshot),
+            "this command",
+            "host",
+        ),
+    };
+    if is_waiting {
+        return format!("{who} did not pick up {what} within {CLAIM_TIMEOUT_SECONDS}s — it may be offline, restarting or busy with other work. Nothing was run on the {place}.");
+    }
+    let check_first = format!("Check the {place} before running a change again.");
+    if is_silent {
+        return format!("{who} stopped responding while {what} was running — it may have restarted or lost its connection. What the command did is unknown. {check_first}");
+    }
+    let seconds = (command.timeout_in_ms / 1000).max(1);
+    format!("{who} did not report a result for {what} in time — it may have outlived its {seconds}s timeout. What the command did is unknown. {check_first}")
+}
+
+/// Hands `text` - the command itself, or its undo - to the agent `command` names, as the step
+/// `step` of `fix`: the job it became. Nothing is handed over with OneUptime AI off, nor more
+/// than [`MAX_COMMANDS_PER_HOUR`] an hour (`enqueueAiCommand`, `enqueueAiKubectlCommand`,
+/// `enqueueAiResourceCommand`).
+pub async fn hand_over(
+    connection: &mut PgConnection,
+    fix: &Suggestion,
+    command: &PlanCommand,
+    text: &str,
+    step: &str,
+    now: DateTime<Utc>,
+) -> Result<Uuid, HandOverError> {
+    if command.step_type == CommandStepType::Ssh {
+        return Err(refused(REMOVED_SSH_COMMAND_MESSAGE));
+    }
+    let is_on: Option<bool> = sqlx::query_scalar(
+        r#"SELECT COALESCE("enableAi", TRUE) FROM "Project"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(fix.project_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    if is_on != Some(true) {
+        return Err(refused(AI_COMMANDS_OFF_ENQUEUE_MESSAGE));
+    }
+    let is_for_a_resource = command.step_type == CommandStepType::ResourceCommand;
+    let in_the_last_hour: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "RunnerJob"
+           WHERE "projectId" = $1 AND "origin" = 'AiRemediation' AND "createdAt" > $2
+             AND ("stepType" = 'ResourceCommand') = $3 AND "deletedAt" IS NULL"#,
+    )
+    .bind(fix.project_id)
+    .bind(now - chrono::Duration::hours(1))
+    .bind(is_for_a_resource)
+    .fetch_one(&mut *connection)
+    .await?;
+    if in_the_last_hour >= MAX_COMMANDS_PER_HOUR {
+        return Err(refused(format!("This project has run {in_the_last_hour} AI remediation commands in the last hour, which is its limit ({MAX_COMMANDS_PER_HOUR}). No further AI commands can run this hour.")));
+    }
+    let agent = Uuid::parse_str(&command.runner_id)
+        .map_err(|_| refused("The command names no agent to run it."))?;
+    let target = Target::of(connection, fix, command, text, agent).await?;
+    let job = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "RunnerJob" ("_id", "createdAt", "updatedAt", "version", "projectId",
+               "stepId", "runsOnGlobalRunner", "status", "stepType", "origin", "script",
+               "payload", "timeoutInMs", "claimDeadlineAt", "aiRunId",
+               "autoRemediationSuggestionId", "targetAgentId", "kubernetesClusterId",
+               "targetKubernetesAiAgentId", "resourceType", "resourceId",
+               "targetResourceAiAgentId")
+           VALUES ($1, $2, $2, 1, $3, $4, FALSE, 'Pending', $5, 'AiRemediation', $6, $7, $8, $9,
+                   $10, $11, $12, $13, $14, $15, $16, $17)"#,
+    )
+    .bind(job)
+    .bind(now)
+    .bind(fix.project_id)
+    .bind(step)
+    .bind(command.step_type.as_str())
+    .bind(text)
+    .bind(&target.payload)
+    .bind(i32::try_from(command.timeout_in_ms).unwrap_or(60_000))
+    .bind(now + chrono::Duration::seconds(CLAIM_TIMEOUT_SECONDS))
+    .bind(fix.ai_run_id)
+    .bind(fix.id)
+    .bind((command.step_type == CommandStepType::Bash).then_some(agent))
+    .bind(target.cluster)
+    .bind(target.cluster.map(|_| agent))
+    .bind(command.resource_type.map(|kind| kind.as_str()))
+    .bind(target.resource)
+    .bind(target.resource.map(|_| agent))
+    .execute(&mut *connection)
+    .await?;
+    Ok(job)
+}
+
+/// Where a command goes, and what its agent is given beside its text.
+struct Target {
+    cluster: Option<Uuid>,
+    resource: Option<Uuid>,
+    payload: Value,
+}
+
+impl Target {
+    /// The target of `command`, or why it has none: a Runner, a cluster's agent or a resource's
+    /// has to be the project's, and still there.
+    async fn of(
+        connection: &mut PgConnection,
+        fix: &Suggestion,
+        command: &PlanCommand,
+        text: &str,
+        agent: Uuid,
+    ) -> Result<Self, HandOverError> {
+        match command.step_type {
+            CommandStepType::Kubectl => {
+                let cluster = id_of(command.kubernetes_cluster_id.as_deref())
+                    .ok_or_else(|| refused("The kubectl command names no cluster."))?;
+                let identifier: Option<Option<String>> = sqlx::query_scalar(
+                    r#"SELECT c."clusterIdentifier" FROM "KubernetesAiAgent" a
+                       INNER JOIN "KubernetesCluster" c
+                         ON c."_id" = a."kubernetesClusterId" AND c."deletedAt" IS NULL
+                       WHERE a."_id" = $1 AND a."projectId" = $2 AND c."_id" = $3
+                         AND a."deletedAt" IS NULL"#,
+                )
+                .bind(agent)
+                .bind(fix.project_id)
+                .bind(cluster)
+                .fetch_optional(&mut *connection)
+                .await?;
+                let identifier = identifier
+                    .ok_or_else(|| refused("The cluster's Kubernetes AI agent was replaced."))?;
+                let args = ou_kubectl_policy::tokenize(text).map_err(refused)?;
+                let tier = ou_kubectl_policy::kubectl_policy::evaluate_args(&args).tier;
+                Ok(Self {
+                    cluster: Some(cluster),
+                    resource: None,
+                    payload: json!({
+                        "clusterId": cluster,
+                        "clusterIdentifier": identifier,
+                        "program": "kubectl",
+                        "args": args,
+                        "command": text,
+                        "tier": tier.as_str(),
+                    }),
+                })
+            }
+            CommandStepType::ResourceCommand => {
+                let resource = id_of(command.resource_id.as_deref())
+                    .ok_or_else(|| refused("The resource command names no resource."))?;
+                let kind = command
+                    .resource_type
+                    .ok_or_else(|| refused("The resource command names no resource."))?;
+                let identifier: Option<Option<String>> = sqlx::query_scalar(
+                    r#"SELECT "resourceIdentifier" FROM "ResourceAiAgent"
+                       WHERE "_id" = $1 AND "projectId" = $2 AND "resourceId" = $3
+                         AND "resourceType" = $4 AND "deletedAt" IS NULL"#,
+                )
+                .bind(agent)
+                .bind(fix.project_id)
+                .bind(resource)
+                .bind(kind.as_str())
+                .fetch_optional(&mut *connection)
+                .await?;
+                let identifier = identifier.ok_or_else(|| {
+                    refused(format!("The {} was replaced.", kind.agent_display_name()))
+                })?;
+                let words = validate_command_tokens(text).map_err(refused)?;
+                let (program, args) = words
+                    .split_first()
+                    .ok_or_else(|| refused("The resource command is empty."))?;
+                Ok(Self {
+                    cluster: None,
+                    resource: Some(resource),
+                    payload: json!({
+                        "resourceType": kind.as_str(),
+                        "resourceId": resource,
+                        "resourceIdentifier": identifier.unwrap_or_default(),
+                        "program": program,
+                        "args": args,
+                        "command": text,
+                        "tier": command.resource_command_tier.map(|tier| tier.as_str()),
+                    }),
+                })
+            }
+            CommandStepType::Bash | CommandStepType::Ssh => {
+                let is_the_projects: bool = sqlx::query_scalar(
+                    r#"SELECT EXISTS (SELECT 1 FROM "Runner"
+                       WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+                         AND lower("name") NOT LIKE 'kubernetes-agent/%')"#,
+                )
+                .bind(agent)
+                .bind(fix.project_id)
+                .fetch_one(&mut *connection)
+                .await?;
+                if !is_the_projects {
+                    return Err(refused(
+                        "The target Runner was not found or it does not belong to this project.",
+                    ));
+                }
+                Ok(Self {
+                    cluster: None,
+                    resource: None,
+                    payload: json!({ "command": text }),
+                })
+            }
+        }
+    }
+}
+
+fn id_of(text: Option<&str>) -> Option<Uuid> {
+    text.and_then(|text| Uuid::parse_str(text.trim()).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn job(status: &str) -> AgentJob {
+        AgentJob {
+            id: Uuid::nil(),
+            status: status.to_string(),
+            output: None,
+            exit_code: None,
+            error_message: None,
+            was_taken: true,
+            claim_deadline_at: None,
+            lease_expires_at: None,
+        }
+    }
+
+    #[test]
+    fn a_command_that_may_have_run_is_never_said_not_to_have() {
+        assert_eq!(job("Running").ran(), Ran::Unknown);
+        assert_eq!(job("Succeeded").ran(), Ran::ToItsEnd);
+        // An agent took it, and nothing came back.
+        assert_eq!(job("TimedOut").ran(), Ran::Unknown);
+        let never_taken = AgentJob {
+            was_taken: false,
+            ..job("TimedOut")
+        };
+        assert_eq!(never_taken.ran(), Ran::Never);
+        // Its agent refused it before it started anything.
+        assert_eq!(job("Failed").ran(), Ran::Never);
+        let exited = AgentJob {
+            exit_code: Some(1),
+            ..job("Failed")
+        };
+        assert_eq!(exited.ran(), Ran::ToItsEnd);
+        let stopped = AgentJob {
+            error_message: Some("Killed (timeout 60s)".to_string()),
+            ..job("Failed")
+        };
+        assert_eq!(stopped.ran(), Ran::InPart);
+    }
+}

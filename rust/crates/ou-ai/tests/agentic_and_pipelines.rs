@@ -5,7 +5,7 @@ use http_body_util::BodyExt as _;
 use ou_ai::*;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tower::ServiceExt as _;
@@ -635,10 +635,18 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         .await?
         .id;
 
-    // 5. Auto-Remediation & GitOpsInspector (requires existing suggestionId, #14463 #2)
+    // 5. Auto-Remediation (requires existing suggestionId, #14463 #2)
     let mut rem_sug = AutoRemediationSuggestionRecord::new("sug-1", "proj-1", "Suggested");
     rem_sug.suggestion_type = "CommandPlan".to_string();
-    rem_sug.command_plan = Some(json!({ "command": "kubectl rollout restart deploy/api" }));
+    rem_sug.command_plan = Some(json!({"commands": [{
+        "sequence": 1,
+        "stepType": "Kubectl",
+        "runnerId": "8f2c1f6a-0000-4000-8000-000000000001",
+        "runnerNameSnapshot": "production agent",
+        "kubernetesClusterId": "8f2c1f6a-0000-4000-8000-000000000002",
+        "command": "kubectl rollout restart deployment/api -n shop",
+        "policyVerdict": "RequiresApproval"
+    }]}));
     state
         .pipeline_store
         .create_remediation_suggestion(rem_sug)
@@ -659,39 +667,12 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
             &app,
             Method::POST,
             "/auto-remediation/approve",
-            Some(json!({"projectId": "proj-1", "suggestionId": "sug-1", "command": "kubectl rollout restart deploy/api"}))
+            Some(json!({"projectId": "proj-1", "suggestionId": "sug-1"}))
         )
         .await?
         .0,
         StatusCode::OK
     );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/auto-remediation/approve",
-            Some(json!({"projectId": "proj-1", "command": "kubectl delete namespace prod"}))
-        )
-        .await?
-        .0,
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/auto-remediation/approve",
-            Some(json!({
-                "projectId": "proj-1",
-                "command": "kubectl scale deploy/api --replicas=3",
-                "annotations": { "argocd.argoproj.io/tracking-id": "app:api" }
-            }))
-        )
-        .await?
-        .0,
-        StatusCode::FORBIDDEN
-    );
-
     // A cluster's AI access is core's to answer, signed in, as Node's
     // KubernetesClusterAiAccessAPI answers it: not these routes'.
     for path in [
@@ -989,7 +970,6 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
 
     // Verify LlmLogStore recorded autonomous calls
     assert!(!state.llm_logs.list_for_project("proj-1").is_empty());
-    assert!(GitOpsInspector::evaluate_command("kubectl get pods", &HashMap::new()).allowed);
 
     Ok(())
 }
