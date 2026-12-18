@@ -81,6 +81,7 @@ ou-frontend-host = { path = "../../rust/crates/ou-frontend-host" }
 ou-http-kit = { path = "../../rust/crates/ou-http-kit" }
 ou-jobs = { path = "../../rust/crates/ou-jobs" }
 ou-log-redaction = { path = "../../rust/crates/ou-log-redaction" }
+ou-model-hooks = { path = "../../rust/crates/ou-model-hooks" }
 ou-notifications = { path = "../../rust/crates/ou-notifications" }
 ou-schema-ir = { path = "../../rust/crates/ou-schema-ir" }
 ou-security = { path = "../../rust/crates/ou-security" }
