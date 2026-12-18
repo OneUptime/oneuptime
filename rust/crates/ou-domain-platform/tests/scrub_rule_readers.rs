@@ -422,6 +422,7 @@ async fn the_saved_views_and_recording_rules_that_read_what_a_rule_hides_are_nam
             "LogRecordingRule",
             json!({
                 "_id": signups_rule, "projectId": project, "name": "Signups per email",
+                "outputMetricName": "signups_per_email",
                 "definition": { "aggregationType": "Count", "groupByAttributes": ["user.email"] },
             }),
         )

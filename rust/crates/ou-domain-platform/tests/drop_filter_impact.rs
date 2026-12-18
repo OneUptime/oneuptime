@@ -777,6 +777,7 @@ async fn the_saved_views_and_recording_rules_whose_queries_a_filter_reaches_are_
             "LogRecordingRule",
             json!({
                 "_id": error_rule, "projectId": project, "name": "Errors per region",
+                "outputMetricName": "errors_per_region",
                 "definition": {
                     "filter": { "severityTexts": ["Error"] },
                     "aggregationType": "Count",
@@ -790,6 +791,7 @@ async fn the_saved_views_and_recording_rules_whose_queries_a_filter_reaches_are_
             "TraceRecordingRule",
             json!({
                 "_id": checkout_rule, "projectId": project, "name": "Checkout errors",
+                "outputMetricName": "checkout_errors",
                 "definition": {
                     "sources": [{ "onlyErrors": true, "spanNameRegex": "checkout" }],
                     "groupByAttribute": "name",
