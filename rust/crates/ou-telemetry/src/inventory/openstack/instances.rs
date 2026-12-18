@@ -1688,8 +1688,12 @@ mod tests {
         }
     }
 
+    /// A point as the fixture lists it: its metric's name and unit, its value, its time in
+    /// milliseconds and its labels.
+    type FixturePoint = (String, String, f64, u64, BTreeMap<String, String>);
+
     /// The points of `metrics`, as the fixture lists them: by name, value, time and labels.
-    fn points(metrics: &[OtlpMetric]) -> Vec<(String, String, f64, u64, BTreeMap<String, String>)> {
+    fn points(metrics: &[OtlpMetric]) -> Vec<FixturePoint> {
         let mut points: Vec<_> = metrics
             .iter()
             .flat_map(|metric| {
@@ -1713,7 +1717,7 @@ mod tests {
                 })
             })
             .collect();
-        points.sort_by(|a: &(String, _, _, _, BTreeMap<_, _>), b| (&a.0, &a.4).cmp(&(&b.0, &b.4)));
+        points.sort_by(|a: &FixturePoint, b| (&a.0, &a.4).cmp(&(&b.0, &b.4)));
         points
     }
 
