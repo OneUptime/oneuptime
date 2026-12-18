@@ -158,8 +158,14 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             "AIAgent:ReviewPullRequestsInProduction" => {
                 review_pull_requests_in_production(&self.deps, &ctx.deadline).await?
             }
+            // Checking a merged fix reads its deploys, its telemetry and its code host: it is
+            // `ou_ai::code_fix::fix_production::verifier`'s, which the server registers over
+            // this one.
             "AIAgent:VerifyFixesInProduction" => {
-                verify_fixes_in_production(&self.deps, &ctx.deadline).await?
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the production checks of AI fixes (ou_ai::code_fix::fix_production::verifier), which this process did not register.",
+                    spec.name
+                )));
             }
             "AI:EvaluateAdaptiveAutonomy" => {
                 return Err(HandlerError::Failed(format!(
@@ -414,28 +420,6 @@ async fn review_pull_requests_in_production(
              AND ("nextAttemptAt" IS NULL OR "nextAttemptAt" <= $1)"#,
     )
     .bind(now)
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
-}
-
-/// `AIAgent:VerifyFixesInProduction`: inspects merged PRs whose `productionStatus` is
-/// `'AwaitingDeploy'` or `'Watching'`.
-async fn verify_fixes_in_production(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM "AIAgentTaskPullRequest"
-           WHERE "deletedAt" IS NULL
-             AND "pullRequestState" = 'merged'
-             AND "productionStatus" IN ('AwaitingDeploy', 'Watching')"#,
-    )
     .fetch_one(&deps.pool)
     .await
     .map_err(failed)?;

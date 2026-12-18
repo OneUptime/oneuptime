@@ -47,8 +47,8 @@ const FAILED: &str = "failed";
 
 /// Where each field of a change event may be found in its attributes, best first
 /// (`CHANGE_EVENT_FIELD_KEYS`, and `ChangeEventAttribute` for OneUptime's own).
-const VERSION_KEYS: &[&str] = &["service.version", "version", "release", "app.version"];
-const COMMIT_SHA_KEYS: &[&str] = &[
+pub(crate) const VERSION_KEYS: &[&str] = &["service.version", "version", "release", "app.version"];
+pub(crate) const COMMIT_SHA_KEYS: &[&str] = &[
     "vcs.ref.head.revision",
     "vcs.repository.ref.revision",
     "git.commit.sha",
@@ -60,6 +60,17 @@ const COMMIT_SHA_KEYS: &[&str] = &[
     "sha",
 ];
 const STATUS_KEYS: &[&str] = &["oneuptime.change.status"];
+/// Where a change came from (`ChangeEventAttribute.Source`).
+pub(crate) const SOURCE_KEYS: &[&str] = &["oneuptime.change.source"];
+/// The repository a change was built from (`CHANGE_EVENT_FIELD_KEYS.repositoryUrl`).
+pub(crate) const REPOSITORY_URL_KEYS: &[&str] = &[
+    "vcs.repository.url.full",
+    "repository.url",
+    "repository_url",
+    "repositoryUrl",
+    "repository",
+    "repo",
+];
 const KUBERNETES_CLUSTER_ID_KEYS: &[&str] = &["oneuptime.kubernetes.cluster.id"];
 const KUBERNETES_CLUSTER_NAME_KEYS: &[&str] = &["k8s.cluster.name"];
 const KUBERNETES_NAMESPACE_KEYS: &[&str] = &["k8s.namespace.name"];
@@ -89,7 +100,7 @@ fn js_trim(text: &str) -> &str {
 
 /// The value of the first of `keys` the attributes hold one for (`firstValue`): a text,
 /// trimmed, or a finite number as text.
-fn first_value(attributes: &Map<String, Value>, keys: &[&str]) -> Option<String> {
+pub(crate) fn first_value(attributes: &Map<String, Value>, keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|key| match attributes.get(*key)? {
         Value::String(text) => Some(js_trim(text))
             .filter(|text| !text.is_empty())
