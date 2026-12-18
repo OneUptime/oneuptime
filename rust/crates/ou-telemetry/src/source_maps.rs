@@ -18,12 +18,19 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// Maximum stack frames accepted in a single resolve-stack-trace request
-/// (`MAX_FRAMES_PER_RESOLVE_REQUEST`).
-pub const MAX_FRAMES_PER_RESOLVE_REQUEST: usize = 200;
+/// (`MAX_FRAMES_PER_RESOLVE_REQUEST`): well above anything a runtime produces, so it never
+/// refuses a real trace; it only keeps a request from asking for work of a length of its own.
+pub const MAX_FRAMES_PER_RESOLVE_REQUEST: usize = 10_000;
+/// The most frames one resolve resolves (`MAX_FRAMES_TO_RESOLVE`): the frames past it are
+/// handed back as they came, so the answer always has one frame for each frame asked about.
+pub const MAX_FRAMES_TO_RESOLVE: usize = 500;
 /// Maximum source map uncompressed size in bytes (50 MiB).
 pub const MAX_SOURCE_MAP_SIZE_IN_BYTES: usize = 50 * 1024 * 1024;
-/// Number of context lines extracted above and below `highlightLine` in `sourcesContent`.
-const SNIPPET_CONTEXT_LINES: usize = 5;
+/// Lines of context shown on each side of the resolved line (`SNIPPET_CONTEXT_LINES`).
+const SNIPPET_CONTEXT_LINES: usize = 3;
+/// A line of a snippet longer than this is cut, and ends in `…` (`MAX_SNIPPET_LINE_LENGTH`): it
+/// is generated content that leaked into `sourcesContent`, not source a person wrote.
+const MAX_SNIPPET_LINE_LENGTH: usize = 512;
 
 /// One minified stack frame from the request payload (`MinifiedStackFrame`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,6 +206,54 @@ pub fn normalize_path(path: &str) -> String {
     }
     let trimmed = s.trim_start_matches('/');
     trimmed.to_string()
+}
+
+/// An original source path without its bundler's scheme and the `./` and `../` before it
+/// (`SourceMapResolver.cleanSourcePath`): `webpack://my-app/./src/foo.ts` is `src/foo.ts`. A path
+/// that would be left empty is kept as it was.
+pub fn clean_source_path(source_path: &str) -> String {
+    let mut cleaned = source_path;
+    if let Some(scheme_end) = url_scheme_length(cleaned) {
+        let after_scheme = &cleaned[scheme_end..];
+        cleaned = match after_scheme.find('/') {
+            Some(slash) => &after_scheme[slash + 1..],
+            None => "",
+        };
+    }
+    loop {
+        if let Some(rest) = cleaned.strip_prefix("./") {
+            cleaned = rest;
+        } else if let Some(rest) = cleaned.strip_prefix("../") {
+            cleaned = rest;
+        } else {
+            break;
+        }
+    }
+    if cleaned.is_empty() {
+        source_path.to_string()
+    } else {
+        cleaned.to_string()
+    }
+}
+
+/// How long `text`'s leading `scheme://` is, as `^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/` matches it.
+fn url_scheme_length(text: &str) -> Option<usize> {
+    let scheme_end = text.find("://")?;
+    let scheme = &text[..scheme_end];
+    let is_scheme = scheme.bytes().enumerate().all(|(index, byte)| {
+        if index == 0 {
+            byte.is_ascii_alphabetic()
+        } else {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.')
+        }
+    });
+    (!scheme.is_empty() && is_scheme).then_some(scheme_end + 3)
+}
+
+/// Whether a frame can be resolved at all: it names its file and a line
+/// (`SourceMapResolver.canResolve`).
+pub fn can_resolve(frame: &MinifiedStackFrame) -> bool {
+    !frame.file_name.is_empty() && frame.line_number >= 1
 }
 
 /// Scores how well a normalized bundle path matches a normalized frame file path:
@@ -527,7 +582,16 @@ fn extract_source_snippet(content: &str, highlight_line_1based: u32) -> Option<S
     let end_idx = (idx + SNIPPET_CONTEXT_LINES + 1).min(all_lines.len());
     let lines: Vec<String> = all_lines[start_idx..end_idx]
         .iter()
-        .map(|l| l.trim_end_matches('\r').to_string())
+        .map(|line| {
+            let line = line.trim_end_matches('\r');
+            // UTF-16 units, as Node measures a string.
+            if line.encode_utf16().count() > MAX_SNIPPET_LINE_LENGTH {
+                let kept: Vec<u16> = line.encode_utf16().take(MAX_SNIPPET_LINE_LENGTH).collect();
+                format!("{}…", String::from_utf16_lossy(&kept))
+            } else {
+                line.to_string()
+            }
+        })
         .collect();
     Some(SourceCodeSnippet {
         start_line: (start_idx + 1) as u32,
@@ -537,43 +601,41 @@ fn extract_source_snippet(content: &str, highlight_line_1based: u32) -> Option<S
 }
 
 impl ParsedSourceMap {
-    /// Looks up a 1-based generated line & 0-based column in this source map, returning
-    /// the resolved frame when a source mapping is found.
+    /// The frame resolved through this map (`SourceMapResolver.resolveFrameIn`): the mapping at
+    /// its 1-based line and the greatest column at or before its own, which a stack trace
+    /// counts from 1 and a map from 0 - a frame with no column is looked up at the line's
+    /// start. None when the map holds no mapping there, or one to no source.
+    ///
+    /// The original column is counted from 1, as the frame's is. A frame that maps back to
+    /// source is the application's own unless that source is in `node_modules/` (bundled
+    /// dependencies keep their path in the map).
     pub fn resolve_frame(&self, frame: &MinifiedStackFrame) -> Option<ResolvedStackFrame> {
-        if frame.line_number == 0 {
+        if !can_resolve(frame) {
             return None;
         }
         let gen_line_idx = (frame.line_number as usize).checked_sub(1)?;
         let segs = self.lines.get(gen_line_idx)?;
-        if segs.is_empty() {
-            return None;
-        }
-        let target_col = frame.column_number.unwrap_or(0);
-        // Greatest lower bound on `gen_col <= target_col`, falling back to first segment on line.
+        let target_col = frame.column_number.unwrap_or(1).saturating_sub(1);
+        // Greatest lower bound on `gen_col <= target_col`: none before the line's first mapping.
         let pos = segs.partition_point(|s| s.gen_col <= target_col);
-        let seg = if pos > 0 { segs[pos - 1] } else { segs[0] };
+        let seg = segs.get(pos.checked_sub(1)?)?;
         let src_idx = seg.source_idx? as usize;
-        let orig_file = self.sources.get(src_idx)?.clone();
-        if orig_file.is_empty() {
+        let source = self.sources.get(src_idx)?;
+        if source.is_empty() {
             return None;
         }
+        let orig_file = clean_source_path(source);
         let orig_line_1based = seg.orig_line.saturating_add(1);
         let orig_func = seg
             .name_idx
             .and_then(|ni| self.names.get(ni as usize))
             .filter(|s| !s.is_empty())
-            .cloned()
-            .or_else(|| {
-                if frame.function_name.is_empty() {
-                    None
-                } else {
-                    Some(frame.function_name.clone())
-                }
-            });
+            .cloned();
         let snippet = self
             .sources_content
             .get(src_idx)
             .and_then(|opt| opt.as_deref())
+            .filter(|src| !src.is_empty())
             .and_then(|src| extract_source_snippet(src, orig_line_1based));
 
         Some(ResolvedStackFrame {
@@ -581,11 +643,11 @@ impl ParsedSourceMap {
             file_name: frame.file_name.clone(),
             line_number: frame.line_number,
             column_number: frame.column_number,
-            in_app: frame.in_app,
+            in_app: !orig_file.contains("node_modules/"),
             resolved: true,
             original_file_name: Some(orig_file),
             original_line_number: Some(orig_line_1based),
-            original_column_number: Some(seg.orig_col),
+            original_column_number: Some(seg.orig_col.saturating_add(1)),
             original_function_name: orig_func,
             source_code_snippet: snippet,
         })
@@ -599,15 +661,23 @@ pub fn resolve_frames_with_maps(
     maps: &[ParsedSourceMap],
 ) -> Vec<ResolvedStackFrame> {
     let mut results = Vec::with_capacity(frames.len());
-    for frame in frames {
-        let best_map = maps
-            .iter()
-            .filter_map(|m| {
-                let score = score_bundle_match(&m.normalized_path, &frame.file_name);
-                (score > 0).then_some((score, m))
-            })
-            .max_by_key(|(score, _)| *score)
-            .map(|(_, m)| m);
+    for (index, frame) in frames.iter().enumerate() {
+        // Past the budget, or naming no file and line: as it came.
+        if index >= MAX_FRAMES_TO_RESOLVE || !can_resolve(frame) {
+            results.push(ResolvedStackFrame::unresolved(frame));
+            continue;
+        }
+        // The map whose path shares the most with the frame's file, the first of those that
+        // share as much (`SourceMapResolver.pickBundle`).
+        let mut best_map: Option<&ParsedSourceMap> = None;
+        let mut best_score = 0;
+        for map in maps {
+            let score = score_bundle_match(&map.normalized_path, &frame.file_name);
+            if score > best_score {
+                best_score = score;
+                best_map = Some(map);
+            }
+        }
 
         let resolved = best_map.and_then(|m| m.resolve_frame(frame));
         results.push(resolved.unwrap_or_else(|| ResolvedStackFrame::unresolved(frame)));
@@ -850,5 +920,356 @@ pub async fn resolve_frames_for_service(
         resolved_count,
         source_map_count,
         source_maps_skipped_for_size: skipped_for_size,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Node's `FIXTURE_MAP`: a bundle `main.abc123.js` whose generated line 1 maps, by 0-based
+    /// column, 0 to `greet` (line 1, column 16), 20 to `name` (line 2, column 8), 45 to
+    /// `onSelect` (line 6, column 16) and 60 to `greet` (line 7, column 9), of
+    /// `webpack://my-app/./src/greet.ts`, whose eight lines it carries.
+    fn fixture_map() -> Value {
+        let source = [
+            "export function greet(user) {",
+            "  const name = user.name;",
+            "  return `Hello, ${name}!`;",
+            "}",
+            "",
+            "export function onSelect(item) {",
+            "  return greet(item.owner);",
+            "}",
+        ]
+        .join("\n");
+        json!({
+            "version": 3,
+            "file": "main.abc123.js",
+            "names": ["greet", "name", "onSelect"],
+            "sources": ["webpack://my-app/./src/greet.ts"],
+            "sourcesContent": [source],
+            "mappings": "AAAgBA,oBACRC,yBAIQC,eACPF",
+        })
+    }
+
+    fn parsed(bundle_path: &str, map: &Value) -> Result<ParsedSourceMap, String> {
+        parse_source_map(bundle_path, &map.to_string()).ok_or_else(|| "the map parses".into())
+    }
+
+    fn frame(file_name: &str, line_number: u32, column_number: Option<u32>) -> MinifiedStackFrame {
+        MinifiedStackFrame {
+            function_name: "e.minified".to_string(),
+            file_name: file_name.to_string(),
+            line_number,
+            column_number,
+            in_app: true,
+        }
+    }
+
+    fn resolve_one(
+        frame: MinifiedStackFrame,
+        maps: &[ParsedSourceMap],
+    ) -> Result<ResolvedStackFrame, String> {
+        resolve_frames_with_maps(&[frame], maps)
+            .into_iter()
+            .next()
+            .ok_or_else(|| "one frame in, one out".into())
+    }
+
+    #[test]
+    fn an_original_source_path_loses_its_bundler_scheme_and_relative_start() {
+        assert_eq!(
+            clean_source_path("webpack://my-app/src/greet.ts"),
+            "src/greet.ts"
+        );
+        assert_eq!(
+            clean_source_path("webpack://my-app/./src/greet.ts"),
+            "src/greet.ts"
+        );
+        assert_eq!(clean_source_path("../../src/greet.ts"), "src/greet.ts");
+        assert_eq!(clean_source_path("src/greet.ts"), "src/greet.ts");
+        // Nothing left of it: kept as it was.
+        assert_eq!(clean_source_path("webpack://my-app"), "webpack://my-app");
+        // Not a scheme: kept.
+        assert_eq!(clean_source_path("1http://x/a.ts"), "1http://x/a.ts");
+    }
+
+    #[test]
+    fn a_frame_resolves_only_when_it_names_its_file_and_a_line() {
+        assert!(can_resolve(&frame("main.abc123.js", 1, None)));
+        assert!(!can_resolve(&frame("", 1, None)));
+        assert!(!can_resolve(&frame("main.abc123.js", 0, None)));
+    }
+
+    #[test]
+    fn a_minified_frame_resolves_to_its_original_file_line_column_and_name() -> Result<(), String> {
+        let map = parsed("main.abc123.js", &fixture_map())?;
+        // 1-based column 46 is 0-based 45: onSelect, at greet.ts line 6.
+        let resolved = resolve_one(
+            frame("https://app.example.com/assets/main.abc123.js", 1, Some(46)),
+            &[map],
+        )?;
+        assert!(resolved.resolved);
+        assert_eq!(resolved.original_file_name.as_deref(), Some("src/greet.ts"));
+        assert_eq!(resolved.original_line_number, Some(6));
+        // 0-based 16, counted from 1 as the frame's column is.
+        assert_eq!(resolved.original_column_number, Some(17));
+        assert_eq!(resolved.original_function_name.as_deref(), Some("onSelect"));
+        assert!(resolved.in_app);
+        // What the frame said is kept beside it.
+        assert_eq!(
+            resolved.file_name,
+            "https://app.example.com/assets/main.abc123.js"
+        );
+        assert_eq!(resolved.line_number, 1);
+        assert_eq!(resolved.column_number, Some(46));
+        Ok(())
+    }
+
+    #[test]
+    fn a_resolved_frame_shows_three_lines_each_side_of_its_original_line() -> Result<(), String> {
+        let map = parsed("main.abc123.js", &fixture_map())?;
+        let resolved = resolve_one(frame("main.abc123.js", 1, Some(46)), &[map])?;
+        let snippet = resolved
+            .source_code_snippet
+            .ok_or("the map carries its sources")?;
+        assert_eq!(snippet.highlight_line, 6);
+        assert_eq!(snippet.start_line, 3);
+        // Lines 3 to 8 of an eight-line file.
+        assert_eq!(snippet.lines.len(), 6);
+        assert_eq!(
+            snippet.lines.get(3).map(String::as_str),
+            Some("export function onSelect(item) {")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_column_resolves_through_the_mapping_at_or_before_it() -> Result<(), String> {
+        let map = parsed("main.abc123.js", &fixture_map())?;
+        let maps = [map];
+        // 1-based 21 is 0-based 20: exactly the `name` mapping.
+        let exact = resolve_one(frame("main.abc123.js", 1, Some(21)), &maps)?;
+        assert_eq!(exact.original_line_number, Some(2));
+        assert_eq!(exact.original_function_name.as_deref(), Some("name"));
+        // 1-based 31 is 0-based 30, between 20 (`name`) and 45 (`onSelect`): the one before.
+        let between = resolve_one(frame("main.abc123.js", 1, Some(31)), &maps)?;
+        assert_eq!(between.original_line_number, Some(2));
+        assert_eq!(between.original_function_name.as_deref(), Some("name"));
+        // 1-based 45 is 0-based 44, the column before `onSelect`'s: still `name`.
+        let before = resolve_one(frame("main.abc123.js", 1, Some(45)), &maps)?;
+        assert_eq!(before.original_function_name.as_deref(), Some("name"));
+        // No column: the line's start.
+        let start = resolve_one(frame("main.abc123.js", 1, None), &maps)?;
+        assert!(start.resolved);
+        assert_eq!(start.original_line_number, Some(1));
+        assert_eq!(start.original_function_name.as_deref(), Some("greet"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_column_before_the_lines_first_mapping_is_not_resolved() -> Result<(), String> {
+        // One mapping, at 0-based column 10.
+        let map = parsed(
+            "app.min.js",
+            &json!({
+                "version": 3,
+                "sources": ["src/checkout.ts"],
+                "names": ["submitOrder"],
+                "mappings": "UAEIA",
+            }),
+        )?;
+        let maps = [map];
+        // 1-based 10 is 0-based 9: before it.
+        let before = resolve_one(frame("app.min.js", 1, Some(10)), &maps)?;
+        assert!(!before.resolved);
+        assert_eq!(before.original_file_name, None);
+        let at = resolve_one(frame("app.min.js", 1, Some(11)), &maps)?;
+        assert!(at.resolved);
+        assert_eq!(at.original_line_number, Some(3));
+        assert_eq!(at.original_column_number, Some(5));
+        Ok(())
+    }
+
+    #[test]
+    fn a_frame_no_map_or_mapping_holds_is_handed_back_as_it_came() -> Result<(), String> {
+        let map = parsed("main.abc123.js", &fixture_map())?;
+        let maps = [map];
+        let other_bundle = resolve_one(
+            frame("https://app.example.com/assets/vendor.js", 1, Some(46)),
+            &maps,
+        )?;
+        assert!(!other_bundle.resolved);
+        assert_eq!(other_bundle.original_file_name, None);
+        assert_eq!(
+            other_bundle.file_name,
+            "https://app.example.com/assets/vendor.js"
+        );
+        // Only generated line 1 is mapped.
+        assert!(!resolve_one(frame("main.abc123.js", 99, Some(5)), &maps)?.resolved);
+        // A malformed map is none.
+        assert!(parse_source_map("main.abc123.js", "{not json").is_none());
+        assert!(!resolve_one(frame("main.abc123.js", 1, Some(46)), &[])?.resolved);
+        assert!(resolve_frames_with_maps(&[], &maps).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_mapping_without_a_name_resolves_without_one() -> Result<(), String> {
+        // Four fields: no name.
+        let map = parsed(
+            "app.min.js",
+            &json!({ "version": 3, "sources": ["src/a.ts"], "names": [], "mappings": "AACA" }),
+        )?;
+        let resolved = resolve_one(frame("app.min.js", 1, Some(1)), &[map])?;
+        assert!(resolved.resolved);
+        assert_eq!(resolved.original_function_name, None);
+        assert_eq!(resolved.function_name, "e.minified");
+        Ok(())
+    }
+
+    #[test]
+    fn a_map_without_its_sources_resolves_with_no_snippet() -> Result<(), String> {
+        let mut map = fixture_map();
+        if let Some(object) = map.as_object_mut() {
+            object.remove("sourcesContent");
+        }
+        let resolved = resolve_one(
+            frame("main.abc123.js", 1, Some(46)),
+            &[parsed("main.abc123.js", &map)?],
+        )?;
+        assert!(resolved.resolved);
+        assert_eq!(resolved.source_code_snippet, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_long_line_of_a_snippet_is_cut() -> Result<(), String> {
+        let long = "x".repeat(600);
+        let map = parsed(
+            "app.min.js",
+            &json!({
+                "version": 3,
+                "sources": ["src/a.ts"],
+                "sourcesContent": [format!("short\r\n{long}")],
+                "names": [],
+                "mappings": "AAAA",
+            }),
+        )?;
+        let resolved = resolve_one(frame("app.min.js", 1, Some(1)), &[map])?;
+        let snippet = resolved.source_code_snippet.ok_or("a snippet")?;
+        assert_eq!(snippet.lines.first().map(String::as_str), Some("short"));
+        assert_eq!(
+            snippet.lines.get(1).cloned(),
+            Some(format!("{}…", "x".repeat(512)))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_frame_from_node_modules_is_a_librarys() -> Result<(), String> {
+        let mut map = fixture_map();
+        map["sources"] = json!(["webpack://my-app/./node_modules/lodash/index.js"]);
+        let resolved = resolve_one(
+            frame("main.abc123.js", 1, Some(46)),
+            &[parsed("main.abc123.js", &map)?],
+        )?;
+        assert!(resolved.resolved);
+        assert_eq!(
+            resolved.original_file_name.as_deref(),
+            Some("node_modules/lodash/index.js")
+        );
+        assert!(!resolved.in_app);
+        Ok(())
+    }
+
+    #[test]
+    fn a_frame_resolves_through_the_map_sharing_most_of_its_path_the_first_of_equals(
+    ) -> Result<(), String> {
+        let mut other = fixture_map();
+        other["names"] = json!(["wrongFunction", "wrongFunction", "wrongFunction"]);
+        let mut elsewhere = fixture_map();
+        elsewhere["names"] = json!(["elsewhere", "elsewhere", "elsewhere"]);
+        let frame_file = "https://cdn.example.com/v2/assets/main.abc123.js";
+        let best = resolve_one(
+            frame(frame_file, 1, Some(46)),
+            &[
+                parsed("other/main.abc123.js", &other)?,
+                parsed("assets/main.abc123.js", &fixture_map())?,
+                parsed("elsewhere/main.abc123.js", &elsewhere)?,
+            ],
+        )?;
+        assert_eq!(best.original_function_name.as_deref(), Some("onSelect"));
+        let first = resolve_one(
+            frame(frame_file, 1, Some(46)),
+            &[
+                parsed("other/main.abc123.js", &other)?,
+                parsed("elsewhere/main.abc123.js", &elsewhere)?,
+            ],
+        )?;
+        assert_eq!(
+            first.original_function_name.as_deref(),
+            Some("wrongFunction")
+        );
+        let second_first = resolve_one(
+            frame(frame_file, 1, Some(46)),
+            &[
+                parsed("elsewhere/main.abc123.js", &elsewhere)?,
+                parsed("other/main.abc123.js", &other)?,
+            ],
+        )?;
+        assert_eq!(
+            second_first.original_function_name.as_deref(),
+            Some("elsewhere")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_indexed_map_resolves_as_its_section_does() -> Result<(), String> {
+        let sectioned = json!({
+            "version": 3,
+            "sections": [{ "offset": { "line": 0, "column": 0 }, "map": fixture_map() }],
+        });
+        let resolved = resolve_one(
+            frame("main.abc123.js", 1, Some(46)),
+            &[parsed("main.abc123.js", &sectioned)?],
+        )?;
+        assert!(resolved.resolved);
+        assert_eq!(resolved.original_file_name.as_deref(), Some("src/greet.ts"));
+        assert_eq!(resolved.original_line_number, Some(6));
+        assert_eq!(resolved.original_function_name.as_deref(), Some("onSelect"));
+        assert_eq!(
+            resolved
+                .source_code_snippet
+                .map(|snippet| snippet.highlight_line),
+            Some(6)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn every_frame_comes_back_even_past_the_frames_one_resolve_resolves() -> Result<(), String> {
+        let map = parsed("main.abc123.js", &fixture_map())?;
+        let frames: Vec<MinifiedStackFrame> = (0..MAX_FRAMES_TO_RESOLVE + 2)
+            .map(|_| frame("main.abc123.js", 1, Some(46)))
+            .collect();
+        let resolved = resolve_frames_with_maps(&frames, &[map]);
+        assert_eq!(resolved.len(), MAX_FRAMES_TO_RESOLVE + 2);
+        assert!(resolved
+            .iter()
+            .take(MAX_FRAMES_TO_RESOLVE)
+            .all(|frame| frame.resolved));
+        assert!(resolved
+            .iter()
+            .skip(MAX_FRAMES_TO_RESOLVE)
+            .all(|frame| !frame.resolved));
+        assert_eq!(
+            resolved.last().map(|frame| frame.file_name.as_str()),
+            Some("main.abc123.js")
+        );
+        Ok(())
     }
 }
