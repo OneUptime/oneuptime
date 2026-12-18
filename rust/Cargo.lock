@@ -2882,12 +2882,14 @@ name = "ou-domain-security"
 version = "18.8.0"
 dependencies = [
  "async-trait",
+ "axum",
  "chrono",
  "ou-base-api",
  "ou-cache",
  "ou-config",
  "ou-db-pg",
  "ou-domain-platform",
+ "ou-http-kit",
  "ou-jobs",
  "ou-markdown",
  "ou-model-hooks",
@@ -2895,10 +2897,12 @@ dependencies = [
  "ou-testkit",
  "ou-workers",
  "parking_lot",
+ "reqwest",
  "serde_json",
  "sqlx",
  "tokio",
  "tracing",
+ "url",
  "uuid",
 ]
 

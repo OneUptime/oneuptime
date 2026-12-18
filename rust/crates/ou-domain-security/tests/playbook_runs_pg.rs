@@ -9,6 +9,12 @@
 //! them.
 
 use async_trait::async_trait;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::routing::any;
+use axum::{Json, Router};
 use ou_base_api::pg_auth::props_of_person_in_project;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
@@ -35,6 +41,8 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::slack::SlackClient;
+use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
@@ -44,6 +52,7 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::net::TcpListener;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -1179,5 +1188,397 @@ async fn the_recovery_pass_queues_lost_runs_again_and_fails_the_ones_a_worker_le
     w.run(RUN_PLAYBOOK_JOB, jobs[0].clone()).await?;
     assert_eq!(w.run_row(runs[0]).await?.0, "Succeeded");
     assert_eq!(w.notes().await?, ["Lost"]);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// The steps that tell people and hand the case on
+// ---------------------------------------------------------------------------------------
+
+/// What a fake was asked: each call's path, and its body.
+#[derive(Default)]
+struct Calls(Mutex<Vec<(String, HeaderMap, Value)>>);
+
+impl Calls {
+    fn of(&self, path: &str) -> Vec<(HeaderMap, Value)> {
+        self.0
+            .lock()
+            .iter()
+            .filter(|(called, _, _)| called == path)
+            .map(|(_, headers, body)| (headers.clone(), body.clone()))
+            .collect()
+    }
+}
+
+fn body_of(body: &Bytes) -> Value {
+    serde_json::from_slice(body).unwrap_or_else(|_| {
+        Value::Object(
+            url::form_urlencoded::parse(body)
+                .map(|(key, value)| (key.into_owned(), Value::String(value.into_owned())))
+                .collect(),
+        )
+    })
+}
+
+/// A server on 127.0.0.1 that keeps every request: Slack's Web API under `/api` (a workspace
+/// whose bot sees `#secops`), a webhook receiver at `/hooks/case` that takes it and one at
+/// `/hooks/gone` that does not know it, and the workflow service's Webhook trigger. Its address.
+async fn fakes(calls: &Arc<Calls>) -> TestResult<String> {
+    async fn keep(
+        State(calls): State<Arc<Calls>>,
+        uri: Uri,
+        headers: HeaderMap,
+        body: Bytes,
+    ) -> Response {
+        let path = uri.path().to_string();
+        let body = body_of(&body);
+        calls.0.lock().push((path.clone(), headers, body.clone()));
+        match path.as_str() {
+            "/api/conversations.list" => Json(json!({
+                "ok": true,
+                "channels": [{ "id": "C_SEC", "name": "secops", "is_private": false }],
+                "response_metadata": { "next_cursor": "" }
+            }))
+            .into_response(),
+            "/api/conversations.members" => {
+                Json(json!({ "ok": true, "members": ["U_BOT"] })).into_response()
+            }
+            "/api/chat.postMessage" => {
+                Json(json!({ "ok": true, "ts": "1700000000.000100", "channel": body["channel"] }))
+                    .into_response()
+            }
+            "/hooks/gone" => (StatusCode::NOT_FOUND, "no such hook").into_response(),
+            _ => Json(json!({ "status": "Scheduled" })).into_response(),
+        }
+    }
+    let app = Router::new()
+        .fallback(any(keep))
+        .with_state(Arc::clone(calls));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok(base)
+}
+
+impl World {
+    /// The project connected to Slack, its bot posting through the fake at `base`, and the
+    /// server's settings `env` beside the world's own.
+    async fn connected(mut self, base: &str, env: &[(&str, &str)]) -> TestResult<Self> {
+        let mut row: PgRow = Map::new();
+        row.insert("projectId".into(), json!(self.project.to_string()));
+        row.insert("workspaceType".into(), json!("Slack"));
+        row.insert("workspaceProjectId".into(), json!("T0ACME"));
+        row.insert("authToken".into(), json!("xoxb-playbook-token"));
+        row.insert("miscData".into(), json!({ "botUserId": "U_BOT", "teamName": "Acme" }));
+        self.service
+            .create(
+                find_table("WorkspaceProjectAuthToken").ok_or("WorkspaceProjectAuthToken")?,
+                row,
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?;
+        let mut pairs = vec![
+            ("HOST", "oneuptime.example.com"),
+            ("HTTP_PROTOCOL", "https"),
+        ];
+        pairs.extend_from_slice(env);
+        let posts = WorkspaceBotPosts::new(self.pool.clone(), Arc::clone(&self.service))
+            .with_slack_client(SlackClient::new(format!("{base}/api"), false));
+        self.deps = self
+            .deps
+            .clone()
+            .with_env(EnvSource::from_pairs(pairs))
+            .with_workspace_bot_posts(posts);
+        Ok(self)
+    }
+
+    /// The emails sent with `subject`: who to, and their HTML.
+    fn mail_with(&self, subject: &str) -> Vec<(String, String)> {
+        self.mailbox
+            .0
+            .lock()
+            .iter()
+            .filter(|mail| mail.subject == subject)
+            .map(|mail| (mail.to.clone(), mail.html.clone()))
+            .collect()
+    }
+
+    /// What each step of the run said, or why it failed.
+    async fn step_words(&self, run: Uuid) -> TestResult<Vec<String>> {
+        let (_, _, results, _) = self.run_row(run).await?;
+        Ok(results
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|result| {
+                result["error"]
+                    .as_str()
+                    .or_else(|| result["message"].as_str())
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect())
+    }
+}
+
+/// Email people sends the step's message to the people and teams it names, each once, and says
+/// how many; Post to Slack posts in the channel it names as the project's bot, and a channel the
+/// bot cannot find fails the step saying so.
+#[tokio::test]
+async fn the_steps_that_tell_people_email_them_and_post_in_their_channel() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let calls = Arc::new(Calls::default());
+    let base = fakes(&calls).await?;
+    let w = world(&pool).await?.connected(&base, &[]).await?;
+    let security: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "Team" WHERE "projectId" = $1 AND "name" = 'Security'"#,
+    )
+    .bind(w.project)
+    .fetch_one(&pool)
+    .await?;
+    let mut missing = step(
+        "missing",
+        "Post to Slack",
+        json!({ "channelName": "missing" }),
+    );
+    missing["continueOnFailure"] = json!(true);
+    let playbook = w
+        .playbook(
+            "Tell",
+            json!([
+                step(
+                    "email",
+                    "Email People",
+                    json!({
+                        // Ben by name, a person of no project, and Ana through her team.
+                        "userIds": [w.ben.to_string(), Uuid::new_v4().to_string()],
+                        "teamIds": [security.to_string(), w.soc.to_string()],
+                        "message": "Please look at {{case.number}} ({{case.priority}}).",
+                    }),
+                ),
+                step(
+                    "slack",
+                    "Post to Slack",
+                    json!({ "channelName": "#secops", "message": "{{case.title}} needs eyes" }),
+                ),
+                missing,
+            ]),
+        )
+        .await?;
+    let run = w.start(playbook).await?;
+    assert_eq!(w.run_queued().await?, 1);
+
+    let (status, _, _, _) = w.run_row(run).await?;
+    assert_eq!(status, "Succeeded");
+    assert_eq!(
+        w.step_statuses(run).await?,
+        ["Succeeded", "Succeeded", "Failed"]
+    );
+    let words = w.step_words(run).await?;
+    assert_eq!(words[0], "Emailed 2 people.");
+    assert_eq!(words[1], "Posted the case to Slack channel **#secops**.");
+    assert!(
+        words[2].starts_with("The Slack channel #missing was not found"),
+        "{}",
+        words[2]
+    );
+
+    // Ben and Ana, each once, with the step's message and the case's values put in.
+    let subject = "[SEC-1] Odd [sign-ins] on *db-1*";
+    let mut mail = w.mail_with(subject);
+    mail.sort();
+    let to: Vec<&str> = mail.iter().map(|(to, _)| to.as_str()).collect();
+    assert_eq!(to, [email_of("ana"), email_of("ben")]);
+    assert!(mail[0].1.contains("Please look at SEC-1 (Medium)."), "{}", mail[0].1);
+
+    // The post, in #secops, as the project's bot.
+    let posted = calls.of("/api/chat.postMessage");
+    assert_eq!(posted.len(), 1);
+    let (_, post) = &posted[0];
+    assert_eq!(post["channel"], json!("C_SEC"));
+    assert_eq!(post["text"], json!("SEC-1: Odd [sign-ins] on *db-1*"));
+    assert!(
+        post.to_string().contains("needs eyes"),
+        "the message is posted: {post}"
+    );
+
+    assert_eq!(
+        w.lines("Notification").await?,
+        [
+            "⚙️ **Tell**, step 1 (Email people): Emailed 2 people.",
+            "⚙️ **Tell**, step 2 (Post to Slack): Posted the case to Slack channel **#secops**.",
+        ]
+    );
+    Ok(())
+}
+
+/// Nobody to email fails the step; a person whose email is refused is named on the case, never
+/// by their address.
+#[tokio::test]
+async fn a_step_with_nobody_to_email_fails() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(&pool).await?;
+    let playbook = w
+        .playbook(
+            "Tell",
+            json!([step(
+                "email",
+                "Email People",
+                json!({ "userIds": [Uuid::new_v4().to_string()], "teamIds": [] }),
+            )]),
+        )
+        .await?;
+    let run = w.start(playbook).await?;
+    assert_eq!(w.run_queued().await?, 1);
+    let (status, _, _, error) = w.run_row(run).await?;
+    assert_eq!(status, "Failed");
+    assert_eq!(
+        error.as_deref(),
+        Some("Step 1 (Email people) failed: Nobody to email: the users and teams this step names are gone or have no members.")
+    );
+    Ok(())
+}
+
+/// Send Webhook posts the case to the address the step names, and keeps it in the project's
+/// webhook log by its scheme and host alone; a receiver that does not take it fails the step.
+/// Run Workflow hands the case to the workflow's own Webhook trigger in the cluster.
+#[tokio::test]
+async fn the_steps_that_hand_the_case_on_send_it_and_start_the_workflow() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let calls = Arc::new(Calls::default());
+    let base = fakes(&calls).await?;
+    let port = base.rsplit(':').next().unwrap_or_default().to_string();
+    let w = world(&pool)
+        .await?
+        .connected(
+            &base,
+            &[
+                ("ALLOW_PRIVATE_NETWORK_WEBHOOKS", "true"),
+                ("SERVER_APP_HOSTNAME", "127.0.0.1"),
+                ("APP_PORT", port.as_str()),
+            ],
+        )
+        .await?;
+    let workflow = Uuid::new_v4();
+    let off = Uuid::new_v4();
+    for (id, name, enabled) in [(workflow, "Open a Jira issue", true), (off, "Old", false)] {
+        sqlx::query(
+            r#"INSERT INTO "Workflow" ("_id", "version", "projectId", "name", "slug", "isEnabled",
+                   "triggerId", "webhookSecretKey", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, $5, 'webhook', $6, NOW(), NOW())"#,
+        )
+        .bind(id)
+        .bind(w.project)
+        .bind(name)
+        .bind(format!("wf-{}", id.simple()))
+        .bind(enabled)
+        .bind(format!("key-{}", id.simple()))
+        .execute(&pool)
+        .await?;
+    }
+    let mut gone = step(
+        "gone",
+        "Send Webhook",
+        json!({ "url": format!("{base}/hooks/gone") }),
+    );
+    gone["continueOnFailure"] = json!(true);
+    let mut old = step("old", "Run Workflow", json!({ "workflowId": off.to_string() }));
+    old["continueOnFailure"] = json!(true);
+    let playbook = w
+        .playbook(
+            "Hand on",
+            json!([
+                step(
+                    "hook",
+                    "Send Webhook",
+                    json!({ "url": format!("{base}/hooks/case") }),
+                ),
+                step("flow", "Run Workflow", json!({ "workflowId": workflow.to_string() })),
+                gone,
+                old,
+            ]),
+        )
+        .await?;
+    let run = w.start(playbook).await?;
+    assert_eq!(w.run_queued().await?, 1);
+
+    assert_eq!(
+        w.step_statuses(run).await?,
+        ["Succeeded", "Succeeded", "Failed", "Failed"]
+    );
+    let words = w.step_words(run).await?;
+    assert_eq!(
+        words[0],
+        format!("Sent the case to the webhook at **127.0.0.1:{port}**.")
+    );
+    assert_eq!(words[1], "Started the workflow **Open a Jira issue**.");
+    assert_eq!(
+        words[2],
+        format!("The webhook could not be sent to {base}/hooks/gone: Webhook endpoint returned status 404.")
+    );
+    assert_eq!(words[3], "The workflow \"Old\" is disabled.");
+
+    // The webhook: the case, and which step of which run sent it.
+    let hooks = calls.of("/hooks/case");
+    assert_eq!(hooks.len(), 1);
+    let (headers, payload) = &hooks[0];
+    assert_eq!(
+        headers.get("x-oneuptime-event").and_then(|v| v.to_str().ok()),
+        Some("security.case.playbook")
+    );
+    assert_eq!(payload["case"]["id"], json!(w.case.to_string()));
+    assert_eq!(payload["case"]["number"], json!("SEC-1"));
+    assert_eq!(payload["case"]["priority"], json!("Medium"));
+    assert_eq!(payload["case"]["source"], json!("Manual"));
+    assert_eq!(
+        payload["case"]["url"],
+        json!(format!(
+            "https://oneuptime.example.com/dashboard/{}/security-events/cases/{}",
+            w.project, w.case
+        ))
+    );
+    assert_eq!(
+        payload["playbook"],
+        json!({ "name": "Hand on", "runId": run.to_string(), "step": 1 })
+    );
+    assert_eq!(payload["projectId"], json!(w.project.to_string()));
+
+    // The workflow's trigger, by its key: the case alone.
+    let started = calls.of(&format!("/workflow/trigger/key-{}", workflow.simple()));
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0].1["playbook"]["step"], json!(2));
+    assert_eq!(started[0].1["case"]["number"], json!("SEC-1"));
+    assert!(calls
+        .of(&format!("/workflow/trigger/key-{}", off.simple()))
+        .is_empty());
+
+    // The project's webhook log: each by its address's scheme and host.
+    let logs: Vec<(String, String, String, Option<i32>)> = sqlx::query_as(
+        r#"SELECT "webhookUrl", "status", "statusMessage", "responseStatusCode" FROM "WebhookLog"
+           WHERE "projectId" = $1 ORDER BY "createdAt""#,
+    )
+    .bind(w.project)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        logs,
+        [
+            (
+                base.clone(),
+                "Success".to_string(),
+                "Webhook delivered successfully (HTTP 200).".to_string(),
+                Some(200)
+            ),
+            (
+                base.clone(),
+                "Error".to_string(),
+                "Webhook endpoint returned status 404.".to_string(),
+                Some(404)
+            ),
+        ]
+    );
     Ok(())
 }
