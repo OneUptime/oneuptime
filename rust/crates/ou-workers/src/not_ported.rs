@@ -121,7 +121,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AIInsight:ScanForInsights",
         14466,
-        "Files new and rising exceptions, exceptions without a stack trace, error log spikes, slow code in profiles, and slow, failing and untraced operations in traces; Node also ran 18 other detectors over metrics, logs, trace latency, RUM, deploys, feature flags and LLM data, opened a fix's pull request for a fault in the code, and ranked and correlated what it filed.",
+        "Files new and rising exceptions, exceptions without a stack trace, error log spikes, slow code in profiles, slow, failing and untraced operations in traces, and error, missing and noisy logs; Node also ran 15 other detectors over metrics, trace latency, RUM, deploys, feature flags and LLM data, opened a fix's pull request for a fault in the code, and ranked and correlated what it filed.",
     ),
     partial(
         "AutoRemediation:VerifyRemediations",
@@ -136,7 +136,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "CloudConnection:Read",
         14927,
-        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's - or every account of an AWS Organization's - resources and key metrics from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics from Azure Monitor, and a Google Cloud connection's projects' resources and key metrics from Cloud Monitoring, and ties the project's apps to the resources they run as; Node also read Azure's metrics in regional batches with its retries and remembered the metrics Azure said it does not serve, the metrics people added to the reads, every resource of the accounts, what changed in them, the ways to spend less their cloud recommends and what their commitments cover, and kept on each resource the readings that say whether it is well.",
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export), and an AWS account's - or every account of an AWS Organization's - resources and key metrics from CloudWatch, and an Azure connection's resources from Resource Manager and their key metrics from Azure Monitor - in regional batches, asked again while Azure is busy, and leaving out for a day the metrics Azure said it does not serve - and a Google Cloud connection's projects' resources and key metrics from Cloud Monitoring, and ties the project's apps to the resources they run as; Node also read the metrics people added to the reads, every resource of the accounts, what changed in them, the ways to spend less their cloud recommends and what their commitments cover, and kept on each resource the readings that say whether it is well.",
     ),
     not_run(
         "DataObservability:CheckBiRefreshes",
@@ -276,17 +276,17 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "InstanceHealth:RecordFindings",
         14998,
-        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node's checks found more.",
+        "Records what this release's checks of OneUptime Health find, keeps their answer for the Admin Dashboard to serve, and writes the upgrade reports; Node also checked the server setup checklist, and found more within the checks made here.",
     ),
     partial(
         "LlmObservability:PullConnection",
         14466,
         "Reads OpenAI, Anthropic, Azure OpenAI and Microsoft Foundry, Google Vertex AI and Amazon Bedrock accounts' usage and cost into telemetry; a Cursor, Claude Enterprise or Microsoft 365 Copilot connection records a failed read saying nothing was imported, where Node pulled its usage and conversations.",
     ),
-    not_run(
+    partial(
         "OpenStack:RefreshUsage",
-        14440,
-        "Worked out usage and spend from the price list Node saved and alerted on budgets; the job here read other price keys, so spend was always zero.",
+        15514,
+        "Works out each project's usage, the Spend page and what could be reclaimed, and raises budget alerts, as Node did; the labels and owners the rules on an OpenStack project or domain add to a project budget's alert are not added.",
     ),
     not_run(
         "OpenStack:SendProjectNotices",
@@ -397,16 +397,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "SecurityEvents:ScanTelemetryForSecurityEvents",
         14511,
         "Reads traces, network flows, the audit log and session replay with Node's cursors, but not traffic with addresses a threat intel feed knows, and does not stamp threat intel, follow a request into its trace, name what a scrub rule hid or trust the project's own load balancers; cloud audit logs are not read for security events.",
-    ),
-    partial(
-        "SecurityHunts:RunScheduledHunts",
-        14511,
-        "Runs each hunt's search and chips on its schedule as the person who set it, as Node did, and keeps what it found on the hunt and in its run history, but tells nobody: SecurityHunts:SendNotification is not run.",
-    ),
-    not_run(
-        "SecurityHunts:SendNotification",
-        14511,
-        "Told a hunt's users and teams about new findings; nothing here sends it.",
     ),
     partial(
         "SecurityPlaybooks:RunPlaybook",

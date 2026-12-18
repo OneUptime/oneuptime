@@ -45,6 +45,7 @@
 //! - `SecurityUserErasureRequest`, `SecurityBlocklistFeed`, `SecurityBlockCloudWaf`:
 //!   [`security_record_hooks`].
 //! - `SecurityHunt` (`SecurityHuntService`): [`security_hunt`].
+//! - `ThreatIntelFeed` (`ThreatIntelFeedService`): [`threat_intel_feed`].
 //! - `ServiceLevelObjective`, `ServiceLevelObjectiveBurnRateRule`,
 //!   `ServiceLevelObjectiveErrorBudgetPolicyTier`: [`slo_hooks`].
 
@@ -101,6 +102,7 @@ pub mod security_protected_entity;
 pub mod security_record_hooks;
 pub mod security_telemetry_source;
 pub mod slo_hooks;
+pub mod threat_intel_feed;
 
 pub use common::SecurityDataHookDeps;
 
@@ -146,6 +148,7 @@ use slo_hooks::{
     SloBurnRateRuleHooks, SloErrorBudgetPolicyTierHooks, SloValidationAndCleanupHooks,
 };
 use std::sync::Arc;
+use threat_intel_feed::ThreatIntelFeedHooks;
 
 /// Registers the hooks of the platform's security, data, and SLO tables into `registry`,
 /// reaching `deps`.
@@ -207,6 +210,7 @@ pub fn register_model_hooks(
         "SecurityEventConnection",
         Arc::new(SecurityEventConnectionHooks::new(deps.clone())),
     )?;
+    registry.register("ThreatIntelFeed", Arc::new(ThreatIntelFeedHooks::default()))?;
     registry.register_additional(
         "SecurityCase",
         Arc::new(SecurityCaseHooks::new(deps.clone())),

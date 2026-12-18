@@ -66,5 +66,7 @@ ou-db-pg = { workspace = true, features = ["testing"] }
 ou-domain-core = { version = "18.8.0", path = "../ou-domain-core" }
 ou-domain-incidents = { path = ".", features = ["testing"] }
 ou-jobs.workspace = true
+# A monitor's incidents and alerts are created as the server creates them: by its evaluator.
+ou-monitor.workspace = true
 ou-testkit.workspace = true
 tower.workspace = true

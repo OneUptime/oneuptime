@@ -827,18 +827,8 @@ fn not_authorized_for_project() -> Response {
 /// NotFoundException 404, TimeoutException 408, PayloadTooLargeException 413,
 /// ServiceUnavailableException 503, anything else 500.
 fn error_answer(error: WorkflowError) -> Response {
-    let status = match &error {
-        WorkflowError::BadData(_)
-        | WorkflowError::CyclicWorkflow(_)
-        | WorkflowError::PrivateRecordRefused(_) => StatusCode::BAD_REQUEST,
-        WorkflowError::NotAuthorized(_) => StatusCode::UNPROCESSABLE_ENTITY,
-        WorkflowError::NotFound(_) => StatusCode::NOT_FOUND,
-        WorkflowError::Timeout(_) => StatusCode::REQUEST_TIMEOUT,
-        WorkflowError::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
-        WorkflowError::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
-        WorkflowError::ProjectBlocked(_) => StatusCode::FORBIDDEN,
-        WorkflowError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
-    };
+    let status =
+        StatusCode::from_u16(error.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     json_err(status, &error.to_string())
 }
 
@@ -1070,6 +1060,72 @@ async fn handle_manual_run(
         )
         .await,
     )
+}
+
+/// A run of a workflow someone starts by hand outside the dashboard's routes - an AI agent
+/// over MCP, with an API key or as a person - and what it asks for (`handleTriggerWorkflow`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunByHandAsk {
+    /// The workflow.
+    pub workflow_id: String,
+    /// What its trigger runs with.
+    pub data: Value,
+    /// Whether the steps that change things only say what they would have done.
+    pub is_dry_run: bool,
+    /// Whether a step fails on a `{{...}}` reference that resolves to nothing.
+    pub fail_on_unresolved_references: bool,
+}
+
+/// Starts a run of a workflow by hand as `props` - a person or an API key - in the project
+/// their props are for, as Node's MCP tool `trigger_workflow` started one: Run Workflow's own
+/// gates (`WorkflowRunAccess.assertMayRunWorkflow`: the permission, the workflow's project,
+/// what it runs as, its labels and owned scope), the record a record trigger is named by
+/// looked up as them (`resolveRunRecordValues`), then the run queued
+/// (`QueueWorkflow.addWorkflowToQueue`). A person's run is theirs, which lets a workflow that
+/// is off run as a test run; an API key's names nobody, so an off workflow is refused, as Node
+/// refused it. Unlike the routes, an API key may start one, as Node's tool let it.
+pub async fn start_run_by_hand(
+    store: &dyn WorkflowStore,
+    queue: &dyn WorkflowQueue,
+    props: &InteractionProps,
+    ask: RunByHandAsk,
+) -> Result<(), WorkflowError> {
+    let member = member_from_interaction_props(props)
+        .filter(|member| !member.project_id.is_empty())
+        .ok_or_else(|| WorkflowError::NotAuthorized(NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.into()))?;
+    // `assertHoldsAnyOf(WORKFLOW_RUN_PERMISSIONS)`, before anything is read.
+    if !(member.can_run_workflows || member.can_edit_workflows) {
+        return Err(WorkflowError::NotAuthorized(
+            WORKFLOW_RUN_REFUSED_MESSAGE.into(),
+        ));
+    }
+    // `assertInProject`: one of another project and one that does not exist are refused alike.
+    let wf = store
+        .get_workflow(&ask.workflow_id)
+        .await?
+        .filter(|wf| wf.project_id == member.project_id)
+        .ok_or_else(|| WorkflowError::NotAuthorized(NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.into()))?;
+    let access = RunByHand {
+        props,
+        may_edit: member.can_edit_workflows,
+        may_run_only: member.can_run_workflows,
+        run_only_permissions: WORKFLOW_RUN_ONLY_PERMISSIONS,
+        one_step: false,
+        refusal: WORKFLOW_RUN_REFUSED_MESSAGE,
+    };
+    store.assert_may_run_by_hand(&wf, &access).await?;
+    let data = resolve_run_record_values(store, &wf, &member.project_id, props, ask.data).await?;
+    let started_by_user_id = props.user_id.clone();
+    let run = ExecuteWorkflowRequest {
+        is_test_run: !wf.is_enabled && started_by_user_id.is_some(),
+        started_by_user_id,
+        is_dry_run: ask.is_dry_run,
+        fail_on_unresolved_references: ask.fail_on_unresolved_references,
+        ..run_request(wf.id, data)
+    };
+    crate::engine::enqueue_workflow_run(store, queue, run, None)
+        .await
+        .map(|_| ())
 }
 
 /// `ManualAPI.manuallyRunWorkflow`.

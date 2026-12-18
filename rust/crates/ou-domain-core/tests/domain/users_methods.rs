@@ -489,36 +489,59 @@ async fn no_custom_channel_is_offered_while_custom_channels_are_not_active() -> 
     Ok(())
 }
 
+/// A person sends a custom channel's test to themselves (Node's
+/// `TestSendAccess.assertMaySendTestToSelf`): anybody signed in, with a credential that may
+/// write, naming the channel and a project they are a member of - not only the project's
+/// Owners and Admins. An API key sends none, and a project they are not in is refused like
+/// another project's data (`assertSenderIsMemberOf`).
 #[tokio::test]
-async fn testing_a_custom_channel_takes_an_owner_or_admin_and_a_channel() -> TestResult {
+async fn testing_a_custom_channel_takes_a_person_a_channel_and_a_project_of_theirs() -> TestResult {
     let fx = Fixture::build(CoreDomainConfig::default(), |state| {
         state.enterprise_features = Arc::new(CustomChannelsActive);
     })?;
     let uri = "/api/custom-notification-channel/test";
+    let channel = "0c000000-0000-4000-8000-0000000000c1";
     fx.post(uri)
-        .by_member()
-        .json(json!({ "channelId": "c1" }))
+        .with_api_key()
+        .json(json!({ "customNotificationChannelId": channel, "projectId": PROJECT }))
         .send()
         .await?
         .assert_error(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "Only Project Owners or Admins can test custom notification channels.",
+            "A logged-in user session is required.",
         );
-    fx.post(uri)
-        .by_owner()
-        .json(json!({}))
-        .send()
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, "channelId is required.");
+    for body in [json!({}), json!({ "customNotificationChannelId": "c1" })] {
+        fx.post(uri)
+            .by_member()
+            .json(body)
+            .send()
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, "Choose a custom channel to test.");
+    }
+    for body in [
+        json!({ "customNotificationChannelId": channel }),
+        json!({ "customNotificationChannelId": channel, "projectId": OTHER_PROJECT }),
+    ] {
+        fx.post(uri)
+            .by_member()
+            .json(body)
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "You are not authorized to access this project's data.",
+            );
+    }
+    // A member who is neither Owner nor Admin: their test is sent (to nowhere, here).
     let reply = fx
         .post(uri)
-        .by_owner()
-        .json(json!({ "channelId": "c1" }))
+        .by_member()
+        .json(json!({ "customNotificationChannelId": channel, "projectId": PROJECT }))
         .send()
         .await?;
     assert_eq!(
         reply.json,
-        json!({ "ok": true, "projectId": PROJECT, "channelId": "c1" })
+        json!({ "ok": true, "responseStatusCode": null, "statusMessage": "" })
     );
 
     let instance = "/api/custom-notification-channel/instance/test";
@@ -585,15 +608,15 @@ async fn testing_a_custom_channel_is_refused_in_the_editions_words_without_a_lic
             .send()
             .await?
             .assert_error(StatusCode::PAYMENT_REQUIRED, refusal);
-        // Who is asking is settled first.
+        // Who is asking is settled first: a person, not a key.
         fx.post(person)
-            .by_member()
-            .json(json!({ "channelId": "c1" }))
+            .with_api_key()
+            .json(json!({ "customNotificationChannelId": "c1" }))
             .send()
             .await?
             .assert_error(
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "Only Project Owners or Admins can test custom notification channels.",
+                "A logged-in user session is required.",
             );
         fx.post(instance)
             .by_owner()

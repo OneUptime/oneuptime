@@ -37,6 +37,64 @@ const DATA_CATEGORY: &str = "Contact and identity";
 /// How sensitive that is.
 const SENSITIVITY: &str = "Confidential";
 
+/// What a declared store's retention counts from, and where it is set
+/// (`DeclaredStoreRetentionBasis`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetentionBasis {
+    /// The project's retention for security events (Settings, Telemetry).
+    SecurityEvents,
+    /// The table's own, from when a flow arrived.
+    NetworkFlows,
+    /// From when an address was last seen.
+    AddressVault,
+    /// From when a user was last seen.
+    UserVault,
+}
+
+impl RetentionBasis {
+    /// As the API says it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SecurityEvents => "security-events",
+            Self::NetworkFlows => "network-flows",
+            Self::AddressVault => "address-vault",
+            Self::UserVault => "user-vault",
+        }
+    }
+
+    /// The days the table keeps its data whatever the project says
+    /// (`getFixedDeclaredRetentionInDays`): the flows' and the vaults' own. Security events keep
+    /// the project's retention for them.
+    pub fn fixed_days(self) -> Option<i64> {
+        match self {
+            // `NETWORK_FLOW_RETENTION_IN_DAYS`.
+            Self::NetworkFlows => Some(30),
+            // `SECURITY_ADDRESS_VAULT_RETENTION_IN_DAYS`, `SECURITY_USER_VAULT_RETENTION_IN_DAYS`.
+            Self::AddressVault | Self::UserVault => Some(30),
+            Self::SecurityEvents => None,
+        }
+    }
+}
+
+/// Who can read a declared store (`DeclaredStoreReaders`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Readers {
+    /// People and API keys holding one of its table's read permissions.
+    Roles,
+    /// Nobody: only Security Events' scans, inside OneUptime.
+    SecurityEventsScansOnly,
+}
+
+impl Readers {
+    /// As the API says it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Roles => "roles",
+            Self::SecurityEventsScansOnly => "security-events-scans-only",
+        }
+    }
+}
+
 /// A store OneUptime declares (`DeclaredDataStoreInfo`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeclaredStore {
@@ -44,6 +102,12 @@ pub struct DeclaredStore {
     pub kind: &'static str,
     /// What it holds by design.
     pub data_type_ids: &'static [&'static str],
+    /// The columns that hold them, as the table names them.
+    pub fields: &'static [&'static str],
+    /// What its retention counts from.
+    pub retention_basis: RetentionBasis,
+    /// Who can read it.
+    pub readers: Readers,
 }
 
 /// `DECLARED_DATA_STORES`.
@@ -51,20 +115,46 @@ pub const DECLARED_STORES: [DeclaredStore; 4] = [
     DeclaredStore {
         kind: kind::SECURITY_EVENTS,
         data_type_ids: &["ip-address", "username", "email-address"],
+        fields: &[
+            "principalIp",
+            "targetIp",
+            "principalUser",
+            "targetUser",
+            "observables",
+        ],
+        retention_basis: RetentionBasis::SecurityEvents,
+        readers: Readers::Roles,
     },
     DeclaredStore {
         kind: kind::NETWORK_FLOWS,
         data_type_ids: &["ip-address"],
+        fields: &["srcIp", "dstIp"],
+        retention_basis: RetentionBasis::NetworkFlows,
+        readers: Readers::Roles,
     },
     DeclaredStore {
         kind: kind::SECURITY_ADDRESS_VAULT,
         data_type_ids: &["ip-address"],
+        fields: &["address"],
+        retention_basis: RetentionBasis::AddressVault,
+        readers: Readers::SecurityEventsScansOnly,
     },
     DeclaredStore {
         kind: kind::SECURITY_USER_VAULT,
         data_type_ids: &["username", "email-address"],
+        fields: &["userValue"],
+        retention_basis: RetentionBasis::UserVault,
+        readers: Readers::SecurityEventsScansOnly,
     },
 ];
+
+/// The store OneUptime declares of `store_kind` (`getDeclaredDataStore`); none for a store
+/// Data Security's scans find.
+pub fn declared_store(store_kind: &str) -> Option<&'static DeclaredStore> {
+    DECLARED_STORES
+        .iter()
+        .find(|store| store.kind == store_kind)
+}
 
 /// What declaring a store did (`DeclaredStoreChange`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -411,6 +411,11 @@ pub struct NotificationAbout {
     /// The security case a notice is about, which the person's webhook is told
     /// (`securityCaseId`).
     pub security_case_id: Option<Uuid>,
+    /// A text to a status page's subscriber: it goes out through the page's own Call & SMS
+    /// config (`project_call_sms_config_id`) or, without one, through the server's, never
+    /// through the project's default config. Node's `SmsService` was handed the page's config
+    /// or none (`ProjectCallSMSConfig.isProjectDefault`: "This does not affect status pages").
+    pub is_to_status_page_subscriber: bool,
 }
 
 impl NotificationAbout {
@@ -1748,13 +1753,16 @@ impl ChannelDispatcher {
         about: &NotificationAbout,
         delivery: &mut DeliveryDispatch,
     ) -> ChannelDeliveryOutcome {
+        // A status page's subscriber is texted through the page's own config or the server's:
+        // the project's default is not looked for.
+        let named_config_only = about.is_to_status_page_subscriber;
         let project_cfg = match about.project_id {
-            Some(pid) => self
+            Some(pid) if !named_config_only || about.project_call_sms_config_id.is_some() => self
                 .load_project_call_sms_config(pid, about.project_call_sms_config_id, false)
                 .await
                 .ok()
                 .flatten(),
-            None => None,
+            _ => None,
         };
         let has_custom_provider = project_cfg.is_some();
         // A project's own provider account, or the server's (`setProvider`).

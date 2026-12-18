@@ -2097,3 +2097,72 @@ async fn owner_and_label_rules_inherit_from_the_hosts_and_services_what_opens_is
     assert_eq!(policy_names(&alert.policies), vec!["Ana's alerts"]);
     Ok(())
 }
+
+/// A custom channel is somebody's way to be reached only while custom channels are active, as
+/// a page reaches one only then (#15354, #15174): neither the channel paging everyone that the
+/// fallback picks for somebody with no rule (Node's `getChannelsPagingEveryone`), nor one a
+/// rule of theirs names.
+#[tokio::test]
+async fn a_custom_channel_is_told_only_while_custom_channels_are_active() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = add_project(&pool, "Acme").await?;
+    let severity = Uuid::new_v4();
+    exec(
+        &pool,
+        r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Critical', 'critical-' || $1::text, '#dc2626', 1, 1, NOW(), NOW())"#,
+        &[severity, project],
+    )
+    .await?;
+    let team = add_team(&pool, project, "Responders").await?;
+    let (ana, bob) = (add_user(&pool, "Ana").await?, add_user(&pool, "Bob").await?);
+    for person in [ana, bob] {
+        add_member(&pool, project, team, person, true).await?;
+    }
+    let channel = Uuid::new_v4();
+    exec(
+        &pool,
+        r#"INSERT INTO "CustomNotificationChannel" ("_id", "name", "transport", "webhookUrl", "secret",
+               "isEnabled", "pageEveryoneByDefault", "version", "createdAt", "updatedAt")
+           VALUES ($1, 'Ops Relay', 'http', 'https://relay.acme.test/page', 'relay-secret', TRUE, TRUE,
+                   1, NOW(), NOW())"#,
+        &[channel],
+    )
+    .await?;
+    // Bob's rule pages him through the channel; Ana has none, so the fallback picks for her.
+    exec(
+        &pool,
+        r#"INSERT INTO "UserNotificationRule" ("_id", "projectId", "userId", "ruleType",
+               "incidentSeverityId", "customNotificationChannelId", "notifyAfterMinutes", "version",
+               "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), $1, $2, 'When incident on-call policy is executed', $3, $4, 0, 1,
+                   NOW(), NOW())"#,
+        &[project, bob, severity, channel],
+    )
+    .await?;
+
+    let now = Utc::now();
+    let state = state_of(&pool, Arc::new(ManualClock::new(now)));
+    for is_active in [true, false] {
+        let server = ServerSettings {
+            custom_channels_are_active: is_active,
+            ..ServerSettings::default()
+        };
+        let context = read_project_context(&pool, &state, &server, project).await?;
+        let mut paging = Paging::new(&pool, &state, &server, &context, now);
+        for (person, is_fallback) in [(ana, true), (bob, false)] {
+            let told = paging
+                .resolve_person(&person.to_string(), RecordKind::Incident, severity, false)
+                .await?;
+            assert_eq!(
+                told.channels.contains(&Channel::CustomChannel),
+                is_active,
+                "custom channels active: {is_active}, {told:?}"
+            );
+            if is_active {
+                assert_eq!(told.is_fallback, is_fallback, "{told:?}");
+            }
+        }
+    }
+    Ok(())
+}

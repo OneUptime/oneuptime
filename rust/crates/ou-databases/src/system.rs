@@ -194,3 +194,92 @@ pub fn of_receiver_scope(scope_name: &str) -> Option<&'static str> {
 pub fn receiver_hint<'a>(scope_names: impl IntoIterator<Item = &'a str>) -> Option<&'static str> {
     scope_names.into_iter().find_map(of_receiver_scope)
 }
+
+/// The prefixes of the metric names each engine's collector receivers emit, in lower case as
+/// they are stored (`receiverMetricPrefixes`): the engines whose list is not empty.
+const RECEIVER_METRIC_PREFIXES: [(&str, &[&str]); 19] = [
+    ("postgresql", &["postgresql."]),
+    ("mysql", &["mysql."]),
+    ("mariadb", &["mysql."]),
+    ("microsoft.sql_server", &["sqlserver."]),
+    ("oracle.db", &["oracledb."]),
+    ("sap.hana", &["saphana."]),
+    ("gcp.spanner", &["database/spanner/"]),
+    ("snowflake", &["snowflake."]),
+    ("redis", &["redis."]),
+    ("valkey", &["redis."]),
+    ("keydb", &["redis."]),
+    ("dragonfly", &["redis."]),
+    ("memcached", &["memcached."]),
+    ("aerospike", &["aerospike."]),
+    ("riak", &["riak."]),
+    ("mongodb", &["mongodb.", "mongodbatlas."]),
+    ("couchdb", &["couchdb."]),
+    ("elasticsearch", &["elasticsearch."]),
+    ("opensearch", &["elasticsearch."]),
+];
+
+/// `getDatabaseSystemFromMetricName`: the engine whose collector receiver emits `metric_name`
+/// (`postgresql.backends` is PostgreSQL's), the first engine in the catalog's order whose
+/// receivers' prefix it starts with. None for any other name - `db.client.*` included, which
+/// every engine's clients emit alike.
+pub fn of_receiver_metric(metric_name: &str) -> Option<&'static str> {
+    let name = canonical(metric_name);
+    if name.is_empty() {
+        return None;
+    }
+    DATABASE_SYSTEMS.iter().find_map(|known| {
+        let (_, prefixes) = RECEIVER_METRIC_PREFIXES
+            .iter()
+            .find(|(system, _)| *system == known.system)?;
+        prefixes
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+            .then_some(known.system)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_receiver_s_metric_names_its_engine_and_a_client_s_names_none() {
+        for (metric, system) in [
+            ("postgresql.backends", "postgresql"),
+            ("  PostgreSQL.Commits ", "postgresql"),
+            ("mysql.threads", "mysql"),
+            ("sqlserver.lock.wait_time", "microsoft.sql_server"),
+            ("oracledb.sessions.usage", "oracle.db"),
+            ("saphana.cpu.used", "sap.hana"),
+            ("database/spanner/api/request_count", "gcp.spanner"),
+            ("snowflake.query.executed", "snowflake"),
+            ("redis.clients.connected", "redis"),
+            ("memcached.connections.current", "memcached"),
+            ("aerospike.node.connection.open", "aerospike"),
+            ("riak.node.operation.count", "riak"),
+            ("mongodb.connection.count", "mongodb"),
+            ("mongodbatlas.process.connections", "mongodb"),
+            ("couchdb.httpd.requests", "couchdb"),
+            ("elasticsearch.node.operations.completed", "elasticsearch"),
+        ] {
+            assert_eq!(of_receiver_metric(metric), Some(system), "{metric}");
+        }
+        for metric in [
+            "db.client.operation.duration",
+            "cpu",
+            "",
+            "   ",
+            "postgresql",
+        ] {
+            assert_eq!(of_receiver_metric(metric), None, "{metric}");
+        }
+        // Every engine named is one of the catalog's.
+        for (system, _) in RECEIVER_METRIC_PREFIXES {
+            assert!(
+                DATABASE_SYSTEMS.iter().any(|known| known.system == system),
+                "{system}"
+            );
+        }
+    }
+}
