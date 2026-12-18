@@ -251,6 +251,15 @@ async fn a_drill_with_nothing_to_try_says_it_could_not_run() -> TestResult {
     .await?;
     acme.run_next().await?;
     let run = acme.run(id).await?;
+    // A template outlives the test's database: it goes first.
+    for statement in [
+        format!("ALTER DATABASE \"{scratch}\" WITH IS_TEMPLATE = false"),
+        format!("DROP DATABASE \"{scratch}\""),
+    ] {
+        sqlx::raw_sql(AssertSqlSafe(statement))
+            .execute(&pool)
+            .await?;
+    }
     assert!(
         run.error().starts_with(&format!(
             "PostgreSQL did not make the scratch database {scratch} to restore into: "
@@ -263,11 +272,6 @@ async fn a_drill_with_nothing_to_try_says_it_could_not_run() -> TestResult {
     assert!(run
         .runner_state
         .is_some_and(|state| state["couldNotRun"] == json!(true)));
-    sqlx::raw_sql(AssertSqlSafe(format!(
-        "ALTER DATABASE \"{scratch}\" WITH IS_TEMPLATE = false; DROP DATABASE \"{scratch}\""
-    )))
-    .execute(&pool)
-    .await?;
     acme.clickhouse
         .fail("DROP DATABASE", 2, "Code: 497. Not enough privileges");
     let held = full_backup(&acme, &pool).await?;

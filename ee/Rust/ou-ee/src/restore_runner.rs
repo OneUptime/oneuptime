@@ -843,9 +843,9 @@ impl BackupRunner<'_> {
                 format!(
                     "Could not keep this installation's own backup settings: {} {}",
                     sentence(err),
-                    turned_off.unwrap_or_else(|| {
-                        "Set them up again in Settings > Backups.".to_string()
-                    })
+                    turned_off
+                        .as_deref()
+                        .unwrap_or("Set them up again in Settings > Backups.")
                 )
             }
         }

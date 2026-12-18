@@ -563,7 +563,7 @@ async fn backup_settings_the_restored_data_has_no_table_for_are_said() -> TestRe
         backup_pool,
         &["Old shop"],
         None,
-        r#"DROP TABLE "BackupSetting""#,
+        r#"DROP TABLE "BackupSetting" CASCADE"#,
     )
     .await?;
     let run = restore_postgres(&acme, backup.id, &held).await?;
@@ -605,6 +605,39 @@ async fn restored_backup_settings_that_cannot_be_written_are_said() -> TestResul
     assert!(
         said.contains("Could not keep this installation's own backup settings: ")
             && said.contains("and scheduled backups could not be turned off ("),
+        "{said}"
+    );
+    drop_kept(&pool).await
+}
+
+#[tokio::test]
+async fn backup_settings_the_restored_data_takes_none_of_are_to_be_set_up_again() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_backup_db, backup_pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let acme = Installation::new(&pool).await?;
+    acme.set_up_backups(false).await?;
+    let backup = acme.back_up(false).await?;
+    // The backup holds no settings, and its data takes none.
+    let held = data_of_a_backup(
+        backup_pool,
+        &["Old shop"],
+        None,
+        r#"CREATE FUNCTION refuse_settings() RETURNS trigger LANGUAGE plpgsql
+               AS $$ BEGIN RAISE EXCEPTION 'these settings are read-only'; END $$;
+           CREATE TRIGGER refuse_settings BEFORE INSERT OR UPDATE ON "BackupSetting"
+               FOR EACH ROW EXECUTE FUNCTION refuse_settings();"#,
+    )
+    .await?;
+    let run = restore_postgres(&acme, backup.id, &held).await?;
+    assert_eq!(run.status, "succeeded", "{run:?}");
+    let said = run.says("upgrade-restored-data");
+    assert!(
+        said.contains("Could not keep this installation's own backup settings: ")
+            && said.contains("Set them up again in Settings > Backups."),
         "{said}"
     );
     drop_kept(&pool).await
