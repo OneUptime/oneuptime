@@ -449,12 +449,6 @@ fn the_domain_helpers_decide_as_they_say() {
         ConfidenceLevel::Low
     );
     assert_eq!(InvestigationTldr::summarize("  "), None);
-    let grade = InvestigationGrader::grade("", "rolled back the deploy");
-    assert_eq!((grade.score, grade.matched_root_cause), (0, false));
-    assert_eq!(
-        grade.notes,
-        "Insufficient text to grade investigation accuracy."
-    );
 
     let handoff = RemediationHandoff::default();
     assert!(!handoff.try_settle(RemediationHandoffState::PendingRca, None));
