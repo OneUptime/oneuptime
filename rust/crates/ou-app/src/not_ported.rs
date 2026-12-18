@@ -102,7 +102,7 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         routes: &[
             "POST /api/workspace-channel-members/:recordType/:recordId/add",
         ],
-        issue: 14510,
+        issue: 14411,
     },
     NotPortedRoute {
         answer: "Approving OneUptime AI case actions is not served by this OneUptime server yet.",
@@ -433,7 +433,7 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         routes: &[
             "GET /api/workspace-channel-members/:recordType/:recordId",
         ],
-        issue: 14510,
+        issue: 14411,
     },
     NotPortedRoute {
         answer: "Responding to a security case with OneUptime AI is not served by this OneUptime server yet.",
@@ -482,7 +482,7 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         routes: &[
             "POST /api/workspace-notification-rule/test/:workspaceNotifcationRuleId",
         ],
-        issue: 14510,
+        issue: 14411,
     },
     NotPortedRoute {
         answer: "Testing {title} connections is not served by this OneUptime server yet.",
@@ -530,6 +530,13 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14853,
         missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the episode's notification rules ask for, posted its Created card, state changes, alerts added and removed, notes and owners there, invited its owners and the people paged, and archived them once it was resolved.",
+    },
+    NotPortedHook {
+        table: "AlertVideoCall",
+        when: &[When::Create],
+        gap: Gap::Partial,
+        issue: 14887,
+        missing: "Said in the alert's feed and channels that a video call started, with its Join button and who or which rule started it.",
     },
     NotPortedHook {
         table: "CephCluster",
@@ -621,6 +628,13 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14853,
         missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the episode's notification rules ask for, posted its Created card, state changes, incidents added and removed, notes and owners there, invited its owners, roles and the people paged, and archived them once it was resolved.",
+    },
+    NotPortedHook {
+        table: "IncidentVideoCall",
+        when: &[When::Create, When::Delete],
+        gap: Gap::Partial,
+        issue: 14887,
+        missing: "Said in the incident's feed and channels that a video call started, with its Join button and who or which rule started it, and took back what was posted of a deleted call.",
     },
     NotPortedHook {
         table: "KubernetesAiAgent",
