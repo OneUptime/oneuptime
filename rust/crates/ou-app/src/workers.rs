@@ -1398,7 +1398,11 @@ fn pull_request_sync(
             composition.datastores.postgres.clone(),
             composition.database.service(),
         )
-        .with_github_app(github_app.clone()),
+        .with_github_app(github_app.clone())
+        .with_code_hosts(Some(CodeHosts::guarded(
+            composition.database.service(),
+            block_private,
+        ))),
     );
     if let Some(github_app) = github_app {
         sync = sync.with_github_app(github_app);
