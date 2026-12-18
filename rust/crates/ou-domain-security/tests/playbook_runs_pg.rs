@@ -1573,7 +1573,8 @@ async fn the_steps_that_hand_the_case_on_send_it_and_start_the_workflow() -> Tes
         .of(&format!("/workflow/trigger/key-{}", off.simple()))
         .is_empty());
 
-    // The project's webhook log: each by its address's scheme and host.
+    // The project's webhook log: each by its address's scheme and host, the rest left out.
+    let logged = format!("{base}/•••");
     let logs: Vec<(String, String, String, Option<i32>)> = sqlx::query_as(
         r#"SELECT "webhookUrl", "status", "statusMessage", "responseStatusCode" FROM "WebhookLog"
            WHERE "projectId" = $1 ORDER BY "createdAt""#,
@@ -1585,13 +1586,13 @@ async fn the_steps_that_hand_the_case_on_send_it_and_start_the_workflow() -> Tes
         logs,
         [
             (
-                base.clone(),
+                logged.clone(),
                 "Success".to_string(),
                 "Webhook delivered successfully (HTTP 200).".to_string(),
                 Some(200)
             ),
             (
-                base.clone(),
+                logged.clone(),
                 "Error".to_string(),
                 "Webhook endpoint returned status 404.".to_string(),
                 Some(404)
