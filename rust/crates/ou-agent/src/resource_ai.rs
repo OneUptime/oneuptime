@@ -372,15 +372,15 @@ pub fn evaluate_resource_argv(
             &["terminate_backend", "vacuum"],
             &["terminate_backend"],
         ),
+        // Node's Cloud AI agent ran only its closed catalog of cloud operations
+        // (`cloud <operation> [RESOURCE] [--flag value]...`, CloudOperationCatalog), never an
+        // aws, az or gcloud command, and that catalog is not in this build: every command is
+        // refused, as Node refused one for a type it had no policy for.
         AiResourceType::AwsAccount
         | AiResourceType::AzureSubscription
-        | AiResourceType::GoogleCloudProject => evaluate_simple_catalog(
-            argv,
-            &["describe", "list", "get", "status", "metrics", "logs"],
-            &["restart", "start", "scale"],
-            &["stop", "reboot", "terminate"],
-            &["terminate"],
-        ),
+        | AiResourceType::GoogleCloudProject => {
+            ou_resource_policy::evaluate_argv(resource_type, argv)
+        }
         AiResourceType::OpenStackCloud => crate::openstack_ai::evaluate_openstack_argv(argv),
         AiResourceType::XcpNgPool => evaluate_simple_catalog(
             argv,
@@ -2513,48 +2513,6 @@ fn redacted_exec_result(
     }
 }
 
-/// The variables the aws, az and gcloud CLIs find their account, region and credentials by (and
-/// HOME, for their own configuration directories): what a cloud command is given of the agent's
-/// environment, and nothing else.
-const CLOUD_CLI_VARIABLES: &[&str] = &[
-    "HOME",
-    "ONEUPTIME_AI_CLOUD_REGION",
-    "AWS_ACCESS_KEY_ID",
-    "AWS_SECRET_ACCESS_KEY",
-    "AWS_SESSION_TOKEN",
-    "AWS_REGION",
-    "AWS_DEFAULT_REGION",
-    "AWS_PROFILE",
-    "AWS_ROLE_ARN",
-    "AWS_ROLE_SESSION_NAME",
-    "AWS_WEB_IDENTITY_TOKEN_FILE",
-    "AWS_CONFIG_FILE",
-    "AWS_SHARED_CREDENTIALS_FILE",
-    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
-    "AWS_CONTAINER_CREDENTIALS_FULL_URI",
-    "AWS_CONTAINER_AUTHORIZATION_TOKEN",
-    "AWS_STS_REGIONAL_ENDPOINTS",
-    "AWS_CA_BUNDLE",
-    "AZURE_SUBSCRIPTION_ID",
-    "AZURE_CLIENT_ID",
-    "AZURE_CLIENT_SECRET",
-    "AZURE_TENANT_ID",
-    "AZURE_FEDERATED_TOKEN_FILE",
-    "AZURE_AUTHORITY_HOST",
-    "AZURE_CONFIG_DIR",
-    "IDENTITY_ENDPOINT",
-    "IDENTITY_HEADER",
-    "MSI_ENDPOINT",
-    "MSI_SECRET",
-    "GOOGLE_CLOUD_PROJECT",
-    "GOOGLE_APPLICATION_CREDENTIALS",
-    "CLOUDSDK_CORE_PROJECT",
-    "CLOUDSDK_CONFIG",
-    "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE",
-    "CLOUDSDK_COMPUTE_REGION",
-    "CLOUDSDK_COMPUTE_ZONE",
-];
-
 /// Run a CLI in the sandbox with PATH, a private HOME and exactly the variables the executor
 /// names for it (`extra_env`): nothing else of the agent's environment.
 async fn run_command_with_env(
@@ -3331,54 +3289,21 @@ pub async fn execute_resource_guarded_command(
             )
             .await
         }
+        // Never a free-form aws, az or gcloud command: the policy refuses every cloud command
+        // until Node's operation catalog is ported, and so does the executor.
         AiResourceType::AwsAccount
         | AiResourceType::AzureSubscription
-        | AiResourceType::GoogleCloudProject => {
-            let (bin, args): (&str, Vec<String>) = match guarded.resource_type {
-                AiResourceType::AwsAccount => {
-                    let trimmed = if guarded.args.first().is_some_and(|a| a == "aws") {
-                        guarded.args[1..].to_vec()
-                    } else {
-                        guarded.args.clone()
-                    };
-                    ("aws", trimmed)
-                }
-                AiResourceType::AzureSubscription => {
-                    let trimmed = if guarded
-                        .args
-                        .first()
-                        .is_some_and(|a| a == "az" || a == "azure")
-                    {
-                        guarded.args[1..].to_vec()
-                    } else {
-                        guarded.args.clone()
-                    };
-                    ("az", trimmed)
-                }
-                AiResourceType::GoogleCloudProject => {
-                    let trimmed = if guarded
-                        .args
-                        .first()
-                        .is_some_and(|a| a == "gcloud" || a == "gcp")
-                    {
-                        guarded.args[1..].to_vec()
-                    } else {
-                        guarded.args.clone()
-                    };
-                    ("gcloud", trimmed)
-                }
-                _ => (guarded.program.as_str(), guarded.args.clone()),
-            };
-            // The cloud CLIs find their credentials through their own variables and their own
-            // configuration under HOME: those, and nothing else of the agent's environment.
-            let mut extra = Vec::new();
-            for key in CLOUD_CLI_VARIABLES {
-                if let Some(value) = env.get_non_empty(key) {
-                    extra.push(((*key).to_string(), value));
-                }
-            }
-            run_command_with_env(guarded.resource_type, bin, &args, &extra, timeout, bin).await
-        }
+        | AiResourceType::GoogleCloudProject => ResourceCommandExecutionResult {
+            success: false,
+            exit_code: -1,
+            stdout: String::new(),
+            stderr: String::new(),
+            truncated: false,
+            error: Some(format!(
+                "{}: it runs only its catalog of cloud operations, and this agent does not carry it yet, so it runs no command.",
+                refusal_prefix(Some(guarded.resource_type))
+            )),
+        },
     }
 }
 
@@ -4235,7 +4160,7 @@ mod tests {
                 &["cloud".into(), "describe".into()],
             )
             .tier,
-            ResourceCommandTier::Read
+            ResourceCommandTier::Denied
         );
         assert_eq!(
             evaluate_resource_argv(
@@ -5710,6 +5635,61 @@ mod tests {
         )?;
         fs::set_permissions(&canary, fs::Permissions::from_mode(0o755))?;
         Ok((canary.to_string_lossy().to_string(), mark))
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cloud_agent_never_runs_a_cloud_cli_command() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = tempfile::tempdir()?;
+        let (canary, mark) = canary_program(dir.path(), "aws")?;
+        let (base, _results) = result_recording_server().await?;
+        let client = ResourceAiIngestClient::new(
+            &base,
+            "ingestion-key",
+            build_http_client(None, Duration::from_secs(5), true)?,
+        );
+        for (resource_type, identifier) in [
+            ("AwsAccount", "123456789012"),
+            ("AzureSubscription", "00000000-0000-4000-8000-000000000001"),
+            ("GoogleCloudProject", "prod-project"),
+        ] {
+            let Some(parsed) = AiResourceType::parse(resource_type) else {
+                return Err(format!("{resource_type} is not a resource type").into());
+            };
+            let mut cfg = ResourceAiConfig::from_env(&EnvSource::new(), Some(parsed));
+            cfg.resource_identifier = identifier.to_string();
+            cfg.agent_id = "agent-1".to_string();
+            assert_investigations_refused(
+                &cfg,
+                &client,
+                resource_type,
+                identifier,
+                "Cloud AI agent",
+                &canary,
+                &[
+                    // What the cloud CLI would read as a change, sent as a read.
+                    (
+                        "cloud logs delete-log-group --log-group-name prod",
+                        "has no command policy",
+                    ),
+                    (
+                        "cloud logs create-export-task --log-group-name prod --destination other-bucket",
+                        "has no command policy",
+                    ),
+                    ("cloud describe instances", "has no command policy"),
+                    ("cloud whoami", "has no command policy"),
+                    ("aws s3 ls", "is not a program the Cloud AI agent runs"),
+                ],
+            )
+            .await?;
+        }
+        assert!(
+            !mark.exists(),
+            "a cloud CLI ran: {:?}",
+            fs::read_to_string(&mark)
+        );
+        Ok(())
     }
 
     #[cfg(unix)]
