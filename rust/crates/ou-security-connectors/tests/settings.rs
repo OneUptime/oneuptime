@@ -199,6 +199,9 @@ fn a_product_this_server_does_not_read_says_so() {
         Provider::MicrosoftEntraId,
         Provider::SplunkEnterpriseSecurity,
         Provider::ElasticSecurity,
+        Provider::AwsSecurityHub,
+        Provider::GoogleWorkspace,
+        Provider::Cloudflare,
     ] {
         assert!(connector(read, nobody()).is_ok(), "{read:?}");
     }

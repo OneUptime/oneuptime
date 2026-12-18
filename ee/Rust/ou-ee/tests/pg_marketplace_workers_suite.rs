@@ -34,11 +34,11 @@ use ou_ee::license::{
 };
 use ou_ee::marketplace::{
     build_pg_cloud_marketplace_api_router, build_pg_cloud_marketplace_identity_router,
-    marketplace_kind_str, parse_marketplace_kind, sign_vercel_webhook_payload,
-    CloudMarketplaceKind, MarketplacePurchaseResolver, MarketplaceTokenRefusal,
-    PgCloudMarketplaceState, PgMarketplaceStore, ResolvedMarketplacePurchase,
-    SelfHostedUsageOutcome, SelfHostedUsageReport, SelfHostedUsageState, SelfHostedUsageStore,
-    SelfHostedUsageTransport, AWS_EVENTS_SECRET_HEADER, MARKETPLACE_CLAIM_COOKIE,
+    marketplace_kind_str, parse_marketplace_kind, CloudMarketplaceKind,
+    MarketplacePurchaseResolver, MarketplaceTokenRefusal, PgCloudMarketplaceState,
+    PgMarketplaceStore, ResolvedMarketplacePurchase, SelfHostedUsageOutcome, SelfHostedUsageReport,
+    SelfHostedUsageState, SelfHostedUsageStore, SelfHostedUsageTransport, AWS_EVENTS_SECRET_HEADER,
+    MARKETPLACE_CLAIM_COOKIE,
 };
 use ou_ee::server::OneUptimeEnterprise;
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
@@ -136,7 +136,7 @@ fn extract_cookie_token(headers: &axum::http::HeaderMap) -> Option<String> {
 }
 
 #[tokio::test]
-async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
+async fn pg_marketplace_store_and_cloud_routers() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -206,8 +206,8 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
         ("AWS_MARKETPLACE_EVENTS_SECRET", "aws-secret-123"),
         ("AZURE_MARKETPLACE_WEBHOOK_BEARER", "azure-bearer-123"),
         ("GCP_MARKETPLACE_EVENTS_BEARER", "gcp-bearer-123"),
-        ("VERCEL_MARKETPLACE_OIDC_TOKEN", "vercel-oidc-123"),
-        ("VERCEL_MARKETPLACE_WEBHOOK_SECRET", "vercel-wh-123"),
+        ("VERCEL_MARKETPLACE_CLIENT_ID", "vercel-client"),
+        ("VERCEL_MARKETPLACE_CLIENT_SECRET", "vercel-secret-123"),
     ]);
     let mut state = PgCloudMarketplaceState::from_env(store.clone(), &env);
     state.purchase_resolver = Arc::new(StaticResolver {
@@ -219,7 +219,7 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
     });
     let dbg = format!("{state:?}");
     assert!(!dbg.contains("aws-secret-123"));
-    assert!(!dbg.contains("vercel-oidc-123"));
+    assert!(!dbg.contains("vercel-secret-123"));
     let state = Arc::new(state);
     let api_app = build_pg_cloud_marketplace_api_router(state.clone(), ids.auth());
     let id_app = build_pg_cloud_marketplace_identity_router(state.clone());
@@ -341,6 +341,7 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(det["externalId"], "sub-ext-1");
 
+    // The purchase links the project its owner names, not the one the request is sent for.
     let (st, _, comp) = send(
         &api_app,
         "POST",
@@ -348,6 +349,22 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
         &[buyer, tenant(p_str), cookie_hdr],
         None,
         None,
+    )
+    .await?;
+    assert_eq!(
+        (st, comp),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "Choose a project for this purchase, or name a new one." })
+        )
+    );
+    let (st, _, comp) = send(
+        &api_app,
+        "POST",
+        "/marketplace/purchase/complete",
+        &[buyer, tenant(p_str), cookie_hdr],
+        Some(serde_json::to_vec(&json!({ "projectId": p_str }))?),
+        Some("application/json"),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
@@ -804,408 +821,7 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
     assert_eq!(usage["items"][0]["quantity"], json!(42));
     assert_eq!(usage["items"][0]["externalReportId"], json!("record-1"));
 
-    // Vercel Provider API v1 full CRUD + Idempotency + Secret Rotation + Webhook + SSO!
-    let v_auth: Header = ("authorization", "Bearer vercel-oidc-123");
-    assert_eq!(
-        send(
-            &api_app,
-            "GET",
-            "/marketplace/vercel/v1/installations/inst1",
-            &[],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "GET",
-            "/marketplace/vercel/v1/installations/inst1",
-            &[v_auth],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "PATCH",
-            "/marketplace/vercel/v1/installations/inst1",
-            &[v_auth],
-            Some(b"{}".to_vec()),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "POST",
-            "/marketplace/vercel/v1/installations/inst1/resources",
-            &[v_auth],
-            Some(serde_json::to_vec(
-                &json!({"productId":"p","name":"r","billingPlanId":"free"})
-            )?),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::NOT_FOUND
-    );
-    // Upsert (create + update), get, patch, plans.
-    assert_eq!(
-        send(
-            &api_app,
-            "PUT",
-            "/marketplace/vercel/v1/installations/inst1",
-            &[v_auth],
-            Some(serde_json::to_vec(&json!({"billingPlanId":"free"}))?),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "PUT",
-            "/marketplace/vercel/v1/installations/inst1",
-            &[v_auth],
-            Some(serde_json::to_vec(&json!({"billingPlanId":"growth"}))?),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "PUT",
-            "/marketplace/vercel/v1/installations/inst1",
-            &[v_auth],
-            Some(b"{}".to_vec()),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "PATCH",
-            "/marketplace/vercel/v1/installations/inst1",
-            &[v_auth],
-            Some(b"{}".to_vec()),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "PATCH",
-            "/marketplace/vercel/v1/installations/inst1",
-            &[v_auth],
-            Some(serde_json::to_vec(&json!({"billingPlanId":"scale"}))?),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::NO_CONTENT
-    );
-    let (st, _, inst) = send(
-        &api_app,
-        "GET",
-        "/marketplace/vercel/v1/installations/inst1",
-        &[v_auth],
-        None,
-        None,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(inst["billingPlanId"], "scale");
-    assert_eq!(
-        send(
-            &api_app,
-            "GET",
-            "/marketplace/vercel/v1/installations/inst1/plans",
-            &[v_auth],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "GET",
-            "/marketplace/vercel/v1/products/logs/plans",
-            &[v_auth],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-
-    // Resource CRUD + Idempotency-Key + Rotate Secrets + Delete.
-    let res_body = serde_json::to_vec(
-        &json!({"productId":"logs","name":"Prod Logs","billingPlanId":"scale"}),
-    )?;
-    let (st, _, r1) = send(
-        &api_app,
-        "POST",
-        "/marketplace/vercel/v1/installations/inst1/resources",
-        &[v_auth, ("idempotency-key", "idem-1")],
-        Some(res_body.clone()),
-        Some("application/json"),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    let res_id = r1["id"].as_str().ok_or("no res id")?.to_string();
-    let (st, _, r2) = send(
-        &api_app,
-        "POST",
-        "/marketplace/vercel/v1/installations/inst1/resources",
-        &[v_auth, ("idempotency-key", "idem-1")],
-        Some(res_body.clone()),
-        Some("application/json"),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(r2["id"], res_id);
-    // Create without idempotency key.
-    assert_eq!(
-        send(
-            &api_app,
-            "POST",
-            "/marketplace/vercel/v1/installations/inst1/resources",
-            &[v_auth],
-            Some(res_body),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-
-    assert_eq!(
-        send(
-            &api_app,
-            "GET",
-            &format!("/marketplace/vercel/v1/installations/inst1/resources/{res_id}"),
-            &[v_auth],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "GET",
-            "/marketplace/vercel/v1/installations/inst1/resources/missing",
-            &[v_auth],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "PATCH",
-            &format!("/marketplace/vercel/v1/installations/inst1/resources/{res_id}"),
-            &[v_auth],
-            Some(b"{}".to_vec()),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "PATCH",
-            &format!("/marketplace/vercel/v1/installations/inst1/resources/{res_id}"),
-            &[v_auth],
-            Some(serde_json::to_vec(
-                &json!({"name":"Renamed","billingPlanId":"free"})
-            )?),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "PATCH",
-            "/marketplace/vercel/v1/installations/inst1/resources/missing",
-            &[v_auth],
-            Some(b"{}".to_vec()),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "PATCH",
-            "/marketplace/vercel/v1/installations/missing-inst/resources/r1",
-            &[v_auth],
-            Some(b"{}".to_vec()),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "GET",
-            &format!("/marketplace/vercel/v1/installations/inst1/resources/{res_id}/plans"),
-            &[v_auth],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    let (st, _, rot) = send(
-        &api_app,
-        "POST",
-        &format!("/marketplace/vercel/v1/installations/inst1/resources/{res_id}/secrets/rotate"),
-        &[v_auth],
-        None,
-        None,
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(rot["secretVersion"], 2);
-    assert_eq!(
-        send(
-            &api_app,
-            "POST",
-            "/marketplace/vercel/v1/installations/inst1/resources/missing/secrets/rotate",
-            &[v_auth],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "POST",
-            "/marketplace/vercel/v1/installations/missing-inst/resources/r1/secrets/rotate",
-            &[v_auth],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::NOT_FOUND
-    );
-    // Without Vercel billing API submission configured, bill_vercel_installations refuses honestly.
-    assert!(store.bill_vercel_installations().await.is_err());
-    assert_eq!(
-        send(
-            &api_app,
-            "DELETE",
-            "/marketplace/vercel/v1/installations/missing-inst/resources/r1",
-            &[v_auth],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "DELETE",
-            &format!("/marketplace/vercel/v1/installations/inst1/resources/{res_id}"),
-            &[v_auth],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "DELETE",
-            "/marketplace/vercel/v1/installations/inst1",
-            &[v_auth],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-
-    // Vercel webhook HMAC & SSO.
-    let wh_body = b"{\"type\":\"integration.configuration.removed\"}".to_vec();
-    let wh_sig = sign_vercel_webhook_payload(&wh_body, "vercel-wh-123")?;
-    assert_eq!(
-        send(
-            &api_app,
-            "POST",
-            "/marketplace/vercel/webhook",
-            &[("x-vercel-signature", "bad")],
-            Some(wh_body.clone()),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
-        send(
-            &api_app,
-            "POST",
-            "/marketplace/vercel/webhook",
-            &[("x-vercel-signature", Box::leak(wh_sig.into_boxed_str()))],
-            Some(wh_body),
-            Some("application/json")
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
+    // Sign-in from Vercel.
     assert_eq!(
         send(&id_app, "GET", "/vercel/sso?mode=bad", &[], None, None)
             .await?
@@ -1246,8 +862,6 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
         ("POST", "/marketplace/purchase/complete"),
         ("POST", "/marketplace/purchase/dismiss"),
         ("GET", "/marketplace/usage"),
-        ("GET", "/marketplace/vercel/v1/installations/x"),
-        ("POST", "/marketplace/vercel/webhook"),
     ] {
         assert_eq!(
             send(
@@ -1288,19 +902,6 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
             "GET",
             "/marketplace/usage",
             &[buyer, tenant(p_str)],
-            None,
-            None
-        )
-        .await?
-        .0,
-        StatusCode::INTERNAL_SERVER_ERROR
-    );
-    assert_eq!(
-        send(
-            &closed_api,
-            "GET",
-            "/marketplace/vercel/v1/installations/i1",
-            &[v_auth],
             None,
             None
         )

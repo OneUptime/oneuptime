@@ -32,9 +32,7 @@ use ou_ai::code_fix::github_deliveries::GitHubDeliveries;
 use ou_ai::code_fix::github_run_outcome_sweep::{self, GitHubRunOutcomeSweep};
 use ou_ai::code_fix::pull_request_opener::CodeHosts;
 use ou_ai::code_fix::pull_request_sync::{PullRequestSync, SYNC_PULL_REQUEST_STATES_JOB_NAME};
-use ou_ai::{
-    evaluate_adaptive_autonomy_policy, execute_queued_ai_run, ProjectLlm, QueuedRunServices,
-};
+use ou_ai::{execute_queued_ai_run, ProjectLlm, QueuedRunServices};
 use ou_base_api::{AuthResolver, PgAuthResolver};
 use ou_cache::{CacheBackend, DistributedLock};
 use ou_config::EnvSource;
@@ -44,6 +42,7 @@ use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::PgService;
 use ou_domain_incidents::escalation::TriggeredRecordKind;
 use ou_domain_incidents::live_transcripts::PgTranscriptProvider;
+use ou_domain_incidents::policy_runs::jobs::undelivered_levels;
 use ou_domain_incidents::postmortem_drafts::PostmortemDrafter;
 use ou_domain_incidents::record_on_call::schedule_on_call_policies_for_record;
 use ou_domain_incidents::state::{
@@ -77,14 +76,11 @@ use ou_monitor::telemetry_monitor::{
     CheckServerOnlineStatusExecutor, IncomingEmailIngestJob, ProbeStatusMonitorEvaluator,
     ServerMonitorIngestJob, TelemetryMonitorEvaluator, TelemetryMonitorSweepExecutor,
 };
-use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::video_calls::{
     fetch_google_meet_transcript_text, VideoCallProviderEndpoints,
 };
-use ou_notifications::workspace_messaging::{
-    send_workspace_notification_summary, sync_microsoft_teams_reaction_notes,
-};
+use ou_notifications::workspace_messaging::sync_microsoft_teams_reaction_notes;
 use ou_runbook::{PgRunbookServerState, PgRunbookStore, RunbookJobExecutor, ServerSecurityConfig};
 use ou_runtime::StartupGate;
 use ou_security::{CacheRateLimitStore, RateLimitStore};
@@ -261,6 +257,10 @@ pub async fn start_with_auth(
         Arc::clone(&app_cache),
     );
     let db_config = composition.database.config();
+    let key_secrets = KeySecrets::new(
+        db_config.encryption_secret,
+        db_config.previous_encryption_secret,
+    );
     let mut evaluator = PgMonitorEvaluator::new(
         pool.clone(),
         Arc::new(CoreStatusWriter::new(core_state)),
@@ -268,7 +268,8 @@ pub async fn start_with_auth(
         Arc::clone(&lock),
     )
     .with_clickhouse(composition.datastores.clickhouse.clone())
-    .with_cache(Arc::clone(&cache));
+    .with_cache(Arc::clone(&cache))
+    .with_secret_values_hidden(key_secrets.clone());
     if let Some(emitter) = db_config.realtime_emitter.clone() {
         evaluator = evaluator.with_realtime_emitter(emitter);
     }
@@ -298,10 +299,6 @@ pub async fn start_with_auth(
         receiving_coverage: ReceivingCoverage::new(pool.clone()),
         cache: Some(Arc::clone(&cache)),
     });
-    let key_secrets = KeySecrets::new(
-        db_config.encryption_secret,
-        db_config.previous_encryption_secret,
-    );
     let known_keys = KnownKeys::new(Arc::clone(&cache));
     let monitor_keys = MonitorKeys::new(pool.clone(), key_secrets.clone());
     let probe_check_job: Arc<dyn IngestJob> = Arc::new(ProbeCheckJob::new(evaluator.clone()));
@@ -367,6 +364,9 @@ pub async fn start_with_auth(
         announces,
         scheduled_job_records(&runtime, &composition.datastores),
     );
+    composition
+        .database
+        .set_undelivered_levels(Arc::new(undelivered_levels(&deps)));
     let mut executors = DomainExecutorRegistry::ported_only();
     register_executors(&mut executors, &deps);
     ou_domain_incidents::register_executors(&mut executors, &deps);
@@ -384,14 +384,12 @@ pub async fn start_with_auth(
         composition.database.service(),
         env.clone(),
     );
-    executors.register_job(
-        ADAPTIVE_AUTONOMY_JOB_NAME,
-        Arc::new(AdaptiveAutonomyExecutor {
-            pool: pool.clone(),
-            cache: Arc::clone(&cache),
-        }),
+    crate::remediation_jobs::register_executors(
+        &mut executors,
+        &deps,
+        server_products.clone(),
+        format!("{}/dashboard", composition.config.base_url()),
     );
-    crate::remediation_jobs::register_executors(&mut executors, &deps);
     // The queue of OneUptime AI's runs, and what waits for its turn in it.
     let run_queue: Arc<dyn DomainJobExecutor> = Arc::new(AiRunQueueExecutor {
         pool: pool.clone(),
@@ -546,6 +544,9 @@ pub async fn start_with_auth(
                 &composition.datastores,
                 &composition.database,
             )),
+            // An investigation that blames the code queues its fix pull request through the
+            // model service, where the project lets OneUptime AI open it on its own.
+            model_service: Some(composition.database.service()),
         },
         Some(server_products),
     );
@@ -673,6 +674,11 @@ fn executor_deps_watching(
                 composition.database.licensing(),
                 crate::billing_enabled(&composition.env),
             ),
+        )))
+        .with_extended_channel_source(Some(Arc::new(
+            ou_workers::executors::server_sending_states::HealthExtendedChannels::new(
+                composition.datastores.postgres.clone(),
+            ),
         ))),
     );
     let mut deps = ExecutorDeps::new(
@@ -698,7 +704,12 @@ fn executor_deps_watching(
     // tokens it reads between the job's runs.
     let workspace_user_groups =
         ou_workers::executors::workspace_user_groups::workspace_user_groups_of(&deps);
-    deps = deps.with_workspace_user_groups(Arc::new(workspace_user_groups));
+    // And one poster as projects' bots, which keeps the Microsoft Teams bot's token.
+    let workspace_bot_posts =
+        ou_workers::executors::workspace_summaries::workspace_bot_posts_of(&deps);
+    deps = deps
+        .with_workspace_user_groups(Arc::new(workspace_user_groups))
+        .with_workspace_bot_posts(workspace_bot_posts);
     if announces {
         deps.with_pubsub(composition.datastores.pubsub_backend())
     } else {
@@ -906,114 +917,6 @@ fn register_data_observability_executors(
 // #14463: Adaptive Autonomy Policy Executor & Live AIInvestigation Consumer
 // ============================================================================
 
-/// Catalog job name for Adaptive Autonomy evaluation (`#14463` Finding 7).
-pub const ADAPTIVE_AUTONOMY_JOB_NAME: &str = "AI:EvaluateAdaptiveAutonomy";
-
-const ADAPTIVE_AUTONOMY_LOOKBACK_DAYS: i64 = 30;
-const ADAPTIVE_AUTONOMY_COOLDOWN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-
-fn adaptive_autonomy_cooldown_key(rule_id: Uuid) -> String {
-    format!("adaptive-autonomy:last-demoted:{rule_id}")
-}
-
-/// Evaluates all enabled `FullAuto` `AutoRemediationRule` rows against Node's
-/// `AdaptiveAutonomyPolicy` (`>= 5` settled runs in the last 30 days, `< 60%`
-/// verified, and 24-hour demotion cooldown) via
-/// [`ou_ai::evaluate_adaptive_autonomy_policy`] (`#14463` Finding 7).
-pub async fn run_adaptive_autonomy_evaluation(
-    pool: &PgPool,
-    cache: &dyn CacheBackend,
-    deadline: &JobDeadline,
-    now: DateTime<Utc>,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let cutoff = now - ChronoDuration::days(ADAPTIVE_AUTONOMY_LOOKBACK_DAYS);
-    let rows = sqlx::query(
-        r#"SELECT r."_id",
-                  COUNT(*) FILTER (WHERE s."verificationStatus" = 'Verified')::bigint AS "verifiedCount",
-                  COUNT(*) FILTER (WHERE s."verificationStatus" = 'Failed')::bigint AS "failedCount"
-           FROM "AutoRemediationRule" AS r
-           INNER JOIN "AutoRemediationSuggestion" AS s
-             ON s."autoRemediationRuleId" = r."_id"
-            AND s."deletedAt" IS NULL
-            AND s."createdAt" >= $1
-            AND s."verificationStatus" IN ('Verified', 'Failed')
-           WHERE r."deletedAt" IS NULL
-             AND COALESCE(r."isEnabled", TRUE) = TRUE
-             AND r."executionMode" = 'FullAuto'
-           GROUP BY r."_id""#,
-    )
-    .bind(cutoff)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| HandlerError::Failed(e.to_string()))?;
-
-    let mut demoted = 0u64;
-    for row in rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let rule_id: Uuid = row
-            .try_get("_id")
-            .map_err(|e| HandlerError::Failed(e.to_string()))?;
-        let verified_raw: i64 = row.try_get("verifiedCount").unwrap_or(0);
-        let failed_raw: i64 = row.try_get("failedCount").unwrap_or(0);
-        let verified = u64::try_from(verified_raw.max(0)).unwrap_or(0);
-        let failed = u64::try_from(failed_raw.max(0)).unwrap_or(0);
-
-        let cooldown_key = adaptive_autonomy_cooldown_key(rule_id);
-        let last_demoted_at = cache
-            .get(&cooldown_key)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|ts| DateTime::parse_from_rfc3339(&ts).ok())
-            .map(|dt| dt.with_timezone(&Utc));
-
-        let eval = evaluate_adaptive_autonomy_policy(verified, failed, last_demoted_at, now);
-        if !eval.should_demote {
-            continue;
-        }
-
-        let updated = sqlx::query(
-            r#"UPDATE "AutoRemediationRule"
-               SET "executionMode" = 'Suggest',
-                   "updatedAt" = $2,
-                   "version" = "version" + 1
-               WHERE "_id" = $1
-                 AND "executionMode" = 'FullAuto'
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(rule_id)
-        .bind(now)
-        .execute(pool)
-        .await
-        .map_err(|e| HandlerError::Failed(e.to_string()))?;
-
-        if updated.rows_affected() > 0 {
-            let _ = cache
-                .set(
-                    &cooldown_key,
-                    now.to_rfc3339(),
-                    ADAPTIVE_AUTONOMY_COOLDOWN_TTL,
-                )
-                .await;
-            tracing::info!(
-                %rule_id,
-                settled = eval.settled_count,
-                verified = eval.verified_count,
-                reason = %eval.reason,
-                "Adaptive autonomy demoted FullAuto rule to Suggest"
-            );
-            demoted = demoted.saturating_add(1);
-        }
-    }
-
-    Ok(demoted)
-}
-
 /// `AIAgent:ReportGitHubRunOutcomes`: each finished run started from GitHub answered in its
 /// thread (`ou_ai::code_fix::github_run_outcome_sweep`), then each started from a comment on
 /// GitLab, Forgejo or Gitea (`ou_ai::code_fix::code_host_run_reply`). A run it could not
@@ -1110,40 +1013,6 @@ impl DomainJobExecutor for RevokeMintedTokensExecutor {
         Ok(JobExecutionResult {
             records_processed: u64::try_from(revoked).unwrap_or(u64::MAX),
             summary: format!("{}: {revoked} token(s) revoked or found ended", spec.name),
-        })
-    }
-}
-
-#[derive(Clone)]
-struct AdaptiveAutonomyExecutor {
-    pool: PgPool,
-    cache: Arc<dyn CacheBackend>,
-}
-
-impl std::fmt::Debug for AdaptiveAutonomyExecutor {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AdaptiveAutonomyExecutor")
-            .finish_non_exhaustive()
-    }
-}
-
-#[async_trait]
-impl DomainJobExecutor for AdaptiveAutonomyExecutor {
-    async fn execute(
-        &self,
-        spec: &'static JobSpec,
-        ctx: &WorkerJobContext,
-    ) -> Result<JobExecutionResult, HandlerError> {
-        let demoted = run_adaptive_autonomy_evaluation(
-            &self.pool,
-            self.cache.as_ref(),
-            &ctx.deadline,
-            Utc::now(),
-        )
-        .await?;
-        Ok(JobExecutionResult {
-            records_processed: demoted,
-            summary: format!("{}: demoted {demoted} FullAuto rule(s)", spec.name),
         })
     }
 }
@@ -2187,6 +2056,20 @@ impl WorkerJobHandler for ProbeMonitorTestConsumer {
             let monitor_id: Option<Uuid> = test_row.try_get("monitorId").ok().flatten();
             let monitor_type: Option<String> = test_row.try_get("monitorType").ok().flatten();
             let monitor_steps: Option<Value> = test_row.try_get("monitorSteps").ok().flatten();
+            // What the check carries of the secrets it ran with is hidden before its criteria
+            // read it or its result is kept (`MonitorCheckSecretValues.hideInMonitorTestCheck`).
+            if let (Some(project_id), Some(monitor_steps)) = (project_id, monitor_steps.as_ref()) {
+                response = self
+                    .evaluator
+                    .hide_monitor_test_secret_values(
+                        project_id,
+                        monitor_id,
+                        monitor_steps,
+                        &response,
+                    )
+                    .await
+                    .map_err(|e| HandlerError::Failed(e.to_string()))?;
+            }
             if let (Some(project_id), Some(monitor_type), Some(monitor_steps)) = (
                 project_id,
                 monitor_type.filter(|t| !t.trim().is_empty()),
@@ -2477,23 +2360,20 @@ fn register_wave4_executors(
     // 1. The network jobs - alert policies, site rollups, discovery - are
     // `ou_domain_core::infra_jobs`'s.
 
-    // 2. Workspace messaging summary and Teams reaction notes (#14450). On-call
-    // user groups are kept in step by ou-workers' own executor.
+    // 2. Teams reaction notes (#14450). Workspace summaries and on-call user groups
+    // are ou-workers' own executors'.
     let teams_cloud =
         MicrosoftTeamsCloud::parse(env.get_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref())
             .unwrap_or(MicrosoftTeamsCloud::Commercial);
     let workspace_executor: Arc<dyn DomainJobExecutor> = Arc::new(WorkspaceMessagingJobExecutor {
         pool: pool.clone(),
         service,
-        slack: SlackClient::default(),
         teams: MicrosoftTeamsClient::new(teams_cloud, true),
     });
-    for job_name in [
-        "WorkspaceNotificationSummary:SendSummary",
+    executors.register_job(
         "MicrosoftTeams:SyncReactionNotes",
-    ] {
-        executors.register_job(job_name, Arc::clone(&workspace_executor));
-    }
+        Arc::clone(&workspace_executor),
+    );
 
     // 3. Video call OAuth keepalive & incident transcript polling (#14449)
     let video_call_executor: Arc<dyn DomainJobExecutor> =
@@ -2509,7 +2389,6 @@ fn register_wave4_executors(
 struct WorkspaceMessagingJobExecutor {
     pool: PgPool,
     service: Arc<PgService>,
-    slack: SlackClient,
     teams: MicrosoftTeamsClient,
 }
 
@@ -2533,49 +2412,7 @@ impl DomainJobExecutor for WorkspaceMessagingJobExecutor {
                 summary: format!("{} skipped: deadline exceeded", spec.name),
             });
         }
-        let now = Utc::now();
         let records_processed = match spec.name {
-            "WorkspaceNotificationSummary:SendSummary" => {
-                let ids: Vec<Uuid> = sqlx::query_scalar(
-                    r#"SELECT "_id"
-                       FROM "WorkspaceNotificationSummary"
-                       WHERE "deletedAt" IS NULL
-                         AND "isEnabled" = TRUE
-                         AND "nextSendAt" IS NOT NULL
-                         AND "nextSendAt" <= $1
-                       ORDER BY "nextSendAt" ASC
-                       LIMIT 100"#,
-                )
-                .bind(now)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(|err| HandlerError::Failed(err.to_string()))?;
-                let mut sent = 0u64;
-                for summary_id in ids {
-                    if ctx.deadline.has_passed() {
-                        break;
-                    }
-                    match send_workspace_notification_summary(
-                        &self.pool,
-                        &self.service,
-                        &self.slack,
-                        &self.teams,
-                        &summary_id.to_string(),
-                    )
-                    .await
-                    {
-                        Ok(count) => sent += count as u64,
-                        Err(err) => {
-                            tracing::warn!(
-                                %summary_id,
-                                error = %err,
-                                "WorkspaceNotificationSummary:SendSummary failed for summary"
-                            );
-                        }
-                    }
-                }
-                sent
-            }
             "MicrosoftTeams:SyncReactionNotes" => {
                 sync_microsoft_teams_reaction_notes(&self.pool, &self.service, &self.teams).await
                     as u64

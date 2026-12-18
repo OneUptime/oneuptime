@@ -12,6 +12,7 @@ use crate::probe_scheduling::{
 pub use crate::probe_scheduling::{
     ProbeSchedulingLane, ProbeSchedulingLimiter, ProbeSchedulingReconnect, SchedulingSlot,
 };
+use crate::probe_syslog_budgets::HeldBatch;
 use crate::probe_work::{
     parse_uuid_list, PgProbeWorkStore, DEFAULT_NETWORK_DEVICE_POLL_FETCH_LIMIT,
     GLOBAL_PROBE_PACKET_CAPTURE_MESSAGE, MAX_EXCLUDED_SCAN_IDS,
@@ -57,6 +58,7 @@ use ou_monitor::probe_store::{
 };
 use ou_monitor::telemetry_monitor::extra_ingest_jobs;
 use ou_security::ClientIpResolver;
+use ou_telemetry::auth::IngestionBudgetGate;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -432,6 +434,8 @@ pub struct ProbeIngestState {
     pub work_store: Option<Arc<PgProbeWorkStore>>,
     /// Optional direct ClickHouse client for `NetworkFlowV1` & `LogItemV3` inserts (#14428).
     pub clickhouse: Option<Arc<ClickHouseClient>>,
+    /// The ingestion budgets the syslog a probe forwards counts against.
+    pub budget_gate: Option<Arc<dyn IngestionBudgetGate>>,
     /// Whether hosted billing is enabled (used for billing-aware flow device attribution).
     pub is_billing_enabled: bool,
     /// Rolling scheduling metrics recorder (#14055).
@@ -542,6 +546,7 @@ impl ProbeIngestState {
             heartbeat_stores: ProbeHeartbeatStores::default(),
             work_store: None,
             clickhouse: None,
+            budget_gate: None,
             is_billing_enabled: false,
             scheduling_metrics: Arc::new(ProbeSchedulingMetrics::new("oneuptime-app")),
             network_device_poll_fetch_limit: DEFAULT_NETWORK_DEVICE_POLL_FETCH_LIMIT,
@@ -600,6 +605,12 @@ impl ProbeIngestState {
     /// Attaches a direct ClickHouse client for synchronous probe flow & syslog inserts.
     pub fn with_clickhouse(mut self, clickhouse: ClickHouseClient) -> Self {
         self.clickhouse = Some(Arc::new(clickhouse));
+        self
+    }
+
+    /// Counts the syslog a probe forwards against its projects' ingestion budgets.
+    pub fn with_budget_gate(mut self, gate: Arc<dyn IngestionBudgetGate>) -> Self {
+        self.budget_gate = Some(gate);
         self
     }
 
@@ -2605,6 +2616,7 @@ async fn probe_syslog(
                     let parsed = ParsedSyslogMessage {
                         raw: msg_text.to_string(),
                         message: msg_text.to_string(),
+                        content: None,
                         priority: obj
                             .get("priority")
                             .and_then(Value::as_u64)
@@ -2669,6 +2681,14 @@ async fn probe_syslog(
         }
     }
 
+    // Each project's share, held to its budgets.
+    let mut held = None;
+    if let Some(gate) = state.budget_gate.as_deref() {
+        let mut batch = HeldBatch::of(gate, rows).await;
+        rows = std::mem::take(&mut batch.rows);
+        held = Some(batch);
+    }
+
     let insert_result = if let Some(ch) = &state.clickhouse {
         insert_syslog_rows_clickhouse(ch, &rows)
             .await
@@ -2679,6 +2699,9 @@ async fn probe_syslog(
             .await
             .map_err(|_| ())
     };
+    if let Some(batch) = held {
+        batch.settle(insert_result.is_ok()).await;
+    }
     if insert_result.is_err() {
         return Err(json_error_with_retry_after(
             StatusCode::SERVICE_UNAVAILABLE,
