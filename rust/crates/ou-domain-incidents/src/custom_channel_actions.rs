@@ -408,7 +408,7 @@ fn resolving(
             "AlertEpisodeStateTimeline",
             "alertStateId",
         )),
-        ChatRecordKind::ScheduledMaintenance => None,
+        ChatRecordKind::ScheduledMaintenance | ChatRecordKind::SecurityCase => None,
     }
 }
 

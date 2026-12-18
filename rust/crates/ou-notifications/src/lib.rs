@@ -31,6 +31,7 @@ pub mod model_hooks;
 pub mod node_url;
 pub mod notification_records;
 pub mod on_call_answers;
+pub mod playbook_approval;
 pub mod push_support;
 pub(crate) mod record_channels;
 pub use record_channels::rule_test::{test_rule, RuleTestError};
