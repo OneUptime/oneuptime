@@ -1680,7 +1680,11 @@ mod tests {
     #[tokio::test]
     async fn serve_with_shutdown_starts_and_drains_otlp_grpc_listener_when_configured(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let (_db, _pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        // The database `oneuptime migrate` leaves, which this pod (it does not migrate) starts
+        // against: a test database holds what this release's own migrations make but not their
+        // records, and the pod would wait for them before it listens.
+        ou_db_pg::run_release_migrations(&pool).await?;
         let Some(valkey_url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
             return Ok(());
         };
