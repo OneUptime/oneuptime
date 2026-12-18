@@ -380,6 +380,9 @@ pub async fn read_person_preview(
     })
 }
 
+/// The project's SMS, call, WhatsApp and Telegram switches, as its row holds them.
+type ProjectSwitches = (Option<bool>, Option<bool>, Option<bool>, Option<bool>);
+
 /// One method the fallback picked (`FallbackRule`): its channel, and the id of its row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FallbackPick {
@@ -493,16 +496,15 @@ async fn read_fallback_picks(
         return Ok(chosen);
     }
 
-    let switches: Option<(Option<bool>, Option<bool>, Option<bool>, Option<bool>)> =
-        sqlx::query_as(
-            r#"SELECT "enableSmsNotifications", "enableCallNotifications",
+    let switches: Option<ProjectSwitches> = sqlx::query_as(
+        r#"SELECT "enableSmsNotifications", "enableCallNotifications",
                       "enableWhatsAppNotifications", "enableTelegramNotifications"
                FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project)
-        .fetch_optional(pool)
-        .await
-        .map_err(failed("the project's notification channels"))?;
+    )
+    .bind(project)
+    .fetch_optional(pool)
+    .await
+    .map_err(failed("the project's notification channels"))?;
     let (sms_on, call_on, whatsapp_on, telegram_on) = switches
         .map(|(sms, call, whatsapp, telegram)| {
             (
