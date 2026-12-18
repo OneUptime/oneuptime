@@ -70251,7 +70251,7 @@
   "Sent To": "Inviato a",
   "The emails an enterprise license's customer was sent, and what they did on their license page.": "Le e-mail inviate al cliente di una licenza Enterprise e ciò che ha fatto sulla sua pagina della licenza.",
   "This server does not read company AI tools yet, so no conversation arrives from these tools.": "Questo server non legge ancora gli strumenti di IA aziendali, quindi da questi strumenti non arriva nessuna conversazione.",
-  "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.": "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.",
+  "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.": "Per ora questo server legge gli account OpenAI, Anthropic, Azure OpenAI, Google Vertex AI e Amazon Bedrock; dagli altri non arrivano ancora né utilizzo né costi.",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise. No AI tool is read on this server yet.": "Cosa chiedono le tue persone agli strumenti di IA che la tua azienda paga, come conversazioni per persona. Solo i Proprietari del progetto e gli Amministratori del progetto possono leggerle, a meno che tu non scelga diversamente. Questo server non legge ancora nessuno strumento di IA.",
   "So far this server looks only for new and rising exceptions and error log spikes, not yet for slowdowns, regressions, drift or other problems.": "Per ora questo server cerca solo le eccezioni nuove e in aumento e i picchi di log di errore, non ancora rallentamenti, regressioni, derive o altri problemi.",
   "This server does not check logs for repeated errors, unlogged failures or noisy lines yet.": "Questo server non controlla ancora i log alla ricerca di errori ripetuti, fallimenti non registrati o righe rumorose.",
@@ -70259,5 +70259,5 @@
   "This server does not look through profiles for slow code yet.": "Questo server non esamina ancora i profili alla ricerca di codice lento.",
   "This server does not look through traces for slow and failing operations or missing tracing yet.": "Questo server non esamina ancora le tracce alla ricerca di operazioni lente o che falliscono o di tracciamento mancante.",
   "Blocked Email Domains": "Domini email bloccati",
-  "What each account used and what it cost, by day, model, project, key and person.": "What each account used and what it cost, by day, model, project, key and person."
+  "What each account used and what it cost, by day, model, project, key and person.": "Cosa ha usato e quanto è costato ogni account, per giorno, modello, progetto, chiave e persona."
 }

@@ -13,6 +13,7 @@ pub mod cloud_connection_service;
 pub mod cloud_stream_summary;
 pub mod container_stats_percent_unit;
 pub mod correlation;
+pub mod database_servers;
 pub mod decompress;
 pub mod discovery;
 pub mod entity_registry;
@@ -77,8 +78,9 @@ pub use budget_gate::{
 pub use cache_generations::CacheGenerations;
 pub use correlation::{
     canonicalize_entity_value, entity_key, escape_identity_token, extract_resource_entity_keys,
-    key_for_database_endpoint, key_for_message_queue, key_for_openstack_resource,
-    DatabaseCallEntityKeys, EntityType, MessagingEntityKeys, OpenStackTraceEntityKeys,
+    key_for_database_endpoint, key_for_database_server_row, key_for_message_queue,
+    key_for_openstack_resource, DatabaseCallEntityKeys, EntityType, MessagingEntityKeys,
+    OpenStackTraceEntityKeys,
 };
 pub use decompress::{
     build_raw_zstd_frame, check_content_length_header, check_wire_length, decompress_payload,

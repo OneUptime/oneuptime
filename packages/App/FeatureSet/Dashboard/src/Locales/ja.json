@@ -70251,7 +70251,7 @@
   "Sent To": "送信先",
   "The emails an enterprise license's customer was sent, and what they did on their license page.": "エンタープライズライセンスの顧客に送られたメールと、顧客がライセンスページで行った操作。",
   "This server does not read company AI tools yet, so no conversation arrives from these tools.": "このサーバーはまだ会社の AI ツールを読み取らないため、これらのツールから会話は届きません。",
-  "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.": "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.",
+  "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.": "このサーバーが現在読み取るのは OpenAI、Anthropic、Azure OpenAI、Google Vertex AI、Amazon Bedrock のアカウントです。その他のアカウントからは、まだ使用量やコストは届きません。",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise. No AI tool is read on this server yet.": "会社が費用を払っている AI ツールに社員が尋ねている内容を、ユーザーごとの会話として表示します。ほかの設定を選ばない限り、閲覧できるのはプロジェクト所有者とプロジェクト管理者だけです。このサーバーはまだどの AI ツールも読み取りません。",
   "So far this server looks only for new and rising exceptions and error log spikes, not yet for slowdowns, regressions, drift or other problems.": "現在このサーバーが探すのは、新しい例外と急増する例外、エラーログの急増だけです。速度低下、リグレッション、ずれなどの問題はまだ探しません。",
   "This server does not check logs for repeated errors, unlogged failures or noisy lines yet.": "このサーバーは、ログから繰り返されるエラー、ログに記録されない失敗、ノイズの多い行をまだ探しません。",
@@ -70259,5 +70259,5 @@
   "This server does not look through profiles for slow code yet.": "このサーバーは、プロファイルから遅いコードをまだ探しません。",
   "This server does not look through traces for slow and failing operations or missing tracing yet.": "このサーバーは、トレースから遅い操作、失敗する操作、不足しているトレース計測をまだ探しません。",
   "Blocked Email Domains": "ブロックされたメールドメイン",
-  "What each account used and what it cost, by day, model, project, key and person.": "What each account used and what it cost, by day, model, project, key and person."
+  "What each account used and what it cost, by day, model, project, key and person.": "各アカウントの使用量とコストを、日、モデル、プロジェクト、キー、ユーザーごとに表示します。"
 }

@@ -33,6 +33,7 @@ use ou_ingest::secondary::{
 use ou_ingest::session_replay::{self, SessionReplayChunkStorage, SessionReplayState};
 use ou_ingest::source_maps::{self, SourceMapState};
 use ou_ingest::wire::hmac_sha256_hex;
+use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use ou_security::{
     ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
 };
@@ -1461,6 +1462,35 @@ async fn a_cloud_streams_service_is_made_once_described_and_told_on_its_feed_as_
             .await?;
     assert_eq!(services, 1);
     assert_eq!(feed().await?.len(), 1);
+    Ok(())
+}
+
+/// The service a cloud connection's streams are filed under, made by ingest, takes its
+/// project's label and owner rules, as `ServiceService.onCreateSuccess` applied them.
+#[tokio::test]
+async fn a_cloud_streams_service_takes_its_projects_rules() -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let rules = rules_for_every_new(&db.pool, &db.project_id, "Service").await?;
+    add_connection(
+        &db.pool,
+        &db.project_id,
+        STREAM_CONNECTION,
+        "aws",
+        &json!({}),
+    )
+    .await?;
+    let clock = ManualClock::new();
+    let store = store_on(&db.pool, &clock, Setup::default());
+    store.ensure_cloud_stream_service(STREAM_CONNECTION).await?;
+    let service: String = sqlx::query_scalar(
+        r#"SELECT "serviceId"::text FROM "CloudConnection" WHERE _id = $1::uuid"#,
+    )
+    .bind(STREAM_CONNECTION)
+    .fetch_one(&db.pool)
+    .await?;
+    assert_eq!(ruled(&db.pool, "Service", &service).await?, took(&rules));
     Ok(())
 }
 

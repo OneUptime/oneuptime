@@ -678,6 +678,22 @@ const FeaturesSettings: SettingGroupDefinition = {
       type: SettingType.String,
     },
     {
+      name: "MESSAGE_QUEUE_AUTO_CREATE_BUDGET",
+      type: SettingType.Integer,
+      description:
+        "The message queues the spans and the brokers' metrics a project sends may add on their own; queues added by hand and archived ones do not count. 0 adds none.",
+      defaultValue: "500",
+      min: 0,
+    },
+    {
+      name: "MESSAGE_QUEUE_MIN_SPANS",
+      type: SettingType.Integer,
+      description:
+        "The spans a destination needs in one window before they add a message queue for it on their own.",
+      defaultValue: "3",
+      min: 1,
+    },
+    {
       name: "NOTIFICATION_VERIFICATION_ADD_RATE_LIMIT_PER_CHANNEL_PER_WINDOW",
       type: SettingType.Integer,
       defaultValue: "5",

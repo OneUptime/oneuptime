@@ -70251,7 +70251,7 @@
   "Sent To": "Sendt til",
   "The emails an enterprise license's customer was sent, and what they did on their license page.": "E-postene kunden for en Enterprise-lisens fikk, og hva kunden gjorde på lisenssiden.",
   "This server does not read company AI tools yet, so no conversation arrives from these tools.": "Denne serveren leser ikke virksomhetens AI-verktøy ennå, så ingen samtaler kommer inn fra disse verktøyene.",
-  "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.": "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.",
+  "This server reads OpenAI, Anthropic, Azure OpenAI, Google Vertex AI and Amazon Bedrock accounts so far; no usage or cost arrives yet from the others.": "Denne serveren leser foreløpig kontoer hos OpenAI, Anthropic, Azure OpenAI, Google Vertex AI og Amazon Bedrock; fra de andre kommer verken forbruk eller kostnad inn ennå.",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise. No AI tool is read on this server yet.": "Hva folkene dine spør AI-verktøyene virksomheten betaler for om, som samtaler per person. Bare Prosjekteiere og Prosjektadministratorer kan lese dem, med mindre du velger noe annet. Denne serveren leser ingen AI-verktøy ennå.",
   "So far this server looks only for new and rising exceptions and error log spikes, not yet for slowdowns, regressions, drift or other problems.": "Foreløpig ser denne serveren bare etter nye og økende unntak og topper i feillogger, ennå ikke etter forsinkelser, regresjoner, avvik eller andre problemer.",
   "This server does not check logs for repeated errors, unlogged failures or noisy lines yet.": "Denne serveren sjekker ennå ikke logger for gjentatte feil, feilende forespørsler uten logg eller støyende linjer.",
@@ -70259,5 +70259,5 @@
   "This server does not look through profiles for slow code yet.": "Denne serveren går ennå ikke gjennom profiler etter treg kode.",
   "This server does not look through traces for slow and failing operations or missing tracing yet.": "Denne serveren går ennå ikke gjennom spor etter trege og feilende operasjoner eller manglende sporing.",
   "Blocked Email Domains": "Blokkerte e-postdomener",
-  "What each account used and what it cost, by day, model, project, key and person.": "What each account used and what it cost, by day, model, project, key and person."
+  "What each account used and what it cost, by day, model, project, key and person.": "Hva hver konto brukte og hva det kostet, per dag, modell, prosjekt, nøkkel og person."
 }

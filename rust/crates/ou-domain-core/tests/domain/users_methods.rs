@@ -10,10 +10,11 @@ use ou_domain_core::users::CHANNEL_NOT_FOUND_MESSAGE;
 use ou_domain_core::users::CHANNEL_NO_ITEM_MESSAGE;
 use ou_domain_core::users::{mint_telegram_verification_token, telegram_token_issued_at_ms};
 use ou_domain_core::{
-    ApiKeyRecord, CustomNotificationChannelRecord, PushDeviceRecord, TelegramChannelRecord,
-    TestableChannelRecord, VerificationChannelKind,
+    ApiKeyRecord, CoreDomainConfig, CustomNotificationChannelRecord, EnterpriseFeatures,
+    PushDeviceRecord, TelegramChannelRecord, TestableChannelRecord, VerificationChannelKind,
 };
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 const DEVICE: &str = "6d000000-0000-4000-8000-000000000001";
 const API_KEY: &str = "6d000000-0000-4000-8000-0000000000a1";
@@ -383,12 +384,18 @@ async fn an_update_without_an_address_changes_nothing() -> TestResult {
     Ok(())
 }
 
-/// The server's custom channels that are on, by name, for anybody signed
-/// in - by ID, name and whether they page everyone, nothing else (Node's
-/// `getChannelsThatAreOn`). A channel is the server's, not a project's.
-#[tokio::test]
-async fn the_custom_channels_anybody_may_pick_are_the_servers_that_are_on() -> TestResult {
-    let fx = Fixture::new()?;
+/// A server whose license covers custom channels.
+#[derive(Debug)]
+struct CustomChannelsActive;
+
+impl EnterpriseFeatures for CustomChannelsActive {
+    fn is_feature_active(&self, feature: &str) -> bool {
+        feature == "custom-notification-channels"
+    }
+}
+
+/// Puts the custom channels the picker tests read in `fx`'s store: two on, one off.
+fn insert_custom_channels(fx: &Fixture) {
     let custom = |id: &str, name: &str, enabled: bool| CustomNotificationChannelRecord {
         id: id.to_string(),
         name: name.to_string(),
@@ -411,6 +418,17 @@ async fn the_custom_channels_anybody_may_pick_are_the_servers_that_are_on() -> T
         "Bridge",
         true,
     ));
+}
+
+/// The server's custom channels that are on, by name, for anybody signed
+/// in - by ID, name and whether they page everyone, nothing else (Node's
+/// `getChannelsThatAreOn`). A channel is the server's, not a project's.
+#[tokio::test]
+async fn the_custom_channels_anybody_may_pick_are_the_servers_that_are_on() -> TestResult {
+    let fx = Fixture::build(CoreDomainConfig::default(), |state| {
+        state.enterprise_features = Arc::new(CustomChannelsActive);
+    })?;
+    insert_custom_channels(&fx);
 
     for call in [
         fx.post("/api/custom-notification-channel/available")
@@ -441,6 +459,22 @@ async fn the_custom_channels_anybody_may_pick_are_the_servers_that_are_on() -> T
         all.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
         ["Pager", "Off", "Bridge"]
     );
+    Ok(())
+}
+
+/// None is offered while custom channels are not active - always on the Community Edition,
+/// and on an Enterprise server whose license leaves them out: nothing reaches one then.
+#[tokio::test]
+async fn no_custom_channel_is_offered_while_custom_channels_are_not_active() -> TestResult {
+    let fx = Fixture::new()?;
+    insert_custom_channels(&fx);
+    let reply = fx
+        .post("/api/custom-notification-channel/available")
+        .by_member()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "channels": [] }));
     Ok(())
 }
 

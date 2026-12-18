@@ -23,11 +23,16 @@ use reqwest::{redirect, Client};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use url::Url;
 
+use crate::workspace_app_health::{
+    entra_not_answered, read_entra_token_answer, MicrosoftTeamsIncomingOutcome,
+    MicrosoftTeamsSignInOutcome, WorkspaceAppProblem,
+};
+use crate::workspace_app_outcomes;
 use crate::workspace_messaging::{ChannelMessage, MAX_CHANNEL_HISTORY_PAGES};
 
 /// Clock skew tolerance for Azure Bot Service JWT validation (`±300s`).
@@ -263,6 +268,16 @@ impl MicrosoftTeamsCloud {
         }
     }
 
+    /// The Bot Framework of the other Azure cloud than this one's: Azure
+    /// Government's for the public cloud (and GCC, which is in it), the
+    /// public cloud's for Azure Government (`BotFrameworkIncomingTokens.getCloud`).
+    pub const fn other_bot_framework_cloud(self) -> Self {
+        match self {
+            Self::Commercial | Self::Gcc => Self::GccHigh,
+            Self::GccHigh | Self::DoD => Self::Commercial,
+        }
+    }
+
     /// Returns `true` when `host` is a Microsoft Graph host in any supported cloud.
     pub fn is_graph_host(host: &str) -> bool {
         let bare = host.trim().trim_end_matches('.').to_ascii_lowercase();
@@ -415,10 +430,16 @@ pub struct BotFrameworkTokenVerifier {
     /// Minimum interval between JWKS fetches for a `kid` the cached keys lack
     /// (default [`JWKS_UNKNOWN_KID_REFRESH_COOLDOWN`]).
     pub unknown_kid_refresh_cooldown: Duration,
+    /// The OpenID metadata of the other Azure cloud's Bot Framework, whose
+    /// keys say a token it signed for this app ID was refused because
+    /// `MICROSOFT_TEAMS_CLOUD` names the wrong cloud (#13057; overridable for
+    /// mock tests).
+    pub other_cloud_openid_metadata_url: String,
     client: Client,
     cache: Arc<Mutex<Option<CachedJwks>>>,
     last_unknown_refresh: Arc<Mutex<Option<Instant>>>,
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    other_cloud: Arc<OnceLock<BotFrameworkTokenVerifier>>,
 }
 
 impl BotFrameworkTokenVerifier {
@@ -441,11 +462,31 @@ impl BotFrameworkTokenVerifier {
             enforce_trusted_service_url: true,
             jwks_cache_ttl: JWKS_CACHE_TTL,
             unknown_kid_refresh_cooldown: JWKS_UNKNOWN_KID_REFRESH_COOLDOWN,
+            other_cloud_openid_metadata_url: cloud
+                .other_bot_framework_cloud()
+                .hosts()
+                .bot_openid_metadata_url
+                .to_owned(),
             client,
             cache: Arc::new(Mutex::new(None)),
             last_unknown_refresh: Arc::new(Mutex::new(None)),
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            other_cloud: Arc::new(OnceLock::new()),
         }
+    }
+
+    /// The other Azure cloud's Bot Framework, with its own keys, made once.
+    fn other_cloud(&self) -> &BotFrameworkTokenVerifier {
+        self.other_cloud.get_or_init(|| {
+            let mut other = BotFrameworkTokenVerifier::new(
+                self.cloud.other_bot_framework_cloud(),
+                self.expected_app_id.clone(),
+                Some(self.other_cloud_openid_metadata_url.clone()),
+            );
+            other.jwks_cache_ttl = self.jwks_cache_ttl;
+            other.unknown_kid_refresh_cooldown = self.unknown_kid_refresh_cooldown;
+            other
+        })
     }
 
     async fn fetch_jwks_keys(&self) -> Result<HashMap<String, BotJwkKey>, TeamsError> {
@@ -594,6 +635,14 @@ impl BotFrameworkTokenVerifier {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| TeamsError::InvalidBotToken("missing Bearer token".to_owned()))?;
 
+        let claims = self.signed_claims(token).await?;
+        self.check_claims(&claims, now_secs)
+    }
+
+    /// The claims of a token signed RS256 by one of the keys this cloud's Bot
+    /// Framework publishes, endorsed for Teams when its endorsements are said:
+    /// its signature only, none of its claims checked.
+    async fn signed_claims(&self, token: &str) -> Result<Value, TeamsError> {
         let mut parts = token.split('.');
         let (Some(hdr_b64), Some(pay_b64), Some(sig_b64), None) =
             (parts.next(), parts.next(), parts.next(), parts.next())
@@ -646,9 +695,14 @@ impl BotFrameworkTokenVerifier {
         let pay_bytes = URL_SAFE_NO_PAD
             .decode(pay_b64)
             .map_err(|_| TeamsError::InvalidBotToken("invalid JWT payload base64".to_owned()))?;
-        let claims: Value = serde_json::from_slice(&pay_bytes)
-            .map_err(|_| TeamsError::InvalidBotToken("invalid JWT payload JSON".to_owned()))?;
+        serde_json::from_slice(&pay_bytes)
+            .map_err(|_| TeamsError::InvalidBotToken("invalid JWT payload JSON".to_owned()))
+    }
 
+    /// A signed token's claims, checked as the Bot Framework SDK checks them:
+    /// this cloud's issuer, the app ID as its audience, not expired nor not
+    /// yet valid with five minutes of clock skew, and a Teams service URL.
+    fn check_claims(&self, claims: &Value, now_secs: i64) -> Result<VerifiedBotClaims, TeamsError> {
         let expected_iss = self.cloud.hosts().bot_token_issuer;
         let iss = claims.get("iss").and_then(Value::as_str).unwrap_or("");
         if iss != expected_iss {
@@ -699,6 +753,124 @@ impl BotFrameworkTokenVerifier {
             service_url,
         })
     }
+
+    /// Why the bot refused a token, when the Bot Framework signed it and it
+    /// says something of the bot's settings (#13057,
+    /// `BotFrameworkIncomingTokens.readRefusal`): signed RS256 with a key the
+    /// issuing cloud's Bot Framework publishes, endorsed for Teams, by its
+    /// issuer, not expired nor not yet valid with five minutes of clock skew,
+    /// for an app ID and a Teams service URL, and
+    ///
+    /// - issued by this cloud's Bot Framework for another app ID than
+    ///   `MICROSOFT_TEAMS_APP_CLIENT_ID`: the Azure Bot's Microsoft App ID is
+    ///   another ([`WorkspaceAppProblem::BotAppIdMismatch`], with the app ID
+    ///   the token is for - no secret);
+    /// - or issued by the other cloud's for this app ID: `MICROSOFT_TEAMS_CLOUD`
+    ///   names the wrong cloud ([`WorkspaceAppProblem::BotCloudMismatch`],
+    ///   with the token's issuer).
+    ///
+    /// Anything else - no token, a token nobody signed, an expired one, one
+    /// for another app from the other cloud - is none: anyone can post to the
+    /// route. Nothing of the token is kept but the app ID it is for, or its
+    /// issuer.
+    pub async fn read_refusal(
+        &self,
+        auth_header: &str,
+        activity_channel_id: &str,
+        now_secs: i64,
+    ) -> Option<MicrosoftTeamsIncomingOutcome> {
+        let client_id = self.expected_app_id.trim();
+        if client_id.is_empty() || activity_channel_id != "msteams" {
+            return None;
+        }
+        // "Bearer <token>", as the SDK reads it.
+        let mut parts = auth_header.split(' ');
+        let (Some("Bearer"), Some(token), None) = (parts.next(), parts.next(), parts.next()) else {
+            return None;
+        };
+        if token.is_empty() {
+            return None;
+        }
+        let issuer = unverified_claims(token)?
+            .get("iss")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_owned();
+        let own_issuer = self.cloud.hosts().bot_token_issuer;
+        let other = self.other_cloud();
+        let other_issuer = other.cloud.hosts().bot_token_issuer;
+        let issuing = if issuer == own_issuer {
+            self
+        } else if issuer == other_issuer {
+            other
+        } else {
+            return None;
+        };
+        let claims = issuing.signed_claims(token).await.ok()?;
+        if claims.get("iss").and_then(Value::as_str) != Some(issuing.cloud.hosts().bot_token_issuer)
+        {
+            return None;
+        }
+        let exp = claims.get("exp").and_then(Value::as_i64)?;
+        if now_secs >= exp + BOT_JWT_CLOCK_TOLERANCE_SECS {
+            return None;
+        }
+        if let Some(nbf) = claims.get("nbf").and_then(Value::as_i64) {
+            if now_secs + BOT_JWT_CLOCK_TOLERANCE_SECS < nbf {
+                return None;
+            }
+        }
+        let audience = claims
+            .get("aud")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        let service_url = claims
+            .get("serviceurl")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        if !is_entra_app_id(audience) || !MicrosoftTeamsServiceUrl::is_trusted(service_url) {
+            return None;
+        }
+        if std::ptr::eq(issuing, self) {
+            // The SDK compares the app ID exactly.
+            return (audience != client_id).then(|| MicrosoftTeamsIncomingOutcome::Refused {
+                problem: WorkspaceAppProblem::BotAppIdMismatch,
+                refusal: audience.to_owned(),
+            });
+        }
+        // Another app in the other cloud is no bot of this server's.
+        audience
+            .eq_ignore_ascii_case(client_id)
+            .then(|| MicrosoftTeamsIncomingOutcome::Refused {
+                problem: WorkspaceAppProblem::BotCloudMismatch,
+                refusal: other_issuer.to_owned(),
+            })
+    }
+}
+
+/// A token's claims, read without its signature: only to tell which cloud's
+/// Bot Framework says it issued it.
+fn unverified_claims(token: &str) -> Option<Value> {
+    let payload = token.split('.').nth(1)?;
+    let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
+    serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .filter(Value::is_object)
+}
+
+/// An app ID, as Microsoft Entra ID writes one: a GUID (`APP_ID`).
+fn is_entra_app_id(value: &str) -> bool {
+    let groups: Vec<&str> = value.split('-').collect();
+    groups.len() == 5
+        && groups
+            .iter()
+            .zip([8usize, 4, 4, 4, 12])
+            .all(|(group, length)| {
+                group.len() == length && group.chars().all(|ch| ch.is_ascii_hexdigit())
+            })
 }
 
 // ============================================================================
@@ -1714,13 +1886,25 @@ impl MicrosoftTeamsClient {
         )
     }
 
+    /// A token for `scope` with these credentials: one kept from an earlier
+    /// request while it is valid, else asked of Entra ID. With `tells_sign_in`,
+    /// how a request that was made went is told to OneUptime Health
+    /// (`WorkspaceAppOutcomes.microsoftTeamsSignedIn` and `SignInFailed`,
+    /// #12944): a token Entra gave, or what it refused it with. A token kept
+    /// from an earlier request says nothing, and is not told.
     async fn exchange_oauth_token(
         &self,
         tenant_id: &str,
         client_id: &str,
         client_secret: &str,
         scope: &str,
+        tells_sign_in: bool,
     ) -> Result<String, TeamsError> {
+        let tell = |outcome: MicrosoftTeamsSignInOutcome| {
+            if tells_sign_in {
+                let _ = workspace_app_outcomes::microsoft_teams_sign_in(outcome);
+            }
+        };
         let cache_key = format!("{tenant_id}:{client_id}:{scope}");
         if let Some(token) = self.cached_valid_token(&cache_key) {
             return Ok(token);
@@ -1794,7 +1978,12 @@ impl MicrosoftTeamsClient {
                         }
                         continue;
                     }
-                    return Err(TeamsError::TokenExchange(err.to_string()));
+                    let message = err.to_string();
+                    let detail = err.without_url().to_string();
+                    tell(MicrosoftTeamsSignInOutcome::NotSignedIn(
+                        entra_not_answered(&detail),
+                    ));
+                    return Err(TeamsError::TokenExchange(message));
                 }
             }
         };
@@ -1802,7 +1991,11 @@ impl MicrosoftTeamsClient {
         if !status.is_success() {
             // A refusal is its status and Entra ID's reason, when the body
             // carries one (a proxy's HTML error page does not).
-            let body: Value = resp.json().await.unwrap_or_default();
+            let text = resp.text().await.unwrap_or_default();
+            tell(MicrosoftTeamsSignInOutcome::NotSignedIn(
+                read_entra_token_answer(status.as_u16(), status.canonical_reason(), &text),
+            ));
+            let body: Value = serde_json::from_str(&text).unwrap_or_default();
             return Err(TeamsError::TokenExchange(format!(
                 "HTTP {}: {}",
                 status.as_u16(),
@@ -1812,16 +2005,29 @@ impl MicrosoftTeamsClient {
                     .unwrap_or("token request rejected")
             )));
         }
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| TeamsError::TokenExchange(format!("invalid token JSON: {e}")))?;
-        let token = body
+        let body: Value = match resp.json().await {
+            Ok(body) => body,
+            Err(e) => {
+                tell(MicrosoftTeamsSignInOutcome::NotSignedIn(
+                    entra_not_answered("Microsoft Entra ID answered without a token."),
+                ));
+                return Err(TeamsError::TokenExchange(format!(
+                    "invalid token JSON: {e}"
+                )));
+            }
+        };
+        let Some(token) = body
             .get("access_token")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| TeamsError::TokenExchange("missing access_token".to_owned()))?
-            .to_owned();
+            .map(str::to_owned)
+        else {
+            tell(MicrosoftTeamsSignInOutcome::NotSignedIn(
+                entra_not_answered("Microsoft Entra ID answered without a token."),
+            ));
+            return Err(TeamsError::TokenExchange("missing access_token".to_owned()));
+        };
+        tell(MicrosoftTeamsSignInOutcome::SignedIn);
         let expires_in = body
             .get("expires_in")
             .and_then(Value::as_u64)
@@ -1848,6 +2054,7 @@ impl MicrosoftTeamsClient {
             client_id,
             client_secret,
             self.cloud.hosts().bot_oauth_scope,
+            true,
         )
         .await
     }
@@ -1860,7 +2067,7 @@ impl MicrosoftTeamsClient {
         client_secret: &str,
     ) -> Result<String, TeamsError> {
         let scope = format!("{}/.default", self.cloud.hosts().graph_origin);
-        self.exchange_oauth_token(tenant_id, client_id, client_secret, &scope)
+        self.exchange_oauth_token(tenant_id, client_id, client_secret, &scope, false)
             .await
     }
 

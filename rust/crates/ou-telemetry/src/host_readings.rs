@@ -6,14 +6,14 @@
 //! OTLP metrics batch and persists them onto the project's `"Host"` PostgreSQL row
 //! using COALESCE-per-column semantics (never zeroing fields omitted by a batch).
 
-use crate::discovery::DiscoveredResource;
+use crate::discovery::{database_report, Batch, DiscoveredResource};
 use crate::otlp_codec::{
     AnyValue, KeyValue, NumberDataPoint, NumberValue, OtlpMetric, OtlpMetricData, ResourceMetrics,
     ScopeMetrics,
 };
 use crate::service_resolution::{
     extract_oneuptime_label_names, not_a_host_reason, rum_client_kind_of_resource,
-    NonServiceResourceKind, TelemetryServiceResolver,
+    NonServiceResourceKind, TelemetryPillar, TelemetryServiceResolver,
 };
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
@@ -555,16 +555,26 @@ pub fn scan_host_infra_stats_from_metrics(scope_metrics: &[ScopeMetrics]) -> Hos
     out
 }
 
+/// `isDatabaseEngineResourceWithoutHostMetrics`: a block that is a database's own telemetry
+/// (`resolveDatabaseServerResource`, with the receiver its scopes name) and no machine's: it
+/// carries no `system.*` / `process.*` metrics. Its host.name is the collector's machine's,
+/// or the database server's own, so it makes no host.
 fn is_database_engine_resource_without_host_metrics(
     resource_attrs: &[KeyValue],
+    scope_metrics: &[ScopeMetrics],
     stats: &HostInfraStats,
 ) -> bool {
     if stats.has_infra_signal {
         return false;
     }
-    non_empty_trimmed(resource_attrs, "oneuptime.database.server.id").is_some()
-        || non_empty_trimmed(resource_attrs, "db.system").is_some()
-        || non_empty_trimmed(resource_attrs, "db.system.name").is_some()
+    let batch = Batch::of(TelemetryPillar::Metrics).with_scopes(
+        scope_metrics
+            .iter()
+            .filter_map(|sm| sm.scope.as_ref())
+            .map(|scope| scope.name.as_str())
+            .filter(|name| !name.is_empty()),
+    );
+    database_report(resource_attrs, batch).is_some()
 }
 
 #[derive(Default)]
@@ -694,7 +704,7 @@ pub async fn run_batch_host_enrichment(
             continue;
         }
         let stats = scan_host_infra_stats_from_metrics(&rm.scope_metrics);
-        if is_database_engine_resource_without_host_metrics(attrs, &stats) {
+        if is_database_engine_resource_without_host_metrics(attrs, &rm.scope_metrics, &stats) {
             continue;
         }
 
