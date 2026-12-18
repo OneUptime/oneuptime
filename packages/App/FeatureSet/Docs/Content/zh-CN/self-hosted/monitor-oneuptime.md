@@ -354,7 +354,7 @@ OneUptime 服务器应答的每个请求，以及它向其他服务器发出的�
 
 ### 后台任务和队列
 
-OneUptime 在 PostgreSQL 中排队并在后台运行的任务：遥测摄取、通知、值班呼叫、监视器的结果等。`messaging.destination.name` 是队列，`messaging.operation.name` 是任务。 This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
+OneUptime 在 PostgreSQL 中排队并在后台运行的任务：遥测摄取、通知、值班呼叫、监视器的结果等。`messaging.destination.name` 是队列，`messaging.operation.name` 是任务。
 
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
