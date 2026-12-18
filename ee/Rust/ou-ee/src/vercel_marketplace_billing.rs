@@ -1009,6 +1009,22 @@ impl VercelBilling<'_> {
         Ok(rows.iter().filter_map(purchase_of).collect())
     }
 
+    /// The production domain of a Vercel project of the installation, as Vercel lists the
+    /// project's domains (`lookUpProductionDomain`; the integration's "Projects: Read" scope):
+    /// `None` while it has none.
+    pub(crate) async fn production_domain(
+        &self,
+        installation_id: &str,
+        vercel_project_id: &str,
+    ) -> Result<Option<String>, String> {
+        let installation = self.find_installation(installation_id).await?;
+        let installation = installation
+            .ok_or_else(|| format!("Vercel installation {installation_id} is not on record."))?;
+        let credentials = self.credentials(&installation)?;
+        let domain = self.api.production_domain(&credentials, vercel_project_id);
+        domain.await.map_err(vercel_said)
+    }
+
     /// The token OneUptime calls Vercel with for this installation (`getCredentials`).
     fn credentials(&self, installation: &VercelInstallation) -> Result<VercelCredentials, String> {
         let stored = installation

@@ -32,6 +32,7 @@ use crate::vercel_marketplace_billing::{
     find_vercel_plan, said, sellable_plans, vercel_plan_id, VercelBilling, VercelInstallation,
     INSTALLATION_ACTIVE,
 };
+use crate::vercel_marketplace_monitors::{VercelMonitors, MONITOR_PRODUCTION_DOMAINS};
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -260,19 +261,19 @@ impl VercelCaller {
 /// What Vercel shows of a resource, and the OneUptime records it was given
 /// (`VercelResourceDetails`): the purchase's `details`.
 #[derive(Debug, Clone, PartialEq)]
-struct ResourceDetails {
-    name: String,
+pub(crate) struct ResourceDetails {
+    pub(crate) name: String,
     product_id: String,
-    metadata: Map<String, Value>,
+    pub(crate) metadata: Map<String, Value>,
     telemetry_ingestion_key_id: Option<String>,
-    status_page_id: Option<String>,
+    pub(crate) status_page_id: Option<String>,
     provisioned_by_vercel_user_id: Option<String>,
     /// The call that made it, for one Vercel sends again.
     idempotency_key: Option<String>,
 }
 
 impl ResourceDetails {
-    fn read(purchase: &MarketplacePurchase) -> Self {
+    pub(crate) fn read(purchase: &MarketplacePurchase) -> Self {
         let details = purchase.details.clone().unwrap_or_default();
         let text = |key: &str| {
             let value = details[key].as_str().filter(|value| !value.is_empty());
@@ -330,7 +331,7 @@ fn read_metadata(value: &Value) -> Map<String, Value> {
 }
 
 /// Whether a resource's setting is on (`isSettingOn`): every one is, unless it was turned off.
-fn is_setting_on(metadata: &Map<String, Value>, key: &str) -> bool {
+pub(crate) fn is_setting_on(metadata: &Map<String, Value>, key: &str) -> bool {
     !matches!(metadata.get(key), Some(Value::Bool(false)))
         && metadata.get(key).and_then(Value::as_str) != Some("false")
 }
@@ -1108,6 +1109,7 @@ impl VercelProvider {
             })?),
             None => None,
         };
+        let were_monitors_on = is_setting_on(&details.metadata, MONITOR_PRODUCTION_DOMAINS);
         details.metadata.extend(read_metadata(&body["metadata"]));
         sqlx::query(
             r#"UPDATE "Project"
@@ -1124,7 +1126,28 @@ impl VercelProvider {
         .await?;
         self.save(&purchase, &details, plan.map(vercel_plan_id))
             .await?;
-        Ok(self.describe(&self.resource(installation, resource).await?))
+        let updated = self.resource(installation, resource).await?;
+        // Turned on: the connected projects still without a monitor get theirs.
+        if let (false, true, Some(monitors)) = (
+            were_monitors_on,
+            is_setting_on(&details.metadata, MONITOR_PRODUCTION_DOMAINS),
+            self.monitors(),
+        ) {
+            monitors.add_missing_monitors(&updated).await?;
+        }
+        Ok(self.describe(&updated))
+    }
+
+    /// What makes the connected projects' monitors, on a server whose records it can make them
+    /// with.
+    fn monitors(&self) -> Option<VercelMonitors<'_>> {
+        let records = self.records.as_ref()?;
+        let (starting_value, is_telemetry_ingestion_stopped) = &self.server_products_env;
+        Some(VercelMonitors {
+            billing: self.billing(),
+            records,
+            server_products: (starting_value, *is_telemetry_ingestion_stopped),
+        })
     }
 
     /// `POST .../resources/{resourceId}/secrets/rotate` (`rotateSecrets`): new secrets at once.
@@ -1378,14 +1401,8 @@ async fn rotate_secrets(
 // The webhooks (`VercelMarketplaceWebhooks`)
 // ============================================================================
 
-/// What the webhooks that make, move and delete the connected projects' monitors are answered
-/// with until those monitors are ported (#15042, `ou_app::not_ported::NOT_PORTED_ROUTES`): Node
-/// made a website monitor of each connected project's production domain, on the resource's
-/// status page (`VercelMarketplaceMonitors`).
-pub const VERCEL_PROJECT_MONITORS_NOT_SERVED: &str =
-    "Monitors of the Vercel projects connected to a resource are not served by this OneUptime server yet.";
-
-/// The events Node made, moved or deleted those monitors on (`VercelMarketplaceWebhooks`).
+/// The events that make, move and delete the connected projects' monitors
+/// (`VercelMarketplaceWebhooks`, [`crate::vercel_marketplace_monitors`]).
 const PROJECT_MONITOR_EVENTS: [&str; 5] = [
     "integration-resource.project-connected",
     "integration-resource.project-disconnected",
@@ -1397,10 +1414,9 @@ const PROJECT_MONITOR_EVENTS: [&str; 5] = [
 /// What Vercel tells the integration, signed with its client secret: an invoice unpaid at the end
 /// of Vercel's 15 days of retries suspends the team's resources - their projects keep their data
 /// and stop being served, as a card customer's do - and paying it brings them back; the team
-/// uninstalled OneUptime; someone left the team. A project connected, disconnected or deployed
-/// is acknowledged, so Vercel does not send it again, and answered that its monitor is not
-/// served yet ([`VERCEL_PROJECT_MONITORS_NOT_SERVED`]). Anything else is acknowledged and
-/// ignored. Answered 200 once done with, and 503 to have it delivered again.
+/// uninstalled OneUptime; someone left the team; a project was connected, disconnected or
+/// deployed to production, which makes, deletes or completes its monitor. Anything else is
+/// acknowledged and ignored. Answered 200 once done with, and 503 to have it delivered again.
 async fn webhook(State(provider): Provider, headers: HeaderMap, body: Bytes) -> Response {
     let answer = |status: StatusCode, body: Value| (status, Json(body)).into_response();
     let Some(client) = &provider.client else {
@@ -1420,11 +1436,6 @@ async fn webhook(State(provider): Provider, headers: HeaderMap, body: Bytes) -> 
         let message = json!({ "message": "Not a Vercel webhook." });
         return answer(StatusCode::BAD_REQUEST, message);
     };
-    if PROJECT_MONITOR_EVENTS.contains(&kind) {
-        tracing::warn!("Vercel webhook {kind}: {VERCEL_PROJECT_MONITORS_NOT_SERVED}");
-        let message = json!({ "received": true, "message": VERCEL_PROJECT_MONITORS_NOT_SERVED });
-        return answer(StatusCode::OK, message);
-    }
     match act_on(&provider, kind, &event["payload"]).await {
         Ok(()) => answer(StatusCode::OK, json!({ "received": true })),
         Err(err) => {
@@ -1436,6 +1447,13 @@ async fn webhook(State(provider): Provider, headers: HeaderMap, body: Bytes) -> 
 }
 
 async fn act_on(provider: &Arc<VercelProvider>, kind: &str, payload: &Value) -> Result<(), String> {
+    // A deployment names its installations its own way, if at all.
+    if PROJECT_MONITOR_EVENTS.contains(&kind) {
+        return match provider.monitors() {
+            Some(monitors) => monitors.on_event(kind, payload).await,
+            None => Ok(()),
+        };
+    }
     let text = |value: &Value| {
         let text = value.as_str().map(str::trim);
         text.filter(|text| !text.is_empty()).map(str::to_string)

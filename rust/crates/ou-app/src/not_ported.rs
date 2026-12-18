@@ -277,15 +277,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14462,
     },
     NotPortedRoute {
-        // The Enterprise Edition's Vercel Marketplace webhook acknowledges the events, so
-        // Vercel does not send them again.
-        answer: "Monitors of the Vercel projects connected to a resource are not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/marketplace/vercel/webhook",
-        ],
-        issue: 15042,
-    },
-    NotPortedRoute {
         answer: "Opening a revert pull request for a deploy regression is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/ai-insight/deploy-regression-revert",
