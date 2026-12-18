@@ -2844,6 +2844,7 @@ dependencies = [
  "ou-schema-ir",
  "ou-security",
  "ou-security-connectors",
+ "ou-security-rules",
  "ou-telemetry",
  "ou-testkit",
  "ou-tz",
@@ -3069,6 +3070,7 @@ dependencies = [
  "ou-network-events",
  "ou-runtime",
  "ou-security",
+ "ou-security-rules",
  "ou-telemetry",
  "ou-testkit",
  "ou-tz",
@@ -3639,6 +3641,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "yaml-rust2",
 ]
 
 [[package]]
@@ -3664,6 +3667,21 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "ou-security-rules"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "ou-jobs",
+ "ou-security",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -3715,6 +3733,7 @@ dependencies = [
  "ou-db-pg",
  "ou-jobs",
  "ou-kubernetes",
+ "ou-model-hooks",
  "ou-network-events",
  "ou-testkit",
  "ou-tz",

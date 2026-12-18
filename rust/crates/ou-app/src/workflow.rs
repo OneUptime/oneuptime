@@ -68,12 +68,10 @@ struct WorkflowParts {
 
 fn build_webhook_ssrf_policy(env: &EnvSource) -> SsrfPolicy {
     let mut warnings = Vec::new();
-    let allow_private = env.parse_switch(
-        "ALLOW_PRIVATE_NETWORK_WEBHOOKS",
-        false,
-        false,
-        &mut warnings,
-    );
+    // Only `true`, exactly as written, opens private addresses (Node's
+    // `PrivateNetworkWebhookConfig`): `TRUE` or `1` keeps them shut, and is said in the log.
+    let allow_private =
+        env.parse_switch("ALLOW_PRIVATE_NETWORK_WEBHOOKS", false, true, &mut warnings);
     let allowlist = env
         .get_non_empty("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST")
         .map(|raw| {
@@ -1354,5 +1352,26 @@ impl ProductionHealthReader for PgClickHouseHealthReader {
             slos,
             monitors,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_webhook_ssrf_policy;
+    use ou_config::EnvSource;
+
+    /// Workflows reach private addresses only with `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true`, exactly
+    /// as written, as in Node (`PrivateNetworkWebhookConfig`): a near miss keeps them shut.
+    #[test]
+    fn only_true_as_written_opens_private_addresses_to_workflows() {
+        let policy = |value: &str| {
+            let env = EnvSource::from_pairs([("ALLOW_PRIVATE_NETWORK_WEBHOOKS", value)]);
+            build_webhook_ssrf_policy(&env).allow_private_networks
+        };
+        assert!(policy("true"));
+        for near_miss in ["TRUE", "True", "1", "yes", "on", "false"] {
+            assert!(!policy(near_miss), "{near_miss:?}");
+        }
+        assert!(!build_webhook_ssrf_policy(&EnvSource::new()).allow_private_networks);
     }
 }
