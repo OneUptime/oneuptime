@@ -571,3 +571,260 @@ async fn a_member_limited_to_some_tables_is_never_told_of_the_others() -> TestRe
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_tables_lineage_is_told_in_words_for_an_agent() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let ada = platform.member("ProjectMember").await?;
+    let of = seed(&platform).await?;
+    // Named as for its freshness, by key whatever its case: what get_data_table_lineage asks.
+    let told = platform
+        .ask(
+            &ada,
+            "/tables/lineage/answer",
+            json!({ "table": " Public.Revenue ", "depth": 1 }),
+        )
+        .await?;
+    assert_eq!(told["depth"], 1);
+    assert_eq!(told["tables"].as_array().map(Vec::len), Some(1));
+    let revenue = &told["tables"][0];
+    assert_eq!(revenue["dataAssetId"], of.revenue.to_string());
+    assert_eq!(revenue["name"], "public.revenue");
+    assert_eq!(revenue["database"], "Shop");
+    assert_eq!(revenue["self"]["freshness"], "Late");
+    // The open alert the member may see; the private one is not counted.
+    assert_eq!(revenue["self"]["openAlertCount"], 1);
+    assert_eq!(revenue["upstream"]["tableCount"], 1);
+    assert_eq!(revenue["upstream"]["hiddenCount"], 1);
+    assert_eq!(revenue["downstream"]["others"][0]["table"], "public.report");
+    assert_eq!(revenue["dashboards"][0]["readsTheTable"], true);
+    let words = revenue["answer"].as_str().unwrap_or_default();
+    assert!(
+        words.starts_with("public.revenue (Shop): late by 22 hours; 1 open alert. Its lineage, 1 step each way:\nUpstream, what it is built from: 1 table, none with a problem.\nNearest first: public.orders (1 step up, fresh).\nDownstream, what is built from it: 1 table, none with a problem.\nNearest first: public.report (1 step down, a view).\nDashboards built on it or on tables built from it: Revenue today (Metabase, reads it).\nMore lineage lies past what is told: 1 more table further up"),
+        "{words}"
+    );
+    // The MCP server asks with a project API key.
+    let key: Caller = api_key_headers(platform.project);
+    let by_key = platform
+        .ask(&key, "/tables/lineage/answer", json!({ "table": of.revenue }))
+        .await?;
+    assert_eq!(by_key["tables"][0]["name"], "public.revenue");
+    // A name no table has answers with none; no name at all is refused.
+    let none = platform
+        .ask(&ada, "/tables/lineage/answer", json!({ "table": "nothing" }))
+        .await?;
+    assert_eq!(none, json!({ "depth": 3, "tables": [] }));
+    let (status, answer) = platform
+        .post(&ada, "/tables/lineage/answer", json!({ "table": "  " }))
+        .await?;
+    assert_eq!(
+        (status, answer),
+        (
+            StatusCode::BAD_REQUEST,
+            refused("Name the table: its schema.table key, its name, or its ID.")
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_lineage_map_draws_every_flow_the_project_has_seen() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let ada = platform.member("ProjectMember").await?;
+    let of = seed(&platform).await?;
+    let service = Uuid::new_v4();
+    let (connection, report_only) = (Uuid::new_v4(), Uuid::new_v4());
+    platform
+        .run(&[
+            &format!(
+                r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+                   VALUES ('{service}', 1, '{{project}}', 'checkout', 'checkout')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataAssetUsage" ("version", "projectId", "dataAssetId", "dataStoreId", "serviceId",
+                                                 "serviceName", "accessKind", "operations", "usageKey", "firstSeenAt",
+                                                 "lastSeenAt", "isAiApp")
+                   SELECT 1, '{{project}}', '{}', "dataStoreId", '{service}', 'checkout', 'Write',
+                          '["INSERT", "UPDATE"]', 'u', now(), '2026-12-17T12:00:00Z', false
+                   FROM "DataAsset" WHERE "_id" = '{}'"#,
+                of.orders, of.orders
+            ),
+            &format!(
+                r#"INSERT INTO "DataBiConnection" ("_id", "version", "projectId", "name", "tool", "dashboardCount",
+                                                   "matchedTableCount", "lineageSummary")
+                   VALUES ('{connection}', 1, '{{project}}', 'Power BI', 'Power BI', 1, 0,
+                           '{{"dashboardCount": 1, "problems": ["NotDatabases"]}}')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataDashboard" ("_id", "version", "projectId", "dataBiConnectionId", "tool", "externalId",
+                                                "name", "upstream")
+                   VALUES ('{report_only}', 1, '{{project}}', '{connection}', 'Power BI', 'r1', 'Budget',
+                           '{{"datasets": [{{"id": "DS1", "name": "Budget model", "workspace": "Finance",
+                              "sources": [{{"type": "SharePoint", "location": "https://sp.example.com/budget.xlsx"}}]}}],
+                             "sources": []}}')"#
+            ),
+        ])
+        .await?;
+    let map = platform.ask(&ada, "/lineage/map", json!({})).await?;
+    let ids: Vec<&str> = map["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|node| node["id"].as_str())
+        .collect();
+    let mut sorted = ids.clone();
+    sorted.sort();
+    assert_eq!(ids, sorted);
+    for table in [&of.raw, &of.orders, &of.revenue, &of.report] {
+        assert!(ids.contains(&table(table).as_str()), "{map}");
+    }
+    // The sync that loads raw, the service writing orders, the dashboard on revenue.
+    assert!(ids.contains(&pipeline(&of.sync).as_str()));
+    let checkout = format!("service:{service}");
+    assert!(ids.contains(&checkout.as_str()));
+    assert_eq!(
+        edge(&map, &checkout, &table(&of.orders))["operations"],
+        json!(["INSERT", "UPDATE"])
+    );
+    assert_eq!(
+        edge(&map, &checkout, &table(&of.orders))["seenIn"],
+        json!(["Traces"])
+    );
+    assert_eq!(
+        edge(&map, &table(&of.raw), &table(&of.orders))["pipelines"][0]["name"],
+        "load_orders"
+    );
+    assert_eq!(
+        edge(
+            &map,
+            &table(&of.revenue),
+            &format!("dashboard:{}", of.dashboard)
+        )["seenIn"],
+        json!(["BI Tool"])
+    );
+    assert_eq!(node(&map, &table(&of.revenue))["openAlertCount"], 1);
+    // A dashboard on no watched table, drawn with what its tool says it is built on.
+    let dataset = "dataset:ds1";
+    let source = "source:sharepoint|||https://sp.example.com/budget.xlsx";
+    assert_eq!(node(&map, dataset)["workspace"], "Finance");
+    assert_eq!(node(&map, source)["isDatabaseSource"], false);
+    assert_eq!(
+        edge(&map, source, dataset)["kind"],
+        "Feeds"
+    );
+    assert_eq!(
+        edge(&map, dataset, &format!("dashboard:{report_only}"))["kind"],
+        "Reads"
+    );
+    assert_eq!(map["isTruncated"], false);
+    assert_eq!(map["hiddenTableCount"], 0);
+    // The BI tool whose dashboards are on no watched table, with why.
+    assert_eq!(map["biToolsOffTables"][0]["name"], "Power BI");
+    assert_eq!(
+        map["biToolsOffTables"][0]["summary"]["problems"],
+        json!(["NotDatabases"])
+    );
+
+    // A search starts the map from what it names: the service's tables and their flows.
+    let searched = platform
+        .ask(&ada, "/lineage/map", json!({ "search": "CHECKOUT" }))
+        .await?;
+    assert!(!node(&searched, &table(&of.orders)).is_null());
+    assert!(node(&searched, &table(&of.report)).is_null());
+    // One BI tool's dashboards alone.
+    let tool = platform
+        .ask(&ada, "/lineage/map", json!({ "dataBiConnectionId": connection }))
+        .await?;
+    assert!(!node(&tool, &format!("dashboard:{report_only}")).is_null());
+    assert!(node(&tool, &format!("dashboard:{}", of.dashboard)).is_null());
+
+    for (body, why) in [
+        (json!({ "dataStoreId": "shop" }), "Name the database by its ID."),
+        (json!({ "search": "x".repeat(101) }), "Search for at most 100 characters."),
+    ] {
+        let (status, answer) = platform.post(&ada, "/lineage/map", body).await?;
+        assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused(why)));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_data_alerts_lineage_picks_out_the_way_to_its_cause() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let ada = platform.member("ProjectMember").await?;
+    let of = seed(&platform).await?;
+    // The alert on revenue is a consequence of an alert on raw: the load into orders failed.
+    let (cause, consequence) = (Uuid::new_v4(), Uuid::new_v4());
+    let alert: Vec<Value> = platform
+        .read(
+            r#"SELECT "alertId", "dataStoreId" FROM "DataAlert"
+               WHERE "projectId" = '{project}' AND "alertId" IN
+                 (SELECT "_id" FROM "Alert" WHERE "alertNumberWithPrefix" = 'ALT-1')"#,
+        )
+        .await?;
+    let alert_id = alert[0]["alertId"].as_str().unwrap_or_default().to_string();
+    let store = alert[0]["dataStoreId"].as_str().unwrap_or_default().to_string();
+    platform
+        .run(&[
+            &format!(
+                r#"INSERT INTO "Alert" ("_id", "version", "projectId", "title", "alertNumberWithPrefix",
+                                        "currentAlertStateId", "alertSeverityId", "monitorId", "isPrivate")
+                   SELECT '{cause}', 1, "projectId", 'Raw is late', 'ALT-9', "currentAlertStateId",
+                          "alertSeverityId", "monitorId", false
+                   FROM "Alert" WHERE "_id" = '{alert_id}'"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataAlert" ("version", "projectId", "alertId", "dataAssetId", "dataStoreId")
+                   VALUES (1, '{{project}}', '{cause}', '{}', '{store}')"#,
+                of.raw
+            ),
+            &format!(
+                r#"UPDATE "DataAlert" SET "causeAlertId" = '{cause}' WHERE "alertId" = '{alert_id}'"#
+            ),
+            // The private alert on revenue is one the revenue alert caused: Ada may not see it.
+            &format!(
+                r#"UPDATE "DataAlert" SET "causeAlertId" = '{alert_id}' WHERE "alertId" = '{}'"#,
+                of.private_alert
+            ),
+        ])
+        .await?;
+    let _ = consequence;
+    let answer = platform
+        .ask(&ada, &format!("/alerts/{alert_id}/lineage"), json!({}))
+        .await?;
+    assert_eq!(answer["hasCause"], true);
+    assert_eq!(answer["isCauseDrawn"], true);
+    assert_eq!(answer["consequenceCount"], 0);
+    assert_eq!(answer["column"], Value::Null);
+    // Its own table's card counts the alert itself, which is open.
+    assert_eq!(answer["isAlertOpen"], true);
+    let lineage = &answer["lineage"];
+    assert_eq!(lineage["focusNodeId"], table(&of.revenue));
+    assert_eq!(
+        lineage["highlight"]["nodeIds"],
+        json!([table(&of.revenue), table(&of.orders), table(&of.raw)])
+    );
+    assert_eq!(lineage["highlight"]["causeNodeIds"], json!([table(&of.raw)]));
+    let ways = lineage["highlight"]["edgeIds"]
+        .as_array()
+        .map(Vec::len)
+        .unwrap_or_default();
+    assert_eq!(ways, 2);
+    // An alert that is no data alert, or none at all, is not found.
+    for id in [Uuid::new_v4().to_string(), "nope".to_string()] {
+        let (status, answer) = platform
+            .post(&ada, &format!("/alerts/{id}/lineage"), json!({}))
+            .await?;
+        assert_eq!(
+            (status, answer),
+            (StatusCode::BAD_REQUEST, refused("Alert not found."))
+        );
+    }
+    Ok(())
+}

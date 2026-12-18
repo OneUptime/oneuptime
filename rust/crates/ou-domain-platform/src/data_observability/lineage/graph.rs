@@ -44,7 +44,7 @@ const TABLE_NODE_PREFIX: &str = "table:";
 
 /// A map that keeps the order its keys were first put in, as JavaScript's `Map` does.
 #[derive(Debug, Clone)]
-pub(crate) struct Ordered<K, V> {
+pub struct Ordered<K, V> {
     keys: Vec<K>,
     values: HashMap<K, V>,
 }
@@ -59,37 +59,55 @@ impl<K: Copy + Eq + Hash, V> Default for Ordered<K, V> {
 }
 
 impl<K: Copy + Eq + Hash, V> Ordered<K, V> {
-    pub(crate) fn get(&self, key: &K) -> Option<&V> {
+    /// The value of `key`.
+    pub fn get(&self, key: &K) -> Option<&V> {
         self.values.get(key)
     }
 
-    pub(crate) fn contains(&self, key: &K) -> bool {
+    /// Whether `key` is set.
+    pub fn contains(&self, key: &K) -> bool {
         self.values.contains_key(key)
     }
 
     /// Sets `key`, which keeps its place when it was set before.
-    pub(crate) fn insert(&mut self, key: K, value: V) {
+    pub fn insert(&mut self, key: K, value: V) {
         if self.values.insert(key, value).is_none() {
             self.keys.push(key);
         }
     }
 
-    pub(crate) fn get_or_insert_with(&mut self, key: K, make: impl FnOnce() -> V) -> &mut V {
+    /// The value of `key`, made first when it is not set.
+    pub fn get_or_insert_with(&mut self, key: K, make: impl FnOnce() -> V) -> &mut V {
         if !self.values.contains_key(&key) {
             self.keys.push(key);
         }
         self.values.entry(key).or_insert_with(make)
     }
 
-    pub(crate) fn len(&self) -> usize {
+    /// How many keys are set.
+    pub fn len(&self) -> usize {
         self.keys.len()
     }
 
-    pub(crate) fn keys(&self) -> impl Iterator<Item = &K> {
+    /// Whether none is.
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    /// Takes `key` out, the rest keeping their order.
+    pub fn remove(&mut self, key: &K) {
+        if self.values.remove(key).is_some() {
+            self.keys.retain(|kept| kept != key);
+        }
+    }
+
+    /// The keys, in order.
+    pub fn keys(&self) -> impl Iterator<Item = &K> {
         self.keys.iter()
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
+    /// The keys and their values, in order.
+    pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
         self.keys
             .iter()
             .filter_map(|key| self.values.get(key).map(|value| (key, value)))
@@ -107,13 +125,14 @@ pub struct Pins {
     pub data_pipeline_ids: HashSet<Uuid>,
 }
 
-/// The tables a pipeline reads and writes, with when each was last seen.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// The tables a pipeline reads and writes, with when each was last seen, in the order its rows
+/// name them.
+#[derive(Debug, Clone, Default)]
 pub struct PipelineTables {
     /// What it reads and does not write: a table it reads and writes is drawn where it writes.
-    pub read: HashMap<Uuid, Option<DateTime<Utc>>>,
+    pub read: Ordered<Uuid, Option<DateTime<Utc>>>,
     /// What it writes.
-    pub written: HashMap<Uuid, Option<DateTime<Utc>>>,
+    pub written: Ordered<Uuid, Option<DateTime<Utc>>>,
     /// It had more rows than were read.
     pub is_truncated: bool,
 }
@@ -199,7 +218,8 @@ fn table_of_node(node_id: &str) -> Option<Uuid> {
         .and_then(|id| Uuid::parse_str(id).ok())
 }
 
-fn freshness_text(freshness: Freshness) -> &'static str {
+/// How fresh a table is, as a card says it.
+pub(crate) fn freshness_text(freshness: Freshness) -> &'static str {
     match freshness {
         Freshness::Fresh => "Fresh",
         Freshness::Late => "Late",
@@ -918,7 +938,7 @@ impl<'r> Walk<'r> {
     /// card, or the room `most` leaves. The rest are counted on its card.
     fn choose_pipeline_tables(
         &self,
-        seen: &HashMap<Uuid, Option<DateTime<Utc>>>,
+        seen: &Ordered<Uuid, Option<DateTime<Utc>>>,
         pins: &HashSet<Uuid>,
         most: Option<usize>,
     ) -> (Vec<Uuid>, usize) {
@@ -1354,11 +1374,11 @@ pub async fn build_pipeline(
     // A table it reads, or writes, past the most its card draws can be drawn all the same,
     // reached through another table - or round a circle, on the other side: it is joined to the
     // pipeline, and its card no longer counts it.
-    let mut hidden_of = |seen: &HashMap<Uuid, Option<DateTime<Utc>>>,
+    let mut hidden_of = |seen: &Ordered<Uuid, Option<DateTime<Utc>>>,
                          chosen: &[Uuid],
                          is_read: bool| {
         let mut hidden = HashSet::new();
-        for (id, last_seen_at) in seen {
+        for (id, last_seen_at) in seen.iter() {
             if chosen.contains(id) || !walk.state.tables.contains_key(id) {
                 continue;
             }
@@ -1592,11 +1612,10 @@ pub async fn build_expansion(
         } else {
             &tables.written
         };
-        let not_drawn: HashMap<Uuid, Option<DateTime<Utc>>> = seen
-            .iter()
-            .filter(|(id, _)| !drawn_ids.contains(id))
-            .map(|(id, at)| (*id, *at))
-            .collect();
+        let mut not_drawn: Ordered<Uuid, Option<DateTime<Utc>>> = Ordered::default();
+        for (id, at) in seen.iter().filter(|(id, _)| !drawn_ids.contains(id)) {
+            not_drawn.insert(*id, *at);
+        }
         let missing: Vec<Uuid> = not_drawn.keys().copied().collect();
         walk.read_missing_tables(&missing).await?;
         let room = MAX_DATA_LINEAGE_TABLES_PER_SIDE.saturating_sub(placed_on_side);
@@ -1671,8 +1690,8 @@ pub async fn build_expansion(
             if let Some(pipeline) = walk.state.pipelines.get(&focus_pipeline).cloned() {
                 let tables = read_pipeline_tables(reader, focus_pipeline).await?;
                 for id in &new_ids {
-                    let is_read = tables.read.contains_key(id);
-                    if is_read || tables.written.contains_key(id) {
+                    let is_read = tables.read.contains(id);
+                    if is_read || tables.written.contains(id) {
                         let way = if is_read {
                             &tables.read
                         } else {

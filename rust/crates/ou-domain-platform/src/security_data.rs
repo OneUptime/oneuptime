@@ -822,15 +822,7 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
             "/data-observability/bi-connections/{id}/{action}",
             refusing_actions(MethodFilter::POST, &DO_BI_CONNECTION_ACTIONS),
         )
-        .route(
-            "/data-observability/tables/lineage/answer",
-            refusing(MethodFilter::POST, &DO_READ_BY_KEY),
-        )
         .merge(crate::data_observability::lineage::routes::routes())
-        .route(
-            "/data-observability/lineage/{action}",
-            refusing_actions(MethodFilter::POST, &DO_LINEAGE_ACTIONS),
-        )
         .route(
             "/data-observability/{action}",
             refusing_actions(MethodFilter::POST, &DO_ACTIONS),
@@ -4345,15 +4337,12 @@ pub(crate) const DO_CONNECT: Unserved = Unserved::thrown(
 static DO_ACTIONS: [(&str, Unserved); 1] = [("watched-tables", DO_READ)];
 
 /// `/data-observability/alerts/:id/:action`.
-static DO_ALERT_ACTIONS: [(&str, Unserved); 2] =
-    [("explanation", DO_READ), ("lineage", DO_READ_BY_KEY)];
+static DO_ALERT_ACTIONS: [(&str, Unserved); 1] = [("explanation", DO_READ)];
 
 /// `/data-observability/bi-connections/:id/:action`.
 static DO_BI_CONNECTION_ACTIONS: [(&str, Unserved); 2] =
     [("sync", DO_CONNECT), ("refresh-alert", DO_OPERATE)];
 
-/// `/data-observability/lineage/:action`.
-static DO_LINEAGE_ACTIONS: [(&str, Unserved); 1] = [("map", DO_READ_BY_KEY)];
 
 // ---- Data Security ----------------------------------------------------------
 

@@ -8,9 +8,13 @@
 //! ([`readable`]). A caller whose grants narrow nothing reads the whole project, as OneUptime
 //! does. A table's open alerts are counted with the privacy of the drawing's reader.
 
+pub mod alert;
+pub mod answer;
 pub mod columns;
 pub mod expand;
 pub mod graph;
+pub mod map;
+pub mod map_choice;
 #[cfg(test)]
 pub(crate) mod memory;
 pub mod readable;
@@ -45,7 +49,7 @@ pub struct LineageDesk<'a> {
 }
 
 impl<'a> LineageDesk<'a> {
-    fn base(&self) -> PgLineageReader<'a> {
+    pub(crate) fn base(&self) -> PgLineageReader<'a> {
         PgLineageReader {
             service: self.service,
             pool: self.pool,
