@@ -10,17 +10,17 @@ use crate::billing::BillingMailer;
 use crate::caller::{thrown, with_callers, Caller, EeAuth, Session, NOT_YOUR_PROJECTS_DATA};
 use crate::license::{EnterpriseFeature, LicenseProvider};
 use crate::scim::{
-    bad_token_request, callers_project,     generate_scim_client_secret,
-    hash_scim_bearer_token, hyphenated_uuid, is_stored_bearer_hash,
-    may_update, merge_scim_user_attributes,     parse_oauth_token_params,     read_scim_access_token, requested_user_active,
-    revoke_previous_secret_response, rotate_secret_response, rotated_secret_columns,     scim_error_response, scim_json_response,
-    scim_resource_types_json, scim_schemas_json, scim_service_provider_config_json,
-    scim_unauthorized, sign_scim_access_token, token_client_credentials, token_response,
-        ScimBearerVerifyOutcome, ScimConnectionConfig, ScimConnectionType, ScimFailure, ScimFilterTerm,
-    ScimUserRecord,
-    ACCESS_TOKEN_SECRET_ENDED, BEARER_REQUIRED, INVALID_CLIENT, NO_CONNECTION_TAKES_THEM,
-        SCIM_MAX_BODY_BYTES, SCIM_UNAVAILABLE_MESSAGE, SCIM_USER_SCHEMA, SERVER_ERROR,
-    };
+    bad_token_request, callers_project, generate_scim_client_secret, hash_scim_bearer_token,
+    hyphenated_uuid, is_stored_bearer_hash, may_update, merge_scim_user_attributes,
+    parse_oauth_token_params, read_scim_access_token, requested_user_active,
+    revoke_previous_secret_response, rotate_secret_response, rotated_secret_columns,
+    scim_error_response, scim_json_response, scim_resource_types_json, scim_schemas_json,
+    scim_service_provider_config_json, scim_unauthorized, sign_scim_access_token,
+    token_client_credentials, token_response, ScimBearerVerifyOutcome, ScimConnectionConfig,
+    ScimConnectionType, ScimFailure, ScimFilterTerm, ScimUserRecord, ACCESS_TOKEN_SECRET_ENDED,
+    BEARER_REQUIRED, INVALID_CLIENT, NO_CONNECTION_TAKES_THEM, SCIM_MAX_BODY_BYTES,
+    SCIM_UNAVAILABLE_MESSAGE, SCIM_USER_SCHEMA, SERVER_ERROR,
+};
 use crate::scim_people::{table, write_fail};
 use crate::scim_routes;
 use async_trait::async_trait;
@@ -1130,7 +1130,8 @@ impl PgScimStore {
             if lowered != user.email {
                 // With the hooks of every write of it: a link already mailed to the old address
                 // works no more, and the old address is told (`StatusPagePrivateUserService`).
-                let change = Map::from_iter([("email".to_string(), Value::String(lowered.clone()))]);
+                let change =
+                    Map::from_iter([("email".to_string(), Value::String(lowered.clone()))]);
                 let root = InteractionProps::root();
                 self.service
                     .update_one_by_id(

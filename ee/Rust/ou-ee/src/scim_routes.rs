@@ -631,9 +631,9 @@ fn page_user_change(call: &Call<'_>, method: &Method, body: &Value) -> Result<Va
     match evaluate_below_plan_scim(below_plan, method, "Users", Some(body)) {
         BelowPlanDecision::Allow => Ok(body.clone()),
         BelowPlanDecision::AllowDeprovisionOnly(allowed) => Ok(allowed),
-        BelowPlanDecision::Reject402 => Err(ScimFailure::below_plan(
-            &call.conn.config.stopped_message(),
-        )),
+        BelowPlanDecision::Reject402 => {
+            Err(ScimFailure::below_plan(&call.conn.config.stopped_message()))
+        }
     }
 }
 

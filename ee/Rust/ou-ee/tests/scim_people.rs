@@ -144,13 +144,11 @@ impl Scene {
 
     /// Makes `team` one the connection puts people in.
     async fn default_team(&self, team: Uuid) -> TestResult {
-        sqlx::query(
-            r#"INSERT INTO "ProjectScimTeam" ("projectScimId", "teamId") VALUES ($1, $2)"#,
-        )
-        .bind(self.connection)
-        .bind(team)
-        .execute(&self.pool)
-        .await?;
+        sqlx::query(r#"INSERT INTO "ProjectScimTeam" ("projectScimId", "teamId") VALUES ($1, $2)"#)
+            .bind(self.connection)
+            .bind(team)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -172,15 +170,22 @@ impl Scene {
         let answer = self.app.clone().oneshot(request.body(body)?).await?;
         let status = answer.status();
         let bytes = answer.into_body().collect().await?.to_bytes();
-        Ok((status, serde_json::from_slice(&bytes).unwrap_or(Value::Null)))
+        Ok((
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        ))
     }
 
     /// The names of the groups `query` lists, and how many there are of them.
     async fn groups(&self, query: &str) -> TestResult<(Vec<String>, i64)> {
-        let (status, listed) = self.ask(Method::GET, &format!("Groups{query}"), None).await?;
+        let (status, listed) = self
+            .ask(Method::GET, &format!("Groups{query}"), None)
+            .await?;
         assert_eq!(status, StatusCode::OK, "{query} {listed}");
         let groups = listed["Resources"].as_array().ok_or("no list")?;
-        let names = groups.iter().filter_map(|group| group["displayName"].as_str());
+        let names = groups
+            .iter()
+            .filter_map(|group| group["displayName"].as_str());
         let total = listed["totalResults"].as_i64().ok_or("no total")?;
         Ok((names.map(str::to_string).collect(), total))
     }
@@ -200,12 +205,12 @@ impl Scene {
     }
 
     async fn team_name(&self, team: Uuid) -> TestResult<Option<String>> {
-        Ok(sqlx::query_scalar(
-            r#"SELECT name FROM "Team" WHERE _id = $1 AND "deletedAt" IS NULL"#,
+        Ok(
+            sqlx::query_scalar(r#"SELECT name FROM "Team" WHERE _id = $1 AND "deletedAt" IS NULL"#)
+                .bind(team)
+                .fetch_optional(&self.pool)
+                .await?,
         )
-        .bind(team)
-        .fetch_optional(&self.pool)
-        .await?)
     }
 
     /// What the connection's log says of each request, oldest first: the operation, how it was
@@ -288,9 +293,16 @@ async fn a_group_is_found_by_its_own_name_and_no_other() -> TestResult {
     }
     // Every team of the project is a group, whether or not one was pushed for it.
     assert_eq!(scene.groups("").await?.0, ["Support", "sales"]);
-    assert_eq!(scene.groups("?startIndex=2&count=5").await?, (vec!["sales".to_string()], 2));
+    assert_eq!(
+        scene.groups("?startIndex=2&count=5").await?,
+        (vec!["sales".to_string()], 2)
+    );
 
-    for refused in [r#"description eq "x""#, r#"emails[value eq "x"]"#, "displayName sw"] {
+    for refused in [
+        r#"description eq "x""#,
+        r#"emails[value eq "x"]"#,
+        "displayName sw",
+    ] {
         let path = format!("Groups{}", filter(refused));
         let (status, answer) = scene.ask(Method::GET, &path, None).await?;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
@@ -307,7 +319,9 @@ async fn a_group_is_found_by_its_own_name_and_no_other() -> TestResult {
         ("?attributes=id,displayName", false),
         ("?attributes=displayName,members", true),
     ] {
-        let (_, listed) = scene.ask(Method::GET, &format!("Groups{query}"), None).await?;
+        let (_, listed) = scene
+            .ask(Method::GET, &format!("Groups{query}"), None)
+            .await?;
         let path = format!("Groups/{sales}{query}");
         let (_, group) = scene.ask(Method::GET, &path, None).await?;
         for group in [&listed["Resources"][1], &group] {
@@ -336,7 +350,9 @@ async fn somebody_the_connection_never_wrote_is_found_changed_and_removed() -> T
     let (_, everybody) = scene.ask(Method::GET, "Users", None).await?;
     assert_eq!(everybody["totalResults"], 2);
     // A member who joined is shown by name; one only invited by the address alone.
-    let names: Vec<&Value> = (0..2).map(|n| &everybody["Resources"][n]["displayName"]).collect();
+    let names: Vec<&Value> = (0..2)
+        .map(|n| &everybody["Resources"][n]["displayName"])
+        .collect();
     assert_eq!(names, [&json!("Alice Liddell"), &Value::Null]);
     for (expression, total) in [
         (r#"userName eq "ALICE@acme.test""#.to_string(), 1),
@@ -350,7 +366,9 @@ async fn somebody_the_connection_never_wrote_is_found_changed_and_removed() -> T
         assert_eq!(status, StatusCode::OK, "{expression}");
         assert_eq!(found["totalResults"], total, "{expression} {found}");
     }
-    let (status, _) = scene.ask(Method::GET, &format!("Users/{stranger}"), None).await?;
+    let (status, _) = scene
+        .ask(Method::GET, &format!("Users/{stranger}"), None)
+        .await?;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
     // A pushed group takes the project's people, and nobody else's account.
@@ -372,11 +390,15 @@ async fn somebody_the_connection_never_wrote_is_found_changed_and_removed() -> T
     assert_eq!(scene.teams_of(alice).await?, ["On Call"]);
     assert!(scene.was_refreshed(alice));
 
-    let (status, _) = scene.ask(Method::DELETE, &format!("Users/{bob}"), None).await?;
+    let (status, _) = scene
+        .ask(Method::DELETE, &format!("Users/{bob}"), None)
+        .await?;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert!(scene.teams_of(bob).await?.is_empty());
     assert!(scene.was_refreshed(bob));
-    let (status, _) = scene.ask(Method::DELETE, &format!("Users/{bob}"), None).await?;
+    let (status, _) = scene
+        .ask(Method::DELETE, &format!("Users/{bob}"), None)
+        .await?;
     assert_eq!(status, StatusCode::NOT_FOUND);
     Ok(())
 }
@@ -450,7 +472,10 @@ async fn somebody_out_of_their_last_group_is_out_of_the_project() -> TestResult 
         assert_eq!(scene.teams_of(person).await?, ["Ops"]);
     }
     let kept = r#"SELECT m._id FROM "TeamMember" m WHERE m."userId" = $1"#;
-    let before: Uuid = sqlx::query_scalar(kept).bind(ada).fetch_one(&scene.pool).await?;
+    let before: Uuid = sqlx::query_scalar(kept)
+        .bind(ada)
+        .fetch_one(&scene.pool)
+        .await?;
 
     let only_ada = json!({ "displayName": "Ops", "members": members(&[ada, bob]) });
     let (status, _) = scene.ask(Method::PUT, &path, Some(only_ada)).await?;
@@ -464,7 +489,10 @@ async fn somebody_out_of_their_last_group_is_out_of_the_project() -> TestResult 
         assert!(scene.teams_of(person).await?.is_empty());
         assert!(scene.was_refreshed(person));
     }
-    let after: Uuid = sqlx::query_scalar(kept).bind(ada).fetch_one(&scene.pool).await?;
+    let after: Uuid = sqlx::query_scalar(kept)
+        .bind(ada)
+        .fetch_one(&scene.pool)
+        .await?;
     assert_eq!(before, after);
 
     let replaced = json!({ "Operations": [
@@ -474,7 +502,10 @@ async fn somebody_out_of_their_last_group_is_out_of_the_project() -> TestResult 
         { "op": "replace", "path": "description", "value": "left alone" },
     ] });
     let (status, group) = scene.ask(Method::PATCH, &path, Some(replaced)).await?;
-    assert_eq!((status, &group["displayName"]), (StatusCode::OK, &json!("Operations")));
+    assert_eq!(
+        (status, &group["displayName"]),
+        (StatusCode::OK, &json!("Operations"))
+    );
     assert!(scene.teams_of(ada).await?.is_empty());
     assert_eq!(scene.teams_of(bob).await?, ["Operations"]);
 
@@ -514,8 +545,18 @@ async fn below_the_plan_access_is_still_taken_away() -> TestResult {
     for (method, path, body, expected) in [
         // Okta sends the whole person with every sync.
         (Method::PUT, &user, as_they_are, StatusCode::OK),
-        (Method::PUT, &user, json!({ "userName": "new@acme.test" }), refused),
-        (Method::PATCH, &user, op(json!({ "displayName": "Countess" })), refused),
+        (
+            Method::PUT,
+            &user,
+            json!({ "userName": "new@acme.test" }),
+            refused,
+        ),
+        (
+            Method::PATCH,
+            &user,
+            op(json!({ "displayName": "Countess" })),
+            refused,
+        ),
         (
             Method::PUT,
             &group,
@@ -534,7 +575,12 @@ async fn below_the_plan_access_is_still_taken_away() -> TestResult {
             json!({ "displayName": "Crew", "members": members(&[ada]) }),
             StatusCode::OK,
         ),
-        (Method::PUT, &group, json!({ "members": members(&[ada]) }), StatusCode::OK),
+        (
+            Method::PUT,
+            &group,
+            json!({ "members": members(&[ada]) }),
+            StatusCode::OK,
+        ),
     ] {
         let (status, answer) = scene.ask(method.clone(), path, Some(body.clone())).await?;
         assert_eq!(status, expected, "{method} {path} {body} {answer}");
@@ -546,14 +592,21 @@ async fn below_the_plan_access_is_still_taken_away() -> TestResult {
     // A deactivation takes them out and leaves the rest as it was; they come back only on the plan.
     let off = json!({ "userName": "x@acme.test", "displayName": "X", "active": false });
     let (status, answer) = scene.ask(Method::PUT, &user, Some(off)).await?;
-    assert_eq!((status, &answer["userName"]), (StatusCode::OK, &json!("ada@acme.test")));
+    assert_eq!(
+        (status, &answer["userName"]),
+        (StatusCode::OK, &json!("ada@acme.test"))
+    );
     assert!(scene.teams_of(ada).await?.is_empty());
-    let (status, _) = scene.ask(Method::PATCH, &user, Some(op(json!({ "active": true })))).await?;
+    let (status, _) = scene
+        .ask(Method::PATCH, &user, Some(op(json!({ "active": true }))))
+        .await?;
     assert_eq!(status, refused);
     let people = json!({ "userName": "new@acme.test" });
     let (status, _) = scene.ask(Method::POST, "Users", Some(people)).await?;
     assert_eq!(status, refused);
-    let (status, _) = scene.ask(Method::POST, "Groups", Some(json!({ "displayName": "G" }))).await?;
+    let (status, _) = scene
+        .ask(Method::POST, "Groups", Some(json!({ "displayName": "G" })))
+        .await?;
     assert_eq!(status, refused);
     assert!(scene.teams_of(ada).await?.is_empty());
     Ok(())
@@ -574,10 +627,13 @@ async fn an_account_elsewhere_is_never_described_or_changed() -> TestResult {
     };
     let staff = scene.team("Staff", false).await?;
     scene.default_team(staff).await?;
-    let known = scene.account("Grace Hopper", "grace@elsewhere.test").await?;
+    let known = scene
+        .account("Grace Hopper", "grace@elsewhere.test")
+        .await?;
     let mut answers = Vec::new();
     for address in ["grace@elsewhere.test", "nobody@elsewhere.test"] {
-        let person = json!({ "userName": address, "name": { "givenName": "G", "familyName": "H" } });
+        let person =
+            json!({ "userName": address, "name": { "givenName": "G", "familyName": "H" } });
         let (status, mut created) = scene.ask(Method::POST, "Users", Some(person)).await?;
         assert_eq!(status, StatusCode::CREATED, "{created}");
         assert!(!created.to_string().contains("Hopper"), "{created}");
@@ -606,13 +662,19 @@ async fn an_account_elsewhere_is_never_described_or_changed() -> TestResult {
         { "op": "replace", "path": "name.familyName", "value": "Mallory" },
     ] });
     let (status, answer) = scene.ask(Method::PATCH, &path, Some(change)).await?;
-    assert_eq!((status, &answer["userName"]), (StatusCode::OK, &json!("taken-over@acme.test")));
+    assert_eq!(
+        (status, &answer["userName"]),
+        (StatusCode::OK, &json!("taken-over@acme.test"))
+    );
     let account: (String, String) =
         sqlx::query_as(r#"SELECT name, email FROM "User" WHERE _id = $1"#)
             .bind(known)
             .fetch_one(&scene.pool)
             .await?;
-    let own = ("Grace Hopper".to_string(), "grace@elsewhere.test".to_string());
+    let own = (
+        "Grace Hopper".to_string(),
+        "grace@elsewhere.test".to_string(),
+    );
     assert_eq!(account, own);
     let invited_as: Option<String> =
         sqlx::query_scalar(r#"SELECT "inviteeName" FROM "TeamMember" WHERE "userId" = $1"#)
@@ -652,15 +714,33 @@ async fn an_account_of_the_project_alone_follows_its_identity_provider() -> Test
         Ok::<_, sqlx::Error>(account)
     };
     let path = format!("Users/{id}");
-    for (address, has) in [("new@acme.test", "new@acme.test"), ("taken@acme.test", "new@acme.test")] {
+    for (address, has) in [
+        ("new@acme.test", "new@acme.test"),
+        ("taken@acme.test", "new@acme.test"),
+    ] {
         let put = json!({ "userName": address, "displayName": "Ada L" });
         let (status, answer) = scene.ask(Method::PUT, &path, Some(put)).await?;
-        assert_eq!((status, &answer["userName"]), (StatusCode::OK, &json!(address)));
+        assert_eq!(
+            (status, &answer["userName"]),
+            (StatusCode::OK, &json!(address))
+        );
         let phone = Some("+1 555 0100".to_string());
-        assert_eq!(account().await?, ("Ada L".to_string(), has.to_string(), phone));
+        assert_eq!(
+            account().await?,
+            ("Ada L".to_string(), has.to_string(), phone)
+        );
     }
-    let (_, found) = scene.ask(Method::GET, &format!("Users{}", filter(r#"externalId eq "00u1""#)), None).await?;
-    assert_eq!(found["totalResults"], 0, "a PUT is the whole person: {found}");
+    let (_, found) = scene
+        .ask(
+            Method::GET,
+            &format!("Users{}", filter(r#"externalId eq "00u1""#)),
+            None,
+        )
+        .await?;
+    assert_eq!(
+        found["totalResults"], 0,
+        "a PUT is the whole person: {found}"
+    );
 
     // The last of a team that must keep somebody is not taken out of it, and the answer says so.
     sqlx::query(r#"UPDATE "Team" SET "shouldHaveAtLeastOneMember" = true WHERE _id = $1"#)
@@ -691,7 +771,10 @@ async fn the_log_has_every_request() -> TestResult {
     let ada = Uuid::parse_str(user["id"].as_str().ok_or("no id")?)?;
     let group = json!({ "displayName": "Ops", "members": members(&[ada]) });
     let (_, group) = scene.ask(Method::POST, "Groups", Some(group)).await?;
-    let (user, group) = (format!("Users/{ada}"), format!("Groups/{}", group["id"].as_str().ok_or("no id")?));
+    let (user, group) = (
+        format!("Users/{ada}"),
+        format!("Groups/{}", group["id"].as_str().ok_or("no id")?),
+    );
     let nobody = json!({ "displayName": "Ops", "members": [] });
     let no_ops = json!({ "Operations": [] });
     let gone = json!({ "Operations": [{ "method": "DELETE", "path": format!("/{group}") }],
@@ -712,7 +795,12 @@ async fn the_log_has_every_request() -> TestResult {
     }
     let log = scene.log().await?;
     let row = |operation: &str, method: &str, status: i32, about: &str| {
-        (operation.to_string(), method.to_string(), status, about.to_string())
+        (
+            operation.to_string(),
+            method.to_string(),
+            status,
+            about.to_string(),
+        )
     };
     let expected = [
         row("CreateUser", "POST", 201, "ada@acme.test"),

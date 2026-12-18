@@ -2112,7 +2112,9 @@ pub(crate) fn unanswered_user_filter(
 /// that matches as its own.
 pub(crate) fn unanswered_group_filter(terms: &[ScimFilterTerm]) -> Option<&'static str> {
     let is_answered = |term: &ScimFilterTerm| match term.sub_attribute.as_deref() {
-        None => ["displayname", "id", "members", "members.value"].contains(&term.attribute.as_str()),
+        None => {
+            ["displayname", "id", "members", "members.value"].contains(&term.attribute.as_str())
+        }
         Some(part) => term.attribute == "members" && part == "value",
     };
     let answered = terms.iter().all(is_answered);

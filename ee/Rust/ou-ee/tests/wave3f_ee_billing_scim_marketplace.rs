@@ -78,6 +78,18 @@ use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+#[path = "support/scim.rs"]
+mod scim_service;
+
+/// The SCIM store over `pool`, writing teams and memberships through the hooks the app registers.
+fn scim_store(
+    pool: &sqlx::PgPool,
+    is_billing_enabled: bool,
+) -> Result<PgScimStore, Box<dyn std::error::Error>> {
+    let service = scim_service::service(pool, is_billing_enabled, Arc::default())?;
+    Ok(PgScimStore::new(pool.clone(), service, is_billing_enabled))
+}
+
 #[derive(Debug, Clone)]
 struct RecordedEmail {
     to: String,
@@ -1228,7 +1240,7 @@ async fn wave3f_scim_full_parity_and_rehash() -> TestResult {
     let mailer = Arc::new(RecordingMailer::default());
     let license = make_license_provider(Some(5))?;
     let store = Arc::new(
-        PgScimStore::new(pool.clone(), false)
+        scim_store(&pool, false)?
             .with_encryption_secrets("new-secret".into(), Some("old-secret".into()))
             .with_mailer(mailer.clone(), "https://oneuptime.test".into()),
     );
@@ -3054,8 +3066,7 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
 
     // 4a. Self-hosted with tight license userLimit=1 -> refuses creating new User!
     let tight_lic = make_license_provider(Some(1))?;
-    let sh_store =
-        Arc::new(PgScimStore::new(pool.clone(), false).with_encryption_secrets("s".into(), None));
+    let sh_store = Arc::new(scim_store(&pool, false)?.with_encryption_secrets("s".into(), None));
     let sh_app = build_pg_scim_identity_router(Arc::new(PgScimApiState {
         license: tight_lic,
         token_signing_key: TokenSigningKey::from_encryption_secret(Some("secret")),
@@ -3092,7 +3103,7 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
     // 4b. Hosted (is_billing_enabled=true) with mailer -> sends InviteMember.hbs!
     let hosted_lic = make_license_provider(None)?;
     let hosted_store = Arc::new(
-        PgScimStore::new(pool.clone(), true)
+        scim_store(&pool, true)?
             .with_encryption_secrets("s".into(), None)
             .with_mailer(mailer.clone(), "https://oneuptime.test".into()),
     );

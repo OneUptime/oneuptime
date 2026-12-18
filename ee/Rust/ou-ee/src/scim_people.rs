@@ -683,7 +683,8 @@ impl PgScimStore {
             self.rename_invitations(conn, person.id, name.as_deref())
                 .await?;
         }
-        let taken = || ScimFailure::conflict("Another user of this SCIM connection has the userName.");
+        let taken =
+            || ScimFailure::conflict("Another user of this SCIM connection has the userName.");
         self.save_record(conn, person.id, is_active, &next, &taken)
             .await?;
         self.get_project_user(conn, &person.id.to_string()).await
@@ -847,8 +848,7 @@ impl PgScimStore {
         if let Some(name) = cap_scim_name(name, 100) {
             membership.insert("inviteeName".to_string(), json!(name));
         }
-        let mut create =
-            ou_db_pg::CreateBy::new(membership, InteractionProps::root());
+        let mut create = ou_db_pg::CreateBy::new(membership, InteractionProps::root());
         // One email with their first invitation into the project: a group sync must not mail them
         // every time it runs.
         create.misc_data_props.insert(
@@ -969,11 +969,7 @@ impl PgScimStore {
         Ok(teams)
     }
 
-    async fn team_ids_of(
-        &self,
-        project: Uuid,
-        user: Uuid,
-    ) -> Result<BTreeSet<Uuid>, ScimFailure> {
+    async fn team_ids_of(&self, project: Uuid, user: Uuid) -> Result<BTreeSet<Uuid>, ScimFailure> {
         let ids: Vec<Uuid> = sqlx::query_scalar(
             r#"SELECT DISTINCT "teamId" FROM "TeamMember"
                WHERE "projectId" = $1 AND "userId" = $2 AND "teamId" IS NOT NULL
@@ -1333,7 +1329,10 @@ fn addresses(attributes: &Map<String, Value>) -> BTreeSet<String> {
 }
 
 /// A write another of the connection's people is in the way of, or one that failed.
-fn unique_or_failed(error: sqlx::Error, conflict: &(dyn Fn() -> ScimFailure + Sync)) -> ScimFailure {
+fn unique_or_failed(
+    error: sqlx::Error,
+    conflict: &(dyn Fn() -> ScimFailure + Sync),
+) -> ScimFailure {
     let is_taken = error
         .as_database_error()
         .is_some_and(|error| error.is_unique_violation());
