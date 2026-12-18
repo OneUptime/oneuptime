@@ -1649,3 +1649,347 @@ async fn the_logs_lane_files_error_missing_and_noisy_logs() -> TestResult {
     assert_eq!(again.created + again.refreshed, 0, "{again:?}");
     Ok(())
 }
+
+/// One data point as the ingest writes it: `point` holds its kind's own columns.
+fn metric_row(
+    project_id: Uuid,
+    entity: &str,
+    name: &str,
+    at: DateTime<Utc>,
+    attributes: Value,
+    point: Value,
+) -> Value {
+    let mut row = json!({
+        "_id": Uuid::new_v4().to_string(),
+        "projectId": project_id.to_string(),
+        "primaryEntityId": entity,
+        "primaryEntityType": "Service",
+        "name": name,
+        "time": ch_time(at),
+        "timeUnixNano": at.timestamp_nanos_opt().unwrap_or(0),
+        "attributes": attributes,
+        "entityKeys": [],
+        "retentionDate": "2099-01-01 00:00:00",
+        "createdAt": at.format("%Y-%m-%d %H:%M:%S").to_string(),
+    });
+    for (key, value) in point.as_object().into_iter().flatten() {
+        row[key] = value.clone();
+    }
+    row
+}
+
+/// A metric the catalog records for a service.
+async fn seed_metric_type(
+    pool: &PgPool,
+    project_id: Uuid,
+    service_id: Uuid,
+    name: &str,
+    unit: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MetricType" ("_id", "version", "projectId", "name", "unit")
+           VALUES ($1, 1, $2, $3, $4)"#,
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(name)
+    .bind(unit)
+    .execute(pool)
+    .await?;
+    sqlx::query(r#"INSERT INTO "MetricTypeService" ("metricTypeId", "serviceId") VALUES ($1, $2)"#)
+        .bind(id)
+        .bind(service_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// The Metrics lane reads the hour that ended last from the metrics' hourly rollup and the
+/// metric table in ClickHouse, the spans of the services that send none, and the metric catalog
+/// in Postgres, and files a high-cardinality metric, metric names with ids in them, a histogram
+/// whose buckets do not fit, a busy service with no metrics and one with no request metrics
+/// (#14466 finding 6): once an hour, the look claimed in the cache.
+#[tokio::test]
+async fn the_metrics_lane_files_cardinality_buckets_and_missing_metrics() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    // The look reads the clock hour before the scan's: the seed and the scan stay in one hour.
+    let into_hour = Utc::now().timestamp().rem_euclid(3600);
+    if into_hour >= 3540 {
+        tokio::time::sleep(std::time::Duration::from_secs(
+            u64::try_from(3601 - into_hour).unwrap_or(61),
+        ))
+        .await;
+    }
+    let hour = Utc::now().timestamp().div_euclid(3600) * 3600 - 3600;
+    let hour_start = DateTime::<Utc>::from_timestamp(hour, 0).ok_or("no hour")?;
+
+    let project_id = seed_lane_project(&pool, false, false).await?;
+    sqlx::query(r#"UPDATE "Project" SET "enableMetricInsights" = TRUE WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let checkout = seed_service(&pool, project_id, "checkout").await?;
+    let payments = seed_service(&pool, project_id, "payments").await?;
+    let edge = seed_service(&pool, project_id, "edge").await?;
+    let legacy = seed_service(&pool, project_id, "legacy").await?;
+    let orders = seed_service(&pool, project_id, "orders").await?;
+    sqlx::query(r#"UPDATE "Service" SET "telemetrySdkLanguage" = 'go' WHERE "_id" = $1"#)
+        .bind(edge)
+        .execute(&pool)
+        .await?;
+    // The catalog: checkout's metric and its unit; legacy sent a metric once, and orders a
+    // request metric - neither is missing what it sent before.
+    seed_metric_type(&pool, project_id, checkout, "http.client.duration", Some("ms")).await?;
+    seed_metric_type(&pool, project_id, legacy, "legacy.requests", None).await?;
+    seed_metric_type(&pool, project_id, orders, "http.server.request.duration", Some("s"))
+        .await?;
+
+    let mut metrics = Vec::new();
+    // checkout: a gauge recorded with a user id on every point.
+    for index in 0..1200 {
+        metrics.push(metric_row(
+            project_id,
+            &checkout.to_string(),
+            "http.client.duration",
+            hour_start + Duration::minutes(5) + Duration::seconds(index),
+            json!({ "user.id": format!("{}", 100_000 + index), "http.method": "GET" }),
+            json!({ "metricPointType": "Gauge", "value": 12.5 }),
+        ));
+    }
+    // checkout: a histogram on the SDKs' default buckets, made for milliseconds, recording
+    // seconds: 95% of its values fall in its smallest bucket.
+    let default_bounds = json!([
+        0, 5, 10, 25, 50, 75, 100, 250, 500, 750, 1000, 2500, 5000, 7500, 10000
+    ]);
+    for index in 0..1000 {
+        let mut buckets = vec![0; 16];
+        let (bucket, min, max) = if index % 20 == 0 {
+            (2, 6.0, 8.0)
+        } else {
+            (1, 0.002, 0.004)
+        };
+        buckets[bucket] = 1;
+        metrics.push(metric_row(
+            project_id,
+            &checkout.to_string(),
+            "orders.placed",
+            hour_start + Duration::minutes(10) + Duration::seconds(index),
+            json!({}),
+            json!({
+                "metricPointType": "Histogram", "aggregationTemporality": "Delta",
+                "count": 1, "sum": min, "min": min, "max": max,
+                "bucketCounts": buckets, "explicitBounds": default_bounds,
+            }),
+        ));
+    }
+    // payments: a metric named for each job it runs.
+    for job in 0..60 {
+        metrics.push(metric_row(
+            project_id,
+            &payments.to_string(),
+            &format!("job.{}.duration", 1001 + job),
+            hour_start + Duration::minutes(20) + Duration::seconds(job),
+            json!({}),
+            json!({ "metricPointType": "Gauge", "value": 3.0 }),
+        ));
+    }
+    // orders: a queue gauge of its own.
+    for index in 0..5 {
+        metrics.push(metric_row(
+            project_id,
+            &orders.to_string(),
+            "orders.queue",
+            hour_start + Duration::minutes(25) + Duration::seconds(index),
+            json!({}),
+            json!({ "metricPointType": "Gauge", "value": 1.0 }),
+        ));
+    }
+    // A host's metric: no service's.
+    for index in 0..1000 {
+        metrics.push(metric_row(
+            project_id,
+            "host-1",
+            "cpu.usage",
+            hour_start + Duration::minutes(30) + Duration::seconds(index),
+            json!({}),
+            json!({ "metricPointType": "Gauge", "value": 0.5 }),
+        ));
+    }
+    clickhouse
+        .insert_json_each_row_bytes("MetricItemV3", ndjson(&metrics).as_bytes())
+        .await?;
+
+    let mut spans = Vec::new();
+    for (service_id, count, name, attributes) in [
+        // payments and orders serve HTTP requests; edge's are served, but it sends no metric.
+        (payments, 1100, "POST /charge", json!({ "http.request.method": "POST" })),
+        (orders, 1100, "GET /orders", json!({ "http.request.method": "GET" })),
+        (edge, 1200, "GET /", json!({})),
+        (legacy, 1200, "GET /legacy", json!({})),
+    ] {
+        for index in 0..count {
+            let trace_id = format!("{:032x}", index);
+            spans.push(span_row(SpanSeed {
+                project_id,
+                service_id,
+                trace_id: &trace_id,
+                span_id: format!("{service_id}-{index}"),
+                parent_span_id: None,
+                name,
+                kind: "SPAN_KIND_SERVER",
+                start: hour_start + Duration::minutes(2) + Duration::seconds(index * 2),
+                duration_ms: 15,
+                status_code: 1,
+                status_message: "",
+                events: json!([]),
+                attributes: attributes.clone(),
+            }));
+        }
+    }
+    clickhouse
+        .insert_json_each_row_bytes("SpanItemV3", ndjson(&spans).as_bytes())
+        .await?;
+
+    let claims: Arc<dyn ou_cache::AtomicCacheBackend> =
+        Arc::new(ou_cache::LocalCacheBackend::new(1000));
+    let scanner = InsightScanner::new(
+        pool.clone(),
+        Some(clickhouse.clone()),
+        products(&pool, ""),
+        None,
+    )
+    .with_look_claims(Arc::clone(&claims));
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(summary.created, 5, "{summary:?}");
+
+    let rows = insights(&pool, project_id).await?;
+    let of = |fingerprint: String| {
+        rows.iter()
+            .find(|row| row.try_get::<String, _>("fingerprint").ok() == Some(fingerprint.clone()))
+            .ok_or(format!("no {fingerprint} filed"))
+    };
+    let window_start = hour_start.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+
+    let attribute = of(format!(
+        "metric-high-cardinality:{checkout}:attribute:http.client.duration"
+    ))?;
+    assert_eq!(
+        attribute.try_get::<String, _>("insightType")?,
+        "MetricHighCardinality"
+    );
+    assert_eq!(
+        attribute.try_get::<String, _>("title")?,
+        "http.client.duration in checkout records 1,200 different user.id values an hour"
+    );
+    assert_eq!(attribute.try_get::<String, _>("severity")?, "Medium");
+    assert_eq!(attribute.try_get::<String, _>("status")?, "ActionRequired");
+    assert_eq!(
+        attribute.try_get::<Option<Uuid>, _>("telemetryServiceId")?,
+        Some(checkout)
+    );
+    let evidence: Value = attribute.try_get("evidence")?;
+    assert_eq!(evidence["metric"]["windowStartTime"], json!(window_start));
+    assert_eq!(evidence["metric"]["dataPointCount"], 1200);
+    assert_eq!(evidence["metric"]["attributeKey"], "user.id");
+    assert_eq!(evidence["metric"]["attributeValueCount"], 1200);
+    assert_eq!(evidence["metric"]["valueShape"], "Number");
+    assert_eq!(evidence["metric"]["unit"], "ms");
+    // The attribute's values are never kept: only what they look like.
+    assert!(!evidence.to_string().contains("100000"), "{evidence}");
+    let detail: String = attribute.try_get("detailMarkdown")?;
+    assert!(
+        detail.starts_with("**High-cardinality metric in checkout**"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("- Attribute: `user.id`, 1,200 different values"),
+        "{detail}"
+    );
+
+    let histogram = of(format!(
+        "metric-histogram-buckets:{checkout}:orders.placed"
+    ))?;
+    assert_eq!(
+        histogram.try_get::<String, _>("title")?,
+        "orders.placed in checkout puts 95% of its values in its smallest bucket"
+    );
+    assert_eq!(histogram.try_get::<String, _>("severity")?, "Medium");
+    let evidence: Value = histogram.try_get("evidence")?;
+    assert_eq!(evidence["metric"]["bucketProblem"], "BelowSmallestBucket");
+    assert_eq!(evidence["metric"]["bucketShare"], 95);
+    assert_eq!(evidence["metric"]["valueCount"], 1000);
+    assert_eq!(evidence["metric"]["boundCount"], 15);
+    assert_eq!(evidence["metric"]["smallestBound"], 5);
+    assert_eq!(evidence["metric"]["largestBound"], 10000);
+    assert_eq!(evidence["metric"]["hasDefaultBounds"], true);
+    assert_eq!(evidence["metric"]["minValue"], 0.002);
+    assert_eq!(evidence["metric"]["maxValue"], 8);
+    let detail: String = histogram.try_get("detailMarkdown")?;
+    assert!(
+        detail.contains("- Buckets: 15 bounds, from 5 to 10,000 - the OpenTelemetry SDKs' default ones, made for milliseconds"),
+        "{detail}"
+    );
+
+    let names = of(format!(
+        "metric-high-cardinality:{payments}:name:job.{{id}}.duration"
+    ))?;
+    assert_eq!(
+        names.try_get::<String, _>("title")?,
+        "payments sends 60 metrics named like job.{id}.duration"
+    );
+    let evidence: Value = names.try_get("evidence")?;
+    assert_eq!(evidence["metric"]["shape"], "Name");
+    assert_eq!(evidence["metric"]["nameCount"], 60);
+    assert_eq!(evidence["metric"]["dataPointCount"], 60);
+
+    let missing = of(format!("metric-missing-metrics:{edge}"))?;
+    assert_eq!(
+        missing.try_get::<String, _>("title")?,
+        "edge sends traces but no metrics"
+    );
+    assert_eq!(missing.try_get::<String, _>("severity")?, "Low");
+    let evidence: Value = missing.try_get("evidence")?;
+    assert_eq!(evidence["metric"]["spanCount"], 1200);
+    assert_eq!(evidence["metric"]["failedSpanCount"], 0);
+    assert_eq!(
+        evidence["metric"]["topOperations"],
+        json!([{ "name": "GET /", "spanCount": 1200 }])
+    );
+    assert_eq!(evidence["metric"]["sdkLanguage"], "go");
+    let detail: String = missing.try_get("detailMarkdown")?;
+    assert!(detail.contains("- Telemetry SDK: Go"), "{detail}");
+
+    let request = of(format!("metric-missing-request-metrics:{payments}"))?;
+    assert_eq!(
+        request.try_get::<String, _>("title")?,
+        "payments sends no metrics for the HTTP requests it handles"
+    );
+    let evidence: Value = request.try_get("evidence")?;
+    assert_eq!(evidence["metric"]["servedProtocols"], json!(["Http"]));
+    assert_eq!(
+        evidence["metric"]["sentMetricNames"],
+        json!(["job.{id}.duration"])
+    );
+    assert_eq!(evidence["metric"]["sentMetricCount"], 60);
+    assert_eq!(
+        evidence["metric"]["topOperations"],
+        json!([{ "name": "POST /charge", "spanCount": 1100 }])
+    );
+
+    // Nothing of the host's, of legacy's stopped metrics, or of orders' stopped request metrics.
+    assert_eq!(rows.len(), 5);
+    assert!(rows.iter().all(|row| {
+        row.try_get::<String, _>("fingerprint").is_ok_and(|fingerprint| {
+            !fingerprint.contains("host-1")
+                && !fingerprint.contains(&legacy.to_string())
+                && !fingerprint.contains(&orders.to_string())
+        })
+    }));
+
+    // The hour's look is claimed: a second scan in the hour reads no metric again.
+    let again = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(again.created + again.refreshed, 0, "{again:?}");
+    Ok(())
+}
