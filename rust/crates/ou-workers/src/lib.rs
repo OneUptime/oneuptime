@@ -25,6 +25,7 @@ pub mod owner_words;
 mod pg_queue;
 pub mod probe_behind;
 pub mod process_registry;
+pub mod network_settings;
 pub mod queue_inspector;
 pub mod queues;
 pub mod rotation;

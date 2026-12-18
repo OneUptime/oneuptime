@@ -250,6 +250,73 @@ impl ServerTelephonySettings {
         self
     }
 
+    /// The provider SMS (`false`) or calls (`true`) go out through: its own,
+    /// else the shared one, else Twilio (`CallAndSmsProviders`).
+    fn provider_of(&self, is_call: bool) -> &str {
+        let own = if is_call {
+            self.call_provider.as_deref()
+        } else {
+            self.sms_provider.as_deref()
+        };
+        non_empty(own)
+            .or(non_empty(self.call_and_sms_provider.as_deref()))
+            .unwrap_or("Twilio")
+    }
+
+    /// The gateway's URL, when SMS or calls go out through it
+    /// (`CallAndSmsProviders.getGateway`).
+    pub fn gateway_in_use(&self) -> Option<&str> {
+        let is_gateway = |provider: &str| {
+            provider.eq_ignore_ascii_case("Custom Gateway") || provider.eq_ignore_ascii_case("Gateway")
+        };
+        (is_gateway(self.provider_of(false)) || is_gateway(self.provider_of(true)))
+            .then(|| non_empty(self.gateway_url.as_deref()))
+            .flatten()
+    }
+
+    /// Whether SMS or calls go out through the server's Twilio account, set up
+    /// (`ServerChannelSetup.getTwilioSetUpProblem` for either is none).
+    pub fn is_twilio_set_up(&self) -> bool {
+        let (sms, call) = self.set_up_problems();
+        (self.provider_of(false).eq_ignore_ascii_case("Twilio") && sms.is_none())
+            || (self.provider_of(true).eq_ignore_ascii_case("Twilio") && call.is_none())
+    }
+
+    /// The server's settings as `GlobalConfig` and the environment hold them.
+    pub async fn read(pool: &PgPool, env: &EnvSource) -> Result<Self, sqlx::Error> {
+        let row = sqlx::query(
+            r#"SELECT "twilioAccountSID", "twilioAuthToken", "twilioPrimaryPhoneNumber",
+                      "twilioSecondaryPhoneNumbers", "twilioSmsPhoneNumbers", "twilioUsedFor",
+                      "callAndSmsProvider", "callAndSmsGatewayUrl",
+                      "smsProvider", "callProvider", "smsProviderConfig", "callProviderConfig"
+               FROM "GlobalConfig"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(Uuid::nil())
+        .fetch_optional(pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(Self::default().with_environment(env));
+        };
+        let sms_provider_config: Option<Value> = row.try_get("smsProviderConfig")?;
+        let call_provider_config: Option<Value> = row.try_get("callProviderConfig")?;
+        Ok(Self {
+            call_and_sms_provider: row.try_get("callAndSmsProvider")?,
+            gateway_url: row.try_get("callAndSmsGatewayUrl")?,
+            sms_provider: row.try_get("smsProvider")?,
+            call_provider: row.try_get("callProvider")?,
+            has_sms_provider_config: has_anything(sms_provider_config.as_ref()),
+            has_call_provider_config: has_anything(call_provider_config.as_ref()),
+            twilio_account_sid: row.try_get("twilioAccountSID")?,
+            twilio_auth_token: row.try_get("twilioAuthToken")?,
+            twilio_primary_phone_number: row.try_get("twilioPrimaryPhoneNumber")?,
+            twilio_secondary_phone_numbers: row.try_get("twilioSecondaryPhoneNumbers")?,
+            twilio_sms_phone_numbers: row.try_get("twilioSmsPhoneNumbers")?,
+            twilio_used_for: row.try_get("twilioUsedFor")?,
+        }
+        .with_environment(env))
+    }
+
     /// What is missing for SMS and for calls (`ServerChannelSetup.readSetUpProblem`).
     pub fn set_up_problems(&self) -> (Option<&'static str>, Option<&'static str>) {
         let has_credentials = non_empty(self.twilio_account_sid.as_deref()).is_some()
@@ -513,6 +580,26 @@ type ExtendedSettingsRow = (
 /// Where the server's WhatsApp and Telegram stand now, from `GlobalConfig`
 /// (`ServerSendingStatus.getExtendedChannelStatuses`). With no `GlobalConfig`
 /// row, neither is set up.
+/// The settings WhatsApp and Telegram need, as `GlobalConfig` holds them.
+pub async fn read_extended_settings(pool: &PgPool) -> Result<ServerExtendedSettings, sqlx::Error> {
+    let row: Option<ExtendedSettingsRow> = sqlx::query_as(
+        r#"SELECT "metaWhatsAppAccessToken", "metaWhatsAppPhoneNumberId",
+                      "telegramBotToken", "serverSendingHealth"
+               FROM "GlobalConfig"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(Uuid::nil())
+    .fetch_optional(pool)
+    .await?;
+    let (whatsapp_access_token, whatsapp_phone_number_id, telegram_bot_token, _) =
+        row.unwrap_or_default();
+    Ok(ServerExtendedSettings {
+        whatsapp_access_token,
+        whatsapp_phone_number_id,
+        telegram_bot_token,
+    })
+}
+
 pub async fn read_extended_channel_states(
     pool: &PgPool,
 ) -> Result<Vec<ServerExtendedChannelState>, sqlx::Error> {
