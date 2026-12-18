@@ -1348,7 +1348,9 @@ fn teams_press_of(activity: &Value) -> Option<&Map<String, Value>> {
     [
         Some(value),
         value.get("data").and_then(Value::as_object),
-        value.pointer("/action/data").and_then(Value::as_object),
+        activity
+            .pointer("/value/action/data")
+            .and_then(Value::as_object),
     ]
     .into_iter()
     .flatten()
