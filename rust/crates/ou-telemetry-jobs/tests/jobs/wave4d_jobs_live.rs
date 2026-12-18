@@ -16,9 +16,9 @@ use ou_telemetry_jobs::entity_jobs::{
     PRUNE_STALE_ENTITIES_JOB, SYNC_INVENTORY_ENTITIES_JOB,
 };
 use ou_telemetry_jobs::liveness_sweeps::{
-    classify_database_image, compute_receiving_silence_cutoff, CLOUD_CLEANUP_JOB,
-    DATABASE_SERVER_CLEANUP_JOB, DISCOVER_CONTAINER_DATABASES_JOB, MESSAGE_QUEUE_CLEANUP_JOB,
-    RUM_CLEANUP_JOB, STATUS_CONNECTED, STATUS_DISCONNECTED,
+    classify_database_image, compute_receiving_silence_cutoff, prune_unseen_apps,
+    CLOUD_CLEANUP_JOB, DATABASE_SERVER_CLEANUP_JOB, DISCOVER_CONTAINER_DATABASES_JOB,
+    MESSAGE_QUEUE_CLEANUP_JOB, RUM_CLEANUP_JOB, STATUS_CONNECTED, STATUS_DISCONNECTED,
 };
 use ou_telemetry_jobs::register_executors;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
@@ -71,6 +71,125 @@ fn entity_key_sha256_and_database_image_classifier_match_node() -> TestResult {
         None
     );
     assert_eq!(classify_database_image("nginx:1.25"), None);
+    Ok(())
+}
+
+/// What a person did to a quiet cloud resource stands: one they restored stays restored until it
+/// reports, and one they archived is not brought back when it does. Once a restored one reports,
+/// the sweep may archive it again.
+async fn a_person_s_restore_and_archive_stand(
+    pool: &PgPool,
+    reg: &DomainExecutorRegistry,
+    pid: Uuid,
+) -> TestResult {
+    let now = Utc::now();
+    let insert = |name: &'static str, seen: i64, is_archived: bool, auto_archived: Option<i64>| async move {
+        sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO "CloudResource" (
+                   "version", "projectId", "name", "slug", "resourceIdentifier", "cloudResourceKind",
+                   "otelCollectorStatus", "lastSeenAt", "isArchived", "autoArchivedAt"
+               ) VALUES (1, $1, $2, $2, $2, 'resource', $3, $4, $5, $6) RETURNING "_id""#,
+        )
+        .bind(pid)
+        .bind(name)
+        .bind(STATUS_DISCONNECTED)
+        .bind(now - Duration::days(seen))
+        .bind(is_archived)
+        .bind(auto_archived.map(|days| now - Duration::days(days)))
+        .fetch_one(pool)
+        .await
+    };
+    // Archived by the sweep three days ago, restored by a person since, and silent still.
+    let restored = insert("restored", 10, false, Some(3)).await?;
+    // The same, but it reported yesterday.
+    let reported = insert("reported", 1, false, Some(3)).await?;
+    // Archived by a person: nothing says the sweep did.
+    let archived = insert("archived", 0, true, None).await?;
+    run_registered(reg, CLOUD_CLEANUP_JOB).await?;
+    let state = |id: Uuid| async move {
+        sqlx::query_as::<_, (bool, bool)>(
+            r#"SELECT "isArchived", "autoArchivedAt" IS NOT NULL FROM "CloudResource" WHERE "_id" = $1"#,
+        )
+        .bind(id)
+        .fetch_one(pool)
+        .await
+    };
+    assert_eq!(state(restored).await?, (false, true));
+    assert_eq!(state(reported).await?, (false, false));
+    assert_eq!(state(archived).await?, (true, false));
+    Ok(())
+}
+
+/// An app and a revision that sent nothing for a month before their environment's last telemetry
+/// go; the revision an app runs stays, and so does everything of an environment that went silent
+/// as a whole.
+async fn apps_that_sent_nothing_for_a_month_go(pool: &PgPool, pid: Uuid) -> TestResult {
+    let now = Utc::now();
+    let mut left = Vec::new();
+    // One environment reports now; the other went silent with everything in it 40 days ago.
+    for (environment, silent_for) in [("live", 0), ("gone-quiet", 40)] {
+        let environment_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "CloudResource" (
+                   "version", "projectId", "name", "slug", "resourceIdentifier", "cloudResourceKind", "lastSeenAt"
+               ) VALUES (1, $1, $2, $2, $2, 'environment', $3) RETURNING "_id""#,
+        )
+        .bind(pid)
+        .bind(environment)
+        .bind(now - Duration::days(silent_for))
+        .fetch_one(pool)
+        .await?;
+        for (app, seen) in [("web", 0), ("retired", 35)] {
+            let app_id: Uuid = sqlx::query_scalar(
+                r#"INSERT INTO "CloudApp" (
+                       "version", "projectId", "cloudResourceId", "name", "appKey", "currentRevision", "lastSeenAt"
+                   ) VALUES (1, $1, $2, $3, $3, 'r1', $4) RETURNING "_id""#,
+            )
+            .bind(pid)
+            .bind(environment_id)
+            .bind(app)
+            .bind(now - Duration::days(silent_for.max(seen)))
+            .fetch_one(pool)
+            .await?;
+            // Nothing redeployed for long: the running revision was last reported a while ago.
+            for revision in ["r0", "r1"] {
+                sqlx::query(
+                    r#"INSERT INTO "CloudAppRevision" (
+                           "version", "projectId", "cloudResourceId", "cloudAppId", "revision", "firstSeenAt", "lastSeenAt"
+                       ) VALUES (1, $1, $2, $3, $4, $5, $5)"#,
+                )
+                .bind(pid)
+                .bind(environment_id)
+                .bind(app_id)
+                .bind(revision)
+                .bind(now - Duration::days(45))
+                .execute(pool)
+                .await?;
+            }
+            left.push(app_id);
+        }
+    }
+    prune_unseen_apps(&deps(pool), &JobDeadline::none()).await?;
+    let mut kept: Vec<String> = sqlx::query_scalar(
+        r#"SELECT env."name" || '/' || app."name" || '/' || revision."revision"
+           FROM "CloudAppRevision" revision
+           INNER JOIN "CloudApp" app ON app."_id" = revision."cloudAppId"
+           INNER JOIN "CloudResource" env ON env."_id" = app."cloudResourceId"
+           WHERE app."_id" = ANY($1)"#,
+    )
+    .bind(&left)
+    .fetch_all(pool)
+    .await?;
+    kept.sort();
+    assert_eq!(
+        kept,
+        [
+            "gone-quiet/retired/r0",
+            "gone-quiet/retired/r1",
+            "gone-quiet/web/r0",
+            "gone-quiet/web/r1",
+            "live/web/r1",
+        ]
+    );
     Ok(())
 }
 
@@ -369,6 +488,8 @@ async fn live_liveness_sweeps_container_db_discovery_and_receiving_coverage() ->
         restored_row.try_get::<Option<String>, _>("otelCollectorStatus")?,
         Some(STATUS_CONNECTED.to_string())
     );
+    a_person_s_restore_and_archive_stand(&pool, &reg, pid).await?;
+    apps_that_sent_nothing_for_a_month_go(&pool, pid).await?;
 
     // 4. MessageQueue:CleanupStaleResources: auto-archives `'traces'` unseen > 7d, preserves `'manual'`!
     let mq_trace_id = Uuid::new_v4();

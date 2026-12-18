@@ -1064,11 +1064,30 @@ pub struct AuditEvent {
     pub workflow_name: Option<String>,
 }
 
+/// One person's saved sign-in settings cleared, as the audit log records it
+/// (`SignInSettingsClearedAuditEvent`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SignInSettingsClearedAudit {
+    /// Whose settings were cleared.
+    pub user_id: Uuid,
+    /// Who cleared them: a master admin, or an owner of every project of theirs.
+    pub cleared_by_user_id: Uuid,
+    /// What was removed, as an entry's `changes`: each with its `field`, `oldValue` and
+    /// `newValue`, never a secret.
+    pub changes: Vec<Value>,
+}
+
 /// Async audit log emitter trait.
 #[async_trait]
 pub trait AuditEmitter: Send + Sync {
     /// Records an audit event.
     async fn emit_audit(&self, event: AuditEvent);
+
+    /// Records each of these people's sign-in settings cleared in every project they are a
+    /// member of, as an Update of them by whoever cleared it
+    /// (`AuditLogService.recordSignInSettingsCleared`). Nowhere, unless an edition with an audit
+    /// log says where.
+    async fn record_sign_in_settings_cleared(&self, _events: &[SignInSettingsClearedAudit]) {}
 }
 
 /// In-memory audit emitter useful for unit/integration tests.
@@ -5060,7 +5079,18 @@ impl PgService {
             DatabaseRequestType::Read,
             None,
         )?;
-        let branches = narrowed(rbac_res.branches, &count_by.narrowed_by);
+        // A column grouped by that the caller reads on fewer of the records than the count
+        // reaches counts only the records it is read on: its groups say what it holds (Node's
+        // `aggregateBy`, narrowed by the columns it reads).
+        let held = RbacEngine::held_permissions_for(props, props.normalized_tenant_id().as_deref());
+        let mut narrowed_by = count_by.narrowed_by.clone();
+        narrowed_by.extend(crate::kept_columns::query_narrowing(
+            table,
+            &pseudo_select,
+            props,
+            &held,
+        ));
+        let branches = narrowed(rbac_res.branches, &narrowed_by);
         let compiled = compile_count_by_group(table, &branches, group_by, props, include_deleted)?;
         let use_replica = self.should_use_replica(props, table.table_name, true).await;
         self.executor
