@@ -8,6 +8,7 @@ use crate::ingest_refusals::{
     TelemetryIngestRefusalReason, UnknownIngestionKeyRefusal,
 };
 use crate::key_rate_limit::check_key_rate;
+use crate::key_refusals::RefusedKey;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
@@ -764,12 +765,20 @@ pub trait KeyLookup: Send + Sync {
     /// Records that a request with the key `ingestion_key_id` was taken
     /// (Node's `TelemetryIngestionKeyLastUsed.stamp`); nothing by default.
     async fn mark_used(&self, _ingestion_key_id: &str) {}
+
+    /// The project and id of the key `token` is, after a lookup that refused it for its
+    /// project's billing (Node noted the key on the exception it threw): `None` when that is not
+    /// known, and then the refusal is counted against no key.
+    fn refused_key_of(&self, _token: &str) -> Option<(String, String)> {
+        None
+    }
 }
 
 /// Simple in-memory `KeyLookup` implementation for tests and local wiring.
 #[derive(Debug, Default)]
 pub struct InMemoryKeyStore {
     entries: Mutex<HashMap<String, KeyLookupOutcome>>,
+    refused_keys: Mutex<HashMap<String, (String, String)>>,
 }
 
 impl InMemoryKeyStore {
@@ -789,6 +798,21 @@ impl InMemoryKeyStore {
     pub fn insert_outcome(&self, token: impl Into<String>, outcome: KeyLookupOutcome) {
         self.entries.lock().insert(token.into(), outcome);
     }
+
+    /// Registers a billing refusal of `token`, the key of `ingestion_key_id` in `project_id`.
+    pub fn insert_refused_key(
+        &self,
+        token: impl Into<String>,
+        outcome: KeyLookupOutcome,
+        project_id: impl Into<String>,
+        ingestion_key_id: impl Into<String>,
+    ) {
+        let token = token.into();
+        self.refused_keys
+            .lock()
+            .insert(token.clone(), (project_id.into(), ingestion_key_id.into()));
+        self.insert_outcome(token, outcome);
+    }
 }
 
 #[async_trait]
@@ -799,6 +823,10 @@ impl KeyLookup for InMemoryKeyStore {
             .get(token)
             .cloned()
             .unwrap_or(KeyLookupOutcome::NotFound)
+    }
+
+    fn refused_key_of(&self, token: &str) -> Option<(String, String)> {
+        self.refused_keys.lock().get(token).cloned()
     }
 }
 
@@ -1637,12 +1665,6 @@ pub async fn authorize_before_body(
     shedder: &dyn QueueShedder,
     now: DateTime<Utc>,
 ) -> Result<AuthorizedIngest, AuthRefusal> {
-    // The refusal of a key it knows, counted under its reason.
-    let refused = |reason: TelemetryIngestRefusalReason, refusal: AuthRefusal| {
-        count_key_refusal(surface, reason);
-        refusal
-    };
-
     // Step 1: Missing token -> 401
     let Some(token) = extract_ingestion_token(headers) else {
         count_unknown_key_refusal(surface, UnknownIngestionKeyRefusal::Missing);
@@ -1655,23 +1677,41 @@ pub async fn authorize_before_body(
     // Steps 2 & 3: Resolve key (unknown/revoked -> 401; what the lookup
     // throws: billing -> 402, blocked -> 403, a failure -> 500)
     let looked_up = key_lookup.lookup(&token).await;
-    match &looked_up {
+    let billing = match &looked_up {
         KeyLookupOutcome::NotFound => {
             count_unknown_key_refusal(surface, UnknownIngestionKeyRefusal::Unknown);
+            None
         }
-        KeyLookupOutcome::PaymentRequired(_) => {
-            count_key_refusal(surface, TelemetryIngestRefusalReason::PaymentRequired);
-        }
-        KeyLookupOutcome::ProjectBlocked(_) => {
-            count_key_refusal(surface, TelemetryIngestRefusalReason::ProjectBlocked);
-        }
-        KeyLookupOutcome::Found(_) | KeyLookupOutcome::Unavailable(_) => {}
+        KeyLookupOutcome::PaymentRequired(_) => Some(TelemetryIngestRefusalReason::PaymentRequired),
+        KeyLookupOutcome::ProjectBlocked(_) => Some(TelemetryIngestRefusalReason::ProjectBlocked),
+        KeyLookupOutcome::Found(_) | KeyLookupOutcome::Unavailable(_) => None,
+    };
+    if let Some(reason) = billing {
+        // Counted against the key the lookup refused, when it says which.
+        let refused_key = key_lookup.refused_key_of(&token);
+        let key = refused_key
+            .as_ref()
+            .map(|(project_id, ingestion_key_id)| RefusedKey {
+                project_id,
+                ingestion_key_id,
+            });
+        count_key_refusal(key, surface, reason);
     }
     let policy = AuthRefusal::of_lookup(looked_up).map_err(|refusal| {
         refusal.unwrap_or_else(|| {
             AuthRefusal::simple(StatusCode::UNAUTHORIZED, INVALID_INGESTION_TOKEN_MESSAGE)
         })
     })?;
+
+    // The refusal of the key, counted under its reason, and against it.
+    let key = RefusedKey {
+        project_id: &policy.project_id,
+        ingestion_key_id: &policy.ingestion_key_id,
+    };
+    let refused = |reason: TelemetryIngestRefusalReason, refusal: AuthRefusal| {
+        count_key_refusal(Some(key), surface, reason);
+        refusal
+    };
 
     // Step 4: Disabled key -> 422
     if !policy.is_enabled {
@@ -1774,7 +1814,7 @@ pub async fn authorize_before_body(
     // surface.
     if let Some(signal) = surface.budget_signal() {
         if let Some(shed_refusal) = shedder.check_shed(&policy.project_id, signal) {
-            count_budget_refusal(surface, signal, &shed_refusal);
+            count_budget_refusal(Some(key), surface, signal, &shed_refusal);
             return Err(AuthRefusal::from_budget(shed_refusal));
         }
     }
@@ -1805,7 +1845,15 @@ pub async fn authorize_budget_after_body(
         )
         .await
         .map_err(|refusal| {
-            count_budget_refusal(surface, signal, &refusal);
+            count_budget_refusal(
+                Some(RefusedKey {
+                    project_id: &authorized.policy.project_id,
+                    ingestion_key_id: &authorized.policy.ingestion_key_id,
+                }),
+                surface,
+                signal,
+                &refusal,
+            );
             AuthRefusal::from_budget(refusal)
         })?;
     Ok(BatchCount {

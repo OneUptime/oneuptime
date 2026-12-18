@@ -3,7 +3,7 @@
 //! checks them (`SecurityEventDestinationService.validateSettings`): the catalog's shape, then the
 //! SIEM's own rules.
 
-use super::siems::{validate_settings, DestinationSettings, Siem, UNKNOWN_PROVIDER_MESSAGE};
+use super::siems::{validate_siem_rules, DestinationSettings, Siem, UNKNOWN_PROVIDER_MESSAGE};
 use ou_security_connectors::catalog::{ConnectorField, FieldKind, GOOGLE_SECOPS_REGIONS};
 use ou_security_connectors::settings::{merge_secret_values, validate_fields};
 use serde_json::{Map, Value};
@@ -186,7 +186,7 @@ pub fn validate_settings_of(
         secrets,
     };
     if require_required_secrets {
-        validate_settings(&settings)?;
+        validate_siem_rules(&settings)?;
     }
     Ok(settings)
 }
