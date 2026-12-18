@@ -80,7 +80,7 @@ pub async fn check_server_sending_credentials(
     let targets = CredentialsCheckTargets::default();
     let mail = deps.effective_mail_service();
     let checked =
-        check_due_server_credentials(&deps.pool, &deps.env, &targets, Some(&mail), Utc::now())
+        check_due_server_credentials(&deps.pool, &deps.env, &targets, Some(&*mail), Utc::now())
             .await
             .map_err(failed)?;
     Ok(checked.len() as u64)
