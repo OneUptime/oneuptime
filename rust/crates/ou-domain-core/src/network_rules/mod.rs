@@ -12,6 +12,7 @@ pub mod cidr;
 pub mod naming;
 pub mod scan_targets;
 
+use crate::monitors_parity::assert_device_template_steps;
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_db_pg::relation_id;
@@ -1072,6 +1073,7 @@ async fn check_monitor_template_for_devices(
         ("_id".to_string(), Value::Bool(true)),
         ("projectId".to_string(), Value::Bool(true)),
         ("monitorType".to_string(), Value::Bool(true)),
+        ("monitorSteps".to_string(), Value::Bool(true)),
     ]);
     let query = json!({ "_id": template, "projectId": project });
     let found = ctx
@@ -1091,15 +1093,13 @@ async fn check_monitor_template_for_devices(
         // A template that is not the project's is refused by the check every write gets.
         return Ok(());
     };
-    let is_device_type = template_row
+    let monitor_type = template_row
         .get("monitorType")
         .and_then(Value::as_str)
-        .is_some_and(|kind| DEVICE_MONITOR_TEMPLATE_TYPES.contains(&kind));
-    if !is_device_type {
-        return Err(DbError::BadData(
-            DEVICE_MONITOR_TEMPLATE_TYPE_REFUSAL.to_string(),
-        ));
-    }
+        .filter(|kind| DEVICE_MONITOR_TEMPLATE_TYPES.contains(kind))
+        .ok_or_else(|| DbError::BadData(DEVICE_MONITOR_TEMPLATE_TYPE_REFUSAL.to_string()))?;
+    assert_device_template_steps(monitor_type, template_row.get("monitorSteps"))
+        .map_err(|refusal| DbError::BadData(refusal.to_string()))?;
     let policies = find_table("NetworkAlertPolicy").ok_or_else(|| {
         DbError::Database("NetworkAlertPolicy table metadata missing.".to_string())
     })?;

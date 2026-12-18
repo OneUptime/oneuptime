@@ -1,0 +1,522 @@
+//! Whether a stored event may match a rule (`RealTimeEventScreen.ts`), read from its row before
+//! it is queued for the rules that run as events arrive: `Yes` and `No` are what ClickHouse
+//! answers, and `Maybe` whatever this reading cannot be sure of - a regular expression, a
+//! watchlist, text ClickHouse folds its own way - so an event is never left out for a doubt.
+
+use super::fields::{resolve_field, SigmaField};
+use super::rule::matching_selections;
+use super::watchlists::WATCHLIST_MODIFIER;
+use super::{
+    SigmaConditionNode, SigmaFieldRequirement, SigmaQuantifier, SigmaRule, SigmaSelection,
+    SigmaValue,
+};
+use crate::log_parsers::js::{js_len, js_number_to_string};
+use crate::log_parsers::NetworkAddressBlock;
+use serde_json::Value;
+
+/// The longest text that is read; longer may match.
+const TEXT_LIMIT: usize = 65_536;
+
+/// Whether an event matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenVerdict {
+    /// It does.
+    Yes,
+    /// It does not.
+    No,
+    /// Only ClickHouse can say.
+    Maybe,
+}
+
+use ScreenVerdict::{Maybe, No, Yes};
+
+impl ScreenVerdict {
+    fn of(holds: bool) -> Self {
+        if holds {
+            Yes
+        } else {
+            No
+        }
+    }
+
+    fn not(self) -> Self {
+        match self {
+            Yes => No,
+            No => Yes,
+            Maybe => Maybe,
+        }
+    }
+
+    /// Every one of them.
+    fn all(verdicts: &[Self]) -> Self {
+        if verdicts.contains(&No) {
+            No
+        } else if verdicts.contains(&Maybe) {
+            Maybe
+        } else {
+            Yes
+        }
+    }
+
+    /// Any of them.
+    fn any(verdicts: &[Self]) -> Self {
+        if verdicts.contains(&Yes) {
+            Yes
+        } else if verdicts.contains(&Maybe) {
+            Maybe
+        } else {
+            No
+        }
+    }
+}
+
+/// What an event holds in a field.
+enum Held<'a> {
+    Text(&'a str),
+    Number(f64),
+    List(Vec<&'a str>),
+    /// An attribute, when the event has it.
+    Attribute(Option<&'a Value>),
+}
+
+impl<'a> Held<'a> {
+    fn of(row: &'a Value, field: &str) -> Self {
+        match resolve_field(field) {
+            SigmaField::Text(column) => {
+                Self::Text(row.get(column).and_then(Value::as_str).unwrap_or(""))
+            }
+            SigmaField::Number(column) => {
+                Self::Number(row.get(column).and_then(Value::as_f64).unwrap_or(0.0))
+            }
+            SigmaField::Array(column) => Self::List(
+                row.get(column)
+                    .and_then(Value::as_array)
+                    .map(|items| items.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default(),
+            ),
+            SigmaField::Attribute(key) => {
+                Self::Attribute(row.get("attributes").and_then(|map| map.get(&key)))
+            }
+        }
+    }
+
+    /// As text, when that is sure.
+    fn text(&self) -> Option<String> {
+        match self {
+            Self::Text(text) => Some((*text).to_owned()),
+            Self::Number(number) => Some(js_number_to_string(*number)),
+            Self::Attribute(None) => Some(String::new()),
+            Self::Attribute(Some(Value::String(text))) => Some(text.clone()),
+            Self::Attribute(Some(_)) | Self::List(_) => None,
+        }
+    }
+}
+
+/// A part of a pattern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Piece {
+    Character(char),
+    One,
+    Any,
+}
+
+fn pieces_of(pattern: &str) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    let mut characters = pattern.chars();
+    while let Some(character) = characters.next() {
+        pieces.push(match character {
+            '\\' => Piece::Character(characters.next().unwrap_or('\\')),
+            '*' => Piece::Any,
+            '?' => Piece::One,
+            character => Piece::Character(character),
+        });
+    }
+    pieces
+}
+
+/// Whether a text is a pattern, in time no worse than the two multiplied.
+fn matches_pieces(text: &[char], pattern: &[Piece]) -> bool {
+    let (mut at, mut piece) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while at < text.len() {
+        match pattern.get(piece) {
+            Some(Piece::Any) => {
+                star = Some((piece, at));
+                piece += 1;
+            }
+            Some(Piece::One) => (at, piece) = (at + 1, piece + 1),
+            Some(Piece::Character(wanted)) if *wanted == text[at] => {
+                (at, piece) = (at + 1, piece + 1);
+            }
+            _ => match star {
+                Some((starred, from)) => {
+                    star = Some((starred, from + 1));
+                    (at, piece) = (from + 1, starred + 1);
+                }
+                None => return false,
+            },
+        }
+    }
+    pattern[piece..].iter().all(|piece| *piece == Piece::Any)
+}
+
+fn is_plain_ascii(text: &str) -> bool {
+    text.bytes()
+        .all(|byte| matches!(byte, b' '..=b'~' | b'\t' | b'\r' | b'\n'))
+}
+
+fn screen_text(
+    actual: Option<&str>,
+    value: &str,
+    requirement: &SigmaFieldRequirement,
+) -> ScreenVerdict {
+    let Some(actual) = actual.filter(|text| js_len(text) <= TEXT_LIMIT) else {
+        return Maybe;
+    };
+    let is_cased = requirement.has("cased");
+    // ClickHouse folds other letters its own way.
+    if !is_cased && !(is_plain_ascii(actual) && is_plain_ascii(value)) {
+        return Maybe;
+    }
+    let fold = |text: &str| {
+        if is_cased {
+            text.to_owned()
+        } else {
+            text.to_ascii_lowercase()
+        }
+    };
+    let mut wanted = pieces_of(&fold(value));
+    if !is_plain_ascii(actual) && wanted.contains(&Piece::One) {
+        return Maybe;
+    }
+    let contains = requirement.has("contains");
+    if contains || (requirement.has("endswith") && !requirement.has("startswith")) {
+        wanted.insert(0, Piece::Any);
+    }
+    if contains || requirement.has("startswith") {
+        wanted.push(Piece::Any);
+    }
+    let text: Vec<char> = fold(actual).chars().collect();
+    ScreenVerdict::of(matches_pieces(&text, &wanted))
+}
+
+fn is_plain_number(text: &str) -> bool {
+    let digits = |part: &str| {
+        (1..=15).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    let unsigned = text.strip_prefix('-').unwrap_or(text);
+    match unsigned.split_once('.') {
+        Some((whole, fraction)) => digits(whole) && digits(fraction),
+        None => digits(unsigned),
+    }
+}
+
+fn is_ipv4(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('.').collect();
+    parts.len() == 4
+        && parts
+            .iter()
+            .all(|part| (1..=3).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn screen_comparison(held: &Held<'_>, operator: &str, value: &SigmaValue) -> ScreenVerdict {
+    let wanted = value.to_number();
+    if !wanted.is_finite() {
+        return Maybe;
+    }
+    let actual = match held {
+        Held::Number(number) => *number,
+        held => match held.text() {
+            None => return Maybe,
+            Some(text) if text.is_empty() => return No,
+            Some(text) if !is_plain_number(&text) => return Maybe,
+            Some(text) => match text.parse() {
+                Ok(number) => number,
+                Err(_) => return Maybe,
+            },
+        },
+    };
+    ScreenVerdict::of(match operator {
+        "gt" => actual > wanted,
+        "gte" => actual >= wanted,
+        "lt" => actual < wanted,
+        _ => actual <= wanted,
+    })
+}
+
+fn screen_value(
+    held: &Held<'_>,
+    requirement: &SigmaFieldRequirement,
+    value: &SigmaValue,
+) -> ScreenVerdict {
+    if *value == SigmaValue::Null {
+        return match held {
+            Held::Attribute(value) => ScreenVerdict::of(value.is_none()),
+            Held::Number(number) => ScreenVerdict::of(*number == 0.0),
+            Held::Text(text) => ScreenVerdict::of(text.is_empty()),
+            Held::List(_) => Maybe,
+        };
+    }
+    let written = value.to_text();
+    if requirement.has("exists") {
+        let wants_it =
+            matches!(value, SigmaValue::Bool(_) | SigmaValue::Text(_)) && written == "true";
+        return match held {
+            Held::Attribute(value) => ScreenVerdict::of(value.is_some() == wants_it),
+            held => held.text().map_or(Maybe, |text| {
+                ScreenVerdict::of(!text.is_empty() == wants_it)
+            }),
+        };
+    }
+    if requirement.has("re") {
+        return Maybe;
+    }
+    if requirement.has("cidr") {
+        let range = written
+            .contains('/')
+            .then(|| NetworkAddressBlock::parse(&written))
+            .flatten();
+        return match (held.text(), range) {
+            (Some(text), Some(_)) if text.is_empty() => No,
+            (Some(text), Some(range)) if is_ipv4(&text) => ScreenVerdict::of(range.contains(&text)),
+            _ => Maybe,
+        };
+    }
+    if let Some(operator) = ["gt", "gte", "lt", "lte"]
+        .into_iter()
+        .find(|operator| requirement.has(operator))
+    {
+        return screen_comparison(held, operator, value);
+    }
+    let is_partial = ["contains", "startswith", "endswith"]
+        .iter()
+        .any(|modifier| requirement.has(modifier));
+    match (held, value) {
+        (Held::List(items), _) if requirement.has("contains") => {
+            let contains = SigmaFieldRequirement {
+                field: String::new(),
+                modifiers: vec!["contains".to_owned()],
+                values: Vec::new(),
+            };
+            let verdicts: Vec<ScreenVerdict> = items
+                .iter()
+                .map(|item| screen_text(Some(item), &written, &contains))
+                .collect();
+            ScreenVerdict::any(&verdicts)
+        }
+        (Held::List(items), _) => ScreenVerdict::of(items.contains(&written.as_str())),
+        (Held::Number(number), SigmaValue::Number(wanted)) if !is_partial => {
+            ScreenVerdict::of(number == wanted)
+        }
+        (held, _) => screen_text(held.text().as_deref(), &written, requirement),
+    }
+}
+
+fn screen_requirement(row: &Value, requirement: &SigmaFieldRequirement) -> ScreenVerdict {
+    if requirement.has(WATCHLIST_MODIFIER) {
+        return Maybe;
+    }
+    let held = Held::of(row, &requirement.field);
+    let is_windash = requirement.has("windash");
+    let mut verdicts = Vec::new();
+    for value in &requirement.values {
+        if !is_windash {
+            verdicts.push(screen_value(&held, requirement, value));
+            continue;
+        }
+        let text = value.to_text();
+        if text.contains('-') {
+            let slashed = SigmaValue::Text(text.replace('-', "/"));
+            verdicts.push(screen_value(&held, requirement, &slashed));
+        }
+        verdicts.push(screen_value(&held, requirement, &SigmaValue::Text(text)));
+    }
+    if requirement.has("all") {
+        ScreenVerdict::all(&verdicts)
+    } else {
+        ScreenVerdict::any(&verdicts)
+    }
+}
+
+fn screen_selection(row: &Value, selection: &SigmaSelection) -> ScreenVerdict {
+    let verdicts: Vec<ScreenVerdict> = if selection.keywords.is_empty() {
+        selection
+            .field_maps
+            .iter()
+            .map(|requirements| {
+                let verdicts: Vec<ScreenVerdict> = requirements
+                    .iter()
+                    .map(|requirement| screen_requirement(row, requirement))
+                    .collect();
+                ScreenVerdict::all(&verdicts)
+            })
+            .collect()
+    } else {
+        let message = row.get("message").and_then(Value::as_str).unwrap_or("");
+        let contains = SigmaFieldRequirement {
+            field: String::new(),
+            modifiers: vec!["contains".to_owned()],
+            values: Vec::new(),
+        };
+        selection
+            .keywords
+            .iter()
+            .map(|keyword| screen_text(Some(message), keyword, &contains))
+            .collect()
+    };
+    ScreenVerdict::any(&verdicts)
+}
+
+fn screen_node(row: &Value, rule: &SigmaRule, node: &SigmaConditionNode) -> ScreenVerdict {
+    let each = |children: &[SigmaConditionNode]| -> Vec<ScreenVerdict> {
+        children
+            .iter()
+            .map(|child| screen_node(row, rule, child))
+            .collect()
+    };
+    match node {
+        SigmaConditionNode::Selection(name) => rule
+            .selections
+            .iter()
+            .find(|selection| selection.name == *name)
+            .map_or(Maybe, |selection| screen_selection(row, selection)),
+        SigmaConditionNode::And(children) => ScreenVerdict::all(&each(children)),
+        SigmaConditionNode::Or(children) => ScreenVerdict::any(&each(children)),
+        SigmaConditionNode::Not(child) => screen_node(row, rule, child).not(),
+        SigmaConditionNode::Of {
+            quantifier,
+            pattern,
+        } => {
+            let verdicts: Vec<ScreenVerdict> = matching_selections(pattern, &rule.selections)
+                .into_iter()
+                .map(|selection| screen_selection(row, selection))
+                .collect();
+            if verdicts.is_empty() {
+                return Maybe;
+            }
+            match quantifier {
+                SigmaQuantifier::Any => ScreenVerdict::any(&verdicts),
+                SigmaQuantifier::All => ScreenVerdict::all(&verdicts),
+                SigmaQuantifier::Count(needed) => {
+                    let count = |verdict| verdicts.iter().filter(|v| **v == verdict).count() as f64;
+                    let sure = count(Yes);
+                    if sure >= *needed {
+                        Yes
+                    } else if sure + count(Maybe) < *needed {
+                        No
+                    } else {
+                        Maybe
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether a security event's row, as it is stored, matches a rule.
+pub fn screen_row(rule: &SigmaRule, row: &Value) -> ScreenVerdict {
+    screen_node(row, rule, &rule.condition)
+}
+
+/// Whether a rule uses a regular expression, which only runs on a schedule.
+pub fn uses_regular_expression(rule: &SigmaRule) -> bool {
+    rule.selections
+        .iter()
+        .flat_map(|selection| selection.field_maps.iter().flatten())
+        .any(|requirement| requirement.has("re"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sigma::parse_rule;
+    use serde_json::json;
+
+    fn verdict(detection: &str, row: &Value) -> Option<ScreenVerdict> {
+        let rule = parse_rule(&format!("detection:\n{detection}")).ok()?;
+        Some(screen_row(&rule, row))
+    }
+
+    fn field(line: &str, row: &Value) -> Option<ScreenVerdict> {
+        verdict(&format!("  s:\n    {line}\n  condition: s"), row)
+    }
+
+    #[test]
+    fn a_row_is_read_as_clickhouse_reads_it_or_left_to_it() {
+        let row = json!({
+            "message": "Failed password for Ana from 203.0.113.7",
+            "principalUser": "Ana", "principalIp": "203.0.113.7", "targetHost": "bücher",
+            "targetPort": 22, "observables": ["Ana", "203.0.113.7"],
+            "attributes": { "EventID": "4625", "odd": 7 },
+        });
+        for (line, wanted) in [
+            ("user: ana", Yes),
+            ("user|cased: ana", No),
+            ("user: 'a*'", Yes),
+            ("user: 'a?a'", Yes),
+            ("user: 'a?'", No),
+            ("user: null", No),
+            ("targetUser: null", Yes),
+            ("message|contains: 'failed PASSWORD'", Yes),
+            ("message|startswith: password", No),
+            ("message|endswith: '.7'", Yes),
+            ("message|contains|all: [ana, bob]", No),
+            ("message|re: '.*'", Maybe),
+            ("targetPort: 22", Yes),
+            ("targetPort: '2*'", Yes),
+            ("targetPort|gte: 23", No),
+            ("EventID|lt: 5000", Yes),
+            ("odd: 7", Maybe),
+            ("missing|exists: true", No),
+            ("missing: null", Yes),
+            ("EventID|exists: false", No),
+            ("src_ip|cidr: 203.0.113.0/24", Yes),
+            ("src_ip|cidr: 10.0.0.0/8", No),
+            ("src_ip|cidr: 203.0.113.7", Maybe),
+            ("targetIp|cidr: 10.0.0.0/8", No),
+            ("observables: Ana", Yes),
+            ("observables: ana", No),
+            ("observables|contains: '.113.'", Yes),
+            ("targetHost: BÜCHER", Maybe),
+            ("targetHost|cased: bücher", Yes),
+            ("user|expand: '%vip%'", Maybe),
+        ] {
+            assert_eq!(field(line, &row), Some(wanted), "{line}");
+        }
+    }
+
+    #[test]
+    fn verdicts_go_together_as_the_condition_says() {
+        let row = json!({ "message": "a b", "principalUser": "x" });
+        let rule = "  yes: [a]\n  no: [z]\n  unsure: {message|re: a}\n  condition: ";
+        for (condition, wanted) in [
+            ("yes and not no", Yes),
+            ("yes and unsure", Maybe),
+            ("no and unsure", No),
+            ("yes or unsure", Yes),
+            ("no or unsure", Maybe),
+            ("not unsure", Maybe),
+            ("1 of them", Yes),
+            ("2 of them", Maybe),
+            ("3 of them", No),
+            ("all of them", No),
+        ] {
+            assert_eq!(
+                verdict(&format!("{rule}{condition}"), &row),
+                Some(wanted),
+                "{condition}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pattern_of_many_stars_is_matched_in_good_time() {
+        let text: Vec<char> = "a".repeat(5_000).chars().collect();
+        let pattern = pieces_of(&format!("{}b", "a*".repeat(200)));
+        let started = std::time::Instant::now();
+        assert!(!matches_pieces(&text, &pattern));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert!(matches_pieces(&text, &pieces_of("a*a**")));
+        assert!(matches_pieces(&[], &pieces_of("**")) && !matches_pieces(&[], &pieces_of("?")));
+    }
+}

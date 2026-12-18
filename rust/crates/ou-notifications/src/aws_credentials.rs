@@ -364,14 +364,17 @@ pub struct ReqwestChainHttp {
 impl Default for ReqwestChainHttp {
     fn default() -> Self {
         let build = |builder: reqwest::ClientBuilder| {
-            ou_http_kit::trusting_process_roots(builder)
+            builder
                 .redirect(redirect::Policy::none())
                 .build()
                 .unwrap_or_default()
         };
+        // Each trusting this process's roots, where the trust-roots scan sees it.
         Self {
-            outbound: build(Client::builder()),
-            direct: build(Client::builder().no_proxy()),
+            outbound: build(ou_http_kit::trusting_process_roots(Client::builder())),
+            direct: build(ou_http_kit::trusting_process_roots(
+                Client::builder().no_proxy(),
+            )),
         }
     }
 }

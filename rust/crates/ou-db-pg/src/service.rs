@@ -7624,6 +7624,58 @@ impl PgService {
         }
     }
 
+    /// Starts the `on-update` workflows of the row `id` of `table` in `tenant_id` that watch one
+    /// of `columns`, and only those, handing them what the row holds in those columns now (Node's
+    /// `onTriggerWorkflow` with `HEARD_ONLY_WHERE_WATCHED_KEY`). For a write of OneUptime's own
+    /// bookkeeping made without the service, such as a reminder moved on: it reaches only the
+    /// workflows that ask for it. Nothing when the table starts no workflows on update, when no
+    /// workflows are wired, or when the row is gone.
+    pub async fn start_workflows_watching(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        tenant_id: Option<String>,
+        columns: &[&str],
+    ) {
+        let Some(ref emitter) = self.config.workflow_emitter else {
+            return;
+        };
+        if !table.workflow_update || columns.is_empty() {
+            return;
+        }
+        let columns: Vec<String> = columns.iter().map(|column| (*column).to_owned()).collect();
+        let mut data = match self
+            .executor
+            .snapshot_row_for_diff(table, id, &columns)
+            .await
+        {
+            Ok(Some(row)) => row,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::error!(
+                    table = table.table_name,
+                    %id,
+                    %error,
+                    "Could not start the workflows that watch a row's bookkeeping"
+                );
+                return;
+            }
+        };
+        data.retain(|column, _| columns.contains(column));
+        emitter
+            .emit_workflow(WorkflowTriggerEvent {
+                table_name: table.table_name.to_owned(),
+                trigger: "on-update".to_owned(),
+                record_id: id.to_string(),
+                tenant_id,
+                data,
+                is_part_of_create: false,
+                heard_only_where_watched: true,
+                updated_custom_fields: None,
+            })
+            .await;
+    }
+
     async fn read_update_diff_snapshot(
         &self,
         table: &'static PgTableDescriptor,
@@ -12859,6 +12911,86 @@ mod tests {
         assert_ne!(told_of(T1), Some(json!(true)));
         assert_eq!(told_of(T2), Some(json!(true)));
         assert!(rows.iter().all(|row| !row.contains_key("noSuchColumn")));
+        Ok(())
+    }
+
+    /// A row's bookkeeping written without the service starts the `on-update` workflows that
+    /// watch it, and only those, with what the row holds now; a table that starts no workflows
+    /// on update starts none.
+    #[tokio::test]
+    async fn bookkeeping_starts_only_the_workflows_watching_it(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        let wf = Arc::new(RecordingWorkflowEmitter::new_default());
+        let config = PgServiceConfig {
+            workflow_emitter: Some(wf.clone()),
+            ..PgServiceConfig::default()
+        };
+        let service = PgService::new(exec.clone(), config);
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let id = Uuid::new_v4();
+        exec.seed_row(
+            "Incident",
+            row_of(json!({
+                "_id": id.to_string(),
+                "projectId": P1,
+                "title": "Payments down",
+                "nextReminderNotificationAt": "2026-12-17T10:30:00.000Z",
+                "reminderNotificationSentCount": 2,
+            })),
+        );
+
+        service
+            .start_workflows_watching(
+                incident,
+                id,
+                Some(P1.to_owned()),
+                &[
+                    "nextReminderNotificationAt",
+                    "reminderNotificationSentCount",
+                ],
+            )
+            .await;
+        let events = wf.events();
+        assert_eq!(events.len(), 1, "{events:?}");
+        let event = &events[0];
+        assert_eq!(event.table_name, "Incident");
+        assert_eq!(event.trigger, "on-update");
+        assert_eq!(event.record_id, id.to_string());
+        assert_eq!(event.tenant_id.as_deref(), Some(P1));
+        assert!(event.heard_only_where_watched);
+        assert!(!event.is_part_of_create);
+        assert_eq!(
+            Value::Object(event.data.clone()),
+            json!({
+                "nextReminderNotificationAt": "2026-12-17T10:30:00.000Z",
+                "reminderNotificationSentCount": 2,
+            })
+        );
+
+        // No columns, no row, or a table whose updates start no workflow: nothing starts.
+        service
+            .start_workflows_watching(incident, id, Some(P1.to_owned()), &[])
+            .await;
+        service
+            .start_workflows_watching(
+                incident,
+                Uuid::new_v4(),
+                Some(P1.to_owned()),
+                &["nextReminderNotificationAt"],
+            )
+            .await;
+        let quiet = find_pg_table("AcmeCertificate").ok_or("AcmeCertificate")?;
+        assert!(!quiet.workflow_update);
+        let certificate = Uuid::new_v4();
+        exec.seed_row(
+            "AcmeCertificate",
+            row_of(json!({ "_id": certificate.to_string(), "domain": "status.example.com" })),
+        );
+        service
+            .start_workflows_watching(quiet, certificate, None, &["domain"])
+            .await;
+        assert_eq!(wf.events().len(), 1);
         Ok(())
     }
 }

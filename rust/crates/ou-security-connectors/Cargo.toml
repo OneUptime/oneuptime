@@ -34,3 +34,5 @@ url.workspace = true
 [dev-dependencies]
 axum.workspace = true
 ou-security-connectors = { path = ".", features = ["testing"] }
+# A wait Cloudflare asks for is waited out on a paused clock.
+tokio = { workspace = true, features = ["test-util"] }
