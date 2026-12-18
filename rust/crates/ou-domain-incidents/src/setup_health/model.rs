@@ -6,12 +6,16 @@
 //! Pure: [`super::facts`] reads the facts, [`get_setup_health_findings`] works the findings out
 //! of them.
 //!
-//! The checks of what a monitor's incidents and alerts would page (Node's `chains`, from
-//! `WhoIsToldService.resolveProject`) need what this server does not work out yet (#14672).
-//! [`super::facts`] says when a project has such a monitor, and the service refuses the answers
-//! they would change ([`super::NOT_SERVED_CHAINS`]) instead of leaving them out: an answer
-//! without them would say that nothing stops people from being told when something might.
+//! The checks of what a monitor's incidents and alerts would page are worked out of their
+//! chains (`WhoIsToldService.resolveProject`, [`crate::who_is_told`]): each chain's breaks, and
+//! the owners their Created email never reaches - as each reader's cards tell them
+//! ([`facts_for_reader`]).
 
+use crate::who_is_told::model::{
+    breaks_for_reader, capitalize_first, has_hidden_event, Break, BreakChannel, BreakKind, Channel,
+    Channels, Event as WhoIsToldEvent, OwnerAddedBy, OwnerNotReached, OwnerProblem, PersonProblem,
+    RecordKind as WhoIsToldRecordKind, ServerChannel as WhoIsToldServerChannel, WhoIsToldResult,
+};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde::ser::{SerializeMap, Serializer};
 use serde::Serialize;
@@ -465,6 +469,36 @@ string_enum! {
     }
 }
 
+string_enum! {
+    /// What names an owner no Created email reaches, and why (`SetupHealthOwnerSubject`).
+    OwnerSubject {
+        /// A team of the project with nobody in it who is a member.
+        TeamHasNobody => "team_has_nobody",
+        /// Somebody a criteria names who is not a member.
+        CriteriaNotInProject => "criteria_not_in_project",
+        /// A team of another project a criteria names.
+        CriteriaTeamOfAnotherProject => "criteria_team_of_another_project",
+        /// An owner of the network device who is not a member.
+        NetworkDeviceNotInProject => "network_device_not_in_project",
+        /// A team of another project that owns the network device.
+        NetworkDeviceTeamOfAnotherProject => "network_device_team_of_another_project",
+        /// Somebody an owner rule adds who is not a member.
+        OwnerRuleNotInProject => "owner_rule_not_in_project",
+        /// A team of another project an owner rule adds.
+        OwnerRuleTeamOfAnotherProject => "owner_rule_team_of_another_project",
+    }
+}
+
+string_enum! {
+    /// Which records an incident or an alert has the on-call rules of (`SetupHealthEventKind`).
+    EventKind {
+        /// Incidents.
+        Incident => "incident",
+        /// Alerts.
+        Alert => "alert",
+    }
+}
+
 // ============================================================================
 // Words (`SETUP_HEALTH_WORDS`)
 // ============================================================================
@@ -596,6 +630,19 @@ pub fn words_responder_cannot_be_paged(reason: ResponderReason) -> &'static str 
         ResponderReason::OptedOut => {
             "{{name}} opted out of some pages an on-call policy sends them."
         }
+    }
+}
+
+/// `ownerNotEmailed[subject]`.
+pub fn words_owner_not_emailed(subject: OwnerSubject) -> &'static str {
+    match subject {
+        OwnerSubject::TeamHasNobody => "Team {{team}} has nobody in it who is a member of this project, so nobody is emailed through it.",
+        OwnerSubject::CriteriaNotInProject => "Someone named as an owner in the criteria of {{monitor}} isn't a member of this project, so isn't emailed.",
+        OwnerSubject::CriteriaTeamOfAnotherProject => "A team of another project is named as an owner in the criteria of {{monitor}}, so nobody is emailed through it.",
+        OwnerSubject::NetworkDeviceNotInProject => "An owner of the network device {{monitor}} watches isn't a member of this project, so isn't emailed.",
+        OwnerSubject::NetworkDeviceTeamOfAnotherProject => "A team of another project owns the network device {{monitor}} watches, so nobody is emailed through it.",
+        OwnerSubject::OwnerRuleNotInProject => "Owner rule {{rule}} adds someone who isn't a member of this project as an owner, so they aren't emailed.",
+        OwnerSubject::OwnerRuleTeamOfAnotherProject => "Owner rule {{rule}} adds a team of another project as an owner, so nobody is emailed through it.",
     }
 }
 
@@ -1446,12 +1493,10 @@ pub struct Facts {
     pub policies: Vec<PolicyFact>,
     /// The policies an enabled rule runs.
     pub policy_ids_run_by_rules: HashSet<String>,
-    /// The policies a monitor's criteria names (Node reads them off its chains): none here,
-    /// where a project with chains is not answered.
-    pub policy_ids_named_by_criteria: HashSet<String>,
-    /// Whether some page goes out by a channel paid from the balance (Node reads it off its
-    /// chains): never here, where a project with chains is not answered.
-    pub uses_paid_messages: bool,
+    /// The chains of every monitor that checks something and is on.
+    pub chains: Vec<WhoIsToldResult>,
+    /// The project's channels (the same for every chain), when read.
+    pub channels: Option<Channels>,
     /// The people the project's on-call policies page, as Readiness answers for them.
     pub responders: Vec<ResponderFact>,
     /// The schedules a policy pages.
@@ -1638,12 +1683,12 @@ pub fn project_sender_findings(facts: &Facts) -> Vec<Finding> {
 /// A policy nothing runs: no enabled rule names it and no monitor's criteria does
 /// (`getPolicyNotRunFindings`).
 pub fn policy_not_run_findings(facts: &Facts) -> Vec<Finding> {
+    let named = policy_ids_named_by_criteria(&facts.chains);
     facts
         .policies
         .iter()
         .filter(|policy| {
-            !facts.policy_ids_run_by_rules.contains(&policy.id)
-                && !facts.policy_ids_named_by_criteria.contains(&policy.id)
+            !facts.policy_ids_run_by_rules.contains(&policy.id) && !named.contains(&policy.id)
         })
         .map(|policy| {
             NewFinding::new(
@@ -1708,7 +1753,7 @@ pub fn low_balance_findings(facts: &Facts) -> Vec<Finding> {
     if balance.is_auto_recharge_on
         || balance.balance_in_usd_cents <= 0
         || balance.balance_in_usd_cents >= balance.low_balance_in_usd_cents
-        || !facts.uses_paid_messages
+        || !uses_paid_messages(facts)
     {
         return Vec::new();
     }
@@ -2558,18 +2603,465 @@ pub fn resource_not_watched_findings(facts: &Facts) -> Vec<Finding> {
 }
 
 // ============================================================================
+// Monitors' chains (`getChainFindings`, `getOwnerNotEmailedFindings`)
+// ============================================================================
+
+fn chain_monitor_record(chain: &WhoIsToldResult) -> Record {
+    Record::new(
+        RecordKind::Monitor,
+        chain.monitor_id.clone(),
+        chain.monitor_name.clone(),
+    )
+}
+
+/// A policy's name, as the facts read it (`policyName`).
+fn policy_name_of(facts: &Facts, policy_id: &str) -> String {
+    facts
+        .policies
+        .iter()
+        .find(|policy| policy.id == policy_id)
+        .map(|policy| policy.name.clone())
+        .unwrap_or_default()
+}
+
+/// Why a person a page can't reach can't be paged, as Readiness says it
+/// (`PERSON_PROBLEM_REASONS`); none for one reached only by channels that are off, which is the
+/// switch's finding.
+fn person_problem_reason(problem: Option<PersonProblem>) -> Option<ResponderReason> {
+    match problem {
+        None | Some(PersonProblem::NoVerifiedMethod) => Some(ResponderReason::NoVerifiedMethod),
+        Some(PersonProblem::NoRuleNoFallback) => Some(ResponderReason::NoRuleNoFallback),
+        Some(PersonProblem::OptedOut) => Some(ResponderReason::OptedOut),
+        Some(PersonProblem::PagesNotDelivered) => Some(ResponderReason::PagesNotDelivered),
+        Some(PersonProblem::ChannelsOff) => None,
+    }
+}
+
+/// One break of a monitor's chain as a finding (`getBreakFinding`): one about the monitor is the
+/// monitor's; about a policy or a person, that record's, with the monitor as what it concerns;
+/// about the project's channels or the server, the project's. None for one that names no
+/// record to be about.
+fn break_finding(facts: &Facts, brk: &Break, monitor: &Record) -> Option<Finding> {
+    let values = || Values::one("monitor", monitor.name.clone());
+    let policy_record = |policy_id: &str| {
+        let name = brk
+            .policy_name
+            .clone()
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| policy_name_of(facts, policy_id));
+        Record::new(RecordKind::OnCallDutyPolicy, policy_id, name)
+    };
+    let policy_id = || brk.policy_id.as_deref().filter(|id| !id.is_empty());
+    Some(match brk.kind {
+        BreakKind::NothingHappens => NewFinding::new(
+            Check::MonitorTellsNobody,
+            Level::WorthFixing,
+            monitor.clone(),
+            Fix::MonitorCriteria,
+            WORDS_MONITOR_TELLS_NOBODY,
+            values(),
+        )
+        .fix_record(monitor.id.clone())
+        .build(),
+        BreakKind::NobodyPaged => {
+            let kind = if brk.record_kind == Some(WhoIsToldRecordKind::Alert) {
+                EventKind::Alert
+            } else {
+                EventKind::Incident
+            };
+            // In a project with no on-call policy yet, email to the owners may be just what
+            // they want: a suggestion, whose fix makes the first policy (#7369).
+            let has_policies = !facts.policies.is_empty();
+            let fix = match (has_policies, kind) {
+                (false, _) => Fix::OnCallGuidedSetup,
+                (true, EventKind::Alert) => Fix::AlertOnCallRules,
+                (true, EventKind::Incident) => Fix::IncidentOnCallRules,
+            };
+            let words = match kind {
+                EventKind::Incident => WORDS_MONITOR_PAGES_NOBODY_INCIDENT,
+                EventKind::Alert => WORDS_MONITOR_PAGES_NOBODY_ALERT,
+            };
+            let level = if has_policies {
+                Level::WorthFixing
+            } else {
+                Level::Suggestion
+            };
+            NewFinding::new(
+                Check::MonitorPagesNobody,
+                level,
+                monitor.clone(),
+                fix,
+                words,
+                values(),
+            )
+            .subject(kind.as_str())
+            .build()
+        }
+        BreakKind::OnlyIncidentsHaveRules => NewFinding::new(
+            Check::MonitorAlertsPageNobody,
+            Level::PagesWillNotArrive,
+            monitor.clone(),
+            Fix::AlertOnCallRules,
+            WORDS_MONITOR_ALERTS_PAGE_NOBODY,
+            values(),
+        )
+        .build(),
+        BreakKind::PolicyHasNoLevels | BreakKind::PolicyReachesNobody => {
+            let policy = policy_record(policy_id()?);
+            let (check, words) = if brk.kind == BreakKind::PolicyHasNoLevels {
+                (
+                    Check::PolicyHasNoEscalationRules,
+                    WORDS_POLICY_HAS_NO_ESCALATION_RULES,
+                )
+            } else {
+                (Check::PolicyReachesNobody, WORDS_POLICY_REACHES_NOBODY)
+            };
+            let (id, name) = (policy.id.clone(), policy.name.clone());
+            NewFinding::new(
+                check,
+                Level::PagesWillNotArrive,
+                policy,
+                Fix::OnCallPolicy,
+                words,
+                Values::one("policy", name),
+            )
+            .related(vec![monitor.clone()])
+            .fix_record(id)
+            .build()
+        }
+        BreakKind::PolicyLaterLevelReachesNobody => {
+            let policy = policy_record(policy_id()?);
+            let level = brk
+                .level_order
+                .filter(|order| *order != 0)
+                .unwrap_or(2)
+                .to_string();
+            let (id, name) = (policy.id.clone(), policy.name.clone());
+            NewFinding::new(
+                Check::PolicyLaterLevelReachesNobody,
+                Level::WorthFixing,
+                policy,
+                Fix::OnCallPolicy,
+                WORDS_POLICY_LATER_LEVEL_REACHES_NOBODY,
+                Values::one("policy", name).with("level", level.clone()),
+            )
+            .subject(level)
+            .related(vec![monitor.clone()])
+            .fix_record(id)
+            .build()
+        }
+        BreakKind::PolicyBrokenRepeatLoop => {
+            let policy = policy_record(policy_id()?);
+            let (id, name) = (policy.id.clone(), policy.name.clone());
+            NewFinding::new(
+                Check::PolicyBrokenRepeatLoop,
+                Level::WorthFixing,
+                policy,
+                Fix::OnCallPolicy,
+                WORDS_POLICY_BROKEN_REPEAT_LOOP,
+                Values::one("policy", name),
+            )
+            .related(vec![monitor.clone()])
+            .fix_record(id)
+            .build()
+        }
+        BreakKind::PersonUnreachable => {
+            let reason = person_problem_reason(brk.problem)?;
+            let user_id = brk.user_id.as_deref().filter(|id| !id.is_empty())?;
+            let mut finding = responder_finding(
+                user_id,
+                brk.user_name.as_deref().unwrap_or_default(),
+                reason,
+            );
+            finding.related = policy_id()
+                .map(|policy_id| vec![policy_record(policy_id)])
+                .unwrap_or_default();
+            finding
+        }
+        BreakKind::ChannelOff => {
+            let channel = match brk.channel {
+                Some(BreakChannel::Page(channel)) => channel,
+                _ => Channel::Sms,
+            };
+            NewFinding::new(
+                Check::ChannelOff,
+                Level::PagesWillNotArrive,
+                project_record(facts),
+                Fix::ProjectNotificationSettings,
+                WORDS_CHANNEL_OFF,
+                // It starts the sentence: "Phone call is off ...".
+                Values::one("channel", capitalize_first(channel.name())),
+            )
+            .subject(channel.as_str())
+            .related(vec![monitor.clone()])
+            .build()
+        }
+        BreakKind::NoBalance => NewFinding::new(
+            Check::NoBalance,
+            Level::PagesWillNotArrive,
+            project_record(facts),
+            Fix::ProjectBilling,
+            WORDS_NO_BALANCE,
+            Values::none(),
+        )
+        .related(vec![monitor.clone()])
+        .build(),
+        BreakKind::ServerCannotSend => {
+            let channel = match brk.channel {
+                Some(BreakChannel::Server(WhoIsToldServerChannel::Sms)) => ServerChannel::Sms,
+                Some(BreakChannel::Server(WhoIsToldServerChannel::Call)) => ServerChannel::Call,
+                _ => ServerChannel::Email,
+            };
+            server_finding(facts, channel, vec![monitor.clone()])
+        }
+    })
+}
+
+/// One monitor's breaks as findings (`getChainFindings`).
+pub fn chain_findings(facts: &Facts, chain: &WhoIsToldResult) -> Vec<Finding> {
+    let monitor = chain_monitor_record(chain);
+    chain
+        .breaks
+        .iter()
+        .filter_map(|brk| break_finding(facts, brk, &monitor))
+        .collect()
+}
+
+/// Every chain's breaks as findings.
+fn chains_findings(facts: &Facts) -> Vec<Finding> {
+    facts
+        .chains
+        .iter()
+        .flat_map(|chain| chain_findings(facts, chain))
+        .collect()
+}
+
+/// Each incident and alert a chain opens that its reader may see, and the incident an alert
+/// incident rule declares from it (`getVisibleEvents`): one hidden from them is left out, with
+/// what it declares.
+fn visible_events(chain: &WhoIsToldResult) -> Vec<&WhoIsToldEvent> {
+    let mut events = Vec::new();
+    for item in &chain.criteria {
+        for event in item.events.iter().filter(|event| !event.is_hidden) {
+            events.push(event);
+            if let Some(declares) = event.declares.as_ref() {
+                if !declares.incident.is_hidden {
+                    events.push(declares.incident.as_ref());
+                }
+            }
+        }
+    }
+    events
+}
+
+/// What names an owner no email reaches, and why (`getOwnerSubject`).
+fn owner_subject(owner: &OwnerNotReached) -> OwnerSubject {
+    if owner.problem == OwnerProblem::TeamHasNobodyInProject {
+        return OwnerSubject::TeamHasNobody;
+    }
+    let is_person = owner.problem == OwnerProblem::NotInProject;
+    match (owner.added_by, is_person) {
+        (OwnerAddedBy::NetworkDevice, true) => OwnerSubject::NetworkDeviceNotInProject,
+        (OwnerAddedBy::NetworkDevice, false) => OwnerSubject::NetworkDeviceTeamOfAnotherProject,
+        (OwnerAddedBy::OwnerRule, true) => OwnerSubject::OwnerRuleNotInProject,
+        (OwnerAddedBy::OwnerRule, false) => OwnerSubject::OwnerRuleTeamOfAnotherProject,
+        (OwnerAddedBy::Criteria, true) => OwnerSubject::CriteriaNotInProject,
+        (OwnerAddedBy::Criteria, false) => OwnerSubject::CriteriaTeamOfAnotherProject,
+    }
+}
+
+/// One owner no Created email reaches, as a finding about the record that puts it right, as the
+/// card links it (`getOwnerNotEmailedFinding`): a team with nobody in it who is a member, the
+/// team; one named in a monitor's criteria or owning the network device it watches, that
+/// monitor; one an owner rule adds, the rule. None for an owner the card links no page for: a
+/// device's owner with no device, an owner rule's with no rule.
+fn owner_not_emailed_finding(
+    chain: &WhoIsToldResult,
+    event: &WhoIsToldEvent,
+    owner: &OwnerNotReached,
+) -> Option<Finding> {
+    let monitor = chain_monitor_record(chain);
+    let subject = owner_subject(owner);
+    let words = words_owner_not_emailed(subject);
+    let finding = |record: Record, fix: Fix, values: Values| {
+        NewFinding::new(
+            Check::OwnerNotEmailed,
+            Level::WorthFixing,
+            record,
+            fix,
+            words,
+            values,
+        )
+        .subject(subject.as_str())
+    };
+    if subject == OwnerSubject::TeamHasNobody {
+        let record = Record::new(RecordKind::Team, owner.id.clone(), owner.name.clone());
+        return Some(
+            finding(
+                record,
+                Fix::TeamMembers,
+                Values::one("team", owner.name.clone()),
+            )
+            .related(vec![monitor])
+            .fix_record(owner.id.clone())
+            .build(),
+        );
+    }
+    match owner.added_by {
+        OwnerAddedBy::OwnerRule => {
+            let rule = owner.rule.as_ref().filter(|rule| !rule.id.is_empty())?;
+            let (kind, fix) = if event.kind == WhoIsToldRecordKind::Alert {
+                (RecordKind::AlertOwnerRule, Fix::AlertOwnerRules)
+            } else {
+                (RecordKind::IncidentOwnerRule, Fix::IncidentOwnerRules)
+            };
+            let record = Record::new(kind, rule.id.clone(), rule.name.clone());
+            Some(
+                finding(record, fix, Values::one("rule", rule.name.clone()))
+                    .related(vec![monitor])
+                    .build(),
+            )
+        }
+        OwnerAddedBy::NetworkDevice => {
+            let device = owner
+                .network_device_id
+                .clone()
+                .filter(|id| !id.is_empty())?;
+            let name = chain.monitor_name.clone();
+            Some(
+                finding(
+                    monitor,
+                    Fix::NetworkDeviceOwners,
+                    Values::one("monitor", name),
+                )
+                .fix_record(device)
+                .build(),
+            )
+        }
+        OwnerAddedBy::Criteria => {
+            let (id, name) = (monitor.id.clone(), chain.monitor_name.clone());
+            Some(
+                finding(monitor, Fix::MonitorCriteria, Values::one("monitor", name))
+                    .fix_record(id)
+                    .build(),
+            )
+        }
+    }
+}
+
+/// The owners no Created email reaches (`getOwnerNotEmailedFindings`): every owner the chains'
+/// incidents and alerts name that their Created email can't reach, each as a finding about what
+/// puts it right - worth fixing, as the email still goes out to the owners it reaches or to the
+/// Project Owners. A record hidden from the reader names nobody here, as on the card.
+pub fn owner_not_emailed_findings(facts: &Facts) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for chain in &facts.chains {
+        for event in visible_events(chain) {
+            for owner in &event.owners_not_reached {
+                findings.extend(owner_not_emailed_finding(chain, event, owner));
+            }
+        }
+    }
+    findings
+}
+
+/// The policies a monitor's criteria names for what it opens (`getPolicyIdsNamedByCriteria`).
+pub fn policy_ids_named_by_criteria(chains: &[WhoIsToldResult]) -> HashSet<String> {
+    chains
+        .iter()
+        .flat_map(|chain| chain.criteria.iter())
+        .flat_map(|item| item.events.iter())
+        .flat_map(|event| event.policies.iter())
+        .filter(|policy| policy.is_named_by_criteria)
+        .map(|policy| policy.id.clone())
+        .collect()
+}
+
+/// Whether some page of some monitor goes out by a channel paid from the balance
+/// (`usesPaidMessages`): SMS or calls not sent through the project's own Twilio, WhatsApp,
+/// Telegram - by what a criteria opens and the episode it opens.
+pub fn uses_paid_messages(facts: &Facts) -> bool {
+    let channels = facts.channels.as_ref();
+    let own_sms = channels.is_some_and(|channels| channels.has_own_twilio_for_sms);
+    let own_calls = channels.is_some_and(|channels| channels.has_own_twilio_for_calls);
+    facts
+        .chains
+        .iter()
+        .flat_map(|chain| chain.criteria.iter())
+        .flat_map(|item| item.events.iter())
+        .flat_map(|event| event.paged_policies())
+        .flat_map(|policy| policy.people.iter())
+        .flat_map(|person| person.channels.iter())
+        .any(|channel| match channel {
+            Channel::Sms => !own_sms,
+            Channel::Call => !own_calls,
+            Channel::WhatsApp | Channel::Telegram => true,
+            _ => false,
+        })
+}
+
+/// The facts as one reader's cards tell them (`getSetupHealthFactsForReader`, #9370): a chain
+/// with a private record that is not theirs to see has its breaks worked out again without it,
+/// as the card works them out, and the record is marked hidden, so none of its owners is listed
+/// for them. The chains are kept whole, so a policy a hidden record's criteria names is still
+/// run by something. None when nothing is hidden from them: the project's own facts are theirs.
+pub fn facts_for_reader(
+    facts: &Facts,
+    is_hidden: &dyn Fn(&WhoIsToldEvent) -> bool,
+) -> Option<Facts> {
+    if !facts
+        .chains
+        .iter()
+        .any(|chain| has_hidden_event(chain, is_hidden))
+    {
+        return None;
+    }
+    let mark = |event: &WhoIsToldEvent| {
+        let mut shown = event.clone();
+        if is_hidden(event) {
+            shown.is_hidden = true;
+        }
+        if let Some(declares) = shown.declares.as_mut() {
+            if is_hidden(&declares.incident) {
+                declares.incident.is_hidden = true;
+            }
+        }
+        shown
+    };
+    let mut told = facts.clone();
+    for chain in &mut told.chains {
+        if !has_hidden_event(chain, is_hidden) {
+            continue;
+        }
+        chain.breaks = breaks_for_reader(chain, is_hidden);
+        for item in &mut chain.criteria {
+            item.events = item.events.iter().map(mark).collect();
+        }
+    }
+    Some(told)
+}
+
+/// Whether some chain would open a private incident or alert (`hasSetupHealthPrivateEvent`).
+pub fn has_private_event(facts: &Facts) -> bool {
+    facts
+        .chains
+        .iter()
+        .any(|chain| has_hidden_event(chain, &|event| event.is_private))
+}
+
+// ============================================================================
 // Findings of the facts (`getSetupHealthFindings`)
 // ============================================================================
 
-/// Every rule's findings, in the order Node's `SETUP_HEALTH_RULES` runs them. The chains'
-/// findings and the owners no Created email reaches come first there; neither is worked out
-/// here (see the module's documentation).
+/// Every rule's findings, in the order Node's `SETUP_HEALTH_RULES` runs them.
 fn rule_findings(facts: &Facts) -> Vec<Finding> {
-    let rules: [fn(&Facts) -> Vec<Finding>; 21] = [
+    let rules: [fn(&Facts) -> Vec<Finding>; 23] = [
+        chains_findings,
         responder_findings,
         responder_phone_findings,
         server_findings,
         project_sender_findings,
+        owner_not_emailed_findings,
         policy_not_run_findings,
         schedule_findings,
         low_balance_findings,
@@ -2962,4 +3454,347 @@ pub fn findings_for_record(findings: &[Finding], kind: RecordKind, id: &str) -> 
 pub fn days_after(at: DateTime<Utc>, days: i64) -> DateTime<Utc> {
     at.checked_add_signed(Duration::days(days))
         .unwrap_or(DateTime::<Utc>::MAX_UTC)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::who_is_told::model::{
+        BreakFix, Criteria, OwnerIds, OwnerKind, Person, Policy, Rule,
+    };
+
+    fn facts(chains: Vec<WhoIsToldResult>) -> Facts {
+        Facts {
+            project_id: "project".to_string(),
+            now: DateTime::<Utc>::from_timestamp(1_800_000_000, 0).unwrap_or_default(),
+            policies: vec![PolicyFact {
+                id: "p".to_string(),
+                name: "Primary".to_string(),
+            }],
+            policy_ids_run_by_rules: HashSet::new(),
+            channels: chains.first().map(|chain| chain.channels.clone()),
+            chains,
+            responders: Vec::new(),
+            schedules: Vec::new(),
+            balance: None,
+            server_can_send_email: None,
+            project_senders: Vec::new(),
+            monitors: Vec::new(),
+            status_pages: Vec::new(),
+            status_page_domains: Vec::new(),
+            dashboard_domains: Vec::new(),
+            form_domains: Vec::new(),
+            owners: None,
+            workspaces: Vec::new(),
+            broken_workspace_rules: Vec::new(),
+            receives_telemetry: None,
+            ingestion_keys: Vec::new(),
+            fleet: None,
+        }
+    }
+
+    fn brk(kind: BreakKind) -> Break {
+        Break {
+            kind,
+            message: String::new(),
+            fix: BreakFix::MonitorCriteria,
+            record_kind: None,
+            policy_id: None,
+            policy_name: None,
+            level_order: None,
+            user_id: None,
+            user_name: None,
+            problem: None,
+            channel: None,
+        }
+    }
+
+    fn chain(breaks: Vec<Break>, criteria: Vec<Criteria>) -> WhoIsToldResult {
+        WhoIsToldResult {
+            monitor_id: "m".to_string(),
+            monitor_name: "Checkout".to_string(),
+            criteria,
+            breaks,
+            ..WhoIsToldResult::default()
+        }
+    }
+
+    fn checks(findings: &[Finding]) -> Vec<(Check, &str, &str, &str)> {
+        findings
+            .iter()
+            .map(|finding| {
+                (
+                    finding.check,
+                    finding.subject.as_str(),
+                    finding.record.id.as_str(),
+                    finding.sentence.as_str(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_chain_s_breaks_are_findings_about_what_puts_them_right() {
+        let breaks = vec![
+            brk(BreakKind::NothingHappens),
+            Break {
+                record_kind: Some(WhoIsToldRecordKind::Alert),
+                ..brk(BreakKind::NobodyPaged)
+            },
+            Break {
+                policy_id: Some("p".to_string()),
+                ..brk(BreakKind::PolicyHasNoLevels)
+            },
+            Break {
+                policy_id: Some("p".to_string()),
+                level_order: Some(0),
+                ..brk(BreakKind::PolicyLaterLevelReachesNobody)
+            },
+            // Reached only by channels that are off: the switch's finding.
+            Break {
+                user_id: Some("u".to_string()),
+                problem: Some(PersonProblem::ChannelsOff),
+                ..brk(BreakKind::PersonUnreachable)
+            },
+            Break {
+                user_id: Some("u".to_string()),
+                user_name: Some("Ana".to_string()),
+                policy_id: Some("p".to_string()),
+                ..brk(BreakKind::PersonUnreachable)
+            },
+            Break {
+                channel: Some(BreakChannel::Page(Channel::Call)),
+                ..brk(BreakKind::ChannelOff)
+            },
+            Break {
+                channel: Some(BreakChannel::Server(WhoIsToldServerChannel::Sms)),
+                ..brk(BreakKind::ServerCannotSend)
+            },
+        ];
+        let facts = facts(vec![chain(breaks, Vec::new())]);
+        let found = chain_findings(&facts, &facts.chains[0]);
+        assert_eq!(
+            checks(&found),
+            vec![
+                (
+                    Check::MonitorTellsNobody,
+                    "",
+                    "m",
+                    "Checkout tells nobody when it goes down: none of its criteria changes its status or opens an incident or an alert."
+                ),
+                (
+                    Check::MonitorPagesNobody,
+                    "alert",
+                    "m",
+                    fill_template(WORDS_MONITOR_PAGES_NOBODY_ALERT, &Values::one("monitor", "Checkout")).as_str()
+                ),
+                (
+                    Check::PolicyHasNoEscalationRules,
+                    "",
+                    "p",
+                    fill_template(WORDS_POLICY_HAS_NO_ESCALATION_RULES, &Values::one("policy", "Primary")).as_str()
+                ),
+                (
+                    Check::PolicyLaterLevelReachesNobody,
+                    "2",
+                    "p",
+                    "On-call policy Primary reaches nobody right now in escalation level 2: nobody is on call there."
+                ),
+                (
+                    Check::ResponderCannotBePaged,
+                    "",
+                    "u",
+                    fill_template(
+                        words_responder_cannot_be_paged(ResponderReason::NoVerifiedMethod),
+                        &Values::one("name", "Ana")
+                    )
+                    .as_str()
+                ),
+                (
+                    Check::ChannelOff,
+                    "Call",
+                    "project",
+                    fill_template(WORDS_CHANNEL_OFF, &Values::one("channel", "Phone call")).as_str()
+                ),
+                (
+                    Check::ServerCannotSend,
+                    "sms",
+                    "project",
+                    words_server_cannot_send(ServerChannel::Sms)
+                ),
+            ]
+        );
+        // With a policy, nobody paged is worth fixing by the alert rules; with none, the
+        // guided setup makes the first.
+        assert_eq!(found[1].level, Level::WorthFixing);
+        assert_eq!(found[1].fix, Fix::AlertOnCallRules);
+        let mut none = facts.clone();
+        none.policies.clear();
+        let without = chain_findings(&none, &none.chains[0]);
+        assert_eq!(without[1].level, Level::Suggestion);
+        assert_eq!(without[1].fix, Fix::OnCallGuidedSetup);
+        // A policy's and a person's findings concern the monitor, or the policy.
+        assert_eq!(found[2].related[0].id, "m");
+        assert_eq!(found[4].related[0].id, "p");
+        assert_eq!(found[4].related[0].name, "Primary");
+    }
+
+    fn owner(problem: OwnerProblem, added_by: OwnerAddedBy) -> OwnerNotReached {
+        OwnerNotReached {
+            kind: if problem == OwnerProblem::NotInProject {
+                OwnerKind::User
+            } else {
+                OwnerKind::Team
+            },
+            id: "o".to_string(),
+            name: String::new(),
+            problem,
+            added_by,
+            rule: None,
+            network_device_id: None,
+        }
+    }
+
+    fn event(kind: WhoIsToldRecordKind, owners: Vec<OwnerNotReached>) -> WhoIsToldEvent {
+        WhoIsToldEvent {
+            owners_not_reached: owners,
+            ..WhoIsToldEvent::new(kind)
+        }
+    }
+
+    #[test]
+    fn the_owners_no_created_email_reaches_are_findings_unless_hidden_from_the_reader() {
+        let owners = vec![
+            OwnerNotReached {
+                name: "Ghost".to_string(),
+                id: "ghost".to_string(),
+                ..owner(OwnerProblem::TeamHasNobodyInProject, OwnerAddedBy::Criteria)
+            },
+            OwnerNotReached {
+                rule: Some(Rule {
+                    id: "r".to_string(),
+                    name: "Payments owners".to_string(),
+                }),
+                ..owner(OwnerProblem::NotInProject, OwnerAddedBy::OwnerRule)
+            },
+            // A device's owner with no device: no page to link.
+            owner(OwnerProblem::NotInProject, OwnerAddedBy::NetworkDevice),
+            OwnerNotReached {
+                network_device_id: Some("d".to_string()),
+                ..owner(
+                    OwnerProblem::TeamOfAnotherProject,
+                    OwnerAddedBy::NetworkDevice,
+                )
+            },
+            owner(OwnerProblem::TeamOfAnotherProject, OwnerAddedBy::Criteria),
+        ];
+        let mut private = event(WhoIsToldRecordKind::Alert, owners);
+        private.is_private = true;
+        private.owner_ids = OwnerIds {
+            user_ids: vec!["ana".to_string()],
+            team_ids: Vec::new(),
+        };
+        let facts = facts(vec![chain(
+            Vec::new(),
+            vec![Criteria {
+                status_name: None,
+                events: vec![private],
+            }],
+        )]);
+        let found = owner_not_emailed_findings(&facts);
+        assert_eq!(
+            found
+                .iter()
+                .map(|finding| (
+                    finding.subject.as_str(),
+                    finding.record.kind,
+                    finding.record.id.as_str(),
+                    finding.fix,
+                    finding.fix_record_id.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    "team_has_nobody",
+                    RecordKind::Team,
+                    "ghost",
+                    Fix::TeamMembers,
+                    "ghost"
+                ),
+                (
+                    "owner_rule_not_in_project",
+                    RecordKind::AlertOwnerRule,
+                    "r",
+                    Fix::AlertOwnerRules,
+                    ""
+                ),
+                (
+                    "network_device_team_of_another_project",
+                    RecordKind::Monitor,
+                    "m",
+                    Fix::NetworkDeviceOwners,
+                    "d"
+                ),
+                (
+                    "criteria_team_of_another_project",
+                    RecordKind::Monitor,
+                    "m",
+                    Fix::MonitorCriteria,
+                    "m"
+                ),
+            ]
+        );
+        assert_eq!(
+            found[1].sentence,
+            "Owner rule Payments owners adds someone who isn't a member of this project as an owner, so they aren't emailed."
+        );
+        // A reader who may not see the private alert is told nothing of its owners.
+        assert!(has_private_event(&facts));
+        let told =
+            facts_for_reader(&facts, &|event| event.is_private).unwrap_or_else(|| facts.clone());
+        assert!(told.chains[0].criteria[0].events[0].is_hidden);
+        assert_eq!(owner_not_emailed_findings(&told), Vec::new());
+        // Nothing hidden: the project's own facts.
+        assert_eq!(facts_for_reader(&facts, &|_| false), None);
+    }
+
+    #[test]
+    fn a_policy_named_by_a_criteria_is_run_and_texts_are_paid_unless_sent_by_the_project() {
+        let person = |channel: Channel| Person {
+            user_id: "u".to_string(),
+            channels: vec![channel],
+            is_reachable: true,
+            ..Person::default()
+        };
+        let paged = |channel: Channel| {
+            let mut event = WhoIsToldEvent::new(WhoIsToldRecordKind::Incident);
+            event.policies = vec![Policy {
+                id: "p".to_string(),
+                is_named_by_criteria: true,
+                people: vec![person(channel)],
+                ..Policy::default()
+            }];
+            chain(
+                Vec::new(),
+                vec![Criteria {
+                    status_name: Some("Offline".to_string()),
+                    events: vec![event],
+                }],
+            )
+        };
+        let texted = facts(vec![paged(Channel::Sms)]);
+        assert_eq!(
+            policy_ids_named_by_criteria(&texted.chains),
+            ["p".to_string()].into_iter().collect()
+        );
+        assert!(policy_not_run_findings(&texted).is_empty());
+        assert!(uses_paid_messages(&texted));
+        let mut own = texted.clone();
+        if let Some(channels) = own.channels.as_mut() {
+            channels.has_own_twilio_for_sms = true;
+        }
+        assert!(!uses_paid_messages(&own));
+        assert!(uses_paid_messages(&facts(vec![paged(Channel::WhatsApp)])));
+        assert!(!uses_paid_messages(&facts(vec![paged(Channel::Email)])));
+    }
 }

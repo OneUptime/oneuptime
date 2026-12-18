@@ -86,6 +86,11 @@ pub struct CoreDomainConfig {
     pub update_check_disabled: bool,
     /// The release channel the installation follows (`UPDATE_CHANNEL`).
     pub update_channel: ou_workers::update_check::ReleaseChannel,
+    /// The Slack app the server runs with (`SLACK_APP_*`), which the server
+    /// setup checklist's Slack and Microsoft Teams row says the state of.
+    pub slack_app: ou_notifications::workspace_app_health::SlackAppSettings,
+    /// The Microsoft Teams app the server runs with (`MICROSOFT_TEAMS_APP_*`).
+    pub microsoft_teams_app: ou_notifications::workspace_app_health::MicrosoftTeamsAppSettings,
 }
 
 impl CoreDomainConfig {
@@ -138,6 +143,8 @@ impl std::fmt::Debug for CoreDomainConfig {
             .field("http_protocol", &self.http_protocol)
             .field("update_check_disabled", &self.update_check_disabled)
             .field("update_channel", &self.update_channel)
+            .field("slack_app", &self.slack_app)
+            .field("microsoft_teams_app", &self.microsoft_teams_app)
             .finish()
     }
 }
@@ -162,6 +169,9 @@ impl Default for CoreDomainConfig {
             http_protocol: HttpProtocol::Http,
             update_check_disabled: false,
             update_channel: ou_workers::update_check::ReleaseChannel::Release,
+            slack_app: ou_notifications::workspace_app_health::SlackAppSettings::default(),
+            microsoft_teams_app:
+                ou_notifications::workspace_app_health::MicrosoftTeamsAppSettings::default(),
         }
     }
 }
@@ -1269,6 +1279,16 @@ pub struct GlobalConfigState {
     /// Raw `serverSendingHealth` JSONB column from `GlobalConfig`.
     #[serde(default)]
     pub server_sending_health: Option<Value>,
+    /// How the server's Slack app fares (`GlobalConfig.slackAppHealth`), as
+    /// the code that uses it wrote it (`ou_notifications::workspace_app_recorder`).
+    /// Read only: never written back with the rest of the settings.
+    #[serde(default)]
+    pub slack_app_health: Option<Value>,
+    /// How the server's Microsoft Teams app fares
+    /// (`GlobalConfig.microsoftTeamsAppHealth`), as the bot and
+    /// `MicrosoftTeams:CheckApp` wrote it. Read only.
+    #[serde(default)]
+    pub microsoft_teams_app_health: Option<Value>,
     /// Server max incident retention in days (`maxIncidentRetentionInDays`).
     #[serde(default)]
     pub max_incident_retention_in_days: Option<i32>,
@@ -1350,6 +1370,8 @@ impl Default for GlobalConfigState {
             server_setup_choices_raw: None,
             server_products_raw: None,
             server_sending_health: None,
+            slack_app_health: None,
+            microsoft_teams_app_health: None,
             max_incident_retention_in_days: None,
             max_alert_retention_in_days: None,
             max_telemetry_retention_in_days: None,

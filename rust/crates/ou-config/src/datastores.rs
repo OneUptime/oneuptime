@@ -243,6 +243,11 @@ pub const NODE_LOCK_TIMEOUT_MS: u64 = 3_000;
 /// `idle_in_transaction_session_timeout` of the same PostgreSQL.
 pub const NODE_IDLE_IN_TRANSACTION_TIMEOUT_MS: u64 = 60_000;
 
+/// After how long idle PostgreSQL ends a session of the server when
+/// `DATABASE_IDLE_SESSION_TIMEOUT_MS` is unset: Node's 5 minutes, above the
+/// pool's own 30 s, so the pool closes a healthy idle connection first.
+pub const NODE_IDLE_SESSION_TIMEOUT_MS: u64 = 300_000;
+
 /// How long the server's pool keeps an idle connection when
 /// `DATABASE_IDLE_TIMEOUT_MS` is unset: Node's 30 s.
 pub const NODE_IDLE_TIMEOUT_MS: u64 = 30_000;
@@ -261,13 +266,13 @@ pub const NODE_KEEPALIVE_INITIAL_DELAY_MS: u64 = 10_000;
 /// the pool's own timings. Unset, most are Node's (#14725): an idle
 /// connection is kept 30 s, a connection is replaced at 10 minutes old,
 /// PostgreSQL probes one idle 10 s, statements run without JIT, a statement
-/// waits at most 3 s for a lock, and a transaction may sit idle a minute -
-/// the last two as the PostgreSQL of Docker Compose and of the chart already
-/// set for every session. `statement_timeout` and `idle_session_timeout`
-/// stay off unless they are set: what runs longer than Node's limits, and the
-/// sessions that hold an advisory lock while their job works, are not ready
-/// for them yet (#14725). They hold the server's pool, never `oneuptime
-/// migrate`'s.
+/// waits at most 3 s for a lock, a transaction may sit idle a minute - these
+/// two as the PostgreSQL of Docker Compose and of the chart already set for
+/// every session - and PostgreSQL ends a session idle 5 minutes (the queue's
+/// listeners and the sessions that hold a job's advisory lock keep theirs
+/// open). `statement_timeout` stays off unless it is set: what runs longer
+/// than Node's 30 s is not ready for it yet (#14725). They hold the server's
+/// pool, never `oneuptime migrate`'s.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PostgresSessionSettings {
     /// `DATABASE_STATEMENT_TIMEOUT_MS`: `statement_timeout`; 0 or unset, none.
@@ -278,7 +283,7 @@ pub struct PostgresSessionSettings {
     /// `idle_in_transaction_session_timeout`; unset, Node's minute; 0, none.
     pub idle_in_transaction_session_timeout_ms: u64,
     /// `DATABASE_IDLE_SESSION_TIMEOUT_MS`: `idle_session_timeout`
-    /// (PostgreSQL 14 or later); 0 or unset, none.
+    /// (PostgreSQL 14 or later); unset, Node's 5 minutes; 0, none.
     pub idle_session_timeout_ms: u64,
     /// `DATABASE_DISABLE_JIT`: `jit = off`, as unset (Node's default); false,
     /// the server's own.
@@ -315,7 +320,8 @@ impl PostgresSessionSettings {
             lock_timeout_ms: read("DATABASE_LOCK_TIMEOUT_MS").unwrap_or(NODE_LOCK_TIMEOUT_MS),
             idle_in_transaction_session_timeout_ms: read("DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS")
                 .unwrap_or(NODE_IDLE_IN_TRANSACTION_TIMEOUT_MS),
-            idle_session_timeout_ms: read("DATABASE_IDLE_SESSION_TIMEOUT_MS").unwrap_or(0),
+            idle_session_timeout_ms: read("DATABASE_IDLE_SESSION_TIMEOUT_MS")
+                .unwrap_or(NODE_IDLE_SESSION_TIMEOUT_MS),
             keepalive_initial_delay_ms: read("DATABASE_KEEPALIVE_INITIAL_DELAY_MS")
                 .unwrap_or(NODE_KEEPALIVE_INITIAL_DELAY_MS),
             idle_timeout_ms: Some(read("DATABASE_IDLE_TIMEOUT_MS").unwrap_or(NODE_IDLE_TIMEOUT_MS)),
@@ -561,12 +567,13 @@ mod tests {
     }
 
     /// What an install that sets none of them gets (#14725): Node's pool
-    /// timings, JIT off, keepalive probes, lock and idle transaction limits,
-    /// and no statement or idle session limit yet.
+    /// timings, JIT off, keepalive probes, lock, idle transaction and idle
+    /// session limits, and no statement limit yet.
     fn unset_session() -> PostgresSessionSettings {
         PostgresSessionSettings {
             lock_timeout_ms: 3_000,
             idle_in_transaction_session_timeout_ms: 60_000,
+            idle_session_timeout_ms: 300_000,
             disable_jit: true,
             keepalive_initial_delay_ms: 10_000,
             idle_timeout_ms: Some(30_000),
@@ -576,7 +583,7 @@ mod tests {
     }
 
     #[test]
-    fn unset_session_settings_take_nodes_defaults_but_the_statement_and_idle_session_limits() {
+    fn unset_session_settings_take_nodes_defaults_but_the_statement_limit() {
         let mut warnings = Vec::new();
         let session = PostgresSessionSettings::from_env(&EnvSource::new(), &mut warnings);
         assert_eq!(session, unset_session());
@@ -585,6 +592,7 @@ mod tests {
             vec![
                 ("lock_timeout", "3000".to_string()),
                 ("idle_in_transaction_session_timeout", "60000".to_string()),
+                ("idle_session_timeout", "300000".to_string()),
                 ("tcp_keepalives_idle", "10".to_string()),
                 ("jit", "off".to_string())
             ]
@@ -595,6 +603,7 @@ mod tests {
             &env(&[
                 ("DATABASE_LOCK_TIMEOUT_MS", ""),
                 ("DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS", ""),
+                ("DATABASE_IDLE_SESSION_TIMEOUT_MS", ""),
                 ("DATABASE_DISABLE_JIT", ""),
                 ("DATABASE_KEEPALIVE_INITIAL_DELAY_MS", ""),
                 ("DATABASE_IDLE_TIMEOUT_MS", ""),
@@ -613,6 +622,7 @@ mod tests {
             &env(&[
                 ("DATABASE_LOCK_TIMEOUT_MS", "0"),
                 ("DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS", "0"),
+                ("DATABASE_IDLE_SESSION_TIMEOUT_MS", "0"),
                 ("DATABASE_DISABLE_JIT", "false"),
                 ("DATABASE_KEEPALIVE_INITIAL_DELAY_MS", "0"),
                 ("DATABASE_IDLE_TIMEOUT_MS", "0"),
@@ -621,9 +631,9 @@ mod tests {
             &mut warnings,
         );
         assert!(warnings.is_empty());
-        // No lock or idle transaction limit, JIT as PostgreSQL has it, the
-        // operating system's keepalive, and connections kept for ever and at
-        // any age.
+        // No lock, idle transaction or idle session limit, JIT as PostgreSQL
+        // has it, the operating system's keepalive, and connections kept for
+        // ever and at any age.
         assert!(session.startup_options().is_empty());
         assert_eq!(session.idle_timeout_ms, Some(0));
         assert_eq!(session.max_lifetime_ms, Some(0));
@@ -678,7 +688,14 @@ mod tests {
             ]),
             &mut warnings,
         );
-        assert_eq!(session, unset_session());
+        // 0 is a whole number: no idle session limit.
+        assert_eq!(
+            session,
+            PostgresSessionSettings {
+                idle_session_timeout_ms: 0,
+                ..unset_session()
+            }
+        );
         let keys: Vec<&str> = warnings.iter().map(|w| w.key.as_str()).collect();
         assert_eq!(
             keys,
