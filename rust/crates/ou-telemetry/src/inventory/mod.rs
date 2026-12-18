@@ -10,14 +10,25 @@
 //! writes it once the request's rows are stored. Writing an inventory never fails the
 //! ingest request: a failure is logged, and the next snapshot writes it again.
 
+pub mod ceph;
+pub mod cloud_instances;
 pub mod container_host;
 pub mod docker_swarm;
 pub mod heartbeat;
+pub mod iot;
 pub mod js;
 pub mod kubernetes;
+pub mod proxmox;
+pub mod proxmox_native;
+pub mod received_names;
+pub mod settings;
+pub mod snapshot;
 pub mod snapshot_throttle;
+pub mod storage_array;
+pub mod vmware;
+pub mod xcp_ng;
 
-use crate::otlp_codec::ResourceMetrics;
+use crate::otlp_codec::{KeyValue, NumberDataPoint, ResourceMetrics};
 use crate::service_resolution::NonServiceResourceKind;
 use chrono::{DateTime, Utc};
 use container_host::{ContainerHostInventory, ContainerRuntime, DOCKER, PODMAN};
@@ -170,6 +181,28 @@ pub struct MetricInventoryBatch {
     podman: ContainerHostInventory,
     swarm: SwarmInventory,
     kubernetes: kubernetes::metrics::KubernetesMetricBatch,
+    /// The Proxmox clusters, with the nodes a native push found silent
+    /// ([`proxmox_native::append_silent_node_reports`]).
+    pub proxmox: proxmox::ProxmoxInventory,
+    vmware: vmware::VMwareInventory,
+    ceph: ceph::CephInventory,
+    storage_arrays: storage_array::StorageArrayInventory,
+    xcp_ng: xcp_ng::XcpNgInventory,
+    iot: iot::IoTInventory,
+    cloud_instances: cloud_instances::CloudInstanceInventory,
+}
+
+/// What `map` holds for `id`, empty at first.
+fn slot<'a, T: Default>(map: &'a mut BTreeMap<String, T>, id: &str) -> &'a mut T {
+    map.entry(id.to_string()).or_default()
+}
+
+/// A resource's attributes.
+pub fn attributes_of(resource_metrics: &ResourceMetrics) -> &[KeyValue] {
+    resource_metrics
+        .resource
+        .as_ref()
+        .map_or(&[], |resource| resource.attributes.as_slice())
 }
 
 impl MetricInventoryBatch {
@@ -215,6 +248,79 @@ impl MetricInventoryBatch {
             self.kubernetes
                 .observe(cluster_id, resource_metrics, volume_claim, received_at);
         }
+        if let Some(environment_id) = infra_ids.get(&NonServiceResourceKind::CloudResource) {
+            self.cloud_instances
+                .observe(environment_id, resource_metrics, received_at);
+        }
+        if let Some(array_id) = infra_ids.get(&NonServiceResourceKind::StorageArray) {
+            self.storage_arrays
+                .observe(array_id, resource_metrics, received_at);
+        }
+        self.observe_platform_snapshots(infra_ids, resource_metrics, received_at);
+    }
+
+    /// The platforms whose snapshot is a batch of number readings.
+    fn observe_platform_snapshots(
+        &mut self,
+        infra_ids: &InfraIds,
+        resource_metrics: &ResourceMetrics,
+        received_at: DateTime<Utc>,
+    ) {
+        let attributes = attributes_of(resource_metrics);
+        let proxmox_cluster = infra_ids.get(&NonServiceResourceKind::ProxmoxCluster);
+        let ceph_cluster = infra_ids.get(&NonServiceResourceKind::CephCluster);
+        let xcp_ng_pool = infra_ids.get(&NonServiceResourceKind::XcpNgPool);
+        let vsphere_object = infra_ids
+            .get(&NonServiceResourceKind::VMwareVCenter)
+            .and_then(|vcenter_id| Some((vcenter_id, vmware::resolve_identity(attributes)?)));
+        if let Some(pool_id) = xcp_ng_pool {
+            slot(&mut self.xcp_ng.pools, pool_id).name(xcp_ng::ReportedNames::of(attributes));
+        }
+        if proxmox_cluster.is_none()
+            && ceph_cluster.is_none()
+            && xcp_ng_pool.is_none()
+            && vsphere_object.is_none()
+        {
+            return;
+        }
+        let is_proxmox_push = proxmox_native::is_native_push(attributes);
+        snapshot::for_each_reading(resource_metrics, received_at, |reading| {
+            if let Some(cluster_id) = proxmox_cluster {
+                if proxmox::is_snapshot_metric(reading.metric)
+                    && reading.scope != proxmox_native::SIBLING_REPORT_SCOPE_NAME
+                {
+                    slot(&mut self.proxmox.clusters, cluster_id).observe(reading, is_proxmox_push);
+                }
+            }
+            if let Some((vcenter_id, identity)) = &vsphere_object {
+                slot(&mut self.vmware.vcenters, vcenter_id).observe(identity, reading);
+            }
+            if let Some(cluster_id) = ceph_cluster {
+                if ceph::is_snapshot_metric(reading.metric) {
+                    slot(&mut self.ceph.clusters, cluster_id).observe(reading);
+                }
+            }
+            if let Some(pool_id) = xcp_ng_pool {
+                if xcp_ng::is_snapshot_metric(reading.metric) {
+                    slot(&mut self.xcp_ng.pools, pool_id).observe(reading);
+                }
+            }
+        });
+    }
+
+    /// Reads one reading of an IoT fleet's devices. Unlike the platforms' snapshots it is
+    /// read once the project's pipeline rules have kept it, as Node's was: a rule that
+    /// drops a device's readings keeps the device out of the fleet's inventory too.
+    pub fn observe_iot_point(
+        &mut self,
+        fleet_id: &str,
+        metric: &str,
+        point: &NumberDataPoint,
+        received_at: DateTime<Utc>,
+    ) {
+        if let Some(reading) = snapshot::reading_of("", metric, point, received_at) {
+            slot(&mut self.iot.fleets, fleet_id).observe(&reading, received_at);
+        }
     }
 
     /// Whether the batch holds nothing to write.
@@ -223,15 +329,30 @@ impl MetricInventoryBatch {
             && self.podman.is_empty()
             && self.swarm.is_empty()
             && self.kubernetes.is_empty()
+            && self.proxmox.is_empty()
+            && self.vmware.is_empty()
+            && self.ceph.is_empty()
+            && self.storage_arrays.is_empty()
+            && self.xcp_ng.is_empty()
+            && self.iot.is_empty()
+            && self.cloud_instances.is_empty()
     }
 
     /// Writes what the batch holds, in Node's order. Never fails: each failure is
-    /// logged.
-    pub async fn flush(self, pool: &PgPool, project_id: &str) {
+    /// logged. The swap rates the vCenters' rows hold now, which are stored as metrics too.
+    pub async fn flush(self, pool: &PgPool, project_id: &str) -> Vec<vmware::SwapRate> {
         self.docker.flush_readings(pool, project_id, DOCKER).await;
         self.podman.flush_readings(pool, project_id, PODMAN).await;
         self.swarm.flush_task_readings(pool, project_id).await;
         self.kubernetes.flush(pool, project_id).await;
+        self.cloud_instances.flush(pool, project_id).await;
+        self.proxmox.flush(pool, project_id).await;
+        let swap_rates = self.vmware.flush(pool, project_id).await;
+        self.ceph.flush(pool, project_id).await;
+        self.storage_arrays.flush(pool, project_id).await;
+        self.xcp_ng.flush(pool, project_id).await;
+        self.iot.flush(pool, project_id).await;
+        swap_rates
     }
 }
 

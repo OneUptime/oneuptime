@@ -1539,6 +1539,7 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
         twilio_public_base_url: context.config.base_url(),
         twilio_status_callback_checks: Some(Arc::new(twilio_status_callback_checks)),
         keypad_signing_secret: context.signing_key.active_key().to_string(),
+        keypad_answers: context.database.keypad_answers(),
         gateway_client,
         gateway_callback_token,
         telegram_client: Some(Arc::new(TelegramClient::default())),
