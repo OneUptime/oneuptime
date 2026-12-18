@@ -912,10 +912,6 @@ export const TELEMETRY_AI_SWITCHES: Readonly<
       description: translationKey(
         "Every hour OneUptime looks through your profiles for slow code and files it in Insights. Changes no code.",
       ),
-      // Not looked for by the server's scan yet (#14466).
-      note: translationKey(
-        "This server does not look through profiles for slow code yet.",
-      ),
     },
     {
       column: "enableAutomaticProfileRemediation",

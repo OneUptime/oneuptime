@@ -4,12 +4,13 @@
 
 use super::facts::{read_dismissals, read_facts, Blockers};
 use super::model::{
-    apply_dismissals, counts, findings_for_record, get_setup_health_findings, iso, record_ids,
-    redact_findings, Answer, Finding, Readable, RecordAnswer, RecordKind, READ_KINDS,
-    SETUP_HEALTH_CACHE_TTL_IN_MS,
+    apply_dismissals, counts, facts_for_reader, findings_for_record, get_setup_health_findings,
+    has_private_event, iso, record_ids, redact_findings, Answer, Facts, Finding, Readable,
+    RecordAnswer, RecordKind, READ_KINDS, SETUP_HEALTH_CACHE_TTL_IN_MS,
 };
-use super::{SetupHealthSettings, NOT_SERVED_CHAINS};
+use super::{SetupHealthSettings, NOT_SERVED_INHERITED_RESOURCES};
 use crate::state::{DomainError, IncidentsDomainState};
+use crate::who_is_told::reader::read_hidden_from_caller;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use parking_lot::{Mutex, RwLock};
@@ -36,8 +37,14 @@ const STOPPED: &str = "Setup Health stopped working this project's findings out 
 pub struct ProjectFindings {
     /// The findings, in the order they are shown.
     pub findings: Vec<Finding>,
+    /// How many monitors' chains were looked at.
+    pub monitor_count: usize,
     /// When the facts were read.
     pub checked_at: String,
+    /// The facts the findings were worked out from, kept only when a monitor would open a
+    /// private record: a person who may not read it is told them again without it
+    /// ([`findings_for_caller`]).
+    pub facts: Option<Arc<Facts>>,
     /// What the findings leave out.
     pub blockers: Blockers,
 }
@@ -144,11 +151,37 @@ async fn compute(
     let pool = pool_of(state)?;
     let settings = state.setup_health.settings();
     let read = read_facts(&pool, state, &settings, project).await?;
+    let findings = get_setup_health_findings(&read.facts);
+    let monitor_count = read.facts.chains.len();
+    let checked_at = iso(read.facts.now);
+    let facts = has_private_event(&read.facts).then(|| Arc::new(read.facts));
     Ok(ProjectFindings {
-        findings: get_setup_health_findings(&read.facts),
-        checked_at: iso(read.facts.now),
+        findings,
+        monitor_count,
+        checked_at,
+        facts,
         blockers: read.blockers,
     })
+}
+
+/// The project's findings as this person's cards say them (`getFindingsForCaller`, #9370):
+/// without what a private record they may not read would raise - read as each monitor's card
+/// reads it for them - or the project's own, when nothing is hidden from them.
+async fn findings_for_caller(
+    pool: &PgPool,
+    computed: &ProjectFindings,
+    props: &InteractionProps,
+) -> Result<Vec<Finding>, DomainError> {
+    let Some(facts) = computed.facts.as_deref() else {
+        return Ok(computed.findings.clone());
+    };
+    let hidden = read_hidden_from_caller(pool, props, &facts.chains).await?;
+    Ok(
+        match facts_for_reader(facts, &|event| hidden.is_hidden(event)) {
+            Some(told) => get_setup_health_findings(&told),
+            None => computed.findings.clone(),
+        },
+    )
 }
 
 async fn wait(mut outcome: watch::Receiver<Outcome>) -> Result<Arc<ProjectFindings>, DomainError> {
@@ -210,9 +243,9 @@ pub async fn project_findings(
 }
 
 /// The refusal of an answer the findings leave something out of: whom a monitor's incidents
-/// and alerts page.
+/// and alerts page, while an owner or label rule inherits from a resource.
 fn refusal_of_answer(blockers: &Blockers) -> Option<&'static str> {
-    (!blockers.chain_monitor_ids.is_empty()).then_some(NOT_SERVED_CHAINS)
+    (!blockers.chain_monitor_ids.is_empty()).then_some(NOT_SERVED_INHERITED_RESOURCES)
 }
 
 /// The refusal of a record's answer its findings leave something out of: what a monitor's
@@ -224,7 +257,7 @@ fn refusal_of_record(blockers: &Blockers, kind: RecordKind, id: &str) -> Option<
         RecordKind::OnCallDutyPolicy => !blockers.chain_monitor_ids.is_empty(),
         _ => false,
     };
-    is_left_out.then_some(NOT_SERVED_CHAINS)
+    is_left_out.then_some(NOT_SERVED_INHERITED_RESOURCES)
 }
 
 /// The table a record kind is read from for a caller.
@@ -400,16 +433,16 @@ pub async fn answer_for_caller(
         return Err(DomainError::BadData(refusal.to_string()));
     }
     let pool = pool_of(state)?;
-    let readable = read_readable(&pool, state, project, props, &computed.findings).await;
-    let visible = redact_findings(&computed.findings, &readable);
+    let findings = findings_for_caller(&pool, &computed, props).await?;
+    let readable = read_readable(&pool, state, project, props, &findings).await;
+    let visible = redact_findings(&findings, &readable);
     let dismissals = read_dismissals(&pool, project).await?;
     let (open, dismissed) = apply_dismissals(visible, &dismissals);
     Ok(Answer {
         counts: counts(&open),
         findings: open,
         dismissed,
-        // No monitor's chain is worked out: an answer is refused while one would be.
-        monitor_count: 0,
+        monitor_count: computed.monitor_count,
         checked_at: computed.checked_at.clone(),
     })
 }
@@ -431,11 +464,15 @@ pub async fn answer_for_record(
         findings: Vec::new(),
         checked_at: computed.checked_at.clone(),
     };
-    let about = findings_for_record(&computed.findings, kind, id);
+    let pool = pool_of(state)?;
+    let about = findings_for_record(
+        &findings_for_caller(&pool, &computed, props).await?,
+        kind,
+        id,
+    );
     if about.is_empty() {
         return Ok(nothing());
     }
-    let pool = pool_of(state)?;
     let readable = read_readable(&pool, state, project, props, &about).await;
     let visible = redact_findings(&about, &readable);
     if visible.is_empty() {
@@ -459,11 +496,11 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_is_refused_while_it_would_leave_a_monitors_chain_out() {
+    fn an_answer_is_refused_while_a_rule_inherits_what_its_chains_leave_out() {
         assert_eq!(refusal_of_answer(&blockers(&[])), None);
         assert_eq!(
             refusal_of_answer(&blockers(&["m"])),
-            Some(NOT_SERVED_CHAINS)
+            Some(NOT_SERVED_INHERITED_RESOURCES)
         );
     }
 
@@ -472,12 +509,12 @@ mod tests {
         let some = blockers(&["m"]);
         assert_eq!(
             refusal_of_record(&some, RecordKind::Monitor, "m"),
-            Some(NOT_SERVED_CHAINS)
+            Some(NOT_SERVED_INHERITED_RESOURCES)
         );
         assert_eq!(refusal_of_record(&some, RecordKind::Monitor, "other"), None);
         assert_eq!(
             refusal_of_record(&some, RecordKind::OnCallDutyPolicy, "p"),
-            Some(NOT_SERVED_CHAINS)
+            Some(NOT_SERVED_INHERITED_RESOURCES)
         );
         assert_eq!(
             refusal_of_record(&some, RecordKind::OnCallDutyPolicySchedule, "s"),
@@ -498,7 +535,9 @@ mod tests {
             DateTime::<Utc>::from_timestamp(1_800_000_000, 0).unwrap_or(DateTime::<Utc>::MIN_UTC);
         let findings = Arc::new(ProjectFindings {
             findings: Vec::new(),
+            monitor_count: 0,
             checked_at: iso(at),
+            facts: None,
             blockers: Blockers::default(),
         });
         hub.keep("p", Arc::clone(&findings), at);

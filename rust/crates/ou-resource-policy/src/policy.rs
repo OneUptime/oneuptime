@@ -13,7 +13,10 @@ use crate::core::{
     utf16_len, utf16_prefix, ResourceAutoExecutionVerdict, ResourceCommandPolicyResult,
     ALLOWLIST_WILDCARD_TOKEN, MAX_COMMAND_LENGTH_CHARS, MAX_RESOURCE_COMMAND_TOKENS,
 };
+use crate::docker_engine::DOCKER_ENGINE_COMMAND_POLICY;
+use crate::docker_swarm::DOCKER_SWARM_COMMAND_POLICY;
 use crate::host::HOST_COMMAND_POLICY;
+use crate::proxmox::PROXMOX_COMMAND_POLICY;
 use crate::types::{
     AiResourceType, ResourceCommandTier, RESOURCE_AI_ALLOW_WRITES_ENV,
     RESOURCE_AI_WRITE_TARGETS_ENV,
@@ -86,11 +89,12 @@ pub trait ResourceToolPolicy: Sync {
 pub fn tool_policy(resource_type: AiResourceType) -> Option<&'static dyn ResourceToolPolicy> {
     match resource_type {
         AiResourceType::Host => Some(&HOST_COMMAND_POLICY),
-        AiResourceType::DockerHost
-        | AiResourceType::PodmanHost
-        | AiResourceType::DockerSwarmCluster
-        | AiResourceType::ProxmoxCluster
-        | AiResourceType::VMwareVCenter
+        AiResourceType::DockerHost | AiResourceType::PodmanHost => {
+            Some(&DOCKER_ENGINE_COMMAND_POLICY)
+        }
+        AiResourceType::DockerSwarmCluster => Some(&DOCKER_SWARM_COMMAND_POLICY),
+        AiResourceType::ProxmoxCluster => Some(&PROXMOX_COMMAND_POLICY),
+        AiResourceType::VMwareVCenter
         | AiResourceType::CephCluster
         | AiResourceType::DatabaseServer
         | AiResourceType::AwsAccount
