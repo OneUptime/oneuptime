@@ -2,9 +2,14 @@
 //! `Types/Telemetry/TelemetryUsage`, `TelemetryBillingExclusions`,
 //! `ExceptionSource`, `TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES` and
 //! `TelemetryMeteredPlan` say it: the products, the telemetry tables each one
-//! reads, the rows none of them counts, and what a GB of each costs where
-//! billing is on.
+//! reads, the rows none of them counts (the ingest's own list, which its
+//! budgets go by too), and what a GB of each costs where billing is on.
 
+pub use ou_telemetry::billable::{
+    is_billing_excluded_entity_type, SESSION_REPLAY_BUDGET_METRIC_NAMES,
+    TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES, TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES,
+    TELEMETRY_INGESTION_BUDGET_METRIC_NAMES, TELEMETRY_USAGE_METRIC_NAMES,
+};
 use std::fmt;
 
 /// A product usage is counted for (`TELEMETRY_USAGE_PRODUCT_TYPES`).
@@ -142,81 +147,6 @@ pub struct AttributeFilter {
     /// The rows that hold it, or every other one.
     pub is_equal: bool,
 }
-
-/// The resource types whose telemetry is never billed as ingested volume
-/// (`TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES`): a monitor's readings are
-/// billed as active monitoring, and alert, incident, SLO, Data Observability
-/// and device management readings are OneUptime's own.
-pub const TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES: &[&str] = &[
-    "Monitor",
-    "Alert",
-    "Incident",
-    "ServiceLevelObjective",
-    "DataStore",
-    "DataPipeline",
-    "DataProduct",
-    "DataReconciliation",
-    "DataBiConnection",
-    "DeviceManagementConnection",
-];
-
-/// Whether a resource of `primary_entity_type` is never billed: a row of no
-/// type is a real Service's, and always is
-/// (`isTelemetryBillingExcludedEntityType`).
-pub fn is_billing_excluded_entity_type(primary_entity_type: Option<&str>) -> bool {
-    primary_entity_type
-        .filter(|kind| !kind.is_empty())
-        .is_some_and(|kind| TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES.contains(&kind))
-}
-
-/// The session replay budget series (`SessionReplayBudgetMetricType`).
-pub const SESSION_REPLAY_BUDGET_METRIC_NAMES: [&str; 4] = [
-    "oneuptime.rum.session.replay.budget.project.daily.used.bytes",
-    "oneuptime.rum.session.replay.budget.project.daily.used.percent",
-    "oneuptime.rum.session.replay.budget.application.monthly.used.bytes",
-    "oneuptime.rum.session.replay.budget.application.monthly.used.percent",
-];
-
-/// The telemetry ingestion budget series (`TelemetryIngestionBudgetMetricType`).
-pub const TELEMETRY_INGESTION_BUDGET_METRIC_NAMES: [&str; 4] = [
-    "oneuptime.telemetry.budget.used.bytes",
-    "oneuptime.telemetry.budget.used.percent",
-    "oneuptime.telemetry.budget.dropped.bytes",
-    "oneuptime.telemetry.budget.throttled.requests",
-];
-
-/// The telemetry usage series (`TelemetryUsageMetricType`).
-pub const TELEMETRY_USAGE_METRIC_NAMES: [&str; 1] = ["oneuptime.telemetry.usage.bytes"];
-
-/// The metric names whose rows are never billed (`TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES`):
-/// the budget and usage series OneUptime posts about a project, the product
-/// analytics counts, the Kubernetes costs and the VMware swap rates worked
-/// out from what a project already sent, and the count of sessions that hit
-/// each replay signal. Only OneUptime can write a name of them, so no
-/// customer telemetry is kept for free under one.
-pub const TELEMETRY_BILLING_EXCLUDED_METRIC_NAMES: &[&str] = &[
-    SESSION_REPLAY_BUDGET_METRIC_NAMES[0],
-    SESSION_REPLAY_BUDGET_METRIC_NAMES[1],
-    SESSION_REPLAY_BUDGET_METRIC_NAMES[2],
-    SESSION_REPLAY_BUDGET_METRIC_NAMES[3],
-    TELEMETRY_INGESTION_BUDGET_METRIC_NAMES[0],
-    TELEMETRY_INGESTION_BUDGET_METRIC_NAMES[1],
-    TELEMETRY_INGESTION_BUDGET_METRIC_NAMES[2],
-    TELEMETRY_INGESTION_BUDGET_METRIC_NAMES[3],
-    TELEMETRY_USAGE_METRIC_NAMES[0],
-    "oneuptime.rum.product.events",
-    "oneuptime.rum.product.sessions",
-    "oneuptime.rum.product.page.views",
-    "oneuptime.kubernetes.cost.total",
-    "oneuptime.kubernetes.cost.idle",
-    "oneuptime.kubernetes.cost.workload",
-    "oneuptime.kubernetes.cost.efficiency",
-    "oneuptime.vmware.vm.memory.swap_out.rate",
-    "oneuptime.vmware.vm.memory.swap_in.rate",
-    "oneuptime.vmware.resource_pool.memory.swap_out.rate",
-    "oneuptime.vmware.resource_pool.memory.swap_in.rate",
-    "oneuptime.rum.session.replay.signal.sessions",
-];
 
 /// A telemetry table a product reads, and the column that times its rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

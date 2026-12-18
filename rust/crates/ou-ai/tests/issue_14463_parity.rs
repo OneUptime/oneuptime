@@ -507,7 +507,14 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
     .await?;
     assert_eq!(st_same, StatusCode::BAD_REQUEST);
 
-    // Distinct 2nd approver approves AND dispatches real Kubectl RunnerJob!
+    // Distinct 2nd approver approves AND dispatches real Kubectl RunnerJob, on a cluster whose
+    // AI fixes are on!
+    sqlx::query(
+        r#"UPDATE "KubernetesCluster" SET "aiRemediationMode" = 'RequireApproval' WHERE "_id" = $1"#,
+    )
+    .bind(cluster_id)
+    .execute(&pool)
+    .await?;
     let (st_second, body_second) = post_json(
         &app,
         "/auto-remediation/approve",
@@ -555,6 +562,7 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
             project_llm: None,
             run_limits: Arc::new(ou_ai::PgAiRunLimitsReader::new(pool.clone())),
             external_mcp: None,
+            model_service: None,
         },
         ou_ai::InvestigationToRun {
             run_id: inv_run_id,
@@ -620,6 +628,7 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
         project_llm: ai_service_on(&pool, Arc::new(ToolCallingLlm::calling("query_monitors"))),
         run_limits: Arc::new(ou_ai::PgAiRunLimitsReader::new(pool.clone())),
         external_mcp: None,
+        model_service: None,
     };
     let err_res = execute_queued_ai_run(&services, Some(no_prov_run), None, None).await;
     let err_message = err_res.err().ok_or("a run with no provider must fail")?;
