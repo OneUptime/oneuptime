@@ -310,6 +310,8 @@ impl ModelHooks for DomainHooks {
 ///   (`MonitorService.handleWorkspaceOperationsAsync`).
 /// - Writes what an edit changed of a monitor's name, description and labels in its feed, posted
 ///   in its channels (`MonitorService.onUpdateSuccess`'s "Monitor Updated").
+/// - Archives a deleted monitor's channels where its rules say so, telling them first
+///   (`MonitorService.onBeforeDelete`).
 #[derive(Debug, Clone, Default)]
 pub struct MonitorHooks {
     postgres: Option<PgPool>,
@@ -450,6 +452,11 @@ impl MonitorHooks {
 struct EditedMonitors {
     before: Vec<PgRow>,
 }
+
+/// What a deleted monitor's channels hear before those its rules archive are archived
+/// (`MonitorService.onBeforeDelete`).
+pub const MONITOR_DELETED_IN_ITS_CHANNELS: &str =
+    "🗑️ This monitor is deleted. The channel is being archived.";
 
 async fn find_default_operational_status_id(
     ctx: HookContext<'_>,
@@ -896,6 +903,45 @@ impl ModelHooks for MonitorHooks {
             ));
         }
         Ok(OnUpdate::new(update_by))
+    }
+
+    /// The channels of the monitors a delete removes are told so, and archived where their rules
+    /// say: a monitor that posts to no channel is not read again for them.
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let mut select = Map::new();
+        for column in ["_id", "projectId", "postUpdatesToWorkspaceChannels"] {
+            select.insert(column.to_string(), Value::Bool(true));
+        }
+        let monitors = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
+        for monitor in &monitors {
+            let posts_to_channels = monitor
+                .get("postUpdatesToWorkspaceChannels")
+                .and_then(Value::as_array)
+                .is_some_and(|channels| !channels.is_empty());
+            let (Some(id), Some(project_id)) = (
+                monitor.get("_id").and_then(ou_db_pg::relation_id::read),
+                monitor
+                    .get("projectId")
+                    .and_then(ou_db_pg::relation_id::read),
+            ) else {
+                continue;
+            };
+            if posts_to_channels {
+                let record = WorkspaceRecord::new(&project_id, WorkspaceEventType::Monitor, &id);
+                self.feeds
+                    .workspace_messaging
+                    .archive_record_channels(&record, MONITOR_DELETED_IN_ITS_CHANNELS)
+                    .await;
+            }
+        }
+        Ok(OnDelete::new(delete_by))
     }
 
     async fn on_update_success(

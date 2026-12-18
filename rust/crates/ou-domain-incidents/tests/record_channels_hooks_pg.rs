@@ -396,6 +396,18 @@ impl World {
         Ok(())
     }
 
+    /// Deletes a record as `user`, a member of the project, as the Dashboard does.
+    async fn delete_as(&self, table: &str, id: &str, user: Uuid) -> TestResult {
+        let table = find_table(table).ok_or("no such table")?;
+        let mut props = InteractionProps::root();
+        props.tenant_id = Some(self.project.to_string());
+        props.user_id = Some(user.to_string());
+        self.service
+            .delete_one_by_id(table, Uuid::parse_str(id)?, false, &props)
+            .await?;
+        Ok(())
+    }
+
     /// The project's monitor status a new monitor starts in.
     async fn seed_monitor_status(&self) -> TestResult {
         self.execute(format!(
@@ -1287,8 +1299,10 @@ async fn an_on_call_policy_opens_its_channel_and_posts_its_created_message() -> 
 
 /// A new monitor opens the channel its rule asks for and posts "Monitor Created" there first, then
 /// the owner its create added, each as its feed says it in Node's words; an edit of its name by a
-/// person is told in its feed and its channel too, and one that writes back what it holds is not
-/// (`MonitorService.onCreateSuccess`, `handleWorkspaceOperationsAsync`, `onUpdateSuccess`).
+/// person is told in its feed and its channel too, and one that writes back what it holds is not;
+/// deleted, it tells its channel so and archives it, as its rule asks
+/// (`MonitorService.onCreateSuccess`, `handleWorkspaceOperationsAsync`, `onUpdateSuccess`,
+/// `onBeforeDelete`).
 #[tokio::test]
 async fn a_monitor_opens_its_channel_and_is_told_there_when_it_is_created_and_edited() -> TestResult
 {
@@ -1300,7 +1314,7 @@ async fn a_monitor_opens_its_channel_and_is_told_there_when_it_is_created_and_ed
         .rule_for(
             "Monitor",
             "Slack",
-            json!({ "shouldCreateNewChannel": true }),
+            json!({ "shouldCreateNewChannel": true, "archiveChannelAutomatically": true }),
         )
         .await?;
     world.seed_monitor_status().await?;
@@ -1343,6 +1357,7 @@ async fn a_monitor_opens_its_channel_and_is_told_there_when_it_is_created_and_ed
     assert_eq!(created[0]["name"], "checkoutapi");
     let posts = world.sent_soon("chat.postMessage", 2).await;
     assert!(posts.len() >= 2, "{posts:?}");
+    let created_channel = posts[0]["channel"].clone();
     // "Monitor Created" first, the owner its create added after it.
     let first = words(&posts[0]);
     assert!(
@@ -1399,5 +1414,19 @@ async fn a_monitor_opens_its_channel_and_is_told_there_when_it_is_created_and_ed
         .entries(MONITOR_FEED, &monitor, "MonitorUpdated")
         .await?;
     assert_eq!(said.len(), 1, "{said:?}");
+
+    // Deleted, it tells its channel so and archives it.
+    let before = world.sent("chat.postMessage").len();
+    world.delete_as("Monitor", &monitor, ana).await?;
+    let posts = world.sent_soon("chat.postMessage", before + 1).await;
+    assert!(
+        posts[before..]
+            .iter()
+            .any(|post| words(post).contains("This monitor is deleted")),
+        "{posts:?}"
+    );
+    let archived = world.sent_soon("conversations.archive", 1).await;
+    assert_eq!(archived.len(), 1, "{archived:?}");
+    assert_eq!(archived[0]["channel"], created_channel);
     Ok(())
 }
