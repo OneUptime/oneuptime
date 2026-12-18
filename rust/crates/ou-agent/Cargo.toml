@@ -16,6 +16,8 @@ chrono.workspace = true
 crc32fast.workspace = true
 flate2.workspace = true
 hex.workspace = true
+# AWS Signature Version 4 of the Cloud AI agent's calls (cloud_ai::aws): no AWS SDK.
+hmac.workspace = true
 http.workspace = true
 # What a command OneUptime AI ran printed, its credentials masked before it leaves the agent:
 # Node's output redactors, pure, so the host agent builds for Windows and macOS too.
