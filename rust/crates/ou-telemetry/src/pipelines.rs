@@ -14,16 +14,18 @@ use async_trait::async_trait;
 use chrono::{DateTime, Timelike, Utc};
 use hmac::{Hmac, Mac};
 use ou_cache::{CacheBackend, PubSubBackend};
-use ou_data_classifier::field_name_hints::hinted_data_type_ids;
+use ou_data_classifier::data_type_catalog::built_in_data_type;
+use ou_data_classifier::detectors::built_in_detectors_of;
+use ou_data_classifier::field_name_hints::{contains_word_run, field_name_words};
 use ou_data_classifier::js::JsString;
-use ou_data_classifier::text_scanner::{find_sensitive_values_with, Scanner, TextScanOptions};
+use ou_data_classifier::text_readings::{find_detector_ranges, TextReadings};
 use parking_lot::Mutex;
 use regex_automata::meta::Regex;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::Sha256;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Duration;
 use thiserror::Error;
 
@@ -1597,9 +1599,10 @@ pub fn does_scrub_rule_find(compiled: &CompiledScrubRule, text: &str) -> bool {
     does_scrub_rule_find_under_key(compiled, None, text)
 }
 
-/// Whether a rule finds what it hides in `text` held under `key`, as ingest reads an
-/// attribute's value under its key ([`scrub_ranges_under_key`]): a Phone Number rule a
-/// national number alone under `user.phone`, an SSN rule nine digits under `customer.ssn`.
+/// Whether a rule finds what it hides in `text` held under `key`, as ingest reads an attribute's
+/// value there (`scrubRegExpUnderKey`, #11383): a Phone Number rule a national number alone under
+/// `user.phone`, an SSN rule nine digits under `customer.ssn`. No key, or a key that names
+/// nothing, reads the text alone, as [`does_scrub_rule_find`].
 pub fn does_scrub_rule_find_under_key(
     compiled: &CompiledScrubRule,
     key: Option<&str>,
@@ -1608,13 +1611,13 @@ pub fn does_scrub_rule_find_under_key(
     !matches!(
         compiled.rule.pattern_type,
         ScrubPatternType::SensitiveKeys | ScrubPatternType::NamedKeys
-    ) && !scrub_ranges_under_key(text, key, compiled).is_empty()
+    ) && !found_under_key(text, key, compiled).ranges.is_empty()
 }
 
 /// The data type of a rule's pattern type that Data Security also finds by the name of the
 /// field holding a value (`DATA_TYPE_OF_SCRUB_PATTERN_TYPE`, #11383): a Phone Number rule's and
-/// an SSN rule's, which read a value under its key.
-fn data_type_found_by_key(pattern_type: ScrubPatternType) -> Option<&'static str> {
+/// an SSN rule's, which read a value as the key holding it says.
+fn data_type_read_under_key(pattern_type: ScrubPatternType) -> Option<&'static str> {
     match pattern_type {
         ScrubPatternType::PhoneNumber => Some("phone-number"),
         ScrubPatternType::Ssn => Some("us-ssn"),
@@ -1622,30 +1625,63 @@ fn data_type_found_by_key(pattern_type: ScrubPatternType) -> Option<&'static str
     }
 }
 
-/// The data types `key`'s name hints at, as Data Security reads a field's name
-/// (`getHintsOfKey`), when they include the type `compiled` finds by a key: what it reads a
-/// value under that key with. None for any other rule or key.
-fn key_hints_for_rule(key: Option<&str>, compiled: &CompiledScrubRule) -> Option<Vec<String>> {
-    let data_type = data_type_found_by_key(compiled.rule.pattern_type)?;
-    let key = key.filter(|key| !key.is_empty())?;
-    let hints = hinted_data_type_ids(JsString::from(key).as_js(), &[]);
-    hints.iter().any(|hint| hint == data_type).then_some(hints)
+/// Whether the name of the field holding a value - an attribute's key - names `data_type`, as
+/// Data Security reads a field's name (`getHintsOfKey`, `FieldNameHints`): `user.phone`,
+/// `customer.mobile` and `msisdn` a phone number, `customer.ssn` a Social Security number, and
+/// `user.phones` or `order.id` neither.
+fn does_key_name(key: &str, data_type: &str) -> bool {
+    // The words of each name that hints at a type read under a key, from Data Security's catalog.
+    static NAME_HINTS: LazyLock<Vec<(&'static str, Vec<Vec<&'static str>>)>> =
+        LazyLock::new(|| {
+            ["phone-number", "us-ssn"]
+                .into_iter()
+                .map(|data_type| {
+                    let hints = built_in_data_type(data_type)
+                        .map(|info| {
+                            info.name_hints
+                                .iter()
+                                .map(|hint| hint.split(' ').collect())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    (data_type, hints)
+                })
+                .collect()
+        });
+    let Some((_, hints)) = NAME_HINTS.iter().find(|(id, _)| *id == data_type) else {
+        return false;
+    };
+    // A name's words are its runs of ASCII letters and digits, in lower case: a key that writes
+    // none of the hints' first words is read no further.
+    let lower = key.to_ascii_lowercase();
+    if !hints
+        .iter()
+        .any(|hint| hint.first().is_some_and(|word| lower.contains(word)))
+    {
+        return false;
+    }
+    let words = field_name_words(JsString::from(key).as_js());
+    hints.iter().any(|hint| contains_word_run(&words, hint))
 }
 
-/// Where Data Security's detectors find a value of `data_type` in `text`, with the types the
-/// name of the field holding it hints at as their context (`findDetectorRanges` with
-/// `hintedDataTypeIds`), as byte ranges.
-fn detector_ranges(text: &str, data_type: &str, hints: &[String]) -> Vec<(usize, usize)> {
-    let options = TextScanOptions {
-        hinted_data_type_ids: hints,
-        recognized: &[],
-    };
-    let found: Vec<(usize, usize)> =
-        find_sensitive_values_with(text, Scanner::built_in(), &options)
-            .into_iter()
-            .filter(|found| found.data_type_id == data_type)
-            .map(|found| (found.start, found.end))
-            .collect();
+/// The data type a rule reads a value held under `key` as: a Phone Number or SSN rule's type when
+/// the key names it, none for any other rule or key.
+fn data_type_named_by_key(key: Option<&str>, compiled: &CompiledScrubRule) -> Option<&'static str> {
+    let data_type = data_type_read_under_key(compiled.rule.pattern_type)?;
+    key.is_some_and(|key| does_key_name(key, data_type))
+        .then_some(data_type)
+}
+
+/// Where Data Security's detectors of `data_type` find a value in `text` held under a key that
+/// names the type, as byte ranges (`findDetectorRanges` with the key's hints, #11383): there the
+/// key is the word each candidate needs - a national number alone, nine digits in a row - and a
+/// whole value of the type's shape is one, `020 1234 5678` under `phone_number`. Each detector
+/// reads the text as written and in every reading it asks for: fullwidth digits too.
+fn detector_ranges_named_by_key(text: &str, data_type: &str) -> Vec<(usize, usize)> {
+    let units = JsString::from(text);
+    let readings = TextReadings::new(units.as_js());
+    let hinted = HashSet::from([data_type.to_string()]);
+    let found = find_detector_ranges(built_in_detectors_of(data_type), &readings, &hinted);
     utf16_ranges_to_bytes(text, &found)
 }
 
@@ -1676,77 +1712,177 @@ fn utf16_ranges_to_bytes(text: &str, ranges: &[(usize, usize)]) -> Vec<(usize, u
         .collect()
 }
 
-/// Where a rule finds what it hides in a value held under `key` (`scrubRegExpUnderKey`,
-/// #11383), as byte ranges, left to right: its pattern's matches, and for a Phone Number or SSN
-/// rule under a key whose name hints its type, what Data Security finds there with the name for
-/// the word a number needs - a national number alone under `user.phone`, nine digits in a row
-/// under `customer.ssn`, a number inside a list or a map held there as its JSON text (#11500).
-/// Under a key that hints nothing, or no key, the value is read alone, as before.
-fn scrub_ranges_under_key(
-    input: &str,
-    key: Option<&str>,
-    compiled: &CompiledScrubRule,
-) -> Vec<(usize, usize)> {
-    let own = scrub_ranges(input, compiled);
-    let (Some(hints), Some(data_type)) = (
-        key_hints_for_rule(key, compiled),
-        data_type_found_by_key(compiled.rule.pattern_type),
-    ) else {
-        return own;
-    };
-    let mut ranges = own;
-    ranges.extend(detector_ranges(input, data_type, &hints));
-    merge_byte_ranges(ranges)
+/// What a text, a key or a number of a list or a map stored as its JSON text is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum JsonTextPartKind {
+    /// A text of the value, and the escapes written in it.
+    Text(Vec<(usize, usize)>),
+    /// A map's key, which a rule never changes.
+    Key,
+    /// A number, as JSON writes it (#11500).
+    Number,
 }
 
-/// Whether `text` is the JSON text of a list or a map, as an attribute holding one is stored.
-fn is_json_list_or_map(text: &str) -> bool {
+/// A text, a key or a number of a list or a map stored as its JSON text, and where it is written:
+/// `[start, end)` of the JSON text, between a text's quotes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct JsonTextPart {
+    start: usize,
+    end: usize,
+    kind: JsonTextPartKind,
+}
+
+/// The texts, keys and numbers of `text`, left to right, when it is the JSON text of a list or a
+/// map - as ingest stores an attribute's list, or a map it does not spread into keys of its own
+/// (`readStoredText`) - and none for any other text.
+fn json_text_parts(text: &str) -> Option<Vec<JsonTextPart>> {
     let trimmed = text.trim_start();
-    (trimmed.starts_with('[') || trimmed.starts_with('{'))
-        && serde_json::from_str::<serde_json::Value>(text)
+    if !(trimmed.starts_with('[') || trimmed.starts_with('{'))
+        || !serde_json::from_str::<serde_json::Value>(text)
             .is_ok_and(|value| value.is_array() || value.is_object())
-}
-
-/// The numbers written in the JSON text `text`, outside its strings, as byte ranges.
-fn json_number_ranges(text: &str) -> Vec<(usize, usize)> {
+    {
+        return None;
+    }
     let bytes = text.as_bytes();
-    let mut ranges = Vec::new();
+    let mut parts = Vec::new();
     let mut index = 0usize;
-    let mut in_string = false;
     while let Some(&byte) = bytes.get(index) {
-        if in_string {
-            match byte {
-                b'\\' => index += 1,
-                b'"' => in_string = false,
-                _ => {}
-            }
-            index += 1;
-            continue;
-        }
         if byte == b'"' {
-            in_string = true;
+            let start = index + 1;
+            let mut escapes = Vec::new();
+            index = start;
+            while let Some(&byte) = bytes.get(index) {
+                match byte {
+                    b'"' => break,
+                    b'\\' => {
+                        let length = if bytes.get(index + 1) == Some(&b'u') {
+                            6
+                        } else {
+                            2
+                        };
+                        escapes.push((index, index + length));
+                        index += length;
+                    }
+                    _ => index += 1,
+                }
+            }
+            let end = index;
             index += 1;
-            continue;
-        }
-        if byte == b'-' || byte.is_ascii_digit() {
+            // A key is followed by its colon.
+            let is_key = bytes
+                .get(index..)
+                .unwrap_or_default()
+                .iter()
+                .find(|byte| !byte.is_ascii_whitespace())
+                == Some(&b':');
+            let kind = if is_key {
+                JsonTextPartKind::Key
+            } else {
+                JsonTextPartKind::Text(escapes)
+            };
+            parts.push(JsonTextPart { start, end, kind });
+        } else if byte == b'-' || byte.is_ascii_digit() {
             let start = index;
-            while bytes.get(index).is_some_and(|b| {
-                b.is_ascii_digit() || matches!(b, b'-' | b'+' | b'.' | b'e' | b'E')
+            while bytes.get(index).is_some_and(|byte| {
+                byte.is_ascii_digit() || matches!(byte, b'-' | b'+' | b'.' | b'e' | b'E')
             }) {
                 index += 1;
             }
-            ranges.push((start, index));
-            continue;
+            parts.push(JsonTextPart {
+                start,
+                end: index,
+                kind: JsonTextPartKind::Number,
+            });
+        } else {
+            index += 1;
         }
-        index += 1;
     }
-    ranges
+    Some(parts)
 }
 
-/// `input`, a value held under `key`, with what `compiled` hides in it replaced and how many
-/// values it replaced: as [`scrub_string_with_rule`], read under its key. A number of a list or
-/// a map stored as its JSON text that the rule finds anything in is written as the rule's text,
-/// a JSON string, as Node wrote one (#11500): its JSON stays JSON.
+/// The parts of `ranges` - left to right, none overlapping - inside `[start, end)`.
+fn ranges_inside(
+    ranges: &[(usize, usize)],
+    start: usize,
+    end: usize,
+) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let first = ranges.partition_point(|&(_, range_end)| range_end <= start);
+    ranges
+        .get(first..)
+        .unwrap_or_default()
+        .iter()
+        .take_while(move |&&(range_start, _)| range_start < end)
+        .map(move |&(range_start, range_end)| (range_start.max(start), range_end.min(end)))
+        .filter(|(range_start, range_end)| range_start < range_end)
+}
+
+/// What a rule hides in a value held under a key.
+#[derive(Debug, Default)]
+struct FoundUnderKey {
+    /// Byte ranges, left to right, none overlapping.
+    ranges: Vec<(usize, usize)>,
+    /// The numbers of a list or a map stored as its JSON text that a range is on (#11500).
+    numbers: Vec<(usize, usize)>,
+}
+
+/// What a rule hides in a value held under `key` (`scrubRegExpUnderKey`, #11383): its pattern's
+/// matches, and for a Phone Number or SSN rule under a key whose name names its type, what Data
+/// Security's detectors find there with the key for the word a number needs - a national number
+/// alone under `user.phone`, nine digits in a row under `customer.ssn`, a whole value of the
+/// type's shape. In a list or a map stored as its JSON text, what they find is placed on the texts
+/// and numbers that hold it, never on a key or on what JSON writes around them, and the pattern's
+/// own matches on its texts alone (`placeRangesOnStrings`, `placeRangesOnNumbers`, #11500). Under a
+/// key that names nothing, or no key, the value is read alone, as before.
+fn found_under_key(input: &str, key: Option<&str>, compiled: &CompiledScrubRule) -> FoundUnderKey {
+    let own = scrub_ranges(input, compiled);
+    let Some(data_type) = data_type_named_by_key(key, compiled) else {
+        return FoundUnderKey {
+            ranges: own,
+            numbers: Vec::new(),
+        };
+    };
+    let found = merge_byte_ranges(detector_ranges_named_by_key(input, data_type));
+    let mut every = own;
+    every.extend_from_slice(&found);
+    let every = merge_byte_ranges(every);
+    let Some(parts) = json_text_parts(input) else {
+        return FoundUnderKey {
+            ranges: every,
+            numbers: Vec::new(),
+        };
+    };
+    let mut placed = FoundUnderKey::default();
+    for part in parts {
+        match part.kind {
+            JsonTextPartKind::Key => {}
+            JsonTextPartKind::Number => {
+                let before = placed.ranges.len();
+                placed
+                    .ranges
+                    .extend(ranges_inside(&found, part.start, part.end));
+                if placed.ranges.len() > before {
+                    placed.numbers.push((part.start, part.end));
+                }
+            }
+            JsonTextPartKind::Text(escapes) => {
+                // A part that starts or ends inside an escape is left out: no escape is cut.
+                let cuts_an_escape =
+                    |at: usize| escapes.iter().any(|&(start, end)| start < at && at < end);
+                placed.ranges.extend(
+                    ranges_inside(&every, part.start, part.end)
+                        .filter(|&(start, end)| !cuts_an_escape(start) && !cuts_an_escape(end)),
+                );
+            }
+        }
+    }
+    placed
+}
+
+/// `input`, a value held under `key`, with what `compiled` hides in it replaced, and how many
+/// pieces it replaced: as [`scrub_string_with_rule`], read under its key ([`found_under_key`]). A
+/// number of a list or a map stored as its JSON text that the rule hides anything in is written as
+/// a text - the number with what the rule hides replaced, the rule's text where it hides it all -
+/// as Node wrote one (#11500), so the JSON stays JSON.
 fn scrub_value_under_key(
     input: &str,
     key: Option<&str>,
@@ -1756,32 +1892,19 @@ fn scrub_value_under_key(
     now_str: &str,
     sidecars: &mut ScrubSidecars,
 ) -> (String, u64) {
-    if key_hints_for_rule(key, compiled).is_none() {
-        return scrub_string_with_rule(input, compiled, project_id, secret, now_str, sidecars);
-    }
-    let ranges = scrub_ranges_under_key(input, key, compiled);
+    let FoundUnderKey { ranges, numbers } = found_under_key(input, key, compiled);
     if ranges.is_empty() {
         return (input.to_string(), 0);
     }
-    let numbers = if is_json_list_or_map(input) {
-        json_number_ranges(input)
-    } else {
-        Vec::new()
-    };
     let mut out = String::with_capacity(input.len());
     let mut last = 0usize;
     let mut count = 0u64;
     let mut pending = ranges.as_slice();
-    while let Some(&(start, end)) = pending.first() {
-        let number = numbers
-            .iter()
-            .find(|&&(number_start, number_end)| start < number_end && number_start < end)
-            .copied();
-        let Some((number_start, number_end)) = number else {
-            pending = &pending[1..];
-            if start < last {
-                continue;
-            }
+    for (number_start, number_end) in numbers {
+        while let Some((&(start, end), rest)) = pending
+            .split_first()
+            .filter(|(&(start, _), _)| start < number_start)
+        {
             out.push_str(&input[last..start]);
             out.push_str(&apply_scrub_action(
                 &input[start..end],
@@ -1793,21 +1916,14 @@ fn scrub_value_under_key(
             ));
             last = end;
             count += 1;
-            continue;
-        };
-        if number_start < last {
-            pending = &pending[1..];
-            continue;
+            pending = rest;
         }
-        // Every range on this number makes its text; the number is written as that text.
-        let mut text = String::new();
+        let mut text = String::with_capacity(number_end - number_start);
         let mut in_number = number_start;
-        while let Some(&(start, end)) = pending.first().filter(|&&(start, _)| start < number_end) {
-            pending = &pending[1..];
-            let (start, end) = (start.max(number_start), end.min(number_end));
-            if start < in_number {
-                continue;
-            }
+        while let Some((&(start, end), rest)) = pending
+            .split_first()
+            .filter(|(&(start, _), _)| start < number_end)
+        {
             text.push_str(&input[in_number..start]);
             text.push_str(&apply_scrub_action(
                 &input[start..end],
@@ -1819,14 +1935,25 @@ fn scrub_value_under_key(
             ));
             in_number = end;
             count += 1;
+            pending = rest;
         }
         text.push_str(&input[in_number..number_end]);
         out.push_str(&input[last..number_start]);
         out.push_str(&serde_json::Value::String(text).to_string());
         last = number_end;
     }
-    if count == 0 {
-        return (input.to_string(), 0);
+    for &(start, end) in pending {
+        out.push_str(&input[last..start]);
+        out.push_str(&apply_scrub_action(
+            &input[start..end],
+            &compiled.rule,
+            project_id,
+            secret,
+            now_str,
+            sidecars,
+        ));
+        last = end;
+        count += 1;
     }
     out.push_str(&input[last..]);
     (out, count)
@@ -1933,8 +2060,9 @@ fn flush_value_counts(
     }
 }
 
-/// Where a record's session id is read from, first to last (`SESSION_ID_ATTRIBUTE_KEYS`): the
-/// id session replay files a recording under, which the recorders hand the page's own telemetry.
+/// The attributes the session replay recorders write a record's session id in
+/// (`SESSION_ID_ATTRIBUTE_KEYS`): the id a recording is filed under, which the browser and mobile
+/// recorders hand the page's own telemetry, and which its `sessionId` column keeps.
 pub const SESSION_ID_ATTRIBUTE_KEYS: [&str; 2] = ["session.id", "resource.session.id"];
 
 /// Where an AI call's conversation id is read from (`LlmConversationIdAttributeKeys`), as
@@ -1960,14 +2088,17 @@ pub fn correlation_id_attribute_keys(
     llm_conversation_id: &str,
 ) -> HashSet<&'static str> {
     let mut kept = HashSet::new();
+    // Each read as its column reads it: the text, trimmed (`extract_session_id`).
     if !session_id.is_empty() {
         for key in SESSION_ID_ATTRIBUTE_KEYS {
-            if attributes.get(key).is_some_and(|value| value == session_id) {
+            if attributes
+                .get(key)
+                .is_some_and(|value| value.trim() == session_id)
+            {
                 kept.insert(key);
             }
         }
     }
-    // Read as the span's column reads it: the text, trimmed.
     if !llm_conversation_id.is_empty() {
         for key in LLM_CONVERSATION_ID_ATTRIBUTE_KEYS {
             if attributes
@@ -2246,6 +2377,7 @@ impl TraceScrubRuleService {
                     let before = v.clone();
                     let n = scrub_kv_value(
                         k,
+                        k,
                         v,
                         compiled,
                         &span.project_id,
@@ -2271,40 +2403,64 @@ impl TraceScrubRuleService {
                 }
             }
 
-            // A link's attributes are the span's, about the span it points at.
-            let mut maps: Vec<&mut serde_json::Map<String, serde_json::Value>> = Vec::new();
+            // A link's attributes are the span's, about the span it points at, each read under its
+            // key; an event's are read under the name Data Security gives them, its event's name
+            // before its key (#11383): the `number` of an event named `phone` is a phone's.
+            let reads_under_key = data_type_read_under_key(compiled.rule.pattern_type).is_some();
+            let mut maps: Vec<(String, &mut serde_json::Map<String, serde_json::Value>)> =
+                Vec::new();
             if reads.attributes {
                 maps.extend(
                     span.links
                         .iter_mut()
                         .filter_map(|link| link.get_mut("attributes"))
-                        .filter_map(serde_json::Value::as_object_mut),
+                        .filter_map(serde_json::Value::as_object_mut)
+                        .map(|attributes| (String::new(), attributes)),
                 );
             }
             // Event attributes (e.g. exception.message / exception.stacktrace)
             if reads.events {
-                maps.extend(
-                    span.events
-                        .iter_mut()
-                        .filter_map(|ev| ev.get_mut("attributes"))
-                        .filter_map(serde_json::Value::as_object_mut),
-                );
+                for event in &mut span.events {
+                    let prefix = format!(
+                        "{}.",
+                        event
+                            .get("name")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default()
+                    );
+                    if let Some(attributes) = event
+                        .get_mut("attributes")
+                        .and_then(serde_json::Value::as_object_mut)
+                    {
+                        maps.push((prefix, attributes));
+                    }
+                }
             }
-            for attrs_obj in maps {
+            for (prefix, attrs_obj) in maps {
                 for (k, val) in attrs_obj.iter_mut() {
-                    // A number is read as its text only under a key that names what the rule
-                    // hides (#11383): elsewhere a timestamp or an id stays the number it is.
+                    let prefixed;
+                    let read_under: &str = if reads_under_key && !prefix.is_empty() {
+                        prefixed = format!("{prefix}{k}");
+                        &prefixed
+                    } else {
+                        k
+                    };
+                    // A number, a list or a map is read only under a key that names what the rule
+                    // hides (#11383, #11500): elsewhere a timestamp or an id stays the number it
+                    // is.
+                    let named = data_type_named_by_key(Some(read_under), compiled).is_some();
+                    let nested = val.is_array() || val.is_object();
                     let mut owned = match val {
                         serde_json::Value::String(text) => text.clone(),
-                        serde_json::Value::Number(number)
-                            if key_hints_for_rule(Some(k.as_str()), compiled).is_some() =>
-                        {
-                            number.to_string()
+                        serde_json::Value::Number(number) if named => number.to_string(),
+                        serde_json::Value::Array(_) | serde_json::Value::Object(_) if named => {
+                            val.to_string()
                         }
                         _ => continue,
                     };
                     let n = scrub_kv_value(
                         k,
+                        read_under,
                         &mut owned,
                         compiled,
                         &span.project_id,
@@ -2313,7 +2469,13 @@ impl TraceScrubRuleService {
                         sidecars,
                     );
                     if n > 0 {
-                        *val = serde_json::Value::String(owned);
+                        // A list or a map keeps its shape: what the rule hides is replaced in its
+                        // texts, and a number it hides is the rule's text.
+                        *val = if nested {
+                            serde_json::from_str(&owned).unwrap_or(serde_json::Value::String(owned))
+                        } else {
+                            serde_json::Value::String(owned)
+                        };
                         record_value_count(&mut counts, &compiled.rule.id, n);
                     }
                 }
@@ -2363,8 +2525,13 @@ impl SpanFieldsRead {
     }
 }
 
+/// One rule over an attribute's value `v`, in place, and how many pieces it hid: a key-targeted
+/// rule reads the key `k`, a pattern rule the value, as the key it is read under says
+/// (`read_under`: `k`, or an event's name before it, #11383).
+#[allow(clippy::too_many_arguments)]
 fn scrub_kv_value(
     k: &str,
+    read_under: &str,
     v: &mut String,
     compiled: &CompiledScrubRule,
     project_id: &str,
@@ -2396,8 +2563,15 @@ fn scrub_kv_value(
             if !compiled.keys.is_empty() && !compiled.keys.matches(k) {
                 return 0;
             }
-            let (scrubbed, n) =
-                scrub_value_under_key(v, Some(k), compiled, project_id, secret, now_str, sidecars);
+            let (scrubbed, n) = scrub_value_under_key(
+                v,
+                Some(read_under),
+                compiled,
+                project_id,
+                secret,
+                now_str,
+                sidecars,
+            );
             if n > 0 {
                 *v = scrubbed;
             }

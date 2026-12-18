@@ -1137,6 +1137,34 @@ mod tests {
         ));
     }
 
+    /// A filter for a number under a key that names it reads nothing once a Phone Number or SSN
+    /// rule runs: ingest reads the value under its key (#11383). Under a key that names nothing,
+    /// the value is kept and the filter still reads it.
+    #[test]
+    fn a_filter_for_a_number_under_the_key_that_names_it_reads_nothing_once_the_rule_runs() {
+        let none = HashSet::new();
+        for (pattern_type, key, value) in [
+            ("phoneNumber", "user.phone", "02012345678"),
+            ("ssn", "customer.ssn", "536221234"),
+        ] {
+            let compiled = compile_scrub_rule_reading(rule(Signal::Log, pattern_type), &none);
+            let filter = |key: &str| {
+                does_scrub_rule_take_from(
+                    &compiled,
+                    &reference(
+                        Signal::Log,
+                        FieldPart::Attributes,
+                        Some(key),
+                        FieldUse::Filter,
+                        &[value],
+                    ),
+                )
+            };
+            assert!(filter(key), "{pattern_type} under {key}");
+            assert!(!filter("order.id"), "{pattern_type} under order.id");
+        }
+    }
+
     #[test]
     fn a_rule_of_keys_takes_every_reading_of_the_keys_it_hides() {
         let none = HashSet::new();
