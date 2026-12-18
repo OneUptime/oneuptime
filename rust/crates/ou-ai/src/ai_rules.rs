@@ -12,14 +12,14 @@
 //! - A column that is empty is no condition; the ones that are set must all hold.
 //! - Conditions that cannot be read match nothing: a rule never widens by being malformed.
 //!
-//! The patterns are JavaScript regular expressions in Node. They run here on
-//! `regex-automata`, linear-time too, without regard to case, as the rest of the workspace
-//! runs a project's patterns; a pattern it cannot run matches nothing.
+//! The patterns are read as every rule of the server reads them, as Node's
+//! `RulePatternMatchUtil` did (`ou_model_hooks::rule_patterns`): JavaScript's regular
+//! expressions, without regard to case, on the linear-time matcher. A pattern it cannot run
+//! matches nothing.
 
 use std::collections::HashSet;
 
-use regex_automata::meta::Regex;
-use regex_automata::util::syntax;
+use ou_model_hooks::{rule_matching, rule_patterns};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -39,9 +39,6 @@ const RULE_CRITERIA_MAX_FILTERS: usize = 50;
 const RULE_CRITERIA_MAX_STRING_LENGTH: usize = 500;
 /// The most records a condition names (`RULE_CRITERIA_MAX_RELATION_VALUES`).
 const RULE_CRITERIA_MAX_RELATION_VALUES: usize = 100;
-/// The longest pattern that is compiled, in UTF-16 units (`LinearRegExp`'s
-/// `MAX_PATTERN_LENGTH`).
-const MAX_PATTERN_LENGTH: usize = 20_000;
 
 /// What a rule is about (`AutoRemediationTriggerEntity`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -323,28 +320,14 @@ impl RuleConditions {
     }
 }
 
-/// Whether `text` holds the rule's pattern; an empty pattern is no condition, and no text
-/// holds none.
+/// Whether `text` holds the rule's pattern, a regular expression
+/// (`RulePatternMatchUtil.testRegex`); an empty pattern is no condition, and no text holds
+/// none.
 fn holds_pattern(pattern: Option<&str>, text: &str) -> bool {
     match pattern.filter(|pattern| !pattern.is_empty()) {
         None => true,
-        Some(pattern) => !text.is_empty() && matches_pattern(pattern, text),
+        Some(pattern) => !text.is_empty() && rule_patterns::test_regex(pattern, text) == Some(true),
     }
-}
-
-/// A rule's pattern compiled as it runs: without regard to case.
-fn compile(pattern: &str) -> Option<Regex> {
-    if pattern.encode_utf16().count() > MAX_PATTERN_LENGTH {
-        return None;
-    }
-    Regex::builder()
-        .syntax(syntax::Config::new().case_insensitive(true))
-        .build(pattern)
-        .ok()
-}
-
-fn matches_pattern(pattern: &str, text: &str) -> bool {
-    compile(pattern).is_some_and(|pattern| pattern.is_match(text))
 }
 
 /// The operators that compare records (`RELATION_OPERATORS`).
@@ -444,10 +427,9 @@ impl<'a> Condition<'a> {
 }
 
 /// Whether a condition's pattern is one a rule may hold (`isSupportedPattern`): a regular
-/// expression, or a `*` wildcard (which, read as a regular expression, matches nothing).
+/// expression, or a `*` wildcard.
 fn is_supported_pattern(pattern: &str) -> bool {
-    let trimmed = pattern.trim();
-    trimmed.is_empty() || trimmed.contains('*') || compile(trimmed).is_some()
+    rule_patterns::is_supported_pattern(pattern)
 }
 
 /// The conditions of valid criteria and whether all of them must hold, or `None`
@@ -626,7 +608,10 @@ fn holds(condition: &Condition<'_>, fields: &dyn Fields) -> bool {
 /// Whether `text` answers the positive form of a text operator, without regard to case.
 fn text_matches(operator: &str, text: &str, expected: &str) -> bool {
     if matches!(operator, "MatchesPattern" | "DoesNotMatchPattern") {
-        return matches_pattern(expected, text);
+        // A regular expression as it is, a wildcard as one of the whole text
+        // (`RuleCriteriaMatcher.toLegacyPattern`).
+        return rule_matching::legacy_pattern(expected)
+            .is_some_and(|pattern| rule_patterns::test_regex(&pattern, text) == Some(true));
     }
     let text = text.to_lowercase();
     let expected = expected.to_lowercase();
@@ -1238,6 +1223,13 @@ mod tests {
         assert!(rule(|c| c.title_pattern = Some("^checkout".to_string())));
         assert!(!rule(|c| c.title_pattern = Some("payments".to_string())));
         assert!(!rule(|c| c.title_pattern = Some("[unclosed".to_string())));
+        // JavaScript's syntax, as Node read a rule's pattern: an inline flag is no regular
+        // expression, `[^]` is any character, and a look-ahead runs.
+        assert!(!rule(|c| c.title_pattern = Some("(?i)checkout".to_string())));
+        assert!(rule(|c| c.title_pattern = Some("API[^]is".to_string())));
+        assert!(rule(
+            |c| c.title_pattern = Some("^checkout(?= api)".to_string())
+        ));
         assert!(rule(
             |c| c.description_pattern = Some("eu-(west|north)".to_string())
         ));
@@ -1314,6 +1306,16 @@ mod tests {
             ("titlePattern", "StartsWith", json!("Check"), true),
             ("titlePattern", "EndsWith", json!("DOWN"), true),
             ("titlePattern", "MatchesPattern", json!("api.*down$"), true),
+            // A wildcard is one of the whole title, as Node made it a regular expression of it.
+            ("titlePattern", "MatchesPattern", json!("*api*down"), true),
+            ("titlePattern", "MatchesPattern", json!("*api"), false),
+            (
+                "titlePattern",
+                "DoesNotMatchPattern",
+                json!("checkout*"),
+                false,
+            ),
+            ("titlePattern", "MatchesPattern", json!("API[^]is"), true),
             (
                 "titlePattern",
                 "DoesNotMatchPattern",

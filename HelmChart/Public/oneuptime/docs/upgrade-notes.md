@@ -99,6 +99,13 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   read again, then delete both when you like. A new install on `medium`
   requests 0.25 CPUs and 1 GiB less, on `large` 1 CPU and 16 GiB, and on
   `petabyte` 2 CPUs and 32 GiB.
+- **Unreleased (after 18.7.0)** — **The `nodeMaxHeapMb` values are gone.**
+  OneUptime's services run no Node.js any more, so the chart sets
+  `NODE_MAX_HEAP_MB` on no pod, the 16 GiB pods of `petabyte` included, and
+  `app`, `worker`, `criticalWorker`, `telemetryWriter`, `ingest`, `home`,
+  `nginx`, each probe's and `globalRunner`'s `nodeMaxHeapMb` do nothing: the
+  chart's notes name one while it is set. A pod's memory limit
+  (`resources.limits.memory`) is what caps the memory it uses.
 - **Unreleased (after 18.7.0)** — **Cut the worker tier over from Node to Rust
   in one step and drain BullMQ first.** Legacy Node workers scheduled repeatable
   jobs and queued background work in BullMQ (Valkey), while Rust workers
