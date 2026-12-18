@@ -132,13 +132,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Checking a log line is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-log-lines/check",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Checking an address is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-block/check",
@@ -392,13 +385,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Reading how long security events are kept is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/detection-rule/retention",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Reading how security is set up is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/setup/status",
@@ -420,23 +406,9 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Reading the events your rules did not check is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/detection-rule/late-arrivals",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Reading what OneUptime protects is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-protected-entity/automatic",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Reading what your rules could not count is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/detection-rule/uncounted",
         ],
         issue: 14511,
     },
