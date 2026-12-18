@@ -97,6 +97,7 @@ use ou_notifications::teams::{
 use ou_notifications::telegram_updates::DEFAULT_VERIFICATION_CODE_EXPIRY_MINUTES;
 use ou_notifications::voice_sms::{CallAndSmsGatewayClient, TwilioClient};
 use ou_notifications::whatsapp_store::PgWhatsAppStatusStore;
+use ou_notifications::workspace_user_groups::TeamsAppCredentials;
 use ou_runbook::{
     redact_secrets, truncate_step_output, AiStepExecutionContext, DefaultWorkerStepExecutor,
     PgRunbookServerState, RunbookStep, RunbookStepExecutionState, RunnerJobResult,
@@ -1524,6 +1525,8 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
     let bot_verifier = env
         .get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_ID")
         .map(|app_id| Arc::new(BotFrameworkTokenVerifier::new(teams_cloud, app_id, None)));
+    // What the bot signs in with to answer a press of a card's button where it was pressed.
+    let teams_app = TeamsAppCredentials::from_settings(|setting| env.get_non_empty(setting));
 
     // Twilio's SMS status, call status and answering machine callbacks are checked against the
     // accounts their messages and calls went out on, as the on-call keypad is, and each refusal
@@ -1567,6 +1570,7 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
         slack_client: Some(Arc::new(SlackClient::default())),
         slack_signing_secret: env.get_non_empty("SLACK_APP_SIGNING_SECRET"),
         teams_client,
+        teams_app,
         bot_verifier,
         email_event_secrets: context.email_event_secrets.clone(),
         alt_callback_secrets,

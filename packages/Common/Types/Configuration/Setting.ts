@@ -169,8 +169,8 @@ export interface SettingDefinition {
   forOneRunOf?: string | undefined;
   /*
    * The Helm chart's value that sets it ("logLevel"), or each of them
-   * ("app.nodeMaxHeapMb"...). null: the chart has no value of its own for
-   * it, so extraEnv sets it. Unset: not a setting of the chart's pods.
+   * ("app.telemetryConcurrency"...). null: the chart has no value of its own
+   * for it, so extraEnv sets it. Unset: not a setting of the chart's pods.
    */
   helm?: string | ReadonlyArray<string> | null | undefined;
   // Whose setting it is: OneUptime's when not given.
