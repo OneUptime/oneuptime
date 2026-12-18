@@ -859,6 +859,63 @@ pub async fn forget_automatic_assignments(
     }
 }
 
+/// `<Resource>Service.recordAutomaticAssignments`: a rule added `ids` as the `kind`
+/// (`labelIds`, `ownerUserIds`, `ownerTeamIds`) of the `resource_table` row `record_id` on its
+/// own, so they do not count as somebody investing in it, which would keep a discovered
+/// database or queue from being archived: they are added to its `automaticAssignments`, each
+/// once. One statement, as Node's; it never fails the write it annotates - what goes wrong is
+/// logged.
+pub async fn record_automatic_assignments(
+    service: &PgService,
+    resource_table: &'static str,
+    record_id: &str,
+    kind: &'static str,
+    ids: &[String],
+) {
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let ids = assignment_ids(&ids);
+    if ids.is_empty() {
+        return;
+    }
+    let outcome = match (service.primary_pool(), Uuid::parse_str(record_id.trim())) {
+        (None, _) => Err("the server has no database pool for it".to_string()),
+        (Some(_), Err(error)) => Err(error.to_string()),
+        (Some(pool), Ok(record_id)) => {
+            let statement = format!(
+                r#"UPDATE "{resource_table}"
+                   SET "automaticAssignments" =
+                     (CASE WHEN jsonb_typeof("automaticAssignments") = 'object'
+                       THEN "automaticAssignments" ELSE '{{}}'::jsonb END)
+                     || jsonb_build_object(
+                       $2::text,
+                       (
+                         SELECT COALESCE(jsonb_agg(DISTINCT assigned.id), '[]'::jsonb)
+                         FROM jsonb_array_elements_text(
+                           (CASE WHEN jsonb_typeof("automaticAssignments" -> $2::text) = 'array'
+                             THEN "automaticAssignments" -> $2::text ELSE '[]'::jsonb END)
+                           || to_jsonb($3::text[])
+                         ) AS assigned(id)
+                       )
+                     )
+                   WHERE "_id" = $1"#
+            );
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .bind(record_id)
+                .bind(kind)
+                .bind(&ids)
+                .execute(pool)
+                .await
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        }
+    };
+    if let Err(error) = outcome {
+        tracing::warn!(
+            "{resource_table}: could not record the automatic {kind} of {record_id}: {error}"
+        );
+    }
+}
+
 /// `DataSecurityAiProposalKind.SetStoreOwners`: owners OneUptime AI proposes for one store.
 const SET_STORE_OWNERS: &str = "SetStoreOwners";
 /// `DataSecurityAiProposalStatus.Proposed`: waiting for a person.

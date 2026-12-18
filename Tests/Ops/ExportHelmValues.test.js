@@ -1415,25 +1415,6 @@ const WHERE = {
     workload: "global-runner",
     absentIs: "false",
   },
-  APP_NODE_MAX_HEAP_MB: { env: "NODE_MAX_HEAP_MB", workload: "app" },
-  INGRESS_NODE_MAX_HEAP_MB: { env: "NODE_MAX_HEAP_MB", workload: "nginx" },
-  GLOBAL_PROBE_1_NODE_MAX_HEAP_MB: {
-    env: "NODE_MAX_HEAP_MB",
-    workload: "probe-one",
-  },
-  GLOBAL_RUNNER_NODE_MAX_HEAP_MB: {
-    env: "NODE_MAX_HEAP_MB",
-    workload: "global-runner",
-  },
-  WORKER_NODE_MAX_HEAP_MB: { env: "NODE_MAX_HEAP_MB", workload: "worker" },
-  CRITICAL_WORKER_NODE_MAX_HEAP_MB: {
-    env: "NODE_MAX_HEAP_MB",
-    workload: "critical-worker",
-  },
-  TELEMETRY_WRITER_NODE_MAX_HEAP_MB: {
-    env: "NODE_MAX_HEAP_MB",
-    workload: "telemetry-writer",
-  },
   VALKEY_MAX_MEMORY: { text: () => "\n    maxmemory 700mb\n" },
   VALKEY_APPEND_ONLY: { text: () => "\n    appendonly yes\n" },
   POSTGRES_SHM_SIZE: { text: () => "sizeLimit: 2Gi\n" },

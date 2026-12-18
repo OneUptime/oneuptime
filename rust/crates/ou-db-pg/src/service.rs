@@ -37,6 +37,7 @@ use crate::record_privacy::{
 };
 use crate::related_columns::filter_conditions;
 use crate::relation_id;
+use crate::session_audit::SessionAuditEvent;
 use crate::table_permission::column_write_refusal;
 use crate::unique_constraints::{
     normalize_unique_name_key, unique_column_by_specs, unique_columns_together_specs,
@@ -1118,6 +1119,14 @@ pub trait AuditEmitter: Send + Sync {
     /// Records an audit event.
     async fn emit_audit(&self, event: AuditEvent);
 
+    /// Records what happened to people's sessions (Node's `AuditLogService.recordSessionEvents`
+    /// and `recordStatusPageSessionEvents`): nothing for an emitter that keeps no audit log.
+    /// Never fails: an entry that cannot be written is logged, and the sign-in or the sign-out
+    /// goes on.
+    async fn record_session_events(&self, events: Vec<SessionAuditEvent>) {
+        let _ = events;
+    }
+
     /// Records each of these people's sign-in settings cleared in every project they are a
     /// member of, as an Update of them by whoever cleared it
     /// (`AuditLogService.recordSignInSettingsCleared`). Nowhere, unless an edition with an audit
@@ -1129,6 +1138,7 @@ pub trait AuditEmitter: Send + Sync {
 #[derive(Debug, Default)]
 pub struct RecordingAuditEmitter {
     events: Mutex<Vec<AuditEvent>>,
+    session_events: Mutex<Vec<SessionAuditEvent>>,
 }
 
 impl RecordingAuditEmitter {
@@ -1136,12 +1146,21 @@ impl RecordingAuditEmitter {
     pub fn events(&self) -> Vec<AuditEvent> {
         self.events.lock().clone()
     }
+
+    /// Returns a snapshot of every session event recorded.
+    pub fn session_events(&self) -> Vec<SessionAuditEvent> {
+        self.session_events.lock().clone()
+    }
 }
 
 #[async_trait]
 impl AuditEmitter for RecordingAuditEmitter {
     async fn emit_audit(&self, event: AuditEvent) {
         self.events.lock().push(event);
+    }
+
+    async fn record_session_events(&self, events: Vec<SessionAuditEvent>) {
+        self.session_events.lock().extend(events);
     }
 }
 
@@ -4261,6 +4280,12 @@ impl PgService {
     /// Accessor to the configured `RbacEngine`.
     pub fn rbac(&self) -> &RbacEngine {
         &self.config.rbac
+    }
+
+    /// The audit log recorder, where this server keeps an audit log: for a hook that records
+    /// what is no model's write.
+    pub fn audit_emitter(&self) -> Option<Arc<dyn AuditEmitter>> {
+        self.config.audit_emitter.clone()
     }
 
     /// Returns the underlying primary PostgreSQL pool when backed by `SqlxPgExecutor`.
