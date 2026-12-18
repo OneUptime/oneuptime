@@ -18,6 +18,8 @@ use ou_notifications::credentials_checks::{
     check_telegram, check_twilio, check_whatsapp, is_due, record_credentials_check,
     CredentialsCheckOutcome, CredentialsCheckResult, CredentialsCheckTargets,
 };
+use ou_notifications::email_service::MailService;
+use ou_notifications::email_settings::ServerEmailSettingsRead;
 use ou_notifications::push_support::{process_pending_expo_push_receipts, EXPO_RECEIPT_MIN_AGE_MS};
 use ou_notifications::router::stores::PgNotificationDataStore;
 use ou_notifications::sending_health::ServerSendingChannel as HealthChannel;
@@ -76,9 +78,11 @@ pub async fn check_server_sending_credentials(
         return Ok(0);
     }
     let targets = CredentialsCheckTargets::default();
-    let checked = check_due_server_credentials(&deps.pool, &deps.env, &targets, Utc::now())
-        .await
-        .map_err(failed)?;
+    let mail = deps.effective_mail_service();
+    let checked =
+        check_due_server_credentials(&deps.pool, &deps.env, &targets, Some(&mail), Utc::now())
+            .await
+            .map_err(failed)?;
     Ok(checked.len() as u64)
 }
 
@@ -97,11 +101,18 @@ enum CredentialsAsk {
     Telegram {
         bot_token: String,
     },
+    /// The server's email settings, as a send reads them.
+    Email(ServerEmailSettingsRead),
 }
 
 impl CredentialsAsk {
-    async fn check(&self, targets: &CredentialsCheckTargets) -> CredentialsCheckOutcome {
-        match self {
+    /// What the provider said; `None` when there turned out to be nothing to ask.
+    async fn check(
+        &self,
+        targets: &CredentialsCheckTargets,
+        mail: Option<&MailService>,
+    ) -> Option<CredentialsCheckOutcome> {
+        Some(match self {
             Self::Twilio {
                 account_sid,
                 auth_token,
@@ -111,7 +122,8 @@ impl CredentialsAsk {
                 phone_number_id,
             } => check_whatsapp(targets, access_token, phone_number_id).await,
             Self::Telegram { bot_token } => check_telegram(targets, bot_token).await,
-        }
+            Self::Email(read) => return mail?.check_server_credentials(read).await,
+        })
     }
 }
 
@@ -132,13 +144,14 @@ fn non_empty_text(value: Option<&str>) -> Option<String> {
 }
 
 /// The checks the server's settings call for (`ServerCredentialsCheckService.getPlans`): one per
-/// account the server sends through - Twilio's for SMS and calls, WhatsApp's and Telegram's -
-/// on the channels set up to use it. A server that sends SMS and calls through its own gateway
+/// account the server sends through - Twilio's for SMS and calls, the email provider's,
+/// WhatsApp's and Telegram's - on the channels set up to use it. A server that sends SMS and calls through its own gateway
 /// has no Twilio account to ask about, and push has no credentials of the server's: neither is
 /// checked. Projects' own accounts are not the server's, and are not checked here.
 async fn server_credentials_plans(
     pool: &PgPool,
     env: &EnvSource,
+    mail: Option<&MailService>,
 ) -> Result<Vec<CredentialsCheckPlan>, sqlx::Error> {
     let states = read_server_sending_states(pool, env).await?;
     let encryption_secret = env.encryption_secret_or_default();
@@ -196,6 +209,17 @@ async fn server_credentials_plans(
             });
         }
     }
+    // The server's email, through what it is sent with.
+    if let (None, Some(mail)) = (states.email.set_up_problem.as_ref(), mail) {
+        match mail.read_server_email_settings().await {
+            Ok(read) => plans.push(CredentialsCheckPlan {
+                provider: "Email",
+                channels: vec![HealthChannel::Email],
+                ask: CredentialsAsk::Email(read),
+            }),
+            Err(err) => tracing::warn!("Could not read this server's email settings: {err}"),
+        }
+    }
     // `ServerChannelSetup.getExtendedSetUpProblem`: WhatsApp needs its access token and phone
     // number ID, Telegram its bot token.
     if let (Some(access_token), Some(phone_number_id)) = (
@@ -229,6 +253,7 @@ pub async fn check_due_server_credentials(
     pool: &PgPool,
     env: &EnvSource,
     targets: &CredentialsCheckTargets,
+    mail: Option<&MailService>,
     now: DateTime<Utc>,
 ) -> Result<Vec<&'static str>, sqlx::Error> {
     let stored: Option<Option<Value>> = sqlx::query_scalar(
@@ -246,7 +271,7 @@ pub async fn check_due_server_credentials(
         _ => serde_json::Map::new(),
     };
     let mut checked = Vec::new();
-    for plan in server_credentials_plans(pool, env).await? {
+    for plan in server_credentials_plans(pool, env, mail).await? {
         let due = plan
             .channels
             .iter()
@@ -254,7 +279,9 @@ pub async fn check_due_server_credentials(
         if !due {
             continue;
         }
-        let outcome = plan.ask.check(targets).await;
+        let Some(outcome) = plan.ask.check(targets, mail).await else {
+            continue;
+        };
         let reason = outcome.reason.as_deref().unwrap_or_default();
         if outcome.result == CredentialsCheckResult::Refused {
             tracing::warn!(
@@ -270,7 +297,7 @@ pub async fn check_due_server_credentials(
         }
         // Written only while the settings checked are the ones the channels send with.
         let settings_unchanged = async {
-            server_credentials_plans(pool, env)
+            server_credentials_plans(pool, env, mail)
                 .await
                 .is_ok_and(|plans| {
                     plans

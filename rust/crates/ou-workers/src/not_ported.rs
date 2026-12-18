@@ -614,11 +614,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Tells master admins and each alert destination when the server's email, SMS, calls or push, its global probes, its background work, PostgreSQL's connections or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of WhatsApp, Telegram, the custom channels, the Slack and Teams apps, global probes behind or stopped, global Runners, App replicas refusing probe work, Valkey, ClickHouse's insert backpressure and backups.",
     ),
     partial(
-        "ServerSending:CheckServerCredentials",
-        14998,
-        "Checks the Twilio, Telegram and WhatsApp credentials only; Node also checked the server's email provider's - SMTP, Microsoft Graph, SendGrid, Amazon SES, Mailgun, Postmark or Resend.",
-    ),
-    partial(
         "Slo:EvaluateSlos",
         14514,
         "A Metric SLO counts its metric's points read into memory - at most 200,000 of each stretch of time it reads, and of every service of the project - rather than each series' increases for its own services in ClickHouse, and when it counts nothing does not say that its metric is a gauge or of the other kind.",
