@@ -240,7 +240,7 @@ sum by (namespace, messaging_operation_name) (
 
 ### OneUptimeCronFailing
 
-某个计划任务在 15 分钟内失败 3 次及以上。在探测器中，这些任务负责获取它要检查的监视器，并报告它仍然存活。它在持续 5 分钟后触发。
+某个计划任务在 15 分钟内失败 3 次及以上。在探测器中，这些任务负责获取它要检查的监视器，并报告它仍然存活。它在持续 5 分钟后触发。 This release counts the jobs the app servers run, and not yet the probes'.
 
 ```text title="PromQL"
 sum by (namespace, job, cron_job) (
@@ -368,7 +368,7 @@ OneUptime 在 Valkey 中排队并在后台运行的任务：遥测摄取、通�
 
 ### 计划任务
 
-OneUptime 按计划运行的任务，例如探测器获取其监视器，或清理旧数据。`cron.job` 是任务的名称。
+OneUptime 按计划运行的任务，例如探测器获取其监视器，或清理旧数据。`cron.job` 是任务的名称。 This release records the jobs the app servers run, and not yet the probes': `Basic:Alive`, `Probe:MonitorFetchList` and the rest.
 
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |

@@ -240,7 +240,7 @@ Die Fehler des Jobs stehen in den Logs des Workers, unter dem Namen des Jobs, od
 
 ### OneUptimeCronFailing
 
-Ein geplanter Job ist in 15 Minuten 3-mal oder öfter fehlgeschlagen. In einer Sonde holen diese Jobs die Monitore ab, die sie prüft, und melden, dass sie lebt. Die Warnung wird nach 5 Minuten ausgelöst.
+Ein geplanter Job ist in 15 Minuten 3-mal oder öfter fehlgeschlagen. In einer Sonde holen diese Jobs die Monitore ab, die sie prüft, und melden, dass sie lebt. Die Warnung wird nach 5 Minuten ausgelöst. This release counts the jobs the app servers run, and not yet the probes'.
 
 ```text title="PromQL"
 sum by (namespace, job, cron_job) (
@@ -368,7 +368,7 @@ Die Jobs, die OneUptime in Valkey in Warteschlangen stellt und im Hintergrund au
 
 ### Geplante Jobs
 
-Die Jobs, die OneUptime nach einem Zeitplan ausführt, etwa das Abholen der Monitore durch die Sonden oder das Aufräumen alter Daten. `cron.job` ist der Name des Jobs.
+Die Jobs, die OneUptime nach einem Zeitplan ausführt, etwa das Abholen der Monitore durch die Sonden oder das Aufräumen alter Daten. `cron.job` ist der Name des Jobs. This release records the jobs the app servers run, and not yet the probes': `Basic:Alive`, `Probe:MonitorFetchList` and the rest.
 
 | Metrik | Typ | Einheit | Attribute | Was sie misst |
 | --- | --- | --- | --- | --- |

@@ -240,7 +240,7 @@ sum by (namespace, messaging_operation_name) (
 
 ### OneUptimeCronFailing
 
-예약 작업이 15분 동안 3번 이상 실패했습니다. 프로브에서는 이런 작업이 검사할 모니터를 가져오고 프로브가 살아 있다고 보고합니다. 5분이 지나면 발생합니다.
+예약 작업이 15분 동안 3번 이상 실패했습니다. 프로브에서는 이런 작업이 검사할 모니터를 가져오고 프로브가 살아 있다고 보고합니다. 5분이 지나면 발생합니다. This release counts the jobs the app servers run, and not yet the probes'.
 
 ```text title="PromQL"
 sum by (namespace, job, cron_job) (
@@ -368,7 +368,7 @@ OneUptime이 Valkey의 큐에 넣고 백그라운드에서 실행하는 작업�
 
 ### 예약 작업
 
-프로브가 모니터를 가져오는 일이나 오래된 데이터 정리처럼 OneUptime이 일정에 따라 실행하는 작업입니다. `cron.job`은 작업의 이름입니다.
+프로브가 모니터를 가져오는 일이나 오래된 데이터 정리처럼 OneUptime이 일정에 따라 실행하는 작업입니다. `cron.job`은 작업의 이름입니다. This release records the jobs the app servers run, and not yet the probes': `Basic:Alive`, `Probe:MonitorFetchList` and the rest.
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |

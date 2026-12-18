@@ -523,6 +523,11 @@ pub const PROBE_LATENESS_BUCKETS_IN_MS: &[f64] = &[
     500.0, 1000.0, 2000.0, 5000.0, 10000.0, 15000.0, 20000.0, 30000.0, 45000.0, 60000.0, 90000.0,
     120000.0, 300000.0, 600000.0, 1800000.0, 3600000.0,
 ];
+/// Bucket bounds of a job's run, in ms (`WORKER_JOB_DURATION_BUCKETS_IN_MS`).
+pub const WORKER_JOB_DURATION_BUCKETS_IN_MS: &[f64] = &[
+    10.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 30000.0, 60000.0, 120000.0,
+    300000.0, 600000.0,
+];
 
 const fn counter(
     name: &'static str,
@@ -688,6 +693,105 @@ pub mod http {
         } else {
             "unknown".to_string()
         }
+    }
+}
+
+/// The jobs OneUptime runs on a schedule, as AppMetrics.ts defines them. `cron.job` is the
+/// job's name, and `cron.runner` what started the run, by Node's names: `bullmq` for a run the
+/// workers take from the job queue, `node_cron` for one a server starts on its own timer.
+pub mod cron {
+    use std::time::Duration;
+
+    use super::{counter, histogram, Metric, WORKER_JOB_DURATION_BUCKETS_IN_MS};
+
+    const RUN: &[&str] = &["cron.job", "cron.runner", "outcome"];
+
+    pub static RUN_COUNT: Metric = counter(
+        "oneuptime.cron.run.count",
+        "1",
+        RUN,
+        "Number of scheduled cron job runs, partitioned by job name, runner (bullmq or node_cron), and outcome.",
+    );
+    pub static RUN_DURATION: Metric = histogram(
+        "oneuptime.cron.run.duration",
+        "ms",
+        RUN,
+        WORKER_JOB_DURATION_BUCKETS_IN_MS,
+        "Duration of scheduled cron job executions.",
+    );
+    pub static SKIPPED_COUNT: Metric = counter(
+        "oneuptime.cron.skipped.count",
+        "1",
+        &["cron.job", "reason"],
+        "Number of scheduled cron job ticks skipped (for example because a previous run still held the CronLock).",
+    );
+
+    /// Every scheduled-job metric the Monitor OneUptime page lists, in its order.
+    pub static ALL: [&Metric; 3] = [&RUN_COUNT, &RUN_DURATION, &SKIPPED_COUNT];
+
+    /// The `reason` of a run skipped because the previous run still held the job's lock.
+    pub const HELD_BY_ANOTHER_RUN: &str = "held_by_another_run";
+
+    /// What started a run (`cron.runner`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Runner {
+        /// The workers took it from the job queue, where its schedule put it (`bullmq`).
+        Queue,
+        /// A server started it on its own timer, as Node's `BasicCron` did (`node_cron`).
+        Timer,
+    }
+
+    impl Runner {
+        /// The runner's name, as the metrics say it.
+        pub fn as_str(self) -> &'static str {
+            match self {
+                Self::Queue => "bullmq",
+                Self::Timer => "node_cron",
+            }
+        }
+    }
+
+    /// How a run ended (`outcome`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Outcome {
+        /// It ran to its end.
+        Success,
+        /// It failed, or was stopped at its time limit.
+        Error,
+        /// It did not run: the previous run still held the job's lock.
+        Skipped,
+    }
+
+    impl Outcome {
+        /// The outcome's name, as the metrics say it.
+        pub fn as_str(self) -> &'static str {
+            match self {
+                Self::Success => "success",
+                Self::Error => "error",
+                Self::Skipped => "skipped",
+            }
+        }
+    }
+
+    /// Records one run of `job`: counted by how it ended, and how long it took unless it was
+    /// skipped (`recordCronMetrics` in Cron.ts, `runInstrumentedCronTick` in BasicCron.ts).
+    pub fn record_run(job: &str, runner: Runner, outcome: Outcome, took: Duration) {
+        let attributes = [
+            ("cron.job", job),
+            ("cron.runner", runner.as_str()),
+            ("outcome", outcome.as_str()),
+        ];
+        RUN_COUNT.add(1.0, &attributes);
+        if outcome != Outcome::Skipped {
+            RUN_DURATION.record(took.as_secs_f64() * 1000.0, &attributes);
+        }
+    }
+
+    /// Records a run of `job` the workers skipped because the previous run still held the
+    /// job's lock: a skip for that reason, and a skipped run.
+    pub fn record_skipped_for_held_lock(job: &str) {
+        SKIPPED_COUNT.add(1.0, &[("cron.job", job), ("reason", HELD_BY_ANOTHER_RUN)]);
+        record_run(job, Runner::Queue, Outcome::Skipped, Duration::ZERO);
     }
 }
 
@@ -1233,6 +1337,77 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn each_cron_metric_is_the_one_the_monitor_oneuptime_page_lists() {
+        assert_eq!(page_rows("oneuptime.cron."), defined_rows(&cron::ALL));
+        for metric in cron::ALL {
+            assert_eq!(
+                metric.kind == MetricKind::Histogram,
+                !metric.bounds.is_empty(),
+                "{}",
+                metric.name
+            );
+        }
+    }
+
+    /// The probes run their scheduled jobs on timers of their own, which this release does not
+    /// count yet: each language's page says so above the table.
+    #[test]
+    fn each_monitor_oneuptime_page_says_the_probes_scheduled_jobs_are_not_counted_yet() {
+        for (language, note) in notes_before_each_table("| `oneuptime.cron.run.count`") {
+            for job in ["`Basic:Alive`", "`Probe:MonitorFetchList`"] {
+                assert!(note.contains(job), "{language}: {job}\n{note}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_scheduled_run_is_counted_by_how_it_ended_and_a_skipped_one_has_no_duration() {
+        use std::time::Duration;
+        let job = "Test:CronRuns";
+        cron::record_run(
+            job,
+            cron::Runner::Timer,
+            cron::Outcome::Success,
+            Duration::from_millis(1500),
+        );
+        cron::record_run(
+            job,
+            cron::Runner::Timer,
+            cron::Outcome::Error,
+            Duration::from_millis(20),
+        );
+        cron::record_skipped_for_held_lock(job);
+        let of = |runner: &'static str, outcome: &'static str| {
+            [
+                ("cron.job", job),
+                ("cron.runner", runner),
+                ("outcome", outcome),
+            ]
+        };
+        assert_eq!(cron::RUN_COUNT.sum_of(&of("node_cron", "success")), 1.0);
+        assert_eq!(
+            cron::RUN_DURATION.sum_of(&of("node_cron", "success")),
+            1500.0
+        );
+        assert_eq!(cron::RUN_COUNT.sum_of(&of("node_cron", "error")), 1.0);
+        assert_eq!(cron::RUN_DURATION.count_of(&of("node_cron", "error")), 1);
+        assert_eq!(cron::RUN_COUNT.sum_of(&of("bullmq", "skipped")), 1.0);
+        assert_eq!(cron::RUN_DURATION.count_of(&of("bullmq", "skipped")), 0);
+        assert_eq!(
+            cron::SKIPPED_COUNT.sum_of(&[("cron.job", job), ("reason", "held_by_another_run")]),
+            1.0
+        );
+        // Scraped as the page's alert reads it.
+        let text = prometheus_text();
+        assert!(
+            text.contains(
+                "oneuptime_cron_run_count_total{cron_job=\"Test:CronRuns\",cron_runner=\"node_cron\",outcome=\"error\"} 1\n"
+            ),
+            "{text}"
+        );
     }
 
     #[test]

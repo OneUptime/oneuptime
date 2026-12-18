@@ -240,7 +240,7 @@ sum by (namespace, messaging_operation_name) (
 
 ### OneUptimeCronFailing
 
-某個排程工作在 15 分鐘內失敗 3 次以上。在探測器中，這些工作負責取得它要檢查的監測器，並回報它仍在運作。它在持續 5 分鐘後觸發。
+某個排程工作在 15 分鐘內失敗 3 次以上。在探測器中，這些工作負責取得它要檢查的監測器，並回報它仍在運作。它在持續 5 分鐘後觸發。 This release counts the jobs the app servers run, and not yet the probes'.
 
 ```text title="PromQL"
 sum by (namespace, job, cron_job) (
@@ -368,7 +368,7 @@ OneUptime 在 Valkey 中排入佇列並在背景執行的工作：遙測擷取�
 
 ### 排程工作
 
-OneUptime 依排程執行的工作，例如探測器取得其監測器，或清理舊資料。`cron.job` 是工作的名稱。
+OneUptime 依排程執行的工作，例如探測器取得其監測器，或清理舊資料。`cron.job` 是工作的名稱。 This release records the jobs the app servers run, and not yet the probes': `Basic:Alive`, `Probe:MonitorFetchList` and the rest.
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |

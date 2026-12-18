@@ -240,7 +240,7 @@ Gli errori del job sono nei log del worker, sotto il nome del job, o nei log dei
 
 ### OneUptimeCronFailing
 
-Un job pianificato è fallito 3 volte o più in 15 minuti. In una sonda, questi job recuperano i monitor che controlla e segnalano che è attiva. Scatta dopo 5 minuti.
+Un job pianificato è fallito 3 volte o più in 15 minuti. In una sonda, questi job recuperano i monitor che controlla e segnalano che è attiva. Scatta dopo 5 minuti. This release counts the jobs the app servers run, and not yet the probes'.
 
 ```text title="PromQL"
 sum by (namespace, job, cron_job) (
@@ -368,7 +368,7 @@ I job che OneUptime mette in coda in Valkey ed esegue in background: acquisizion
 
 ### Job pianificati
 
-I job che OneUptime esegue secondo una pianificazione, come il recupero dei monitor da parte delle sonde o la pulizia dei dati vecchi. `cron.job` è il nome del job.
+I job che OneUptime esegue secondo una pianificazione, come il recupero dei monitor da parte delle sonde o la pulizia dei dati vecchi. `cron.job` è il nome del job. This release records the jobs the app servers run, and not yet the probes': `Basic:Alive`, `Probe:MonitorFetchList` and the rest.
 
 | Metrica | Tipo | Unità | Attributi | Che cosa misura |
 | --- | --- | --- | --- | --- |

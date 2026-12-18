@@ -240,7 +240,7 @@ sum by (namespace, messaging_operation_name) (
 
 ### OneUptimeCronFailing
 
-कोई शेड्यूल किया गया जॉब 15 मिनट में 3 या उससे ज़्यादा बार विफल हुआ। प्रोब में, ये जॉब वे मॉनिटर लाते हैं जिन्हें वह जाँचता है, और बताते हैं कि वह चालू है। यह 5 मिनट बाद सक्रिय होता है।
+कोई शेड्यूल किया गया जॉब 15 मिनट में 3 या उससे ज़्यादा बार विफल हुआ। प्रोब में, ये जॉब वे मॉनिटर लाते हैं जिन्हें वह जाँचता है, और बताते हैं कि वह चालू है। यह 5 मिनट बाद सक्रिय होता है। This release counts the jobs the app servers run, and not yet the probes'.
 
 ```text title="PromQL"
 sum by (namespace, job, cron_job) (
@@ -368,7 +368,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 ### शेड्यूल किए गए जॉब
 
-वे जॉब जिन्हें OneUptime एक शेड्यूल पर चलाता है, जैसे प्रोब का अपने मॉनिटर लाना, या पुराने डेटा की सफ़ाई। `cron.job` जॉब का नाम है।
+वे जॉब जिन्हें OneUptime एक शेड्यूल पर चलाता है, जैसे प्रोब का अपने मॉनिटर लाना, या पुराने डेटा की सफ़ाई। `cron.job` जॉब का नाम है। This release records the jobs the app servers run, and not yet the probes': `Basic:Alive`, `Probe:MonitorFetchList` and the rest.
 
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |

@@ -6,6 +6,7 @@
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_jobs::{EnqueueJob, NackOutcome};
+use ou_runtime::app_metrics::cron;
 use ou_workers::cron::{CronOptions, FnJobHandler, HandlerError, WorkerJobContext};
 use ou_workers::execution::{
     execute_scheduled_job, CronLeaseStore, CronLockConfig, InMemoryCronLeaseStore,
@@ -44,6 +45,107 @@ fn params(job_name: &str, timeout: Duration, grace: Duration) -> ScheduledExecut
 
 fn leases() -> Arc<dyn CronLeaseStore> {
     Arc::new(InMemoryCronLeaseStore::new())
+}
+
+/// Each run is counted in the scheduled-job metrics of the Monitor OneUptime page, as
+/// Node's `Cron.ts` counted it (`cron.runner` `bullmq`): by how it ended, with how long it
+/// took; one skipped because another run held the job's lock as skipped, with no duration,
+/// and as a skip for that reason.
+#[tokio::test]
+async fn each_scheduled_run_is_counted_in_the_cron_metrics() -> TestResult {
+    let of = |job: &'static str, outcome: &'static str| {
+        [
+            ("cron.job", job),
+            ("cron.runner", "bullmq"),
+            ("outcome", outcome),
+        ]
+    };
+    let limit = Duration::from_secs(60);
+    let grace = Duration::from_secs(30);
+
+    let ran = execute_scheduled_job(
+        params("Job:CountedOk", limit, grace),
+        FnJobHandler::new("ok", |_| async { Ok(()) }),
+        leases(),
+        None,
+    )
+    .await?;
+    assert_eq!(ran.outcome, ScheduledJobOutcome::Success);
+    assert_eq!(cron::RUN_COUNT.sum_of(&of("Job:CountedOk", "success")), 1.0);
+    assert_eq!(
+        cron::RUN_DURATION.count_of(&of("Job:CountedOk", "success")),
+        1
+    );
+
+    // A failure, and one its report says of a run that returned: errors, as their queue
+    // jobs fail.
+    let failed = execute_scheduled_job(
+        params("Job:CountedFails", limit, grace),
+        FnJobHandler::new("fails", |_| async {
+            Err(HandlerError::Failed("it broke".to_string()))
+        }),
+        leases(),
+        None,
+    )
+    .await;
+    assert!(failed.is_err());
+    let reported = execute_scheduled_job(
+        params("Job:CountedFails", limit, grace),
+        FnJobHandler::new("reports", |ctx: WorkerJobContext| async move {
+            ctx.report.failed("one of its items broke");
+            Ok(())
+        }),
+        leases(),
+        None,
+    )
+    .await;
+    assert!(reported.is_err());
+    assert_eq!(
+        cron::RUN_COUNT.sum_of(&of("Job:CountedFails", "error")),
+        2.0
+    );
+    assert_eq!(
+        cron::RUN_DURATION.count_of(&of("Job:CountedFails", "error")),
+        2
+    );
+    assert_eq!(
+        cron::RUN_COUNT.sum_of(&of("Job:CountedFails", "success")),
+        0.0
+    );
+
+    // Skipped: the previous run still holds the job's lock.
+    let store = leases();
+    assert!(
+        store
+            .try_acquire("Job:CountedHeld", "the-previous-run", limit)
+            .await?
+    );
+    let skipped = execute_scheduled_job(
+        params("Job:CountedHeld", limit, grace),
+        FnJobHandler::new("never-runs", |_| async {
+            Err(HandlerError::Failed("should not run".to_string()))
+        }),
+        Arc::clone(&store),
+        None,
+    )
+    .await?;
+    assert_eq!(skipped.outcome, ScheduledJobOutcome::Skipped);
+    assert_eq!(
+        cron::RUN_COUNT.sum_of(&of("Job:CountedHeld", "skipped")),
+        1.0
+    );
+    assert_eq!(
+        cron::RUN_DURATION.count_of(&of("Job:CountedHeld", "skipped")),
+        0
+    );
+    assert_eq!(
+        cron::SKIPPED_COUNT.sum_of(&[
+            ("cron.job", "Job:CountedHeld"),
+            ("reason", "held_by_another_run"),
+        ]),
+        1.0
+    );
+    Ok(())
 }
 
 /// A `TimeoutException` of the job's own (an HTTP call that timed out) before
