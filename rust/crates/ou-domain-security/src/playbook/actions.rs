@@ -2,15 +2,19 @@
 //! itself on the case's own project: each record it names is looked up within that project.
 //!
 //! This server takes the steps that change the case - assign it, set its priority or status, add
-//! a note, labels or tasks - and the Stop step ([`super::engine`]). Any other step fails, saying
-//! this server does not take it yet, and stops the run unless it carries on past a failure:
-//! nothing says it contained, told or escalated what it did not.
+//! a note, labels or tasks - the steps that tell people ([`super::notify`]: email, Slack and
+//! Microsoft Teams), those that hand the case on ([`super::automate`]: a webhook, a workflow), and
+//! the Stop step ([`super::engine`]). Any other step fails, saying this server does not take it
+//! yet, and stops the run unless it carries on past a failure: nothing says it contained or
+//! escalated what it did not.
 
 use super::action::PlaybookAction;
 use super::engine::{Run, EVENT_PLAYBOOK_STEP};
 use super::lines::CaseValues as TemplateValues;
 use super::result::StepStatus;
 use super::step::Step;
+use chrono::{DateTime, Utc};
+use ou_db_pg::workspace_messaging::WorkspaceType;
 use ou_db_pg::{InteractionProps, UpdateBy};
 use ou_domain_platform::security_case_values::{CaseValues, StateRow};
 use ou_domain_platform::security_data_hooks::common::{object, table};
@@ -31,7 +35,8 @@ use uuid::Uuid;
 pub const AI_ACTOR_KEY: &str = "byOneUptimeAi";
 /// The issue that tracks the steps this server does not take yet.
 pub const STEPS_ISSUE_URL: &str = "https://github.com/OneUptime/oneuptime/issues/14511";
-const UNASSIGNED: &str = "Unassigned";
+/// Who a case nobody has is assigned to, as its values say it.
+pub(crate) const UNASSIGNED: &str = "Unassigned";
 
 /// Whether this server takes a step of `action`. Stop is the engine's own.
 pub fn is_taken(action: PlaybookAction) -> bool {
@@ -43,6 +48,11 @@ pub fn is_taken(action: PlaybookAction) -> bool {
             | PlaybookAction::AddCaseNote
             | PlaybookAction::AddCaseLabels
             | PlaybookAction::AddCaseTasks
+            | PlaybookAction::EmailPeople
+            | PlaybookAction::PostToSlack
+            | PlaybookAction::PostToMicrosoftTeams
+            | PlaybookAction::SendWebhook
+            | PlaybookAction::RunWorkflow
             | PlaybookAction::StopRun
     )
 }
@@ -64,6 +74,8 @@ pub struct StepContext<'a> {
     pub run: &'a Run,
     /// The step.
     pub step: &'a Step,
+    /// Its number in the run, from 1.
+    pub number: usize,
     /// The case, as it is right before the step runs.
     pub case: &'a CaseRow,
 }
@@ -121,6 +133,11 @@ impl Outcome {
         }
     }
 
+    /// Its line on the timeline is of `event_type`.
+    pub fn about(self, event_type: &'static str) -> Self {
+        Self { event_type, ..self }
+    }
+
     /// Its change to the case is on the timeline already.
     fn written(self) -> Self {
         Self {
@@ -131,7 +148,7 @@ impl Outcome {
 }
 
 /// A line of `literals` around `values`, each kept as text (`mdText`).
-fn said(literals: &[&str], values: &[&str]) -> MarkdownText {
+pub(crate) fn said(literals: &[&str], values: &[&str]) -> MarkdownText {
     let values: Vec<MarkdownArg<'_>> = values
         .iter()
         .map(|value| MarkdownArg::Text(value))
@@ -150,6 +167,10 @@ pub struct CaseRow {
     pub number: String,
     /// Its title.
     pub title: String,
+    /// What it says of itself.
+    pub description: String,
+    /// What opened it.
+    pub source: String,
     /// Its status.
     pub status_id: Option<Uuid>,
     /// Its priority.
@@ -162,6 +183,25 @@ pub struct CaseRow {
     pub assigned_to_user_id: Option<Uuid>,
     /// The team it is assigned to.
     pub assigned_to_team_id: Option<Uuid>,
+    /// Its MITRE ATT&CK tactics.
+    pub mitre_tactics: Vec<String>,
+    /// Its MITRE ATT&CK techniques.
+    pub mitre_techniques: Vec<String>,
+    /// When its first detection was.
+    pub first_detected_at: Option<DateTime<Utc>>,
+    /// When its last detection was.
+    pub last_detected_at: Option<DateTime<Utc>>,
+}
+
+/// The texts of a stored list.
+fn texts_of(value: Option<Value>) -> Vec<String> {
+    match value {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| item.as_str().map(str::to_string))
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// The case `case_id` as it is now; none when it is gone (`readCase`).
@@ -175,9 +215,10 @@ pub async fn read_case(
     case_id: Uuid,
 ) -> Result<Option<CaseRow>, String> {
     let row = sqlx::query(
-        r#"SELECT "caseNumberWithPrefix", "title", "securityCaseStatusId", "securityCasePriorityId",
-                  "entities", "detectionCount"::bigint AS "detections", "assignedToUserId",
-                  "assignedToTeamId"
+        r#"SELECT "caseNumberWithPrefix", "title", "description", "source",
+                  "securityCaseStatusId", "securityCasePriorityId", "entities",
+                  "detectionCount"::bigint AS "detections", "assignedToUserId", "assignedToTeamId",
+                  "mitreTactics", "mitreTechniques", "firstDetectedAt", "lastDetectedAt"
            FROM "SecurityCase" WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
     )
     .bind(case_id)
@@ -193,6 +234,12 @@ pub async fn read_case(
                 .unwrap_or_default()
         };
         let id = |column: &str| row.try_get::<Option<Uuid>, _>(column).ok().flatten();
+        let json = |column: &str| row.try_get::<Option<Value>, _>(column).ok().flatten();
+        let date = |column: &str| {
+            row.try_get::<Option<DateTime<Utc>>, _>(column)
+                .ok()
+                .flatten()
+        };
         let entities: Option<Value> = row.try_get("entities").ok().flatten();
         let stored = read_security_entities(entities.as_ref());
         CaseRow {
@@ -200,6 +247,8 @@ pub async fn read_case(
             project_id,
             number: text("caseNumberWithPrefix"),
             title: text("title"),
+            description: text("description"),
+            source: text("source"),
             status_id: id("securityCaseStatusId"),
             priority_id: id("securityCasePriorityId"),
             entities: merge_security_entities(&[&stored]),
@@ -210,6 +259,10 @@ pub async fn read_case(
                 .unwrap_or(0),
             assigned_to_user_id: id("assignedToUserId"),
             assigned_to_team_id: id("assignedToTeamId"),
+            mitre_tactics: texts_of(json("mitreTactics")),
+            mitre_techniques: texts_of(json("mitreTechniques")),
+            first_detected_at: date("firstDetectedAt"),
+            last_detected_at: date("lastDetectedAt"),
         }
     }))
 }
@@ -223,6 +276,13 @@ pub async fn execute(context: &StepContext<'_>) -> Outcome {
         PlaybookAction::AddCaseNote => context.add_note().await,
         PlaybookAction::AddCaseLabels => context.add_labels().await,
         PlaybookAction::AddCaseTasks => context.add_tasks().await,
+        PlaybookAction::EmailPeople => context.email_people().await,
+        PlaybookAction::PostToSlack => context.post_to_channel(WorkspaceType::Slack).await,
+        PlaybookAction::PostToMicrosoftTeams => {
+            context.post_to_channel(WorkspaceType::MicrosoftTeams).await
+        }
+        PlaybookAction::SendWebhook => context.send_webhook().await,
+        PlaybookAction::RunWorkflow => context.run_workflow().await,
         action => Err(not_taken_message(action)),
     };
     taken.unwrap_or_else(|error| {
@@ -269,7 +329,7 @@ impl StepContext<'_> {
     }
 
     /// The project's priorities and statuses as they are now (`SecurityCaseValues.getForProject`).
-    async fn values(&self) -> Result<CaseValues, String> {
+    pub(crate) async fn values(&self) -> Result<CaseValues, String> {
         CaseValues::read(&self.deps.pool, self.case.project_id).await
     }
 

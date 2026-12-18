@@ -1391,7 +1391,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 }
             },
             "additionalProperties": false
@@ -3487,7 +3488,7 @@
                 },
                 "queue": {
                     "type": "object",
-                    "description": "A dedicated Valkey for the queues and the payloads queued jobs read, with persistence on by default; rendered as <release>-valkey-queue. Unset keys take the cache Valkey's settings.",
+                    "description": "No longer used: OneUptime keeps its queues in PostgreSQL, so the chart runs no Valkey for them. Accepted so older values files validate; the install notes name it while it is set.",
                     "properties": {
                         "enabled": {
                             "type": [
@@ -3724,7 +3725,7 @@
                 }
             },
             "additionalProperties": false,
-            "description": "The in-cluster cache and BullMQ queue backend (Valkey, the BSD-licensed fork of Redis 7.2). Renamed from `redis:` in 13.0.0; the old key still works and is layered on top of whatever is set here."
+            "description": "The in-cluster cache (Valkey, the BSD-licensed fork of Redis 7.2). Renamed from `redis:` in 13.0.0; the old key still works and is layered on top of whatever is set here."
         },
         "chartDefaultsVersion": {
             "type": "string",
@@ -5936,7 +5937,8 @@
                                 "integer",
                                 "null"
                             ],
-                            "minimum": 1
+                            "minimum": 1,
+                            "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                         }
                     },
                     "additionalProperties": false
@@ -7146,7 +7148,7 @@
                 },
                 "queue": {
                     "type": "object",
-                    "description": "A separate Valkey/Redis of your own for the queues and the payloads queued jobs read (VALKEY_QUEUE_*).",
+                    "description": "No longer used: OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them. Accepted so older values files validate; the install notes name it while it is set.",
                     "properties": {
                         "host": {
                             "type": [
@@ -7825,7 +7827,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 }
             },
             "additionalProperties": false
@@ -8596,7 +8599,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 }
             },
             "additionalProperties": false
@@ -9152,7 +9156,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 }
             },
             "additionalProperties": false
@@ -9385,7 +9390,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 },
                 "nodeSelector": {
                     "type": "object"
@@ -10177,7 +10183,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 }
             },
             "additionalProperties": false
@@ -11307,7 +11314,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 },
                 "podDisruptionBudget": {
                     "type": "object",
@@ -12345,7 +12353,7 @@
         },
         "highAvailability": {
             "type": "boolean",
-            "description": "Run a new install's PostgreSQL and ClickHouse highly available on the bundled operators, with the queue Valkey; an install whose data is in the built-in databases keeps them (templates/_database-operators.tpl)."
+            "description": "Run a new install's PostgreSQL and ClickHouse highly available on the bundled operators; an install whose data is in the built-in databases keeps them (templates/_database-operators.tpl)."
         },
         "sizing": {
             "type": "object",
@@ -12645,7 +12653,8 @@
                         "integer",
                         "null"
                     ],
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "No longer used: OneUptime's services run no Node.js any more, so there is no heap to size. Accepted so older values files validate; the install notes name it while it is set."
                 },
                 "nodeSelector": {
                     "type": [

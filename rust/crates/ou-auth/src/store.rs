@@ -9,7 +9,7 @@ use crate::request_origin::{
     build_session_additional_info, read_sign_in_again_reauthenticated_at, truncate_short_text,
     RequestDeviceInfo, RequestOrigin, SessionSignIn, SHORT_TEXT_LIMIT,
 };
-use crate::saml::{GlobalSsoAttachment, SsoTeamMembershipOutcome};
+use crate::saml::{GlobalSsoAttachment, SamlSigningKey, SsoTeamMembershipOutcome};
 use crate::server_sending::{
     can_send_email_publicly as eval_can_send_email_publicly,
     is_email_known_not_set_up as eval_is_email_known_not_set_up, ServerEmailConfig,
@@ -728,6 +728,13 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// (`ServerSendingStatus.canSendEmailPublicly`, #13938).
     async fn can_send_email_publicly(&self) -> Result<bool, AuthError> {
         Ok(false)
+    }
+    /// This installation's SAML signing key and its certificate (Node's
+    /// `InstanceSamlSigningKeyService.getKeyPair`): the one stored, or one made and stored by
+    /// whichever server asks first, so every server signs with the same key. `None` where no
+    /// key can be kept.
+    async fn instance_saml_signing_key(&self) -> Result<Option<SamlSigningKey>, AuthError> {
+        Ok(None)
     }
     /// Whether this server's email channel is positively known to be not set up
     /// (`ServerSendingStatus.isEmailKnownNotSetUp`, #13938, #13904).

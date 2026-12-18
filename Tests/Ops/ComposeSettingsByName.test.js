@@ -81,8 +81,7 @@ const NOT_IN_COMPOSE_APP_NAMES = new Set([
   "PROBE_HELM_VALUES_PATH",
   // Passed via `LOG_LEVEL: ${APP_LOG_LEVEL:-${LOG_LEVEL:-}}`.
   "APP_LOG_LEVEL",
-  // Legacy Node.js heap/telemetry/profiling toggles & TestServer/ClamAV/E2E-only vars.
-  "APP_NODE_MAX_HEAP_MB",
+  // Legacy Node.js telemetry/profiling toggles & TestServer/ClamAV/E2E-only vars.
   "DISABLE_TELEMETRY_FOR_APP",
   "ENABLE_PROFILING_FOR_APP",
   "OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY",

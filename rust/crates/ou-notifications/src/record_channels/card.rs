@@ -232,7 +232,11 @@ fn buttons(
             buttons.push(button(finish, state.is_under_way));
         }
     }
-    if workspace == WorkspaceType::Slack {
+    // Add Note opens the note dialog in Slack and the note card in Microsoft Teams.
+    if matches!(
+        workspace,
+        WorkspaceType::Slack | WorkspaceType::MicrosoftTeams
+    ) {
         if let Some(add_note) = of.add_note {
             buttons.push(button(("📄 Add Note", add_note), false));
         }
@@ -326,6 +330,28 @@ mod tests {
                 &under_way
             ),
             ["*✅ Mark as Completed", "🔗 View Event"]
+        );
+        // Add Note in Microsoft Teams too, whose press opens the note card there.
+        assert_eq!(
+            titles(
+                WorkspaceType::MicrosoftTeams,
+                WorkspaceEventType::Incident,
+                &new
+            ),
+            [
+                "*👀 Acknowledge Incident",
+                "✅ Resolve Incident",
+                "📄 Add Note",
+                "🔗 View Incident"
+            ]
+        );
+        assert_eq!(
+            titles(
+                WorkspaceType::MicrosoftTeams,
+                WorkspaceEventType::Alert,
+                &over
+            ),
+            ["📄 Add Note", "🔗 View Alert"]
         );
         // Nothing answers a press in Mattermost or Matrix.
         assert_eq!(

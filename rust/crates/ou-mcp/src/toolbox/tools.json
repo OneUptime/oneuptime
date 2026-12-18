@@ -510,6 +510,31 @@
     }
   },
   {
+    "name": "get_ai_investigation",
+    "title": "Get AI Investigation",
+    "description": "Read an incident's or alert's autonomous AI root-cause investigation, TL;DR, code-fix recommendation, and verdict.",
+    "toolsets": [
+      "sre",
+      "incidents",
+      "alerts",
+      "closed-loop"
+    ],
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "incidentId": {
+          "type": "string",
+          "description": "The incident's ID (find it with query_incidents…"
+        },
+        "alertId": {
+          "type": "string",
+          "description": "The alert's ID (find it with query_alerts)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "query_ai_insights",
     "title": "Query AI Insights",
     "description": "Query proactive AI insight findings (deploy regressions, anomalies, and reliability risks).",

@@ -86,7 +86,7 @@ Dai al chart le password e le chiavi di cui ha bisogno come Secret Kubernetes ch
 Ognuna di queste impostazioni può invece venire da un file. Imposta `NAME_FILE` sul percorso del file, come `ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret`, e OneUptime legge `NAME` dal file, senza gli spazi e gli a capo che lo circondano:
 
 - `ENCRYPTION_SECRET`, `ENCRYPTION_SECRET_PREVIOUS`, `ONEUPTIME_SECRET` e `REGISTER_PROBE_KEY`
-- `CLICKHOUSE_PASSWORD`, e le password di Valkey: `VALKEY_PASSWORD`, `VALKEY_SENTINEL_PASSWORD`, `VALKEY_QUEUE_PASSWORD` e `VALKEY_QUEUE_SENTINEL_PASSWORD`
+- `CLICKHOUSE_PASSWORD`, e le password di Valkey: `VALKEY_PASSWORD` e `VALKEY_SENTINEL_PASSWORD`
 - I segreti email del server: `GLOBAL_EMAIL_SMTP_PASSWORD`, `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`, `GLOBAL_EMAIL_SENDGRID_API_KEY`, `GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`, `GLOBAL_EMAIL_MAILGUN_API_KEY`, `GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN` e `GLOBAL_EMAIL_RESEND_API_KEY`
 - `GLOBAL_TWILIO_AUTH_TOKEN`, `VAPID_PRIVATE_KEY` e `LETS_ENCRYPT_ACCOUNT_KEY`
 - `DATABASE_PASSWORD`, come prima

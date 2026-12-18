@@ -1,8 +1,8 @@
 //! Run now on a rule (`POST /api/rule-run/{ruleType}/{ruleId}/run`), through the router, with the
 //! engines the server runs rules with, over the records of a PostgreSQL database: which records
 //! a pass changes, what it says of it, whose the changes are, and what it refuses - for the label,
-//! owner and privacy rules of incidents, and for the rules that keep a status page's and an SLO's
-//! monitors in step.
+//! owner and privacy rules of incidents, for the rules that keep a status page's and an SLO's
+//! monitors in step, and for the label and owner rules of the other resources.
 
 mod common;
 
@@ -21,7 +21,8 @@ use ou_domain_platform::state::{
 };
 use ou_domain_platform::testing::TwinStore;
 use ou_model_hooks::monitor_rules::slos::SloMonitors;
-use ou_model_hooks::{register_model_hooks, ModelHookDeps};
+use ou_model_hooks::resource_rules::{resource_rule_of, run_resource_pass, ResourceRulePass};
+use ou_model_hooks::{register_model_hooks, DashboardUrl, ModelHookDeps};
 use ou_wire::ExceptionCode;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -33,12 +34,15 @@ struct Engines {
     pool: PgPool,
     service: PgService,
     slos: SloMonitors,
+    dashboard_url: DashboardUrl,
 }
 
 #[async_trait]
 impl RuleRuns for Engines {
     fn runs(&self, rule_type: &str) -> bool {
-        rule_of(rule_type).is_some() || sync_rule_of(rule_type).is_some()
+        rule_of(rule_type).is_some()
+            || sync_rule_of(rule_type).is_some()
+            || resource_rule_of(rule_type).is_some()
     }
 
     async fn run_pass(&self, request: RuleRunRequest) -> Result<Value, RuleRunRefusal> {
@@ -52,6 +56,22 @@ impl RuleRuns for Engines {
             };
             let done = run_sync_pass(&self.pool, &self.service, &self.slos, &run).await;
             return done
+                .map(|done| json!(done))
+                .map_err(|error| refusal(error.exception_code(), error.to_string()));
+        }
+        if let Some((kind, action)) = resource_rule_of(&request.rule_type) {
+            let pass = ResourceRulePass {
+                kind,
+                action,
+                rule_id: request.rule_id,
+                project_id: request.project_id,
+                cursor: request.cursor,
+                notify_owners: request.notify_owners,
+                props: request.props,
+            };
+            let done = run_resource_pass(&self.pool, &self.service, &self.dashboard_url, &pass);
+            return done
+                .await
                 .map(|done| json!(done))
                 .map_err(|error| refusal(error.exception_code(), error.to_string()));
         }
@@ -99,6 +119,7 @@ impl Project {
             pool: pool.clone(),
             service: PgService::new(executor, service_config),
             slos: SloMonitors::new(Some(pool.clone()), Default::default()),
+            dashboard_url: DashboardUrl::default(),
         };
         let state = PlatformDomainState::with_components(
             config,
@@ -658,13 +679,8 @@ async fn a_rule_that_cannot_run_says_why() -> TestResult {
             json!({ "notifyOwners": "true" }),
             "notifyOwners must be a boolean (true or false).",
         ),
-        // No engine runs it: nothing says that it ran.
-        (
-            "MonitorLabelRule",
-            &empty,
-            json!({}),
-            "Running a rule of this kind is not served by this OneUptime server yet.",
-        ),
+        // A rule of another kind is not one of this kind's.
+        ("MonitorLabelRule", &empty, json!({}), "Rule not found."),
     ] {
         let answer = project.run(rule_type, rule, body).await?;
         assert_eq!(answer, refused(message), "{rule_type} {rule}");
@@ -677,5 +693,421 @@ async fn a_rule_that_cannot_run_says_why() -> TestResult {
         .await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(project.labelled().await?, Vec::new());
+    Ok(())
+}
+
+/// The labels of `label` on the resources of `join`, by their `column`.
+async fn labelled_with(
+    pool: &PgPool,
+    (join, column): (&str, &str),
+    label: &str,
+) -> TestResult<Vec<String>> {
+    let sql = format!(r#"SELECT "{column}"::text FROM "{join}" WHERE "labelId" = $1::uuid"#);
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(label)
+        .fetch_all(pool)
+        .await?)
+}
+
+/// What a pass of a resource rule that labels or adds owners did.
+fn passed(evaluated: usize, matched: usize, updated: usize, added: usize) -> Value {
+    json!({
+        "resourcesEvaluated": evaluated, "resourcesMatched": matched, "resourcesUpdated": updated,
+        "itemsAdded": added, "itemsRemoved": 0, "resourcesFailed": 0,
+        "nextCursor": null, "ownersNotified": false,
+    })
+}
+
+/// A host label rule's run labels the hosts it matches, says which rule did it in each one's
+/// feed, and changes nothing when run again.
+#[tokio::test]
+async fn a_host_label_rule_labels_the_hosts_before_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Project::over(pool).await?;
+    let label = project
+        .seed("Label", json!({ "name": "Web", "color": "#000000" }))
+        .await?;
+    let web = project
+        .seed("Host", json!({ "name": "web1", "hostIdentifier": "web1" }))
+        .await?;
+    project
+        .seed("Host", json!({ "name": "db1", "hostIdentifier": "db1" }))
+        .await?;
+    let rule = project
+        .seed(
+            "HostLabelRule",
+            json!({ "name": "Web hosts", "isEnabled": true, "hostNamePattern": "^WEB" }),
+        )
+        .await?;
+    project
+        .link(
+            "HostLabelRuleLabelToAdd",
+            json!({ "hostLabelRuleId": rule, "labelId": label }),
+        )
+        .await?;
+
+    let answer = project.run("HostLabelRule", &rule, json!({})).await?;
+    assert_eq!(answer, (StatusCode::OK, passed(2, 1, 1, 1)));
+    let hosts = labelled_with(&project.pool, ("HostLabel", "hostId"), &label).await?;
+    assert_eq!(hosts, vec![web.clone()]);
+    let feed: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
+        r#"SELECT "hostId"::text, "feedInfoInMarkdown", "moreInformationInMarkdown", "displayColor"
+           FROM "HostFeed" WHERE "hostFeedEventType" = 'LabelRuleExecuted'"#,
+    )
+    .fetch_all(&project.pool)
+    .await?;
+    let [(host, info, more, color)] = feed.as_slice() else {
+        return Err(format!("one feed item, not {feed:?}").into());
+    };
+    assert_eq!(host, &web);
+    let link = format!("/{}/host/{web})", project.id);
+    assert!(
+        info.starts_with("🏷️ 1 label(s) were attached to [Host web1](")
+            && info.ends_with(&format!("{link} by label rule.")),
+        "{info}"
+    );
+    assert_eq!(
+        more.as_deref(),
+        Some("**Label rules that matched**: `Web hosts`")
+    );
+    assert_eq!(color.as_deref(), Some("#a855f7"));
+
+    // Run again: the host has the label.
+    let again = project.run("HostLabelRule", &rule, json!({})).await?;
+    assert_eq!(again, (StatusCode::OK, passed(2, 1, 0, 0)));
+    Ok(())
+}
+
+/// A monitor owner rule's run adds the people of the project and its teams the rule names,
+/// skips one who is not a member, says both in the monitor's feed, and tells the owners only
+/// when asked to.
+#[tokio::test]
+async fn a_monitor_owner_rule_adds_its_owners_and_says_whom_it_skipped() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Project::over(pool).await?;
+    let (ada, bob) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+    for (user, name, email) in [
+        (&ada, "Ada Lovelace", "ada@example.com"),
+        (&bob, "Bob Stone", "bob@example.com"),
+    ] {
+        let row = json!({ "_id": user, "name": name, "email": email });
+        project.store.seed_row("User", row).await?;
+    }
+    let team = project
+        .seed("Team", json!({ "name": "SRE", "slug": "sre" }))
+        .await?;
+    // Ada is a member; Bob is not.
+    project
+        .seed(
+            "TeamMember",
+            json!({ "teamId": team, "userId": ada, "hasAcceptedInvitation": true }),
+        )
+        .await?;
+    let monitors = project.monitors(&["Checkout API", "Search"]).await?;
+    let checkout = monitors.first().cloned().ok_or("a monitor")?;
+    let rule = project
+        .seed(
+            "MonitorOwnerRule",
+            json!({ "name": "Checkout", "isEnabled": true, "monitorNamePattern": "checkout" }),
+        )
+        .await?;
+    for (join, column, owner) in [
+        ("MonitorOwnerRuleOwnerUser", "userId", &ada),
+        ("MonitorOwnerRuleOwnerUser", "userId", &bob),
+        ("MonitorOwnerRuleOwnerTeam", "teamId", &team),
+    ] {
+        let row = json!({ "monitorOwnerRuleId": rule, column: owner });
+        project.link(join, row).await?;
+    }
+
+    let (status, answer) = project
+        .run("MonitorOwnerRule", &rule, json!({ "notifyOwners": true }))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let mut told = passed(2, 1, 1, 2);
+    told["ownersNotified"] = json!(true);
+    assert_eq!(answer, told);
+    let owners: Vec<(String, bool, Option<String>)> = sqlx::query_as(
+        r#"SELECT "userId"::text, "isOwnerNotified", "createdByUserId"::text FROM "MonitorOwnerUser"
+           WHERE "monitorId" = $1::uuid
+           UNION ALL
+           SELECT "teamId"::text, "isOwnerNotified", "createdByUserId"::text FROM "MonitorOwnerTeam"
+           WHERE "monitorId" = $1::uuid"#,
+    )
+    .bind(&checkout)
+    .fetch_all(&project.pool)
+    .await?;
+    let by = Some(project.owner.clone());
+    assert_eq!(
+        owners,
+        vec![(ada.clone(), false, by.clone()), (team.clone(), false, by)]
+    );
+    let feed: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "feedInfoInMarkdown" FROM "MonitorFeed"
+           WHERE "monitorId" = $1::uuid AND "monitorFeedEventType" = 'OwnerRuleExecuted'"#,
+    )
+    .bind(&checkout)
+    .fetch_all(&project.pool)
+    .await?;
+    assert_eq!(
+        feed,
+        vec!["🛡️ **Monitor Owner Rule executed:** **Checkout**\n\nAssigned the following owners to the monitor:\n- 👤 Ada Lovelace\n- 👥 SRE\n\nDid not assign the following owner to the monitor:\n- 👤 Bob Stone, who is not a member of this project".to_string()]
+    );
+
+    // Run again: Bob still cannot be added, so the monitor could not be updated.
+    let (_, again) = project.run("MonitorOwnerRule", &rule, json!({})).await?;
+    assert_eq!(
+        (
+            &again["resourcesUpdated"],
+            &again["resourcesFailed"],
+            &again["ownersNotified"]
+        ),
+        (&json!(0), &json!(1), &json!(false))
+    );
+    Ok(())
+}
+
+/// A database's and a queue's label rules record the labels they add as the rule's own, which
+/// does not keep them from being archived; a queue rule reads the queue's messaging system.
+#[tokio::test]
+async fn database_and_queue_label_rules_record_what_they_add() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Project::over(pool).await?;
+    let label = project
+        .seed("Label", json!({ "name": "Prod", "color": "#000000" }))
+        .await?;
+    let database = project
+        .seed(
+            "DatabaseServer",
+            json!({ "name": "orders", "databaseIdentifier": "pg-orders", "dbSystem": "postgresql" }),
+        )
+        .await?;
+    let queue = project
+        .seed(
+            "MessageQueue",
+            json!({ "name": "orders", "queueIdentifier": "q-orders", "messagingSystem": "sqs", "destinationName": "orders" }),
+        )
+        .await?;
+    project
+        .seed(
+            "MessageQueue",
+            json!({ "name": "events", "queueIdentifier": "q-events", "messagingSystem": "kafka", "destinationName": "events" }),
+        )
+        .await?;
+    for (rules, join, column, matching) in [
+        (
+            "DatabaseServerLabelRule",
+            "DatabaseServerLabelRuleLabelToAdd",
+            "databaseServerLabelRuleId",
+            json!({ "databaseServerNamePattern": "orders" }),
+        ),
+        (
+            "MessageQueueLabelRule",
+            "MessageQueueLabelRuleLabelToAdd",
+            "messageQueueLabelRuleId",
+            json!({ "messageQueueSystemPattern": "^Amazon SQS$" }),
+        ),
+    ] {
+        let mut row = json!({ "name": "Prod", "isEnabled": true });
+        row.as_object_mut()
+            .ok_or("a rule")?
+            .extend(matching.as_object().cloned().unwrap_or_default());
+        let rule = project.seed(rules, row).await?;
+        project
+            .link(join, json!({ column: rule, "labelId": label }))
+            .await?;
+        let (status, answer) = project.run(rules, &rule, json!({})).await?;
+        assert_eq!(status, StatusCode::OK, "{rules}: {answer}");
+        assert_eq!(
+            (&answer["resourcesMatched"], &answer["itemsAdded"]),
+            (&json!(1), &json!(1)),
+            "{rules}"
+        );
+    }
+    assert_eq!(
+        labelled_with(
+            &project.pool,
+            ("DatabaseServerLabel", "databaseServerId"),
+            &label
+        )
+        .await?,
+        vec![database.clone()]
+    );
+    assert_eq!(
+        labelled_with(
+            &project.pool,
+            ("MessageQueueLabel", "messageQueueId"),
+            &label
+        )
+        .await?,
+        vec![queue.clone()]
+    );
+    for (table, id) in [("DatabaseServer", &database), ("MessageQueue", &queue)] {
+        let sql = format!(
+            r#"SELECT "automaticAssignments" -> 'labelIds' FROM "{table}" WHERE "_id" = $1::uuid"#
+        );
+        let assigned: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .fetch_one(&project.pool)
+            .await?;
+        assert_eq!(assigned, Some(json!([label])), "{table}");
+    }
+    Ok(())
+}
+
+/// A cloud rule written for one product walks that product's rows only; an SLO's rule may name
+/// its SLOs with a wildcard, and its feed names the rule in bold.
+#[tokio::test]
+async fn cloud_and_slo_label_rules_match_as_their_kinds_do() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Project::over(pool).await?;
+    let label = project
+        .seed("Label", json!({ "name": "Prod", "color": "#000000" }))
+        .await?;
+    let bucket = project
+        .seed(
+            "CloudResource",
+            json!({ "name": "logs", "resourceIdentifier": "arn:logs", "cloudResourceKind": "resource", "cloudTags": [{ "Key": "env", "Value": "prod" }] }),
+        )
+        .await?;
+    project
+        .seed(
+            "CloudResource",
+            json!({ "name": "web", "resourceIdentifier": "env:web", "cloudResourceKind": "environment", "cloudTags": { "env": "prod" } }),
+        )
+        .await?;
+    let rule = project
+        .seed(
+            "CloudResourceLabelRule",
+            json!({ "name": "Prod", "isEnabled": true, "cloudResourceKind": "resource", "cloudTagPattern": "^env=prod$" }),
+        )
+        .await?;
+    project
+        .link(
+            "CloudResLabelRuleAddLabel",
+            json!({ "cloudResourceLabelRuleId": rule, "labelId": label }),
+        )
+        .await?;
+    // The environment is not walked: the rule is Cloud's.
+    let answer = project
+        .run("CloudResourceLabelRule", &rule, json!({}))
+        .await?;
+    assert_eq!(answer, (StatusCode::OK, passed(1, 1, 1, 1)));
+    assert_eq!(
+        labelled_with(
+            &project.pool,
+            ("CloudResourceLabel", "cloudResourceId"),
+            &label
+        )
+        .await?,
+        vec![bucket]
+    );
+
+    let slo = project
+        .seed(
+            "ServiceLevelObjective",
+            json!({ "name": "checkout-availability", "targetPercentage": 99.9 }),
+        )
+        .await?;
+    let rule = project
+        .seed(
+            "ServiceLevelObjectiveLabelRule",
+            json!({ "name": "Checkout", "isEnabled": true, "serviceLevelObjectiveNamePattern": "checkout-*" }),
+        )
+        .await?;
+    project
+        .link(
+            "ServiceLevelObjectiveLabelRuleLabelToAdd",
+            json!({ "serviceLevelObjectiveLabelRuleId": rule, "labelId": label }),
+        )
+        .await?;
+    let answer = project
+        .run("ServiceLevelObjectiveLabelRule", &rule, json!({}))
+        .await?;
+    assert_eq!(answer, (StatusCode::OK, passed(1, 1, 1, 1)));
+    let more: Vec<Option<String>> = sqlx::query_scalar(
+        r#"SELECT "moreInformationInMarkdown" FROM "ServiceLevelObjectiveFeed"
+           WHERE "serviceLevelObjectiveId" = $1::uuid
+             AND "serviceLevelObjectiveFeedEventType" = 'LabelRuleExecuted'"#,
+    )
+    .bind(&slo)
+    .fetch_all(&project.pool)
+    .await?;
+    assert_eq!(
+        more,
+        vec![Some(
+            "**Label rules that matched**: **Checkout**".to_string()
+        )]
+    );
+    Ok(())
+}
+
+/// A dashboard owner rule's run adds its team, with no feed to write; a rule that names a team
+/// of another project adds nobody, and the run says it could not update the dashboard.
+#[tokio::test]
+async fn a_dashboard_owner_rule_adds_its_team() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Project::over(pool).await?;
+    let dashboard = project
+        .seed(
+            "Dashboard",
+            json!({ "name": "Checkout", "dashboardViewConfig": { "components": [] } }),
+        )
+        .await?;
+    let team = project
+        .seed("Team", json!({ "name": "SRE", "slug": "sre" }))
+        .await?;
+    let rule = project
+        .seed(
+            "DashboardOwnerRule",
+            json!({ "name": "All", "isEnabled": true, "notifyOwners": false }),
+        )
+        .await?;
+    project
+        .link(
+            "DashboardOwnerRuleOwnerTeam",
+            json!({ "dashboardOwnerRuleId": rule, "teamId": team }),
+        )
+        .await?;
+    let answer = project
+        .run("DashboardOwnerRule", &rule, json!({ "notifyOwners": true }))
+        .await?;
+    // The rule says not to tell its owners.
+    assert_eq!(answer, (StatusCode::OK, passed(1, 1, 1, 1)));
+    let owners: Vec<(String, bool)> = sqlx::query_as(
+        r#"SELECT "teamId"::text, "isOwnerNotified" FROM "DashboardOwnerTeam"
+           WHERE "dashboardId" = $1::uuid"#,
+    )
+    .bind(&dashboard)
+    .fetch_all(&project.pool)
+    .await?;
+    assert_eq!(owners, vec![(team, true)]);
+
+    // Another project's team is not one of this project's teams.
+    let theirs = Uuid::new_v4().to_string();
+    let row =
+        json!({ "_id": theirs, "projectId": Uuid::new_v4(), "name": "Theirs", "slug": "theirs" });
+    project.store.seed_row("Team", row).await?;
+    let rule = project
+        .seed(
+            "DashboardOwnerRule",
+            json!({ "name": "Theirs", "isEnabled": true }),
+        )
+        .await?;
+    project
+        .link(
+            "DashboardOwnerRuleOwnerTeam",
+            json!({ "dashboardOwnerRuleId": rule, "teamId": theirs }),
+        )
+        .await?;
+    let (_, answer) = project.run("DashboardOwnerRule", &rule, json!({})).await?;
+    assert_eq!(
+        (
+            &answer["resourcesMatched"],
+            &answer["resourcesUpdated"],
+            &answer["resourcesFailed"]
+        ),
+        (&json!(1), &json!(0), &json!(1))
+    );
     Ok(())
 }
