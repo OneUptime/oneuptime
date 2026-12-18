@@ -67,8 +67,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     // #14466: Test connection of the AI provider accounts and company AI tools whose connector
     // is not ported yet.
     ("POST", "/api/llm-observability-connection/test", "#14466"),
-    // #15135: Fix with AI on a finding of a telemetry product's AI section.
-    ("POST", "/api/telemetry-ai/fix", "#15135"),
     // #14511: the Security product's routes that refuse (ou_app::not_ported).
     ("POST", "/api/detection-rule/draft-with-ai", "#14511"),
     ("POST", "/api/detection-rule/retrohunt", "#14511"),
