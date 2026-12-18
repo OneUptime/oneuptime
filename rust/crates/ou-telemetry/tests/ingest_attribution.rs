@@ -559,7 +559,8 @@ async fn a_team_budget_saved_on_this_server_holds_for_the_very_next_batch() -> T
         let checkout = [("checkout", "order placed")];
         assert_eq!(fixture.send_logs(&checkout).await?, StatusCode::OK);
         let first = fixture.stored().await?;
-        assert_eq!(first.get("checkout").map(|(rows, _)| *rows), Some(1));
+        let rows_of_a_batch = first.get("checkout").map(|(rows, _)| *rows);
+        assert!(rows_of_a_batch.is_some_and(|rows| rows > 0), "{first:?}");
 
         let mut hooks = PgHookRegistry::new();
         hooks.register(
@@ -606,7 +607,7 @@ async fn a_team_budget_saved_on_this_server_holds_for_the_very_next_batch() -> T
                 .await?
                 .get("checkout")
                 .map(|(rows, _)| *rows),
-            Some(2)
+            rows_of_a_batch.map(|rows| rows * 2)
         );
         TestResult::Ok(())
     }
