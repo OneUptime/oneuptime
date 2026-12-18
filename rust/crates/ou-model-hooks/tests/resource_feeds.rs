@@ -31,9 +31,15 @@ const YELLOW: &str = "#ffbf53";
 const BLUE: &str = "#3b82f6";
 const GRAY: &str = "#6b7280";
 
-/// Each resource as Node's lines name it: its link's label and route, the kind as a sentence
-/// names it, and the identifier the "added" line shows (its label and column).
-const NODE_WORDS: &[(&str, &str, &str, &str, Option<(&str, &str)>)] = &[
+/// The identifier an "added" line shows: its label and its column.
+type Identifier = Option<(&'static str, &'static str)>;
+
+/// How Node's lines name a resource: its link's label and route, the kind as a sentence names
+/// it, and the identifier the "added" line shows.
+type Words = (&'static str, &'static str, &'static str, Identifier);
+
+/// Each resource's table, and how Node's lines name it.
+const NODE_WORDS: &[(&str, &str, &str, &str, Identifier)] = &[
     ("CephCluster", "Ceph Cluster", "ceph", "Ceph cluster", None),
     (
         "CloudResource",
@@ -284,14 +290,7 @@ fn bo_link() -> String {
 }
 
 /// The words Node gave `table_name`.
-fn words_of(
-    table_name: &str,
-) -> TestResult<(
-    &'static str,
-    &'static str,
-    &'static str,
-    Option<(&'static str, &'static str)>,
-)> {
+fn words_of(table_name: &str) -> TestResult<Words> {
     NODE_WORDS
         .iter()
         .find(|(table, ..)| *table == table_name)
@@ -437,6 +436,9 @@ async fn a_resource_nobody_adds_was_created_automatically() -> TestResult {
     Ok(())
 }
 
+/// A line as the test reads it: its event type, what it says and beside, its colour and who.
+type Told<'a> = (&'a str, &'a str, Option<&'a str>, &'a str, Option<&'a str>);
+
 #[tokio::test]
 async fn an_edit_an_archive_and_a_restore_are_each_told_and_a_heartbeat_is_not() -> TestResult {
     let Some((_database, pool)) = database().await? else {
@@ -480,7 +482,7 @@ async fn an_edit_an_archive_and_a_restore_are_each_told_and_a_heartbeat_is_not()
     .await?;
 
     let found = lines(&pool, "Host", &id).await?;
-    let told: Vec<(&str, &str, Option<&str>, &str, Option<&str>)> = found
+    let told: Vec<Told<'_>> = found
         .iter()
         .map(|line| {
             (
