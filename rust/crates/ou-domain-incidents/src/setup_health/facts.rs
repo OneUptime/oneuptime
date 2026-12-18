@@ -2165,8 +2165,8 @@ pub async fn read_facts(
             now,
             policies,
             policy_ids_run_by_rules,
-            policy_ids_named_by_criteria: HashSet::new(),
-            uses_paid_messages: false,
+            chains: Vec::new(),
+            channels: None,
             responders: readiness
                 .as_ref()
                 .map(|summary| summary.people.iter().map(responder_fact).collect())
