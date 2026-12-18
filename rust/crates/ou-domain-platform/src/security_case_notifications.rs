@@ -39,7 +39,6 @@ use crate::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem,
 };
 use crate::security_signals::entities::{merge_security_entities, SecurityEntity};
-use crate::security_signals::mitre::describe_mitre_id;
 use crate::security_signals::security_case_grouping_key;
 use chrono::{DateTime, Utc};
 use ou_base_api::pg_auth::props_of_person_in_project;
@@ -56,6 +55,7 @@ use ou_model_hooks::feed::{
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::telephony_config::build_notification_sms;
+use ou_security::mitre::describe_mitre_id;
 use ou_workers::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService,

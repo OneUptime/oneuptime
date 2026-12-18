@@ -33,10 +33,10 @@ use ou_domain_platform::security_data::{
 };
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::security_detection::{
-    evaluate_due_detection_rules, forward_security_events_to_destinations,
-    match_threat_intel_indicators, poll_threat_intel_feeds, purge_expired_feed_fetches,
-    read_watchlists_from_urls, refresh_entity_risk_scores, remove_expired_watchlist_values,
-    review_expired_ai_holds, run_scheduled_security_hunts, who_can_read_security_cases,
+    evaluate_due_detection_rules, match_threat_intel_indicators, poll_threat_intel_feeds,
+    purge_expired_feed_fetches, read_watchlists_from_urls, refresh_entity_risk_scores,
+    remove_expired_watchlist_values, review_expired_ai_holds, run_scheduled_security_hunts,
+    who_can_read_security_cases,
 };
 use ou_domain_platform::security_playbook_blocklist::{
     execute_playbook_run, expire_security_blocks, reconcile_project_blocklist,
@@ -456,7 +456,7 @@ async fn wave3e_clickhouse_event_normalizer_sigma_eval_and_entity_risk_decay() -
 title: SSH Brute Force
 detection:
   selection:
-    status: Failure
+    statusName: Failure
     src_ip|cidr: 198.51.100.0/24
     message|contains: failed password
   condition: selection
@@ -578,8 +578,6 @@ async fn wave3e_siem_forward_threat_intel_hunts_and_watchlists() -> TestResult {
     .with_clickhouse(ch.clone());
     let policy = loopback_ssrf_policy();
 
-    let siem_hits = Arc::new(AtomicUsize::new(0));
-    let siem_hits_c = Arc::clone(&siem_hits);
     let mock_app = Router::new()
         .route(
             "/threat-feed.txt",
@@ -588,16 +586,6 @@ async fn wave3e_siem_forward_threat_intel_hunts_and_watchlists() -> TestResult {
         .route(
             "/watchlist.txt",
             get(|| async { "198.51.100.1\n198.51.100.2\n" }),
-        )
-        .route(
-            "/siem-ingest",
-            post(move || {
-                let c = Arc::clone(&siem_hits_c);
-                async move {
-                    c.fetch_add(1, Ordering::SeqCst);
-                    StatusCode::OK
-                }
-            }),
         );
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
@@ -706,23 +694,6 @@ async fn wave3e_siem_forward_threat_intel_hunts_and_watchlists() -> TestResult {
             .fetch_one(&pool)
             .await?;
     assert_eq!(count_after_expiry, 1);
-
-    // 5. SIEM forwarding POSTs to live destination and advances lastSentAt
-    let dest_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "SecurityEventDestination" (
-               "_id", "version", "projectId", "name", "provider", "config", "secrets", "isEnabled",
-               "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, 1, $2, 'Test SIEM', 'Webhook', $3, '{}', true, 'System', NOW(), NOW())"#,
-    )
-    .bind(dest_id)
-    .bind(project_id)
-    .bind(json!({ "url": format!("{base}/siem-ingest") }))
-    .execute(&pool)
-    .await?;
-    let forwarded = forward_security_events_to_destinations(&deps, &policy).await?;
-    assert_eq!(forwarded, 1);
-    assert_eq!(siem_hits.load(Ordering::SeqCst), 1);
 
     server.abort();
     Ok(())

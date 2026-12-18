@@ -578,6 +578,79 @@ pub(crate) async fn bump_api_key_permissions_generation(
     .await;
 }
 
+/// The teams and keys of a project holding copies a delete is about to take away, read before
+/// it: the copies go with the role, its permission or its assignment by the database's own
+/// cascade, so once they are gone nothing is left to tell whose permissions to build again.
+#[derive(Debug, Default)]
+struct CopyHolders {
+    /// Teams of each project holding one of the copies.
+    teams: HashMap<Uuid, BTreeSet<Uuid>>,
+    /// Projects one of whose API keys holds one of the copies.
+    keyed_projects: BTreeSet<Uuid>,
+}
+
+impl CopyHolders {
+    /// Adds who holds a copy `column` (`customRolePermissionId` or `customRoleId`) names one of
+    /// `ids` by, in `project_id`.
+    async fn add(
+        &mut self,
+        pool: &PgPool,
+        project_id: Uuid,
+        column: &str,
+        ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let db_err = |e: sqlx::Error| DbError::Database(e.to_string());
+        let column = match column {
+            "customRolePermissionId" => "\"customRolePermissionId\"",
+            _ => "\"customRoleId\"",
+        };
+        let teams_sql = format!(
+            r#"SELECT DISTINCT "teamId" FROM "TeamPermission"
+               WHERE "projectId" = $1 AND {column} = ANY($2) AND "teamId" IS NOT NULL"#
+        );
+        let teams: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(teams_sql.as_str()))
+            .bind(project_id)
+            .bind(ids)
+            .fetch_all(pool)
+            .await
+            .map_err(db_err)?;
+        if !teams.is_empty() {
+            self.teams.entry(project_id).or_default().extend(teams);
+        }
+        let keys_sql = format!(
+            r#"SELECT EXISTS (SELECT 1 FROM "ApiKeyPermission"
+                              WHERE "projectId" = $1 AND {column} = ANY($2))"#
+        );
+        let keyed: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(keys_sql.as_str()))
+            .bind(project_id)
+            .bind(ids)
+            .fetch_one(pool)
+            .await
+            .map_err(db_err)?;
+        if keyed {
+            self.keyed_projects.insert(project_id);
+        }
+        Ok(())
+    }
+
+    /// Builds again the permissions of every member of the teams, and of every key, that held
+    /// a copy: what the copies gave is gone at their next request, on every server.
+    async fn refresh(
+        self,
+        pool: &PgPool,
+        cache: Option<&Arc<dyn HookCache>>,
+        permissions: &PermissionRefreshRelay,
+    ) {
+        for (project_id, teams) in self.teams {
+            let teams: Vec<Uuid> = teams.into_iter().collect();
+            refresh_team_members(pool, permissions, project_id, &teams).await;
+        }
+        for project_id in self.keyed_projects {
+            bump_api_key_permissions_generation(cache, project_id).await;
+        }
+    }
+}
+
 async fn sync_and_refresh(
     pool: &PgPool,
     cache: Option<&Arc<dyn HookCache>>,
@@ -778,6 +851,13 @@ pub struct CustomRolePermissionHooks {
 }
 
 struct RolePairsCarry(Vec<(Uuid, Uuid)>);
+
+/// What a delete of a role's permissions, or of roles, carries to after it: the roles to sync
+/// again, and who held the copies the delete takes with it.
+struct RoleDeleteCarry {
+    pairs: Vec<(Uuid, Uuid)>,
+    holders: CopyHolders,
+}
 
 #[async_trait]
 impl ModelHooks for CustomRolePermissionHooks {
@@ -1041,9 +1121,28 @@ impl ModelHooks for CustomRolePermissionHooks {
                 ))
             })
             .collect();
+        // The copies of these permissions go with them (`customRolePermissionId` cascades):
+        // whose they were is read now.
+        let mut by_project: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+        for row in &rows {
+            if let (Some(pid), Some(id)) = (
+                read_uuid_field(row, "projectId"),
+                read_uuid_field(row, "_id"),
+            ) {
+                by_project.entry(pid).or_default().push(id);
+            }
+        }
+        let mut holders = CopyHolders::default();
+        if let Some(pool) = resolve_pool(&self.deps.pool, &ctx) {
+            for (pid, ids) in by_project {
+                holders
+                    .add(pool, pid, "customRolePermissionId", &ids)
+                    .await?;
+            }
+        }
         Ok(OnDelete::with_carry_forward(
             delete_by,
-            CarryForward::new(RolePairsCarry(pairs)),
+            CarryForward::new(RoleDeleteCarry { pairs, holders }),
         ))
     }
 
@@ -1056,7 +1155,9 @@ impl ModelHooks for CustomRolePermissionHooks {
         let Some(pool) = resolve_pool(&self.deps.pool, &ctx) else {
             return Ok(());
         };
-        if let Some(RolePairsCarry(pairs)) = on_delete.carry_forward.take::<RolePairsCarry>() {
+        if let Some(RoleDeleteCarry { pairs, holders }) =
+            on_delete.carry_forward.take::<RoleDeleteCarry>()
+        {
             let unique: BTreeSet<(Uuid, Uuid)> = pairs.into_iter().collect();
             for (pid, rid) in unique {
                 sync_and_refresh(
@@ -1068,6 +1169,9 @@ impl ModelHooks for CustomRolePermissionHooks {
                 )
                 .await?;
             }
+            holders
+                .refresh(pool, self.deps.cache.as_ref(), &self.deps.permissions)
+                .await;
         }
         Ok(())
     }
@@ -1663,9 +1767,17 @@ impl ModelHooks for CustomRoleSyncCleanupHooks {
             .iter()
             .filter_map(|r| Some((read_uuid_field(r, "projectId")?, read_uuid_field(r, "_id")?)))
             .collect();
+        // The copies of these roles go with them (`customRoleId` cascades): whose they were is
+        // read now.
+        let mut holders = CopyHolders::default();
+        if let Some(pool) = resolve_pool(&self.deps.pool, &ctx) {
+            for (pid, rid) in &pairs {
+                holders.add(pool, *pid, "customRoleId", &[*rid]).await?;
+            }
+        }
         Ok(OnDelete::with_carry_forward(
             delete_by,
-            CarryForward::new(RolePairsCarry(pairs)),
+            CarryForward::new(RoleDeleteCarry { pairs, holders }),
         ))
     }
 
@@ -1678,7 +1790,12 @@ impl ModelHooks for CustomRoleSyncCleanupHooks {
         let Some(pool) = resolve_pool(&self.deps.pool, &ctx) else {
             return Ok(());
         };
-        if let Some(RolePairsCarry(pairs)) = on_delete.carry_forward.take::<RolePairsCarry>() {
+        if let Some(RoleDeleteCarry { pairs, holders }) =
+            on_delete.carry_forward.take::<RoleDeleteCarry>()
+        {
+            holders
+                .refresh(pool, self.deps.cache.as_ref(), &self.deps.permissions)
+                .await;
             let db_err = |e: sqlx::Error| DbError::Database(e.to_string());
             for (pid, rid) in pairs {
                 let team_ids: Vec<Uuid> = sqlx::query_scalar(

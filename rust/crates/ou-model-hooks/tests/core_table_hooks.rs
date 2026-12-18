@@ -1398,6 +1398,66 @@ async fn runbook_execution_and_runner_job_privacy_and_pending_hints() -> TestRes
         3
     );
 
+    // Every job of the project is judged, however many it has (Node filters in the query): a job
+    // of the private run made after ten thousand others is still Alice's to read, not Bob's.
+    sqlx::query(
+        r#"INSERT INTO "RunnerJob"
+             ("_id", "version", "projectId", "stepId", "status", "script", "timeoutInMs",
+              "claimDeadlineAt", "stepType")
+           SELECT gen_random_uuid(), 1, $1, 'step-earlier', 'Succeeded', 'echo ok', 30000, now(),
+                  'Shell'
+           FROM generate_series(1, 10000)"#,
+    )
+    .bind(h.project_id)
+    .execute(&pool)
+    .await?;
+    let late = h
+        .service
+        .create(
+            job_tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "runbookExecutionId": exec_id.to_string(),
+                "stepId": "step-late",
+                "status": "Pending",
+                "script": "echo late",
+                "timeoutInMs": 30000,
+                "claimDeadlineAt": "2030-01-01T00:00:00Z",
+                "stepType": "Shell"
+            })),
+            &root,
+            vec![],
+        )
+        .await?;
+    let late_id = late
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("missing late job _id")?
+        .to_string();
+    let the_late_job = row(json!({ "projectId": h.project_id.to_string(), "_id": late_id }));
+    for (reader, sees) in [(&alice_member, 1), (&bob_member, 0)] {
+        let read = h
+            .service
+            .find_by(
+                job_tbl,
+                the_late_job.clone(),
+                Some(&row(json!({ "_id": true }))),
+                None,
+                0,
+                50,
+                reader,
+                false,
+            )
+            .await?;
+        assert_eq!(read.rows.len(), sees);
+        let counted = h
+            .service
+            .count_by(job_tbl, the_late_job.clone(), None, reader, false)
+            .await?;
+        assert_eq!(counted.count, sees as u64);
+    }
+
     Ok(())
 }
 
