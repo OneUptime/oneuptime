@@ -7,7 +7,7 @@
 //!   guard test, real `declare-incident`, honest AI button refusals, Security > Overview
 //!   metrics, AI hold expiry (`TimeRanOut`), deterministic
 //!   `who_can_read_security_cases`, feed fetch purge.
-//! - `#14476`: Playbook real execution, real IP blocking/unblocking & enforcement,
+//! - `#14476`: real IP blocking/unblocking & enforcement,
 //!   firewall feed formats (empty placeholder, nftables `flush set`, IPv6 CIDR
 //!   allowlist, legacy+keyed secret fallback).
 
@@ -39,8 +39,7 @@ use ou_domain_platform::security_detection::{
     who_can_read_security_cases,
 };
 use ou_domain_platform::security_playbook_blocklist::{
-    execute_playbook_run, expire_security_blocks, reconcile_project_blocklist,
-    record_blocks_taking_hold,
+    expire_security_blocks, reconcile_project_blocklist, record_blocks_taking_hold,
 };
 use ou_domain_platform::state::{
     BlocklistFeedEntry, InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider,
@@ -701,7 +700,7 @@ async fn wave3e_siem_forward_threat_intel_hunts_and_watchlists() -> TestResult {
 
 // ============================================================================
 // TEST 4 (#14475 Findings 2, 3, 4, 5, 6, 7 & #14476 Findings 1, 2, 3):
-// Live PG SecurityCase API + Playbook execution & undo + Blocklist reconcile & feed parity
+// Live PG SecurityCase API + Blocklist reconcile & feed parity
 // ============================================================================
 
 #[tokio::test]
@@ -866,7 +865,7 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
     .await?;
     assert_eq!(dup_resp.status, StatusCode::BAD_REQUEST);
 
-    // 4. Playbook real execution + Cloudflare mock block/unblock + record_blocks_taking_hold (#14476)
+    // 4. Cloudflare mock block/unblock + record_blocks_taking_hold (#14476)
     let cf_blocks = Arc::new(AtomicUsize::new(0));
     let cf_unblocks = Arc::new(AtomicUsize::new(0));
     let cf_b = Arc::clone(&cf_blocks);
@@ -910,24 +909,25 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
     .execute(&pool)
     .await?;
 
-    let run_id = Uuid::new_v4();
+    // A person's active block of the case's attacker (a playbook's block step is
+    // `ou-domain-security`'s): reconciling the project's blocklist applies it at Cloudflare.
+    let block_id = Uuid::new_v4();
     sqlx::query(
-        r#"INSERT INTO "SecurityPlaybookRun" (
-               "_id", "version", "projectId", "securityCaseId", "playbookName", "trigger",
-               "status", "steps", "stepResults", "currentStepIndex",
+        r#"INSERT INTO "SecurityBlock" (
+               "_id", "projectId", "indicatorType", "value", "action", "state",
+               "expiresAt", "reason", "securityCaseId", "source", "version",
                "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, 1, $2, $3, 'Block Attacker', 'Manual', 'Queued', $4, $5, 0, 'System', NOW(), NOW())"#,
+           )
+           VALUES ($1, $2, 'IpAddress', '198.51.100.77', 'Block', 'Active',
+                   NOW() + INTERVAL '1 day', 'Blocked from the case', $3, 'Person', 1, 'System',
+                   NOW(), NOW())"#,
     )
-    .bind(run_id)
+    .bind(block_id)
     .bind(project_id)
     .bind(case_id)
-    .bind(json!([{ "action": "block_ip", "targets": [{ "value": "198.51.100.77", "type": "IpAddress" }] }]))
-    .bind(json!([]))
     .execute(&pool)
     .await?;
-
-    let pb_out = execute_playbook_run(&deps, run_id, &policy).await?;
-    assert_eq!(pb_out.status, "Succeeded", "pb_out={pb_out:?}");
+    let _ = reconcile_project_blocklist(&deps, project_id, &policy).await?;
     assert_eq!(cf_blocks.load(Ordering::SeqCst), 1);
 
     // Confirmed Applied enforcement -> record_blocks_taking_hold stamps SecurityCase.blockedAt!
@@ -942,9 +942,9 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
     // Expire block -> reconcile removes rule from Cloudflare!
     sqlx::query(
         r#"UPDATE "SecurityBlock" SET "expiresAt" = NOW() - INTERVAL '1 minute'
-           WHERE "securityPlaybookRunId" = $1"#,
+           WHERE "_id" = $1"#,
     )
-    .bind(run_id)
+    .bind(block_id)
     .execute(&pool)
     .await?;
     assert_eq!(expire_security_blocks(&deps, &policy).await?, 1);

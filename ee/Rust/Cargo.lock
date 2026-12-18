@@ -2199,6 +2199,7 @@ dependencies = [
  "ou-domain-core",
  "ou-domain-incidents",
  "ou-domain-platform",
+ "ou-domain-security",
  "ou-frontend-host",
  "ou-http-kit",
  "ou-ingest",
@@ -2660,6 +2661,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-domain-security"
+version = "18.8.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "ou-db-pg",
+ "ou-domain-platform",
+ "ou-markdown",
+ "ou-model-hooks",
+ "ou-workers",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "ou-ee"
 version = "18.8.0"
 dependencies = [
@@ -3084,6 +3103,7 @@ dependencies = [
  "ou-http-kit",
  "ou-i18n",
  "ou-markdown",
+ "ou-model-hooks",
  "ou-security",
  "ou-setup",
  "ou-tz",

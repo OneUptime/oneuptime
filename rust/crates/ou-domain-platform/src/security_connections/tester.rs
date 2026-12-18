@@ -9,8 +9,7 @@ use super::run::{RunStatus, RunType, ACTIVE_STATUSES};
 use super::SecurityConnections;
 use crate::security_data_hooks::common::now;
 use ou_security_connectors::{
-    is_tested_by_this_server, iso, CheckStatus, ConnectorCheck, ConnectorSample, ConnectorSettings,
-    TestOptions, TestResult,
+    iso, CheckStatus, ConnectorCheck, ConnectorSample, ConnectorSettings, TestOptions, TestResult,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -93,12 +92,9 @@ impl SecurityConnections {
         let title = definition.title;
         let started = Instant::now();
         let started_at = iso(now());
-        let connector = self.connector(settings.provider).and_then(|connector| {
-            connector.validate_settings(settings)?;
-            Ok(connector)
-        });
-        let (mut checks, tested) = match connector {
-            Ok(connector) => {
+        let connector = self.connector(settings.provider);
+        let (mut checks, tested) = match connector.validate_settings(settings) {
+            Ok(()) => {
                 let options = TestOptions {
                     request_timeout: REQUEST_TIMEOUT,
                     skip_availability: false,
@@ -125,15 +121,10 @@ impl SecurityConnections {
                     CheckStatus::Fail,
                     started,
                     error.message(),
+                )
+                .with_remediation(
+                    "Correct the highlighted setting and test again. Nothing was contacted.",
                 );
-                // No setting of the form mends a product this server does not read.
-                let refused = if is_tested_by_this_server(settings.provider) {
-                    refused.with_remediation(
-                        "Correct the highlighted setting and test again. Nothing was contacted.",
-                    )
-                } else {
-                    refused
-                };
                 let skipped = ConnectorCheck::skipped(
                     "authentication",
                     format!("Check access to {title}"),
