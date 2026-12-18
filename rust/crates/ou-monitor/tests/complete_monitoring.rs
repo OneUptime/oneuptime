@@ -871,9 +871,16 @@ async fn a_check_is_kept_without_the_values_of_the_secrets_its_monitor_names() -
 
     let mut kept = rows_naming(&pool, "MonitorProbe", "monitorId", monitor).await?;
     kept.extend(rows_naming(&pool, "Incident", "projectId", seeded.project_id).await?);
-    kept.extend(rows_naming(&pool, "MonitorStatusTimeline", "monitorId", monitor).await?);
     kept.extend(rows_naming(&pool, "Monitor", "_id", monitor).await?);
-    assert!(kept.len() >= 4, "{kept:?}");
+    assert_eq!(kept.len(), 3, "{kept:?}");
+    // The status change, with the check it was made from.
+    let timeline = store.list_monitor_timeline(&monitor.to_string()).await?;
+    assert_eq!(timeline.len(), 1);
+    let change = timeline[0]
+        .state_change_log
+        .as_ref()
+        .ok_or("missing statusChangeLog")?;
+    kept.push(change.to_string());
     for row in &kept {
         assert!(!row.contains(api_key), "{row}");
     }

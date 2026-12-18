@@ -356,8 +356,11 @@ mod tests {
         let steps = json!({
             "_type": "MonitorSteps",
             "value": { "monitorStepsInstanceArray": [{ "_type": "MonitorStep", "value": {
-                "requestHeaders": { "X-Api-Key": "{{monitorSecrets.ApiKey}}", "X-Otp": "{{monitorSecrets.Mfa}}" },
-                "requestBody": "{\"q\":\"{{monitorSecrets.Quote\\\"d}}\"}",
+                "requestHeaders": {
+                    "X-Api-Key": "{{monitorSecrets.ApiKey}}",
+                    "X-Otp": "{{monitorSecrets.Mfa}}",
+                    "X-Quoted": "{{monitorSecrets.Quote\"d}}",
+                },
             }}]}
         });
         let secrets = [
