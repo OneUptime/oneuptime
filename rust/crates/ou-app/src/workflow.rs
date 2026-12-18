@@ -70,12 +70,8 @@ fn build_webhook_ssrf_policy(env: &EnvSource) -> SsrfPolicy {
     let mut warnings = Vec::new();
     // Only `true`, exactly as written, opens private addresses (Node's
     // `PrivateNetworkWebhookConfig`): `TRUE` or `1` keeps them shut, and is said in the log.
-    let allow_private = env.parse_switch(
-        "ALLOW_PRIVATE_NETWORK_WEBHOOKS",
-        false,
-        true,
-        &mut warnings,
-    );
+    let allow_private =
+        env.parse_switch("ALLOW_PRIVATE_NETWORK_WEBHOOKS", false, true, &mut warnings);
     let allowlist = env
         .get_non_empty("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST")
         .map(|raw| {

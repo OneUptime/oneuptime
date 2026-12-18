@@ -1676,7 +1676,10 @@ mod tests {
         for near_miss in ["TRUE", "True", "1", "yes", "on", " true"] {
             let policy = ssrf_policy_from_webhook_env(Some(near_miss), None);
             assert!(!policy.allow_private_networks, "{near_miss:?}");
-            assert!(!allows_private_network_webhooks(Some(near_miss)), "{near_miss:?}");
+            assert!(
+                !allows_private_network_webhooks(Some(near_miss)),
+                "{near_miss:?}"
+            );
         }
         assert!(allows_private_network_webhooks(Some("true")));
         assert!(!allows_private_network_webhooks(None));
