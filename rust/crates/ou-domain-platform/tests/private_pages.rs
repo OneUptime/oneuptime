@@ -168,7 +168,7 @@ fn status_page(id: &str, project: &str, is_public: bool) -> StatusPageRecord {
         show_scheduled_maintenance_events: true,
         is_search_engine_indexing_enabled: true,
         domains: vec![StatusPageDomainRecord {
-            full_domain: format!("{}.status.test", &id.replace('-', "")),
+            full_domain: format!("{}.status.test", id.replace('-', "")),
             is_cname_verified: true,
             is_ssl_provisioned: true,
             ..StatusPageDomainRecord::default()
@@ -214,7 +214,7 @@ fn page_reads(page: &str) -> Vec<(Method, String)> {
         "overview",
         "summary",
         "incidents",
-        "incident-episodes",
+        "episodes",
         "announcements",
         "scheduled-maintenance-events",
     ] {

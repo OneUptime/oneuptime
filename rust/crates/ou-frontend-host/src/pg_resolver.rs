@@ -982,14 +982,9 @@ impl PgFrontendResolver {
         }
 
         // 2. Master password cookie (`status-page-master-password-{statusPageId}`).
-        if page.enable_master_password
+        Ok(page.enable_master_password
             && page.has_master_password
-            && verify_master_password_cookie(headers, page.id, signing_key, now_ms)
-        {
-            return Ok(true);
-        }
-
-        Ok(false)
+            && verify_master_password_cookie(headers, page.id, signing_key, now_ms))
     }
 
     async fn rss_data_inner(

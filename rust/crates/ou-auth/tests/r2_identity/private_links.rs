@@ -1106,9 +1106,14 @@ async fn private_resource_refusals_match_node_for_archived_master_password_and_s
             StatusCode::NOT_FOUND,
             "Dashboard not found",
         ),
+        // A dashboard that asks its visitors to sign in never takes its password instead
+        // (`DashboardAccess`): one with a password asks no one to sign in.
         (
             PrivateResourceDetails {
-                config: dash_base.clone(),
+                config: PrivateResourceConfig {
+                    require_sign_in: false,
+                    ..dash_base.clone()
+                },
                 is_archived: false,
                 has_master_password: true,
                 ip_allowlist: Vec::new(),

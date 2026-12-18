@@ -449,11 +449,30 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
         .status,
         StatusCode::OK
     );
+    // A subscription is confirmed only with the code its email carries, as Node's
+    // `confirmSubscription` asked.
     assert_eq!(
         send(
             &router,
             Method::GET,
             &format!("/api/status-page/confirm-subscription/{sub_id}"),
+            &[],
+            None
+        )
+        .await?
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    let code = store
+        .get_subscriber_full(&made_id)
+        .await?
+        .and_then(|full| full.subscription_confirmation_token)
+        .ok_or("the new subscriber's confirmation code")?;
+    assert_eq!(
+        send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/confirm-subscription/{made_id}?verification-token={code}"),
             &[],
             None
         )
@@ -1359,8 +1378,9 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
         .status,
         StatusCode::BAD_REQUEST
     );
-    // `form_id` has `require_sign_in: true`, so missing access is 400 and
-    // unauthenticated access is 401 ("Sign in to open this form.").
+    // `form_id` has `require_sign_in: true`: a request of nobody signed in to the page is
+    // answered 401 ("Sign in to open this form.") before anything it sends is read, with or
+    // without its access.
     for route in ["", "/reply", "/people", "/stop"] {
         let path = format!("/api/status-page/forms/{noindex_id}/{form_id}/follow-up{route}");
         let unnamed = send_json(
@@ -1371,7 +1391,7 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
             &json!({ "recordId": "missing" }),
         )
         .await?;
-        assert_eq!(unnamed.status, StatusCode::BAD_REQUEST, "{path}");
+        assert_eq!(unnamed.status, StatusCode::UNAUTHORIZED, "{path}");
         let unsigned = send_json(
             &router,
             Method::POST,
@@ -2231,13 +2251,29 @@ async fn what_is_missing_is_answered_as_node_answers_it() -> TestResult {
     assert_eq!(unknown.status, StatusCode::NOT_FOUND);
     assert_eq!(unknown.json()?["message"], "Status Page not found");
 
+    // The page is private: its forms are read by those who may read it, here with its master
+    // password.
+    let reader_cookie = send_json(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/master-password/{page_id}"),
+        &[],
+        &json!({ "password": "correct-horse" }),
+    )
+    .await?
+    .header("set-cookie")
+    .and_then(|cookie| cookie.split(';').next())
+    .map(ToString::to_string)
+    .ok_or("no master password cookie")?;
+    let reader = [("cookie", reader_cookie.as_str())];
+
     // A page lists only its forms that are on; one that is off, gone or not
     // on the page is not available.
     let listed = send(
         &router,
         Method::GET,
         &format!("/api/status-page/forms/{page_id}"),
-        &[],
+        &reader,
         None,
     )
     .await?
@@ -2249,7 +2285,7 @@ async fn what_is_missing_is_answered_as_node_answers_it() -> TestResult {
             &router,
             Method::GET,
             &format!("/api/status-page/forms/{page_id}/{form_id}"),
-            &[],
+            &reader,
             None,
         )
         .await?;
@@ -2261,7 +2297,7 @@ async fn what_is_missing_is_answered_as_node_answers_it() -> TestResult {
         &router,
         Method::POST,
         &format!("/api/status-page/forms/{page_id}/{on_page}/submit"),
-        &[],
+        &reader,
         &json!({}),
     )
     .await?;

@@ -292,7 +292,8 @@ async fn a_status_page_reads_what_its_sign_in_pages_send() -> TestResult {
     let forgot = json!({ "data": { "statusPageId": page, "email": ADA }, "miscDataProps": {} });
     let (status, _, answer) = app.post("/status-page/forgot-password", forgot).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    let sent = app.outbox().await?;
+    // A page's reader is sent one mail, the page's own.
+    let sent = app.extended_outbox().await?;
     let link = sent.last().and_then(|mail| mail.link.as_deref());
     let token = link
         .and_then(|link| link.strip_prefix("https://private.example.com/reset-password/"))
@@ -317,7 +318,7 @@ async fn a_status_page_reads_what_its_sign_in_pages_send() -> TestResult {
         json!({ "data": { "statusPageId": page, "email": { "_type": "Email", "value": ADA } } });
     let (status, _, answer) = app.post("/status-page/send-magic-link", magic).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    let sent = app.outbox().await?;
+    let sent = app.extended_outbox().await?;
     let link = sent.last().and_then(|mail| mail.link.as_deref());
     assert!(link.is_some_and(|link| link.contains("/magic-link-login/")));
     Ok(())
