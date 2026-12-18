@@ -1442,6 +1442,11 @@ async fn keypad_presses_are_answered_by_the_incidents_domain_once_it_is_set() ->
         "2".to_owned(),
         json!({ "sayMessage": "You escalated this incident. Good bye." }),
     );
+    // A keypad token always carries what any other key is answered with.
+    answers.insert(
+        "default".to_owned(),
+        json!({ "sayMessage": "Invalid input. Good bye." }),
+    );
     // Each press is of a call of its own: its token names its own voice, so the two differ.
     let press = |digit: &str, voice: &str| -> Result<Request<Body>, Box<dyn std::error::Error>> {
         let token = sign_on_call_keypad_token(
