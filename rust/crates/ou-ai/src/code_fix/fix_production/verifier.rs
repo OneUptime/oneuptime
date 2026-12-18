@@ -17,7 +17,8 @@
 //!    ([`super::side_effect_guard`]).
 //! 3. Verified, regressed or unverifiable is final. A verified exception fix resolves the
 //!    exception and a regressed one reopens it, and the insight that asked for the fix is
-//!    resolved or put back in front of people.
+//!    resolved or put back in front of people. A regressed fix teaches its repository not to
+//!    repeat it ([`crate::code_fix::lessons::capture`]), so the next fix there is told.
 //!
 //! Each fix is checked on its own: one failing call or read never stops the others, and a fix
 //! that could not be checked, or that a run had no time left for, is checked again next time.
@@ -28,9 +29,8 @@
 //! telemetry leak and a store's configuration) - a fix Node watched with one of them is left as
 //! it is, never decided here; the pull requests people link to Data Security issues as their
 //! fixes; and what follows a decided fix in Node - the comment on its pull request and the
-//! second-round fix of a regressed one (`FixRegressionFollowUp`), the lesson a regressed fix
-//! teaches its repository (`CodeRepositoryLessonStore`) and the autonomy it costs
-//! (`AutoMergeEligibilityGate`).
+//! second-round fix of a regressed one (`FixRegressionFollowUp`), and the autonomy a regressed
+//! fix costs (`AutoMergeEligibilityGate`).
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -68,6 +68,7 @@ use super::verdict::{
     OPERATION_FAILURE_FIX_THRESHOLDS,
 };
 use crate::change_impact::MIN_AFTER_WINDOW_MINUTES;
+use crate::code_fix::lessons::capture::{CaptureOutcome, LessonCapture};
 use crate::code_fix::pull_request_opener::CodeHosts;
 use crate::insight_scan::exceptions::group_fingerprints;
 use crate::pipelines::{ClosedLoopEventNotification, ClosedLoopEventPublisher};
@@ -506,6 +507,8 @@ pub struct FixProductionVerifier {
     github_app: Option<Arc<GitHubApp>>,
     code_hosts: Option<CodeHosts>,
     publisher: Option<Arc<dyn ClosedLoopEventPublisher>>,
+    /// What keeps the lesson a regressed fix teaches its repository; none keeps none.
+    lessons: Option<LessonCapture>,
     known_compares: Arc<Mutex<KnownCompares>>,
 }
 
@@ -632,6 +635,7 @@ impl FixProductionVerifier {
             github_app: None,
             code_hosts: None,
             publisher: None,
+            lessons: None,
             known_compares: Arc::new(Mutex::new(KnownCompares::default())),
         }
     }
@@ -652,6 +656,13 @@ impl FixProductionVerifier {
     /// (`McpEventBroadcaster.publishFixVerdict`).
     pub fn with_publisher(mut self, publisher: Option<Arc<dyn ClosedLoopEventPublisher>>) -> Self {
         self.publisher = publisher;
+        self
+    }
+
+    /// A regressed fix's lesson is kept for its repository with `lessons`
+    /// (`CodeRepositoryLessonStore.captureFromProductionRegression`).
+    pub fn with_lessons(mut self, lessons: LessonCapture) -> Self {
+        self.lessons = Some(lessons);
         self
     }
 
@@ -2057,8 +2068,9 @@ impl FixProductionVerifier {
     }
 
     /// Records a verdict on the fix (`settle`); the status's time moves only when the status
-    /// does. A check that learns nothing new writes nothing. A fix newly verified or regressed
-    /// is announced to the agents and MCP clients that follow its project.
+    /// does. A check that learns nothing new writes nothing. A fix newly regressed teaches its
+    /// repository a lesson, and one newly verified or regressed is announced to the agents and
+    /// MCP clients that follow its project.
     pub async fn settle(
         &self,
         fix: &mut FollowedFix,
@@ -2112,6 +2124,9 @@ impl FixProductionVerifier {
                 fix.deployed_commit_sha = Some(sha);
             }
         }
+        if status_changed && verdict.status == FixProductionStatus::Regressed {
+            self.keep_regression_lesson(fix, &verdict, run.now).await;
+        }
         let is_decided = matches!(
             verdict.status,
             FixProductionStatus::Verified | FixProductionStatus::Regressed
@@ -2120,6 +2135,41 @@ impl FixProductionVerifier {
             self.publish_verdict(fix, &verdict).await;
         }
         Ok(())
+    }
+
+    /// The lesson a fix newly regressed teaches its repository, so the next fix there is told
+    /// not to repeat it (`CodeRepositoryLessonStore.captureFromProductionRegression`). Best
+    /// effort: one that cannot be kept, or that its repository's readers may not all see, is
+    /// logged.
+    async fn keep_regression_lesson(
+        &self,
+        fix: &FollowedFix,
+        verdict: &FixProductionVerdict,
+        now: DateTime<Utc>,
+    ) {
+        let Some(lessons) = &self.lessons else {
+            return;
+        };
+        let kept = lessons
+            .capture_production_regression(
+                fix.id,
+                &verdict.summary,
+                fix.deployed_version.as_deref(),
+                now,
+            )
+            .await;
+        match kept {
+            CaptureOutcome::Recorded(recorded) => tracing::info!(
+                "Fix verification: fix pull request {} regressed; its repository keeps {} new and {} reinforced lesson(s).",
+                fix.id,
+                recorded.added_count,
+                recorded.reinforced_count
+            ),
+            CaptureOutcome::Skipped(reason) => tracing::debug!(
+                "Fix verification: fix pull request {} regressed; no lesson kept ({reason}).",
+                fix.id
+            ),
+        }
     }
 
     /// `fix.verified` or `fix.regressed`, to the agents and MCP clients that follow the

@@ -2,7 +2,7 @@
 //! `ou_kubernetes::js_builtins`: `Number.parseFloat`, `Number.parseInt` of any value, its
 //! truthiness of text, and `Date.prototype.toISOString`.
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Datelike, SecondsFormat, Utc};
 use ou_kubernetes::js::to_js_string;
 use ou_kubernetes::js_builtins::is_js_white_space;
 use serde_json::Value;
@@ -108,6 +108,37 @@ pub fn iso(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
+/// `new Date(time).toISOString()` of a time in milliseconds: a year past 9999 or before 0 is
+/// written with its sign and six digits, as JavaScript writes it; `None` where JavaScript throws,
+/// for a time that is no date.
+pub fn iso_of_time(time: f64) -> Option<String> {
+    if !time.is_finite() || time.abs() > 8.64e15 {
+        return None;
+    }
+    let at = DateTime::<Utc>::from_timestamp_millis(time.trunc() as i64)?;
+    let year = at.year();
+    if (0..=9999).contains(&year) {
+        return Some(iso(at));
+    }
+    let sign = if year < 0 { '-' } else { '+' };
+    Some(format!(
+        "{sign}{:06}{}",
+        year.unsigned_abs(),
+        at.format("-%m-%dT%H:%M:%S%.3fZ")
+    ))
+}
+
+/// Whether JavaScript reads a JSON value as true.
+pub fn is_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,5 +194,33 @@ mod tests {
         assert_eq!(to_amount(Some(&json!(false))), None);
         assert_eq!(non_empty(Some("")), None);
         assert_eq!(non_empty(Some("a")), Some("a"));
+    }
+
+    #[test]
+    fn writes_times_as_to_iso_string_does() {
+        assert_eq!(
+            iso_of_time(0.9).as_deref(),
+            Some("1970-01-01T00:00:00.000Z")
+        );
+        assert_eq!(
+            iso_of_time(-62_198_755_200_000.0).as_deref(),
+            Some("-000001-01-01T00:00:00.000Z")
+        );
+        assert_eq!(
+            iso_of_time(253_402_300_800_000.0).as_deref(),
+            Some("+010000-01-01T00:00:00.000Z")
+        );
+        assert_eq!(iso_of_time(f64::NAN), None);
+        assert_eq!(iso_of_time(8.64e15 + 1.0), None);
+    }
+
+    #[test]
+    fn reads_truth_as_javascript_does() {
+        for value in [json!(null), json!(false), json!(0), json!(-0.0), json!("")] {
+            assert!(!is_truthy(&value), "{value}");
+        }
+        for value in [json!(true), json!(1), json!("0"), json!([]), json!({})] {
+            assert!(is_truthy(&value), "{value}");
+        }
     }
 }

@@ -2010,7 +2010,7 @@ async fn pg_blocklist_feeds_blocks_protected_entities_and_fetches() -> TestResul
         r#"INSERT INTO "SecurityProtectedEntity" (
                "_id", "projectId", "entityType", "value",
                "version", "createdByActorType", "createdAt", "updatedAt"
-           ) VALUES ($1, $2, 'IpAddress', '203.0.113.1', 1, 'System', now(), now())"#,
+           ) VALUES ($1, $2, 'IP Address', '203.0.113.1', 1, 'System', now(), now())"#,
     )
     .bind(Uuid::new_v4())
     .bind(project)
@@ -2042,7 +2042,13 @@ async fn pg_blocklist_feeds_blocks_protected_entities_and_fetches() -> TestResul
     assert_eq!(loaded.entries[0].comment.as_deref(), Some("scanner"));
     assert!(loaded.entries[1].is_ipv6);
     assert_eq!(loaded.entries[2].address, "198.51.100.9");
-    assert!(loaded.protected_addresses.contains("203.0.113.1"));
+    // What the project protects is read once a fetch is let in, not with the feed.
+    assert!(loaded.protected_addresses.is_empty());
+    let held = store
+        .hold_blocklist_feed_to_protections(loaded.clone())
+        .await?;
+    assert!(held.protected_addresses.contains("203.0.113.1"));
+    assert!(!held.protection_check_unavailable);
     assert_eq!(loaded.fetch_count, 2);
     assert_eq!(loaded.last_fetched_at, Some(fetch_t2));
 

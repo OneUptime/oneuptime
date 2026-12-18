@@ -646,6 +646,14 @@ impl PlatformStore for ScriptedStore {
         self.inner.get_blocklist_feed(feed_id).await
     }
 
+    async fn hold_blocklist_feed_to_protections(
+        &self,
+        feed: SecurityBlocklistFeedRecord,
+    ) -> StoreResult<SecurityBlocklistFeedRecord> {
+        self.gate("hold_blocklist_feed_to_protections")?;
+        self.inner.hold_blocklist_feed_to_protections(feed).await
+    }
+
     async fn upsert_blocklist_feed(&self, record: SecurityBlocklistFeedRecord) -> StoreResult<()> {
         self.gate("upsert_blocklist_feed")?;
         self.inner.upsert_blocklist_feed(record).await
