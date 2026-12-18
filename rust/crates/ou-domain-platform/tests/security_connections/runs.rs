@@ -362,9 +362,9 @@ async fn a_product_not_read_here_yet_is_said_and_its_place_kept() -> TestResult 
     let server = ou_testkit::or_skip!(server().await?);
     let connection = server
         .connect(
-            "splunk",
-            json!({ "url": "https://splunk.example.com:8089" }),
-            json!({ "apiToken": "splunk-token-0123456789" }),
+            "google-secops",
+            json!({ "region": "us", "instanceResourceName": "projects/p/locations/us/instances/i" }),
+            json!({ "serviceAccountJson": "{}" }),
         )
         .await?;
     let cursor = iso(minutes_ago(60 * 24 * 3));
@@ -390,7 +390,7 @@ async fn a_product_not_read_here_yet_is_said_and_its_place_kept() -> TestResult 
     carry_out(run, json!({ "runId": queued[0]["_id"] }), 1).await?;
 
     let runs = server.runs(connection).await?;
-    let said = "Splunk Enterprise Security is not read by this OneUptime server yet. The connection keeps its place, and is read from there once it is.";
+    let said = "Google SecOps is not read by this OneUptime server yet. The connection keeps its place, and is read from there once it is.";
     assert_eq!(
         (text(&runs[0], "status"), text(&runs[0], "error")),
         ("failed", said)
