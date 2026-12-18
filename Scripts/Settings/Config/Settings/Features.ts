@@ -531,6 +531,10 @@ const FeaturesSettings: SettingGroupDefinition = {
       type: SettingType.String,
     },
     {
+      name: "CLOUD_APP_RETENTION_DAYS",
+      type: SettingType.String,
+    },
+    {
       name: "CLOUD_INSTANCE_STALE_MINUTES",
       type: SettingType.String,
     },

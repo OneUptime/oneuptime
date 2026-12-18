@@ -1037,6 +1037,13 @@ impl PgProbeWorkStore {
 
     // ------------------------------------------------------------------------
     // 6. Agentless Collection & Connection Test Work Claims
+    //
+    // A collection is claimed when it is due. One with no due time is claimed only while it was
+    // never tried (it has no status): the rest are halted - the login was refused, and trying it
+    // again could lock the account - or not a probe's any more, until an edit makes them due.
+    //
+    // A connection test is handed out once, and the secrets it carried for its probe are wiped
+    // from its row by the same statement, so none waits in the table for a report.
     // ------------------------------------------------------------------------
 
     /// Claims due `"Host"` collections + pending `"HostConnectionTest"` rows (`POST /probe/host/work`).
@@ -1061,9 +1068,10 @@ impl PgProbeWorkStore {
                      INNER JOIN "Project" p ON h."projectId" = p."_id"
                      WHERE h."collectionProbeId" = $1
                        AND h."collectionMethod" = 'Probe'
+                       AND (h."collectionStatus" IS NULL OR h."collectionStatus" <> ALL(ARRAY['AuthFailed', 'UntrustedIdentity', 'Paused']))
                        AND h."isArchived" = false
                        AND h."deletedAt" IS NULL
-                       AND (h."nextCollectionAt" IS NULL OR h."nextCollectionAt" <= $2)
+                       AND (h."nextCollectionAt" <= $2 OR (h."nextCollectionAt" IS NULL AND h."collectionStatus" IS NULL))
                        AND NOT (h."_id" = ANY($4::uuid[]))
                        AND p."deletedAt" IS NULL
                        AND p."isBlocked" = false
@@ -1147,7 +1155,11 @@ impl PgProbeWorkStore {
 
         let test_rows = sqlx::query(
             r#"WITH "pending" AS (
-                 SELECT t."_id", t."createdAt"
+                 SELECT t."_id", t."createdAt", t."password", t."sshPrivateKey",
+                        t."sshPassphrase", t."snmpCommunity", t."snmpV3AuthKey", t."snmpV3PrivKey",
+                        t."hostCredentialProfileId" IS NOT NULL
+                          AND CONCAT(t."password", t."sshPrivateKey", t."snmpCommunity",
+                                     t."snmpV3AuthKey", t."snmpV3PrivKey") = '' AS "usesProfile"
                  FROM "HostConnectionTest" t
                  WHERE t."probeId" = $1
                    AND t."status" = 'Pending'
@@ -1160,18 +1172,43 @@ impl PgProbeWorkStore {
                  UPDATE "HostConnectionTest" AS t
                  SET "status" = 'Running',
                      "startedAt" = now(),
+                     "password" = NULL,
+                     "sshPrivateKey" = NULL,
+                     "sshPassphrase" = NULL,
+                     "snmpCommunity" = NULL,
+                     "snmpV3AuthKey" = NULL,
+                     "snmpV3PrivKey" = NULL,
                      "updatedAt" = now()
                  FROM "pending"
                  WHERE t."_id" = "pending"."_id"
                  RETURNING t."_id", t."projectId", t."hostId", t."address", t."port",
                            t."protocol", t."useTls", t."authMethod", t."username",
-                           t."password", t."sshPrivateKey", t."sshPassphrase",
-                           t."winRmDomain", t."snmpCommunity", t."snmpV3SecurityLevel",
-                           t."snmpV3AuthProtocol", t."snmpV3AuthKey",
-                           t."snmpV3PrivProtocol", t."snmpV3PrivKey",
-                           t."trustedIdentityFingerprint"
+                           t."winRmDomain", t."snmpV3SecurityLevel", t."snmpV3AuthProtocol",
+                           t."snmpV3PrivProtocol", t."trustedIdentityFingerprint",
+                           t."hostCredentialProfileId"
                )
-               SELECT * FROM "claimed""#,
+               SELECT c."_id", c."projectId", c."hostId", c."address", c."port", c."protocol",
+                      c."useTls", c."trustedIdentityFingerprint",
+                      p."usesProfile" AND cp."_id" IS NULL AS "isProfileGone",
+                      CASE WHEN p."usesProfile" THEN cp."authMethod" ELSE c."authMethod" END AS "authMethod",
+                      CASE WHEN p."usesProfile" THEN cp."username" ELSE c."username" END AS "username",
+                      CASE WHEN p."usesProfile" THEN cp."winRmDomain" ELSE c."winRmDomain" END AS "winRmDomain",
+                      CASE WHEN p."usesProfile" THEN cp."snmpV3SecurityLevel" ELSE c."snmpV3SecurityLevel" END AS "snmpV3SecurityLevel",
+                      CASE WHEN p."usesProfile" THEN cp."snmpV3AuthProtocol" ELSE c."snmpV3AuthProtocol" END AS "snmpV3AuthProtocol",
+                      CASE WHEN p."usesProfile" THEN cp."snmpV3PrivProtocol" ELSE c."snmpV3PrivProtocol" END AS "snmpV3PrivProtocol",
+                      CASE WHEN p."usesProfile" THEN cp."password" ELSE p."password" END AS "password",
+                      CASE WHEN p."usesProfile" THEN cp."sshPrivateKey" ELSE p."sshPrivateKey" END AS "sshPrivateKey",
+                      CASE WHEN p."usesProfile" THEN cp."sshPassphrase" ELSE p."sshPassphrase" END AS "sshPassphrase",
+                      CASE WHEN p."usesProfile" THEN cp."snmpCommunity" ELSE p."snmpCommunity" END AS "snmpCommunity",
+                      CASE WHEN p."usesProfile" THEN cp."snmpV3AuthKey" ELSE p."snmpV3AuthKey" END AS "snmpV3AuthKey",
+                      CASE WHEN p."usesProfile" THEN cp."snmpV3PrivKey" ELSE p."snmpV3PrivKey" END AS "snmpV3PrivKey"
+               FROM "claimed" c
+               INNER JOIN "pending" p ON p."_id" = c."_id"
+               LEFT JOIN "HostCredentialProfile" cp
+                 ON cp."_id" = c."hostCredentialProfileId"
+                AND cp."projectId" = c."projectId"
+                AND cp."deletedAt" IS NULL
+               ORDER BY p."createdAt" ASC"#,
         )
         .bind(probe_uuid)
         .bind(AGENTLESS_TEST_BATCH_SIZE)
@@ -1183,6 +1220,10 @@ impl PgProbeWorkStore {
             let id: Uuid = row.try_get("_id")?;
             let project_id: Uuid = row.try_get("projectId")?;
             let host_id: Option<Uuid> = row.try_get("hostId")?;
+            if row.try_get::<Option<bool>, _>("isProfileGone")? == Some(true) {
+                self.fail_host_test_without_credentials(id).await?;
+                continue;
+            }
             tests.push(json!({
                 "id": id.to_string(),
                 "hostConnectionTestId": id.to_string(),
@@ -1211,6 +1252,24 @@ impl PgProbeWorkStore {
         Ok((collections, tests))
     }
 
+    /// Fails a host connection test whose credential profile was deleted since it was asked for:
+    /// its probe would have nothing to log in with.
+    async fn fail_host_test_without_credentials(&self, test: Uuid) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"UPDATE "HostConnectionTest"
+               SET "status" = 'Failed',
+                   "errorCode" = 'AuthenticationFailed',
+                   "errorMessage" = 'Credentials for this test are missing or the credential profile was deleted.',
+                   "completedAt" = now(),
+                   "updatedAt" = now()
+               WHERE "_id" = $1"#,
+        )
+        .bind(test)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// Claims due `"VMwareVCenter"` collections + pending `"VMwareVCenterConnectionTest"` rows.
     pub async fn claim_vmware_work(
         &self,
@@ -1232,9 +1291,10 @@ impl PgProbeWorkStore {
                      FROM "VMwareVCenter" v
                      INNER JOIN "Project" p ON v."projectId" = p."_id"
                      WHERE v."collectionProbeId" = $1
+                       AND v."collectionMethod" = 'Probe'
                        AND v."isArchived" = false
                        AND v."deletedAt" IS NULL
-                       AND (v."nextCollectionAt" IS NULL OR v."nextCollectionAt" <= $2)
+                       AND (v."nextCollectionAt" <= $2 OR (v."nextCollectionAt" IS NULL AND v."collectionStatus" IS NULL))
                        AND NOT (v."_id" = ANY($4::uuid[]))
                        AND p."deletedAt" IS NULL
                        AND p."isBlocked" = false
@@ -1284,7 +1344,7 @@ impl PgProbeWorkStore {
 
         let test_rows = sqlx::query(
             r#"WITH "pending" AS (
-                 SELECT t."_id", t."createdAt"
+                 SELECT t."_id", t."createdAt", t."vcenterPassword"
                  FROM "VMwareVCenterConnectionTest" t
                  WHERE t."probeId" = $1
                    AND t."status" = 'Pending'
@@ -1297,14 +1357,18 @@ impl PgProbeWorkStore {
                  UPDATE "VMwareVCenterConnectionTest" AS t
                  SET "status" = 'Running',
                      "claimedAt" = now(),
+                     "vcenterPassword" = NULL,
                      "updatedAt" = now()
                  FROM "pending"
                  WHERE t."_id" = "pending"."_id"
                  RETURNING t."_id", t."projectId", t."vmwareVCenterId", t."vcenterUrl",
-                           t."vcenterUsername", t."vcenterPassword",
+                           t."vcenterUsername",
                            t."trustedCertificateFingerprint"
                )
-               SELECT * FROM "claimed""#,
+               SELECT "claimed".*, "pending"."vcenterPassword"
+               FROM "claimed"
+               INNER JOIN "pending" ON "pending"."_id" = "claimed"."_id"
+               ORDER BY "pending"."createdAt" ASC"#,
         )
         .bind(probe_uuid)
         .bind(AGENTLESS_TEST_BATCH_SIZE)
@@ -1353,7 +1417,7 @@ impl PgProbeWorkStore {
                      INNER JOIN "Project" p ON c."projectId" = p."_id"
                      WHERE c."collectionProbeId" = $1
                        AND c."deletedAt" IS NULL
-                       AND (c."nextCollectionAt" IS NULL OR c."nextCollectionAt" <= $2)
+                       AND (c."nextCollectionAt" <= $2 OR (c."nextCollectionAt" IS NULL AND c."collectionStatus" IS NULL))
                        AND NOT (c."_id" = ANY($4::uuid[]))
                        AND p."deletedAt" IS NULL
                        AND p."isBlocked" = false
@@ -1408,7 +1472,7 @@ impl PgProbeWorkStore {
 
         let test_rows = sqlx::query(
             r#"WITH "pending" AS (
-                 SELECT t."_id", t."createdAt"
+                 SELECT t."_id", t."createdAt", t."password", t."apiToken", t."openMetricsSecret"
                  FROM "XcpNgConnectionTest" t
                  WHERE t."probeId" = $1
                    AND t."status" = 'Pending'
@@ -1421,14 +1485,19 @@ impl PgProbeWorkStore {
                  UPDATE "XcpNgConnectionTest" AS t
                  SET "status" = 'Running',
                      "claimedAt" = now(),
+                     "password" = NULL,
+                     "apiToken" = NULL,
+                     "openMetricsSecret" = NULL,
                      "updatedAt" = now()
                  FROM "pending"
                  WHERE t."_id" = "pending"."_id"
                  RETURNING t."_id", t."projectId", t."xcpNgConnectionId", t."address",
-                           t."connectionType", t."username", t."password", t."apiToken",
-                           t."openMetricsSecret", t."trustedCertificateFingerprint"
+                           t."connectionType", t."username", t."trustedCertificateFingerprint"
                )
-               SELECT * FROM "claimed""#,
+               SELECT "claimed".*, "pending"."password", "pending"."apiToken", "pending"."openMetricsSecret"
+               FROM "claimed"
+               INNER JOIN "pending" ON "pending"."_id" = "claimed"."_id"
+               ORDER BY "pending"."createdAt" ASC"#,
         )
         .bind(probe_uuid)
         .bind(AGENTLESS_TEST_BATCH_SIZE)
@@ -1482,7 +1551,7 @@ impl PgProbeWorkStore {
                      INNER JOIN "Project" p ON s."projectId" = p."_id"
                      WHERE s."collectionProbeId" = $1
                        AND s."deletedAt" IS NULL
-                       AND (s."nextCollectionAt" IS NULL OR s."nextCollectionAt" <= $2)
+                       AND (s."nextCollectionAt" <= $2 OR (s."nextCollectionAt" IS NULL AND s."collectionStatus" IS NULL))
                        AND NOT (s."_id" = ANY($4::uuid[]))
                        AND p."deletedAt" IS NULL
                        AND p."isBlocked" = false
@@ -1535,7 +1604,7 @@ impl PgProbeWorkStore {
 
         let test_rows = sqlx::query(
             r#"WITH "pending" AS (
-                 SELECT t."_id", t."createdAt"
+                 SELECT t."_id", t."createdAt", t."password"
                  FROM "StorageArrayConnectionTest" t
                  WHERE t."probeId" = $1
                    AND t."status" = 'Pending'
@@ -1548,14 +1617,18 @@ impl PgProbeWorkStore {
                  UPDATE "StorageArrayConnectionTest" AS t
                  SET "status" = 'Running',
                      "claimedAt" = now(),
+                     "password" = NULL,
                      "updatedAt" = now()
                  FROM "pending"
                  WHERE t."_id" = "pending"."_id"
                  RETURNING t."_id", t."projectId", t."storageArrayConnectionId", t."address",
-                           t."storageSystem", t."username", t."password",
+                           t."storageSystem", t."username",
                            t."trustedCertificateFingerprint"
                )
-               SELECT * FROM "claimed""#,
+               SELECT "claimed".*, "pending"."password"
+               FROM "claimed"
+               INNER JOIN "pending" ON "pending"."_id" = "claimed"."_id"
+               ORDER BY "pending"."createdAt" ASC"#,
         )
         .bind(probe_uuid)
         .bind(AGENTLESS_TEST_BATCH_SIZE)
@@ -1606,9 +1679,10 @@ impl PgProbeWorkStore {
                      FROM "OpenStackCloud" o
                      INNER JOIN "Project" p ON o."projectId" = p."_id"
                      WHERE o."collectionProbeId" = $1
+                       AND o."collectionMethod" = 'Probe'
                        AND o."isArchived" = false
                        AND o."deletedAt" IS NULL
-                       AND (o."nextCollectionAt" IS NULL OR o."nextCollectionAt" <= $2)
+                       AND (o."nextCollectionAt" <= $2 OR (o."nextCollectionAt" IS NULL AND o."collectionStatus" IS NULL))
                        AND NOT (o."_id" = ANY($4::uuid[]))
                        AND p."deletedAt" IS NULL
                        AND p."isBlocked" = false
@@ -1670,7 +1744,7 @@ impl PgProbeWorkStore {
 
         let test_rows = sqlx::query(
             r#"WITH "pending" AS (
-                 SELECT t."_id", t."createdAt"
+                 SELECT t."_id", t."createdAt", t."credentialSecret"
                  FROM "OpenStackCloudConnectionTest" t
                  WHERE t."probeId" = $1
                    AND t."status" = 'Pending'
@@ -1683,17 +1757,21 @@ impl PgProbeWorkStore {
                  UPDATE "OpenStackCloudConnectionTest" AS t
                  SET "status" = 'Running',
                      "claimedAt" = now(),
+                     "credentialSecret" = NULL,
                      "updatedAt" = now()
                  FROM "pending"
                  WHERE t."_id" = "pending"."_id"
                  RETURNING t."_id", t."projectId", t."openStackCloudId", t."authUrl",
                            t."credentialKind", t."applicationCredentialId",
-                           t."keystoneUsername", t."credentialSecret",
+                           t."keystoneUsername",
                            t."userDomainName", t."projectName", t."projectDomainName",
                            t."endpointInterface", t."collectionRegions",
                            t."trustedCertificateFingerprints"
                )
-               SELECT * FROM "claimed""#,
+               SELECT "claimed".*, "pending"."credentialSecret"
+               FROM "claimed"
+               INNER JOIN "pending" ON "pending"."_id" = "claimed"."_id"
+               ORDER BY "pending"."createdAt" ASC"#,
         )
         .bind(probe_uuid)
         .bind(AGENTLESS_TEST_BATCH_SIZE)

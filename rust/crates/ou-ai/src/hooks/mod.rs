@@ -84,7 +84,7 @@ fn id_in(row: &PgRow, column: &str) -> Option<String> {
 }
 
 /// The table named `name`.
-fn table(name: &str) -> Result<&'static PgTableDescriptor, DbError> {
+pub(crate) fn table(name: &str) -> Result<&'static PgTableDescriptor, DbError> {
     ou_db_pg::metadata::find_table(name)
         .ok_or_else(|| DbError::Database(format!("No table is named {name}.")))
 }

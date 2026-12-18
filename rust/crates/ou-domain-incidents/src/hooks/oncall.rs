@@ -8,6 +8,7 @@ use super::{
 use crate::live_notifications::{
     normalize_external_calendar_link, HOLIDAYS_PER_CALENDAR, HOLIDAY_MAX_LENGTH_IN_DAYS,
 };
+use crate::policy_runs::undelivered_level::UndeliveredLevelsRelay;
 use crate::schedule_math::{move_moment_to_timezone, move_restriction_times_json_to_timezone};
 use async_trait::async_trait;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -177,7 +178,12 @@ pub(super) fn register(
         )?;
     }
     registry.register("OnCallDutyPolicyExecutionLog", Arc::new(RunHooks))?;
-    registry.register("UserOnCallLog", Arc::new(PageHooks))?;
+    registry.register(
+        "UserOnCallLog",
+        Arc::new(PageHooks {
+            undelivered_levels: deps.undelivered_levels.clone(),
+        }),
+    )?;
     registry.register("UserOnCallShiftReminder", Arc::new(ShiftReminderHooks))?;
     Ok(())
 }
@@ -3249,7 +3255,9 @@ async fn is_policy_archived(ctx: HookContext<'_>, policy_id: &str) -> Result<boo
 }
 
 /// A page of a person by an on-call run (`UserOnCallLogService`).
-struct PageHooks;
+struct PageHooks {
+    undelivered_levels: UndeliveredLevelsRelay,
+}
 
 #[async_trait]
 impl ModelHooks for PageHooks {
@@ -3280,7 +3288,7 @@ impl ModelHooks for PageHooks {
         &self,
         ctx: HookContext<'_>,
         on_update: &mut OnUpdate,
-        _updated_ids: &[Uuid],
+        updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
         let data = &on_update.update_by.data;
         let Some(status) = data
@@ -3365,9 +3373,13 @@ impl ModelHooks for PageHooks {
                 .update_one_by_id(steps, step_id, written, None, &root)
                 .await?;
         }
-        // jobs: OnCallUndeliveredLevel.checkInBackground for a page that Completed or failed
-        // with Error - the level looked at again, its run moved on if no page of it can reach
-        // anybody - waits for the worker queue hooks can ring (#13930 draft 10).
+        // A page that has sent all it was going to - a text reported undelivered while its
+        // call was still to come, say, and then the call failed too - may leave its level with
+        // no page that can reach anybody.
+        if matches!(status.as_str(), Some("Completed" | "Error")) {
+            self.undelivered_levels
+                .check_in_background(updated_ids.to_vec());
+        }
         Ok(())
     }
 }
