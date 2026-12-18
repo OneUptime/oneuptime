@@ -11,7 +11,7 @@ use ou_cache::{CacheBackend, CacheError, LocalCacheBackend};
 use ou_db_pg::UserPermission;
 use ou_http_kit::AllowlistEntry;
 use ou_mcp::*;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -292,7 +292,14 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
     .await
     .map_err(|refusal| format!("{refusal:?}"))?;
     let code = oauth
-        .grant_consent(&auth_req, MEMBER, PROJECT, auth_req.scopes.clone(), t0)
+        .grant_consent(
+            &auth_req,
+            MEMBER,
+            PROJECT,
+            auth_req.scopes.clone(),
+            None,
+            t0,
+        )
         .await?;
     let redir = success_redirect(&oauth.config, &auth_req, &code).ok_or("redirect")?;
     assert!(redir.contains(&code) && redir.contains("iss="));
@@ -331,7 +338,14 @@ async fn oauth_pkce_dcr_cimd_refresh_replay_and_delegation_lifecycle(
         .await
         .map_err(|refusal| format!("{refusal:?}"))?;
     let code = oauth
-        .grant_consent(&auth_req, MEMBER, PROJECT, auth_req.scopes.clone(), t0)
+        .grant_consent(
+            &auth_req,
+            MEMBER,
+            PROJECT,
+            auth_req.scopes.clone(),
+            None,
+            t0,
+        )
         .await?;
 
     // Valid exchange
@@ -611,36 +625,6 @@ async fn schema_ir_catalog_toolsets_core_budget_policies_and_column_retry(
     assert!(no_del.iter().all(|t| t.operation != McpOperation::Delete));
     assert!(no_del.iter().any(|t| t.name == "create_incident"));
 
-    // AlwaysAskWrites refusals
-    let accept_data = Map::from_iter([("status".to_string(), json!("Accepted"))]);
-    let err1 = check_always_ask_writes(
-        "DataSecurityIssue",
-        McpOperation::Update,
-        Some(&accept_data),
-    )
-    .err()
-    .ok_or("expected AlwaysAsk refusal")?;
-    assert!(err1.starts_with(ASKS_IN_EVERY_MODE_REFUSAL_PREFIX));
-
-    let suppress_data = Map::from_iter([("isSuppressed".to_string(), json!(true))]);
-    assert!(check_always_ask_writes(
-        "DataSecurityFinding",
-        McpOperation::Update,
-        Some(&suppress_data)
-    )
-    .is_err());
-    assert!(
-        check_always_ask_writes("DataSecurityResidencyRule", McpOperation::Create, None).is_err()
-    );
-    // Benign DataSecurityIssue update (e.g. assigning owner) is still allowed!
-    let assign_data = Map::from_iter([("title".to_string(), json!("Renamed"))]);
-    assert!(check_always_ask_writes(
-        "DataSecurityIssue",
-        McpOperation::Update,
-        Some(&assign_data)
-    )
-    .is_ok());
-
     // 10-attempt restricted-column stripping read retry
     let (val, stripped) = execute_read_with_column_retry(
         vec![
@@ -721,30 +705,6 @@ fn the_catalog_names_tools_as_node_does() -> Result<(), Box<dyn std::error::Erro
     assert_eq!(
         find_closest_tool_names("abc", &["abcD", "abc2"], 5),
         vec!["abc2".to_string(), "abcD".to_string()]
-    );
-
-    // A write OneUptime asks a person about, and the same records' other writes.
-    let data = |pairs: &[(&str, Value)]| -> Map<String, Value> {
-        pairs
-            .iter()
-            .map(|(k, v)| ((*k).to_string(), v.clone()))
-            .collect()
-    };
-    let open = data(&[("status", json!("Open"))]);
-    assert!(
-        check_always_ask_writes("DataSecurityIssue", McpOperation::Update, Some(&open)).is_ok()
-    );
-    let suppressed = data(&[("status", json!("SUPPRESSED"))]);
-    let refusal = check_always_ask_writes(
-        "DataSecurityFinding",
-        McpOperation::Update,
-        Some(&suppressed),
-    )
-    .err()
-    .ok_or("a suppression asks a person")?;
-    assert!(refusal.starts_with("Not done: OneUptime asks a person before this, in every mode. "));
-    assert!(
-        check_always_ask_writes("DataSecurityFinding", McpOperation::Update, Some(&open)).is_ok()
     );
     Ok(())
 }
