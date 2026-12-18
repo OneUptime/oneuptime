@@ -1299,6 +1299,11 @@ fn top_groups_statement(
     Ok(stmt)
 }
 
+/// A moment to the whole second, as `createdAt` keeps when a row arrived (`floorToSecond`).
+fn floor_to_second(at: DateTime<Utc>) -> DateTime<Utc> {
+    DateTime::from_timestamp(at.timestamp(), 0).unwrap_or(at)
+}
+
 /// Complete Schema-IR-driven ClickHouse query compiler for all 35 ClickHouse tables.
 #[derive(Debug, Clone)]
 pub struct StatementGenerator<'a> {
@@ -2990,11 +2995,16 @@ impl<'a> StatementGenerator<'a> {
             stmt.push_sql(" AND 0");
             return Ok(());
         };
+        // Whole seconds, as `createdAt` keeps an arrival (`readSecurityEventArrivalRange`).
+        let (after, until) = (floor_to_second(after), floor_to_second(until));
         if until <= after {
             stmt.push_sql(" AND 0");
             return Ok(());
         }
-        let happened_after = after - ChronoDuration::hours(24);
+        // What arrived in the range, within a day of when it happened - the condition a
+        // scheduled detection rule judges what arrived with (`isDetectionArrivalCandidate`),
+        // and no bound on when it happened besides: a source's clock may run ahead of its
+        // arrival, and the read's own `time` range holds it to the parts of the table it is in.
         stmt.push_sql(" AND (");
         stmt.push_column_ref("createdAt", table_alias);
         stmt.push_sql(" > ");
@@ -3007,18 +3017,7 @@ impl<'a> StatementGenerator<'a> {
         stmt.push_column_ref("time", table_alias);
         stmt.push_sql(" >= ");
         stmt.push_column_ref("createdAt", table_alias);
-        stmt.push_sql(" - toIntervalSecond(86400) AND ");
-        stmt.push_column_ref("time", table_alias);
-        stmt.push_sql(" >= ");
-        stmt.push_param(
-            ChParamType::DateTime,
-            format_clickhouse_datetime(happened_after),
-        );
-        stmt.push_sql(" AND ");
-        stmt.push_column_ref("time", table_alias);
-        stmt.push_sql(" <= ");
-        stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(until));
-        stmt.push_sql(")");
+        stmt.push_sql(" - toIntervalSecond(86400))");
         Ok(())
     }
 

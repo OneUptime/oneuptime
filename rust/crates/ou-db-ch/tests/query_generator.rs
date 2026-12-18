@@ -1012,6 +1012,39 @@ fn deep_operator_scope_attribute_filter_and_edge_case_coverage(
     assert!(sec_where.sql.contains("hasAny("));
     assert!(sec_where.sql.contains("toIntervalSecond(86400)"));
 
+    // What arrived is Node's three terms (`isDetectionArrivalCandidate`), with no bound on when
+    // it happened: a source's clock may run ahead of its arrival. Both ends whole seconds.
+    let arrival_only = sgen.to_where_statement(
+        &as_map(json!({
+            "securityEventArrival": {
+                "arrivedAfter": "2026-05-01T00:00:00.700Z",
+                "arrivedUntil": "2026-05-01T02:00:00.200Z"
+            }
+        }))?,
+        None,
+    )?;
+    let mut ends: Vec<&String> = arrival_only.params.values().collect();
+    ends.sort();
+    assert_eq!(ends, vec!["2026-05-01 00:00:00", "2026-05-01 02:00:00"]);
+    assert_eq!(
+        arrival_only.sql.matches(" AND ").count(),
+        3,
+        "{}",
+        arrival_only.sql
+    );
+    assert!(arrival_only.sql.ends_with(" - toIntervalSecond(86400))"));
+    // Within the same second once whole: no range, so nothing.
+    let same_second = sgen.to_where_statement(
+        &as_map(json!({
+            "securityEventArrival": {
+                "arrivedAfter": "2026-05-01T00:00:00.200Z",
+                "arrivedUntil": "2026-05-01T00:00:00.900Z"
+            }
+        }))?,
+        None,
+    )?;
+    assert_eq!(same_second.sql, " AND 0");
+
     // Single attributeValue branch & empty scope branch & reversed/malformed arrival
     let sec_single = as_map(json!({
         "securityEventScope": {
