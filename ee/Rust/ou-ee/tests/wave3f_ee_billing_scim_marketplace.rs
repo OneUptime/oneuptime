@@ -1016,6 +1016,8 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
         cache: Some(cache),
         semaphore: semaphore.clone(),
         plans: plans.clone(),
+        marketplace_adapters: Default::default(),
+        vercel: None,
     }));
     let mut hooks = PgHookRegistry::new();
     register_billing_model_hooks(&mut hooks, runtime_cell)?;
@@ -1979,6 +1981,8 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         cache: Some(cache.clone()),
         semaphore: semaphore.clone(),
         plans: plans.clone(),
+        marketplace_adapters: Default::default(),
+        vercel: None,
     }));
     assert!(
         format!("{:?}", ProjectBillingHooks::new(runtime_cell.clone()))
@@ -2194,6 +2198,8 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         cache: None,
         semaphore: semaphore.clone(),
         plans: plans.clone(),
+        marketplace_adapters: Default::default(),
+        vercel: None,
     });
     svc.update_by(proj_table, UpdateBy::new(pq, bd_upd, root.clone()))
         .await?;

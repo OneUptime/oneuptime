@@ -106,6 +106,8 @@ async fn a_free_project_is_held_to_the_limits_the_settings_give() -> TestResult 
         cache: None,
         semaphore: Arc::new(Semaphore::in_process()),
         plans: plans(),
+        marketplace_adapters: Default::default(),
+        vercel: None,
     }));
     // Node's limits until the settings say otherwise.
     assert_eq!(runtime.free_plan_limits(), FreePlanLimits::default());
