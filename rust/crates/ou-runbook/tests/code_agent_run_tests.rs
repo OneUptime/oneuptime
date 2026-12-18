@@ -4,8 +4,8 @@
 use async_trait::async_trait;
 use ou_runbook::{
     CodeAgentError, CodeAgentServer, CodeFixTaskContext, CodeFixTaskType, InHouseCodeAgent,
-    LlmCompletionResponse, LlmMessage, LlmToolCall, LlmToolDefinition, OpenPullRequestRequest,
-    RunnerSandboxConfig, RunnerSandboxDriver, SecretRedactor,
+    LlmCallOptions, LlmCompletionResponse, LlmMessage, LlmToolCall, LlmToolDefinition,
+    OpenPullRequestRequest, RunnerSandboxConfig, RunnerSandboxDriver, SecretRedactor,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -58,9 +58,9 @@ impl CodeAgentServer for ScriptedServer {
         task_id: &str,
         messages: &[LlmMessage],
         tools: &[LlmToolDefinition],
-        max_tokens: Option<u64>,
+        options: LlmCallOptions,
     ) -> Result<LlmCompletionResponse, CodeAgentError> {
-        self.max_tokens.lock().push(max_tokens);
+        self.max_tokens.lock().push(options.max_tokens);
         self.llm_completion(task_id, messages, tools).await
     }
 
@@ -232,8 +232,9 @@ async fn a_model_with_a_small_window_is_asked_for_an_answer_that_fits_beside_the
 #[tokio::test]
 async fn the_conversation_is_kept_under_what_the_models_window_holds() -> TestResult {
     // Three reads of about 20,000 characters each. Told a 32,000-token window, the agent keeps
-    // the conversation under about 49,000 characters and leaves the first read out before its
-    // fourth call; told none, it keeps the default 300,000 and leaves nothing out.
+    // the conversation under about 49,000 characters: by its fourth call the first read is cut
+    // to its start and end, the newest rounds holding more than fits. Told none, it keeps the
+    // default 300,000 and cuts nothing.
     for (window, left_out) in [(Some(32_000), true), (None, false)] {
         let server = ScriptedServer::replying([
             reading("t1", 20_000, window),
@@ -257,11 +258,15 @@ async fn the_conversation_is_kept_under_what_the_models_window_holds() -> TestRe
             .map(|message| message.content)
             .unwrap_or_default();
         assert_eq!(
-            first_read.starts_with("[compacted tool output"),
+            first_read.contains(
+                "characters of this result left out to keep this task within the model's context window"
+            ),
             left_out,
             "{window:?}: {}",
             first_read.chars().take(80).collect::<String>()
         );
+        // Its start stays: what the call was about.
+        assert!(first_read.starts_with("get_recent_logs"), "{window:?}");
     }
     Ok(())
 }

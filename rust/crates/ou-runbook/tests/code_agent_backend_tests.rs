@@ -8,7 +8,10 @@ use axum::{
     routing::post,
     Json, Router,
 };
-use ou_runbook::{is_same_server_redirect, CodeAgentServer, CodeFixBackendClient};
+use ou_runbook::{
+    is_same_server_redirect, CodeAgentError, CodeAgentServer, CodeFixBackendClient, LlmCallOptions,
+    ModelCallFailure,
+};
 use serde_json::json;
 use std::net::SocketAddr;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -375,5 +378,113 @@ async fn a_server_that_cannot_be_reached_fails_the_call() -> TestResult {
         ),
         "{error}"
     );
+    Ok(())
+}
+
+/// What a model call through `client` failed with, if it failed as a model call does.
+async fn model_call_failure(
+    client: &CodeFixBackendClient,
+    options: LlmCallOptions,
+) -> Result<ModelCallFailure, String> {
+    match CodeAgentServer::llm_completion_within(client, "t1", &[], &[], options).await {
+        Err(CodeAgentError::ModelCall(failure)) => Ok(failure),
+        other => Err(format!("{other:?}")),
+    }
+}
+
+#[tokio::test]
+async fn a_model_call_the_server_refuses_fails_in_its_words_with_its_status_and_kind() -> TestResult
+{
+    let app = Router::new().route(
+        "/api/ai-agent-data/llm-completion",
+        post(|| async {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "message": "prompt is too long: 213000 tokens > 200000 maximum",
+                    "failureKind": "ContextWindow",
+                })),
+            )
+        }),
+    );
+    let client =
+        CodeFixBackendClient::new(&format!("http://{}", serve(app).await?), "agent-1", "key-1")?;
+    assert_eq!(
+        model_call_failure(&client, LlmCallOptions::default()).await?,
+        ModelCallFailure {
+            message: "prompt is too long: 213000 tokens > 200000 maximum".to_string(),
+            status: Some(400),
+            failure_kind: Some("ContextWindow".to_string()),
+            timed_out: false,
+        }
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_proxys_page_is_read_by_its_status_alone() -> TestResult {
+    // nginx answers a body larger than it takes with a page of its own.
+    let app = Router::new().route(
+        "/api/ai-agent-data/llm-completion",
+        post(|| async {
+            (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "<html><body>413 Request Entity Too Large</body></html>",
+            )
+        }),
+    );
+    let client =
+        CodeFixBackendClient::new(&format!("http://{}", serve(app).await?), "agent-1", "key-1")?;
+    assert_eq!(
+        model_call_failure(&client, LlmCallOptions::default()).await?,
+        ModelCallFailure {
+            message: "LLM completion request failed (HTTP 413)".to_string(),
+            status: Some(413),
+            failure_kind: None,
+            timed_out: false,
+        }
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_model_call_the_server_never_answers_says_it_could_not_be_reached() -> TestResult {
+    // Nothing listens there any more.
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    drop(listener);
+    let client = CodeFixBackendClient::new(&format!("http://{addr}"), "agent-1", "key-1")?;
+    let failure = model_call_failure(&client, LlmCallOptions::default()).await?;
+    assert!(
+        failure
+            .message
+            .starts_with("The OneUptime server could not be reached for the model call: "),
+        "{}",
+        failure.message
+    );
+    assert_eq!((failure.status, failure.timed_out), (None, false));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_model_call_is_given_up_after_its_time() -> TestResult {
+    let app = Router::new().route(
+        "/api/ai-agent-data/llm-completion",
+        post(|| async {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            Json(json!({ "content": "late" }))
+        }),
+    );
+    let client =
+        CodeFixBackendClient::new(&format!("http://{}", serve(app).await?), "agent-1", "key-1")?;
+    let failure = model_call_failure(
+        &client,
+        LlmCallOptions {
+            max_tokens: None,
+            timeout: Some(std::time::Duration::from_millis(200)),
+        },
+    )
+    .await?;
+    assert_eq!((failure.status, failure.timed_out), (None, true));
     Ok(())
 }
