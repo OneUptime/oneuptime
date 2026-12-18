@@ -2,12 +2,12 @@
 //! OAuth 2.1 HTTP route handlers, Audit Log emission, Live Closed-Loop SSE events (`/mcp/events`),
 //! and SSRF-guarded Agent Webhooks (`/mcp/webhooks`).
 
+use crate::always_ask::{ASKS_IN_EVERY_MODE_REFUSAL_PREFIX, ASKS_IN_EVERY_MODE_SUGGESTION};
 use crate::authorization::authorization_location;
 use crate::catalog::{
     parse_toolsets_param, unknown_toolsets_message, InMemoryMcpBackend, McpCatalog, McpToolAccess,
     McpToolBackend, McpToolDescriptor, McpToolFailure, ToolCallRefusal, ToolExecutionContext,
-    WritePolicy, ASKS_IN_EVERY_MODE_REFUSAL_PREFIX, ASKS_IN_EVERY_MODE_SUGGESTION,
-    AVAILABLE_TOOLSETS, CALL_READ_TOOL_NAME, NOT_OFFERED_YET_SUGGESTION,
+    WritePolicy, AVAILABLE_TOOLSETS, CALL_READ_TOOL_NAME, NOT_OFFERED_YET_SUGGESTION,
 };
 use crate::closed_loop_events::{
     format_sse_comment, format_sse_event, format_sse_retry, parse_mcp_event_filter_query,
@@ -55,7 +55,7 @@ use ou_wire::{
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::convert::Infallible;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
@@ -713,6 +713,9 @@ impl McpAuditStore for InMemoryMcpAuditStore {
     }
 }
 
+/// How many audit entries a server keeps in memory, beside the store that keeps them all.
+const AUDIT_LOG_LIMIT: usize = 1_000;
+
 /// Shared application state for the `ou-mcp` Axum server.
 pub struct McpState {
     /// Compiled `ou-schema-ir`-driven tool, resource, and prompt catalog.
@@ -727,8 +730,8 @@ pub struct McpState {
     pub api_keys: Arc<dyn ApiKeyVerifier>,
     /// Optional persistent audit log store (e.g. `PgMcpAuditStore`).
     pub audit_store: Option<Arc<dyn McpAuditStore>>,
-    /// Emitted audit log entries (in-memory ring/snapshot).
-    audit_log: RwLock<Vec<McpAuditEntry>>,
+    /// The last [`AUDIT_LOG_LIMIT`] audit entries, newest last.
+    audit_log: RwLock<VecDeque<McpAuditEntry>>,
     /// Live closed-loop event broadcaster (Valkey webhook persistence, Pub/Sub fan-out,
     /// DNS-pinned SSRF-guarded signed outbound webhooks, and tenant-scoped SSE streams).
     pub broadcaster: Arc<McpEventBroadcaster>,
@@ -796,7 +799,7 @@ impl McpState {
             backend,
             api_keys,
             audit_store: None,
-            audit_log: RwLock::new(Vec::new()),
+            audit_log: RwLock::new(VecDeque::new()),
             broadcaster: Arc::new(McpEventBroadcaster::new()),
             project_event_guard: None,
             sse_heartbeat_interval: Duration::from_secs(MCP_EVENTS_HEARTBEAT_SECS),
@@ -869,9 +872,13 @@ impl McpState {
         self
     }
 
-    /// Appends an audit entry to the in-memory log.
+    /// Appends an audit entry to the in-memory log, which keeps the last ones.
     pub fn record_audit(&self, entry: McpAuditEntry) {
-        self.audit_log.write().push(entry);
+        let mut log = self.audit_log.write();
+        if log.len() >= AUDIT_LOG_LIMIT {
+            log.pop_front();
+        }
+        log.push_back(entry);
     }
 
     /// Persists an audit entry to `audit_store` (if configured) and appends it to the in-memory log.
@@ -886,7 +893,7 @@ impl McpState {
 
     /// Returns a snapshot of recorded audit entries.
     pub fn audit_entries(&self) -> Vec<McpAuditEntry> {
-        self.audit_log.read().clone()
+        self.audit_log.read().iter().cloned().collect()
     }
 
     /// Publishes a closed-loop event through [`McpEventBroadcaster`] to local SSE streams,

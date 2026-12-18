@@ -139,22 +139,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Checking whether the people on your on-call policies can be paged is not served by this OneUptime server yet.",
-        routes: &[
-            "GET /api/setup-health",
-            "GET /api/setup-health/summary",
-        ],
-        issue: 14672,
-    },
-    NotPortedRoute {
-        answer: "Checking whether this server can send email is not served by this OneUptime server yet.",
-        routes: &[
-            "GET /api/setup-health",
-            "GET /api/setup-health/summary",
-        ],
-        issue: 14672,
-    },
-    NotPortedRoute {
         answer: "Checking whom your monitors' incidents and alerts would page is not served by this OneUptime server yet.",
         routes: &[
             "GET /api/setup-health",
@@ -305,6 +289,13 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-trusted-proxies/automatic",
         ],
         issue: 14511,
+    },
+    NotPortedRoute {
+        answer: "Fix with AI on a finding of Traces, Exceptions, Logs or Metrics is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/telemetry-ai/fix",
+        ],
+        issue: 15135,
     },
     NotPortedRoute {
         answer: "Importing values into a watchlist is not served by this OneUptime server yet.",
@@ -542,15 +533,8 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         table: "CephCluster",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
-    },
-    NotPortedHook {
-        table: "CloudResource",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL).",
+        issue: 15134,
+        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "DashboardOIDC",
@@ -577,22 +561,22 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         table: "DatabaseServer",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
+        issue: 15134,
+        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "DockerHost",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
+        issue: 15134,
+        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "DockerSwarmCluster",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
+        issue: 15134,
+        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "FormOIDC",
@@ -612,8 +596,8 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         table: "Host",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
+        issue: 15134,
+        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "Incident",
@@ -644,13 +628,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Cleared the cached agent sign-in when an agent was edited or deleted, so a deleted agent's key stopped working at once on every server process.",
     },
     NotPortedHook {
-        table: "KubernetesCluster",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL).",
-    },
-    NotPortedHook {
         table: "Monitor",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
@@ -668,22 +645,22 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         table: "OpenStackCloud",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
+        issue: 15134,
+        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "PodmanHost",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
+        issue: 15134,
+        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "ProxmoxCluster",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
+        issue: 15134,
+        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "ResourceAiAgent",
@@ -707,25 +684,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Checked a linked pull request (case, cap, address, connected readable repository, not linked, open), filled its details, wrote case timeline entries and matched merges to deploys.",
     },
     NotPortedHook {
-        table: "Service",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL).",
-    },
-    NotPortedHook {
         table: "StatusPagePrivateUserSession",
         when: &[When::Update],
         gap: Gap::NotRun,
         issue: 14521,
         missing: "Recorded each revoked status page reader session's end, with reason and address, in the project's audit log.",
-    },
-    NotPortedHook {
-        table: "StorageArray",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL).",
     },
     NotPortedHook {
         table: "UserOnCallLogTimeline",
@@ -745,15 +708,15 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         table: "VMwareVCenter",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
+        issue: 15134,
+        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
         table: "XcpNgPool",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
-        issue: 14885,
-        missing: "Wrote on its feed when its telemetry added one (ingest writes the row with its own SQL), and refused an AI allowlist entry its AI agent never runs as a change.",
+        issue: 15134,
+        missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
 ];
 

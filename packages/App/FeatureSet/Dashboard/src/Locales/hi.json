@@ -70261,5 +70261,6 @@
   "This server does not look for exceptions with no stack trace yet.": "यह सर्वर अभी बिना स्टैक ट्रेस वाले अपवाद नहीं खोजता।",
   "This server does not look for metrics to improve or missing metrics yet.": "यह सर्वर अभी सुधारने लायक मेट्रिक्स या छूटे हुए मेट्रिक्स नहीं खोजता।",
   "This server does not look through profiles for slow code yet.": "यह सर्वर अभी प्रोफ़ाइलों में धीमा कोड नहीं खोजता।",
-  "This server does not look through traces for slow and failing operations or missing tracing yet.": "यह सर्वर अभी ट्रेस में धीमे और विफल होने वाले ऑपरेशन या छूटी हुई ट्रेसिंग नहीं खोजता।"
+  "This server does not look through traces for slow and failing operations or missing tracing yet.": "यह सर्वर अभी ट्रेस में धीमे और विफल होने वाले ऑपरेशन या छूटी हुई ट्रेसिंग नहीं खोजता।",
+  "Blocked Email Domains": "ब्लॉक किए गए ईमेल डोमेन"
 }
