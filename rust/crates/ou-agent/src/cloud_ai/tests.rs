@@ -3,7 +3,7 @@
 use super::http::{CloudHttpRequest, CloudHttpResponse, CloudTransport, CloudTransportFuture};
 use super::run::CloudRuntime;
 use super::*;
-use crate::resource_ai::{evaluate_resource_argv, GuardedCommand, ResourceAiConfig};
+use crate::resource_ai::{evaluate_resource_argv, GuardedCommand, PrepareGuard, ResourceAiConfig};
 use ou_resource_policy::{tokenize_resource_command, AiResourceType};
 use parking_lot::Mutex;
 use std::collections::BTreeMap;
@@ -47,6 +47,7 @@ fn fake_cloud(
             transport,
             // 2015-08-30T12:36:00Z, so a signature is the same every run.
             now_ms: Arc::new(|| 1_440_938_160_000),
+            sleep: Arc::new(|_| Box::pin(async {})),
             user_agent: "oneuptime-resource-ai-agent/test".to_string(),
         },
     }
@@ -406,30 +407,24 @@ async fn test_connection_on_google_cloud_reads_the_metadata_server_and_asks_iam_
 }
 
 #[tokio::test]
-async fn a_cloud_agent_sends_nothing_for_a_read_a_dry_run_or_a_change() -> TestResult {
+async fn a_cloud_agent_sends_nothing_for_a_read_nor_a_change_it_does_not_carry_yet() -> TestResult {
     for (resource_type, identifier, commands) in [
         (
             AiResourceType::AwsAccount,
             "123456789012",
-            [
-                "cloud describe arn:aws:ecs:us-east-1:123456789012:service/prod/web",
-                "cloud dry-run restart-service arn:aws:ecs:us-east-1:123456789012:service/prod/web",
-                "cloud stop-instance arn:aws:ec2:us-east-1:123456789012:instance/i-0123456789abcdef0",
-            ],
+            vec!["cloud describe arn:aws:ecs:us-east-1:123456789012:service/prod/web"],
         ),
         (
             AiResourceType::AzureSubscription,
             "00000000-0000-4000-8000-000000000001",
-            [
+            vec![
                 "cloud read-logs /subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/prod/providers/Microsoft.Web/sites/web",
-                "cloud dry-run reboot-instance /subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/prod/providers/Microsoft.Compute/virtualMachines/vm",
-                "cloud start-instance /subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/prod/providers/Microsoft.Compute/virtualMachines/vm",
             ],
         ),
         (
             AiResourceType::GoogleCloudProject,
             "prod-project",
-            [
+            vec![
                 "cloud quota-usage //run.googleapis.com/projects/prod-project/locations/us-central1/services/web",
                 "cloud dry-run scale-out //run.googleapis.com/projects/prod-project/locations/us-central1/services/web --count 3",
                 "cloud fail-over-database //cloudsql.googleapis.com/projects/prod-project/instances/db",
@@ -457,5 +452,552 @@ async fn a_cloud_agent_sends_nothing_for_a_read_a_dry_run_or_a_change() -> TestR
         }
         assert!(cloud.sent.lock().is_empty(), "{resource_type:?}: {:?}", cloud.sent.lock());
     }
+    Ok(())
+}
+
+const ECS_SERVICE: &str = "arn:aws:ecs:us-east-1:123456789012:service/prod/web";
+
+/// A fake AWS account with one ECS service, `web` in cluster `prod`, running 2 tasks of
+/// `web:41`, scalable between 1 and 6. `update` says what UpdateService answers.
+fn fake_aws(update: (u16, &'static str)) -> FakeCloud {
+    fake_cloud(move |request| {
+        let target = request.header("X-Amz-Target").unwrap_or_default();
+        let body = body_of(request);
+        if body.contains("Action=GetCallerIdentity") {
+            return answer(200, STS_IDENTITY, &[]);
+        }
+        if body.contains("Action=AssumeRole") {
+            return answer(200, STS_ASSUMED, &[]);
+        }
+        match target {
+            "AmazonEC2ContainerServiceV20141113.DescribeServices" => answer(
+                200,
+                "{\"services\":[{\"serviceName\":\"web\",\"serviceArn\":\"arn:aws:ecs:us-east-1:123456789012:service/prod/web\",\"status\":\"ACTIVE\",\"desiredCount\":2,\"runningCount\":2,\"taskDefinition\":\"arn:aws:ecs:us-east-1:123456789012:task-definition/web:41\",\"tags\":[{\"key\":\"team\",\"value\":\"ops\"}]}],\"failures\":[]}",
+                &[],
+            ),
+            "AnyScaleFrontendService.DescribeScalableTargets" => answer(
+                200,
+                "{\"ScalableTargets\":[{\"ResourceId\":\"service/prod/web\",\"MinCapacity\":1,\"MaxCapacity\":6}]}",
+                &[],
+            ),
+            "AmazonEC2ContainerServiceV20141113.UpdateService" => answer(update.0, update.1, &[]),
+            _ => answer(404, "{\"__type\":\"UnknownOperationException\"}", &[]),
+        }
+    })
+}
+
+fn writable_aws_env(extra: &[(&'static str, &'static str)]) -> EnvSource {
+    let mut pairs = vec![
+        ("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE"),
+        (
+            "AWS_SECRET_ACCESS_KEY",
+            "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+        ),
+        ("ONEUPTIME_AI_ALLOW_WRITES", "true"),
+    ];
+    pairs.extend_from_slice(extra);
+    EnvSource::from_pairs(pairs)
+}
+
+fn targets_of(sent: &[CloudHttpRequest]) -> Vec<String> {
+    sent.iter()
+        .map(|request| {
+            request
+                .header("X-Amz-Target")
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    body_of(request)
+                        .split('&')
+                        .next()
+                        .unwrap_or_default()
+                        .to_string()
+                })
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn an_aws_change_reads_what_it_replaces_makes_its_one_call_and_says_how_to_undo_it(
+) -> TestResult {
+    let env = writable_aws_env(&[]);
+    let cloud = fake_aws((
+        200,
+        "{\"service\":{\"deployments\":[{\"id\":\"ecs-svc/1\",\"status\":\"PRIMARY\"}]}}",
+    ));
+    let result = execute_with(
+        &config(AiResourceType::AwsAccount, "123456789012", &env),
+        &env,
+        &guarded(
+            AiResourceType::AwsAccount,
+            &format!("cloud scale-out {ECS_SERVICE} --count 4"),
+        )?,
+        cloud.runtime.clone(),
+    )
+    .await;
+    assert!(result.success, "{result:?}");
+    assert_eq!(result.exit_code, 0);
+    let lines: Vec<&str> = result.stdout.lines().collect();
+    assert_eq!(
+        lines.first(),
+        Some(&"oneuptime-replaced-value: {\"count\":\"2\"}")
+    );
+    assert!(
+        lines.contains(
+            &"ECS service web in cluster prod: desired count 2 \u{2192} 4 (it runs 2 now)."
+        ),
+        "{lines:?}"
+    );
+    assert!(lines.contains(&"API call: ecs:UpdateService with desiredCount (desiredCount=4), in us-east-1, as arn:aws:sts::123456789012:assumed-role/OneUptimeAiAgent/task (the agent's own credentials, as ONEUPTIME_AI_AWS_WRITE_ROLE_ARN is not set)."), "{lines:?}");
+    assert_eq!(lines.last(), Some(&"To undo it: cloud scale-in arn:aws:ecs:us-east-1:123456789012:service/prod/web --count 2"));
+    let sent = cloud.sent.lock().clone();
+    assert_eq!(
+        targets_of(&sent),
+        [
+            "Action=GetCallerIdentity",
+            "AmazonEC2ContainerServiceV20141113.DescribeServices",
+            "AnyScaleFrontendService.DescribeScalableTargets",
+            "AmazonEC2ContainerServiceV20141113.UpdateService",
+        ]
+    );
+    let update = sent.last().map(body_of).unwrap_or_default();
+    let update: serde_json::Value = serde_json::from_str(update)?;
+    assert_eq!(
+        update,
+        serde_json::json!({"cluster": "prod", "service": "web", "desiredCount": 4})
+    );
+    assert_eq!(
+        sent.last().map(|request| request.url.as_str()),
+        Some("https://ecs.us-east-1.amazonaws.com/")
+    );
+
+    // Out of bounds: refused before the change call.
+    let cloud = fake_aws((200, "{}"));
+    let result = execute_with(
+        &config(AiResourceType::AwsAccount, "123456789012", &env),
+        &env,
+        &guarded(
+            AiResourceType::AwsAccount,
+            &format!("cloud scale-out {ECS_SERVICE} --count 9"),
+        )?,
+        cloud.runtime.clone(),
+    )
+    .await;
+    assert!(!result.success && result.stdout.is_empty());
+    assert_eq!(
+        result.error.as_deref(),
+        Some("Refused by the Cloud AI agent: --count 9 is above 6, the most the ECS service may run (the maximum of its scalable target in Application Auto Scaling), so nothing was changed.")
+    );
+    assert!(!targets_of(&cloud.sent.lock())
+        .iter()
+        .any(|target| target.ends_with("UpdateService")));
+
+    // An error answer to the change call: it ran, exit code 1, and the value it would have
+    // replaced is kept.
+    let cloud = fake_aws((
+        400,
+        "{\"__type\":\"InvalidParameterException\",\"message\":\"nope\"}",
+    ));
+    let result = execute_with(
+        &config(AiResourceType::AwsAccount, "123456789012", &env),
+        &env,
+        &guarded(
+            AiResourceType::AwsAccount,
+            &format!("cloud scale-out {ECS_SERVICE} --count 3"),
+        )?,
+        cloud.runtime.clone(),
+    )
+    .await;
+    assert!(!result.success);
+    assert_eq!(result.exit_code, 1);
+    assert!(result.stdout.starts_with("oneuptime-replaced-value: {\"count\":\"2\"}\nAWS refused ecs:UpdateService (HTTP 400 InvalidParameterException): nope."), "{}", result.stdout);
+    assert_eq!(
+        result.error.as_deref(),
+        Some("Exit code 1: AWS refused ecs:UpdateService (HTTP 400 InvalidParameterException): nope.")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_aws_dry_run_makes_the_reads_of_its_change_and_never_its_call() -> TestResult {
+    let role = "arn:aws:iam::123456789012:role/OneUptimeAiAgentWrite";
+    let env = writable_aws_env(&[("ONEUPTIME_AI_AWS_WRITE_ROLE_ARN", role)]);
+    let cloud = fake_aws((200, "{}"));
+    let result = execute_with(
+        &config(AiResourceType::AwsAccount, "123456789012", &env),
+        &env,
+        &guarded(
+            AiResourceType::AwsAccount,
+            &format!("cloud dry-run roll-back-service {ECS_SERVICE} --to web:40"),
+        )?,
+        cloud.runtime.clone(),
+    )
+    .await;
+    // The family's revisions are listed by ListTaskDefinitions, which this fake does not know:
+    // the dry run cannot finish, and says so.
+    assert!(!result.success, "{result:?}");
+    assert!(result.error.as_deref().is_some_and(|error| error.starts_with("The dry run of cloud roll-back-service arn:aws:ecs:us-east-1:123456789012:service/prod/web --to web:40 could not be finished, and nothing was changed: ")), "{result:?}");
+
+    let cloud = fake_aws((200, "{}"));
+    let result = execute_with(
+        &config(AiResourceType::AwsAccount, "123456789012", &env),
+        &env,
+        &guarded(
+            AiResourceType::AwsAccount,
+            &format!("cloud dry-run scale-in {ECS_SERVICE} --count 1"),
+        )?,
+        cloud.runtime.clone(),
+    )
+    .await;
+    assert!(result.success, "{result:?}");
+    let lines: Vec<&str> = result.stdout.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "oneuptime-dry-run: {\"verdict\":\"would-run\"}",
+            "oneuptime-replaced-value: {\"count\":\"2\"}",
+            "Dry run: nothing was changed. cloud scale-in arn:aws:ecs:us-east-1:123456789012:service/prod/web --count 1 would run, replacing count 2.",
+            "It would make ecs:UpdateService with desiredCount, and nothing else.",
+            "To undo it: cloud scale-out arn:aws:ecs:us-east-1:123456789012:service/prod/web --count 2",
+        ]
+    );
+    let sent = cloud.sent.lock().clone();
+    assert_eq!(
+        targets_of(&sent),
+        [
+            "Action=AssumeRole",
+            "AmazonEC2ContainerServiceV20141113.DescribeServices",
+            "AnyScaleFrontendService.DescribeScalableTargets",
+        ]
+    );
+    // Its session of the write role only reads.
+    let assume = sent.first().map(body_of).unwrap_or_default();
+    assert!(
+        assume.contains("RoleSessionName=oneuptime-ai-dry-run-scale-in-"),
+        "{assume}"
+    );
+    assert!(
+        !assume.contains("ecs%3AUpdateService") && assume.contains("ecs%3ADescribeServices"),
+        "{assume}"
+    );
+    assert!(!assume.contains("OneUptimeAiChange"), "{assume}");
+
+    // A read-only agent's dry run of a change: the verdict says it would be refused, and nothing
+    // is sent.
+    let env = EnvSource::from_pairs([
+        ("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE"),
+        ("AWS_SECRET_ACCESS_KEY", "s"),
+    ]);
+    let cloud = fake_aws((200, "{}"));
+    let result = execute_with(
+        &config(AiResourceType::AwsAccount, "123456789012", &env),
+        &env,
+        &guarded(
+            AiResourceType::AwsAccount,
+            &format!("cloud dry-run restart-service {ECS_SERVICE}"),
+        )?,
+        cloud.runtime.clone(),
+    )
+    .await;
+    assert!(result.success, "{result:?}");
+    assert!(result.stdout.starts_with("oneuptime-dry-run: {\"verdict\":\"would-be-refused\"}\nDry run: nothing was changed. cloud restart-service arn:aws:ecs:us-east-1:123456789012:service/prod/web would be refused: \"cloud restart-service arn:aws:ecs:us-east-1:123456789012:service/prod/web\" changes the AWS account, and this agent is read-only (ONEUPTIME_AI_ALLOW_WRITES is not set)."), "{}", result.stdout);
+    assert!(cloud.sent.lock().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_aws_change_runs_as_a_session_of_the_write_role_that_may_change_its_resource_alone(
+) -> TestResult {
+    let role = "arn:aws:iam::123456789012:role/OneUptimeAiAgentWrite";
+    let env = writable_aws_env(&[("ONEUPTIME_AI_AWS_WRITE_ROLE_ARN", role)]);
+    let cloud = fake_aws((200, "{\"service\":{}}"));
+    let result = execute_with(
+        &config(AiResourceType::AwsAccount, "123456789012", &env),
+        &env,
+        &guarded(
+            AiResourceType::AwsAccount,
+            &format!("cloud restart-service {ECS_SERVICE}"),
+        )?,
+        cloud.runtime.clone(),
+    )
+    .await;
+    assert!(result.success, "{result:?}");
+    assert!(result.stdout.starts_with("oneuptime-replaced-value: {}\nStarted a new deployment of the ECS service web in cluster prod: its tasks (desired count 2) are replaced, on the task definition it runs now, web:41."), "{}", result.stdout);
+    assert!(result
+        .stdout
+        .ends_with("Nothing to undo: the same version runs again."));
+    let sent = cloud.sent.lock().clone();
+    let assume = sent.first().map(body_of).unwrap_or_default();
+    let policy = assume
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("Policy="))
+        .unwrap_or_default();
+    let policy = percent_encoding::percent_decode_str(policy)
+        .decode_utf8()?
+        .to_string();
+    let policy: serde_json::Value = serde_json::from_str(&policy)?;
+    assert_eq!(
+        policy["Statement"][0],
+        serde_json::json!({"Sid": "OneUptimeAiChange", "Effect": "Allow", "Action": ["ecs:UpdateService"], "Resource": [ECS_SERVICE]})
+    );
+    assert_eq!(
+        policy["Statement"][1],
+        serde_json::json!({"Sid": "OneUptimeAiRead", "Effect": "Allow", "Action": ["ecs:DescribeServices"], "Resource": "*"})
+    );
+    // Every call after the session's is signed with the session's credentials.
+    for request in sent.iter().skip(1) {
+        assert!(request
+            .header("Authorization")
+            .is_some_and(|value| value.starts_with("AWS4-HMAC-SHA256 Credential=ASIAWRITE/")));
+        assert_eq!(request.header("X-Amz-Security-Token"), Some("write-token"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_cloud_agent_never_changes_what_its_setup_command_made() -> TestResult {
+    let env = writable_aws_env(&[]);
+    let cfg = config(AiResourceType::AwsAccount, "123456789012", &env);
+    let protected = protected_targets(&cfg, &env);
+    let own = guarded(
+        AiResourceType::AwsAccount,
+        "cloud restart-service arn:aws:ecs:us-east-1:123456789012:service/oneuptime-ai-agent/oneuptime-ai-agent",
+    )?;
+    let refusal = PrepareGuard::describe_write_refusal(
+        &cfg,
+        &own.policy,
+        &protected,
+        AiResourceType::AwsAccount,
+    );
+    assert!(refusal.as_deref().is_some_and(|refusal| refusal.contains("which the Cloud AI agent protects (arn:aws*:ecs:*:123456789012:service/oneuptime-ai-agent/*)")), "{refusal:?}");
+    let other = guarded(
+        AiResourceType::AwsAccount,
+        &format!("cloud restart-service {ECS_SERVICE}"),
+    )?;
+    assert_eq!(
+        PrepareGuard::describe_write_refusal(
+            &cfg,
+            &other.policy,
+            &protected,
+            AiResourceType::AwsAccount
+        ),
+        None
+    );
+    // The change's own settings: one the agent may not make, and a resource of another account.
+    let narrowed = EnvSource::from_pairs([("ONEUPTIME_AI_CLOUD_OPERATIONS", "scale-out")]);
+    assert!(prepare_refusal(&cfg, &narrowed, &other).is_some_and(|refusal| refusal.contains("cloud restart-service is not one of the changes this agent may make (ONEUPTIME_AI_CLOUD_OPERATIONS=scale-out)")));
+    let elsewhere = guarded(
+        AiResourceType::AwsAccount,
+        "cloud restart-service arn:aws:ecs:us-east-1:210987654321:service/prod/web",
+    )?;
+    assert_eq!(
+        prepare_refusal(&cfg, &env, &elsewhere).as_deref(),
+        Some("Refused by the Cloud AI agent: arn:aws:ecs:us-east-1:210987654321:service/prod/web is in AWS account 210987654321, and this agent acts in account 123456789012 only.")
+    );
+    Ok(())
+}
+
+const AZURE_SUBSCRIPTION: &str = "00000000-0000-4000-8000-000000000001";
+const AZURE_VM: &str = "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/prod/providers/Microsoft.Compute/virtualMachines/vm-1";
+
+/// A fake Azure: IMDS hands a token of the identity asked for, ARM answers the VM `vm-1`
+/// (running), takes its deallocate as an operation, and answers the operation with `operation`.
+fn fake_azure(operation: &'static str, poll_url: &'static str) -> FakeCloud {
+    fake_cloud(move |request| {
+        if request.url.starts_with("http://169.254.169.254/") {
+            let token = if request.url.contains("msi_res_id=") {
+                "write.token.w"
+            } else {
+                "own.token.o"
+            };
+            return answer(
+                200,
+                &format!("{{\"access_token\":\"{token}\",\"expires_in\":\"3599\"}}"),
+                &[],
+            );
+        }
+        let path = request.url.split('?').next().unwrap_or_default();
+        match (request.method, path) {
+            (http::CloudHttpMethod::Get, "https://management.azure.com/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/prod/providers/Microsoft.Compute/virtualMachines/vm-1") => answer(
+                200,
+                "{\"name\":\"vm-1\",\"tags\":{\"team\":\"ops\"},\"properties\":{\"instanceView\":{\"statuses\":[{\"code\":\"ProvisioningState/succeeded\"},{\"code\":\"PowerState/running\"}]}}}",
+                &[],
+            ),
+            (http::CloudHttpMethod::Post, _) => answer(
+                202,
+                "",
+                &[("azure-asyncoperation", poll_url), ("retry-after", "1")],
+            ),
+            (http::CloudHttpMethod::Get, _) => answer(200, operation, &[]),
+            _ => answer(404, "{}", &[]),
+        }
+    })
+}
+
+#[tokio::test]
+async fn an_azure_change_follows_its_operation_to_the_end_and_says_how_to_undo_it() -> TestResult {
+    let env = EnvSource::from_pairs([("ONEUPTIME_AI_ALLOW_WRITES", "true")]);
+    let poll = "https://management.azure.com/subscriptions/00000000-0000-4000-8000-000000000001/providers/Microsoft.Compute/locations/eastus/operations/op-1?api-version=2024-07-01";
+    let cloud = fake_azure("{\"status\":\"Succeeded\"}", poll);
+    let result = execute_with(
+        &config(AiResourceType::AzureSubscription, AZURE_SUBSCRIPTION, &env),
+        &env,
+        &guarded(
+            AiResourceType::AzureSubscription,
+            &format!("cloud stop-instance {AZURE_VM}"),
+        )?,
+        cloud.runtime.clone(),
+    )
+    .await;
+    assert!(result.success, "{result:?}");
+    let lines: Vec<&str> = result.stdout.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "oneuptime-replaced-value: {\"state\":\"running\"}",
+            "Virtual machine vm-1 (resource group prod): running \u{2192} deallocated (deallocated: its compute is released and no longer billed).",
+            "API call: Microsoft.Compute/virtualMachines deallocate (POST deallocate), as the managed identity of the machine it runs on (IMDS), system-assigned.",
+            "Azure carried the change out (its operation succeeded).",
+            "To undo it: cloud start-instance /subscriptions/00000000-0000-4000-8000-000000000001/resourcegroups/prod/providers/microsoft.compute/virtualmachines/vm-1",
+        ]
+    );
+    let sent = cloud.sent.lock().clone();
+    let calls: Vec<String> = sent
+        .iter()
+        .map(|request| {
+            format!(
+                "{} {}",
+                request.method.as_str(),
+                request.url.split('?').next().unwrap_or_default()
+            )
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            "GET http://169.254.169.254/metadata/identity/oauth2/token".to_string(),
+            format!("GET https://management.azure.com{AZURE_VM}"),
+            format!("POST https://management.azure.com{AZURE_VM}/deallocate"),
+            "GET https://management.azure.com/subscriptions/00000000-0000-4000-8000-000000000001/providers/Microsoft.Compute/locations/eastus/operations/op-1".to_string(),
+        ]
+    );
+    assert!(
+        sent[1]
+            .url
+            .ends_with("?api-version=2024-07-01&%24expand=instanceView"),
+        "{}",
+        sent[1].url
+    );
+    assert_eq!(sent[2].header("Authorization"), Some("Bearer own.token.o"));
+
+    // The operation failed: the change ran, and did not work.
+    let cloud = fake_azure(
+        "{\"status\":\"Failed\",\"error\":{\"message\":\"the VM is locked\"}}",
+        poll,
+    );
+    let failed = execute_with(
+        &config(AiResourceType::AzureSubscription, AZURE_SUBSCRIPTION, &env),
+        &env,
+        &guarded(
+            AiResourceType::AzureSubscription,
+            &format!("cloud reboot-instance {AZURE_VM}"),
+        )?,
+        cloud.runtime.clone(),
+    )
+    .await;
+    assert!(!failed.success);
+    assert_eq!(failed.exit_code, 1);
+    assert_eq!(
+        failed.error.as_deref(),
+        Some(
+            "Exit code 1: Azure accepted the change, then its operation failed: the VM is locked."
+        )
+    );
+    assert!(
+        failed.stdout.starts_with("oneuptime-replaced-value: {}\n"),
+        "{}",
+        failed.stdout
+    );
+
+    // An operation URL that is not Azure Resource Manager is never followed.
+    let cloud = fake_azure(
+        "{\"status\":\"Succeeded\"}",
+        "https://203.0.113.9/operations/op-1",
+    );
+    let result = execute_with(
+        &config(AiResourceType::AzureSubscription, AZURE_SUBSCRIPTION, &env),
+        &env,
+        &guarded(
+            AiResourceType::AzureSubscription,
+            &format!("cloud reboot-instance {AZURE_VM}"),
+        )?,
+        cloud.runtime.clone(),
+    )
+    .await;
+    assert!(result.success, "{result:?}");
+    assert!(result.stdout.contains("Azure accepted the change; the agent could not follow it (Azure pointed the agent at https://203.0.113.9, which is not Azure Resource Manager, so the agent did not follow it.)."), "{}", result.stdout);
+    assert!(!cloud
+        .sent
+        .lock()
+        .iter()
+        .any(|request| request.url.contains("203.0.113.9")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_azure_change_runs_as_the_write_identity_and_its_dry_run_as_the_agents_own() -> TestResult
+{
+    let identity = format!("/subscriptions/{AZURE_SUBSCRIPTION}/resourceGroups/oneuptime-ai-agent/providers/Microsoft.ManagedIdentity/userAssignedIdentities/oneuptime-ai-agent-write");
+    let env = EnvSource::from_pairs([
+        ("ONEUPTIME_AI_ALLOW_WRITES", "true"),
+        ("ONEUPTIME_AI_AZURE_WRITE_IDENTITY", identity.as_str()),
+    ]);
+    let poll = "https://management.azure.com/operations/op-2";
+    let cloud = fake_azure("{\"status\":\"Succeeded\"}", poll);
+    let result = execute_with(
+        &config(AiResourceType::AzureSubscription, AZURE_SUBSCRIPTION, &env),
+        &env,
+        &guarded(
+            AiResourceType::AzureSubscription,
+            &format!("cloud reboot-instance {AZURE_VM}"),
+        )?,
+        cloud.runtime.clone(),
+    )
+    .await;
+    assert!(result.success, "{result:?}");
+    assert!(
+        result
+            .stdout
+            .contains("as the write identity oneuptime-ai-agent-write, signed in for this change."),
+        "{}",
+        result.stdout
+    );
+    let sent = cloud.sent.lock().clone();
+    assert!(sent[0].url.contains("&msi_res_id="), "{}", sent[0].url);
+    assert!(sent
+        .iter()
+        .skip(1)
+        .all(|request| request.header("Authorization") == Some("Bearer write.token.w")));
+
+    let cloud = fake_azure("{\"status\":\"Succeeded\"}", poll);
+    let dry = execute_with(
+        &config(AiResourceType::AzureSubscription, AZURE_SUBSCRIPTION, &env),
+        &env,
+        &guarded(
+            AiResourceType::AzureSubscription,
+            &format!("cloud dry-run start-instance {AZURE_VM}"),
+        )?,
+        cloud.runtime.clone(),
+    )
+    .await;
+    assert!(dry.success, "{dry:?}");
+    assert!(dry.stdout.starts_with("oneuptime-dry-run: {\"verdict\":\"would-be-refused\"}\nDry run: nothing was changed. cloud start-instance /subscriptions/00000000-0000-4000-8000-000000000001/resourcegroups/prod/providers/microsoft.compute/virtualmachines/vm-1 would be refused: the virtual machine vm-1 is running, and cloud start-instance needs it deallocated or stopped."), "{}", dry.stdout);
+    let sent = cloud.sent.lock().clone();
+    // Its own identity's token, a read, and no change call.
+    assert!(!sent
+        .iter()
+        .any(|request| request.url.contains("msi_res_id=")));
+    assert!(!sent
+        .iter()
+        .any(|request| request.method == http::CloudHttpMethod::Post));
     Ok(())
 }
