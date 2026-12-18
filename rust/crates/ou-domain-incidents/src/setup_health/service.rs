@@ -8,9 +8,7 @@ use super::model::{
     redact_findings, Answer, Finding, Readable, RecordAnswer, RecordKind, READ_KINDS,
     SETUP_HEALTH_CACHE_TTL_IN_MS,
 };
-use super::{
-    SetupHealthSettings, NOT_SERVED_CHAINS, NOT_SERVED_RESPONDERS, NOT_SERVED_SERVER_EMAIL,
-};
+use super::{SetupHealthSettings, NOT_SERVED_CHAINS};
 use crate::state::{DomainError, IncidentsDomainState};
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
@@ -212,18 +210,9 @@ pub async fn project_findings(
 }
 
 /// The refusal of an answer the findings leave something out of: whom a monitor's incidents
-/// and alerts page, whether the people on-call policies page can be paged, and whether the
-/// server can send email.
+/// and alerts page.
 fn refusal_of_answer(blockers: &Blockers) -> Option<&'static str> {
-    if !blockers.chain_monitor_ids.is_empty() {
-        Some(NOT_SERVED_CHAINS)
-    } else if blockers.has_responders {
-        Some(NOT_SERVED_RESPONDERS)
-    } else if blockers.is_server_email_unknown {
-        Some(NOT_SERVED_SERVER_EMAIL)
-    } else {
-        None
-    }
+    (!blockers.chain_monitor_ids.is_empty()).then_some(NOT_SERVED_CHAINS)
 }
 
 /// The refusal of a record's answer its findings leave something out of: what a monitor's
@@ -463,34 +452,24 @@ pub async fn answer_for_record(
 mod tests {
     use super::*;
 
-    fn blockers(monitors: &[&str], has_responders: bool, is_email_unknown: bool) -> Blockers {
+    fn blockers(monitors: &[&str]) -> Blockers {
         Blockers {
             chain_monitor_ids: monitors.iter().map(|id| (*id).to_string()).collect(),
-            has_responders,
-            is_server_email_unknown: is_email_unknown,
         }
     }
 
     #[test]
-    fn an_answer_is_refused_for_what_it_would_leave_out_first() {
-        assert_eq!(refusal_of_answer(&blockers(&[], false, false)), None);
+    fn an_answer_is_refused_while_it_would_leave_a_monitors_chain_out() {
+        assert_eq!(refusal_of_answer(&blockers(&[])), None);
         assert_eq!(
-            refusal_of_answer(&blockers(&["m"], true, true)),
+            refusal_of_answer(&blockers(&["m"])),
             Some(NOT_SERVED_CHAINS)
-        );
-        assert_eq!(
-            refusal_of_answer(&blockers(&[], true, true)),
-            Some(NOT_SERVED_RESPONDERS)
-        );
-        assert_eq!(
-            refusal_of_answer(&blockers(&[], false, true)),
-            Some(NOT_SERVED_SERVER_EMAIL)
         );
     }
 
     #[test]
     fn a_record_is_refused_only_when_its_own_findings_would_be_left_out() {
-        let some = blockers(&["m"], true, true);
+        let some = blockers(&["m"]);
         assert_eq!(
             refusal_of_record(&some, RecordKind::Monitor, "m"),
             Some(NOT_SERVED_CHAINS)
@@ -505,7 +484,7 @@ mod tests {
             None
         );
         assert_eq!(refusal_of_record(&some, RecordKind::StatusPage, "s"), None);
-        let none = blockers(&[], true, true);
+        let none = blockers(&[]);
         assert_eq!(
             refusal_of_record(&none, RecordKind::OnCallDutyPolicy, "p"),
             None

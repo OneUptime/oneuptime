@@ -70261,5 +70261,6 @@
   "This server does not look for exceptions with no stack trace yet.": "این سرور هنوز به دنبال استثناهای بدون ردیابی پشته نمی‌گردد.",
   "This server does not look for metrics to improve or missing metrics yet.": "این سرور هنوز به دنبال متریک‌هایی که باید بهتر شوند یا متریک‌های ناموجود نمی‌گردد.",
   "This server does not look through profiles for slow code yet.": "این سرور هنوز پروفایل‌ها را برای یافتن کد کُند بررسی نمی‌کند.",
-  "This server does not look through traces for slow and failing operations or missing tracing yet.": "این سرور هنوز ترِیس‌ها را برای یافتن عملیات‌های کُند و ناموفق یا ردیابیِ ناقص بررسی نمی‌کند."
+  "This server does not look through traces for slow and failing operations or missing tracing yet.": "این سرور هنوز ترِیس‌ها را برای یافتن عملیات‌های کُند و ناموفق یا ردیابیِ ناقص بررسی نمی‌کند.",
+  "Blocked Email Domains": "دامنه‌های ایمیل مسدودشده"
 }

@@ -26,11 +26,13 @@ use crate::owner_feeds::{actor_of, id_of, OwnedResource, OWNED_RESOURCES};
 use crate::DashboardUrl;
 use crate::ModelHookDeps;
 use async_trait::async_trait;
+use ou_config::EnvSource;
 use ou_db_pg::{
     DbError, HookContext, HookRegistryError, ModelHooks, OnCreate, OnUpdate, PgHookRegistry, PgRow,
-    PgService,
+    PgService, PgServiceConfig, SqlxPgExecutor,
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -224,6 +226,93 @@ pub fn register_resource_feed_hooks(
         )?;
     }
     Ok(())
+}
+
+/// The columns the "added" line of any of these resources reads.
+const CREATED_LINE_COLUMNS: [&str; 20] = [
+    "_id",
+    "projectId",
+    "createdByUserId",
+    "description",
+    "cloudResourceKind",
+    "providerResourceId",
+    "resourceIdentifier",
+    "databaseIdentifier",
+    "hostIdentifier",
+    "clusterIdentifier",
+    "discoverySource",
+    "kubernetesClusterId",
+    "dockerHostId",
+    "podmanHostId",
+    "kubernetesNamespace",
+    "workloadName",
+    "workloadKind",
+    "serverAddress",
+    "serverPort",
+    "name",
+];
+
+/// Writes the "added" line of the resource `record_id` of `table` that OneUptime's ingest
+/// made with its own SQL, where no hook runs: what Node's services wrote when ingest made one
+/// through them, with no person named ("🤖 … was created automatically by OneUptime the first
+/// time telemetry for it arrived."). A table without such a feed writes nothing; a line that
+/// cannot be written is logged, and never fails the ingest that made the resource.
+pub async fn write_discovered_line(
+    service: &PgService,
+    dashboard_url: &DashboardUrl,
+    table: &str,
+    record_id: &str,
+) {
+    let Some(words) = RESOURCE_FEEDS.iter().find(|words| words.table == table) else {
+        return;
+    };
+    let Some(resource) = OWNED_RESOURCES
+        .iter()
+        .find(|resource| resource.table == words.table)
+    else {
+        return;
+    };
+    let hooks = ResourceFeedHooks {
+        words: *words,
+        resource: *resource,
+        dashboard_url: dashboard_url.clone(),
+    };
+    let held: Vec<&str> = ou_db_pg::find_table(words.table)
+        .map(|descriptor| {
+            CREATED_LINE_COLUMNS
+                .into_iter()
+                .filter(|column| {
+                    descriptor
+                        .columns()
+                        .iter()
+                        .any(|found| found.name == *column)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let written = match find_by_id(service, words.table, record_id, &held).await {
+        Ok(Some(created)) => hooks.write_created(service, &created, None).await,
+        Ok(None) => Ok(()),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = written {
+        tracing::error!(
+            "{}: the line of a resource ingest added was not written: {error}",
+            words.table
+        );
+    }
+}
+
+/// [`write_discovered_line`] for a path that holds only the database, as the host collector,
+/// database discovery or a Runner's registration does: the resource read as OneUptime, its
+/// links to the dashboard the server's settings name (`HTTP_PROTOCOL`, `HOST`).
+pub async fn write_discovered_line_in(pool: &PgPool, table: &str, record_id: &str) {
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let env = EnvSource::from_process_env().unwrap_or_else(|_| EnvSource::new());
+    write_discovered_line(&service, &DashboardUrl::from_env(&env), table, record_id).await;
 }
 
 /// The columns of an update that earn an "updated" line (`getUpdatedColumnsWorthRecording`),

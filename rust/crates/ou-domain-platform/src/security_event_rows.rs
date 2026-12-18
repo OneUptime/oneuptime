@@ -8,6 +8,7 @@
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient};
 use ou_db_pg::Slug;
+use ou_model_hooks::resource_feeds::write_discovered_line_in;
 use ou_security::log_parsers::helpers::{fold_resource_id_observables, get_resource_id_match_key};
 use ou_security::log_parsers::log_line::SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE;
 use serde_json::{json, Map, Value};
@@ -122,7 +123,7 @@ pub async fn telemetry_service_from_name(
         None => {
             let color_index = usize::try_from(Utc::now().timestamp_subsec_nanos()).unwrap_or(0)
                 % SERVICE_COLORS.len();
-            sqlx::query(
+            let made = sqlx::query(
                 r#"INSERT INTO "Service" ("projectId", "name", "slug", "description",
                        "telemetryServiceName", "serviceColor", "version", "createdByActorType")
                    VALUES ($1, $2, $3, $2, $2, $4, 1, 'System')
@@ -134,7 +135,12 @@ pub async fn telemetry_service_from_name(
             .bind(SERVICE_COLORS[color_index])
             .fetch_one(pool)
             .await
-            .map_err(|e| format!("The service {name} could not be made: {e}"))?
+            .map_err(|e| format!("The service {name} could not be made: {e}"))?;
+            if let Ok(id) = made.try_get::<Uuid, _>("_id") {
+                // Its feed says how it came, as `ServiceService` wrote it for ingest.
+                write_discovered_line_in(pool, "Service", &id.to_string()).await;
+            }
+            made
         }
     };
     let service_id: Uuid = row
