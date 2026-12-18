@@ -3,6 +3,7 @@
 //! of them.
 
 mod aws_security_hub;
+mod cloudflare;
 mod crowdstrike_falcon;
 mod google_workspace;
 mod microsoft;

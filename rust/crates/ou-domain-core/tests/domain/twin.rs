@@ -819,6 +819,7 @@ async fn seed_global_config(
 ) -> Result<(), DomainError> {
     let email_configured = cfg.email_configured;
     let twilio_configured = cfg.twilio_configured;
+    let (whatsapp_set_up, telegram_set_up) = (cfg.whatsapp_set_up, cfg.telegram_set_up);
     let seeded_logs = cfg.email_logs.clone();
     store.set_global_config(cfg).await?;
 
@@ -888,6 +889,21 @@ async fn seed_global_config(
         .await
         .map_err(sql)?;
     }
+
+    // What the server's WhatsApp and Telegram are set up with is read from their tokens.
+    sqlx::query(
+        r#"UPDATE "GlobalConfig" SET
+             "metaWhatsAppAccessToken" = CASE WHEN $2 THEN 'test-meta-token' END,
+             "metaWhatsAppPhoneNumberId" = CASE WHEN $2 THEN '1065' END,
+             "telegramBotToken" = CASE WHEN $3 THEN '123456:test-bot-token' END
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::nil())
+    .bind(whatsapp_set_up)
+    .bind(telegram_set_up)
+    .execute(store.pool())
+    .await
+    .map_err(sql)?;
 
     if !seeded_logs.is_empty() {
         sqlx::query(r#"DELETE FROM "ServerEmailLog""#)

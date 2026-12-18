@@ -17,6 +17,8 @@ const MAX_SERVER_NAME_CHARS: usize = 200;
 const MAX_TOOL_NAME_CHARS: usize = 128;
 /// The most of an id.
 const MAX_ID_CHARS: usize = 64;
+/// The most of a time, as text.
+const MAX_TIME_CHARS: usize = 40;
 
 stored_names! {
     /// How a call stands.
@@ -47,6 +49,10 @@ pub struct McpCall {
     pub tool_name: String,
     /// How it stands.
     pub status: McpCallStatus,
+    /// When it was sent.
+    pub started_at: Option<String>,
+    /// When it was answered.
+    pub completed_at: Option<String>,
 }
 
 impl McpCall {
@@ -65,6 +71,8 @@ impl McpCall {
                 .get("status")
                 .and_then(Value::as_str)
                 .and_then(McpCallStatus::from_value)?,
+            started_at: text(call, "startedAt", MAX_TIME_CHARS),
+            completed_at: text(call, "completedAt", MAX_TIME_CHARS),
         })
     }
 
@@ -82,13 +90,16 @@ impl McpCall {
 pub struct McpCallPlan {
     /// The calls, in the order they are made.
     pub calls: Vec<McpCall>,
+    /// How the services and SLOs of an incident with no monitor were before the fix, as stored.
+    pub telemetry_verification_baseline: Option<Value>,
 }
 
 impl McpCallPlan {
     /// The plan `value` holds, or none when it is not one; an entry that is not a call is left
     /// out (`ExternalMcpToolCallPlanUtil.parse`).
     pub fn parse(value: Option<&Value>) -> Option<Self> {
-        let stored = value?.as_object()?.get("calls")?.as_array()?;
+        let plan = value?.as_object()?;
+        let stored = plan.get("calls")?.as_array()?;
         let mut calls: Vec<McpCall> = Vec::with_capacity(stored.len());
         for call in stored {
             let place = i64::try_from(calls.len())
@@ -96,7 +107,10 @@ impl McpCallPlan {
                 .saturating_add(1);
             calls.extend(McpCall::parse(call, place));
         }
-        Some(Self { calls })
+        Some(Self {
+            calls,
+            telemetry_verification_baseline: plan.get("telemetryVerificationBaseline").cloned(),
+        })
     }
 
     /// How many of its calls were sent (`getSentCalls`).
