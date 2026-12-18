@@ -1013,7 +1013,13 @@ async fn a_teams_button_acts_only_as_a_connected_member_who_may_act() -> TestRes
         &json!({ "runId": Uuid::new_v4().to_string() }).to_string(),
     )
     .await?;
-    assert!(playbook.contains("Nothing was changed"), "{playbook}");
+    // A value this installation did not sign decides nothing, whoever presses it.
+    assert!(
+        playbook.contains(
+            "This button does not name an approval OneUptime can check, so nothing was done."
+        ),
+        "{playbook}"
+    );
     assert_eq!(timeline(&world.pool, world.incident).await?, vec![]);
 
     let responder = teams_press(
