@@ -15,7 +15,6 @@
 //!   `direct_url`, `provider_auth`, credentials) and Fernet tokens are masked to
 //!   `[redacted]` before output leaves the agent.
 
-use crate::redact::redact_command_output;
 use crate::resource_ai::{
     cap_output_bytes, glob_matches_target, is_protected_target, merge_targets, refusal_prefix,
     render_resource_display_command, tokenize_resource_command, AiResourceType, GuardedCommand,
@@ -3052,32 +3051,11 @@ pub fn mask_secret_fields(value: &Value, depth: usize) -> Value {
     }
 }
 
-/// Masks Keystone Fernet tokens (`gAAAA...` >= 60 chars) in rendered text.
+/// What the OpenStack AI agent sends of a text (Node's `OpenStackExecutor.redactText`): the
+/// openstack program's own rules (user data, admin passwords, backend URLs, Keystone Fernet
+/// tokens), then the generic ones.
 pub fn redact_openstack_text(text: &str) -> String {
-    let base = redact_command_output(text, Some(OPENSTACK_PROGRAM)).text;
-    let mut out = String::with_capacity(base.len());
-    let bytes = base.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if base[i..].starts_with("gAAAA") {
-            let mut j = i;
-            while j < bytes.len()
-                && (bytes[j].is_ascii_alphanumeric()
-                    || matches!(bytes[j], b'-' | b'_' | b'=' | b'+' | b'/'))
-            {
-                j += 1;
-            }
-            if j - i >= 60 {
-                out.push_str(OPENSTACK_REDACTED_MARKER);
-                i = j;
-                continue;
-            }
-        }
-        let ch = base[i..].chars().next().unwrap_or(' ');
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    out
+    crate::resource_ai::redact_output(AiResourceType::OpenStackCloud, OPENSTACK_PROGRAM, text)
 }
 
 fn pick_fields(row: &Map<String, Value>, names: &[&str]) -> Map<String, Value> {

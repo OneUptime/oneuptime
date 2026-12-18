@@ -44,7 +44,7 @@ use ou_model_hooks::alert_feed::ALERT_FEED;
 use ou_model_hooks::entry_words::owner_changed;
 use ou_model_hooks::feed::{
     create_feed_item, team_name, text_markdown, user_markdown, FeedItem, FeedTable, BLUE_500,
-    GRAY_500, ON_CALL_DUTY_POLICY_FEED, RED_500, SCHEDULED_MAINTENANCE_FEED,
+    GRAY_500, RED_500, SCHEDULED_MAINTENANCE_FEED,
 };
 use ou_model_hooks::incident_episode_feed::INCIDENT_EPISODE_FEED;
 use ou_model_hooks::incident_feed::{FeedApiKeyActor, INCIDENT_FEED};
@@ -234,10 +234,10 @@ pub(crate) async fn enqueue_episode_members_added_post(
 }
 
 // ============================================================================
-// Shared Feed Writers (Incident, Alert, Episodes, ScheduledMaintenance, OnCall)
+// Shared Feed Writers (Incident, Alert, Episodes, ScheduledMaintenance)
 // ============================================================================
 
-/// Which of the six feed-bearing record families a feed write targets.
+/// Which of the five feed-bearing record families a feed write targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FeedRecordKind {
     Incident,
@@ -245,7 +245,6 @@ pub(crate) enum FeedRecordKind {
     IncidentEpisode,
     AlertEpisode,
     ScheduledMaintenance,
-    OnCallDutyPolicy,
 }
 
 impl FeedRecordKind {
@@ -256,7 +255,6 @@ impl FeedRecordKind {
             Self::IncidentEpisode => INCIDENT_EPISODE_FEED,
             Self::AlertEpisode => ALERT_EPISODE_FEED,
             Self::ScheduledMaintenance => SCHEDULED_MAINTENANCE_FEED,
-            Self::OnCallDutyPolicy => ON_CALL_DUTY_POLICY_FEED,
         }
     }
 }
@@ -336,30 +334,6 @@ pub(crate) async fn read_user_display_name(ctx: HookContext<'_>, user_id: &str) 
         }
     }
     "User".to_string()
-}
-
-/// Reads a team's name for feed entries.
-pub(crate) async fn read_team_name(ctx: HookContext<'_>, team_id: &str) -> String {
-    if team_id.is_empty() {
-        return "a team".to_string();
-    }
-    let rows = find_rows(
-        ctx,
-        "Team",
-        object([("_id", json!(team_id))]),
-        columns(&["name"]),
-        None,
-        1,
-    )
-    .await
-    .unwrap_or_default();
-    rows.first()
-        .and_then(|r| r.get("name"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("a team")
-        .to_string()
 }
 
 // ============================================================================

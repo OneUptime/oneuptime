@@ -1398,6 +1398,7 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
     )
     .with_auth_resolver(context.auth.clone())
     .with_app_version(app_version(env))
+    .with_read_replica(context.datastores.read_replica.clone())
     .with_clickhouse(Arc::new(context.datastores.clickhouse.clone()))
     .with_cache(cache)
     .with_config_snapshot(AdminConfigSnapshot::from_env(env))
@@ -1781,9 +1782,11 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
     let resolver: Arc<dyn AuthResolver> = context.auth.clone();
     let prefix = "/api";
     let crud = BaseApiConfig {
+        // The API's counts, and the pages and records of the tables that only grow, from the
+        // read replica where they may be (#14692).
         executor: Arc::new(SqlxPgExecutor::new(
             context.datastores.postgres.clone(),
-            None,
+            context.datastores.read_replica.clone(),
         )),
         auth_resolver: Arc::clone(&resolver),
         service_config: context.database.config(),
@@ -3408,6 +3411,12 @@ pub(crate) fn build_ai_service_for_composition(
     )
 }
 
+/// The redaction a model is shown text with (Node's `ToolResultSerializer.redact(text).text`), the
+/// last pass over an AI job's stored output and error message.
+fn redact_ai_job_text_for_models(text: &str) -> String {
+    ou_ai::ToolResultSerializer::redact(text).text
+}
+
 fn runbook(context: &Context<'_>, builder: &mut Builder) {
     let feature_set = Some(FeatureSet::Runbook);
     let limits: Arc<dyn RateLimitStore> =
@@ -3443,6 +3452,11 @@ fn runbook(context: &Context<'_>, builder: &mut Builder) {
             limits,
             context.signing_key.active_key(),
         )));
+    // An AI job's stored text also goes through the redaction a model is shown text with, as
+    // Node's RunnerJobService stored it (`ou_runbook::ai_output`).
+    pg_runbook
+        .server_state()
+        .set_ai_job_text_redactor(redact_ai_job_text_for_models);
     // A Database Agent's databases, handed out and their collections recorded (#11148).
     pg_runbook.server_state().set_data_observability(Arc::new(
         crate::data_observability_desk::DataObservabilityDesk::new(
@@ -3460,6 +3474,10 @@ fn runbook(context: &Context<'_>, builder: &mut Builder) {
         (
             "serves_data_observability",
             pg_runbook.server_state().serves_data_observability(),
+        ),
+        (
+            "redacts_ai_job_text_for_models",
+            pg_runbook.server_state().redacts_ai_job_text_for_models(),
         ),
     ];
     builder.mount(feature_set, RUNBOOK_ROUTER, pg_runbook.router());
