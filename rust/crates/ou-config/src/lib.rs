@@ -574,6 +574,64 @@ fn shutdown_timeout_ms(
     default
 }
 
+/// Node's `parseIntEnvVar(name, default, { min })`: plain decimal digits,
+/// with an optional `-` and JavaScript's spaces around them, for a safe
+/// integer from `min` up. Unset or blank is `default`; anything else keeps
+/// `default`, with Node's warning.
+pub fn parse_int_env_var(
+    env: &EnvSource,
+    name: &str,
+    default: u64,
+    min: u64,
+    warnings: &mut Vec<ConfigWarning>,
+) -> u64 {
+    let Some(raw) = env.get(name).filter(|raw| !js::trim(raw).is_empty()) else {
+        return default;
+    };
+    let trimmed = js::trim(raw);
+    let digits = trimmed.strip_prefix('-').unwrap_or(trimmed);
+    let reason = if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        format!("expected an integer >= {min}")
+    } else {
+        let safe = trimmed
+            .parse::<i64>()
+            .ok()
+            .filter(|value| value.unsigned_abs() <= MAX_SAFE_INTEGER);
+        match safe {
+            None => "integer is out of safe range".to_string(),
+            Some(value) if value < 0 || value.unsigned_abs() < min => {
+                format!("must be at least {min}")
+            }
+            Some(value) => return value.unsigned_abs(),
+        }
+    };
+    push_warning(
+        warnings,
+        ConfigWarning {
+            key: name.to_string(),
+            message: format!(
+                "Invalid environment variable {name}=\"{raw}\" ({reason}). Falling back to default {default}."
+            ),
+        },
+    );
+    default
+}
+
+/// How many checked monitors a project on the Free plan may have
+/// (`ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN`, Node's
+/// `AllowedActiveMonitorCountInFreePlan`): an integer from 0, else 10, with
+/// Node's warning. The core routes and the platform's both read it here, so
+/// both hold a project to the same count.
+pub fn free_plan_active_monitor_limit(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> u64 {
+    parse_int_env_var(
+        env,
+        "ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN",
+        10,
+        0,
+        warnings,
+    )
+}
+
 /// The shortest wait for one part of the shutdown Node takes
 /// (`MIN_GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS`); a shorter one is raised to it.
 const MIN_SHUTDOWN_HANDLER_TIMEOUT_MS: u64 = 1_000;
@@ -1177,6 +1235,47 @@ mod tests {
         assert!(warnings[1]
             .message
             .contains("(expected , exactly as written)"));
+    }
+
+    #[test]
+    fn the_free_plans_monitor_count_is_read_as_node_read_it() {
+        let limit = |raw: &str| {
+            let mut warnings = Vec::new();
+            let env = EnvSource::from_pairs([("ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN", raw)]);
+            (
+                free_plan_active_monitor_limit(&env, &mut warnings),
+                warnings
+                    .into_iter()
+                    .map(|warning| warning.message)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            free_plan_active_monitor_limit(&EnvSource::new(), &mut Vec::new()),
+            10
+        );
+        // A whole number from 0, with JavaScript's spaces around it.
+        for (raw, expected) in [("3", 3), (" 0 ", 0), ("\t25\n", 25), ("", 10), ("  ", 10)] {
+            assert_eq!(limit(raw), (expected, vec![]), "{raw:?}");
+        }
+        // Anything else is 10, with Node's warning.
+        for (raw, reason) in [
+            ("ten", "expected an integer >= 0"),
+            ("2.5", "expected an integer >= 0"),
+            ("-1", "must be at least 0"),
+            ("9007199254740992", "integer is out of safe range"),
+        ] {
+            assert_eq!(
+                limit(raw),
+                (
+                    10,
+                    vec![format!(
+                        "Invalid environment variable ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN=\"{raw}\" ({reason}). Falling back to default 10."
+                    )]
+                ),
+                "{raw:?}"
+            );
+        }
     }
 
     #[cfg(unix)]
