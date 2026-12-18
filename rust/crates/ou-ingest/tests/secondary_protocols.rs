@@ -10,12 +10,12 @@ use ou_ingest::auth::{
     TelemetryState,
 };
 use ou_ingest::secondary::{
-    self, parse_syslog_message, AzureEventHubsProcessor, MqttBroker, MqttPacket, SyslogListener,
-    FIREHOSE_MAX_WIRE_BYTES, MAX_K8S_COST_ALLOCATIONS, MQTT_CONNACK_ACCEPTED,
-    MQTT_CONNACK_BAD_CREDENTIALS, MQTT_CONNACK_UNAVAILABLE, MQTT_SUBACK_FAILURE, OPAMP_MAX_BYTES,
-    PUBSUB_MAX_WIRE_BYTES,
+    self, AzureEventHubsProcessor, MqttBroker, MqttPacket, SyslogListener, FIREHOSE_MAX_WIRE_BYTES,
+    MAX_K8S_COST_ALLOCATIONS, MQTT_CONNACK_ACCEPTED, MQTT_CONNACK_BAD_CREDENTIALS,
+    MQTT_CONNACK_UNAVAILABLE, MQTT_SUBACK_FAILURE, OPAMP_MAX_BYTES, PUBSUB_MAX_WIRE_BYTES,
 };
 use ou_ingest::wire::{hmac_sha1_hex, hmac_sha256_hex, ProtoReader, ProtoWriter};
+use ou_network_events::syslog::message::parse_syslog_message;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::sync::Arc;
