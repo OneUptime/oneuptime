@@ -14,7 +14,7 @@ use crate::cloud_costs::lane::{run_costs, CostLane};
 use crate::cloud_costs::records::ReadBudget;
 use crate::cloud_parity::normalize_cloud_provider;
 use crate::cloud_reads::aws_read::{
-    read_account, AwsReadAsk, CloudReadResult, CLOUD_READ_MAX_DURATION, CLOUD_READ_MAX_REQUESTS,
+    read_aws, AwsReadAsk, CloudReadResult, CLOUD_READ_MAX_DURATION, CLOUD_READ_MAX_REQUESTS,
 };
 use crate::cloud_reads::azure_read::{load_known, read_subscriptions, AzureReadAsk};
 use crate::cloud_reads::resource_sync::{self, load_held, resource_budget_warning, SyncResult};
@@ -730,7 +730,7 @@ async fn run_aws_read(
         })
         .await?
     } else {
-        read_account(AwsReadAsk {
+        read_aws(AwsReadAsk {
             clouds,
             settings,
             state: &state,
