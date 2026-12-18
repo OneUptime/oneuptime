@@ -5093,8 +5093,6 @@ export default class InstallationHealthUtil {
         InstallationHealthPingedDatastore.Clickhouse,
       [InstallationHealthCheck.Valkey]:
         InstallationHealthPingedDatastore.Valkey,
-      [InstallationHealthCheck.QueueValkey]:
-        InstallationHealthPingedDatastore.QueueValkey,
     };
     const error: InstallationHealthDatastoreError | undefined = (
       facts.datastoreErrors || []

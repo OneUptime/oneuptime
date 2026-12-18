@@ -28,6 +28,9 @@
 //!   (`removeOnComplete`, `removeOnFail`) are removed.
 //! - **Schedule claims.** The claims [`WorkerRuntime::init_catalog`] made are
 //!   renewed every minute, as Node renews its own.
+//! - **Queue sizes.** How many jobs each queue holds, by state, is read for the
+//!   Monitor OneUptime page's `queue.size` as the driver starts and every 30
+//!   seconds ([`WorkerRuntime::read_queue_sizes`]).
 //!
 //! On shutdown it stops taking jobs and waits for the running ones until the
 //! drain runs out; a job still running then is left to the stalled-job check,
@@ -82,6 +85,9 @@ const WORKER_HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
 
 /// How long a per-queue worker heartbeat stays live if the process dies ungracefully.
 const WORKER_HEARTBEAT_TTL: Duration = Duration::from_secs(90);
+
+/// How often the queues' sizes are read for `queue.size`.
+const QUEUE_SIZES_READ_EVERY: Duration = Duration::from_secs(30);
 
 /// How [`WorkerRuntime::run`] works.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -369,6 +375,7 @@ impl WorkerRuntime {
             claimed_rx,
         ));
         drop(claimed_tx);
+        tasks.spawn(Arc::clone(&self).keep_queue_sizes(stop.clone()));
         tasks.spawn(Arc::clone(&self).keep_schedule_claims(settings.claim_refresh_every, stop));
 
         shutdown.await;
@@ -778,10 +785,13 @@ impl WorkerRuntime {
             .await;
         match renewed {
             Ok(true) => {}
-            Ok(false) | Err(_) => tracing::error!(
-                "Queue worker error on {}: could not renew lock for job {job_id}",
-                queue.as_str()
-            ),
+            Ok(false) | Err(_) => {
+                tracing::error!(
+                    "Queue worker error on {}: could not renew lock for job {job_id}",
+                    queue.as_str()
+                );
+                crate::job_metrics::count_worker_error(queue);
+            }
         }
     }
 
@@ -795,6 +805,21 @@ impl WorkerRuntime {
             self.check_queue(queue).await;
             tokio::select! {
                 () = tokio::time::sleep(every) => {}
+                _ = stop.changed() => return Vec::new(),
+            }
+        }
+    }
+
+    /// Reads the queues' sizes for `queue.size` now, then every [`QUEUE_SIZES_READ_EVERY`],
+    /// until the driver stops.
+    async fn keep_queue_sizes(self: Arc<Self>, mut stop: Stop) -> Vec<String> {
+        loop {
+            tokio::select! {
+                () = self.read_queue_sizes() => {}
+                _ = stop.changed() => return Vec::new(),
+            }
+            tokio::select! {
+                () = tokio::time::sleep(QUEUE_SIZES_READ_EVERY) => {}
                 _ = stop.changed() => return Vec::new(),
             }
         }
@@ -1086,12 +1111,14 @@ fn say_stalled(queue: QueueName, job: &StalledJob) {
             queue.as_str(),
             job.id
         );
+        crate::job_metrics::count_stalled(queue);
     }
 }
 
 fn say_queue_error(queue: QueueName, err: &WorkerError) {
     tracing::error!("Queue worker error on {}:", queue.as_str());
     tracing::error!("{err}");
+    crate::job_metrics::count_worker_error(queue);
 }
 
 /// The payload of scheduled job `job_name`'s run due at `due_at`.

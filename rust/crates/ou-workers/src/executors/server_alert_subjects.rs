@@ -22,6 +22,13 @@
 //!   delivering pages (`CustomChannelAlerts`, `read_custom_channels`);
 //! - `globalProbes`: none of the server's global probes reports
 //!   (`ServerSendingStatus.getGlobalProbesStatus`);
+//! - `globalProbesBehind`: a reporting global probe falls behind on its
+//!   monitor checks or device polls (`GlobalProbesBehind`,
+//!   [`read_global_probes_behind`]), with an alarm in the server log while
+//!   one has been behind for minutes ([`global_probes_behind_alarm`]);
+//! - `globalProbesDisconnected`: a global probe stops reporting while
+//!   another still reports, each one named once
+//!   (`GlobalProbesDisconnectedUtil`, [`read_global_probes_disconnected`]);
 //! - `globalRunners`: a global Runner that heartbeated once is marked
 //!   offline by `Runner:UpdateLiveStatus` (`GlobalRunnerHeartbeats.getOutage`,
 //!   `read_global_runners`);
@@ -40,8 +47,8 @@
 //!   (`readClickhouseDisks`, `readClickhouseDiskSettings`).
 //!
 //! The other subjects of Node are not told yet, and what was kept of them is
-//! kept as it was: the Slack and Microsoft Teams apps, the global probes
-//! behind or stopped, the App replicas refusing probe work, and backups (see
+//! kept as it was: the Slack and Microsoft Teams apps, the App replicas
+//! refusing probe work, and backups (see
 //! `ServerAlerts:TellMasterAdmins` in `not_ported.rs`).
 
 use std::collections::BTreeMap;
@@ -63,8 +70,12 @@ use crate::executors::server_sending_states::{
     read_extended_channel_states, ServerChannelState, ServerExtendedChannel,
     ServerExtendedChannelState, ServerSendingState, ServerSendingStates,
 };
+use crate::probe_behind::{read_global_probes_behind, GlobalProbeBehind, BEHIND_ON_DEVICE_POLLS};
 use ou_admin::clickhouse_health::INSERT_BACKPRESSURE_KEY;
 use ou_admin::custom_channels::{read_custom_channels, CustomChannelFact};
+use ou_admin::global_probes_disconnected::{
+    read_global_probes_disconnected, DisconnectedGlobalProbe, GlobalProbesDisconnected,
+};
 use ou_admin::own_work::{read_global_runners, GlobalRunner};
 use ou_admin::valkey_health::{
     read_valkey_health, valkey_pressure, ValkeyPressure, COUNTER_READINGS_KEY,
@@ -82,7 +93,7 @@ pub const SERVER_ALERT_MIN_INTERVAL: Duration = Duration::hours(1);
 pub const SERVER_ALERT_REMINDER: Duration = Duration::hours(24);
 
 /// The subjects told here, in Node's order (`SUBJECTS`).
-pub const SUBJECTS_TOLD: [ServerAlertSubject; 14] = [
+pub const SUBJECTS_TOLD: [ServerAlertSubject; 16] = [
     ServerAlertSubject::Email,
     ServerAlertSubject::Sms,
     ServerAlertSubject::Call,
@@ -91,6 +102,8 @@ pub const SUBJECTS_TOLD: [ServerAlertSubject; 14] = [
     ServerAlertSubject::Telegram,
     ServerAlertSubject::CustomChannels,
     ServerAlertSubject::GlobalProbes,
+    ServerAlertSubject::GlobalProbesBehind,
+    ServerAlertSubject::GlobalProbesDisconnected,
     ServerAlertSubject::GlobalRunners,
     ServerAlertSubject::BackgroundWork,
     ServerAlertSubject::ValkeyPressure,
@@ -282,6 +295,416 @@ pub struct ClickhouseDiskSignal {
     pub critical_percent: f64,
 }
 
+/// The global probes behind (`getBehindText`): one by what it is behind
+/// on, several by name, and the all-clear with how many do not report.
+fn global_probes_behind_text(
+    is_failing: bool,
+    server: &str,
+    probes: Option<GlobalProbesCount>,
+    behind: &[GlobalProbeBehind],
+) -> (String, String) {
+    if !is_failing {
+        let total = probes.map_or(0, |probes| probes.total);
+        let silent = (total - probes.map_or(0, |probes| probes.reporting)).max(0);
+        let body = if silent > 0 {
+            format!(
+                "Global probes of {server} keep up again: none that reports is behind. {silent} of {total} {} not report.",
+                if silent == 1 { "does" } else { "do" }
+            )
+        } else {
+            format!("Global probes of {server} keep up again: none is behind.")
+        };
+        return (format!("Global probes of {server} keep up again"), body);
+    }
+    // Each probe once, with what it is behind on, in the order read.
+    let mut by_probe: Vec<(Uuid, String, Vec<&str>)> = Vec::new();
+    for entry in behind {
+        match by_probe.iter_mut().find(|(id, _, _)| *id == entry.id) {
+            Some((_, _, work)) => work.push(entry.work),
+            None => {
+                let name = entry.name.trim();
+                let name = if name.is_empty() {
+                    "A global probe".to_string()
+                } else {
+                    name.to_string()
+                };
+                by_probe.push((entry.id, name, vec![entry.work]));
+            }
+        }
+    }
+    let [(_, name, work)] = by_probe.as_slice() else {
+        let names: Vec<&str> = by_probe.iter().map(|(_, name, _)| name.as_str()).collect();
+        return (
+            format!("{} global probes of {server} are behind", by_probe.len()),
+            format!(
+                "{} global probes of {server} are behind: {}. What they check is checked less often than set. {SERVER_ALERT_SEE_WHY}",
+                by_probe.len(),
+                names.join(", ")
+            ),
+        );
+    };
+    let on_devices = work.contains(&BEHIND_ON_DEVICE_POLLS);
+    let on_monitors = work.iter().any(|work| *work != BEHIND_ON_DEVICE_POLLS);
+    let what = match (on_monitors, on_devices) {
+        (true, true) => "its monitors and devices are checked less often than set",
+        (false, true) => "its network devices are polled less often than set",
+        _ => "its monitors are checked less often than set",
+    };
+    (
+        format!("Global probe {name} of {server} is behind"),
+        format!("Global probe {name} of {server} is behind: {what}. {SERVER_ALERT_SEE_WHY}"),
+    )
+}
+
+/// A global probe behind this long raises the alarm in the server log
+/// (`GLOBAL_PROBES_BEHIND_ALARM_AFTER_MS`): long past a probe that restarted
+/// and is catching up, and still within the first minutes of one handed
+/// nothing.
+pub const GLOBAL_PROBES_BEHIND_ALARM_AFTER: Duration = Duration::minutes(5);
+
+/// The alarm the server log says while a global probe has been behind for
+/// minutes, whatever master admins are told (`GlobalProbesBehind.getAlarmText`),
+/// without the `Probe alarm:` before it; none while none has been behind that
+/// long. `channels` are those its outage notification can go by now: none
+/// says so, and where to turn one on.
+pub fn global_probes_behind_alarm(
+    behind: &[GlobalProbeBehind],
+    channels: &[ServerAlertChannel],
+    now: DateTime<Utc>,
+) -> Option<String> {
+    let entries: Vec<&GlobalProbeBehind> = behind
+        .iter()
+        .filter(|entry| now - entry.since >= GLOBAL_PROBES_BEHIND_ALARM_AFTER)
+        .collect();
+    if entries.is_empty() {
+        return None;
+    }
+    let probes: Vec<String> = entries
+        .iter()
+        .map(|entry| {
+            let name = entry.name.trim();
+            let name = if name.is_empty() {
+                entry.id.to_string()
+            } else {
+                name.to_string()
+            };
+            let work = if entry.work == BEHIND_ON_DEVICE_POLLS {
+                "network device polls"
+            } else {
+                "monitor checks"
+            };
+            let by = entry
+                .behind_by_ms
+                .filter(|by| *by > 0)
+                .map(|by| format!(", behind by {}", for_how_long(Duration::milliseconds(by))))
+                .unwrap_or_default();
+            format!("{name} on {work} since {}{by}", iso(entry.since))
+        })
+        .collect();
+    let told = if channels.is_empty() {
+        "No master admin is told: no Outage Notifications channel can carry it. Turn one on in the Admin Dashboard, under Settings > Emails.".to_string()
+    } else {
+        let words: Vec<&str> = channels
+            .iter()
+            .map(|channel| match channel {
+                ServerAlertChannel::Push => "push",
+                ServerAlertChannel::Sms => "SMS",
+                ServerAlertChannel::Email => "the Admin Notification Email",
+                ServerAlertChannel::Destinations => "the alert destinations",
+                ServerAlertChannel::MasterAdmins => "their own email when nothing else takes it",
+            })
+            .collect();
+        format!(
+            "Master admins are told by {} (Outage Notifications).",
+            words.join(", ")
+        )
+    };
+    let mut ids: Vec<Uuid> = entries.iter().map(|entry| entry.id).collect();
+    ids.sort();
+    ids.dedup();
+    let subject = if ids.len() == 1 {
+        "a global probe has been behind".to_string()
+    } else {
+        format!("{} global probes have been behind", ids.len())
+    };
+    Some(format!(
+        "{subject} for {} minutes or more: {}. Their checks wait more than a minute past their time, so they run less often than set, or not at all. OneUptime Health in the Admin Dashboard lists them, and /metrics/probe-scheduling shows how the App replicas hand out probe work. {told}",
+        GLOBAL_PROBES_BEHIND_ALARM_AFTER.num_minutes(),
+        probes.join("; ")
+    ))
+}
+
+/// Says the alarm in the server log as Node's `ProbeAlarmLog` does: an
+/// error line, found by `Probe alarm:` and the `oneuptime.probe.alarm`
+/// attribute, each time the job looks while it lasts. Never in the way of
+/// telling master admins.
+pub fn raise_global_probes_behind_alarm(
+    signals: &SubjectSignals,
+    settings: &ServerAlertSettings,
+    now: DateTime<Utc>,
+) {
+    let Some(behind) = signals.global_probes_behind.as_deref() else {
+        return;
+    };
+    let channels = settings.channels_for(ServerAlertSubject::GlobalProbesBehind, &signals.sending);
+    if let Some(text) = global_probes_behind_alarm(behind, &channels, now) {
+        tracing::error!(
+            oneuptime.probe.alarm = "global-probes-behind",
+            "Probe alarm: {text}"
+        );
+    }
+}
+
+/// The global probes a message names; the rest are counted (`PROBES_NAMED`).
+const PROBES_NAMED: usize = 2;
+
+/// Each global probe said to have stopped, the one stopped longest first
+/// (`GlobalProbesDisconnectedUtil.getStopped`): none while none reports -
+/// the `globalProbes` subject says that.
+pub fn stopped_global_probes(facts: &GlobalProbesDisconnected) -> Vec<&DisconnectedGlobalProbe> {
+    if facts.reporting.is_empty() {
+        return Vec::new();
+    }
+    let mut stopped: Vec<&DisconnectedGlobalProbe> = facts.disconnected.iter().collect();
+    stopped.sort_by_key(|probe| probe.last_alive);
+    stopped
+}
+
+/// What the Outage Notifications do about the global probes that stopped,
+/// against what they last told (`GlobalProbesStoppedNotice`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoppedNotice {
+    /// The probes a message names now, or none: nothing to tell. While one
+    /// is stopped, those no message named yet; once none is, those named
+    /// that report again.
+    pub tell: Option<Vec<String>>,
+    /// The probes the messages named to keep: while one is stopped, those
+    /// still stopped, so one that is back and stops again is told of again;
+    /// once none is, all of them, until a message says they report again.
+    pub keep: Vec<String>,
+}
+
+/// `GlobalProbesDisconnectedUtil.getNotice`: a probe that stopped is named
+/// once; once none is stopped, those named that report again are told of.
+/// Those named that are gone since - deleted, or a row left behind - are
+/// told of no more: a message that every probe is back would not be true of
+/// them. `told` is what the messages named while failing, none when not
+/// known.
+pub fn stopped_notice(
+    facts: &GlobalProbesDisconnected,
+    told_failing: bool,
+    told: Option<&[String]>,
+) -> StoppedNotice {
+    let stopped: Vec<String> = stopped_global_probes(facts)
+        .iter()
+        .map(|probe| probe.id.to_string())
+        .collect();
+    let named: Vec<String> = if told_failing {
+        told.map(<[String]>::to_vec).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if !stopped.is_empty() {
+        let fresh: Vec<String> = stopped
+            .iter()
+            .filter(|id| !named.contains(id))
+            .cloned()
+            .collect();
+        return StoppedNotice {
+            tell: (!fresh.is_empty()).then_some(fresh),
+            keep: named
+                .into_iter()
+                .filter(|id| stopped.contains(id))
+                .collect(),
+        };
+    }
+    if !told_failing {
+        return StoppedNotice {
+            tell: None,
+            keep: Vec::new(),
+        };
+    }
+    // Told failing without the probes it named: said again, unnamed.
+    if told.is_none() {
+        return StoppedNotice {
+            tell: Some(Vec::new()),
+            keep: Vec::new(),
+        };
+    }
+    let back: Vec<String> = named
+        .iter()
+        .filter(|id| {
+            facts
+                .reporting
+                .iter()
+                .any(|probe| probe.id.to_string() == **id)
+        })
+        .cloned()
+        .collect();
+    StoppedNotice {
+        tell: (!back.is_empty()).then_some(back),
+        keep: named,
+    }
+}
+
+/// Of a thing told of one by one, what to do now (`ServerAlertsUtil.getNotice`):
+/// the global probes that stopped, while they were read; none for every
+/// other subject.
+fn notice_of(
+    subject: ServerAlertSubject,
+    told: &SubjectState,
+    signals: &SubjectSignals,
+) -> Option<StoppedNotice> {
+    if subject != ServerAlertSubject::GlobalProbesDisconnected {
+        return None;
+    }
+    let facts = signals.global_probes_disconnected.as_ref()?;
+    Some(stopped_notice(
+        facts,
+        told.told == ServerAlertCondition::Failing,
+        told.about.as_deref(),
+    ))
+}
+
+/// What a global probe is called: its name, or its id when it has none.
+fn probe_label(id: &Uuid, name: &str) -> String {
+    let name = name.trim();
+    if name.is_empty() {
+        id.to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+/// "1 monitor is", "3 monitors are".
+fn monitors_are(count: u64) -> String {
+    if count == 1 {
+        "1 monitor is".to_string()
+    } else {
+        format!("{count} monitors are")
+    }
+}
+
+/// A global probe's monitors, in a message (`getMonitorsText`): how many no
+/// other probe checks, and how many are checked from fewer probes than set.
+fn probe_monitors_text(probe: &DisconnectedGlobalProbe) -> String {
+    let unchecked = probe.unchecked;
+    let fewer = probe.monitors.saturating_sub(unchecked);
+    match (unchecked > 0, fewer > 0) {
+        (true, true) => format!(
+            "{} checked by no other probe, and {fewer} {} checked from fewer probes than set.",
+            monitors_are(unchecked),
+            if fewer == 1 { "is" } else { "are" }
+        ),
+        (true, false) => format!("{} checked by no other probe.", monitors_are(unchecked)),
+        (false, true) => format!(
+            "{} checked from fewer probes than set.",
+            monitors_are(fewer)
+        ),
+        (false, false) => "No monitor uses it.".to_string(),
+    }
+}
+
+/// The first names, and how many more (`listNames`): "Probe-2, Probe-3 and 2 more".
+fn list_probe_names(names: &[String]) -> String {
+    let named = &names[..names.len().min(PROBES_NAMED)];
+    let more = names.len() - named.len();
+    if more > 0 {
+        return format!("{} and {more} more", named.join(", "));
+    }
+    match named {
+        [first, second] => format!("{first} and {second}"),
+        _ => named.concat(),
+    }
+}
+
+/// The global probes that stopped (`GlobalProbesDisconnectedUtil.getOutageText`):
+/// those the message names (`about`), with how long one has not reported and
+/// what that leaves of its monitors, or those that report again.
+fn global_probes_disconnected_text(
+    is_failing: bool,
+    server: &str,
+    facts: Option<&GlobalProbesDisconnected>,
+    about: &[String],
+    now: DateTime<Utc>,
+) -> (String, String) {
+    let is_named = |id: &Uuid| about.iter().any(|named| *named == id.to_string());
+    if !is_failing {
+        let back: Vec<String> = facts
+            .map(|facts| {
+                facts
+                    .reporting
+                    .iter()
+                    .filter(|probe| is_named(&probe.id))
+                    .map(|probe| probe_label(&probe.id, &probe.name))
+                    .collect()
+            })
+            .unwrap_or_default();
+        return match back.as_slice() {
+            [] => (
+                format!("Global probes of {server} all report again"),
+                format!("Global probes of {server} all report again."),
+            ),
+            [name] => (
+                format!("Global probe {name} of {server} reports again"),
+                format!("Global probe {name} of {server} reports again."),
+            ),
+            _ => (
+                format!("{} global probes of {server} report again", back.len()),
+                format!(
+                    "{} global probes of {server} report again: {}.",
+                    back.len(),
+                    list_probe_names(&back)
+                ),
+            ),
+        };
+    }
+    let stopped: Vec<&DisconnectedGlobalProbe> = facts
+        .map(stopped_global_probes)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|probe| is_named(&probe.id))
+        .collect();
+    match stopped.as_slice() {
+        [] => (
+            format!("A global probe of {server} stopped reporting"),
+            format!("A global probe of {server} stopped reporting while another still reports. {SERVER_ALERT_SEE_WHY}"),
+        ),
+        [probe] => {
+            let name = probe_label(&probe.id, &probe.name);
+            (
+                format!("Global probe {name} of {server} stopped reporting"),
+                format!(
+                    "Global probe {name} of {server} has not reported for {}. {} {SERVER_ALERT_SEE_WHY}",
+                    for_how_long(now - probe.last_alive),
+                    probe_monitors_text(probe)
+                ),
+            )
+        }
+        _ => {
+            let what_it_leaves = if stopped.iter().any(|probe| probe.unchecked > 0) {
+                "Some of their monitors are checked by no other probe."
+            } else if stopped.iter().any(|probe| probe.monitors > 0) {
+                "Their monitors are checked from fewer probes than set."
+            } else {
+                "No monitor uses them."
+            };
+            let names: Vec<String> = stopped
+                .iter()
+                .map(|probe| probe_label(&probe.id, &probe.name))
+                .collect();
+            (
+                format!("{} global probes of {server} stopped reporting", stopped.len()),
+                format!(
+                    "{} global probes of {server} stopped reporting: {}. {what_it_leaves} {SERVER_ALERT_SEE_WHY}",
+                    stopped.len(),
+                    list_probe_names(&names)
+                ),
+            )
+        }
+    }
+}
+
 /// What the Outage Notifications say of the global Runners, from the marks
 /// `Runner:UpdateLiveStatus` keeps (`GlobalRunnersOutage`): failing while
 /// one is marked offline.
@@ -348,6 +771,12 @@ pub struct SubjectSignals {
     /// The custom notification channels that are on; none when they were not
     /// read (`ServerAlertCustomChannelsSignal`).
     pub custom_channels: Option<Vec<CustomChannelFact>>,
+    /// The connected global probes behind, each kind of work an entry; none
+    /// when they were not read (`globalProbesBehind`).
+    pub global_probes_behind: Option<Vec<GlobalProbeBehind>>,
+    /// The global probes, those stopped and those reporting; none when they
+    /// were not read (`globalProbesDisconnected`).
+    pub global_probes_disconnected: Option<GlobalProbesDisconnected>,
     /// The global Runners marked offline; none when they were not read, no
     /// global Runner ever heartbeated, or no Runner work runs on the server.
     pub global_runners: Option<GlobalRunnersOutage>,
@@ -366,6 +795,8 @@ impl SubjectSignals {
             clickhouse_disk: None,
             extended_channels: None,
             custom_channels: None,
+            global_probes_behind: None,
+            global_probes_disconnected: None,
             global_runners: None,
         }
     }
@@ -745,9 +1176,27 @@ pub async fn read_subject_signals(
             None
         }
     };
+    // The global probes behind (#9500).
+    let global_probes_behind = match read_global_probes_behind(pool).await {
+        Ok(behind) => Some(behind),
+        Err(err) => {
+            tracing::warn!(error = %err, "Could not read which global probes are behind; master admins are told nothing of them this time.");
+            None
+        }
+    };
+    // A global probe that stopped while another reports (#12953).
+    let global_probes_disconnected = match read_global_probes_disconnected(pool, now).await {
+        Ok(facts) => Some(facts),
+        Err(err) => {
+            tracing::warn!(error = %err, "Could not read the global probes that stopped; master admins are told nothing of them this time.");
+            None
+        }
+    };
     SubjectSignals {
         sending,
         global_probes,
+        global_probes_behind,
+        global_probes_disconnected,
         global_runners,
         background_work: read_background_work(pool, now).await,
         valkey_pressure: read_valkey_pressure(valkey, env).await,
@@ -864,6 +1313,22 @@ pub fn condition(
             }
             Some(condition_of(probes.reporting <= 0))
         }
+        ServerAlertSubject::GlobalProbesBehind => {
+            // No global probe, or none reporting: there is nothing behind to say.
+            let probes = signals.global_probes?;
+            if probes.total <= 0 || probes.reporting <= 0 {
+                return None;
+            }
+            let behind = signals.global_probes_behind.as_ref()?;
+            Some(condition_of(!behind.is_empty()))
+        }
+        ServerAlertSubject::GlobalProbesDisconnected => {
+            let facts = signals.global_probes_disconnected.as_ref()?;
+            if facts.reporting.is_empty() {
+                return None;
+            }
+            Some(condition_of(!stopped_global_probes(facts).is_empty()))
+        }
         ServerAlertSubject::GlobalRunners => signals
             .global_runners
             .as_ref()
@@ -903,6 +1368,9 @@ pub struct SubjectMessage {
     pub is_reminder: bool,
     /// Since when master admins were first told it fails (a reminder's).
     pub since: Option<String>,
+    /// Of a thing told of one by one, the ones it names: the global probes
+    /// that stopped, or that report again (`about`).
+    pub about: Option<Vec<String>>,
 }
 
 /// What to tell, and the state with any first look noted (`ServerAlertPlan`).
@@ -1005,8 +1473,42 @@ pub fn plan(
                 noted
             }
         };
-        let is_reminder = is_reminder_due(&told, condition, now);
-        if told.told == condition && !is_reminder {
+        // A thing told of one by one (#12953): a global probe that stopped
+        // since the last message is a change too, and those named that are
+        // gone since are kept no more - when none named is back, it is over
+        // without a word.
+        let notice = notice_of(subject, &told, signals);
+        let tells = notice.as_ref().is_some_and(|notice| notice.tell.is_some());
+        // Failing still, a day after it was told: told once more, unless a
+        // global probe stopped since, which is a change.
+        let is_reminder = !tells && is_reminder_due(&told, condition, now);
+        if let Some(notice) = &notice {
+            let kept = if tells || told.told == condition {
+                SubjectState {
+                    about: if told.told == ServerAlertCondition::Failing {
+                        Some(notice.keep.clone())
+                    } else {
+                        told.about.clone()
+                    },
+                    ..told.clone()
+                }
+            } else {
+                SubjectState {
+                    told: condition,
+                    told_at: told.told_at.clone(),
+                    tried_at: told.tried_at.clone(),
+                    about: None,
+                    since: None,
+                }
+            };
+            if kept != told {
+                state.insert(subject.name(), kept);
+                has_state_changed = true;
+            }
+            if !tells && !is_reminder {
+                continue;
+            }
+        } else if told.told == condition && !is_reminder {
             continue;
         }
         if !is_message_due(&told, condition, now) {
@@ -1027,6 +1529,14 @@ pub fn plan(
             } else {
                 None
             },
+            // A reminder names the global probes still stopped again.
+            about: notice.and_then(|notice| {
+                if is_reminder {
+                    Some(notice.keep)
+                } else {
+                    notice.tell
+                }
+            }),
         });
     }
     SubjectPlan {
@@ -1064,11 +1574,28 @@ pub fn after_sending(
             }
             (ServerAlertCondition::Failing, _) => Some(at.clone()),
         };
+        // Told failing, every global probe named so far (#12953).
+        let about = message
+            .about
+            .as_ref()
+            .filter(|_| message.condition == ServerAlertCondition::Failing)
+            .map(|about| {
+                let mut named: Vec<String> = previous
+                    .as_ref()
+                    .filter(|previous| previous.told == ServerAlertCondition::Failing)
+                    .and_then(|previous| previous.about.clone())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|id| !about.contains(id))
+                    .collect();
+                named.extend(about.iter().cloned());
+                named
+            });
         SubjectState {
             told: message.condition,
             told_at: Some(at.clone()),
             tried_at: Some(at),
-            about: None,
+            about,
             since,
         }
     } else {
@@ -1122,6 +1649,19 @@ pub fn text(
             is_failing,
             server,
             signals.custom_channels.as_deref().unwrap_or_default(),
+        ),
+        ServerAlertSubject::GlobalProbesBehind => global_probes_behind_text(
+            is_failing,
+            server,
+            signals.global_probes,
+            signals.global_probes_behind.as_deref().unwrap_or_default(),
+        ),
+        ServerAlertSubject::GlobalProbesDisconnected => global_probes_disconnected_text(
+            is_failing,
+            server,
+            signals.global_probes_disconnected.as_ref(),
+            message.about.as_deref().unwrap_or_default(),
+            now,
         ),
         ServerAlertSubject::GlobalRunners => {
             global_runners_text(is_failing, server, signals.global_runners.as_ref())
@@ -2153,6 +2693,7 @@ mod tests {
             channels: Vec::new(),
             is_reminder: false,
             since: None,
+            about: None,
         };
         assert_eq!(
             condition(ServerAlertSubject::ClickhouseBackpressure, &signals),
@@ -2233,12 +2774,388 @@ mod tests {
         );
     }
 
+    fn probes(
+        disconnected: &[(u128, &str, i64, u64, u64)],
+        reporting: &[(u128, &str)],
+    ) -> Result<GlobalProbesDisconnected, chrono::ParseError> {
+        let now = at("2026-12-16T12:00:00.000Z")?;
+        Ok(GlobalProbesDisconnected {
+            disconnected: disconnected
+                .iter()
+                .map(
+                    |(id, name, minutes, monitors, unchecked)| DisconnectedGlobalProbe {
+                        id: Uuid::from_u128(*id),
+                        name: name.to_string(),
+                        last_alive: now - Duration::minutes(*minutes),
+                        monitors: *monitors,
+                        unchecked: *unchecked,
+                    },
+                )
+                .collect(),
+            reporting: reporting
+                .iter()
+                .map(
+                    |(id, name)| ou_admin::global_probes_disconnected::ReportingGlobalProbe {
+                        id: Uuid::from_u128(*id),
+                        name: name.to_string(),
+                    },
+                )
+                .collect(),
+        })
+    }
+
+    fn ids(ids: &[u128]) -> Vec<String> {
+        ids.iter()
+            .map(|id| Uuid::from_u128(*id).to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_global_probe_that_stops_is_named_once() -> TestResult {
+        // None reports: the globalProbes subject says more; nothing here.
+        let none = probes(&[(1, "eu", 10, 2, 1)], &[])?;
+        let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
+        signals.global_probes_disconnected = Some(none);
+        assert_eq!(
+            condition(ServerAlertSubject::GlobalProbesDisconnected, &signals),
+            None
+        );
+        // All report: working; one stopped while another reports: failing.
+        let all = probes(&[], &[(1, "eu"), (2, "us")])?;
+        assert_eq!(stopped_notice(&all, false, None).tell, None);
+        let one = probes(&[(1, "eu", 10, 3, 1)], &[(2, "us")])?;
+        signals.global_probes_disconnected = Some(one.clone());
+        assert_eq!(
+            condition(ServerAlertSubject::GlobalProbesDisconnected, &signals),
+            Some(ServerAlertCondition::Failing)
+        );
+        assert_eq!(
+            stopped_notice(&one, false, None),
+            StoppedNotice {
+                tell: Some(ids(&[1])),
+                keep: Vec::new()
+            }
+        );
+        // Named already: nothing new; another stops: only it is told.
+        assert_eq!(
+            stopped_notice(&one, true, Some(&ids(&[1]))),
+            StoppedNotice {
+                tell: None,
+                keep: ids(&[1])
+            }
+        );
+        let two = probes(&[(1, "eu", 70, 3, 1), (3, "ap", 5, 0, 0)], &[(2, "us")])?;
+        assert_eq!(
+            stopped_notice(&two, true, Some(&ids(&[1]))),
+            StoppedNotice {
+                tell: Some(ids(&[3])),
+                keep: ids(&[1])
+            }
+        );
+        // All back: those named that report again; one deleted since is not.
+        let back = probes(&[], &[(1, "eu"), (2, "us")])?;
+        assert_eq!(
+            stopped_notice(&back, true, Some(&ids(&[1, 3]))),
+            StoppedNotice {
+                tell: Some(ids(&[1])),
+                keep: ids(&[1, 3])
+            }
+        );
+        let gone = probes(&[], &[(2, "us")])?;
+        assert_eq!(
+            stopped_notice(&gone, true, Some(&ids(&[3]))),
+            StoppedNotice {
+                tell: None,
+                keep: ids(&[3])
+            }
+        );
+        // Told failing by a release that named none: said again, unnamed.
+        assert_eq!(
+            stopped_notice(&back, true, None),
+            StoppedNotice {
+                tell: Some(Vec::new()),
+                keep: Vec::new()
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_plan_names_each_stopped_probe_once_and_the_ones_back() -> TestResult {
+        let now = at("2026-12-16T12:00:00.000Z")?;
+        let settings = ServerAlertSettings::of(None, None, None, false, None);
+        let signals_of = |facts: GlobalProbesDisconnected| {
+            let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
+            signals.global_probes_disconnected = Some(facts);
+            signals
+        };
+        let subject = ServerAlertSubject::GlobalProbesDisconnected.name();
+        let mut state = SubjectStates::new();
+        state.insert(
+            subject,
+            SubjectState {
+                told: ServerAlertCondition::Working,
+                told_at: None,
+                tried_at: None,
+                about: None,
+                since: None,
+            },
+        );
+        // One stops: told, naming it.
+        let one = signals_of(probes(&[(1, "eu", 10, 3, 1)], &[(2, "us")])?);
+        let first = plan(&one, &state, &settings, now);
+        assert_eq!(first.messages.len(), 1);
+        assert_eq!(first.messages[0].about, Some(ids(&[1])));
+        assert_eq!(
+            text(&first.messages[0], "s", &one, now),
+            (
+                "Global probe eu of s stopped reporting".to_string(),
+                "Global probe eu of s has not reported for 10 minutes. 1 monitor is checked by no other probe, and 2 are checked from fewer probes than set. See OneUptime Health in the Admin Dashboard.".to_string()
+            )
+        );
+        let state = after_sending(&first.state, &first.messages[0], true, now);
+        assert_eq!(
+            state.get(subject).and_then(|told| told.about.clone()),
+            Some(ids(&[1]))
+        );
+
+        // Within the hour, another stops: it waits for the hour.
+        let two = signals_of(probes(
+            &[(1, "eu", 40, 3, 1), (3, "ap", 5, 0, 0)],
+            &[(2, "us")],
+        )?);
+        let soon = now + Duration::minutes(30);
+        assert!(plan(&two, &state, &settings, soon).messages.is_empty());
+        // An hour on: only the new one is named, and both are kept.
+        let later = now + Duration::minutes(61);
+        let second = plan(&two, &state, &settings, later);
+        assert_eq!(second.messages.len(), 1);
+        assert_eq!(second.messages[0].about, Some(ids(&[3])));
+        assert_eq!(
+            text(&second.messages[0], "s", &two, later).1,
+            "Global probe ap of s has not reported for 1 hour. No monitor uses it. See OneUptime Health in the Admin Dashboard."
+        );
+        let state = after_sending(&second.state, &second.messages[0], true, later);
+        assert_eq!(
+            state.get(subject).and_then(|told| told.about.clone()),
+            Some(ids(&[1, 3]))
+        );
+
+        // Both report again: the all-clear names them, on the next look.
+        let back = signals_of(probes(&[], &[(1, "eu"), (2, "us"), (3, "ap")])?);
+        let next = later + Duration::minutes(5);
+        let third = plan(&back, &state, &settings, next);
+        assert_eq!(third.messages.len(), 1);
+        assert_eq!(third.messages[0].condition, ServerAlertCondition::Working);
+        assert_eq!(
+            text(&third.messages[0], "s", &back, next),
+            (
+                "2 global probes of s report again".to_string(),
+                "2 global probes of s report again: eu and ap.".to_string()
+            )
+        );
+        let state = after_sending(&third.state, &third.messages[0], true, next);
+        assert_eq!(
+            state.get(subject).map(|told| told.told),
+            Some(ServerAlertCondition::Working)
+        );
+
+        // One that stopped and was deleted before it was back: over without a word.
+        let mut failing = state.clone();
+        failing.insert(
+            subject,
+            SubjectState {
+                told: ServerAlertCondition::Failing,
+                told_at: Some(iso(next)),
+                tried_at: Some(iso(next)),
+                about: Some(ids(&[9])),
+                since: Some(iso(next)),
+            },
+        );
+        let quiet = plan(
+            &signals_of(probes(&[], &[(2, "us")])?),
+            &failing,
+            &settings,
+            next,
+        );
+        assert!(quiet.messages.is_empty());
+        assert!(quiet.has_state_changed);
+        assert_eq!(
+            quiet.state.get(subject).map(|told| told.told),
+            Some(ServerAlertCondition::Working)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn several_stopped_probes_are_named_two_and_counted() -> TestResult {
+        let now = at("2026-12-16T12:00:00.000Z")?;
+        let facts = probes(
+            &[(1, "eu", 30, 1, 0), (3, " ", 20, 0, 0), (4, "sa", 10, 0, 0)],
+            &[(2, "us")],
+        )?;
+        let id3 = Uuid::from_u128(3).to_string();
+        assert_eq!(
+            global_probes_disconnected_text(true, "s", Some(&facts), &ids(&[1, 3, 4]), now),
+            (
+                "3 global probes of s stopped reporting".to_string(),
+                format!("3 global probes of s stopped reporting: eu, {id3} and 1 more. Their monitors are checked from fewer probes than set. See OneUptime Health in the Admin Dashboard.")
+            )
+        );
+        assert_eq!(
+            global_probes_disconnected_text(true, "s", Some(&facts), &[], now).1,
+            "A global probe of s stopped reporting while another still reports. See OneUptime Health in the Admin Dashboard."
+        );
+        assert_eq!(
+            global_probes_disconnected_text(false, "s", Some(&facts), &ids(&[2]), now),
+            (
+                "Global probe us of s reports again".to_string(),
+                "Global probe us of s reports again.".to_string()
+            )
+        );
+        assert_eq!(
+            global_probes_disconnected_text(false, "s", Some(&facts), &[], now).0,
+            "Global probes of s all report again"
+        );
+        // Not a channel of the server's own: failing at the first look, it is told once.
+        assert_eq!(
+            first_look(
+                ServerAlertSubject::GlobalProbesDisconnected,
+                ServerAlertCondition::Failing
+            )
+            .told,
+            ServerAlertCondition::Working
+        );
+        Ok(())
+    }
+
+    fn behind(
+        id: u128,
+        name: &str,
+        work: &'static str,
+        minutes: i64,
+        by_minutes: Option<i64>,
+    ) -> Result<GlobalProbeBehind, chrono::ParseError> {
+        let now = at("2026-12-16T12:00:00.000Z")?;
+        Ok(GlobalProbeBehind {
+            id: Uuid::from_u128(id),
+            name: name.to_string(),
+            since: now - Duration::minutes(minutes),
+            work,
+            behind_by_ms: by_minutes.map(|minutes| minutes * 60 * 1000),
+        })
+    }
+
+    #[test]
+    fn a_global_probe_behind_is_told_by_what_it_is_behind_on() -> TestResult {
+        use crate::probe_behind::BEHIND_ON_MONITOR_CHECKS as CHECKS;
+        let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
+        signals.global_probes_behind = Some(Vec::new());
+        // No global probe, or none reporting: nothing behind to say.
+        assert_eq!(
+            condition(ServerAlertSubject::GlobalProbesBehind, &signals),
+            None
+        );
+        signals.global_probes = Some(GlobalProbesCount {
+            total: 3,
+            reporting: 0,
+        });
+        assert_eq!(
+            condition(ServerAlertSubject::GlobalProbesBehind, &signals),
+            None
+        );
+        signals.global_probes = Some(GlobalProbesCount {
+            total: 3,
+            reporting: 2,
+        });
+        assert_eq!(
+            condition(ServerAlertSubject::GlobalProbesBehind, &signals),
+            Some(ServerAlertCondition::Working)
+        );
+        let one = vec![
+            behind(1, "eu", CHECKS, 10, Some(5))?,
+            behind(1, "eu", BEHIND_ON_DEVICE_POLLS, 8, None)?,
+        ];
+        signals.global_probes_behind = Some(one.clone());
+        assert_eq!(
+            condition(ServerAlertSubject::GlobalProbesBehind, &signals),
+            Some(ServerAlertCondition::Failing)
+        );
+        assert_eq!(
+            global_probes_behind_text(true, "s", signals.global_probes, &one),
+            (
+                "Global probe eu of s is behind".to_string(),
+                "Global probe eu of s is behind: its monitors and devices are checked less often than set. See OneUptime Health in the Admin Dashboard.".to_string()
+            )
+        );
+        assert_eq!(
+            global_probes_behind_text(true, "s", None, &one[1..]).1,
+            "Global probe eu of s is behind: its network devices are polled less often than set. See OneUptime Health in the Admin Dashboard."
+        );
+        let two = vec![
+            behind(1, "eu", CHECKS, 10, None)?,
+            behind(2, " ", CHECKS, 10, None)?,
+        ];
+        assert_eq!(
+            global_probes_behind_text(true, "s", None, &two),
+            (
+                "2 global probes of s are behind".to_string(),
+                "2 global probes of s are behind: eu, A global probe. What they check is checked less often than set. See OneUptime Health in the Admin Dashboard.".to_string()
+            )
+        );
+        assert_eq!(
+            global_probes_behind_text(false, "s", signals.global_probes, &[]).1,
+            "Global probes of s keep up again: none that reports is behind. 1 of 3 does not report."
+        );
+        assert_eq!(
+            global_probes_behind_text(
+                false,
+                "s",
+                Some(GlobalProbesCount {
+                    total: 2,
+                    reporting: 2
+                }),
+                &[]
+            )
+            .1,
+            "Global probes of s keep up again: none is behind."
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_alarm_says_minutes_on_which_probes_are_behind_and_who_is_told() -> TestResult {
+        use crate::probe_behind::BEHIND_ON_MONITOR_CHECKS as CHECKS;
+        let now = at("2026-12-16T12:00:00.000Z")?;
+        // Behind for less than five minutes: no alarm.
+        assert_eq!(
+            global_probes_behind_alarm(&[behind(1, "eu", CHECKS, 4, None)?], &[], now),
+            None
+        );
+        let entries = vec![
+            behind(1, "eu", CHECKS, 30, Some(660))?,
+            behind(1, "eu", BEHIND_ON_DEVICE_POLLS, 10, None)?,
+        ];
+        assert_eq!(
+            global_probes_behind_alarm(&entries, &[ServerAlertChannel::Push, ServerAlertChannel::MasterAdmins], now),
+            Some("a global probe has been behind for 5 minutes or more: eu on monitor checks since 2026-12-16T11:30:00.000Z, behind by 11 hours; eu on network device polls since 2026-12-16T11:50:00.000Z. Their checks wait more than a minute past their time, so they run less often than set, or not at all. OneUptime Health in the Admin Dashboard lists them, and /metrics/probe-scheduling shows how the App replicas hand out probe work. Master admins are told by push, their own email when nothing else takes it (Outage Notifications).".to_string())
+        );
+        let two = vec![
+            behind(1, "eu", CHECKS, 30, None)?,
+            behind(2, "us", CHECKS, 6, None)?,
+        ];
+        assert!(global_probes_behind_alarm(&two, &[], now).is_some_and(|text| text
+            .starts_with("2 global probes have been behind for 5 minutes or more: eu on monitor checks")
+            && text.ends_with("No master admin is told: no Outage Notifications channel can carry it. Turn one on in the Admin Dashboard, under Settings > Emails.")));
+        Ok(())
+    }
+
     #[test]
     fn the_state_reads_and_writes_as_node_keeps_it() {
         let stored = json!({
             "email": {"told": "failing", "toldAt": "2026-12-01T00:00:00.000Z", "triedAt": "2026-12-01T00:00:00.000Z", "since": "2026-11-30T00:00:00.000Z"},
             "sms": {"told": "nope"},
-            "globalProbesBehind": {"told": "failing", "toldAt": null},
+            "probeWorkRefused": {"told": "failing", "toldAt": null},
             "findings": {},
         });
         let state = read_subject_states(Some(&stored));

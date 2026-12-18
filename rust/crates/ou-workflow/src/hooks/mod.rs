@@ -2,11 +2,15 @@
 //! generic API, as Node's services override them:
 //!
 //! - `WorkflowVariable` (`WorkflowVariableService`): see [`WorkflowVariableHooks`].
+//! - `Workflow`, composed after `ou-model-hooks`' own: who may change, delete and read the
+//!   trigger keys of a workflow that runs with more than the default permissions
+//!   (`holdRunAsToItsHolders`): see [`WorkflowRunAsHooks`].
 //!
 //! [`register_model_hooks`] registers them, with what they need ([`WorkflowHookDeps`]), into
 //! the registry the server hands every `PgService`.
 
 mod notice;
+mod run_as_holders;
 mod schedules;
 mod variable;
 
@@ -17,6 +21,7 @@ use ou_schema_ir::PgTableDescriptor;
 use sqlx::PgPool;
 
 pub use notice::{ClusterKeySource, WorkflowServiceNotice};
+pub use run_as_holders::{WorkflowRunAsHooks, RUN_AS_ONE_WORKFLOW_PROBLEM};
 pub use variable::{WorkflowVariableHooks, OAUTH2_COLUMNS, OAUTH2_EDITABLE_SETTINGS_COLUMNS};
 
 /// What the workflow models' hooks need beside the service a write runs through: the app's
@@ -47,7 +52,9 @@ pub fn register_model_hooks(
     registry.register(
         "WorkflowVariable",
         Arc::new(WorkflowVariableHooks::new(deps.clone())),
-    )
+    )?;
+    // After `ou-model-hooks`' `WorkflowHooks`, which own the table and tidy what a write sends.
+    registry.register_additional("Workflow", Arc::new(WorkflowRunAsHooks::new()))
 }
 
 /// The id a row holds in `column`.

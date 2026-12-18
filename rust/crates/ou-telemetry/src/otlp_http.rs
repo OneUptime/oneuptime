@@ -12,9 +12,9 @@
 
 use crate::auth::{
     authorize_before_body, authorize_budget_after_body, evaluate_validate_endpoint,
-    format_refusal_response, is_protobuf_request, AuthorizedIngest, BudgetSignal,
+    format_refusal_response, is_protobuf_request, AuthorizedIngest, BatchCount, BudgetSignal,
     IngestionBudgetGate, KeyLookup, QueueShedder, RpmRateLimiter, TelemetryIngestSurface,
-    TelemetryIngestionSwitch,
+    TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType, TelemetryIngestionSwitch,
 };
 use crate::batch_meter::BatchMeter;
 use crate::container_stats_percent_unit::stored_unit;
@@ -922,6 +922,8 @@ impl OtlpIngestService {
                 stats.dropped_rows += records;
                 continue;
             };
+            // What a large OpenStack cloud chose to keep: most of its series are not.
+            let mut large_cloud = None;
             if let Some(pool) = self.service_resolver.pg_pool() {
                 if let Some(cluster_id) = resolved
                     .infra_ids
@@ -950,6 +952,16 @@ impl OtlpIngestService {
                         )
                         .await;
                     }
+                }
+                if let Some(cloud_id) = resolved
+                    .infra_ids
+                    .get(&NonServiceResourceKind::OpenStackCloud)
+                {
+                    inventory::openstack::instances::normalize(pool, project_id, cloud_id, &mut rm)
+                        .await;
+                    let choice =
+                        inventory::openstack::large_clouds::read_choice(pool, cloud_id).await;
+                    large_cloud = Some(choice).filter(|choice| choice.is_summary_mode());
                 }
             }
             let rm: &ResourceMetrics = &rm;
@@ -1086,18 +1098,23 @@ impl OtlpIngestService {
                         &metric_name,
                         stored_unit(scope_name, &metric_name, Some(m.unit.as_str())),
                     );
-                    let iot_points = iot_fleet_id
-                        .filter(|_| inventory::iot::is_snapshot_metric(&metric_name))
-                        .and_then(|fleet_id| match &m.data {
-                            OtlpMetricData::Gauge(points)
-                            | OtlpMetricData::Sum {
-                                data_points: points,
-                                ..
-                            } => Some((fleet_id, points)),
-                            _ => None,
-                        });
+                    let number_points = m.data.number_points();
+                    let iot_fleet_id =
+                        iot_fleet_id.filter(|_| inventory::iot::is_snapshot_metric(&metric_name));
                     let rows = metric_to_rows(m, rm.resource.as_ref(), sm.scope.as_ref(), &ctx);
                     for (index, mut raw_row) in rows.into_iter().enumerate() {
+                        // One row is made of each point, in their order.
+                        let point = number_points.get(index);
+                        let is_left_out =
+                            large_cloud
+                                .as_ref()
+                                .zip(point)
+                                .is_some_and(|(cloud, point)| {
+                                    !cloud.keeps(&metric_name, &point.attributes)
+                                });
+                        if is_left_out {
+                            continue;
+                        }
                         if raw_row.name != metric_name {
                             raw_row.name.clone_from(&metric_name);
                         }
@@ -1109,10 +1126,7 @@ impl OtlpIngestService {
                             stats.dropped_rows += 1;
                             continue;
                         };
-                        // One row is made of each point, in their order.
-                        if let Some((fleet_id, point)) = iot_points
-                            .and_then(|(fleet_id, points)| Some((fleet_id, points.get(index)?)))
-                        {
+                        if let Some((fleet_id, point)) = iot_fleet_id.zip(point) {
                             metric_inventory.observe_iot_point(fleet_id, &metric_name, point, now);
                         }
                         db_keys.append_to_metric(&mut row);
@@ -1165,9 +1179,13 @@ impl OtlpIngestService {
             )
             .await;
             if !metric_inventory.is_empty() {
-                let swap_rates = metric_inventory.flush(pool, project_id).await;
-                self.store_swap_rates(project_id, &swap_rates, &swap_rate_rows)
+                let worked_out = metric_inventory.flush(pool, project_id).await;
+                self.store_swap_rates(project_id, &worked_out.swap_rates, &swap_rate_rows)
                     .await;
+                if !worked_out.openstack_summaries.is_empty() {
+                    self.store_openstack_summaries(authorized, worked_out.openstack_summaries)
+                        .await;
+                }
             }
         }
         self.service_resolver
@@ -1179,6 +1197,36 @@ impl OtlpIngestService {
                 .await;
         }
         Ok(stats)
+    }
+
+    /// `writeOpenStackSummarySeries`: how many instances the large clouds hold, stored as if
+    /// each cloud's collector had sent it. Never fails: a failure is logged, and the next
+    /// count is stored.
+    fn store_openstack_summaries<'a>(
+        &'a self,
+        authorized: &'a AuthorizedIngest,
+        resource_metrics: Vec<ResourceMetrics>,
+    ) -> futures::future::BoxFuture<'a, ()> {
+        // Of the project, and not of the key that happened to bring the batch: a key may be
+        // held to one service. The counts are the server's own, so no budget counted them.
+        let of_the_project = AuthorizedIngest {
+            policy: TelemetryIngestionKeyPolicy {
+                key_type: TelemetryIngestionKeyType::Server,
+                pinned_service_name: None,
+                ..authorized.policy.clone()
+            },
+            resolved_client_origin: None,
+            counted: BatchCount::default(),
+        };
+        Box::pin(async move {
+            let request = OtlpMetricsRequest { resource_metrics };
+            if let Err(err) = self
+                .ingest_typed_metrics(&of_the_project, &request, None)
+                .await
+            {
+                tracing::warn!("The counts of a large OpenStack cloud were not written: {err}");
+            }
+        })
     }
 
     /// `writeVMwareSwapRateMetrics`: the swap rates worked out between two reports of a

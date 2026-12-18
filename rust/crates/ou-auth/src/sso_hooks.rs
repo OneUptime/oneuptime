@@ -1565,6 +1565,8 @@ pub fn register_sso_model_hooks(registry: &mut PgHookRegistry) -> Result<(), Hoo
         STATUS_PAGE_OIDC_TABLE,
         Arc::new(StatusPageSsoDefaultsHooks { is_oidc: true }),
     )?;
+    // When a provider is turned off, its dashboard and form defaults, and its teams.
+    crate::sso_provider_writes::register_sso_provider_write_hooks(registry)?;
     Ok(())
 }
 
