@@ -1578,8 +1578,10 @@ testServer:
 
 The app, worker, critical worker, ingest, telemetry writer, migrate Job,
 home, nginx's certificate sidecar, probes and global Runner run Rust, which
-has no heap to size: the memory limit caps what each uses, and neither
-`NODE_OPTIONS` nor `<service>.nodeMaxHeapMb` changes it.
+has no heap to size: the memory limit caps what each uses, and
+`NODE_OPTIONS` does not change it. The chart no longer has the
+`<service>.nodeMaxHeapMb` values that sized their Node.js heaps: one your
+values still set does nothing, and the install notes name it.
 
 ### Example: libuv's threadpool
 
