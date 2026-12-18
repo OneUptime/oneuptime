@@ -13,6 +13,33 @@ use std::sync::Arc;
 
 pub type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+/// The stack the tests whose creates nest run on: an incident's create runs its alerts' links,
+/// its monitors' status changes and their hooks inside its own, so an unoptimized build's frames
+/// outgrow a test thread's 2 MiB (#15108). A release build's are a fraction of theirs.
+const DEEP_HOOKS_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+/// Runs `test` to its end on a runtime of its own, on a thread of [`DEEP_HOOKS_STACK_BYTES`].
+pub fn on_a_deep_stack<F>(test: fn() -> F) -> TestResult
+where
+    F: std::future::Future<Output = TestResult> + 'static,
+{
+    let joined = std::thread::Builder::new()
+        .stack_size(DEEP_HOOKS_STACK_BYTES)
+        .spawn(move || -> Result<(), String> {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|err| err.to_string())?
+                .block_on(test())
+                .map_err(|err| err.to_string())
+        })?
+        .join();
+    match joined {
+        Ok(result) => result.map_err(Into::into),
+        Err(_) => Err("the test's thread panicked".into()),
+    }
+}
+
 pub const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
 /// A member of the project, its owner.
 pub const USER_A: &str = "44444444-4444-4444-8444-444444444444";

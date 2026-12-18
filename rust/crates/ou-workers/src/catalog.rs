@@ -551,7 +551,9 @@ impl DomainJobExecutor for NoRustExecutor {
 /// or fails the runs their queue or worker lost, `ou_telemetry_jobs` meters telemetry usage and
 /// publishes it as metrics, erases the session recordings people ask to have erased, publishes
 /// the session replay budgets and works out the values of the measurements projects define, and
-/// `ou_monitor` judges Probe Status monitors and keeps how far behind each probe is. The
+/// `ou_monitor` judges the monitors checked on a schedule rather than by a result (telemetry,
+/// Probe Status, and silent Server, Incoming Request and Incoming Email ones), and keeps how far
+/// behind each probe is. The
 /// domain's executor here refuses them, and a registry without the domain crate's executors
 /// neither schedules nor takes them.
 pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
@@ -597,6 +599,8 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "FormCerts:RenewCerts",
     "FormCerts:VerifyCnameWhoseCnameisNotVerified",
     "IncidentOwner:SendUnresolvedReminderNotification",
+    "IncomingEmailMonitor:CheckOnlineStatus",
+    "IncomingRequestMonitor:CheckHeartbeat",
     "LlmObservability:PullConnection",
     "LlmObservability:PullDueConnections",
     "Measurement:Backfill",
@@ -623,6 +627,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "SecurityEvents:RunSecurityEventConnection",
     "SecurityPlaybooks:RecoverRuns",
     "SecurityPlaybooks:RunPlaybook",
+    "ServerMonitor:CheckOnlineStatus",
     "Slo:EvaluateSlos",
     "StatusPageCerts:CheckOrderStatus",
     "StatusPageCerts:CheckSslProvisioningStatus",
@@ -630,6 +635,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "StatusPageCerts:RenewCerts",
     "StatusPageCerts:VerifyCnameWhoseCnameisNotVerified",
     "TelemetryIngestionBudget:PublishTelemetryIngestionBudgetMetrics",
+    "TelemetryMonitor:MonitorTelemetryMonitor",
     "TelemetryUsage:MeterTelemetryUsage",
     "TelemetryUsage:PublishTelemetryUsageMetrics",
     "VideoCall:DeleteTranscriptsOfRemovedSignIns",

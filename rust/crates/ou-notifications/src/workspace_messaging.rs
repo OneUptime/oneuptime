@@ -27,7 +27,7 @@ use ou_http_kit::SsrfPolicy;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::{user_text, FEED_NOBODY_NAMED};
 use parking_lot::Mutex;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -989,14 +989,4 @@ fn member_name(name: Option<&str>, email: Option<&str>) -> String {
     } else {
         local.to_owned()
     }
-}
-
-/// Records Microsoft Teams / Slack app health in `GlobalConfig` using Node's exact
-/// `WorkspaceAppHealthStatus` JSON shape (`#14450` Finding 8).
-pub fn build_workspace_app_health_status(ok: bool, error: Option<&str>) -> Value {
-    json!({
-        "status": if ok { "ok" } else { "error" },
-        "checkedAt": Utc::now().to_rfc3339(),
-        "error": error
-    })
 }
