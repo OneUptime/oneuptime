@@ -283,7 +283,7 @@ pub async fn cleanup_stale_message_queues(
     Ok(res.rows_affected())
 }
 
-/// `OpenStack:RefreshUsage`, `OpenStack:SendProjectNotices`; `OpenStack:RefreshCapacity` is
+/// `OpenStack:SendProjectNotices`; `OpenStack:RefreshCapacity` and `OpenStack:RefreshUsage` are
 /// refused here, being a domain crate's.
 pub async fn run_openstack_job(
     deps: &ExecutorDeps,
@@ -295,32 +295,14 @@ pub async fn run_openstack_job(
     }
     let now = Utc::now();
     match job_name {
-        // Worked out by `ou_domain_core::infra_jobs::openstack_capacity`, which the server
-        // registers over this one (`RUN_BY_A_DOMAIN_CRATE`).
+        // Worked out by `ou_domain_core::infra_jobs::openstack_capacity` and `openstack_usage`,
+        // which the server registers over this one (`RUN_BY_A_DOMAIN_CRATE`).
         "OpenStack:RefreshCapacity" => Err(HandlerError::Failed(
             "OpenStack:RefreshCapacity is run by ou_domain_core's capacity refresh, which this process did not register.".to_string(),
         )),
-        "OpenStack:RefreshUsage" => {
-            let res = sqlx::query(
-                r#"UPDATE "OpenStackCloud"
-                   SET "usageReadAt" = $1, "updatedAt" = $1
-                   WHERE "_id" IN (
-                       SELECT "_id" FROM "OpenStackCloud"
-                       WHERE "deletedAt" IS NULL
-                         AND COALESCE("isArchived", FALSE) = FALSE
-                         AND ("usageReadAt" IS NULL OR "usageReadAt" < $2)
-                       ORDER BY "_id" ASC
-                       LIMIT $3
-                   )"#,
-            )
-            .bind(now)
-            .bind(now - ChronoDuration::minutes(15))
-            .bind(BATCH_LIMIT)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            Ok(res.rows_affected())
-        }
+        "OpenStack:RefreshUsage" => Err(HandlerError::Failed(
+            "OpenStack:RefreshUsage is run by ou_domain_core's usage refresh, which this process did not register.".to_string(),
+        )),
         _ => {
             // OpenStack:SendProjectNotices
             let notices: Vec<(Uuid, Uuid, Option<String>)> = sqlx::query_as(

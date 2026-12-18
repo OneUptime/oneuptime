@@ -456,6 +456,7 @@ pub(crate) async fn handle_get_doctor(
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     let is_live_asked = query.get("live").map(String::as_str) == Some("true");
+    let opened_at = query.get("openedAt").cloned();
     let live_state = state.clone();
     let answer = answer_for_reader(
         state.cache_backend().cloned(),
@@ -468,6 +469,24 @@ pub(crate) async fn handle_get_doctor(
         },
     )
     .await;
+    // Where the Admin Dashboard that asks was opened, against HOST and
+    // HTTP_PROTOCOL (#12777): the kept answer was checked for no one browser.
+    let settings = state.health_settings();
+    let protocol = if settings.tls_certificates.is_https {
+        "https"
+    } else {
+        "http"
+    };
+    let mismatch = opened_at.as_deref().and_then(|opened_at| {
+        crate::opened_address::address_mismatch(opened_at, &state.ingress.host, protocol)
+    });
+    let answer = match mismatch {
+        Some(mismatch) => crate::opened_address::with_address_mismatch(
+            answer,
+            &crate::opened_address::address_mismatch_finding(&mismatch, settings.install_kind),
+        ),
+        None => answer,
+    };
     json_no_store_value(&answer)
 }
 
