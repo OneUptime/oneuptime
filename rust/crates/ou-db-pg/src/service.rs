@@ -9633,7 +9633,7 @@ fn fill_id_columns_from_relations(
     for (relation, id_column, column, sent) in named {
         let server_owned = match request {
             DatabaseRequestType::Create => is_server_owned_on_create(column),
-            _ => is_server_owned_on_update(column),
+            _ => is_server_owned_on_update(table, column),
         };
         if server_owned && !writes_server_owned {
             if request == DatabaseRequestType::Create {

@@ -16,6 +16,7 @@
 //!   `ScheduledMaintenanceFeed` items via `register_additional`).
 
 use super::records::add_owners;
+use super::state_on_update::SCHEDULED_MAINTENANCE_STATE;
 use super::{
     columns, find_rows, id_of, is_set, lifecycle, moved_together, object, project_of, refuse,
     IncidentsHookDeps,
@@ -53,6 +54,7 @@ use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
 use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use ou_model_hooks::state_changes::{in_background, StateChange};
 use ou_model_hooks::{card_facts, record_follow_up};
+use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
 use ou_workers::consumers::record_created_follow_up::{
     EPISODE_MEMBERS_ADDED_POST_JOB, RECORD_STATE_CHANGE_FOLLOW_UP_JOB,
 };
@@ -125,7 +127,7 @@ async fn enqueue_follow_up_job(pool: &PgPool, job_name: &str, data: Value, idemp
         "jobName": job_name,
         "data": data,
     });
-    if let Err(err) = sqlx::query(
+    let queued = sqlx::query(
         r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at")
            VALUES ($1, $2, 'queued', $3, NOW())
            ON CONFLICT DO NOTHING"#,
@@ -134,8 +136,12 @@ async fn enqueue_follow_up_job(pool: &PgPool, job_name: &str, data: Value, idemp
     .bind(payload)
     .bind(idempotency_key)
     .execute(pool)
-    .await
-    {
+    .await;
+    count_enqueue(
+        QueueName::RecordCreatedFollowUp.as_str(),
+        Enqueued::of_insert(&queued.as_ref().map(|done| done.rows_affected())),
+    );
+    if let Err(err) = queued {
         // Unit test DBs built solely from `baseline/schema.sql` may not have `ou_jobs`;
         // log loudly so production issues are always visible without aborting the record write.
         warn!(
@@ -1311,6 +1317,11 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        // A state the update writes moves the event: held to its timeline's rule before
+        // anything is written.
+        SCHEDULED_MAINTENANCE_STATE
+            .check_move(ctx, &mut update_by)
+            .await?;
         lifecycle::resolve_maintenance_subscriber_reminder_on_update(ctx, &mut update_by).await?;
 
         let watches = update_by.data.contains_key("title")
@@ -1343,6 +1354,10 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
         if updated_ids.is_empty() {
             return Ok(());
         }
+        // A state the update wrote is a change of the event's state, recorded on its timeline.
+        SCHEDULED_MAINTENANCE_STATE
+            .record_move(ctx, &on_update.update_by, updated_ids)
+            .await?;
         let Some(snapshot) = on_update.carry_forward.take::<UpdatedMaintenanceSnapshot>() else {
             return Ok(());
         };

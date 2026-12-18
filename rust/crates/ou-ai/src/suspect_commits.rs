@@ -17,8 +17,8 @@
 //! 4. Every commit subject, author and pull request title is cleaned of secrets and of anything
 //!    that could steer a prompt before a report or a prompt sees it ([`sanitize_commit_text`]).
 //!
-//! The commits are read through [`CommitReader`] (Node's `CodeHostCommitReader`); the readers of
-//! each host are not ported yet, so nothing attributes a commit yet (#14464).
+//! The commits are read through [`CommitReader`] (Node's `CodeHostCommitReader`): GitHub's,
+//! GitLab's, Forgejo's and Gitea's readers are in [`crate::code_host_commits`].
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -60,9 +60,6 @@ const MAX_PR_TITLE_LENGTH: usize = 140;
 const MAX_STACK_TRACE_LINES: usize = 200;
 const MAX_STACK_TRACE_LINE_LENGTH: usize = 2_000;
 const MAX_MULTI_FRAME_BONUSES: usize = 4;
-/// The most digits of a pull request's number read from a commit message
-/// (`MAX_REFERENCE_DIGITS`).
-const MAX_REFERENCE_DIGITS: usize = 9;
 /// What a secret is replaced with (`REDACTED`).
 const REDACTED: &str = "[REDACTED]";
 
@@ -368,27 +365,7 @@ pub fn short_commit_sha(sha: &str) -> String {
 }
 
 /// The `(#123)` numbers a commit message names, each once (`readParenthesizedNumbers`).
-pub fn read_parenthesized_numbers(message: &str) -> Vec<u64> {
-    let mut numbers: Vec<u64> = Vec::new();
-    for (start, _) in message.match_indices("(#") {
-        let digits: String = message
-            .get(start + 2..)
-            .unwrap_or_default()
-            .chars()
-            .take_while(char::is_ascii_digit)
-            .take(MAX_REFERENCE_DIGITS)
-            .collect();
-        let closes = message
-            .get(start + 2 + digits.len()..)
-            .is_some_and(|rest| rest.starts_with(')'));
-        if let (true, Ok(number)) = (closes, digits.parse::<u64>()) {
-            if number > 0 && !numbers.contains(&number) {
-                numbers.push(number);
-            }
-        }
-    }
-    numbers
-}
+pub use ou_code_host::hosts::types::read_parenthesized_numbers;
 
 /// A zero-width or BiDi control character that could spoof text (`INVISIBLE_FORMAT_CHARS_RE`).
 fn is_invisible_format_character(character: char) -> bool {

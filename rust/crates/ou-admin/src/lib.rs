@@ -75,6 +75,7 @@ mod read_replica;
 pub mod receiving_history;
 pub mod runtime_config;
 pub mod scheduled_jobs;
+pub mod server_setup_backups;
 pub mod shared_visitor_addresses;
 pub mod status_health;
 pub mod text;
