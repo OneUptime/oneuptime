@@ -2,9 +2,11 @@
 //! and columns they read, the moments and callers they weigh as Node does, and the jobs they
 //! queue on the worker queue.
 
+use crate::security_protected_addresses::ProtectedAddresses;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use ou_cache::CacheBackend;
 use ou_db_pg::{DbError, HeldPermissions, InteractionProps, PgRow, UserType};
+use ou_http_kit::ssrf::SsrfPolicy;
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_model_hooks::DashboardUrl;
 use ou_schema_ir::PgTableDescriptor;
@@ -27,17 +29,35 @@ pub struct SecurityDataHookDeps {
     pub cache: Option<Arc<dyn CacheBackend>>,
     /// Where the dashboard is, for the links a feed item writes.
     pub dashboard_url: DashboardUrl,
+    /// What a project protects, which no block may touch; `None` without PostgreSQL, when a
+    /// block of an address is refused as one whose protection could not be read.
+    pub protected_addresses: Option<Arc<ProtectedAddresses>>,
 }
 
 impl SecurityDataHookDeps {
     /// The hooks' reach: `postgres` and `cache`, with the dashboard where Node's is when nothing
-    /// is set.
+    /// is set, and what a project protects read from `postgres` with no OneUptime Cloud probe
+    /// addresses.
     pub fn new(postgres: Option<PgPool>, cache: Option<Arc<dyn CacheBackend>>) -> Self {
         Self {
+            protected_addresses: postgres.clone().map(|pool| {
+                Arc::new(ProtectedAddresses::new(
+                    pool,
+                    String::new(),
+                    SsrfPolicy::default(),
+                ))
+            }),
             postgres,
             cache,
             dashboard_url: DashboardUrl::default(),
         }
+    }
+
+    /// The same, reading what a project protects with `protected_addresses`: the server's.
+    #[must_use]
+    pub fn with_protected_addresses(mut self, protected_addresses: Arc<ProtectedAddresses>) -> Self {
+        self.protected_addresses = Some(protected_addresses);
+        self
     }
 
     /// The same, with the dashboard at `dashboard_url`.

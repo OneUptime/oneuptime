@@ -7,6 +7,7 @@
 //! read and write, so either release reads what the other wrote.
 
 use crate::node_rows::{ContentRead, NodeRow};
+use crate::security_protected_addresses::ProtectedAddresses;
 use crate::state::{
     ActiveFormPrivateUserSession, AttachmentHolder, AttachmentOwner, CalendarFeedKind,
     CalendarFeedRecord, CalendarShiftEvent, DashboardRecord, DataSourceRecord, FormFollowUpDetail,
@@ -29,10 +30,12 @@ use chrono::{DateTime, Utc};
 use ou_base_api::SubscriptionPlan;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::PlanType;
+use ou_http_kit::ssrf::SsrfPolicy;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// Who Node records as having written a row no user wrote.
@@ -51,6 +54,8 @@ pub struct PgPlatformStore {
     ch_client: Option<ClickHouseClient>,
     is_billing_enabled: bool,
     subscription_plans: Vec<SubscriptionPlan>,
+    /// What a project protects, which its blocklist feeds hold their entries to.
+    protected_addresses: Arc<ProtectedAddresses>,
 }
 
 impl PgPlatformStore {
@@ -62,6 +67,11 @@ impl PgPlatformStore {
             .as_ref()
             .and_then(|cfg| ClickHouseClient::new(cfg.clone()).ok());
         Self {
+            protected_addresses: Arc::new(ProtectedAddresses::new(
+                pool.clone(),
+                String::new(),
+                SsrfPolicy::default(),
+            )),
             pool,
             encryption_secret: config.encryption_secret.clone(),
             previous_encryption_secret: config.previous_encryption_secret.clone(),
@@ -69,6 +79,19 @@ impl PgPlatformStore {
             is_billing_enabled: config.is_billing_enabled,
             subscription_plans: config.subscription_plans.clone(),
         }
+    }
+
+    /// The same, holding feeds to what `protected_addresses` reads: the server's, which knows
+    /// OneUptime Cloud's probe addresses and how it may reach an edge's published ranges.
+    #[must_use]
+    pub fn with_protected_addresses(mut self, protected_addresses: Arc<ProtectedAddresses>) -> Self {
+        self.protected_addresses = protected_addresses;
+        self
+    }
+
+    /// What a project protects.
+    pub(crate) fn protected_addresses(&self) -> &ProtectedAddresses {
+        &self.protected_addresses
     }
 
     /// Evaluates whether a project row satisfies `required` when billing is enabled.

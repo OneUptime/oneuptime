@@ -1,8 +1,18 @@
 //! PostgreSQL-backed [`BlockTargets`] replacing [`UnreadBlockTargets`] so creating
-//! a `SecurityBlock` checks the project's actual protected entities and configured
-//! blocklist destinations instead of unconditionally refusing every address (`#14476`).
+//! a `SecurityBlock` checks what the project protects and its configured blocklist destinations
+//! instead of unconditionally refusing every address (`#14476`).
+//!
+//! An address or a range is held to everything the project protects
+//! ([`crate::security_protected_addresses`]: its Protected Entities list, and its hosts, nodes,
+//! cloud resources, load balancers, probes, network devices and endpoints, Address Names, edge,
+//! Trusted Proxies, the ranges not on the internet, OneUptime Cloud's probes and Google Cloud's
+//! front ends), refused with what protects it as the caller may be told it, and refused as one
+//! that could not be checked while any of those cannot be read. A domain, a URL or a file is held
+//! to the Protected Entities list alone: what OneUptime protects of those by itself
+//! (`SecurityProtectedIndicators`) is not read here yet, as the hooks register says.
 
 use super::common::{object, select, text_of, SecurityDataHookDeps};
+use crate::security_protected_addresses::describe_protection;
 use super::network_address_block::{self, contains_block, parse as parse_address_block};
 use super::security_block::{BlockDestination, BlockTargets, DestinationsFound, ProtectionCheck};
 use super::security_block_rules::{Action, IndicatorType, IndicatorValue};
@@ -57,10 +67,10 @@ impl BlockDestination for PgBlockDestination {
 
 /// Real PostgreSQL implementation of [`BlockTargets`].
 ///
-/// Fails closed (`ProtectionCheck::Unread`) ONLY when PostgreSQL cannot be queried;
-/// otherwise inspects `"SecurityProtectedEntity"` (handling exact matches, IPv4/IPv6
-/// CIDR containment, and wildcard host/domain patterns) and enumerates live blocklist
-/// feeds, Cloud WAFs, and blocking-enabled connections.
+/// Fails closed (`ProtectionCheck::Unread`) when what would protect a value cannot all be read;
+/// otherwise holds an address or a range to everything the project protects, a domain, a URL or
+/// a file to `"SecurityProtectedEntity"` (exact matches and wildcard host/domain patterns), and
+/// enumerates live blocklist feeds, Cloud WAFs, and blocking-enabled connections.
 #[derive(Debug, Clone)]
 pub struct PgBlockTargets {
     deps: SecurityDataHookDeps,
@@ -191,8 +201,30 @@ impl BlockTargets for PgBlockTargets {
         ctx: HookContext<'_>,
         project_id: &str,
         value: &IndicatorValue,
-        _props: &InteractionProps,
+        props: &InteractionProps,
     ) -> ProtectionCheck {
+        // An address or a range: everything the project protects, its own list and what
+        // OneUptime protects of it by itself (`SecurityProtectedAddresses.findProtection`).
+        if let Some(block) = value.block.as_ref() {
+            let (Some(addresses), Ok(project)) = (
+                self.deps.protected_addresses.as_ref(),
+                Uuid::parse_str(project_id.trim()),
+            ) else {
+                return ProtectionCheck::Unread;
+            };
+            let check = addresses.find_protection(project, block).await;
+            if let Some(protection) = check.protection {
+                return ProtectionCheck::Protected {
+                    message: describe_protection(&value.value, &protection.as_seen_by(props)),
+                };
+            }
+            return if check.unread_sources.is_empty() {
+                ProtectionCheck::Clear
+            } else {
+                ProtectionCheck::Unread
+            };
+        }
+
         let Some(protected_table) = ou_db_pg::metadata::find_table("SecurityProtectedEntity")
         else {
             return ProtectionCheck::Unread;

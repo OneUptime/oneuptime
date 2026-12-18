@@ -9,7 +9,7 @@
 use crate::dashboards_integrations::dashboard_pg_service;
 use crate::security_connections;
 use crate::security_data_hooks::network_address_block::{
-    self, contains_block, parse as parse_address_block, AddressFamily,
+    self, contains_block, parse as parse_address_block, AddressFamily, NetworkAddressBlock,
 };
 use crate::security_data_hooks::security_blocklist_jobs::SECURITY_BLOCKLIST_RECONCILE_JOB;
 use crate::security_data_hooks::security_case::RUN_PLAYBOOK_JOB_NAME;
@@ -194,17 +194,22 @@ pub fn blocklist_source_ip_allows(entries: &[String], client_ip: Option<&str>) -
         .any(|allowed| contains_block(allowed, &client_block))
 }
 
-fn entry_is_protected(entry: &BlocklistFeedEntry, protected: &HashSet<String>) -> bool {
-    if protected.contains(&entry.address) {
-        return true;
-    }
+/// What a feed holds its entries to, read once for every entry it serves.
+fn protected_blocks(protected: &HashSet<String>) -> Vec<NetworkAddressBlock> {
+    protected
+        .iter()
+        .filter_map(|value| parse_address_block(value))
+        .collect()
+}
+
+/// Whether an entry touches a protected address or range: a range that holds one, or an address
+/// one holds (`filterProtectedSecurityBlocklistFeedEntries`).
+fn entry_is_protected(entry: &BlocklistFeedEntry, protected: &[NetworkAddressBlock]) -> bool {
     let Some(entry_block) = parse_address_block(&entry.address) else {
         return false;
     };
-    protected.iter().any(|prot| {
-        parse_address_block(prot).is_some_and(|pblock| {
-            contains_block(&pblock, &entry_block) || contains_block(&entry_block, &pblock)
-        })
+    protected.iter().any(|block| {
+        contains_block(block, &entry_block) || contains_block(&entry_block, block)
     })
 }
 
@@ -274,10 +279,11 @@ pub fn render_blocklist_feed_for_family(
     with_comments: bool,
     family: Option<&str>,
 ) -> String {
+    let protected = protected_blocks(protected);
     let active: Vec<&BlocklistFeedEntry> = entries
         .iter()
         .filter(|e| {
-            e.active && !entry_is_protected(e, protected) && entry_matches_family(e, family)
+            e.active && !entry_is_protected(e, &protected) && entry_matches_family(e, family)
         })
         .collect();
 
@@ -3373,12 +3379,13 @@ async fn handle_blocklist_feed_fetch(
                 .get(header::USER_AGENT)
                 .and_then(|v| v.to_str().ok())
                 .map(|s| s.chars().take(500).collect::<String>());
+            let protected = protected_blocks(&feed.protected_addresses);
             let served_entries: Vec<&str> = feed
                 .entries
                 .iter()
                 .filter(|e| {
                     e.active
-                        && !entry_is_protected(e, &feed.protected_addresses)
+                        && !entry_is_protected(e, &protected)
                         && entry_matches_family(e, feed_family.as_deref())
                 })
                 .map(|e| e.address.as_str())

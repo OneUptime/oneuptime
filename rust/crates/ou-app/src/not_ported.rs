@@ -525,6 +525,13 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
+        table: "SecurityBlock",
+        when: &[When::Create],
+        gap: Gap::Partial,
+        issue: 14511,
+        missing: "Refused a block of a domain, URL or file OneUptime protects by itself - its own host, an endpoint product's service, a host a monitor checks, a status page's domain, a verified domain, a cloud DNS name or zone, the empty file's hash; only the Protected Entities list holds those.",
+    },
+    NotPortedHook {
         table: "SecurityCasePullRequest",
         when: &[When::Create, When::Delete],
         gap: Gap::NotRun,

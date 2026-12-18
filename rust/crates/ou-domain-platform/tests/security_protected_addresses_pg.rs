@@ -1,0 +1,322 @@
+//! Everything a project protects, which no block may touch (Node's `SecurityProtectedAddresses`
+//! and `SecurityBlocklistFeedProtection`): on the test PostgreSQL, through the `SecurityBlock`
+//! hooks and the blocklist feed's store. The project's own list, its hosts, probes, Address Names
+//! and Trusted Proxies, the ranges not on the internet, OneUptime Cloud's probes and Google
+//! Cloud's front ends each protect an address; a source that cannot be read refuses the block,
+//! and the feed serves nothing new, rather than risk cutting the project's own site off.
+
+use ou_db_pg::{
+    DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
+    SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+};
+use ou_domain_platform::pg_store::PgPlatformStore;
+use ou_domain_platform::security_data::{render_blocklist_feed_for_family, BlocklistFeedFormat};
+use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
+use ou_domain_platform::security_protected_addresses::ProtectedAddresses;
+use ou_domain_platform::state::{
+    BlocklistFeedEntry, PlatformConfig, PlatformStore, SecurityBlocklistFeedRecord,
+};
+use ou_http_kit::ssrf::SsrfPolicy;
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use std::collections::HashSet;
+use std::sync::Arc;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const PROJECT: &str = "21111111-1111-4111-8111-111111111111";
+const ADA: &str = "24444444-4444-4444-8444-444444444444";
+/// OneUptime Cloud's probes, as `IP_WHITELIST` lists them.
+const IP_WHITELIST: &str = "198.51.100.250, 198.51.100.240/29";
+
+/// A project whose host web-3 holds 203.0.113.7, whose probe checks from 198.51.100.77, which
+/// named 192.0.2.0/25 "Office" and trusts 198.51.100.200 as its proxy, and which listed
+/// 203.0.113.64/26 as protected.
+async fn project(pool: &PgPool) -> TestResult {
+    let project = Uuid::parse_str(PROJECT)?;
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "securityTrustedProxies")
+           VALUES ($1, 1, 'Acme', 'acme', '198.51.100.200')"#,
+    )
+    .bind(project)
+    .execute(pool)
+    .await?;
+    sqlx::query(r#"INSERT INTO "User" ("_id", "version", "email", "slug") VALUES ($1::uuid, 1, 'ada@example.com', 'ada')"#)
+        .bind(ADA)
+        .execute(pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "Host" ("_id", "version", "projectId", "name", "slug", "hostIdentifier",
+               "hostIpAddresses")
+           VALUES ($1, 1, $2, 'web-3', 'web-3', 'host-web-3', '203.0.113.7, 10.0.0.5')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "version", "projectId", "key", "name", "slug",
+               "probeVersion", "egressIpAddress")
+           VALUES ($1, 1, $2, 'probe-key', 'Edge probe', 'edge-probe', '1.0.0', '198.51.100.77')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "NetworkAddressName" ("_id", "version", "projectId", "name", "address")
+           VALUES ($1, 1, $2, 'Office', '192.0.2.0/25')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "SecurityProtectedEntity" ("_id", "version", "projectId", "entityType",
+               "value", "description")
+           VALUES ($1, 1, $2, 'IP Address', '203.0.113.64/26', 'Payment partners')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+fn service(pool: &PgPool) -> Result<PgService, Box<dyn std::error::Error>> {
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(
+        &mut hooks,
+        &SecurityDataHookDeps::new(Some(pool.clone()), None).with_protected_addresses(Arc::new(
+            ProtectedAddresses::new(pool.clone(), IP_WHITELIST, SsrfPolicy::default()),
+        )),
+    )?;
+    Ok(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ))
+}
+
+/// Ada, a Security Member of the project, who may block but may not read its hosts.
+fn ada() -> InteractionProps {
+    let mut props = InteractionProps::for_user(ADA, Some(PROJECT));
+    props.current_plan = Some(PlanType::Enterprise);
+    props.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: vec![PROJECT.to_string()],
+        global_permissions: Vec::new(),
+    });
+    props.user_tenant_access_permission.insert(
+        PROJECT.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("SecurityMember")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    props
+}
+
+/// OneUptime itself, writing in the project: a playbook, a policy.
+fn oneuptime() -> InteractionProps {
+    InteractionProps {
+        tenant_id: Some(PROJECT.to_string()),
+        ..InteractionProps::root()
+    }
+}
+
+/// What blocking `value` as `props` is answered with: the block's value, or the refusal.
+async fn block(service: &PgService, value: &str, props: &InteractionProps) -> String {
+    let table = match ou_db_pg::metadata::find_table("SecurityBlock") {
+        Some(table) => table,
+        None => return "no SecurityBlock table".to_string(),
+    };
+    let mut data: Map<String, Value> = Map::new();
+    data.insert("projectId".to_string(), json!(PROJECT));
+    data.insert("value".to_string(), json!(value));
+    match service.create(table, data, props, Vec::new()).await {
+        Ok(created) => format!(
+            "blocked {}",
+            created
+                .record
+                .get("value")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        ),
+        Err(DbError::BadData(message)) => message,
+        Err(other) => format!("failed: {other}"),
+    }
+}
+
+#[tokio::test]
+async fn a_block_of_an_address_the_project_holds_is_refused_saying_what_holds_it() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    project(&pool).await?;
+    let service = service(&pool)?;
+
+    for (value, as_oneuptime, as_ada) in [
+        (
+            "203.0.113.0/24",
+            "203.0.113.0/24 holds 203.0.113.7. 203.0.113.7 is the address of host web-3.",
+            // Ada may not read the project's hosts: she is told only that it is its own.
+            "203.0.113.0/24 holds 203.0.113.7. 203.0.113.7 is one of your project's own addresses.",
+        ),
+        (
+            "198.51.100.77",
+            "198.51.100.77 is the address your probe Edge probe checks from.",
+            "198.51.100.77 is one of your project's own addresses.",
+        ),
+        (
+            "203.0.113.70",
+            "203.0.113.70 is inside 203.0.113.64/26. 203.0.113.64/26 is on your Protected Entities list.",
+            "203.0.113.70 is inside 203.0.113.64/26. 203.0.113.64/26 is on your Protected Entities list.",
+        ),
+        (
+            "192.0.2.10",
+            "192.0.2.10 is inside 192.0.2.0/25. 192.0.2.0/25 is named Office in your Address Names.",
+            "192.0.2.10 is inside 192.0.2.0/25. 192.0.2.0/25 is one of your project's own addresses.",
+        ),
+        (
+            "198.51.100.200",
+            "198.51.100.200 is on your Trusted Proxies: OneUptime trusts it as one of your own proxies, and blocking it would cut off everyone it forwards.",
+            "198.51.100.200 is on your Trusted Proxies: OneUptime trusts it as one of your own proxies, and blocking it would cut off everyone it forwards.",
+        ),
+        (
+            "198.51.100.243",
+            "198.51.100.243 is inside 198.51.100.240/29. 198.51.100.240/29 is one of OneUptime Cloud's probe addresses.",
+            "198.51.100.243 is inside 198.51.100.240/29. 198.51.100.240/29 is one of OneUptime Cloud's probe addresses.",
+        ),
+        (
+            "35.191.20.4",
+            "35.191.20.4 is inside 35.191.0.0/16. 35.191.0.0/16 is where Google Cloud's front ends and health checks connect from, and nobody else does: blocking it would cut off the visitors of a Google Cloud load balancer in front of your app and fail its health checks.",
+            "35.191.20.4 is inside 35.191.0.0/16. 35.191.0.0/16 is where Google Cloud's front ends and health checks connect from, and nobody else does: blocking it would cut off the visitors of a Google Cloud load balancer in front of your app and fail its health checks.",
+        ),
+    ] {
+        assert_eq!(block(&service, value, &oneuptime()).await, as_oneuptime, "{value}");
+        assert_eq!(block(&service, value, &ada()).await, as_ada, "{value}");
+    }
+
+    // An address nothing protects is blocked.
+    assert_eq!(
+        block(&service, "203.0.113.200", &ada()).await,
+        "blocked 203.0.113.200"
+    );
+
+    // While a source of what the project protects cannot be read, no block of an address is made:
+    // the one it would protect may be among what could not be read.
+    sqlx::query(r#"ALTER TABLE "NetworkEndpoint" RENAME TO "NetworkEndpointMoved""#)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        block(&service, "203.0.113.201", &ada()).await,
+        "OneUptime could not check whether 203.0.113.201 is one of your own addresses, so it did not block it. Try again in a minute."
+    );
+    // What is protected is still refused as protected: a source that answered says so.
+    assert_eq!(
+        block(&service, "203.0.113.7", &oneuptime()).await,
+        "203.0.113.7 is the address of host web-3."
+    );
+    let stored: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "SecurityBlock""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(stored, 1);
+    Ok(())
+}
+
+/// A feed of the project serving `entries`.
+fn feed(entries: &[&str]) -> SecurityBlocklistFeedRecord {
+    SecurityBlocklistFeedRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id: PROJECT.to_string(),
+        name: "Palo Alto edge firewall".to_string(),
+        secret_hash: Some("hash".to_string()),
+        previous_secret_hash: None,
+        previous_secret_expires_at: None,
+        source_ip_allowlist: Vec::new(),
+        entries: entries
+            .iter()
+            .map(|address| BlocklistFeedEntry {
+                address: (*address).to_string(),
+                is_ipv6: address.contains(':'),
+                comment: None,
+                active: true,
+            })
+            .collect(),
+        protected_addresses: HashSet::new(),
+        protection_check_unavailable: false,
+        fetch_count: 0,
+        last_fetched_at: None,
+    }
+}
+
+#[tokio::test]
+async fn a_blocklist_feed_serves_no_address_the_project_protects_and_nothing_new_when_it_cannot_tell(
+) -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    project(&pool).await?;
+    let store = PgPlatformStore::new(pool.clone(), &PlatformConfig::default())
+        .with_protected_addresses(Arc::new(ProtectedAddresses::new(
+            pool.clone(),
+            IP_WHITELIST,
+            SsrfPolicy::default(),
+        )));
+    let project = Uuid::parse_str(PROJECT)?;
+    // Blocks made before what they touch was the project's own: a host that came up on one, an
+    // address protected since. The feed holds each to what is protected as it serves it.
+    for value in [
+        "203.0.113.0/24",
+        "198.51.100.9",
+        "10.20.30.40",
+        "198.51.100.77",
+        "192.0.2.100",
+        "35.191.20.4",
+        "198.51.100.244",
+        "2001:db8::/32",
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "SecurityBlock" ("_id", "version", "projectId", "indicatorType",
+                   "value", "action", "state")
+               VALUES ($1, 1, $2, $3, $4, 'Block', 'Active')"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(if value.contains('/') { "IpRange" } else { "IpAddress" })
+        .bind(value)
+        .execute(&pool)
+        .await?;
+    }
+    let record = feed(&[]);
+    store.upsert_blocklist_feed(record.clone()).await?;
+    let loaded = store
+        .get_blocklist_feed(&record.id)
+        .await?
+        .ok_or("the feed is kept")?;
+    assert!(!loaded.protection_check_unavailable);
+    let served = render_blocklist_feed_for_family(
+        &loaded.entries,
+        &loaded.protected_addresses,
+        BlocklistFeedFormat::Plain,
+        false,
+        None,
+    );
+    let served: Vec<&str> = served.lines().filter(|line| !line.starts_with('#')).collect();
+    assert_eq!(served, ["198.51.100.9", "2001:db8::/32"], "{served:?}");
+
+    // What protects an address cannot be read: the feed says so, and the firewall keeps the list
+    // it has.
+    sqlx::query(r#"ALTER TABLE "NetworkAddressName" RENAME TO "NetworkAddressNameMoved""#)
+        .execute(&pool)
+        .await?;
+    let unreadable = store
+        .get_blocklist_feed(&record.id)
+        .await?
+        .ok_or("the feed is kept")?;
+    assert!(unreadable.protection_check_unavailable);
+    Ok(())
+}

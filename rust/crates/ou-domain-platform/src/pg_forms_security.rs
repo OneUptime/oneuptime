@@ -2034,18 +2034,17 @@ impl PgPlatformStore {
             });
         }
 
-        let protected_values: Vec<String> = sqlx::query_scalar(
-            r#"SELECT "value" FROM "SecurityProtectedEntity"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_uuid)
-        .fetch_all(self.pool())
-        .await
-        .map_err(failed)?;
-        let protected_addresses: HashSet<String> = protected_values
-            .into_iter()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
+        // Every entry is held to everything the project protects as it is served
+        // (`SecurityBlocklistFeedProtection`): an address can become a protected one after it was
+        // blocked. When what would protect an entry cannot be read, nothing new is served.
+        let protection = self
+            .protected_addresses()
+            .feed_protection(project_uuid)
+            .await;
+        let protected_addresses: HashSet<String> = protection
+            .protections
+            .iter()
+            .map(|protection| protection.protected_value.clone())
             .collect();
 
         let fetch_count_i64: i64 = sqlx::query_scalar(
@@ -2067,7 +2066,7 @@ impl PgPlatformStore {
             source_ip_allowlist,
             entries,
             protected_addresses,
-            protection_check_unavailable: false,
+            protection_check_unavailable: !protection.is_readable,
             fetch_count: u64::try_from(fetch_count_i64).unwrap_or(0),
             last_fetched_at: row.try_get("lastFetchedAt").map_err(failed)?,
         }))
