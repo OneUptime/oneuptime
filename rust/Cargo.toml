@@ -32,6 +32,7 @@ members = [
     "crates/ou-realtime",
     "crates/ou-kubernetes",
     "crates/ou-databases",
+    "crates/ou-message-queues",
     "crates/ou-telemetry",
     "crates/ou-telemetry-jobs",
     "crates/ou-ingest",
@@ -46,6 +47,7 @@ members = [
     "crates/ou-mcp",
     "crates/ou-model-hooks",
     "crates/ou-markdown",
+    "crates/ou-monitor-text",
     "crates/ou-log-redaction",
     "crates/ou-data-classifier",
     "crates/ou-notifications",
@@ -100,6 +102,7 @@ chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 crc32fast = "1"
 data-encoding = "2"
+fancy-regex = "0.21"
 flate2 = "1"
 fred = { version = "10", default-features = false, features = ["enable-rustls", "i-keys", "i-pubsub", "i-scripts"] }
 futures = "0.3"
@@ -188,6 +191,7 @@ ou-data-classifier = { version = "18.8.0", path = "crates/ou-data-classifier" }
 ou-db-ch = { version = "18.8.0", path = "crates/ou-db-ch" }
 ou-database-agent = { version = "18.8.0", path = "crates/ou-database-agent" }
 ou-databases = { version = "18.8.0", path = "crates/ou-databases" }
+ou-message-queues = { version = "18.8.0", path = "crates/ou-message-queues" }
 ou-db-pg = { version = "18.8.0", path = "crates/ou-db-pg" }
 ou-home = { version = "18.8.0", path = "crates/ou-home" }
 ou-http-kit = { version = "18.8.0", path = "crates/ou-http-kit" }
@@ -198,6 +202,7 @@ ou-jobs = { version = "18.8.0", path = "crates/ou-jobs" }
 ou-kubectl-policy = { version = "18.8.0", path = "crates/ou-kubectl-policy" }
 ou-kubernetes = { version = "18.8.0", path = "crates/ou-kubernetes" }
 ou-markdown = { version = "18.8.0", path = "crates/ou-markdown" }
+ou-monitor-text = { version = "18.8.0", path = "crates/ou-monitor-text" }
 ou-mcp = { version = "18.8.0", path = "crates/ou-mcp" }
 ou-monitor = { version = "18.8.0", path = "crates/ou-monitor" }
 ou-ops = { version = "18.8.0", path = "crates/ou-ops" }

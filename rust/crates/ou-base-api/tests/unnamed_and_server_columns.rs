@@ -12,6 +12,7 @@ use axum::body::Body;
 use axum::Router;
 use http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
+use ou_base_api::router::TABLES_WITHOUT_ROUTES;
 use ou_base_api::{
     BaseApiConfig, BaseApiRouter, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims,
 };
@@ -109,7 +110,13 @@ async fn send(
     Ok((status, String::from_utf8(bytes.to_vec())?))
 }
 
+/// The path the API serves `table`'s CRUD routes under, `None` for a table it serves none of:
+/// one with no CRUD path, or one of [`TABLES_WITHOUT_ROUTES`], whose rows OneUptime alone writes
+/// (the sessions people and readers sign in with, a license's access links), as Node served none.
 fn crud_path(table: &PgTableDescriptor) -> Option<String> {
+    if TABLES_WITHOUT_ROUTES.contains(&table.table_name) {
+        return None;
+    }
     table.crud_api_path.map(|path| format!("/api{path}"))
 }
 

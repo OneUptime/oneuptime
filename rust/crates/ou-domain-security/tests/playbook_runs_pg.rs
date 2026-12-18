@@ -33,6 +33,7 @@ use ou_db_pg::{
     find_table, DbError, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig,
     SqlxPgExecutor,
 };
+use ou_domain_incidents::hooks::IncidentsHookDeps;
 use ou_domain_platform::security_case_notifications::SECURITY_CASE_NOTIFICATION_JOB;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_security::executors::NO_RUN_MESSAGE;
@@ -343,6 +344,11 @@ async fn world(pool: &PgPool) -> TestResult<World> {
     let ben = person(pool, project, soc, "Ben Ito").await?;
 
     let mut hooks = PgHookRegistry::new();
+    // The incident hooks number an incident a step declares, and give it its state.
+    ou_domain_incidents::hooks::register_model_hooks(
+        &mut hooks,
+        &IncidentsHookDeps::new(false).with_postgres(pool.clone()),
+    )?;
     register_model_hooks(
         &mut hooks,
         &SecurityDataHookDeps::new(Some(pool.clone()), None),
@@ -1903,5 +1909,266 @@ async fn look_up_entity_activity_counts_what_the_events_said_of_each_entity() ->
     );
     let (_, _, results, _) = w.run_row(run).await?;
     assert_eq!(results[0]["found"], json!(true));
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// The step that declares an incident
+// ---------------------------------------------------------------------------------------
+
+/// Declare an incident declares one of the step's severity, as OneUptime, titled by the case and
+/// naming it; the case keeps it and says so on its timeline, the incident's feed names the case,
+/// and a second run skips the step: one is declared already.
+#[tokio::test]
+async fn declare_an_incident_declares_one_and_links_it_to_the_case() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(&pool).await?;
+    let sev1 = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'SEV1', $3, '#ef4444', 1, NOW(), NOW())"#,
+    )
+    .bind(sev1)
+    .bind(w.project)
+    .bind(format!("sev1-{}", sev1.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Identified', $3, '#ef4444', 1, TRUE, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(w.project)
+    .bind(format!("identified-{}", Uuid::new_v4().simple()))
+    .execute(&pool)
+    .await?;
+    let playbook = w
+        .playbook(
+            "Escalate",
+            json!([step(
+                "incident",
+                "Declare Incident",
+                json!({ "incidentSeverityId": sev1 })
+            )]),
+        )
+        .await?;
+    let run = w.start(playbook).await?;
+    assert_eq!(w.run_queued().await?, 1);
+    assert_eq!(w.step_statuses(run).await?, ["Succeeded"]);
+
+    let (incident, title, severity, description, automatic): (Uuid, String, Uuid, String, bool) =
+        sqlx::query_as(
+            r#"SELECT "_id", "title", "incidentSeverityId", "description", "isCreatedAutomatically"
+               FROM "Incident" WHERE "projectId" = $1"#,
+        )
+        .bind(w.project)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(title, "SEC-1: Odd [sign-ins] on *db-1*");
+    assert_eq!(severity, sev1);
+    assert!(automatic);
+    assert!(
+        description.starts_with(
+            "Declared from security case [SEC-1](https://oneuptime.example.com/dashboard/"
+        ),
+        "{description}"
+    );
+    let kept: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT "incidentId" FROM "SecurityCase" WHERE "_id" = $1"#)
+            .bind(w.case)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(kept, Some(incident));
+    let lines = w.lines("IncidentDeclared").await?;
+    assert_eq!(lines.len(), 1);
+    assert!(
+        lines[0].starts_with("🚨 Declared incident ["),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[0].ends_with(" (playbook **Escalate**)."),
+        "{}",
+        lines[0]
+    );
+    let incident_feed: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "feedInfoInMarkdown" FROM "IncidentFeed" WHERE "incidentId" = $1 AND "feedInfoInMarkdown" LIKE '🛡️ Declared from security case%'"#,
+    )
+    .bind(incident)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(incident_feed.len(), 1);
+
+    // One is declared already: the step is skipped, and no other incident is declared.
+    let run = w.start(playbook).await?;
+    assert_eq!(w.run_queued().await?, 1);
+    assert_eq!(w.step_statuses(run).await?, ["Skipped"]);
+    let count: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Incident" WHERE "projectId" = $1"#)
+            .bind(w.project)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(count, 1);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
+// The step that pages on-call
+// ---------------------------------------------------------------------------------------
+
+impl World {
+    /// An on-call policy of the project, named `name`.
+    async fn on_call_policy(&self, name: &str) -> TestResult<Uuid> {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "OnCallDutyPolicy" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, $3, $4, NOW(), NOW())"#,
+        )
+        .bind(id)
+        .bind(self.project)
+        .bind(name)
+        .bind(format!("policy-{}", id.simple()))
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// The project's alert severities and the state a new alert starts in.
+    async fn alert_values(&self) -> TestResult<Uuid> {
+        let (minor, major) = (Uuid::new_v4(), Uuid::new_v4());
+        for (id, name, order) in [(major, "Major", 1_i16), (minor, "Minor", 2)] {
+            sqlx::query(
+                r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt")
+                   VALUES ($1, 1, $2, $3, $4, '#ef4444', $5, NOW(), NOW())"#,
+            )
+            .bind(id)
+            .bind(self.project)
+            .bind(name)
+            .bind(format!("{}-{}", name.to_lowercase(), id.simple()))
+            .bind(order)
+            .execute(&self.pool)
+            .await?;
+        }
+        sqlx::query(
+            r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isCreatedState", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Created', '#ef4444', 1, TRUE, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(self.project)
+        .execute(&self.pool)
+        .await?;
+        Ok(major)
+    }
+}
+
+/// Page on-call, on a case that is no incident, opens an alert that names the case - of the
+/// project's first alert severity - and names the step's policy, which the alert starts once it
+/// is set up.
+#[tokio::test]
+async fn page_on_call_opens_an_alert_that_names_the_case_and_the_policy() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(&pool).await?;
+    let major = w.alert_values().await?;
+    let policy = w.on_call_policy("Security on-call").await?;
+    let playbook = w
+        .playbook(
+            "Page",
+            json!([step(
+                "page",
+                "Page On-Call",
+                json!({ "onCallPolicyId": policy })
+            )]),
+        )
+        .await?;
+    let run = w.start(playbook).await?;
+    assert_eq!(w.run_queued().await?, 1);
+    assert_eq!(w.step_statuses(run).await?, ["Succeeded"]);
+
+    let (alert, title, severity, description): (Uuid, String, Uuid, String) = sqlx::query_as(
+        r#"SELECT "_id", "title", "alertSeverityId", "description" FROM "Alert" WHERE "projectId" = $1"#,
+    )
+    .bind(w.project)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(title, "Security case SEC-1: Odd [sign-ins] on *db-1*");
+    assert_eq!(severity, major);
+    assert!(description.contains("SEC-1"), "{description}");
+    let named: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "onCallDutyPolicyId" FROM "AlertOnCallDutyPolicy" WHERE "alertId" = $1"#,
+    )
+    .bind(alert)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(named, [policy]);
+    let lines = w.lines("Notification").await?;
+    assert_eq!(lines.len(), 1);
+    assert!(
+        lines[0].starts_with("⚙️ **Page**, step 1 (Page on-call): Paged on-call with policy **Security on-call** (Alert "),
+        "{}",
+        lines[0]
+    );
+
+    Ok(())
+}
+
+/// Declare an incident, then Page on-call: the policy is started about the incident the run
+/// declared, as a run of it the worker pages from.
+#[tokio::test]
+async fn page_on_call_after_declaring_an_incident_starts_the_policy_about_it() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(&pool).await?;
+    let policy = w.on_call_policy("Security on-call").await?;
+    let sev1 = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'SEV1', $3, '#ef4444', 1, NOW(), NOW())"#,
+    )
+    .bind(sev1)
+    .bind(w.project)
+    .bind(format!("sev1-{}", sev1.simple()))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Identified', $3, '#ef4444', 1, TRUE, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(w.project)
+    .bind(format!("identified-{}", Uuid::new_v4().simple()))
+    .execute(&pool)
+    .await?;
+    let playbook = w
+        .playbook(
+            "Escalate",
+            json!([
+                step(
+                    "incident",
+                    "Declare Incident",
+                    json!({ "incidentSeverityId": sev1 })
+                ),
+                step("page", "Page On-Call", json!({ "onCallPolicyId": policy })),
+            ]),
+        )
+        .await?;
+    let run = w.start(playbook).await?;
+    assert_eq!(w.run_queued().await?, 1);
+    assert_eq!(w.step_statuses(run).await?, ["Succeeded", "Succeeded"]);
+    let incident: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT "incidentId" FROM "SecurityCase" WHERE "_id" = $1"#)
+            .bind(w.case)
+            .fetch_one(&pool)
+            .await?;
+    let incident = incident.ok_or("the case keeps its incident")?;
+    let started: Vec<(Uuid, Option<Uuid>, Option<String>)> = sqlx::query_as(
+        r#"SELECT "onCallDutyPolicyId", "triggeredByIncidentId", "userNotificationEventType"
+           FROM "OnCallDutyPolicyExecutionLog" WHERE "projectId" = $1"#,
+    )
+    .bind(w.project)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        started,
+        [(policy, Some(incident), Some("IncidentCreated".to_string()))]
+    );
     Ok(())
 }

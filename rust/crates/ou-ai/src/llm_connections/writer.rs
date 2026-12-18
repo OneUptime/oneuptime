@@ -13,8 +13,9 @@
 //!
 //! Points are stamped at the start of their UTC day and belong to the connection's telemetry
 //! service, so who may read them, how long they are kept and which charts list them follow that
-//! service. The connectors ported here report the money they charged, so no cost is estimated
-//! from a price list (Node's `costIsEstimated` connectors are not ported).
+//! service. A provider that reports the money it charged has that cost written; one that counts
+//! only tokens (Azure Monitor) has them priced at the project's prices, then the list prices,
+//! and its cost says it is OneUptime's estimate (`oneuptime.llm.cost.estimated`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -25,6 +26,7 @@ use ou_db_ch::{
     TimeoutOverflowMode,
 };
 use ou_telemetry::metric_catalog::{index_metric_name_service_name_map, MetricTypeEntry};
+use ou_telemetry::pipelines::{LlmModelPrice, LlmModelPriceService};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -81,7 +83,7 @@ const COST_EPSILON: f64 = 0.000_001;
 const SERVICE_ENTITY_TYPE: &str = "OpenTelemetry";
 
 /// Where a connection's points go (`LlmProviderUsageWriteTarget`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WriteTarget {
     /// The project.
     pub project_id: Uuid,
@@ -97,6 +99,43 @@ pub struct WriteTarget {
     pub service_name: String,
     /// How long the service keeps metrics, in days.
     pub retention_in_days: i64,
+    /// For a provider that names no cost (`costIsEstimated`): the project's own prices its
+    /// tokens are priced at before the list prices (`projectPriceOverrides`).
+    pub price_overrides: Option<Vec<LlmModelPrice>>,
+}
+
+/// What a day of a model's tokens cost at list price, or the project's own
+/// (`LlmUsageCost.estimateDailyCostUsd`): none for a model with no price, or no tokens - never a
+/// guess. Every input token counts, cached ones included; a cached one at its cache price.
+pub fn estimate_daily_cost_usd(record: &UsageRecord, overrides: &[LlmModelPrice]) -> Option<f64> {
+    let count = |value: f64| {
+        if value.is_finite() && value > 0.0 {
+            value
+        } else {
+            0.0
+        }
+    };
+    let cache_read = count(record.cache_read_tokens);
+    let cache_write = count(record.cache_write_tokens);
+    let output = count(record.output_tokens);
+    let input = count(record.input_tokens).max(cache_read + cache_write);
+    if record.model.is_empty() || (input == 0.0 && output == 0.0) {
+        return None;
+    }
+    let price = LlmModelPriceService::find_price(&record.model, overrides)?;
+    // Prompt length 0: the model's ordinary price, never its long-prompt one.
+    let cache_read_price = price
+        .cache_read_price_per_million
+        .unwrap_or(price.input_price_per_million);
+    let cache_write_price = price
+        .cache_write_price_per_million
+        .unwrap_or(price.input_price_per_million);
+    let cost = ((input - cache_read - cache_write) * price.input_price_per_million
+        + cache_read * cache_read_price
+        + cache_write * cache_write_price
+        + output * price.output_price_per_million)
+        / 1_000_000.0;
+    Some((cost * 1e8).round() / 1e8)
 }
 
 /// One series of one day (`LlmProviderSeriesPoint`).
@@ -147,7 +186,12 @@ fn series_key(point: &SeriesPoint) -> (i64, String, Vec<String>) {
 /// The series points a set of records stands for (`toSeriesPoints`): tokens by type, requests
 /// when the provider counts them, and the cost the provider reported. Records of the same
 /// series add up.
-pub fn to_series_points(records: &[UsageRecord]) -> Vec<SeriesPoint> {
+/// `estimated_at`: the prices of a provider that names no cost (`costIsEstimated`), its own
+/// project's first; none for one that reports what it charged.
+pub fn to_series_points(
+    records: &[UsageRecord],
+    estimated_at: Option<&[LlmModelPrice]>,
+) -> Vec<SeriesPoint> {
     let mut points: Vec<SeriesPoint> = Vec::new();
     let mut at: HashMap<(i64, String, Vec<String>), usize> = HashMap::new();
     let mut add = |day: DateTime<Utc>,
@@ -210,6 +254,17 @@ pub fn to_series_points(records: &[UsageRecord]) -> Vec<SeriesPoint> {
             let mut attributes = base.clone();
             attributes.insert(LLM_PROVIDER_COST_ESTIMATED_ATTRIBUTE, "false".to_string());
             add(record.day, LLM_PROVIDER_COST_METRIC_NAME, attributes, cost);
+        } else if let Some(overrides) = estimated_at {
+            if let Some(estimate) = estimate_daily_cost_usd(record, overrides) {
+                let mut attributes = base.clone();
+                attributes.insert(LLM_PROVIDER_COST_ESTIMATED_ATTRIBUTE, "true".to_string());
+                add(
+                    record.day,
+                    LLM_PROVIDER_COST_METRIC_NAME,
+                    attributes,
+                    estimate,
+                );
+            }
         }
     }
     points
@@ -529,7 +584,7 @@ pub async fn write(
     records: &[UsageRecord],
     now: DateTime<Utc>,
 ) -> Result<WriteSummary, String> {
-    let desired = to_series_points(records);
+    let desired = to_series_points(records, target.price_overrides.as_deref());
     let stored_rows = stores
         .clickhouse
         .query_statement_json_values(
@@ -600,10 +655,13 @@ mod tests {
 
     #[test]
     fn records_become_series_points_that_add_up() {
-        let points = to_series_points(&[
-            record("gpt-4o", 100.0, Some(0.5)),
-            record("gpt-4o", 50.0, Some(0.25)),
-        ]);
+        let points = to_series_points(
+            &[
+                record("gpt-4o", 100.0, Some(0.5)),
+                record("gpt-4o", 50.0, Some(0.25)),
+            ],
+            None,
+        );
         // input, output, requests and cost; no zero cache series.
         assert_eq!(points.len(), 4);
         let input = points
@@ -641,7 +699,7 @@ mod tests {
 
     #[test]
     fn only_the_difference_from_what_is_stored_is_written() {
-        let desired = to_series_points(&[record("gpt-4o", 100.0, Some(0.5))]);
+        let desired = to_series_points(&[record("gpt-4o", 100.0, Some(0.5))], None);
         // Nothing stored: everything is written.
         assert_eq!(compute_deltas(&desired, &[], window()).len(), desired.len());
         // All stored, twice over in parts: nothing to write, or a correction.
@@ -674,8 +732,53 @@ mod tests {
     }
 
     #[test]
+    fn the_tokens_of_a_provider_that_names_no_cost_are_priced() {
+        let mut used = record("gpt-4o", 1_000_000.0, None);
+        used.output_tokens = 500_000.0;
+        used.cache_read_tokens = 200_000.0;
+        let list = estimate_daily_cost_usd(&used, &[]);
+        assert_eq!(
+            list,
+            LlmModelPriceService::compute_cost_usd("gpt-4o", 1_000_000, 500_000, 200_000, 0, &[])
+        );
+        assert!(list.is_some_and(|cost| cost > 0.0), "{list:?}");
+        // The project's own price first; it prices cached tokens as input.
+        let own = [LlmModelPrice {
+            model_prefix: "gpt-4o".into(),
+            input_price_per_million: 1.0,
+            output_price_per_million: 2.0,
+            cache_read_price_per_million: None,
+            cache_write_price_per_million: None,
+        }];
+        assert_eq!(estimate_daily_cost_usd(&used, &own), Some(2.0));
+        // Never a guess: no price, or no tokens.
+        assert_eq!(
+            estimate_daily_cost_usd(&record("zz-unknown-model", 10.0, None), &[]),
+            None
+        );
+        let mut idle = record("gpt-4o", 0.0, None);
+        idle.output_tokens = 0.0;
+        assert_eq!(estimate_daily_cost_usd(&idle, &[]), None);
+
+        let points = to_series_points(std::slice::from_ref(&used), Some(&own));
+        let cost = points
+            .iter()
+            .find(|point| point.metric_name == LLM_PROVIDER_COST_METRIC_NAME);
+        assert_eq!(cost.map(|point| point.value), Some(2.0));
+        assert_eq!(
+            cost.and_then(|point| point.attributes.get(LLM_PROVIDER_COST_ESTIMATED_ATTRIBUTE))
+                .map(String::as_str),
+            Some("true")
+        );
+        // A provider that reports what it charged is never priced.
+        assert!(to_series_points(&[used], None)
+            .iter()
+            .all(|point| point.metric_name != LLM_PROVIDER_COST_METRIC_NAME));
+    }
+
+    #[test]
     fn stored_sums_are_read_back_as_the_same_series() {
-        let desired = to_series_points(&[record("gpt-4o", 100.0, None)]);
+        let desired = to_series_points(&[record("gpt-4o", 100.0, None)], None);
         let target = WriteTarget {
             project_id: Uuid::nil(),
             connection_id: Uuid::nil(),
@@ -684,6 +787,7 @@ mod tests {
             service_id: Uuid::nil(),
             service_name: "OpenAI".to_string(),
             retention_in_days: 15,
+            price_overrides: None,
         };
         let rows: Vec<Value> = build_rows(&target, &desired, day("2026-12-10T05:00:00Z"))
             .iter()

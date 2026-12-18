@@ -28,6 +28,7 @@
 //! lists of [`stores`], the settings and changes of [`store_settings`], the [`overview`] and what
 //! needs someone ([`attention`]), within what the caller may read ([`read_scope`]).
 
+pub mod alert_feedback;
 pub mod asset_facts;
 pub mod attention;
 pub mod bi_refresh;

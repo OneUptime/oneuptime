@@ -1,11 +1,10 @@
 //! Data Security's routes this server serves (of Node's `DataSecurityAPI.ts`, at `9d77202ce4e`):
 //! its Overview, and scanning or checking a store now.
 
-use super::jobs::queue_evaluation;
+use super::jobs::{queue_evaluation, queue_store_scan};
 use super::overview::overview;
 use super::scan_now::{scan_now_refusal, ScanFacts, ScanProbe};
 use crate::security_data::{DS_OPERATE, DS_READ};
-use crate::security_data_hooks::common::{enqueue, worker_job};
 use crate::served_route::{route, Call};
 use crate::state::PlatformDomainState;
 use axum::routing::post;
@@ -15,11 +14,8 @@ use ou_db_pg::DbError;
 use serde_json::{json, Value};
 use sqlx::Row;
 use std::sync::Arc;
-use std::time::Duration;
 use uuid::Uuid;
 
-/// The job that samples one store's content.
-const SCAN_STORE_JOB: &str = "DataSecurity:ScanStore";
 /// What a store that is not the project's answers.
 const STORE_NOT_FOUND: &str = "Data store not found.";
 /// What checking a store a cloud connection found answers here.
@@ -120,21 +116,7 @@ route!(
         .map_err(db)?;
         // A probe's store waits for its probe to ask: no worker scans it.
         if facts.scan_probe.is_none() {
-            let job = worker_job(
-                SCAN_STORE_JOB,
-                json!({
-                    "projectId": call.project_id.to_string(),
-                    "dataStoreId": id.to_string(),
-                }),
-                Duration::ZERO,
-                Some(format!("data-security-scan-{id}")),
-            );
-            enqueue(
-                Some(&call.pool),
-                &job,
-                &format!("DataSecurity: could not queue the scan of store {id}:"),
-            )
-            .await;
+            queue_store_scan(&call.pool, call.project_id, id).await;
         }
         Ok(json!({}))
     }
