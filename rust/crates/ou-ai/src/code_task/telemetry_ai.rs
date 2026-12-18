@@ -14,11 +14,12 @@
 //! - `POST /telemetry-ai/fix-suggestion` `{ insightId }` and `/telemetry-ai/fix`
 //!   `{ insightId, repositoryId? }`: Fix with AI on a finding (`TelemetryAiPersonFix`), read
 //!   under the person's own permissions and handed to its lane's planner: the Traces lane's
-//!   ([`crate::code_fix::trace_insight_fix`]) and the Exceptions lane's
-//!   ([`crate::code_fix::exception_insight_fix`]). The Logs and Metrics lanes' planners
-//!   (`LogInsightFix`, `MetricInsightFix`) are not ported (#15135): their findings' suggestion
-//!   offers nothing, and a fix asked for is refused as not served. The Profiler's findings keep
-//!   the Profiler's own Fix with AI, as in Node.
+//!   ([`crate::code_fix::trace_insight_fix`]), the Exceptions lane's
+//!   ([`crate::code_fix::exception_insight_fix`]) and the Logs lane's
+//!   ([`crate::code_fix::log_insight_fix`]). The Metrics lane's planner (`MetricInsightFix`) is
+//!   not ported (#15135): its findings' suggestion offers nothing, and a fix asked for is
+//!   refused as not served. The Profiler's findings keep the Profiler's own Fix with AI, as in
+//!   Node.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -44,7 +45,7 @@ use super::{
     CodeTaskApiState,
 };
 use crate::code_fix::telemetry_ai_fix::TelemetryAiFixAsked;
-use crate::code_fix::{exception_insight_fix, trace_insight_fix};
+use crate::code_fix::{exception_insight_fix, log_insight_fix, trace_insight_fix};
 use crate::daily_limits::to_iso_string;
 use crate::telemetry_ai::lanes::{
     fix_task_types, lane_names, TelemetryAiLane, TELEMETRY_AI_MAX_AUTOMATIC_FIXES_PER_DAY,
@@ -67,7 +68,7 @@ pub const TELEMETRY_AI_FIX_NOT_OFFERED_MESSAGE: &str =
 
 /// Fix with AI on a finding of a lane whose fix Node planned, which is not ported (#15135).
 pub const TELEMETRY_AI_FIX_NOT_SERVED_MESSAGE: &str =
-    "Fix with AI on a finding of Logs or Metrics is not served by this OneUptime server yet.";
+    "Fix with AI on a finding of Metrics is not served by this OneUptime server yet.";
 
 /// A signed-in person and not an API key (`CommonAPI.assertAuthenticatedUser`).
 const USER_SESSION_REQUIRED_MESSAGE: &str = "A logged-in user session is required.";
@@ -252,6 +253,11 @@ pub(crate) async fn fix_suggestion(
                     .await
                     .map(|suggestion| suggestion.to_json())
             }
+            Some(TelemetryAiLane::Log) => {
+                log_insight_fix::suggestion(&state, &props, project_id, insight_id)
+                    .await
+                    .map(|suggestion| suggestion.to_json())
+            }
             _ => Ok(no_fix_suggestion()),
         }
     }
@@ -262,8 +268,8 @@ pub(crate) async fn fix_suggestion(
 /// `POST /telemetry-ai/fix`: the pull request a finding asks for
 /// (`TelemetryAiPersonFix.createFixTask`), refused while the server has Code switched off, and
 /// answered with the Code task it started. A finding the person may not read, or the
-/// Profiler's, has nothing here, in Node's words; the Logs and Metrics lanes' planners are not
-/// ported (#15135).
+/// Profiler's, has nothing here, in Node's words; the Metrics lane's planner is not ported
+/// (#15135).
 pub(crate) async fn fix(
     State(state): State<Arc<CodeTaskApiState>>,
     headers: HeaderMap,
@@ -281,7 +287,9 @@ pub(crate) async fn fix(
             None | Some(TelemetryAiLane::Profile) => Err(DbError::BadData(
                 TELEMETRY_AI_FIX_NOT_OFFERED_MESSAGE.to_string(),
             )),
-            Some(lane @ (TelemetryAiLane::Trace | TelemetryAiLane::Exception)) => {
+            Some(
+                lane @ (TelemetryAiLane::Trace | TelemetryAiLane::Exception | TelemetryAiLane::Log),
+            ) => {
                 let asked = TelemetryAiFixAsked {
                     project_id,
                     insight_id,
@@ -293,6 +301,7 @@ pub(crate) async fn fix(
                     TelemetryAiLane::Exception => {
                         exception_insight_fix::create_fix_task(&state, asked).await?
                     }
+                    TelemetryAiLane::Log => log_insight_fix::create_fix_task(&state, asked).await?,
                     _ => trace_insight_fix::create_fix_task(&state, asked).await?,
                 };
                 Ok(json!({ "taskId": task_id.to_string() }))

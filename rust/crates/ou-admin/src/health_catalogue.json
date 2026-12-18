@@ -1381,6 +1381,10 @@
     "raisedLogLevelAuditServices.runner": "the global Runner",
     "raisedLogLevelAuditServices.telemetry-writer": "the telemetry writer",
     "raisedLogLevelAuditServices.worker": "the worker",
+    "realtimeConnectionErrors.unknownSession": "{{connections}} to {{path}} failed in the last hour, most of them long-polling requests that reached an App server other than the one that opened them: a load balancer in front of OneUptime does not keep each page on one App server.",
+    "realtimeConnectionErrors.unknownSessionFix": "Turn on sticky sessions for {{path}} on the load balancer, or let WebSocket connections through it, so pages do not need long-polling.",
+    "realtimeConnectionErrors.upgradeNotForwarded": "{{connections}} to {{path}} failed in the last hour, most of them WebSocket requests that reached OneUptime without their Upgrade header: a proxy in front of OneUptime does not forward WebSocket connections, so browsers fall back to long-polling.",
+    "realtimeConnectionErrors.upgradeNotForwardedFix": "Have the proxy forward the Upgrade and Connection headers for {{path}}, as the proxy guide shows.",
     "scheduledJobFailing.one": "The scheduled job {{job}} failed its last {{runs}}. The last error: {{error}}",
     "scheduledJobFailing.several": "{{jobs}} keep failing: {{names}}. {{job}} failed its last {{runs}}, the last with: {{error}}",
     "scheduledJobNotRunning.one": "The scheduled job {{job}} has not run since {{time}}: three of its intervals have passed without a run.",
@@ -1815,6 +1819,10 @@
       "one": "{{count}} hour",
       "other": "{{count}} hours"
     },
+    "liveUpdatesConnections": {
+      "one": "{{count}} live updates connection",
+      "other": "{{count}} live updates connections"
+    },
     "migrations": {
       "one": "{{count}} migration",
       "other": "{{count}} migrations"
@@ -1886,6 +1894,46 @@
     "severalScheduledJobs": {
       "one": "{{count}} scheduled job",
       "other": "{{count}} scheduled jobs"
+    },
+    "telemetryRefusedBatches.kubernetes-cost": {
+      "one": "{{count}} batch of Kubernetes cost reports",
+      "other": "{{count}} batches of Kubernetes cost reports"
+    },
+    "telemetryRefusedBatches.logs": {
+      "one": "{{count}} batch of logs",
+      "other": "{{count}} batches of logs"
+    },
+    "telemetryRefusedBatches.metrics": {
+      "one": "{{count}} batch of metrics",
+      "other": "{{count}} batches of metrics"
+    },
+    "telemetryRefusedBatches.product-analytics-events": {
+      "one": "{{count}} batch of product analytics events",
+      "other": "{{count}} batches of product analytics events"
+    },
+    "telemetryRefusedBatches.profiles": {
+      "one": "{{count}} batch of profiles",
+      "other": "{{count}} batches of profiles"
+    },
+    "telemetryRefusedBatches.security-events": {
+      "one": "{{count}} batch of security events",
+      "other": "{{count}} batches of security events"
+    },
+    "telemetryRefusedBatches.session-replay": {
+      "one": "{{count}} batch of session replays",
+      "other": "{{count}} batches of session replays"
+    },
+    "telemetryRefusedBatches.traces": {
+      "one": "{{count}} batch of traces",
+      "other": "{{count}} batches of traces"
+    },
+    "telemetryRefusedLimit": {
+      "one": "{{count}} batch",
+      "other": "{{count}} batches"
+    },
+    "telemetryRefusedMoreProjects": {
+      "one": "{{count}} more project",
+      "other": "{{count}} more projects"
     },
     "twilioRefusedCallAnsweringMachine": {
       "one": "{{count}} answering machine report",

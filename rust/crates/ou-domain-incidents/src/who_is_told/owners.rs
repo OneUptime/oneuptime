@@ -5,11 +5,9 @@
 //! and whom the project's owner rules add - each kept as an owner when the Created email reaches
 //! them, and said with why when it does not.
 
-use super::criteria::id_text;
 use super::model::{OwnerAddedBy, OwnerIds, OwnerKind, OwnerNotReached, OwnerProblem, Rule};
 use super::record_rules::{InheritSource, RecordRule};
 use crate::state::DomainError;
-use serde_json::Value;
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -132,50 +130,8 @@ fn exact_once(ids: Vec<String>) -> Vec<String> {
 }
 
 /// The network device a monitor's step watches (`getDeviceIdForMonitor`): the step's own, else
-/// the first step's that watches one.
-pub fn device_id_for_monitor(monitor_steps: Option<&Value>, monitor_step_id: &str) -> String {
-    let data_of = |value: &Value| -> Value {
-        match value.get("_type") {
-            Some(_) => value.get("value").cloned().unwrap_or(Value::Null),
-            None => value.clone(),
-        }
-    };
-    let steps: Vec<Value> = monitor_steps
-        .map(data_of)
-        .and_then(|steps| steps.get("monitorStepsInstanceArray").cloned())
-        .and_then(|steps| steps.as_array().cloned())
-        .unwrap_or_default()
-        .iter()
-        .map(data_of)
-        .collect();
-    let device_of = |step: &Value| -> String {
-        step.get("networkDeviceMonitor")
-            .map(data_of)
-            .and_then(|monitor| {
-                monitor
-                    .get("networkDeviceId")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .unwrap_or_default()
-    };
-    if !monitor_step_id.is_empty() {
-        if let Some(step) = steps
-            .iter()
-            .find(|step| id_text(step.get("id")) == monitor_step_id)
-        {
-            let device = device_of(step);
-            if !device.is_empty() {
-                return device;
-            }
-        }
-    }
-    steps
-        .iter()
-        .map(device_of)
-        .find(|device| !device.is_empty())
-        .unwrap_or_default()
-}
+/// the first step's that watches one - as the server's record creation reads it.
+pub use ou_workers::monitor_resources::device_id_for_monitor;
 
 /// What a resolve has read of who the Created email reaches, by lower-cased id, read once
 /// (`projectMembers`, `teamsWithMembers`, `teamNames`, `projectTeams`).
@@ -657,7 +613,6 @@ fn owners_not_reached(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn rule(
         id: &str,
@@ -732,22 +687,6 @@ mod tests {
         // Nobody owns what is inherited from: the rule adds only whom it names.
         let none = owner_rule_additions(&[&inherits], &HashMap::new());
         assert_eq!(none.user_ids, vec!["bob"]);
-    }
-
-    #[test]
-    fn the_network_device_a_monitor_watches_is_its_step_s_else_the_first_step_s_that_watches_one() {
-        let steps = json!({
-            "_type": "MonitorSteps",
-            "value": { "monitorStepsInstanceArray": [
-                { "_type": "MonitorStep", "value": { "id": "s1" } },
-                { "_type": "MonitorStep", "value": { "id": "s2", "networkDeviceMonitor": { "networkDeviceId": "device-2" } } },
-                { "_type": "MonitorStep", "value": { "id": "s3", "networkDeviceMonitor": { "networkDeviceId": "device-3" } } }
-            ] }
-        });
-        assert_eq!(device_id_for_monitor(Some(&steps), "s3"), "device-3");
-        assert_eq!(device_id_for_monitor(Some(&steps), "s1"), "device-2");
-        assert_eq!(device_id_for_monitor(Some(&steps), ""), "device-2");
-        assert_eq!(device_id_for_monitor(None, "s1"), "");
     }
 
     #[test]
