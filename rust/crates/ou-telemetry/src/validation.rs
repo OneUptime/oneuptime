@@ -6,8 +6,8 @@
 //! override that cannot work can be saved silently.
 
 use crate::pipelines::{
-    compile_grok_pattern_checked, is_reserved_metric_name, resolve_key_value_parser_options,
-    ScrubPatternType,
+    compile_grok_pattern_checked, compile_look_around_scrub_pattern, is_reserved_metric_name,
+    refers_back_to_a_group, resolve_key_value_parser_options, ScrubPatternType,
 };
 use regex_automata::meta::Regex;
 use serde_json::Value;
@@ -51,9 +51,30 @@ const VALID_LOG_SCRUB_FIELDS: &[&str] = &["body", "attributes", "both"];
 const VALID_TRACE_SCRUB_FIELDS: &[&str] = &["name", "events", "attributes", "all", "both"];
 const VALID_SCRUB_ACTIONS: &[&str] = &["mask", "hash", "redact"];
 
+/// Node's refusal of a custom pattern that refers back to what a group matched
+/// (`ScrubRuleValidation.getScrubRuleCustomRegexRefusal`, `PatternProblemReason.BackReference`).
+pub const CUSTOM_SCRUB_REGEX_BACK_REFERENCE_MESSAGE: &str = "The custom pattern refers back to what an earlier group matched (\\1 or \\k<name>). Patterns are run in time that grows only in line with the text they read, which a back-reference cannot do. Write the pattern without it. Until then the rule would scrub nothing.";
+
+/// Node's refusal of a custom pattern too large to run (`PatternProblemReason.TooLarge`).
+pub const CUSTOM_SCRUB_REGEX_TOO_LARGE_MESSAGE: &str = "The custom pattern is too large to run. Shorten it, or repeat its parts fewer times. Until then the rule would scrub nothing.";
+
+/// Text that holds what scrubbed values sit among (Node's `EMPTY_MATCH_PROBES`), so a pattern
+/// that matches nothing but a position in a record (`(?=@)`, `(?<=:)\s*`, `x*(?=y)`) is caught as
+/// surely as one that matches empty text on its own.
+const EMPTY_MATCH_PROBES: &[&str] = &[
+    "",
+    "a",
+    "token=abc123; user@example.com",
+    "key: value, x y z",
+    "Aa1 -_.,:;=/\\@#$%&*+?!()[]{}<>'\"`|^~\t\n",
+];
+
 /// Validates a custom regex for a scrub rule: must be non-empty, bounded length,
-/// compile cleanly under linear-time `regex-automata`, and MUST NOT match empty text
-/// (e.g. `.*`, `^`, `a*`, `|foo`), which would corrupt or redact every value.
+/// compile cleanly under linear-time `regex-automata` - or, with a look-ahead or a
+/// look-behind, which Node's `LinearRegExp` ran, under the bounded matcher ingest runs such
+/// a pattern with - and MUST NOT match empty text (e.g. `.*`, `^`, `a*`, `|foo`), which would
+/// corrupt or redact every value. A pattern that refers back to a group (`\1`) is refused in
+/// Node's words.
 pub fn validate_custom_scrub_regex(pattern: &str) -> Result<(), TelemetryValidationError> {
     let trimmed = pattern.trim();
     if trimmed.is_empty() {
@@ -66,9 +87,18 @@ pub fn validate_custom_scrub_regex(pattern: &str) -> Result<(), TelemetryValidat
             "Custom regex pattern cannot exceed {MAX_CUSTOM_SCRUB_REGEX_LEN} characters."
         )));
     }
-    let compiled = Regex::new(trimmed)
-        .map_err(|e| err(format!("Invalid custom scrub regular expression: {e}")))?;
-    if compiled.is_match("") {
+    let matches_empty_text = match Regex::new(trimmed) {
+        Ok(compiled) => compiled.is_match(""),
+        Err(e) => {
+            if refers_back_to_a_group(trimmed) {
+                return Err(err(CUSTOM_SCRUB_REGEX_BACK_REFERENCE_MESSAGE));
+            }
+            let look_around = compile_look_around_scrub_pattern(trimmed)
+                .ok_or_else(|| err(format!("Invalid custom scrub regular expression: {e}")))?;
+            look_around_matches_empty_text(&look_around)?
+        }
+    };
+    if matches_empty_text {
         return Err(err(
             "Custom scrub regular expression cannot match empty strings (such as `.*` or `a*`), because it would redact every character of every field.",
         ));
@@ -80,6 +110,25 @@ pub fn validate_custom_scrub_regex(pattern: &str) -> Result<(), TelemetryValidat
         ));
     }
     Ok(())
+}
+
+/// Whether a look-around pattern ever matches no text at all in [`EMPTY_MATCH_PROBES`] (Node's
+/// `matchesEmptyText`); refused as too large to run when a probe takes it past its limit.
+fn look_around_matches_empty_text(
+    pattern: &fancy_regex::Regex,
+) -> Result<bool, TelemetryValidationError> {
+    for probe in EMPTY_MATCH_PROBES {
+        let mut from = 0usize;
+        while from <= probe.len() {
+            match pattern.find_from_pos(*probe, from) {
+                Ok(Some(found)) if found.start() == found.end() => return Ok(true),
+                Ok(Some(found)) => from = found.end(),
+                Ok(None) => break,
+                Err(_) => return Err(err(CUSTOM_SCRUB_REGEX_TOO_LARGE_MESSAGE)),
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn validate_scrub_rule_inner(

@@ -44,8 +44,7 @@ use crate::otlp_codec::{
     CodecError, OtlpLogRecord, OtlpLogsRequest, OtlpMetricData, OtlpMetricsRequest,
     OtlpProfilesRequest, OtlpResource, OtlpTracesRequest, RowMaterializeContext,
     TABLE_EXCEPTION_V3, TABLE_LOG_V3, TABLE_METRIC_V3, TABLE_PROFILE_SAMPLE_V3,
-    TABLE_PROFILE_STACK_V1, TABLE_PROFILE_V3, TABLE_SCRUB_RULE_VALUE_COUNT_V1,
-    TABLE_SECURITY_ADDRESS_VAULT_V1, TABLE_SECURITY_USER_VAULT_V1, TABLE_SPAN_V3,
+    TABLE_PROFILE_STACK_V1, TABLE_PROFILE_V3, TABLE_SCRUB_RULE_VALUE_COUNT_V1, TABLE_SPAN_V3,
 };
 use crate::pipelines::{
     is_reserved_metric_name, DropFilterRule, LlmModelPrice, LogDropFilterService, LogPipeline,
@@ -1047,16 +1046,6 @@ impl OtlpIngestService {
         mut pending_batches: Vec<(String, Vec<u8>, usize)>,
         sidecars: &ScrubSidecars,
     ) -> Result<(), IngestProcessError> {
-        push_ndjson_batch(
-            &mut pending_batches,
-            TABLE_SECURITY_ADDRESS_VAULT_V1,
-            &sidecars.address_vault,
-        )?;
-        push_ndjson_batch(
-            &mut pending_batches,
-            TABLE_SECURITY_USER_VAULT_V1,
-            &sidecars.user_vault,
-        )?;
         push_ndjson_batch(
             &mut pending_batches,
             TABLE_SCRUB_RULE_VALUE_COUNT_V1,

@@ -2150,3 +2150,95 @@ async fn otlp_metrics_ingestion_indexes_metric_type_catalog_and_only_links_otel_
 
     Ok(())
 }
+
+/// A Hash rule leaves its token in the record and keeps nothing of what it hid: no address and
+/// no user is written beside the token (Security Events' vaults, which nothing here reads), and
+/// the clear values reach no table at all.
+#[tokio::test]
+async fn a_hash_rule_keeps_nothing_of_what_it_hid() -> TestResult {
+    let h = TestHarness::new()?;
+    let hash_rule = |id: &str, pattern_type: ScrubPatternType, keys: Vec<String>| ScrubRule {
+        id: id.into(),
+        name: id.into(),
+        pattern_type,
+        custom_regex: None,
+        scrub_action: ScrubActionType::Hash,
+        fields_to_scrub: ScrubFieldsTarget::Both,
+        service_id: None,
+        attribute_keys: keys,
+        sort_order: 1,
+    };
+    h.scrub_store.set_log_rules(
+        "proj-1",
+        vec![
+            hash_rule("ip", ScrubPatternType::IpAddress, vec![]),
+            hash_rule("user", ScrubPatternType::NamedKeys, vec!["user.id".into()]),
+        ],
+    );
+    h.pipeline_cfg
+        .set_config("proj-1", ProjectPipelineConfig::default());
+    let body = encode_logs_protobuf(&OtlpLogsRequest {
+        resource_logs: vec![ResourceLogs {
+            resource: Some(OtlpResource {
+                attributes: vec![KeyValue {
+                    key: "service.name".into(),
+                    value: AnyValue::String("api".into()),
+                }],
+                dropped_attributes_count: 0,
+            }),
+            scope_logs: vec![ScopeLogs {
+                scope: None,
+                log_records: vec![OtlpLogRecord {
+                    time_unix_nano: 1_700_000_000_000_000_000,
+                    observed_time_unix_nano: 0,
+                    severity_number: 9,
+                    severity_text: "INFO".into(),
+                    body: Some(AnyValue::String("sign-in from 203.0.113.7".into())),
+                    attributes: vec![KeyValue {
+                        key: "user.id".into(),
+                        value: AnyValue::String("ada.lovelace".into()),
+                    }],
+                    dropped_attributes_count: 0,
+                    flags: 0,
+                    trace_id: String::new(),
+                    span_id: String::new(),
+                    event_name: String::new(),
+                }],
+                schema_url: String::new(),
+            }],
+            schema_url: String::new(),
+        }],
+    });
+    let resp = build_otlp_http_router(Arc::clone(&h.service))
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/logs")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .header("content-type", "application/x-protobuf")
+                .body(Body::from(body))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    h.wal.flush_all_to_wal().await?;
+
+    let pending = h.wal.wal().read_pending().await?;
+    let log = pending
+        .iter()
+        .find(|r| r.table == "LogItemV3")
+        .map(|r| String::from_utf8_lossy(&r.payload).to_string())
+        .ok_or("no log row")?;
+    assert!(log.contains("sign-in from [HASHED:"), "{log}");
+    assert!(pending.iter().any(|r| r.table == "ScrubRuleValueCountV1"));
+    for record in &pending {
+        assert!(
+            !record.table.starts_with("Security"),
+            "{} written",
+            record.table
+        );
+        let payload = String::from_utf8_lossy(&record.payload);
+        assert!(!payload.contains("203.0.113.7"), "{}: {payload}", record.table);
+        assert!(!payload.contains("ada.lovelace"), "{}: {payload}", record.table);
+    }
+    Ok(())
+}
