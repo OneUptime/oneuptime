@@ -2234,7 +2234,7 @@ impl AmazonSesTransport {
         let secrets = [
             secret_access_key,
             session_token.unwrap_or_default(),
-            &signature,
+            signature.as_str(),
         ];
         run(&secrets, async {
             let origin = self.base_url.as_deref().map_or_else(
