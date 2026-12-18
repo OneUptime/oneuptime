@@ -70,6 +70,7 @@ import {
 } from "../../../Types/InstallationHealth/ProcessHealth";
 import { SERVED_CERTIFICATE_WARNING_DAYS } from "../../../Types/InstallationHealth/ServedCertificate";
 import { CLOCK_SKEW_BEHIND_WORDS } from "../../../Types/InstallationHealth/ClockSkew";
+import { HOST_CHECKS_EVERY } from "../../../Types/InstallationHealth/HostChecks";
 import {
   TWILIO_CALLBACK_KEYS,
   TWILIO_CALLBACKS_NOT_REACHING_WORDS,
@@ -734,6 +735,9 @@ const catalogue: () => Record<string, unknown> = (): Record<
           TWILIO_CALLBACKS_REFUSED_WORDS[TwilioCallbackKey.SmsStatus],
         twilioUnansweredSms: TWILIO_CALLBACKS_NOT_REACHING_WORDS.smsCount,
         twilioUnansweredCalls: TWILIO_CALLBACKS_NOT_REACHING_WORDS.callsCount,
+        // How often a scheduled doctor runs (host_checks.rs, HostChecksUtil.getEvery).
+        hostChecksEveryMinute: HOST_CHECKS_EVERY.minute,
+        hostChecksEveryHour: HOST_CHECKS_EVERY.hour,
         probeDroppedResults: PROBE_REPLICA_DROPPED_RESULTS,
         monitors: INSTALLATION_HEALTH_MONITORS,
       }).map(
