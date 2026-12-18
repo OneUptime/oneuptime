@@ -1315,6 +1315,15 @@ impl ClickHouseClient {
         self
     }
 
+    /// A client of the same server that waits `timeout` for each answer: a
+    /// distributed DDL (`RENAME`, `DROP ... ON CLUSTER`) outlasts a query.
+    pub fn with_request_timeout(&self, timeout: Duration) -> Result<Self, ClickHouseError> {
+        Self::new(ClickHouseConfig {
+            request_timeout: timeout,
+            ..self.config.clone()
+        })
+    }
+
     /// This client's turn for a request other than an insert, waiting while
     /// `max_open_connections` are open.
     async fn request_turn(&self) -> Result<OwnedSemaphorePermit, ClickHouseError> {

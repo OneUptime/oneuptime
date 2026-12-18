@@ -5,6 +5,7 @@ pub mod aws_sigv4;
 pub mod client;
 pub mod cluster_key;
 pub mod egress;
+pub mod guarded;
 pub mod proxy;
 pub mod request_host;
 pub mod ssrf;
@@ -26,6 +27,7 @@ pub use cluster_key::{
     post_internal_with_cluster_key_for_answer, ClusterKeyError, InternalServiceClient,
     CLUSTER_KEY_HEADER, SHIPPED_SECRET_FALLBACK, SHIPPED_SECRET_PLACEHOLDER_MARK,
 };
+pub use guarded::{GuardedClient, NoAnswer};
 pub use proxy::{format_proxy_tunnel_refusal, ProxyConfig};
 pub use request_host::{normalize_request_host, request_host};
 pub use ssrf::{

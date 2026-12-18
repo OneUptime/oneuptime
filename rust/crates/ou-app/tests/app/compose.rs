@@ -14,7 +14,6 @@ use ou_auth::crypto_tokens::{JsonWebToken, UserSessionClaims};
 use ou_auth::message_limits::MessageKind;
 use ou_auth::store::{IdentityStore, UserRecord};
 use ou_config::EnvSource;
-use ou_domain_platform::security_data::DATA_PRODUCT_BADGE_NOT_SERVED;
 use ou_frontend_host::spa::NOT_A_MASTER_ADMIN_MESSAGE;
 use ou_frontend_host::testing::rows;
 use ou_http_kit::cluster_key::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
@@ -165,6 +164,21 @@ fn names(list: &Value, key: &str) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Sets up the server's email in `GlobalConfig`, as an admin does. A server whose email is known
+/// not to be set up refuses a password reset before it counts it (Node's
+/// `ServerSendingStatus.isEmailKnownNotSetUp`), so the limits on resets are asked of one that can
+/// send. No account has an address the tests reset, so nothing is sent.
+async fn set_up_server_email(pool: &sqlx::PgPool) -> TestResult {
+    sqlx::query(
+        r#"UPDATE "GlobalConfig" SET "emailServerType" = 'Custom SMTP',
+             "smtpHost" = 'smtp.test.local', "smtpPort" = 587,
+             "smtpFromEmail" = 'alerts@example.com', "smtpFromName" = 'OneUptime'"#,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -420,9 +434,8 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     );
 
     // The platform's routes are Node's, under /api, on Node's tables: a form
-    // that is not there is not found, and a route this server does not
-    // serve yet refuses, saying so, as Node's badge answers what it cannot
-    // draw.
+    // that is not there is not found, and so is a data product's badge that
+    // no product's token opens (a wrong token is answered alike).
     let share_key = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f";
     let form = get(
         router,
@@ -437,8 +450,8 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
         &own,
     )
     .await?;
-    assert_eq!(badge.status, 500, "{}", badge.body);
-    assert_eq!(badge.body, DATA_PRODUCT_BADGE_NOT_SERVED);
+    assert_eq!(badge.status, 404, "{}", badge.body);
+    assert_eq!(badge.body, "Not Found");
     // Security blocklist feed routes are now served directly (unauthenticated -> 401).
     let rotate = post_json(
         router,
@@ -859,7 +872,8 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     assert_ne!(identity.status, 404);
     // The emails a caller names the address of are counted in Valkey, to the
     // limits the environment sets: here one password reset an hour for an
-    // address no other run names.
+    // address no other run names, on a server whose email is set up.
+    set_up_server_email(&pool).await?;
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
     let address = format!(
         "reset-{}-{}@example.com",
@@ -1537,7 +1551,9 @@ async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_r
         400
     );
 
-    // In-process LocalCacheBackend enforces Identity rate limits without Valkey.
+    // In-process LocalCacheBackend enforces Identity rate limits without Valkey, on a server
+    // whose email is set up.
+    set_up_server_email(&pool).await?;
     let reset = json!({ "data": { "email": "single-node-reset@example.com" } });
     let first = post_json(router, "/api/identity/forgot-password", &reset, &own).await?;
     assert_eq!(first.status, 200, "{}", first.body);
