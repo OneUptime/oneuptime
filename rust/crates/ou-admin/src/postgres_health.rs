@@ -556,11 +556,11 @@ LIMIT 1"#
     )
 });
 
-const DATABASES_SIZE_SQL: &str = r#"SELECT COALESCE(sum(pg_database_size(oid)), 0)::float8
+pub(crate) const DATABASES_SIZE_SQL: &str = r#"SELECT COALESCE(sum(pg_database_size(oid)), 0)::float8
 FROM pg_database
 WHERE has_database_privilege(oid, 'CONNECT')"#;
 
-const WAL_SIZE_SQL: &str = "SELECT COALESCE(sum(size), 0)::float8 FROM pg_ls_waldir()";
+pub(crate) const WAL_SIZE_SQL: &str = "SELECT COALESCE(sum(size), 0)::float8 FROM pg_ls_waldir()";
 
 const IDLE_SLOT_SQL: &str = r#"SELECT slot_name, retained_bytes
 FROM (
@@ -645,7 +645,9 @@ pub async fn read_postgres_health(
     snapshot
 }
 
-async fn read_connection_counts(pool: &PgPool) -> Result<(Option<f64>, Option<f64>), sqlx::Error> {
+pub(crate) async fn read_connection_counts(
+    pool: &PgPool,
+) -> Result<(Option<f64>, Option<f64>), sqlx::Error> {
     let (max, reserved, backends): (Option<f64>, f64, f64) = sqlx::query_as(CONNECTION_COUNTS_SQL)
         .fetch_one(pool)
         .await?;

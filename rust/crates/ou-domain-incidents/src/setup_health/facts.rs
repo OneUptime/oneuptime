@@ -1068,12 +1068,13 @@ async fn read_server_email_row(
 /// Whether the server can send email (`readServerCanSendEmail`: `canServerSendBy` of
 /// `ServerSendingStatus.getStatuses()`): not while it is not set up or is failing. `None` on
 /// OneUptime Cloud, or when what the server remembers could not be read.
-async fn read_server_can_send_email(
+pub(crate) async fn read_server_can_send_email(
     pool: &PgPool,
-    settings: &SetupHealthSettings,
+    is_billing_enabled: bool,
+    env: &EnvSource,
     secret: &str,
 ) -> Option<bool> {
-    if settings.is_billing_enabled {
+    if is_billing_enabled {
         return None;
     }
     let row = match read_server_email_row(pool, secret).await {
@@ -1116,7 +1117,7 @@ async fn read_server_can_send_email(
             server_sending_health: health.clone(),
         }
     });
-    if ou_auth::server_sending::email_setup_problem(config.as_ref(), &settings.env).is_some() {
+    if ou_auth::server_sending::email_setup_problem(config.as_ref(), env).is_some() {
         return Some(false);
     }
     let entry = row
@@ -1155,7 +1156,7 @@ async fn read_server_can_send_email(
         // the saved settings', a failure the variables' settings met would say email works.
         return Some(false);
     };
-    let environment = read_email_environment(&settings.env);
+    let environment = read_email_environment(env);
     let current = current_email_fingerprint(
         row.as_ref().map(|(columns, _)| columns),
         &environment,
@@ -2108,8 +2109,13 @@ pub async fn read_facts(
     )
     .await;
     let balance = balance_fact(settings, project_row.as_ref());
-    let server_can_send_email =
-        read_server_can_send_email(pool, settings, &state.encryption_secret).await;
+    let server_can_send_email = read_server_can_send_email(
+        pool,
+        settings.is_billing_enabled,
+        &settings.env,
+        &state.encryption_secret,
+    )
+    .await;
     let project_senders = attempt(
         "the project's own Twilio configs and mail servers",
         read_project_senders(pool, project),
