@@ -534,6 +534,13 @@ impl SmppSession {
             .pending
             .lock()
             .insert(sequence, Pending { reply });
+        // A connection that ended before the request was waited for answers nothing.
+        if !self.is_alive() {
+            self.shared.pending.lock().remove(&sequence);
+            return Err(TelephonyError::Transport(
+                "SMPP TCP connection closed.".to_owned(),
+            ));
+        }
         if let Err(err) = self.shared.write(pdu).await {
             self.shared.pending.lock().remove(&sequence);
             return Err(err);
