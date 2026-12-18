@@ -684,7 +684,7 @@ async fn the_enterprise_license_in_its_grace_period_is_to_fix() -> TestResult {
 #[tokio::test]
 async fn on_call_pages_that_fail_are_found_from_their_counts() -> TestResult {
     use ou_admin::delivery_ledger::{
-        DeliveryChannel, DeliveryConfig, DeliveryLedger, DeliveryOutcome, LedgerKey,
+        DeliveryChannel, DeliveryConfig, DeliveryLedger, DeliveryOutcome, LedgerKey, LedgerRecord,
         NOTIFICATION_DELIVERY_CHECK,
     };
 
@@ -705,17 +705,19 @@ async fn on_call_pages_that_fail_are_found_from_their_counts() -> TestResult {
         outcome: DeliveryOutcome::Failed,
         reason: String::new(),
     };
+    let now = |key: &LedgerKey| LedgerRecord {
+        key: key.clone(),
+        project_id: None,
+        at: Some(Utc::now()),
+    };
     for _ in 0..6 {
-        ledger.write(&failed, Utc::now()).await?;
+        ledger.write(&now(&failed)).await?;
     }
     ledger
-        .write(
-            &LedgerKey {
-                outcome: DeliveryOutcome::Sent,
-                ..failed.clone()
-            },
-            Utc::now(),
-        )
+        .write(&now(&LedgerKey {
+            outcome: DeliveryOutcome::Sent,
+            ..failed.clone()
+        }))
         .await?;
 
     let report = PgInstallationHealthFindings::new(pool)
