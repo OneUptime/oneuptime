@@ -1225,8 +1225,9 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
 }
 
 /// `WorkspaceNotificationRuleAPI`'s and `WorkspaceNotificationSummaryAPI`'s
-/// test sends and `WorkspaceAskToConnectAPI`'s ask. `WorkspaceUserGroupAPI`
-/// is served (`tests/workspace_user_group_routes.rs`).
+/// test sends and `WorkspaceAskToConnectAPI`'s ask, each served: they refuse
+/// as Node does before anything is read. `WorkspaceUserGroupAPI` is served
+/// (`tests/workspace_user_group_routes.rs`).
 #[tokio::test]
 async fn the_workspace_routes_refuse_as_node_then_as_not_served() -> TestResult {
     let (state, _) = common::platform();
@@ -1243,10 +1244,9 @@ async fn the_workspace_routes_refuse_as_node_then_as_not_served() -> TestResult 
             "/api/workspace-notification-rule/test/{}",
             Uuid::new_v4()
         ))
+        // Served: a rule that is not the project's is nobody's to test.
         .answers(
-            not_served(
-                "Testing a workspace notification rule is not served by this OneUptime server yet.",
-            ),
+            not_a_member(),
             credentials_required(),
             test_refused(),
             not_a_member(),
@@ -1286,7 +1286,8 @@ async fn the_workspace_routes_refuse_as_node_then_as_not_served() -> TestResult 
     assert_routes(&router, &who, &routes).await?;
 
     // A member who may create a rule, but not a summary, may test only the
-    // rule; neither on a credential that may not make changes.
+    // rule (one of their project: this one is nobody's); neither on a
+    // credential that may not make changes.
     let rule_editor = member_headers(
         leak(Uuid::new_v4().to_string()),
         leak(who.project.clone()),
@@ -1301,9 +1302,7 @@ async fn the_workspace_routes_refuse_as_node_then_as_not_served() -> TestResult 
             None
         )
         .await?,
-        not_served(
-            "Testing a workspace notification rule is not served by this OneUptime server yet."
-        )
+        not_a_member()
     );
     assert_eq!(
         ask(

@@ -2948,6 +2948,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
         let row = sqlx::query(
             r#"SELECT e."_id", e."projectId", e."message", e."stackTrace",
                       e."exceptionType", e."fingerprint", e."aiClassification",
+                      e."primaryEntityId", e."firstSeenInRelease", e."lastSeenInRelease",
                       s."_id" AS "serviceId", s."name" AS "serviceName",
                       s."serviceLanguage", s."repositoryUrl"
                FROM "TelemetryException" e
@@ -3000,6 +3001,16 @@ impl AiPipelineStore for PgAiPipelinesStore {
                 .map_err(failed("TelemetryException"))?,
             service_repository_url: row
                 .try_get("repositoryUrl")
+                .map_err(failed("TelemetryException"))?,
+            primary_entity_id: opt_uuid_str(
+                row.try_get("primaryEntityId")
+                    .map_err(failed("TelemetryException"))?,
+            ),
+            first_seen_in_release: row
+                .try_get("firstSeenInRelease")
+                .map_err(failed("TelemetryException"))?,
+            last_seen_in_release: row
+                .try_get("lastSeenInRelease")
                 .map_err(failed("TelemetryException"))?,
         }))
     }

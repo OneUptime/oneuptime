@@ -34,15 +34,16 @@ use crate::chat_members::{
     member_for_record, member_in_project, member_in_workspace, read_as_member, ChatMember,
     ChatRecordKind, ChatRefusal, ChatWorkspace, TRY_AGAIN_MESSAGE,
 };
+use crate::playbook_approval::{
+    approve_some_card, approve_some_modal, is_approval_action, read_press_value,
+    slack_ticked_fields, target_field, teams_ticked_fields, ApprovalAnswer, ApprovalPress,
+    ApproveSomeForm, PressOutcome, PressedIn, SUBMIT_APPROVE_SOME,
+};
 use crate::router::{answers, header_str, json_error, parse_form_params, NotificationRouterState};
 use crate::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
 use crate::teams::{build_adaptive_card_v15, MicrosoftTeamsClient};
 
 const SLACK_SUBCOMMANDS: &[&str] = &["incident", "maintenance", "oncall", "page", "ask", "help"];
-
-/// What Approve and Reject on a playbook step's message are answered with: the step is decided
-/// on its case in OneUptime, where the decision is checked and recorded.
-pub const PLAYBOOK_DECISION_NOT_AVAILABLE: &str = "Nothing was changed: approving or rejecting a playbook step from chat is not available on this server yet. Open the case in OneUptime to approve or reject it.";
 
 /// What `/oneuptime page` is answered with after the policy it names: paging from Slack is not
 /// done here.
@@ -195,12 +196,109 @@ fn record_move(action_id: &str) -> Option<RecordMove> {
     })
 }
 
-/// Whether an action id is Approve or Reject on a playbook step's message.
-fn is_playbook_decision(action_id: &str) -> bool {
-    matches!(
-        action_id,
-        "ApproveSecurityPlaybookStep" | "RejectSecurityPlaybookStep"
+/// What a press on a playbook step's approval came to, for the chat to show.
+enum PlaybookPressed {
+    /// Decided: the answer says so.
+    Decided(String),
+    /// Nothing was done: the answer says why.
+    Refused(String),
+    /// Approve Some…: its form, to open.
+    Form(ApproveSomeForm),
+}
+
+/// A press of Approve, Approve Some… (its button, or its form's submission, `ticked` its boxes
+/// left ticked) or Reject on a playbook step's message, by the chat account `chat_user_id`
+/// (`SlackSecurityPlaybookApprovalActions`, `MicrosoftTeamsSecurityPlaybookApprovalActions`): a
+/// value this installation did not sign is refused before anything is read; the press is then
+/// read as the member the account is connected to in the value's project, which must be
+/// connected to this workspace, and decided by the Security product's own decision.
+#[allow(clippy::too_many_arguments)]
+async fn press_playbook_approval(
+    state: &NotificationRouterState,
+    pool: &PgPool,
+    workspace: ChatWorkspace<'_>,
+    chat_user_id: &str,
+    action_id: &str,
+    value: &str,
+    ticked: &[String],
+    pressed_in: PressedIn,
+) -> PlaybookPressed {
+    let Some(round) = read_press_value(value, state.token_signing_key.as_deref()) else {
+        return PlaybookPressed::Refused(ApprovalAnswer::NotReadable.text());
+    };
+    let member = match member_in_project(
+        pool,
+        state.auth_resolver.as_deref(),
+        workspace,
+        round.project_id,
+        chat_user_id,
     )
+    .await
+    {
+        Ok(member) => member,
+        Err(refusal) => return PlaybookPressed::Refused(refusal.text(workspace)),
+    };
+    let Some(presses) = state.playbook_approvals.as_deref() else {
+        return PlaybookPressed::Refused(ApprovalAnswer::CouldNotCheck.text());
+    };
+    match presses
+        .press(ApprovalPress {
+            member: &member,
+            action_id,
+            round: &round,
+            ticked,
+            pressed_in,
+        })
+        .await
+    {
+        PressOutcome::Decided(answer) => PlaybookPressed::Decided(answer),
+        PressOutcome::Refused(answer) => PlaybookPressed::Refused(answer),
+        PressOutcome::ShowForm(form) => PlaybookPressed::Form(form),
+    }
+}
+
+/// A submitted Approve Some form in Slack: the targets left ticked approved, the form closed -
+/// or kept open with why not on its first box.
+async fn approve_some_submitted(
+    state: &NotificationRouterState,
+    pool: &PgPool,
+    workspace: ChatWorkspace<'_>,
+    slack_user_id: &str,
+    payload: &Value,
+) -> Response {
+    let value = payload
+        .pointer("/view/private_metadata")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let ticked = slack_ticked_fields(
+        payload
+            .pointer("/view/state/values")
+            .and_then(Value::as_object),
+    );
+    let pressed = press_playbook_approval(
+        state,
+        pool,
+        workspace,
+        slack_user_id,
+        SUBMIT_APPROVE_SOME,
+        value,
+        &ticked,
+        PressedIn::Slack,
+    )
+    .await;
+    match pressed {
+        PlaybookPressed::Refused(answer) => (
+            StatusCode::OK,
+            Json(json!({
+                "response_action": "errors",
+                "errors": { target_field(0): answer }
+            })),
+        )
+            .into_response(),
+        PlaybookPressed::Decided(_) | PlaybookPressed::Form(_) => {
+            (StatusCode::OK, Json(json!({ "response_action": "clear" }))).into_response()
+        }
+    }
 }
 
 /// Moves the record `record_id` as `mv` asks, as `member`: the state timeline row the
@@ -873,6 +971,10 @@ pub(crate) async fn handle_slack_actions(
     let slack = slack_client_for_state(&state);
 
     if payload_type == "view_submission" {
+        if payload.pointer("/view/callback_id").and_then(Value::as_str) == Some(SUBMIT_APPROVE_SOME)
+        {
+            return approve_some_submitted(&state, pool, workspace, slack_user_id, &payload).await;
+        }
         return note_form_submitted(&state, pool, service, workspace, slack_user_id, &payload)
             .await;
     }
@@ -914,8 +1016,34 @@ pub(crate) async fn handle_slack_actions(
                 message = Some(answer);
                 continue;
             }
-            if is_playbook_decision(action_id) {
-                message = Some(PLAYBOOK_DECISION_NOT_AVAILABLE.to_owned());
+            if is_approval_action(action_id) {
+                let pressed = press_playbook_approval(
+                    &state,
+                    pool,
+                    workspace,
+                    slack_user_id,
+                    action_id,
+                    action_val,
+                    &[],
+                    PressedIn::Slack,
+                )
+                .await;
+                match pressed {
+                    PlaybookPressed::Decided(answer) | PlaybookPressed::Refused(answer) => {
+                        message = Some(answer);
+                    }
+                    PlaybookPressed::Form(form) => {
+                        // Slack gives three seconds to open a form from a press.
+                        if let (Some(trigger), Some(key), Some(bot_token)) = (
+                            trigger_id,
+                            state.token_signing_key.as_deref(),
+                            bot_token_of(&state, form.round.project_id, "Slack").await,
+                        ) {
+                            let view = approve_some_modal(&form, key);
+                            let _ = slack.views_open(&bot_token, trigger, &view).await;
+                        }
+                    }
+                }
                 continue;
             }
             match action_id {
@@ -1525,8 +1653,28 @@ async fn answer_teams_press(
         .or_else(|| press.get("value"))
         .and_then(Value::as_str)
         .unwrap_or("");
-    if is_playbook_decision(action_id) {
-        return teams_text_card(PLAYBOOK_DECISION_NOT_AVAILABLE);
+    if is_approval_action(action_id) {
+        let pressed = press_playbook_approval(
+            state,
+            pool,
+            workspace,
+            teams_user_id,
+            action_id,
+            action_val,
+            &teams_ticked_fields(&Value::Object(press.clone())),
+            PressedIn::MicrosoftTeams,
+        )
+        .await;
+        return match pressed {
+            PlaybookPressed::Decided(answer) | PlaybookPressed::Refused(answer) => {
+                teams_text_card(&answer)
+            }
+            // Approve Some's card, in place of the one pressed, for whoever pressed.
+            PlaybookPressed::Form(form) => approve_some_card(
+                &form,
+                state.token_signing_key.as_deref().unwrap_or_default(),
+            ),
+        };
     }
     if let Some(answer) = press_record_move(
         state,

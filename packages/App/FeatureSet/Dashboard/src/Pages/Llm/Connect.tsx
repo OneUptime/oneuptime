@@ -585,7 +585,7 @@ const LlmConnectPage: FunctionComponent<PageComponentProps> = (
           <div className="space-y-6">
             <Card
               title="Your AI provider accounts"
-              description="What each account used and what it cost, by day, model, project, key and person. This server does not read provider accounts yet, so nothing arrives from an account connected here."
+              description="What each account used and what it cost, by day, model, project, key and person. This server reads OpenAI and Anthropic accounts so far; nothing arrives yet from the others connected here."
             >
               <div>
                 <LlmConnectionTiles

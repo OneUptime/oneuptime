@@ -28,6 +28,7 @@ pub mod probe_scheduling;
 pub mod probe_syslog_budgets;
 pub mod probe_work;
 pub mod product_analytics;
+pub mod pushed_alerts;
 pub mod replay_artifacts;
 pub mod replay_liveness;
 pub mod replay_policy;

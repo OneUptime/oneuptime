@@ -570,6 +570,51 @@ async fn every_user_and_master_admin_route_enforces_exact_node_caller_matrix() -
     assert_eq!(push_ans.json()?["channel"], "Push");
     assert_eq!(push_ans.json()?["result"], "not-set-up");
 
+    // ------------------------------------------------------------------------
+    // 6. Previews and test emails are counted per person, whatever they answer
+    //    (`SubscriberNotificationPreviewRateLimit`: 60 in 10 minutes;
+    //    `SubscriberNotificationTestSendRateLimit`: 10 in 15 minutes)
+    // ------------------------------------------------------------------------
+    let viewer = [("authorization", viewer_bearer.as_str()), ("tenantid", pid)];
+    for _ in 1..60 {
+        let rep = post_json_with_headers(
+            &app,
+            "/subscriber-notification-preview/preview",
+            &viewer,
+            &preview_body,
+        )
+        .await?;
+        assert_eq!(rep.status, StatusCode::OK);
+    }
+    let refused = post_json_with_headers(
+        &app,
+        "/subscriber-notification-preview/preview",
+        &viewer,
+        &preview_body,
+    )
+    .await?;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    let owner = [("authorization", owner_bearer.as_str()), ("tenantid", pid)];
+    let unsendable = json!({ "event": "IncidentCreated" });
+    for _ in 0..10 {
+        let rep = post_json_with_headers(
+            &app,
+            "/subscriber-notification-preview/send-test",
+            &owner,
+            &unsendable,
+        )
+        .await?;
+        assert_ne!(rep.status, StatusCode::TOO_MANY_REQUESTS);
+    }
+    let refused = post_json_with_headers(
+        &app,
+        "/subscriber-notification-preview/send-test",
+        &owner,
+        &unsendable,
+    )
+    .await?;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+
     Ok(())
 }
 

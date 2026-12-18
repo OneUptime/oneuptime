@@ -5,9 +5,12 @@
 pub mod action;
 pub mod actions;
 pub mod approvals;
+pub mod automate;
 pub mod condition;
 pub mod engine;
+pub mod investigate;
 pub mod lines;
+pub mod notify;
 pub mod one_step;
 pub mod result;
 pub mod run_hooks;

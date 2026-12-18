@@ -419,6 +419,11 @@ pub(crate) fn holds_any_of(
         && is_granted_any(&held, accepted, wildcard, across_project)
 }
 
+/// `CallerPermission.holdsAnyOf` of `accepted`, for a route that answers what its caller may do.
+pub(crate) fn caller_holds_any(props: &InteractionProps, accepted: &[&str]) -> bool {
+    holds_any_of(props, accepted, None, false)
+}
+
 impl Holding {
     /// Whether `props`' caller holds it.
     fn is_held(self, props: &InteractionProps) -> bool {

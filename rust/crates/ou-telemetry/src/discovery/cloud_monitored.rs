@@ -445,7 +445,7 @@ impl MonitoredResource {
 
     /// `isCloudProviderOwnResourceId`: whether its ID is its cloud's, and not one made of
     /// its labels.
-    fn has_its_own_id(&self) -> bool {
+    pub fn has_its_own_id(&self) -> bool {
         let id = &self.provider_resource_id;
         !id.contains(' ')
             && match self.provider {
@@ -677,18 +677,7 @@ impl TelemetryServiceResolver {
                 .claim_maintenance_fence("cloud-monitored-resource", &id, None)
                 .await
             {
-                let mut columns = resource.columns();
-                if resource.has_its_own_id() {
-                    columns.push((
-                        "providerResourceId",
-                        MetadataValue::Text(resource.provider_resource_id.clone()),
-                    ));
-                }
-                let said = columns
-                    .into_iter()
-                    .map(|(column, value)| (column, Some(value)))
-                    .collect();
-                heartbeat::write_extras(pool, &CLOUD_MONITORED_RESOURCE, &id, &said).await;
+                record_sighting(pool, &id, &resource).await;
             }
         }
         if let Some(first) = failures.first() {
@@ -700,9 +689,28 @@ impl TelemetryServiceResolver {
     }
 }
 
+/// `recordMonitoredResourceSighting`: the row `id` of `resource` is seen now, with what its
+/// cloud's monitoring says of it - its provider ID only where it is the cloud's own, so a row
+/// a listing gave its ARN never goes back to a stand-in. Its name is never touched.
+pub async fn record_sighting(pool: &PgPool, id: &str, resource: &MonitoredResource) {
+    let mut columns = resource.columns();
+    if resource.has_its_own_id() {
+        columns.push((
+            "providerResourceId",
+            MetadataValue::Text(resource.provider_resource_id.clone()),
+        ));
+    }
+    let said = columns
+        .into_iter()
+        .map(|(column, value)| (column, Some(value)))
+        .collect();
+    heartbeat::write_extras(pool, &CLOUD_MONITORED_RESOURCE, id, &said).await;
+}
+
 /// `findOrCreateMonitoredResource`: the resource's row, made when there is none; none when
-/// the project has as many as it may.
-async fn find_or_create(
+/// the project has as many as it may. A cloud connection's read makes its resources' rows
+/// through this too, before their readings arrive.
+pub async fn find_or_create(
     pool: &PgPool,
     project_id: &str,
     resource: &MonitoredResource,

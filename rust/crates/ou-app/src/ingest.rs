@@ -46,6 +46,7 @@ use ou_billing::{BillingService, BillingSettings, SubscriptionPlans};
 use ou_cache::{AtomicCacheBackend, CacheBackend, PubSubBackend};
 use ou_config::{ConfigWarning, EnvSource};
 use ou_db_ch::{ClickHouseClient, TelemetryWriterClient, TelemetryWriterSettings, WalConfig};
+use ou_domain_platform::security_connections::SecurityConnections;
 use ou_http_kit::client::{send_pinned_request, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_ingest::auth::{
@@ -55,6 +56,9 @@ use ou_ingest::auth::{
 use ou_ingest::compatible;
 use ou_ingest::monitor_ingest::{self, MonitorIngestState};
 use ou_ingest::pg_key_store::PgTelemetryKeyStore;
+use ou_ingest::pushed_alerts::{
+    PushedAlertsStored, PushedConnection, PushedConnectionAlerts, PushedConnectionRefusal,
+};
 use ou_ingest::replay_artifacts::RecorderArtifacts;
 use ou_ingest::replay_liveness::{ApplicationLiveness, RumApplicationLiveness};
 use ou_ingest::replay_policy::{PgSessionReplayPolicySource, SessionReplayGate};
@@ -74,6 +78,7 @@ use ou_ingest::telemetry_writer::{
     DEFAULT_WRITER_MAX_INFLIGHT_REQUESTS,
 };
 use ou_monitor::monitor_keys::KeySecrets as MonitorKeySecrets;
+use ou_security::event_normalizer::{normalize_connection_event, SecurityEventFormat};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, WrongClusterKeyLimit,
 };
@@ -83,9 +88,11 @@ use ou_telemetry::{
     QueueShedderSettings, SystemClock, ValkeyQueueShedder, ValkeyRpmLimiter, WalBatcherConfig,
     DEFAULT_PROJECT_QUEUE_LIMIT, DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT,
 };
+use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use crate::database::AppDatabase;
 use crate::datastores::{AppCache, Datastores};
@@ -195,7 +202,7 @@ fn telemetry_wal_dir(env: &EnvSource) -> PathBuf {
         .unwrap_or_else(|| std::env::temp_dir().join("oneuptime-telemetry-wal"))
 }
 
-fn telemetry_ingestion_disabled(env: &EnvSource) -> bool {
+pub(crate) fn telemetry_ingestion_disabled(env: &EnvSource) -> bool {
     let mut warnings = Vec::new();
     let disabled = env.parse_switch("DISABLE_TELEMETRY_INGESTION", false, false, &mut warnings);
     for warning in &warnings {
@@ -877,6 +884,91 @@ impl DataPipelineFirstSeen for DataPipelineOwnerRules {
     }
 }
 
+/// The project's security connections, as the ingest hands them the alerts a product sends
+/// through its connection (`PushedConnectionAlerts`, #11158).
+#[derive(Debug)]
+pub struct ConnectionPushedAlerts {
+    connections: SecurityConnections,
+}
+
+impl ConnectionPushedAlerts {
+    /// The connections of `connections`.
+    pub fn new(connections: SecurityConnections) -> Self {
+        Self { connections }
+    }
+}
+
+#[async_trait]
+impl PushedConnectionAlerts for ConnectionPushedAlerts {
+    async fn find_connection(
+        &self,
+        project_id: Uuid,
+        connection_id: &str,
+    ) -> Result<PushedConnection, PushedConnectionRefusal> {
+        match self
+            .connections
+            .find_pushed_connection(project_id, connection_id)
+            .await
+        {
+            Ok(Ok(found)) => Ok(PushedConnection {
+                id: found.id,
+                format: found.format(),
+            }),
+            Ok(Err(refusal)) => Err(PushedConnectionRefusal::Refused(refusal.to_string())),
+            Err(error) => {
+                tracing::error!(%project_id, error = %error, "PushedConnectionAlerts: the connection a request names could not be read");
+                Err(PushedConnectionRefusal::Unavailable(
+                    "The connection this request names could not be read. Send the alerts again."
+                        .to_string(),
+                ))
+            }
+        }
+    }
+
+    async fn receive(
+        &self,
+        project_id: Uuid,
+        connection: &PushedConnection,
+        events: &[Value],
+        format: Option<SecurityEventFormat>,
+    ) -> Result<PushedAlertsStored, String> {
+        let events = events
+            .iter()
+            .filter_map(|event| normalize_connection_event(event, format))
+            .collect();
+        match self
+            .connections
+            .receive_pushed_alerts(project_id, connection.id, events)
+            .await
+        {
+            Ok(result) => Ok(PushedAlertsStored { rows: result.rows }),
+            Err(error) => {
+                tracing::error!(%project_id, connection_id = %connection.id, error = %error, "PushedConnectionAlerts: the alerts of a connection could not be stored");
+                Err("The alerts could not be stored. Send them again.".to_string())
+            }
+        }
+    }
+}
+
+/// The security connections the ingest hands a product's alerts to, with what the workers' own
+/// runs have.
+fn pushed_connection_alerts(context: &Context<'_>) -> Arc<ConnectionPushedAlerts> {
+    let cache: Arc<dyn CacheBackend> = context.datastores.app_cache();
+    let mut deps = ExecutorDeps::new(
+        context.datastores.postgres.clone(),
+        context.database.service(),
+        cache,
+    )
+    .with_clickhouse(context.datastores.clickhouse.clone())
+    .with_env(context.env.clone())
+    .with_billing_enabled(crate::billing_enabled(context.env))
+    .with_trial_gate(context.database.trial_gate());
+    if let Some(valkey) = &context.datastores.cache {
+        deps = deps.with_valkey(Arc::clone(valkey));
+    }
+    Arc::new(ConnectionPushedAlerts::new(SecurityConnections::new(deps)))
+}
+
 fn production_telemetry_state(context: &Context<'_>) -> TelemetryState {
     let key_store = telemetry_key_store(context);
     let shedding = Arc::new(SheddingController::new());
@@ -915,7 +1007,8 @@ fn production_telemetry_state(context: &Context<'_>) -> TelemetryState {
     )
     .with_data_pipeline_first_seen(Arc::new(DataPipelineOwnerRules::new(
         context.database.service(),
-    )));
+    )))
+    .with_pushed_connection_alerts(pushed_connection_alerts(context));
     if let Some(runtime) = context.otlp {
         state = state
             .with_otlp_service(Arc::clone(&runtime.service))

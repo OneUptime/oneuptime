@@ -815,7 +815,7 @@ async fn live_workspace_message_refresh_updates_slack_and_teams_and_deduplicates
     let cfg = RunMessageConfig {
         slack_api_base_url: base_url.clone(),
         enforce_slack_hosts: false,
-        teams_service_url_override: Some(base_url),
+        teams_service_url_override: Some(base_url.clone()),
         encryption_secret: "enc-secret".to_string(),
         previous_encryption_secret: None,
     };
@@ -894,6 +894,36 @@ async fn live_workspace_message_refresh_updates_slack_and_teams_and_deduplicates
         "{:?}",
         slack_calls.lock()[1]
     );
+
+    // 4. A Teams live message whose stored Bot Framework address is not a Microsoft Teams host is
+    //    not sent the bot's token (Node's `MicrosoftTeamsServiceUrl.resolve`).
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceLiveMessage" (
+               "_id", "projectId", "workspaceType", "channelId", "messageId",
+               "messageKey", "destinationType", "messageData",
+               "version", "createdByActorType", "createdAt", "updatedAt"
+           ) VALUES ($1, $2, 'MicrosoftTeams', '19:other@thread.tacv2', 'act-100', $3, 'Channel',
+                     jsonb_build_object('serviceUrl', $4::text), 1, 'System', now(), now())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(&msg_key)
+    .bind(&base_url)
+    .execute(&pool)
+    .await?;
+    let stored_address_only = OnCallWorkspaceMessaging::new(
+        pool.clone(),
+        RunMessageConfig {
+            slack_api_base_url: base_url.clone(),
+            enforce_slack_hosts: false,
+            teams_service_url_override: None,
+            encryption_secret: "enc-secret".to_string(),
+            previous_encryption_secret: None,
+        },
+    );
+    let refused = stored_address_only.refresh_now(run_id).await?;
+    assert_eq!(refused.failed, 1);
+    assert_eq!(teams_calls.lock().len(), 2);
 
     server_handle.abort();
     Ok(())

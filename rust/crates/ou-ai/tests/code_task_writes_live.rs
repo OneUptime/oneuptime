@@ -16,7 +16,9 @@ use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
 use ou_ai::billing::{AiBilling, RechargeGuard};
 use ou_ai::code_fix::live::CodeTaskLive;
-use ou_ai::code_task::readiness::{CodeFixReadiness, REPOSITORY_FILES_NOT_READ_DETAIL};
+use ou_ai::code_task::readiness::{
+    CodeFixReadiness, ExceptionTrace, REPOSITORY_FILES_NOT_READ_DETAIL,
+};
 use ou_ai::code_task::telemetry::{LogLine, LogSearch, TelemetryReads, TraceSpan};
 use ou_ai::code_task::{
     build_code_task_router, context_not_served_message, CodeTaskApiState, RepositoryReaders,
@@ -462,7 +464,7 @@ async fn an_exceptions_repository_is_the_one_its_stack_traces_files_are_in() -> 
     let trace = "Error: boom\n    at parse (/app/src/orders/parser.ts:14:2)\n    at run (/app/node_modules/express/index.js:3:1)";
     let repository_of = |readiness: CodeFixReadiness, trace: &'static str| async move {
         let (readiness, repository) = readiness
-            .exception_readiness_and_repository(project, Some(trace), None)
+            .exception_readiness_and_repository(project, ExceptionTrace::reported(Some(trace)))
             .await?;
         let check = readiness
             .checks
@@ -485,6 +487,99 @@ async fn an_exceptions_repository_is_the_one_its_stack_traces_files_are_in() -> 
     let (repository, title, _) =
         repository_of(reads, "Error: boom\n    at /app/src/gone.ts:1:1").await?;
     assert_eq!((repository, title.as_str()), (None, "Repository resolved"));
+    drop(h);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_minified_exceptions_repository_is_the_one_its_source_maps_name() -> TestResult {
+    const SERVICE: &str = "c0de1000-0000-4000-8000-00000000a121";
+    let github = FakeGitHub::default();
+    let app = Arc::new(github.serve().await?);
+    let mut made = None;
+    let h = ou_testkit::or_skip!(
+        harness_with(|state, service, pool| {
+            made = Some((service, pool));
+            state
+        })
+        .await?
+    );
+    let (service, pool) = made.ok_or("the harness has a database")?;
+    sqlx::query(r#"UPDATE "CodeRepository" SET "gitHubAppInstallationId" = '4242'"#)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1::uuid, 1, $2::uuid, 'shop', 'shop-maps')"#,
+    )
+    .bind(SERVICE)
+    .bind(PROJ)
+    .execute(&pool)
+    .await?;
+    // Release 3.0.0's map: the bundle's line 1 is line 14 of src/orders/parser.ts.
+    let map = json!({
+        "version": 3,
+        "names": [],
+        "sources": ["webpack://shop/./src/orders/parser.ts"],
+        "mappings": "AAaA",
+    })
+    .to_string();
+    sqlx::query(
+        r#"INSERT INTO "TelemetrySourceMap" ("_id", "version", "projectId", "serviceId", "serviceVersion", "bundlePath", "content", "sizeInBytes")
+           VALUES (gen_random_uuid(), 1, $1::uuid, $2::uuid, '3.0.0', 'assets/main.abc123.js', $3, $4)"#,
+    )
+    .bind(PROJ)
+    .bind(SERVICE)
+    .bind(&map)
+    .bind(i32::try_from(map.len())?)
+    .execute(&pool)
+    .await?;
+    let store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&service)));
+    let readiness = CodeFixReadiness::new(
+        Arc::clone(&service),
+        pool,
+        store.clone(),
+        store.clone(),
+        AiBilling::new(store, RechargeGuard::without_valkey(), false, None),
+        false,
+    )
+    .with_readers(RepositoryReaders::new(service).with_github_app(app));
+    let project = Uuid::parse_str(PROJ)?;
+    let service_id = Uuid::parse_str(SERVICE)?;
+    let minified =
+        "TypeError: x is undefined\n    at e (https://shop.example.com/assets/main.abc123.js:1:5)";
+    let repository_of = |trace: ExceptionTrace<'static>| {
+        let readiness = readiness.clone();
+        async move {
+            let (_, repository) = readiness
+                .exception_readiness_and_repository(project, trace)
+                .await?;
+            Ok::<_, Box<dyn std::error::Error>>(repository)
+        }
+    };
+    // As reported, the bundle is in no repository.
+    assert_eq!(
+        repository_of(ExceptionTrace::reported(Some(minified))).await?,
+        None
+    );
+    // Through the map of the release it was seen in: the repository holding its source.
+    let seen_in = |last: &'static str, first: Option<&'static str>| ExceptionTrace {
+        stack_trace: Some(minified),
+        service_id: Some(service_id),
+        last_seen_in_release: Some(last),
+        first_seen_in_release: first,
+    };
+    assert_eq!(
+        repository_of(seen_in("3.0.0", None)).await?,
+        Some(Uuid::parse_str(REPO_WEB)?)
+    );
+    // The release it was first seen in, when the last has no maps.
+    assert_eq!(
+        repository_of(seen_in("3.0.1", Some("3.0.0"))).await?,
+        Some(Uuid::parse_str(REPO_WEB)?)
+    );
+    // No release with maps: as reported.
+    assert_eq!(repository_of(seen_in("3.0.1", None)).await?, None);
     drop(h);
     Ok(())
 }
@@ -1828,6 +1923,193 @@ async fn an_exception_goes_with_a_request_with_its_values_scrubbed() -> TestResu
     // The top of the stack trace alone.
     assert!(snapshot.contains("cart.ts"), "{snapshot}");
     assert_eq!(snapshot.matches("cart.ts").count(), 59, "{snapshot}");
+    Ok(())
+}
+
+/// Node's source map fixture (`SourceMapResolver.test.ts`): `main.abc123.js`, whose generated
+/// line 1 maps (0-based columns) 0 to `greet`, 20 to `name`, 45 to `onSelect` and 60 to `greet`
+/// of `webpack://my-app/./src/greet.ts`, whose eight lines it carries.
+fn greet_source_map() -> String {
+    let source = [
+        "export function greet(user) {",
+        "  const name = user.name;",
+        "  return `Hello, ${name}!`;",
+        "}",
+        "",
+        "export function onSelect(item) {",
+        "  return greet(item.owner);",
+        "}",
+    ]
+    .join("\n");
+    json!({
+        "version": 3,
+        "file": "main.abc123.js",
+        "names": ["greet", "name", "onSelect"],
+        "sources": ["webpack://my-app/./src/greet.ts"],
+        "sourcesContent": [source],
+        "mappings": "AAAgBA,oBACRC,yBAIQC,eACPF",
+    })
+    .to_string()
+}
+
+/// A minified exception of `service`, seen last in release 1.2.4, which uploaded no maps, and
+/// first in 1.2.3, whose map of `assets/main.abc123.js` is [`greet_source_map`].
+async fn seed_minified_exception(
+    pool: &sqlx::PgPool,
+    service: &str,
+    exception: &str,
+    source_map: &str,
+) -> TestResult {
+    let stack = "TypeError: Cannot read properties of undefined (reading 'owner')\n    at e.minified (https://app.example.com/assets/main.abc123.js:1:46)\n    at t (https://app.example.com/assets/main.abc123.js:1:21)";
+    sqlx::query(
+        r#"INSERT INTO "Service" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1::uuid, 1, $2::uuid, 'storefront', 'storefront-maps')"#,
+    )
+    .bind(service)
+    .bind(PROJ)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId", "message", "exceptionType", "stackTrace", "firstSeenInRelease", "lastSeenInRelease", "isResolved")
+           VALUES ($1::uuid, 1, $2::uuid, $3::uuid, 'Cannot read properties of undefined', 'TypeError', $4, '1.2.3', '1.2.4', false)"#,
+    )
+    .bind(exception)
+    .bind(PROJ)
+    .bind(service)
+    .bind(stack)
+    .execute(pool)
+    .await?;
+    let map = greet_source_map();
+    sqlx::query(
+        r#"INSERT INTO "TelemetrySourceMap" ("_id", "version", "projectId", "serviceId", "serviceVersion", "bundlePath", "content", "sizeInBytes")
+           VALUES ($1::uuid, 1, $2::uuid, $3::uuid, '1.2.3', 'assets/main.abc123.js', $4, $5)"#,
+    )
+    .bind(source_map)
+    .bind(PROJ)
+    .bind(service)
+    .bind(&map)
+    .bind(i32::try_from(map.len())?)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The trace [`seed_minified_exception`] seeds, as its source maps name its lines.
+const RESOLVED_STACK: &str = "TypeError: Cannot read properties of undefined (reading 'owner')\n    at onSelect (src/greet.ts:6:17)\n    at name (src/greet.ts:2:9)";
+
+#[tokio::test]
+async fn a_minified_exception_goes_with_a_request_as_its_source_maps_name_its_lines() -> TestResult
+{
+    const SERVICE: &str = "c0de1000-0000-4000-8000-00000000a101";
+    const EXCEPTION: &str = "c0de1000-0000-4000-8000-00000000a102";
+    const SOURCE_MAP: &str = "c0de1000-0000-4000-8000-00000000a103";
+    let h = ou_testkit::or_skip!(harness().await?);
+    seed_minified_exception(&h.pool, SERVICE, EXCEPTION, SOURCE_MAP).await?;
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            json!({
+                "repositoryId": REPO_WEB,
+                "message": "Fix this",
+                "context": [{ "type": "Exception", "id": EXCEPTION }],
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let task_id = body["taskId"].as_str().ok_or("no task")?;
+    let item: Value = sqlx::query_scalar(
+        r#"SELECT "taskContext" #> '{request,context,0}' FROM "AIRun" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(task_id)
+    .fetch_one(&h.pool)
+    .await?;
+    let snapshot = item["snapshot"].as_str().unwrap_or_default();
+    // Release 1.2.4 has no maps: 1.2.3's resolve it.
+    assert!(
+        snapshot.contains(&format!("Stack trace:\n{RESOLVED_STACK}")),
+        "{snapshot}"
+    );
+    assert!(!snapshot.contains("main.abc123.js"), "{snapshot}");
+    // The source around each line, the frame's own marked.
+    assert!(
+        snapshot.contains(
+            "Source code context (from source maps):\nsrc/greet.ts:6 (onSelect)\n  3 |   return `Hello, ${name}!`;\n  4 | }\n  5 | \n> 6 | export function onSelect(item) {\n  7 |   return greet(item.owner);\n  8 | }\n\nsrc/greet.ts:2 (name)\n"
+        ),
+        "{snapshot}"
+    );
+    assert!(
+        snapshot.contains("> 2 |   const name = user.name;"),
+        "{snapshot}"
+    );
+
+    // No release with maps: the trace as it was reported, and no source.
+    let unresolved = ou_ai::stack_frame_enricher::enrich(
+        Some(&h.pool),
+        ou_ai::stack_frame_enricher::EnrichInput {
+            project_id: Uuid::parse_str(PROJ)?,
+            service_id: Some(SERVICE),
+            service_version: Some("1.2.4"),
+            fallback_service_version: Some("1.2.5"),
+            stack_trace: "TypeError: x\n    at e.minified (https://app.example.com/assets/main.abc123.js:1:46)",
+            include_snippets: true,
+        },
+        1024 * 1024,
+    )
+    .await;
+    assert!(!unresolved.is_resolved());
+    assert_eq!(unresolved.source_map_count, 0);
+    assert_eq!(
+        unresolved.enriched_stack_trace,
+        "TypeError: x\n    at e.minified (https://app.example.com/assets/main.abc123.js:1:46)"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_runner_is_told_of_a_minified_exception_a_fix_is_about_as_its_source_maps_name_it(
+) -> TestResult {
+    const SERVICE: &str = "c0de1000-0000-4000-8000-00000000a111";
+    const EXCEPTION: &str = "c0de1000-0000-4000-8000-00000000a112";
+    const SOURCE_MAP: &str = "c0de1000-0000-4000-8000-00000000a113";
+    let h = ou_testkit::or_skip!(harness().await?);
+    seed_minified_exception(&h.pool, SERVICE, EXCEPTION, SOURCE_MAP).await?;
+    // The fix OneUptime started of it, then a reply in its task.
+    sqlx::query(
+        r#"UPDATE "AIRun" SET "triggeredByTelemetryExceptionId" = $2::uuid WHERE "_id" = $1::uuid"#,
+    )
+    .bind(FIX_TASK)
+    .bind(EXCEPTION)
+    .execute(&h.pool)
+    .await?;
+    let (status, body) = h
+        .post(
+            &format!("/code-task/reply/{FIX_TASK}"),
+            &h.owner,
+            json!({ "message": "Guard the owner" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply = body["runId"].as_str().ok_or("runId")?.to_string();
+    assert_eq!(h.claim().await?.as_deref(), Some(reply.as_str()));
+    let (status, brief) = h.brief(&reply).await?;
+    assert_eq!(status, StatusCode::OK, "{brief}");
+    let started = brief["conversation"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        started.contains(&format!("Stack trace:\n{RESOLVED_STACK}")),
+        "{started}"
+    );
+    assert!(
+        started.contains("Source code context (from source maps):\nsrc/greet.ts:6 (onSelect)\n"),
+        "{started}"
+    );
+    assert!(
+        started.contains("> 6 | export function onSelect(item) {"),
+        "{started}"
+    );
+    assert!(!started.contains("main.abc123.js"), "{started}");
     Ok(())
 }
 

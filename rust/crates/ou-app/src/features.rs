@@ -71,6 +71,7 @@ use ou_domain_core::cloud_cost_reports::routes::{
 use ou_domain_core::cloud_cost_reports::sender::ReportReader;
 use ou_domain_core::cloud_tags::routes::{routes as cloud_tag_routes, CoverageRoutesState};
 use ou_domain_incidents::twilio::TwilioStatusCallbackSignatures;
+use ou_domain_platform::security_playbook_decision::PlatformPlaybookApprovalPresses;
 use ou_frontend_host::api_reference::ApiReferenceEngine;
 use ou_frontend_host::docs::{load_docs_locales, DocsContentStore, DocsEngine, DocsNavGroup};
 use ou_frontend_host::pg_resolver::{PgFrontendResolver, PgFrontendSettings};
@@ -332,6 +333,9 @@ impl Composition {
         // whether today's AI budget still lets one be queued (`InvestigationQueue.enqueue`).
         self.database
             .set_project_llm(build_ai_service_for_composition(self, &signing_key));
+        // A playbook step's approval buttons are signed under the installation's key.
+        self.database
+            .set_approval_signing_key(signing_key.active_key());
         let session_lengths = crate::enterprise::session_lengths(module, &enterprise);
         let auth = self
             .started
@@ -389,6 +393,34 @@ impl Composition {
                     .await
                     .map(Some),
                     None => Ok(None),
+                }
+            })
+            .await?;
+        // Telemetry's ingest before the workers, so what a job reads of a cloud's metrics goes
+        // through it (#14927).
+        let otlp = self
+            .started
+            .otlp
+            .get_or_try_init(|| async {
+                if self
+                    .config
+                    .enabled_features
+                    .contains(&FeatureSet::Telemetry)
+                {
+                    let runtime = Arc::new(ingest::build_otlp_runtime_for_composition(
+                        self,
+                        &signing_key,
+                    )?);
+                    // Through the telemetry writers when TELEMETRY_WRITER_URL names them (#14694).
+                    let delivery = ingest::wal_delivery_client(self, &signing_key)?;
+                    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+                    let handles = runtime.spawn_background_tasks(delivery, shutdown_rx);
+                    let mut bg = self.started.background.lock().await;
+                    bg.otlp_shutdown = Some(shutdown_tx);
+                    bg.otlp_tasks = handles;
+                    Ok::<_, String>(Some(runtime))
+                } else {
+                    Ok(None)
                 }
             })
             .await?;
@@ -450,31 +482,6 @@ impl Composition {
         } else {
             EmailEventSecrets::default()
         };
-        let otlp = self
-            .started
-            .otlp
-            .get_or_try_init(|| async {
-                if self
-                    .config
-                    .enabled_features
-                    .contains(&FeatureSet::Telemetry)
-                {
-                    let runtime = Arc::new(ingest::build_otlp_runtime_for_composition(
-                        self,
-                        &signing_key,
-                    )?);
-                    let delivery = ingest::wal_delivery_client(self, &signing_key)?;
-                    let (shutdown_tx, shutdown_rx) = watch::channel(false);
-                    let handles = runtime.spawn_background_tasks(delivery, shutdown_rx);
-                    let mut bg = self.started.background.lock().await;
-                    bg.otlp_shutdown = Some(shutdown_tx);
-                    bg.otlp_tasks = handles;
-                    Ok::<_, String>(Some(runtime))
-                } else {
-                    Ok(None)
-                }
-            })
-            .await?;
         let rum_metrics = self
             .started
             .rum_metrics
@@ -1572,6 +1579,15 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
         teams_client,
         teams_app,
         bot_verifier,
+        token_signing_key: Some(context.signing_key.active_key().to_string()),
+        // A press of a playbook step's approval buttons is decided by the run's own decision.
+        playbook_approvals: Some(Arc::new(
+            PlatformPlaybookApprovalPresses::new(
+                context.datastores.postgres.clone(),
+                context.database.service(),
+            )
+            .with_workspace_messaging(Arc::new(context.database.workspace_messaging())),
+        )),
         email_event_secrets: context.email_event_secrets.clone(),
         alt_callback_secrets,
         client_ip_resolver: ClientIpResolver::from_env(env),

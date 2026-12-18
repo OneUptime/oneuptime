@@ -21,6 +21,7 @@ use super::common::{
 use super::security_case_feed::{create_security_case_feed_item, SecurityCaseFeedItem};
 use crate::security_case_notifications::{case_assigned_job, case_reached_priority_job};
 use crate::security_case_values::CaseValues;
+use crate::security_connections::source_alerts::case_closed_job;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::{
@@ -331,6 +332,8 @@ fn pick_default_priority(priorities: &[PriorityInfo]) -> Option<&PriorityInfo> {
 struct CaseUpdateCarry {
     prior_rows: Vec<PgRow>,
     new_status_name: Option<String>,
+    /// The status the update moves the cases to, when it moves them.
+    new_status_id: Option<String>,
     new_priority_name: Option<String>,
     new_priority_id: Option<String>,
     new_assignee_id: Option<Option<String>>,
@@ -410,6 +413,54 @@ impl SecurityCaseHooks {
             "SecurityCaseNotifications: could not queue an Assigned notification for case {case_id}:"
         );
         enqueue(self.deps.postgres.as_ref(), &job, &what).await;
+    }
+
+    /// The case closed with this update - its new status is closed, its old one was not: its
+    /// alerts are closed where they came from, on a job of their own, never waited on
+    /// (`SecurityCaseSourceAlerts.caseClosed`). Never fails the write.
+    async fn queue_source_alerts_closing(
+        &self,
+        prior: &PgRow,
+        project_id: &str,
+        case_id: &str,
+        carry: &CaseUpdateCarry,
+        values_by_project: &mut std::collections::HashMap<String, CaseValues>,
+    ) {
+        let uuid = |id: Option<&str>| id.and_then(|id| Uuid::parse_str(id.trim()).ok());
+        let Some(new_status) = uuid(carry.new_status_id.as_deref()) else {
+            return;
+        };
+        let old_status = uuid(id_of(prior, "securityCaseStatusId").as_deref());
+        let (Some(pool), Some(project)) = (self.deps.postgres.as_ref(), uuid(Some(project_id)))
+        else {
+            return;
+        };
+        if old_status == Some(new_status) {
+            return;
+        }
+        if !values_by_project.contains_key(project_id) {
+            match CaseValues::read(pool, project).await {
+                Ok(values) => {
+                    values_by_project.insert(project_id.to_string(), values);
+                }
+                Err(error) => {
+                    tracing::error!(
+                        %error,
+                        "SecurityCaseService: could not read the case statuses of project {project_id}"
+                    );
+                    return;
+                }
+            }
+        }
+        let closes = values_by_project.get(project_id).is_some_and(|values| {
+            values.is_closed(Some(new_status)) && !values.is_closed(old_status)
+        });
+        if closes {
+            let what = format!(
+                "SecurityCaseSourceAlerts: could not queue the closing of case {case_id}'s alerts:"
+            );
+            enqueue(Some(pool), &case_closed_job(project_id, case_id), &what).await;
+        }
     }
 
     /// One updated case's notices (`recordChanges`): its priority went up - it may reach
@@ -997,6 +1048,7 @@ impl ModelHooks for SecurityCaseHooks {
             CarryForward::new(CaseUpdateCarry {
                 prior_rows,
                 new_status_name,
+                new_status_id,
                 new_priority_name,
                 new_priority_id,
                 new_assignee_id,
@@ -1049,6 +1101,14 @@ impl ModelHooks for SecurityCaseHooks {
                 &case_id,
                 &carry,
                 playbook_name.as_deref(),
+                &mut values_by_project,
+            )
+            .await;
+            self.queue_source_alerts_closing(
+                row,
+                &project_id,
+                &case_id,
+                &carry,
                 &mut values_by_project,
             )
             .await;

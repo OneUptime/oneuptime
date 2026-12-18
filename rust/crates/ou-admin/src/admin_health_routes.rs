@@ -869,91 +869,14 @@ pub(crate) async fn handle_get_processes(State(state): State<AdminState>) -> Res
 // 9. Capacity (`GET /api/admin/health/capacity`) & Capacity Plan (`GET /api/admin/health/capacity/plan`)
 // ---------------------------------------------------------------------------
 
-async fn collect_capacity(state: &AdminState) -> Value {
-    let now = Utc::now().to_rfc3339();
-    let summary = build_admin_health_summary(state).await;
-
-    let pg_reading = if let Some(pool) = state.postgres_pool() {
-        let in_use: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pg_stat_activity")
-            .fetch_one(pool)
-            .await
-            .unwrap_or(0);
-        let max_str: String = sqlx::query_scalar("SHOW max_connections")
-            .fetch_one(pool)
-            .await
-            .unwrap_or_else(|_| "100".to_string());
-        let max_conn: i64 = max_str.trim().parse().unwrap_or(100);
-        json!({ "inUse": in_use, "max": max_conn })
-    } else {
-        Value::Null
-    };
-
-    let ch_disks: Vec<Value> = summary
-        .clickhouse
-        .disks
-        .iter()
-        .map(|d| {
-            json!({
-                "host": "clickhouse",
-                "diskName": d.name,
-                "usedBytes": d.total_bytes.saturating_sub(d.free_bytes),
-                "totalBytes": d.total_bytes,
-            })
-        })
-        .collect();
-
-    let mut queue_readings = Vec::new();
-    if let Some(pool) = state.postgres_pool() {
-        if pg_table_exists(pool, "ou_jobs").await {
-            if let Ok(rows) = sqlx::query(
-                r#"
-                SELECT "queue",
-                       EXTRACT(EPOCH FROM (NOW() - MIN("available_at")))::float8 * 1000.0 AS oldest_ms
-                FROM "ou_jobs"
-                WHERE "status" = 'queued'
-                GROUP BY "queue"
-                ORDER BY "queue" ASC
-                "#,
-            )
-            .fetch_all(pool)
-            .await
-            {
-                for row in rows {
-                    let q: String = row.try_get("queue").unwrap_or_default();
-                    let oldest_ms: Option<f64> = row.try_get("oldest_ms").ok().flatten();
-                    queue_readings.push(json!({
-                        "queue": q,
-                        "oldestWaitingMs": oldest_ms.map(|v| v.max(0.0).round() as i64),
-                    }));
-                }
-            }
-        }
-    }
-
-    let probes = if summary.probes.global_total > 0 {
-        json!([])
-    } else {
-        Value::Null
-    };
-
-    json!({
-        "checkedAt": now,
-        "status": summary.status,
-        "facts": {
-            "valkey": [],
-            "queues": queue_readings,
-            "postgres": pg_reading,
-            "clickhouseDisks": ch_disks,
-            "probes": probes,
-            "hasGlobalProbes": summary.probes.global_total > 0,
-            "isTelemetryWriterShedding": false,
-        },
-        "checks": [],
-    })
-}
-
+/// What this server is about to run out of (`getInstanceCapacityAnswer`,
+/// #14868): each limit judged now, in the keys the Capacity page parses,
+/// with its last 30 days and when it runs out.
 pub(crate) async fn handle_get_capacity(State(state): State<AdminState>) -> Response {
-    json_ok(collect_capacity(&state).await)
+    let answer = crate::instance_capacity_read::read_capacity_answer(&state).await;
+    json_ok(
+        serde_json::to_value(answer).unwrap_or_else(|_| json!({ "results": [], "checkedAt": "" })),
+    )
 }
 
 pub(crate) async fn handle_get_capacity_plan(State(state): State<AdminState>) -> Response {
