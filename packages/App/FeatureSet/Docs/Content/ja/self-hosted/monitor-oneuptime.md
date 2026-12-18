@@ -338,7 +338,7 @@ OneUptime が自身について記録するすべてのメトリクスを、測�
 
 ### HTTP リクエスト
 
-OneUptime のサーバーが応答するすべてのリクエストと、ほかのサーバーに送るすべてのリクエスト。`http.route` はルートのパターン (`/api/monitor/:id` など) で、どのルートにも一致しなかったリクエストでは `unmatched` です。アドレスそのものになることはありません。
+OneUptime のサーバーが応答するすべてのリクエストと、ほかのサーバーに送るすべてのリクエスト。`http.route` はルートのパターン (`/api/monitor/:id` など) で、どのルートにも一致しなかったリクエストでは `unmatched` です。アドレスそのものになることはありません。 This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
@@ -352,7 +352,7 @@ OneUptime のサーバーが応答するすべてのリクエストと、ほか�
 
 ### バックグラウンドジョブとキュー
 
-OneUptime が Valkey のキューに入れ、バックグラウンドで実行するジョブ。テレメトリの取り込み、通知、オンコールの呼び出し、モニターの結果などです。`messaging.destination.name` はキュー、`messaging.operation.name` はジョブです。
+OneUptime が PostgreSQL のキューに入れ、バックグラウンドで実行するジョブ。テレメトリの取り込み、通知、オンコールの呼び出し、モニターの結果などです。`messaging.destination.name` はキュー、`messaging.operation.name` はジョブです。 This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
@@ -362,7 +362,7 @@ OneUptime が Valkey のキューに入れ、バックグラウンドで実行�
 | `worker.job.wait.duration` | ヒストグラム | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | 各ジョブがワーカーに開始されるまでキューで待った時間 |
 | `worker.job.retry.count` | カウンター | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | 失敗した試行の後に再び開始されたジョブ |
 | `worker.job.stalled.count` | カウンター | `1` | `messaging.system`, `messaging.destination.name` | 終わる前にワーカーがロックの更新をやめたジョブ |
-| `worker.error.count` | カウンター | `1` | `messaging.system`, `messaging.destination.name` | Valkey への接続が切れたなど、キューのワーカー自体のエラー |
+| `worker.error.count` | カウンター | `1` | `messaging.system`, `messaging.destination.name` | PostgreSQL への接続が切れたなど、キューのワーカー自体のエラー |
 | `queue.enqueue.count` | カウンター | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | キューに追加されたジョブ。`outcome` は `enqueued`、`deduplicated`、または追加できなかったジョブ (キュー用 Valkey がない間に拒否されたものなど) の `error` |
 | `queue.size` | ゲージ | `1` | `messaging.system`, `messaging.destination.name`, `state` | 現在各キューにあるジョブ。`state` は `waiting`、`active`、`delayed`、`failed` など |
 

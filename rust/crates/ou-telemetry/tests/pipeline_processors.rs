@@ -618,18 +618,46 @@ fn metric_filters_ask_what_nodes_ask() {
         &row,
         on_attribute("empty", C::MatchesPatternType, "email")
     ));
-    for (pattern, value) in [
-        ("creditCard", "4111 1111 1111 1111"),
-        ("ssn", "123-45-6789"),
-        ("phoneNumber", "(555) 123-4567"),
-        ("ipAddress", "10.1.2.3"),
-        ("postalCode", "94107"),
-        ("coordinates", "37.7749, -122.4194"),
+    // The very finder a scrub rule of the type runs (`holdsPatternType`): its own pattern and what
+    // Data Security's detectors find, beside a word that names a value or under a key that does.
+    for (pattern, key, value) in [
+        ("creditCard", "v", "4111 1111 1111 1111"),
+        ("creditCard", "v", "４１１１ １１１１ １１１１ １１１１"),
+        ("ssn", "v", "123-45-6789"),
+        ("ssn", "v", "SSN 536221234"),
+        ("ssn", "customer.ssn", "536221234"),
+        ("phoneNumber", "v", "(555) 123-4567"),
+        ("phoneNumber", "v", "+44 20 7946 0958"),
+        ("phoneNumber", "v", "tel 02012345678"),
+        ("phoneNumber", "user.phone", "02012345678"),
+        ("ipAddress", "v", "203.0.113.7"),
+        ("postalCode", "v", "zip 94107"),
+        ("postalCode", "v", "SW1A 2AA"),
+        ("postalCode", "address.zip", "94107"),
+        ("coordinates", "v", "37.7749, -122.4194"),
+        ("coordinates", "location.lat", "51.50722"),
     ] {
-        let row = metric("m", &[("v", value)]);
+        let row = metric("m", &[(key, value)]);
         assert!(
-            drops(&row, on_attribute("v", C::MatchesPatternType, pattern)),
-            "{pattern}"
+            drops(&row, on_attribute(key, C::MatchesPatternType, pattern)),
+            "{pattern} {key}={value}"
+        );
+    }
+    // What only its type's word or key makes one, beside neither; a private address, which no IP
+    // Address rule hides.
+    for (pattern, key, value) in [
+        ("ssn", "v", "536221234"),
+        ("phoneNumber", "v", "02012345678"),
+        ("phoneNumber", "order.id", "02012345678"),
+        ("ipAddress", "v", "10.1.2.3"),
+        ("postalCode", "v", "94107"),
+        ("postalCode", "v", "port 54321"),
+        ("coordinates", "v", "51.50722"),
+    ] {
+        let row = metric("m", &[(key, value)]);
+        assert!(
+            !drops(&row, on_attribute(key, C::MatchesPatternType, pattern)),
+            "{pattern} {key}={value}"
         );
     }
     for not_a_value_type in ["sensitiveKeys", "namedKeys", "custom", "Email"] {

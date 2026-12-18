@@ -338,7 +338,7 @@ A metric appears once OneUptime first records it: a probe's in the probes only, 
 
 ### HTTP requests
 
-Every request a OneUptime server answers, and every request it makes to another server. `http.route` is the route's pattern, such as `/api/monitor/:id`, or `unmatched` for a request no route took: never the address itself.
+Every request a OneUptime server answers, and every request it makes to another server. `http.route` is the route's pattern, such as `/api/monitor/:id`, or `unmatched` for a request no route took: never the address itself. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | Metric | Type | Unit | Attributes | What it measures |
 | --- | --- | --- | --- | --- |
@@ -352,7 +352,7 @@ Every request a OneUptime server answers, and every request it makes to another 
 
 ### Background jobs and queues
 
-The jobs OneUptime queues in Valkey and runs in the background: telemetry ingestion, notifications, on-call paging, monitors' results and the rest. `messaging.destination.name` is the queue, and `messaging.operation.name` the job.
+The jobs OneUptime queues in PostgreSQL and runs in the background: telemetry ingestion, notifications, on-call paging, monitors' results and the rest. `messaging.destination.name` is the queue, and `messaging.operation.name` the job. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
 
 | Metric | Type | Unit | Attributes | What it measures |
 | --- | --- | --- | --- | --- |
@@ -362,7 +362,7 @@ The jobs OneUptime queues in Valkey and runs in the background: telemetry ingest
 | `worker.job.wait.duration` | Histogram | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | How long each job waited in its queue before a worker started it |
 | `worker.job.retry.count` | Counter | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Jobs started again after a failed attempt |
 | `worker.job.stalled.count` | Counter | `1` | `messaging.system`, `messaging.destination.name` | Jobs whose worker stopped renewing their lock before they finished |
-| `worker.error.count` | Counter | `1` | `messaging.system`, `messaging.destination.name` | Errors of a queue's worker itself, such as a lost connection to Valkey |
+| `worker.error.count` | Counter | `1` | `messaging.system`, `messaging.destination.name` | Errors of a queue's worker itself, such as a lost connection to PostgreSQL |
 | `queue.enqueue.count` | Counter | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Jobs added to a queue, by `outcome`: `enqueued`, `deduplicated`, or `error` for one that could not be added, such as one refused while the queue Valkey is away |
 | `queue.size` | Gauge | `1` | `messaging.system`, `messaging.destination.name`, `state` | Jobs in each queue now, by `state`: `waiting`, `active`, `delayed`, `failed` and the rest |
 

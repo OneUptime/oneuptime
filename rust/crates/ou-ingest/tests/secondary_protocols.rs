@@ -954,7 +954,10 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
             "principal": {"user": {"userid": "bob"}, "ip": ["198.51.100.7"]},
             "security_result": {"severity": "CRITICAL", "summary": "Suspicious UDM login"}
         },
-        {"scenario": "crowdsecurity/ssh-bf", "source": {"ip": "192.0.2.44"}, "decisions": [{"type": "ban"}]},
+        {"scenario": "crowdsecurity/ssh-bf", "scenario_version": "0.1", "events_count": 6, "leakspeed": "10s", "capacity": 5,
+         "source": {"ip": "192.0.2.44", "scope": "Ip", "value": "192.0.2.44"},
+         "decisions": [{"type": "ban", "duration": "4h", "origin": "crowdsec", "scope": "Ip", "value": "192.0.2.44"}],
+         "start_at": "2026-11-28T10:00:00Z", "stop_at": "2026-11-28T10:00:02Z"},
         {"cluster_name": "prod", "workload_name": "web", "name": "CVE alert", "message": "NeuVector CVE", "level": "Error", "client_ip": "192.0.2.88"},
         {"title": "Generic finding", "severity": "Low", "user": "carol", "ip": "192.0.2.99"}
     ])
@@ -990,6 +993,18 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
     assert_eq!(sec_rows[1]["principalUser"], "bob");
     assert_eq!(sec_rows[1]["principalIp"], "198.51.100.7");
     assert_eq!(sec_rows[2]["principalIp"], "192.0.2.44");
+    // Read as a CrowdSec connection reads it: its scenario as the Hub names it, its severity.
+    assert_eq!(sec_rows[2]["vendorName"], "CrowdSec");
+    assert_eq!(sec_rows[2]["ruleName"], "SSH Bruteforce");
+    assert_eq!(sec_rows[2]["severityName"], "Medium");
+    assert_eq!(
+        sec_rows[2]["message"],
+        "SSH Bruteforce from 192.0.2.44, banned for 4h"
+    );
+    assert_eq!(
+        sec_rows[2]["attributes"]["crowdsec.alert_type"],
+        "detection"
+    );
     assert_eq!(sec_rows[3]["message"], "NeuVector CVE");
     assert_eq!(sec_rows[3]["principalIp"], "192.0.2.88");
     assert_eq!(sec_rows[4]["message"], "Generic finding");

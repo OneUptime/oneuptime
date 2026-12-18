@@ -90,7 +90,7 @@ Avec de nombreux réplicas d'app, de workers et de sondes, les connexions à la 
 
 ## Valkey – cache, files d'attente et sessions
 
-La couche de cache exécute [Valkey](https://valkey.io), le fork de Redis 7.2 sous licence BSD, comme cache, file de travail et magasin de sessions. N'importe quel serveur compatible avec le protocole Redis peut le remplacer, et le dimensionnement ci-dessous s'applique dans les deux cas. Il est **limité par la mémoire**, et la persistance est **désactivée par défaut** : ce n'est pas une source de vérité et il peut être reconstruit. Dimensionnez-le selon la profondeur des files et les sessions simultanées ; 2 à 8 Go de mémoire suffisent pour la plupart des installations. Le chart lui donne une limite de mémoire de 4 Gi et plafonne ses données à 75 % de celle-ci, soit 3 GiB (`valkey.maxmemory`), où il refuse les écritures. Sa politique d'éviction est `noeviction` : surveillez sa mémoire si les files s'engorgent sous une charge soutenue. Avec un profil `scale` à partir de `medium`, une nouvelle installation exécute aussi un second Valkey réservé aux files (`valkey.queue`), conservé sur un volume pour qu'un redémarrage garde le travail en attente. Il reçoit les mêmes ressources que le cache, sauf si vous lui donnez les siennes, et `valkey.queue.enabled` décide s'il tourne.
+La couche de cache exécute [Valkey](https://valkey.io), le fork de Redis 7.2 sous licence BSD, comme cache, file de travail et magasin de sessions. N'importe quel serveur compatible avec le protocole Redis peut le remplacer, et le dimensionnement ci-dessous s'applique dans les deux cas. Il est **limité par la mémoire**, et la persistance est **désactivée par défaut** : ce n'est pas une source de vérité et il peut être reconstruit. Dimensionnez-le selon la profondeur des files et les sessions simultanées ; 2 à 8 Go de mémoire suffisent pour la plupart des installations. Le chart lui donne une limite de mémoire de 4 Gi et plafonne ses données à 75 % de celle-ci, soit 3 GiB (`valkey.maxmemory`), où il refuse les écritures. Sa politique d'éviction est `noeviction` : surveillez sa mémoire si les files s'engorgent sous une charge soutenue.
 
 ## Calcul de l'application
 
@@ -164,18 +164,16 @@ Trouvez la quantité de télémétrie que vous envoyez par jour et la durée pen
 | --- | --- | --- | --- | --- | --- | --- |
 | Jusqu'à 7 Go | 15 jours | `small` | 50Gi, celui du profil | 25Gi, celui du profil | 2,0 CPU, 4,1 GiB | `docker-compose.yml` |
 | Jusqu'à 7 Go | 30 jours | `small` | 100Gi | 25Gi, celui du profil | 2,0 CPU, 4,1 GiB | `docker-compose.yml` |
-| Jusqu'à 30 Go | 15 jours | `medium` | 200Gi, celui du profil | 100Gi, celui du profil | 10,4 CPU, 21,3 GiB | `docker-compose.yml` et `docker-compose.scale.yml` |
-| Jusqu'à 30 Go | 30 jours | `medium` | 400Gi | 100Gi, celui du profil | 10,4 CPU, 21,3 GiB | `docker-compose.yml` et `docker-compose.scale.yml` |
-| Jusqu'à 30 Go | 90 jours | `medium` | 1200Gi | 100Gi, celui du profil | 10,4 CPU, 21,3 GiB | `docker-compose.yml` et `docker-compose.scale.yml` |
-| Jusqu'à 100 Go | 30 jours | `large` | 1Ti sur chacun des 2 shards, celui du profil | 500Gi, celui du profil | 45,5 CPU, 148,0 GiB | Aucun |
-| Jusqu'à 100 Go | 90 jours | `large` | 2Ti sur chacun des 2 shards | 500Gi, celui du profil | 45,5 CPU, 148,0 GiB | Aucun |
-| Jusqu'à 400 Go | 90 jours | `petabyte` | 4Ti sur chacun des 4 shards, celui du profil | 2Ti, celui du profil | 121,4 CPU, 381,0 GiB | Aucun |
+| Jusqu'à 30 Go | 15 jours | `medium` | 200Gi, celui du profil | 100Gi, celui du profil | 10,2 CPU, 20,3 GiB | `docker-compose.yml` et `docker-compose.scale.yml` |
+| Jusqu'à 30 Go | 30 jours | `medium` | 400Gi | 100Gi, celui du profil | 10,2 CPU, 20,3 GiB | `docker-compose.yml` et `docker-compose.scale.yml` |
+| Jusqu'à 30 Go | 90 jours | `medium` | 1200Gi | 100Gi, celui du profil | 10,2 CPU, 20,3 GiB | `docker-compose.yml` et `docker-compose.scale.yml` |
+| Jusqu'à 100 Go | 30 jours | `large` | 1Ti sur chacun des 2 shards, celui du profil | 500Gi, celui du profil | 44,5 CPU, 132,0 GiB | Aucun |
+| Jusqu'à 100 Go | 90 jours | `large` | 2Ti sur chacun des 2 shards | 500Gi, celui du profil | 44,5 CPU, 132,0 GiB | Aucun |
+| Jusqu'à 400 Go | 90 jours | `petabyte` | 4Ti sur chacun des 4 shards, celui du profil | 2Ti, celui du profil | 119,4 CPU, 349,0 GiB | Aucun |
 
 Les volumes de ClickHouse viennent de la [formule de stockage](#formule-de-stockage), pas d'une installation mesurée : surveillez votre propre disque et ajustez, comme le dit [Mesurer avant de s'engager](#mesurer-avant-de-sengager). Les lignes `large` et `petabyte` exigent `highAvailability: true` sur une nouvelle installation : ClickHouse s'exécute alors sur l'opérateur Altinity, avec les shards du profil et deux réplicas de chacun. Leurs volumes sont ceux de chaque réplica, définis avec `clickhouseOperator.altinity.persistence.size`, et ceux de PostgreSQL avec `postgresOperator.cnpg.persistence.size`.
 
 Les requêtes sont ce que demandent les pods de OneUptime et les bases de données intégrées avec leur plus petit nombre de pods, avant que l'autoscaling n'en ajoute. Avec `highAvailability`, les opérateurs exécutent les bases de données dans davantage de pods, qui demandent chacun leur part : trois instances PostgreSQL, deux réplicas de chaque shard ClickHouse et trois nœuds ClickHouse Keeper. Docker Compose exécute tout sur un seul serveur : il va donc jusqu'à `medium`, avec les fichiers que nomme la ligne (voir [Docker Compose](/docs/installation/docker-compose)).
-
-Ce sont les requêtes d'une nouvelle installation, avec le Valkey des files (`valkey.queue`) à partir de `medium`. `helm upgrade` vers un profil n'en ajoute pas à une installation qui tourne sans, sauf si `valkey.queue.enabled` le dit, et une telle installation demande 10,2 CPU, 20,3 GiB en `medium`, 44,5 CPU, 132,0 GiB en `large` et 119,4 CPU, 349,0 GiB en `petabyte`.
 
 Un profil ne dimensionne que les nouveaux volumes. Pour une installation qui a déjà ses volumes, définissez la taille plus grande et exécutez `helm upgrade` : le chart agrandit chaque volume sur place, là où sa classe de stockage le permet.
 
@@ -189,7 +187,7 @@ Les bases de données intégrées au chart s'exécutent par défaut en **instanc
 | --- | --- |
 | **PostgreSQL** | `highAvailability: true` l'exécute sur l'opérateur [CloudNativePG](https://cloudnative-pg.io) fourni (`postgresOperator.cnpg.enabled`) avec **3 instances** (`postgresOperator.cnpg.instances`) : un primaire et deux réplicas en attente active, avec basculement automatique. |
 | **ClickHouse** | `highAvailability: true` l'exécute sur l'opérateur [Altinity](https://github.com/Altinity/clickhouse-operator) fourni (`clickhouseOperator.altinity.enabled`) avec **au moins 2 réplicas par shard** (`clickhouseOperator.altinity.cluster.replicasCount`). Son ClickHouse Keeper fourni s'exécute sur **3 nœuds** pour le quorum. Ajoutez des shards (`shardsCount`) dès que le disque ou la mémoire d'un nœud devient la limite. |
-| **Valkey** | `highAvailability: true` donne aux files d'attente un Valkey à elles, sur un volume, mais le chart ne réplique pas Valkey : le cache reste un **pod unique**. Pour un cache qui bascule en cas de panne, faites pointer OneUptime vers un Redis ou un Valkey à vous avec Sentinel (`externalValkey.sentinel`), ou vers le point de terminaison principal d'un service managé (`externalValkey`), pas vers un point de terminaison en mode cluster. |
+| **Valkey** | Le chart ne réplique pas Valkey : le cache reste un **pod unique**. Pour un cache qui bascule en cas de panne, faites pointer OneUptime vers un Redis ou un Valkey à vous avec Sentinel (`externalValkey.sentinel`), ou vers le point de terminaison principal d'un service managé (`externalValkey`), pas vers un point de terminaison en mode cluster. |
 
 > [!WARNING]
 > `highAvailability: true` ne déplace aucune donnée. Sur une installation existante, les bases à instance unique restent où elles sont, et les notes d'installation affichent la mise à niveau qui déplace chacune sur son opérateur, comme le décrivent les guides du chart – pour [PostgreSQL](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) et pour [ClickHouse](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigrateClickhouseStandaloneToOperator.md). Activer vous-même l'un ou l'autre opérateur démarrerait une nouvelle base vide : le chart le refuse donc tant que les données ne sont pas déplacées.

@@ -338,7 +338,7 @@ Eine Metrik erscheint, sobald OneUptime sie zum ersten Mal aufzeichnet: die eine
 
 ### HTTP-Anfragen
 
-Jede Anfrage, die ein OneUptime-Server beantwortet, und jede Anfrage, die er an einen anderen Server stellt. `http.route` ist das Muster der Route, etwa `/api/monitor/:id`, oder `unmatched` für eine Anfrage, die keine Route angenommen hat: nie die Adresse selbst.
+Jede Anfrage, die ein OneUptime-Server beantwortet, und jede Anfrage, die er an einen anderen Server stellt. `http.route` ist das Muster der Route, etwa `/api/monitor/:id`, oder `unmatched` für eine Anfrage, die keine Route angenommen hat: nie die Adresse selbst. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | Metrik | Typ | Einheit | Attribute | Was sie misst |
 | --- | --- | --- | --- | --- |
@@ -352,7 +352,7 @@ Jede Anfrage, die ein OneUptime-Server beantwortet, und jede Anfrage, die er an 
 
 ### Hintergrundjobs und Warteschlangen
 
-Die Jobs, die OneUptime in Valkey in Warteschlangen stellt und im Hintergrund ausführt: Telemetrie-Aufnahme, Benachrichtigungen, Bereitschaftsalarmierung, die Ergebnisse von Monitoren und die übrigen. `messaging.destination.name` ist die Warteschlange und `messaging.operation.name` der Job.
+Die Jobs, die OneUptime in PostgreSQL in Warteschlangen stellt und im Hintergrund ausführt: Telemetrie-Aufnahme, Benachrichtigungen, Bereitschaftsalarmierung, die Ergebnisse von Monitoren und die übrigen. `messaging.destination.name` ist die Warteschlange und `messaging.operation.name` der Job. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
 
 | Metrik | Typ | Einheit | Attribute | Was sie misst |
 | --- | --- | --- | --- | --- |
@@ -362,7 +362,7 @@ Die Jobs, die OneUptime in Valkey in Warteschlangen stellt und im Hintergrund au
 | `worker.job.wait.duration` | Histogramm | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Wie lange jeder Job in seiner Warteschlange wartete, bevor ein Worker ihn startete |
 | `worker.job.retry.count` | Zähler | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Jobs, die nach einem fehlgeschlagenen Versuch erneut gestartet wurden |
 | `worker.job.stalled.count` | Zähler | `1` | `messaging.system`, `messaging.destination.name` | Jobs, deren Worker ihre Sperre nicht mehr erneuerte, bevor sie fertig waren |
-| `worker.error.count` | Zähler | `1` | `messaging.system`, `messaging.destination.name` | Fehler des Workers einer Warteschlange selbst, etwa eine verlorene Verbindung zu Valkey |
+| `worker.error.count` | Zähler | `1` | `messaging.system`, `messaging.destination.name` | Fehler des Workers einer Warteschlange selbst, etwa eine verlorene Verbindung zu PostgreSQL |
 | `queue.enqueue.count` | Zähler | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Jobs, die einer Warteschlange hinzugefügt wurden, nach `outcome`: `enqueued`, `deduplicated` oder `error` für einen, der nicht hinzugefügt werden konnte, etwa einen, der abgewiesen wurde, während das Warteschlangen-Valkey fehlt |
 | `queue.size` | Gauge | `1` | `messaging.system`, `messaging.destination.name`, `state` | Jobs, die gerade in jeder Warteschlange sind, nach `state`: `waiting`, `active`, `delayed`, `failed` und die übrigen |
 

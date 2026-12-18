@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::CacheBackend;
 use ou_jobs::PgJobQueue;
+use ou_runtime::app_metrics::cron as cron_metrics;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1011,6 +1012,7 @@ pub async fn execute_scheduled_job(
             CronLockTakeResult::Taken(guard) => Some(guard),
             CronLockTakeResult::Unavailable => None,
             CronLockTakeResult::HeldByAnotherRun => {
+                cron_metrics::record_skipped_for_held_lock(&params.job_name);
                 let finished_at = Utc::now();
                 let duration_ms = u64::try_from(start_instant.elapsed().as_millis()).unwrap_or(0);
                 if let Some(rec) = &recorder {
@@ -1092,12 +1094,25 @@ pub async fn execute_scheduled_job(
     };
 
     let finished_at = Utc::now();
-    let duration_ms = u64::try_from(start_instant.elapsed().as_millis()).unwrap_or(0);
+    let took = start_instant.elapsed();
+    let duration_ms = u64::try_from(took.as_millis()).unwrap_or(0);
     let outcome = scheduled_job_outcome(
         &final_result,
         &deadline,
         finished_at,
         params.lock_config.grace_duration,
+    );
+    // Counted as Node's run counter counted it: an error when the run failed, as its queue
+    // job does, whatever its record says of its time limit.
+    cron_metrics::record_run(
+        &params.job_name,
+        cron_metrics::Runner::Queue,
+        if final_result.is_ok() {
+            cron_metrics::Outcome::Success
+        } else {
+            cron_metrics::Outcome::Error
+        },
+        took,
     );
     // Node records a run that timed out without failing as still running.
     let error_msg = match &final_result {

@@ -338,7 +338,7 @@ Een metric verschijnt zodra OneUptime hem voor het eerst vastlegt: die van een s
 
 ### HTTP-verzoeken
 
-Elk verzoek dat een server van OneUptime beantwoordt, en elk verzoek dat hij aan een andere server doet. `http.route` is het patroon van de route, zoals `/api/monitor/:id`, of `unmatched` voor een verzoek dat geen route aannam: nooit het adres zelf.
+Elk verzoek dat een server van OneUptime beantwoordt, en elk verzoek dat hij aan een andere server doet. `http.route` is het patroon van de route, zoals `/api/monitor/:id`, of `unmatched` voor een verzoek dat geen route aannam: nooit het adres zelf. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | Metric | Type | Eenheid | Attributen | Wat het meet |
 | --- | --- | --- | --- | --- |
@@ -352,7 +352,7 @@ Elk verzoek dat een server van OneUptime beantwoordt, en elk verzoek dat hij aan
 
 ### Achtergrondtaken en wachtrijen
 
-De taken die OneUptime in Valkey in de wachtrij zet en op de achtergrond uitvoert: telemetrie-ingestie, meldingen, bereikbaarheidsoproepen, de resultaten van monitors en de rest. `messaging.destination.name` is de wachtrij, en `messaging.operation.name` de taak.
+De taken die OneUptime in PostgreSQL in de wachtrij zet en op de achtergrond uitvoert: telemetrie-ingestie, meldingen, bereikbaarheidsoproepen, de resultaten van monitors en de rest. `messaging.destination.name` is de wachtrij, en `messaging.operation.name` de taak. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
 
 | Metric | Type | Eenheid | Attributen | Wat het meet |
 | --- | --- | --- | --- | --- |
@@ -362,7 +362,7 @@ De taken die OneUptime in Valkey in de wachtrij zet en op de achtergrond uitvoer
 | `worker.job.wait.duration` | Histogram | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Hoe lang elke taak in haar wachtrij wachtte voordat een worker haar startte |
 | `worker.job.retry.count` | Teller | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Taken die opnieuw zijn gestart na een mislukte poging |
 | `worker.job.stalled.count` | Teller | `1` | `messaging.system`, `messaging.destination.name` | Taken waarvan de worker de lock niet meer verlengde voordat ze klaar waren |
-| `worker.error.count` | Teller | `1` | `messaging.system`, `messaging.destination.name` | Fouten van de worker van een wachtrij zelf, zoals een verloren verbinding met Valkey |
+| `worker.error.count` | Teller | `1` | `messaging.system`, `messaging.destination.name` | Fouten van de worker van een wachtrij zelf, zoals een verloren verbinding met PostgreSQL |
 | `queue.enqueue.count` | Teller | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Taken die aan een wachtrij zijn toegevoegd, per `outcome`: `enqueued`, `deduplicated`, of `error` voor een taak die niet kon worden toegevoegd, zoals een taak die werd geweigerd terwijl de Valkey van de wachtrijen onbereikbaar is |
 | `queue.size` | Gauge | `1` | `messaging.system`, `messaging.destination.name`, `state` | Taken die nu in elke wachtrij staan, per `state`: `waiting`, `active`, `delayed`, `failed` en de rest |
 

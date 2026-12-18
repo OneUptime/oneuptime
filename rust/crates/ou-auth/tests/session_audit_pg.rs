@@ -1,0 +1,361 @@
+//! Who signs in, and how each session ended, is handed to the audit log recorder wherever the
+//! session is written (Node's `UserSessionService` and `StatusPagePrivateUserSessionService`,
+//! issues #6762 and #6790): by the identity store as it signs people in and out, and by the
+//! model hooks for a session revoked through the API, a hook or a job.
+
+use chrono::Utc;
+use ou_auth::pg_store::PgIdentityStore;
+use ou_auth::request_origin::{
+    RequestDeviceInfo, RequestOrigin, SecondFactor, SessionSignIn, SignInMethod,
+};
+use ou_auth::session_audit::register_session_audit_hooks;
+use ou_auth::store::{
+    CreateSessionInput, IdentityStore, PrivateResourceKind, PrivateSsoBinding, PrivateSsoMethod,
+};
+use ou_auth::{AuthConfig, HttpProtocol};
+use ou_db_pg::session_audit::{SessionAuditAction, SessionAuditEvent, SessionOwner};
+use ou_db_pg::{
+    find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
+    RecordingAuditEmitter, SqlxPgExecutor, UpdateBy,
+};
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+use uuid::Uuid;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+const SECRET: &str = concat!("session-", "audit-", "secret");
+const CHROME_ON_MACOS: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
+
+fn object(value: Value) -> Map<String, Value> {
+    value.as_object().cloned().unwrap_or_default()
+}
+
+/// What each event recorded since `seen` says, the parts a test names: action, reason, address.
+fn since(
+    recorder: &RecordingAuditEmitter,
+    seen: usize,
+) -> Vec<(SessionAuditAction, Option<String>, Option<String>)> {
+    recorder.session_events()[seen..]
+        .iter()
+        .map(|event| (event.action, event.reason.clone(), event.ip_address.clone()))
+        .collect()
+}
+
+struct World {
+    pool: PgPool,
+    recorder: Arc<RecordingAuditEmitter>,
+    store: PgIdentityStore,
+    service: PgService,
+    user: Uuid,
+}
+
+impl World {
+    async fn sign_in(&self) -> TestResult<String> {
+        let session = self
+            .store
+            .create_session_with_options(CreateSessionInput {
+                user_id: self.user.to_string(),
+                is_global_login: true,
+                user_agent: Some(CHROME_ON_MACOS.to_string()),
+                ip_address: Some("203.0.113.7".to_string()),
+                device: RequestDeviceInfo::default(),
+                sign_in: Some(SessionSignIn::with_second_factor(
+                    SignInMethod::Password,
+                    SecondFactor::AuthenticatorApp,
+                )),
+                origin: Some(RequestOrigin {
+                    ip_address: Some("203.0.113.7".to_string()),
+                    location: Some("Lisbon, Portugal".to_string()),
+                    device: Some("Chrome 130 on macOS".to_string()),
+                }),
+            })
+            .await?;
+        Ok(session.id)
+    }
+
+    fn last(&self) -> TestResult<SessionAuditEvent> {
+        Ok(self
+            .recorder
+            .session_events()
+            .pop()
+            .ok_or("nothing was recorded")?)
+    }
+}
+
+async fn a_persons_sessions_are_recorded_from_sign_in_to_end(world: &World) -> TestResult {
+    let session = world.sign_in().await?;
+    let signed_in = world.last()?;
+    assert_eq!(signed_in.action, SessionAuditAction::SignIn);
+    assert_eq!(signed_in.session_id.to_string(), session);
+    assert_eq!(
+        signed_in.owner,
+        SessionOwner::User {
+            user_id: world.user
+        }
+    );
+    assert_eq!(signed_in.reason, None);
+    assert_eq!(signed_in.sign_in_method.as_deref(), Some("Password"));
+    assert_eq!(
+        signed_in.second_factor.as_deref(),
+        Some("Authenticator app")
+    );
+    assert_eq!(signed_in.device.as_deref(), Some("Chrome 130 on macOS"));
+    assert_eq!(signed_in.location.as_deref(), Some("Lisbon, Portugal"));
+    assert_eq!(signed_in.ip_address.as_deref(), Some("203.0.113.7"));
+    assert_eq!(signed_in.signed_in_at, None);
+
+    assert!(
+        world
+            .store
+            .revoke_session(&session, Some(&world.user.to_string()))
+            .await?
+    );
+    let signed_out = world.last()?;
+    assert_eq!(
+        (signed_out.action, signed_out.reason.as_deref()),
+        (SessionAuditAction::SignOut, Some("Signed out"))
+    );
+    // Its end says the same of its sign-in, and when that was.
+    assert_eq!(signed_out.sign_in_method, signed_in.sign_in_method);
+    assert_eq!(signed_out.device, signed_in.device);
+    assert!(signed_out.signed_in_at.is_some() && signed_out.last_active_at.is_some());
+    assert_eq!(signed_out.ended_at, None);
+
+    // One that ended already ends no second time.
+    let seen = world.recorder.session_events().len();
+    world
+        .store
+        .revoke_session(&session, Some(&world.user.to_string()))
+        .await?;
+    world
+        .store
+        .end_session(&session, "Refresh token expired", None)
+        .await?;
+    assert!(since(&world.recorder, seen).is_empty());
+
+    // A password reset ends every session; a refresh token that ran out did when it expired.
+    let (first, second) = (world.sign_in().await?, world.sign_in().await?);
+    let seen = world.recorder.session_events().len();
+    let expired_at = Utc::now() - chrono::Duration::hours(2);
+    sqlx::query(r#"UPDATE "UserSession" SET "refreshTokenExpiresAt" = $2 WHERE "_id" = $1::uuid"#)
+        .bind(&first)
+        .bind(expired_at)
+        .execute(&world.pool)
+        .await?;
+    world
+        .store
+        .end_session(&first, "Refresh token expired", None)
+        .await?;
+    let ran_out = world.last()?;
+    assert_eq!(ran_out.action, SessionAuditAction::SessionTimeout);
+    assert_eq!(
+        ran_out.ended_at.map(|at| at.timestamp()),
+        Some(expired_at.timestamp())
+    );
+    world
+        .store
+        .revoke_all_sessions(&world.user.to_string())
+        .await?;
+    let from = || Some("203.0.113.7".to_string());
+    assert_eq!(
+        since(&world.recorder, seen),
+        [
+            (
+                SessionAuditAction::SessionTimeout,
+                Some("Not used for 30 days".to_string()),
+                from()
+            ),
+            (
+                SessionAuditAction::SessionRevoked,
+                Some("Password reset".to_string()),
+                from()
+            ),
+        ]
+    );
+    assert_eq!(world.last()?.session_id.to_string(), second);
+    Ok(())
+}
+
+/// A session revoked by a write of its table - through the API, by a model hook, by a job - is
+/// recorded by the table's hooks.
+async fn a_session_revoked_by_a_write_is_recorded_once(world: &World) -> TestResult {
+    let (ended, live) = (world.sign_in().await?, world.sign_in().await?);
+    world.store.revoke_session(&ended, None).await?;
+    let seen = world.recorder.session_events().len();
+    let sessions = find_table("UserSession").ok_or("no UserSession table")?;
+    let revoke_every_session = || {
+        UpdateBy::new(
+            object(json!({ "userId": world.user.to_string() })),
+            object(json!({ "isRevoked": true, "revokedReason": "User blocked" })),
+            InteractionProps::root(),
+        )
+    };
+    world
+        .service
+        .update_by(sessions, revoke_every_session())
+        .await?;
+    // The one signed out already ended then.
+    assert_eq!(
+        since(&world.recorder, seen),
+        [(
+            SessionAuditAction::SessionRevoked,
+            Some("Account blocked by a server admin".to_string()),
+            Some("203.0.113.7".to_string())
+        )]
+    );
+    assert_eq!(world.last()?.session_id.to_string(), live);
+    // A write that revokes nothing records nothing.
+    world
+        .service
+        .update_by(
+            sessions,
+            UpdateBy::new(
+                object(json!({ "userId": world.user.to_string() })),
+                object(json!({ "deviceName": "Laptop" })),
+                InteractionProps::root(),
+            ),
+        )
+        .await?;
+    world
+        .service
+        .update_by(sessions, revoke_every_session())
+        .await?;
+    assert_eq!(world.recorder.session_events().len(), seen + 1);
+    Ok(())
+}
+
+async fn a_status_page_readers_sessions_are_recorded_in_its_project(world: &World) -> TestResult {
+    let (project, page, reader, provider) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Readers', $2)"#,
+    )
+    .bind(project)
+    .bind(project.to_string())
+    .execute(&world.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'Status', $3)"#,
+    )
+    .bind(page)
+    .bind(project)
+    .bind(page.to_string())
+    .execute(&world.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPagePrivateUser" ("_id", "version", "projectId", "statusPageId", "email")
+           VALUES ($1, 1, $2, $3, 'reader@example.com')"#,
+    )
+    .bind(reader)
+    .bind(project)
+    .bind(page)
+    .execute(&world.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPageSSO" ("_id", "version", "projectId", "statusPageId", "name",
+             "description", "signatureMethod", "digestMethod", "signOnURL", "issuerURL",
+             "publicCertificate", "isEnabled")
+           VALUES ($1, 1, $2, $3, 'Okta', 'SAML', 'RSA-SHA256', 'SHA256',
+             'https://idp.example.com/sso', 'https://idp.example.com', 'certificate', true)"#,
+    )
+    .bind(provider)
+    .bind(project)
+    .bind(page)
+    .execute(&world.pool)
+    .await?;
+    let kind = PrivateResourceKind::StatusPage;
+    let (page_id, reader_id) = (page.to_string(), reader.to_string());
+    let session = world
+        .store
+        .create_private_session_with_sso(
+            kind,
+            &page_id,
+            &reader_id,
+            Some(PrivateSsoBinding {
+                method: PrivateSsoMethod::Saml,
+                provider_id: provider.to_string(),
+            }),
+        )
+        .await?;
+    let signed_in = world.last()?;
+    assert_eq!(signed_in.action, SessionAuditAction::SignIn);
+    assert_eq!(
+        signed_in.owner,
+        SessionOwner::StatusPageReader {
+            project_id: project,
+            status_page_id: page,
+            email: Some("reader@example.com".to_string()),
+        }
+    );
+    assert_eq!(
+        signed_in.sign_in_method.as_deref(),
+        Some("SAML single sign-on")
+    );
+    assert_eq!(signed_in.sso_provider.as_deref(), Some("Okta"));
+
+    assert!(world.store.revoke_private_session(&session.id).await?);
+    let signed_out = world.last()?;
+    assert_eq!(
+        (signed_out.action, signed_out.reason.as_deref()),
+        (SessionAuditAction::SignOut, Some("Signed out"))
+    );
+    world
+        .store
+        .create_private_session(kind, &page_id, &reader_id)
+        .await?;
+    world
+        .store
+        .revoke_all_private_sessions(kind, &reader_id, "Password changed")
+        .await?;
+    let revoked = world.last()?;
+    assert_eq!(
+        (revoked.action, revoked.reason.as_deref()),
+        (SessionAuditAction::SessionRevoked, Some("Password changed"))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn sign_ins_and_session_ends_are_handed_to_the_audit_log() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let user = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug", "isMasterAdmin", "isBlocked")
+           VALUES ($1, 1, 'Someone', $2, $2, false, false)"#,
+    )
+    .bind(user)
+    .bind(format!("{user}@example.com"))
+    .execute(&pool)
+    .await?;
+    let recorder = Arc::new(RecordingAuditEmitter::default());
+    let config = AuthConfig::new("oneuptime.example.com", HttpProtocol::Https, SECRET);
+    let mut hooks = PgHookRegistry::new();
+    register_session_audit_hooks(&mut hooks)?;
+    let world = World {
+        store: PgIdentityStore::new(pool.clone(), &config).with_audit_log(recorder.clone()),
+        service: PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                encryption_secret: SECRET.to_string(),
+                hooks,
+                audit_emitter: Some(recorder.clone()),
+                ..PgServiceConfig::default()
+            },
+        ),
+        pool,
+        recorder,
+        user,
+    };
+    a_persons_sessions_are_recorded_from_sign_in_to_end(&world).await?;
+    a_session_revoked_by_a_write_is_recorded_once(&world).await?;
+    a_status_page_readers_sessions_are_recorded_in_its_project(&world).await
+}

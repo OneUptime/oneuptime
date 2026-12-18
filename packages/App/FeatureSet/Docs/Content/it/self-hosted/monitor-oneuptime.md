@@ -338,7 +338,7 @@ Una metrica compare quando OneUptime la registra per la prima volta: quella di u
 
 ### Richieste HTTP
 
-Ogni richiesta a cui risponde un server OneUptime, e ogni richiesta che fa a un altro server. `http.route` è lo schema della route, come `/api/monitor/:id`, oppure `unmatched` per una richiesta che nessuna route ha preso: mai l'indirizzo stesso.
+Ogni richiesta a cui risponde un server OneUptime, e ogni richiesta che fa a un altro server. `http.route` è lo schema della route, come `/api/monitor/:id`, oppure `unmatched` per una richiesta che nessuna route ha preso: mai l'indirizzo stesso. This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | Metrica | Tipo | Unità | Attributi | Che cosa misura |
 | --- | --- | --- | --- | --- |
@@ -352,7 +352,7 @@ Ogni richiesta a cui risponde un server OneUptime, e ogni richiesta che fa a un 
 
 ### Job in background e code
 
-I job che OneUptime mette in coda in Valkey ed esegue in background: acquisizione della telemetria, notifiche, avvisi di reperibilità, risultati dei monitor e il resto. `messaging.destination.name` è la coda, e `messaging.operation.name` il job.
+I job che OneUptime mette in coda in PostgreSQL ed esegue in background: acquisizione della telemetria, notifiche, avvisi di reperibilità, risultati dei monitor e il resto. `messaging.destination.name` è la coda, e `messaging.operation.name` il job. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
 
 | Metrica | Tipo | Unità | Attributi | Che cosa misura |
 | --- | --- | --- | --- | --- |
@@ -362,7 +362,7 @@ I job che OneUptime mette in coda in Valkey ed esegue in background: acquisizion
 | `worker.job.wait.duration` | Istogramma | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Quanto ha atteso ogni job nella sua coda prima che un worker lo avviasse |
 | `worker.job.retry.count` | Contatore | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Job riavviati dopo un tentativo non riuscito |
 | `worker.job.stalled.count` | Contatore | `1` | `messaging.system`, `messaging.destination.name` | Job il cui worker ha smesso di rinnovarne il lock prima che finissero |
-| `worker.error.count` | Contatore | `1` | `messaging.system`, `messaging.destination.name` | Errori del worker stesso di una coda, come una connessione a Valkey persa |
+| `worker.error.count` | Contatore | `1` | `messaging.system`, `messaging.destination.name` | Errori del worker stesso di una coda, come una connessione a PostgreSQL persa |
 | `queue.enqueue.count` | Contatore | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Job aggiunti a una coda, per `outcome`: `enqueued`, `deduplicated`, oppure `error` per uno che non è stato possibile aggiungere, come uno rifiutato mentre il Valkey delle code non è raggiungibile |
 | `queue.size` | Gauge | `1` | `messaging.system`, `messaging.destination.name`, `state` | Job in ogni coda ora, per `state`: `waiting`, `active`, `delayed`, `failed` e gli altri |
 

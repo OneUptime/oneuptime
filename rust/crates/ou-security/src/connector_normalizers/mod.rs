@@ -10,6 +10,9 @@
 
 pub mod aws_security_hub;
 pub mod cloudflare;
+pub mod crowdsec;
+pub mod crowdsec_hub;
+pub mod crowdsec_scenarios;
 pub mod crowdstrike_falcon;
 pub mod elastic_security;
 pub mod google_secops;

@@ -338,7 +338,7 @@ OneUptime 記錄的每個關於自身的指標，依其衡量的內容分組。�
 
 ### HTTP 請求
 
-OneUptime 伺服器回應的每個請求，以及它向其他伺服器發出的每個請求。`http.route` 是路由的模式，例如 `/api/monitor/:id`；沒有任何路由接手的請求則為 `unmatched`：絕不會是位址本身。
+OneUptime 伺服器回應的每個請求，以及它向其他伺服器發出的每個請求。`http.route` 是路由的模式，例如 `/api/monitor/:id`；沒有任何路由接手的請求則為 `unmatched`：絕不會是位址本身。 This release records the requests a server answers, and not yet those it makes to other servers: `http.client.request.count` and `http.client.request.duration`.
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |
@@ -352,7 +352,7 @@ OneUptime 伺服器回應的每個請求，以及它向其他伺服器發出的�
 
 ### 背景工作與佇列
 
-OneUptime 在 Valkey 中排入佇列並在背景執行的工作：遙測擷取、通知、待命呼叫、監測器的結果等。`messaging.destination.name` 是佇列，`messaging.operation.name` 是工作。
+OneUptime 在 PostgreSQL 中排入佇列並在背景執行的工作：遙測擷取、通知、待命呼叫、監測器的結果等。`messaging.destination.name` 是佇列，`messaging.operation.name` 是工作。 This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |
@@ -362,7 +362,7 @@ OneUptime 在 Valkey 中排入佇列並在背景執行的工作：遙測擷取�
 | `worker.job.wait.duration` | 直方圖 | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | 每個工作在 worker 開始執行它之前，在佇列中等待了多久 |
 | `worker.job.retry.count` | 計數器 | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | 嘗試失敗後重新開始的工作 |
 | `worker.job.stalled.count` | 計數器 | `1` | `messaging.system`, `messaging.destination.name` | worker 在完成之前就停止續約其鎖定的工作 |
-| `worker.error.count` | 計數器 | `1` | `messaging.system`, `messaging.destination.name` | 佇列的 worker 本身的錯誤，例如與 Valkey 的連線中斷 |
+| `worker.error.count` | 計數器 | `1` | `messaging.system`, `messaging.destination.name` | 佇列的 worker 本身的錯誤，例如與 PostgreSQL 的連線中斷 |
 | `queue.enqueue.count` | 計數器 | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | 加入佇列的工作，依 `outcome` 區分：`enqueued`、`deduplicated`，或無法加入的工作為 `error`，例如佇列 Valkey 不在時被拒絕的工作 |
 | `queue.size` | Gauge | `1` | `messaging.system`, `messaging.destination.name`, `state` | 目前每個佇列中的工作，依 `state` 區分：`waiting`、`active`、`delayed`、`failed` 等 |
 
