@@ -335,10 +335,8 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14462,
     },
     NotPortedRoute {
-        answer: "OneUptime AI's fixes from an investigation, a trace, a profile or a service's telemetry are not served by this OneUptime server yet.",
+        answer: "OneUptime AI's fixes from a trace, a profile or a service's telemetry are not served by this OneUptime server yet.",
         routes: &[
-            "POST /api/ai-investigation/code-fix-suggestion",
-            "POST /api/ai-investigation/create-fix-task",
             "POST /api/ai-investigation/create-performance-fix-task",
             "POST /api/ai-investigation/create-profile-fix-task",
             "POST /api/ai-investigation/create-telemetry-improvement-task",
@@ -650,13 +648,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Wrote on its feed when one was added, changed, archived or restored, named one after its identifier, stored trimmed, and refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
-        table: "HostConnectionTest",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Checked protocol, address, fingerprint and credentials, and filled them from a saved host or its credential profile.",
-    },
-    NotPortedHook {
         table: "Incident",
         when: &[When::Create, When::Update, When::Delete],
         gap: Gap::Partial,
@@ -692,13 +683,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Opened the Slack, Microsoft Teams, Mattermost and Matrix channels the monitor's notification rules ask for, and posted there when it was created, changed or moved to another status.",
     },
     NotPortedHook {
-        table: "NetworkDeviceAutoImportRule",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Checked that a picked monitor template's steps make a device's monitor: a Network Device template's steps, a Port template's ports, and a web template's URL with a host a device's address can take.",
-    },
-    NotPortedHook {
         table: "OnCallDutyPolicy",
         when: &[When::Create],
         gap: Gap::Partial,
@@ -711,20 +695,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14885,
         missing: "Wrote on its feed when one was added, changed, archived or restored, and refused an AI allowlist entry its AI agent never runs as a change.",
-    },
-    NotPortedHook {
-        table: "OpenStackCloudCheck",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Allowed one check per cloud, validated settings against the cloud's credentials, regions and lifecycle, filled secret-saved flags and due times, bumped the settings version and logged who changed what.",
-    },
-    NotPortedHook {
-        table: "OpenStackCloudConnectionTest",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Cleaned up URL, interface, regions and fingerprints, asked for a probe and a credential, and reused the cloud's saved credential for the address, probe and certificates it was saved for.",
     },
     NotPortedHook {
         table: "PodmanHost",
@@ -797,20 +767,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Wrote on its feed when one was added, changed, archived or restored.",
     },
     NotPortedHook {
-        table: "StorageArrayConnection",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Checked and normalized platform, address and credentials, named unnamed connections, marked the password set, and collected again with a probe wake-up after an edit.",
-    },
-    NotPortedHook {
-        table: "StorageArrayConnectionTest",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Validated and cleaned up platform, address, user, fingerprint and password, and reused the array's saved password for the address, probe and certificate it was saved for.",
-    },
-    NotPortedHook {
         table: "TelemetryIngestionTeamLabelBudget",
         when: &[When::Create, When::Update, When::Delete],
         gap: Gap::Partial,
@@ -837,13 +793,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14885,
         missing: "Wrote on its feed when one was added, changed, archived or restored, and refused an AI allowlist entry its AI agent never runs as a change.",
-    },
-    NotPortedHook {
-        table: "XcpNgConnectionTest",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Checked connection type, address, fingerprint and secrets, and reused the connection's saved secrets.",
     },
     NotPortedHook {
         table: "XcpNgPool",

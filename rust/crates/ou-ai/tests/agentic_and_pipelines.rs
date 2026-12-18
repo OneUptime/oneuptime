@@ -410,12 +410,26 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
     assert!(!state.subject_lock.try_acquire("incident", "inc-busy"));
     state.subject_lock.release("incident", "inc-busy");
 
-    // The fixes OneUptime AI offers beside an investigation, a trace, a profile's function or a
-    // service are not ported (#14464): each route says so, and none asks a model - the pages
-    // ask each time they show one - or leaves a task queued with no repository.
+    // The fix pull request of an investigation is read and queued for a signed-in person only,
+    // and asks no model.
     let asked_before = model.asked();
     for path in [
         "/ai-investigation/code-fix-suggestion",
+        "/ai-investigation/create-fix-task",
+    ] {
+        let (status, answer) = send_json(
+            &app,
+            Method::POST,
+            path,
+            Some(json!({"projectId": "proj-1", "subjectType": "incident", "subjectId": "inc-1"})),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: {answer}");
+    }
+    // The fixes OneUptime AI offers beside a trace, a profile's function or a service are not
+    // ported (#14464): each route says so, and none asks a model - the pages ask each time they
+    // show one - or leaves a task queued with no repository.
+    for path in [
         "/ai-investigation/performance-fix-suggestion",
         "/ai-investigation/profile-fix-suggestion",
         "/ai-investigation/telemetry-improvement-suggestion",
@@ -435,7 +449,6 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         );
     }
     for path in [
-        "/ai-investigation/create-fix-task",
         "/ai-investigation/create-performance-fix-task",
         "/ai-investigation/create-profile-fix-task",
         "/ai-investigation/create-telemetry-improvement-task",
