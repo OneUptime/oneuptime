@@ -7,7 +7,9 @@
 //! that.
 //!
 //! A plain Git repository has no such API: what is read of one - its branches - is read with
-//! Git's own protocol, through its connection too ([`CodeHostConnectionApi::for_reading`]).
+//! Git's own protocol, through its connection too ([`CodeHostConnectionApi::for_reading`]). One
+//! on Azure DevOps has its file API beside it, which takes the credentials Git signs in with:
+//! its tree is read there ([`crate::hosts::azure_devops`]).
 
 use std::fmt;
 use std::sync::Arc;
@@ -21,13 +23,15 @@ use crate::connections::{
     CONNECTION_TABLE,
 };
 use crate::hosts::address::trim_trailing_slashes;
+use crate::hosts::azure_devops::AzureDevOpsApi;
 use crate::hosts::failing_ci::HostFailingCi;
 use crate::hosts::forgejo::ForgejoApi;
 use crate::hosts::gitlab::GitLabApi;
 use crate::hosts::http::{CodeHostHttpError, CodeHostHttpErrorKind, CodeHostTransport};
 use crate::hosts::smart_http::GitSmartHttp;
 use crate::hosts::types::{
-    CodeHostBranchNames, CodeHostChangedFiles, CodeHostPullRequestDetails, MAX_BRANCH_NAMES,
+    is_commit_sha, CodeHostBranchNames, CodeHostChangedFiles, CodeHostPullRequestDetails,
+    MAX_BRANCH_NAMES,
 };
 use crate::kind::CodeRepositoryType;
 use crate::{object, table, uuid_of};
@@ -67,6 +71,8 @@ pub struct CodeHostConnectionApi {
     pub forgejo: Option<ForgejoApi>,
     /// A plain Git repository, read with Git's own protocol.
     pub git: Option<GitSmartHttp>,
+    /// A Git repository on Azure DevOps: its files, through the file API beside it.
+    pub azure_devops: Option<AzureDevOpsApi>,
     /// The repository's owner path.
     pub owner: String,
     /// Its own name.
@@ -223,6 +229,18 @@ impl CodeHostConnectionApi {
                     transport.clone(),
                 )
             }),
+            // A Git repository on Azure DevOps (Services, or a Server of the project's own):
+            // its files, with the credentials Git signs in with. None for any other Git server.
+            azure_devops: (kind == CodeRepositoryType::Git)
+                .then(|| {
+                    AzureDevOpsApi::for_clone_url(
+                        &clone_url,
+                        &credentials.username,
+                        &credentials.token,
+                        transport.clone(),
+                    )
+                })
+                .flatten(),
             host_product,
             owner,
             name,
@@ -283,6 +301,14 @@ impl CodeHostConnectionApi {
     /// Every file in the repository at `reference`, by its path (`getTreePaths`). A plain Git
     /// server has no API that lists them.
     pub async fn tree_paths(&mut self, reference: &str) -> Result<Vec<String>, CodeHostHttpError> {
+        // Azure DevOps' file API takes the credentials Git signs in with, but it is not Git:
+        // whether the server refuses them is for Git's own reads to say, so a read it refuses
+        // fails on its own and marks nothing on the connection.
+        if let Some(azure_devops) = &self.azure_devops {
+            return azure_devops
+                .tree_paths(reference, is_commit_sha(reference))
+                .await;
+        }
         let paths = match (&self.gitlab, &self.forgejo) {
             (Some(gitlab), _) => gitlab.tree_paths(&self.gitlab_project, reference).await,
             (None, Some(forgejo)) => forgejo.tree_paths(&self.owner, &self.name, reference).await,
