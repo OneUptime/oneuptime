@@ -1465,6 +1465,23 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
             context.datastores.postgres.clone(),
         ),
     ));
+    // The Network check: the hosts the server's settings use, reached as its
+    // own requests reach them, through its outbound proxies (#14868).
+    let state = state
+        .with_network_check_options(ou_admin::network_check::NetworkCheckOptions::from_env(env))
+        .with_network_settings(Arc::new(
+            ou_workers::network_settings::HealthNetworkSettings::new(
+                context.datastores.postgres.clone(),
+                Arc::new(env.clone()),
+                Some(Arc::new(crate::mail::mail_service(
+                    context.config,
+                    env,
+                    context.database,
+                    Some(context.datastores.cache_backend()),
+                ))),
+                context.edition.is_enterprise(),
+            ),
+        ));
     // Where the server's Slack and Microsoft Teams apps stand, for each problem of either.
     let state = state.with_workspace_app_source(Arc::new(
         ou_workers::executors::workspace_app_health::HealthWorkspaceApps::new(
