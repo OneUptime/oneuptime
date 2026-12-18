@@ -79,6 +79,10 @@ use crate::scheduled_jobs::{
     scheduled_job_findings, ScheduledJobsRead, ScheduledJobsSource, ScheduledJobsUnread,
     SCHEDULED_JOBS_CHECK, SCHEDULED_JOBS_FINDINGS,
 };
+use crate::shared_visitor_addresses::{
+    read_shared_visitor_addresses, shared_visitor_address_findings, SharedVisitorAddress,
+    SHARED_VISITOR_ADDRESSES, SHARED_VISITOR_ADDRESSES_CHECK,
+};
 use crate::status_health::{
     judge_status_health, InstallationHealthFinding, InstallationHealthFindings,
     InstallationHealthLevel, StatusHealth,
@@ -140,6 +144,7 @@ pub const CHECKS_MADE: &[&str] = &[
     ENTERPRISE_LICENSE_CHECK,
     NOTIFICATION_DELIVERY_CHECK,
     PROBE_FLEET_CHECK,
+    SHARED_VISITOR_ADDRESSES_CHECK,
     "runtime-config",
     "tls-certificates",
     "version",
@@ -176,6 +181,7 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("global-runner-silent", GLOBAL_RUNNERS_CHECK),
     (ENTERPRISE_LICENSE_FINDING, ENTERPRISE_LICENSE_CHECK),
     (ON_CALL_PAGES_FAILING, NOTIFICATION_DELIVERY_CHECK),
+    (SHARED_VISITOR_ADDRESSES, SHARED_VISITOR_ADDRESSES_CHECK),
     ("self-heartbeat-not-taken", "self-heartbeat"),
     ("clock-skew", CLOCKS_CHECK),
     ("clock-skew-unchecked", CLOCKS_CHECK),
@@ -906,6 +912,7 @@ impl PgInstallationHealthFindings {
             clocks,
             delivery,
             probe_fleet,
+            shared_addresses,
             processes,
         ) = tokio::join!(
             Box::pin(async {
@@ -987,6 +994,12 @@ impl PgInstallationHealthFindings {
                 Some(within_deadline(read).await)
             }),
             Box::pin(async {
+                if !postgres.reachable {
+                    return Err(UncheckedReason::DatastoreDown("postgres"));
+                }
+                within_deadline(read_shared_visitor_addresses(&self.pool, Utc::now())).await
+            }),
+            Box::pin(async {
                 let backend = self.cache.as_deref()?.as_valkey()?;
                 if !valkey.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
@@ -1036,6 +1049,7 @@ impl PgInstallationHealthFindings {
         self.judge_processes(&mut checks, processes);
         self.judge_delivery(&mut checks, delivery);
         self.judge_probe_fleet(&mut checks, probe_fleet);
+        self.judge_shared_addresses(&mut checks, shared_addresses);
         match own_checks {
             Some(Ok(Ok(runs))) => {
                 let late =
@@ -1809,6 +1823,25 @@ impl PgInstallationHealthFindings {
                 NOTIFICATION_DELIVERY_CHECK,
                 "Valkey is not set up on this server",
             ),
+        }
+    }
+
+    /// Where people sign in from (`shared-visitor-addresses`, the Node
+    /// release's `SharedVisitorAddresses`): a private address several of
+    /// them share.
+    fn judge_shared_addresses(
+        &self,
+        checks: &mut Checks,
+        shared: Result<Result<Vec<SharedVisitorAddress>, String>, UncheckedReason>,
+    ) {
+        match shared {
+            Ok(Ok(addresses)) => {
+                for found in shared_visitor_address_findings(&addresses, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Ok(Err(err)) => checks.failed(SHARED_VISITOR_ADDRESSES_CHECK, err),
+            Err(reason) => checks.not_run(SHARED_VISITOR_ADDRESSES_CHECK, reason),
         }
     }
 

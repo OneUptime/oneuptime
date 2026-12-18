@@ -63,6 +63,7 @@ pub mod raised_log_level_audit;
 pub mod receiving_history;
 pub mod runtime_config;
 pub mod scheduled_jobs;
+pub mod shared_visitor_addresses;
 pub mod status_health;
 pub mod text;
 pub mod tls_certificates;
