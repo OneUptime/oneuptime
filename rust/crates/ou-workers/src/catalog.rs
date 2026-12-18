@@ -543,7 +543,8 @@ impl DomainJobExecutor for NoRustExecutor {
 /// call transcripts are got from the providers, read by OneUptime AI and posted, and taken back
 /// with the sign-in they were read through (`ou_app::call_transcripts`),
 /// `ou_domain_platform` evaluates SLOs, polls the security products a project is connected
-/// to, and, for Data Security, finds each project's data stores, evaluates them, groups their
+/// to, runs scheduled hunts as the people who set them and tells their people what they found,
+/// and, for Data Security, finds each project's data stores, evaluates them, groups their
 /// issues and tells their owners (`ou_domain_platform::data_security::executor::JOBS`),
 /// `ou_domain_security` takes a security playbook run's steps on its case and queues again
 /// or fails the runs their queue or worker lost, `ou_telemetry_jobs` meters telemetry usage and
@@ -615,6 +616,8 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
     "SecurityEvents:PollSecurityEventConnections",
     "SecurityEvents:RunSecurityEventConnection",
+    "SecurityHunts:RunScheduledHunts",
+    "SecurityHunts:SendNotification",
     "SecurityPlaybooks:RecoverRuns",
     "SecurityPlaybooks:RunPlaybook",
     "Slo:EvaluateSlos",

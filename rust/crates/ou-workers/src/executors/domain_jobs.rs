@@ -1133,48 +1133,6 @@ pub async fn evaluate_detection_rules(
     Ok(evaluated)
 }
 
-/// `SecurityHunts:SendNotification`: delivers owner notifications for completed
-/// `SecurityHuntRun` rows that found matching events.
-pub async fn send_security_hunt_notifications(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let runs: Vec<(Uuid, Uuid, String, i32)> = sqlx::query_as(
-        r#"SELECT r."_id", r."projectId", h."name", COALESCE(r."eventCount", 0)
-           FROM "SecurityHuntRun" r
-           INNER JOIN "SecurityHunt" h ON h."_id" = r."securityHuntId" AND h."deletedAt" IS NULL
-           WHERE r."deletedAt" IS NULL
-             AND r."error" IS NULL
-             AND COALESCE(r."eventCount", 0) > 0
-             AND r."createdAt" >= $1
-           ORDER BY r."createdAt" ASC
-           LIMIT 50"#,
-    )
-    .bind(Utc::now() - ChronoDuration::hours(24))
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let mut notified = 0u64;
-    for (run_id, project_id, hunt_name, event_count) in runs {
-        let key = format!("security-hunt-notified:{run_id}");
-        if deps.cache.get(&key).await.ok().flatten().is_some() {
-            continue;
-        }
-        let _ = deps.cache.set(&key, "1".to_string(), DAY_TTL).await;
-        let subj = format!("Security Hunt matched: {hunt_name} ({event_count} events)");
-        let msg = format!(
-            "Scheduled security hunt \"{hunt_name}\" matched {event_count} security event(s)."
-        );
-        let _ = notify_project_members(deps, project_id, &subj, &msg).await;
-        notified += 1;
-    }
-    Ok(notified)
-}
-
 /// `SecurityEntityRisk:Refresh` & `SecurityEntityRisk:RecomputeProject`: decays
 /// expired risk scores and updates active entity risk timestamps.
 pub async fn refresh_security_entity_risk(

@@ -382,11 +382,13 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             "SecurityWatchlists:ReadListsFromUrls" => {
                 advance_due_watchlists(&self.deps, &ctx.deadline).await?
             }
-            "SecurityHunts:RunScheduledHunts" => {
-                advance_scheduled_security_hunts(&self.deps, &ctx.deadline).await?
-            }
-            "SecurityHunts:SendNotification" => {
-                domain_jobs::send_security_hunt_notifications(&self.deps, &ctx.deadline).await?
+            // A hunt's scheduled runs and what they found told: `ou_domain_platform`'s, which
+            // the server registers over this one.
+            "SecurityHunts:RunScheduledHunts" | "SecurityHunts:SendNotification" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the security hunt executors (ou_domain_platform), which this process did not register.",
+                    spec.name
+                )));
             }
             "SecurityEntityRisk:Refresh" | "SecurityEntityRisk:RecomputeProject" => {
                 domain_jobs::refresh_security_entity_risk(&self.deps, ctx).await?
@@ -1809,40 +1811,6 @@ async fn advance_due_watchlists(
     )
     .bind(now)
     .bind(next_import)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-async fn advance_scheduled_security_hunts(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let next_run = now + ChronoDuration::hours(1);
-    let res = sqlx::query(
-        r#"UPDATE "SecurityHunt"
-           SET "lastRunAt" = $1,
-               "searchedUpToAt" = $1,
-               "nextRunAt" = $2,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "SecurityHunt"
-               WHERE "deletedAt" IS NULL
-                 AND "nextRunAt" IS NOT NULL
-                 AND "nextRunAt" <= $1
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(next_run)
     .bind(BATCH_LIMIT)
     .execute(&deps.pool)
     .await

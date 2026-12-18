@@ -67,6 +67,7 @@ pub mod security_event_dedupe;
 pub mod security_event_forward;
 pub mod security_event_rows;
 mod security_event_scope;
+pub mod security_hunts;
 mod security_log_line_check;
 pub mod security_log_scan;
 pub mod security_playbook_blocklist;
@@ -670,7 +671,6 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         "ThreatIntel:PollThreatIntelFeeds",
         "ThreatIntel:MatchThreatIntelIndicators",
         "SecurityHunts:RunScheduledHunts",
-        "SecurityHunts:SendNotification",
         "SecurityWatchlists:ReadListsFromUrls",
         "SecurityWatchlists:RemoveExpiredValues",
         "SecurityEntityRisk:Refresh",
