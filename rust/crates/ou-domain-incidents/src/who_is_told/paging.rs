@@ -255,6 +255,7 @@ impl<'a> Paging<'a> {
                         severity,
                     },
                     allow_unverified,
+                    self.server.custom_channels_are_active,
                     &readiness.undelivered_method_ids,
                 )
                 .await?;
@@ -274,6 +275,7 @@ impl<'a> Paging<'a> {
                             self.context.project_id,
                             user,
                             allow_unverified,
+                            self.server.custom_channels_are_active,
                             &readiness.undelivered_method_ids,
                         )
                         .await?;

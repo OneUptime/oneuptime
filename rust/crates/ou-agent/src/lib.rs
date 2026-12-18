@@ -4,6 +4,7 @@
 //! Proxmox, Kubernetes Log Tailer, Kubernetes Cost, Kubernetes AI, Host AI,
 //! and Resource AI agents into a single zero-unsafe modular crate.
 
+pub mod cloud_ai;
 pub mod config;
 pub mod containers;
 pub mod data_observability;
