@@ -85,6 +85,8 @@ impl LlmCompletionBackend for NoModel {
 struct Harness {
     _db: TestPgDatabase,
     pool: PgPool,
+    /// The Code routes' state, for what other pages start through it.
+    state: Arc<CodeTaskApiState>,
     code: Router,
     agents: Router,
     pipelines: Arc<PgAiPipelinesStore>,
@@ -181,7 +183,7 @@ async fn harness_with(
         })
     };
     let (owner, viewer) = (token(OWNER)?, token(VIEWER)?);
-    let state = adjust(
+    let state = Arc::new(adjust(
         CodeTaskApiState::new(
             auth.clone(),
             Arc::clone(&service),
@@ -193,7 +195,7 @@ async fn harness_with(
         ),
         service,
         pool.clone(),
-    );
+    ));
     let pipelines = Arc::new(
         PgAiPipelinesStore::new(pool.clone()).with_encryption_keys(ENCRYPTION_SECRET, None),
     );
@@ -221,7 +223,8 @@ async fn harness_with(
     Ok(Some(Harness {
         _db: db,
         pool,
-        code: build_code_task_router(Arc::new(state)),
+        code: build_code_task_router(Arc::clone(&state)),
+        state,
         agents,
         pipelines,
         owner,
@@ -273,6 +276,12 @@ impl FakeGitHub {
                 ("GET", "/repos/acme/web/git/trees/abc1234?recursive=1") => {
                     json!({ "tree": [{ "type": "blob", "path": "lib/cart.ts" }] })
                 }
+                ("GET", "/repos/acme/api/git/trees/main?recursive=1") => json!({
+                    "tree": [
+                        { "type": "blob", "path": "terraform/checkout/main.tf" },
+                        { "type": "blob", "path": "terraform/network.tf" },
+                    ],
+                }),
                 _ => {
                     return (
                         StatusCode::NOT_FOUND,
@@ -1987,5 +1996,156 @@ async fn try_again_is_held_to_thirty_presses_in_fifteen_minutes() -> TestResult 
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
+    Ok(())
+}
+
+/// A person of the project, as a request of theirs is made, holding `permission`.
+fn person(user: &str, permission: &str) -> InteractionProps {
+    let mut props = InteractionProps::for_user(user, Some(PROJ));
+    props.current_plan = Some(PlanType::Enterprise);
+    props.user_tenant_access_permission.insert(
+        PROJ.to_string(),
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow(permission)],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    props
+}
+
+/// A task another page starts (a saving's pull request) is the person's own, queued in the
+/// repository picked with the request as written, and held to what asking in Code is.
+#[tokio::test]
+async fn a_task_another_page_starts_is_queued_as_its_persons_request() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let project = Uuid::parse_str(PROJ)?;
+    let message = "Make this cloud cost saving in the infrastructure code that declares the resource (Terraform), so the next deploy keeps it: Remove the old snapshot backup (snap-0abc).\n\nIt saves about 3.00\u{a0}USD a month.";
+    let (task_id, repository) = h
+        .state
+        .start_task(
+            &person(OWNER, "ProjectOwner"),
+            project,
+            Uuid::parse_str(REPO_WEB)?,
+            message,
+        )
+        .await?;
+    assert_eq!(repository, "acme/web");
+    let row = h.run(&task_id.to_string()).await?;
+    assert_eq!(text(&row, "status").as_deref(), Some("Queued"));
+    assert_eq!(
+        text(&row, "codeFixTaskType").as_deref(),
+        Some("CodeRequest")
+    );
+    assert_eq!(text(&row, "userId").as_deref(), Some(OWNER));
+    assert_eq!(text(&row, "codeRepositoryId").as_deref(), Some(REPO_WEB));
+    assert_eq!(
+        json_at(&row, "taskContext")["request"],
+        json!({ "message": message, "context": [] })
+    );
+    assert!(
+        text(&row, "title").is_some_and(|title| title.starts_with("Make this cloud cost saving"))
+    );
+
+    let runs = || async {
+        sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "AIRun" WHERE "projectId" = $1::uuid"#)
+            .bind(PROJ)
+            .fetch_one(&h.pool)
+            .await
+    };
+    let before = runs().await?;
+    // A repository the person may not read, or may not ask AI in, starts nothing.
+    let gone = h
+        .state
+        .start_task(
+            &person(OWNER, "ProjectOwner"),
+            project,
+            Uuid::new_v4(),
+            message,
+        )
+        .await;
+    assert!(matches!(gone, Err(DbError::NotFound(_))), "{gone:?}");
+    let viewer = h
+        .state
+        .start_task(
+            &person(VIEWER, "Viewer"),
+            project,
+            Uuid::parse_str(REPO_WEB)?,
+            message,
+        )
+        .await;
+    assert!(viewer.is_err(), "{viewer:?}");
+    assert_eq!(runs().await?, before);
+    Ok(())
+}
+
+/// The repository that declares a cloud resource is the one whose code is named after it, its
+/// tree read through the project's GitHub App installation; one nothing points to is never
+/// the best.
+#[tokio::test]
+async fn the_repository_that_declares_a_resource_is_the_one_its_code_is_named_after() -> TestResult
+{
+    let github = FakeGitHub::default();
+    let app = Arc::new(github.serve().await?);
+    let h = ou_testkit::or_skip!(harness_with(|state, _, _| state.with_github_app(app)).await?);
+    // Both repositories are the project's installation's, so AI can work in either.
+    sqlx::query(r#"UPDATE "CodeRepository" SET "gitHubAppInstallationId" = '4242'"#)
+        .execute(&h.pool)
+        .await?;
+    let terraform = ou_code_host::declared_code::read_declared_code(Some("Terraform"))
+        .ok_or("Terraform is code")?;
+    let tags = serde_json::Map::new();
+    let candidates = h
+        .state
+        .declared_code_candidates(
+            Uuid::parse_str(PROJ)?,
+            &terraform,
+            ou_code_host::declared_code::DeclaredResource {
+                name: "checkout",
+                tags: &tags,
+                additional_names: &[],
+            },
+        )
+        .await?;
+    let ranked: Vec<(String, &str, Vec<String>)> = candidates
+        .iter()
+        .map(|candidate| {
+            (
+                candidate.repository.full_name(),
+                candidate.reason.as_str(),
+                candidate.matched_paths.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        ranked,
+        vec![
+            (
+                "acme/api".to_string(),
+                "has-named-file",
+                vec!["terraform/checkout/main.tf".to_string()]
+            ),
+            ("acme/web".to_string(), "no-evidence", Vec::new()),
+        ]
+    );
+    assert_eq!(
+        ou_code_host::declared_code::best(&candidates)
+            .map(|candidate| candidate.repository.id.as_str()),
+        Some(REPO_API)
+    );
+    // Asked of a resource nothing names: no best.
+    let candidates = h
+        .state
+        .declared_code_candidates(
+            Uuid::parse_str(PROJ)?,
+            &ou_code_host::declared_code::read_declared_code(Some("Bicep"))
+                .ok_or("Bicep is code")?,
+            ou_code_host::declared_code::DeclaredResource {
+                name: "checkout",
+                tags: &tags,
+                additional_names: &[],
+            },
+        )
+        .await?;
+    assert_eq!(ou_code_host::declared_code::best(&candidates), None);
     Ok(())
 }
