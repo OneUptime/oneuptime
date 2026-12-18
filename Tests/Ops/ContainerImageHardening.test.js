@@ -12,7 +12,10 @@
  *  - npm's bundled dependencies (tar, undici, brace-expansion, ip-address),
  *    nine CVEs in every Node image. Every Node image now runs
  *    Scripts/Docker/UpdateNpmCli.js, before any install, in the stage that
- *    ships (UpdateNpmCli.test.js covers the script itself).
+ *    ships (UpdateNpmCli.test.js covers the script itself). The script also
+ *    refuses a Node.js 26 before 26.15.1 (CVE-2026-143945), so every node
+ *    binary an image ships, the SIP voice gateway's copied-in one included,
+ *    comes from a stage that runs it.
  *  - The full Debian node images (buildpack-deps) under the Runner and E2E:
  *    compilers, kernel headers and ~70 -dev libraries, thousands of CVEs.
  *    No image may start FROM a full Debian node image.
@@ -308,6 +311,64 @@ function dockerignored(relativePath) {
   return ignored;
 }
 
+describe("every node binary an image ships is checked against the Node.js release floor", () => {
+  // UpdateNpmCli.js refuses a Node.js below the oldest release its line may
+  // ship (26.15.1 for Node.js 26, CVE-2026-143945). The Node images run it in
+  // the stage that ships (above). An image that ships only the node binary,
+  // copied out of a Node stage onto another base, must run it in the stage
+  // the binary comes from: a binary copied from anything else is unchecked.
+  const NODE_BINARY_COPY = /^COPY --from=(\S+) \/usr\/local\/bin\/node /;
+
+  function binaryCopies(template, environment) {
+    const stages = stagesOf(template, environment);
+    const copies = [];
+    for (const chain of shippedStages(stages)) {
+      for (const stage of chain) {
+        for (const line of stage.instructions) {
+          const match = NODE_BINARY_COPY.exec(line);
+          if (match) {
+            copies.push({
+              template,
+              environment,
+              line,
+              checked: ancestry(stages, match[1]).some((donor) => {
+                return donor.instructions.includes(UPDATE_RUN);
+              }),
+            });
+          }
+        }
+      }
+    }
+    return copies;
+  }
+
+  test("finds the SIP voice gateway's, so the check below is not vacuous", () => {
+    expect(
+      binaryCopies("packages/SipVoiceGateway/Dockerfile.tpl", "production"),
+    ).toEqual([
+      {
+        template: "packages/SipVoiceGateway/Dockerfile.tpl",
+        environment: "production",
+        line: "COPY --from=builder /usr/local/bin/node /usr/local/bin/node",
+        checked: true,
+      },
+    ]);
+  });
+
+  test("each one comes from a stage that runs UpdateNpmCli.js", () => {
+    const unchecked = [];
+    for (const template of TEMPLATES) {
+      for (const environment of ENVIRONMENTS) {
+        unchecked.push(
+          ...binaryCopies(template, environment).filter((copy) => {
+            return !copy.checked;
+          }),
+        );
+      }
+    }
+    expect(unchecked).toEqual([]);
+  });
+});
 describe(".dockerignore", () => {
   test("lets the npm update script into every build context", () => {
     expect(dockerignored("Scripts/Docker/UpdateNpmCli.js")).toBe(false);

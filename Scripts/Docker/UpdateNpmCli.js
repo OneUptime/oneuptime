@@ -39,9 +39,10 @@
  *
  * Before any of that it checks the Node.js it runs on against the oldest
  * release its line may ship (MINIMUM_NODE_RELEASES). Every Node image runs this
- * script in the stage it ships, so no image builds on an older release,
- * whatever its floating base tag (node:26-alpine3.24 and the like) resolved to
- * on that builder.
+ * script in the stage it ships, and an image that ships only the node binary
+ * runs it in the stage the binary comes from, so no image builds on an older
+ * release, whatever its floating base tag (node:26-alpine3.24 and the like)
+ * resolved to on that builder.
  *
  * Usage, as root and before the image's first npm ci:
  *
