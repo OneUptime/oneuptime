@@ -157,6 +157,7 @@ fn request(id: &str, chain: Vec<String>, caller: Option<WorkflowRunAs>) -> Execu
         started_by_user_id: None,
         caller_run_as: caller,
         timeout_ms: None,
+        fail_on_unresolved_references: false,
     }
 }
 

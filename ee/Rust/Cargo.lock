@@ -2140,6 +2140,7 @@ dependencies = [
  "ou-code-host",
  "ou-config",
  "ou-crypto",
+ "ou-data-classifier",
  "ou-db-ch",
  "ou-db-pg",
  "ou-http-kit",
@@ -2430,6 +2431,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-command-redaction"
+version = "18.8.0"
+dependencies = [
+ "fancy-regex",
+ "ou-resource-policy",
+]
+
+[[package]]
 name = "ou-config"
 version = "18.8.0"
 dependencies = [
@@ -2591,6 +2600,7 @@ dependencies = [
  "ou-markdown",
  "ou-model-hooks",
  "ou-notifications",
+ "ou-openstack",
  "ou-schema-ir",
  "ou-security",
  "ou-telemetry",
@@ -2687,6 +2697,7 @@ dependencies = [
  "ou-database-agent",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-http-kit",
  "ou-i18n",
  "ou-jobs",
@@ -3129,6 +3140,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-domain-core",
  "ou-http-kit",
  "ou-jobs",
@@ -3222,6 +3234,16 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "ou-openstack"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "ou-kubernetes",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3342,6 +3364,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-resource-policy"
+version = "18.8.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "ou-runbook"
 version = "18.8.0"
 dependencies = [
@@ -3356,6 +3385,7 @@ dependencies = [
  "ou-base-api",
  "ou-cache",
  "ou-code-host",
+ "ou-command-redaction",
  "ou-config",
  "ou-crypto",
  "ou-database-agent",
@@ -3365,6 +3395,7 @@ dependencies = [
  "ou-kubectl-policy",
  "ou-markdown",
  "ou-model-hooks",
+ "ou-resource-policy",
  "ou-runtime",
  "ou-sandbox",
  "ou-security",

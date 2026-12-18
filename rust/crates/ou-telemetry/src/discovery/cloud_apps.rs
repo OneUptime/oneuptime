@@ -6,7 +6,7 @@
 //! a rollback. Each is told of once, as a change of the project and a line in the
 //! environment's feed ([`CloudAppChange`]).
 
-use super::cloud_app_resource::{link_platform_resources, platform_resource_kind};
+use super::cloud_app_resource::{link_platform_resources_safely, platform_resource_kind};
 use super::cloud_platform::{
     app_identity, instance_name, is_trackable_version, CloudAppIdentity, CloudEnvironment,
 };
@@ -150,11 +150,7 @@ pub async fn record_app(
     if (row.try_get::<bool, _>("isNew")? || names_another)
         && platform_resource_kind(sighting.environment.platform.platform).is_some()
     {
-        if let Err(err) = link_platform_resources(pool, project_id, Some(&[app_id])).await {
-            tracing::error!(
-                "CloudApp: could not tie the apps of project {project_id} to the cloud resources they run as: {err}"
-            );
-        }
+        link_platform_resources_safely(pool, project_id, Some(&[app_id])).await;
     }
     Ok(app_id)
 }

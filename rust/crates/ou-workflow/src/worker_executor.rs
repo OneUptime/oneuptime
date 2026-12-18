@@ -206,6 +206,10 @@ impl WorkflowJobExecutor {
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
 
+        // `data["failOnUnresolvedReferences"] === true`.
+        let fail_on_unresolved_references =
+            inner.get("failOnUnresolvedReferences") == Some(&Value::Bool(true));
+
         Ok(ExecuteWorkflowRequest {
             workflow_id,
             workflow_log_id,
@@ -219,6 +223,7 @@ impl WorkflowJobExecutor {
             run_only_component_id,
             timeout_ms,
             started_by_user_id,
+            fail_on_unresolved_references,
         })
     }
 
@@ -357,6 +362,7 @@ mod tests {
             caller_run_as: None,
             run_only_component_id: None,
             timeout_ms: None,
+            fail_on_unresolved_references: false,
             started_by_user_id: Some("22222222-2222-4222-8222-222222222222".to_owned()),
         };
         let enq = PgWorkflowQueue::build_enqueue_job(&QueuedWorkflowJob {
