@@ -22,6 +22,7 @@ pub mod not_ported;
 pub mod owner_dispatch;
 pub mod owner_words;
 mod pg_queue;
+pub mod probe_behind;
 pub mod process_registry;
 pub mod queue_inspector;
 pub mod queues;
