@@ -41,12 +41,14 @@ type Words = (&'static str, &'static str, &'static str, Identifier);
 /// Each resource's table, and how Node's lines name it.
 const NODE_WORDS: &[(&str, &str, &str, &str, Identifier)] = &[
     ("CephCluster", "Ceph Cluster", "ceph", "Ceph cluster", None),
+    // A cloud environment: the only kind a person adds, as its kind and a resource's provider
+    // id are the server's to set. A cloud resource is ingest's alone (below).
     (
         "CloudResource",
         "Cloud Resource",
         "cloud",
-        "cloud resource",
-        Some(("Provider resource ID", "providerResourceId")),
+        "cloud environment",
+        Some(("Resource identifier", "resourceIdentifier")),
     ),
     (
         "DatabaseServer",
@@ -313,9 +315,6 @@ async fn a_resource_a_person_adds_is_told_on_its_feed_as_node_told_it() -> TestR
         let (label, route, _, identifier) = words_of(words.table)?;
         let name = format!("{}-one", words.table.to_lowercase());
         let mut extra = row(json!({ "description": "Serves *checkout*." }));
-        if words.table == "CloudResource" {
-            extra.insert("cloudResourceKind".to_string(), json!("resource"));
-        }
         if let Some((_, column)) = identifier {
             extra.insert(column.to_string(), json!(format!("{name}-id")));
         }
@@ -431,6 +430,36 @@ async fn a_resource_nobody_adds_was_created_automatically() -> TestResult {
     assert!(
         more.contains("OneUptime created this cloud environment on its own.")
             && more.contains("**Resource identifier**: `aws_ecs|1|us-east-1`"),
+        "{more}"
+    );
+
+    // A cloud resource is one by its provider's id: its identifier is a hash of its identity.
+    let id = add(
+        &service,
+        "CloudResource",
+        resource_data(
+            "CloudResource",
+            "vm-web-01",
+            &row(json!({
+                "cloudResourceKind": "resource",
+                "resourceIdentifier": "4f1c2b",
+                "providerResourceId": "/subscriptions/1/virtualMachines/vm-web-01",
+            })),
+        )?,
+        &InteractionProps::root(),
+    )
+    .await?;
+    let found = lines(&pool, "CloudResource", &id).await?;
+    let more = found
+        .first()
+        .and_then(|line| line.more.clone())
+        .unwrap_or_default();
+    assert!(
+        more.contains("OneUptime created this cloud resource on its own.")
+            && more.contains(
+                "**Provider resource ID**: `/subscriptions/1/virtualMachines/vm-web-01`"
+            )
+            && !more.contains("4f1c2b"),
         "{more}"
     );
     Ok(())

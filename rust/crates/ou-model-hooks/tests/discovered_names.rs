@@ -217,14 +217,19 @@ async fn a_resource_added_without_a_name_is_named_after_its_identifier_and_store
         "prod-eu"
     );
 
-    // A cloud environment is named as ingest names one.
+    // A cloud environment, the only kind a person adds (the kind is the server's to set), is
+    // named as ingest names one.
     let environment = added(
         &service,
         "CloudResource",
-        json!({"cloudResourceKind": "environment", "resourceIdentifier": "aws_ecs|123456789012|us-east-1"}),
+        json!({"resourceIdentifier": "aws_ecs|123456789012|us-east-1"}),
         &bo(),
     )
     .await?;
+    assert_eq!(
+        stored(&pool, "CloudResource", &environment, "cloudResourceKind").await?,
+        "environment"
+    );
     assert_eq!(
         stored(&pool, "CloudResource", &environment, "name").await?,
         "AWS ECS · us-east-1 · 123456789012"
