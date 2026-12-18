@@ -158,6 +158,14 @@ impl Harness {
         Ok(())
     }
 
+    /// What the ingest reads of each project's pipelines and drop filters.
+    pub fn set_pipeline_config(
+        &mut self,
+        provider: Arc<dyn ou_telemetry::otlp_http::PipelineConfigProvider>,
+    ) {
+        self.service.pipeline_config = provider;
+    }
+
     pub async fn metrics(&self, resource_metrics: Vec<Value>) -> TestResult {
         let body = json!({ "resourceMetrics": resource_metrics }).to_string();
         let request = decode_metrics_json(body.as_bytes())?;
@@ -264,6 +272,13 @@ impl Harness {
             }
         }
         Ok(rows)
+    }
+
+    /// Deletes Valkey keys a test made, best effort.
+    pub async fn forget_keys(&self, keys: &[String]) {
+        for key in keys {
+            let _ = self.valkey.delete(key).await;
+        }
     }
 
     /// Removes the gates the parent's row was written through, so its next snapshot is

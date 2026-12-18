@@ -10,6 +10,8 @@
 //! - the virtual machine's key metrics are read with the metrics its definitions offer, kept in
 //!   the connection's state, and handed to the metrics ingest as the azure_monitor receiver
 //!   writes them; the next read asks from where the last one stopped;
+//! - a machine Azure refuses its type's metrics for (it publishes fewer) is read again with its
+//!   own definitions, kept a day, and read with them from then on;
 //! - a refused credential fails the read.
 
 use async_trait::async_trait;
@@ -40,6 +42,7 @@ const SECRET: &str = "cloud-reads-azure-test-secret";
 const SUBSCRIPTION: &str = "11111111-2222-3333-4444-555555555555";
 const OFF_SUBSCRIPTION: &str = "99999999-2222-3333-4444-555555555555";
 const VM: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Compute/virtualMachines/web-01";
+const VM2: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Compute/virtualMachines/web-02";
 const DATABASE: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/data/providers/Microsoft.Sql/servers/sql-01/databases/orders";
 const NSG: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Network/networkSecurityGroups/web-nsg";
 const ALERT: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Insights/metricAlerts/cpu-high";
@@ -54,6 +57,10 @@ struct FakeAzure {
     refuse: Mutex<bool>,
     /// The queries of the metric calls.
     metric_queries: Mutex<Vec<String>>,
+    /// A second machine is listed, which publishes fewer metrics.
+    second_vm: Mutex<bool>,
+    /// The queries of its metric calls.
+    second_queries: Mutex<Vec<String>>,
 }
 
 fn json_response(status: StatusCode, body: Value) -> Response {
@@ -96,6 +103,31 @@ async fn handle(State(fake): State<Arc<FakeAzure>>, uri: Uri, _body: Bytes) -> R
             ]}),
         );
     }
+    if path == format!("/azure{VM2}/providers/Microsoft.Insights/metricDefinitions") {
+        return json_response(
+            StatusCode::OK,
+            json!({ "value": [
+                { "name": { "value": "Percentage CPU" }, "unit": "Percent", "primaryAggregationType": "Average",
+                  "metricAvailabilities": [{ "timeGrain": "PT1M" }] }
+            ]}),
+        );
+    }
+    if path == format!("/azure{VM2}/providers/Microsoft.Insights/metrics") {
+        let query = uri.query().unwrap_or_default().to_string();
+        fake.second_queries.lock().push(query.clone());
+        if query.contains("Network") {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "code": "BadRequest", "message": "Failed to find metric configuration for provider: Microsoft.Compute, resource Type: virtualMachines, metric: Network In Total, Valid metrics: Percentage CPU" }),
+            );
+        }
+        return json_response(
+            StatusCode::OK,
+            json!({ "value": [{ "name": { "value": "Percentage CPU" }, "unit": "Percent", "timeseries": [{ "data": [
+                { "timeStamp": "2026-12-18T09:00:00Z", "average": 7.0 }
+            ]}]}]}),
+        );
+    }
     if path == format!("/azure{VM}/providers/Microsoft.Insights/metrics") {
         let query = uri.query().unwrap_or_default().to_string();
         fake.metric_queries.lock().push(query.clone());
@@ -136,6 +168,9 @@ async fn handle(State(fake): State<Arc<FakeAzure>>, uri: Uri, _body: Bytes) -> R
             json!({ "id": NSG, "name": "web-nsg", "type": "Microsoft.Network/networkSecurityGroups", "location": "westeurope" }),
             json!({ "id": ALERT, "name": "cpu-high", "type": "Microsoft.Insights/metricAlerts", "location": "global" }),
         ];
+        if *fake.second_vm.lock() {
+            value.push(json!({ "id": VM2, "name": "web-02", "type": "Microsoft.Compute/virtualMachines", "location": "westeurope" }));
+        }
         if !*fake.database_gone.lock() {
             value.push(json!({ "id": DATABASE, "name": "sql-01/orders", "type": "Microsoft.Sql/servers/databases", "location": "northeurope" }));
         }
@@ -532,6 +567,50 @@ async fn the_key_metrics_are_read_as_the_definitions_offer_and_carry_on() -> Tes
     assert!(
         queries[2..].iter().all(|query| query
             .contains("timespan=2026-12-18T10%3A03%3A00.000Z%2F2026-12-18T10%3A18%3A00.000Z")),
+        "{queries:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_machine_azure_refused_its_types_metrics_for_is_read_with_its_own() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let now = time("2026-12-18T10:07:30Z");
+    let w = world(pool, now).await?;
+    *w.fake.second_vm.lock() = true;
+    let pulled = w.read(now).await?;
+    assert_eq!(pulled.last_error, None, "{:?}", pulled.summary);
+    let imported = w.ingest.imported.lock().clone();
+    let second: Vec<f64> = points_of(&imported, "azure_percentage_cpu_average")
+        .into_iter()
+        .filter(|(arm_id, _)| arm_id == VM2)
+        .map(|(_, value)| value)
+        .collect();
+    assert_eq!(
+        second,
+        vec![7.0],
+        "only the second read's points of it are kept"
+    );
+    assert!(points_of(&imported, "azure_network_in_total_total")
+        .iter()
+        .all(|(arm_id, _)| arm_id != VM2));
+    let own = &pulled.state["azureResourceMetricDefinitions"][VM2.to_lowercase()];
+    assert_eq!(
+        own["metrics"][0]["name"], "Percentage CPU",
+        "{}",
+        pulled.state
+    );
+    assert_eq!(own["metrics"].as_array().map(Vec::len), Some(1));
+
+    // From then on it is read with its own: nothing it does not publish is asked.
+    let asked = w.fake.second_queries.lock().len();
+    w.read(now + Duration::minutes(15)).await?;
+    let queries = w.fake.second_queries.lock().clone();
+    assert!(queries.len() > asked);
+    assert!(
+        queries[asked..]
+            .iter()
+            .all(|query| !query.contains("Network")),
         "{queries:?}"
     );
     Ok(())
