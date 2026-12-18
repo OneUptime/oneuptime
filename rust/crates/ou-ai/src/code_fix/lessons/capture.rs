@@ -1,7 +1,9 @@
 //! The lessons of a pull request of OneUptime AI's once it is merged or closed (Node's
 //! `CodeRepositoryLessonStore.captureFromPullRequestTransition` and
 //! `checkPullRequestEligibility`): read from its host - its commits, the files people changed
-//! after OneUptime AI's last commit, its review comments - and kept for its repository.
+//! after OneUptime AI's last commit, its review comments - and kept for its repository. And the
+//! lesson of a merged fix production showed made things worse (`captureFromProductionRegression`),
+//! from what it was watched for, what production showed and the files OneUptime AI changed.
 //!
 //! Never from a pull request whose lessons could carry what not every reader of the repository
 //! may see, failing closed: one no code-fix run opened (a person's chat), one of a security case
@@ -28,8 +30,9 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use super::extractor::{
-    extract_from_human_merged_edit, extract_from_review_comments, find_human_follow_up_commits,
-    ChangedFile, CommitSnapshot, PullRequestMeta, ReviewComment, ReviewOutcome,
+    extract_from_human_merged_edit, extract_from_production_regression,
+    extract_from_review_comments, find_human_follow_up_commits, ChangedFile, CommitSnapshot,
+    ProductionRegression, PullRequestMeta, ReviewComment, ReviewOutcome,
 };
 use super::store::{LessonStore, RecordedLessons};
 use crate::code_task::context::carried_records;
@@ -167,6 +170,15 @@ impl RunFacts {
     }
 }
 
+/// A pull request whose lessons every reader of its repository may see.
+struct Eligible {
+    row: sqlx::postgres::PgRow,
+    project_id: Uuid,
+    repository_id: Uuid,
+    /// The run that opened it.
+    run: RunFacts,
+}
+
 /// A uuid column of `row`. A column that cannot be read is an error, never "none": what decides
 /// a pull request's privacy fails closed.
 fn uuid_at(row: &sqlx::postgres::PgRow, column: &str) -> Result<Option<Uuid>, sqlx::Error> {
@@ -298,19 +310,108 @@ impl LessonCapture {
         }
     }
 
-    async fn capture_inner(
+    /// Keeps the lesson of the merged fix `pull_request_id` that production showed made things
+    /// worse (`captureFromProductionRegression`): `production_summary` is what it showed, and
+    /// `deployed_version` the version the fix shipped in - each the pull request's own when not
+    /// given. Never from a pull request whose lessons could carry what not every reader of the
+    /// repository may see. Never fails: what cannot be read is a reason it was skipped.
+    pub async fn capture_production_regression(
         &self,
         pull_request_id: Uuid,
-        new_state: PullRequestState,
+        production_summary: &str,
+        deployed_version: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> CaptureOutcome {
+        match self
+            .capture_regression_inner(pull_request_id, production_summary, deployed_version, now)
+            .await
+        {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                tracing::warn!(
+                    %pull_request_id,
+                    "Code repository lessons: could not capture the lesson of a regressed fix: {error}"
+                );
+                CaptureOutcome::Skipped("capture-error")
+            }
+        }
+    }
+
+    async fn capture_regression_inner(
+        &self,
+        pull_request_id: Uuid,
+        production_summary: &str,
+        deployed_version: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<CaptureOutcome, sqlx::Error> {
-        if new_state == PullRequestState::Open {
-            return Ok(CaptureOutcome::Skipped("still-open"));
+        let Eligible {
+            row,
+            project_id,
+            repository_id,
+            run,
+        } = match self.eligibility(pull_request_id).await? {
+            Ok(eligible) => eligible,
+            Err(reason) => return Ok(CaptureOutcome::Skipped(reason)),
+        };
+        let text = |column: &str| -> Result<Option<String>, sqlx::Error> {
+            Ok(row
+                .try_get::<Option<String>, _>(column)?
+                .filter(|text| !text.is_empty()))
+        };
+        let summary = match production_summary {
+            "" => text("productionSummary")?.unwrap_or_default(),
+            given => given.to_string(),
+        };
+        let version = match deployed_version.filter(|version| !version.is_empty()) {
+            Some(version) => Some(version.to_string()),
+            None => text("deployedVersion")?,
+        };
+        let (url, title, check) = (
+            text("pullRequestUrl")?,
+            text("title")?,
+            text("productionCheck")?,
+        );
+        let changed: Vec<String> = run.ai_files().into_iter().map(|file| file.path).collect();
+        let candidates = extract_from_production_regression(&ProductionRegression {
+            pull_request_number: row
+                .try_get::<Option<i32>, _>("pullRequestNumber")?
+                .map(i64::from),
+            pull_request_url: url.as_deref(),
+            pull_request_title: title.as_deref(),
+            production_check: check.as_deref(),
+            production_summary: &summary,
+            changed_file_paths: &changed,
+            deployed_version: version.as_deref(),
+            exception_type: None,
+            exception_message: None,
+        });
+        if candidates.is_empty() {
+            return Ok(CaptureOutcome::Recorded(RecordedLessons::default()));
         }
+        Ok(CaptureOutcome::Recorded(
+            self.store
+                .record(
+                    &project_id.to_string(),
+                    &repository_id.to_string(),
+                    &candidates,
+                    now,
+                )
+                .await,
+        ))
+    }
+
+    /// Whether the pull request `pull_request_id` may teach its repository anything
+    /// (`checkPullRequestEligibility`), failing closed - and if so its row, its project and
+    /// repository, and the run that opened it; if not, why.
+    async fn eligibility(
+        &self,
+        pull_request_id: Uuid,
+    ) -> Result<Result<Eligible, &'static str>, sqlx::Error> {
         let Some(row) = sqlx::query(
             r#"SELECT pr."projectId", pr."codeRepositoryId", pr."aiRunId", pr."securityCaseId",
                       pr."carriedIncidentIds", pr."carriedAlertIds", pr."pullRequestNumber",
-                      pr."pullRequestUrl", pr."repoOrganizationName", pr."repoName",
+                      pr."pullRequestUrl", pr."repoOrganizationName", pr."repoName", pr."title",
+                      pr."productionCheck", pr."productionSummary", pr."deployedVersion",
                       repo."repositoryHostedAt", repo."gitHubAppInstallationId",
                       repo."organizationName", repo."repositoryName"
                  FROM "AIAgentTaskPullRequest" pr
@@ -323,56 +424,56 @@ impl LessonCapture {
         .fetch_optional(&self.pool)
         .await?
         else {
-            return Ok(CaptureOutcome::Skipped("pull-request-not-found"));
+            return Ok(Err("pull-request-not-found"));
         };
 
         // Eligibility (`checkPullRequestEligibility`), failing closed.
         let Some(project_id) = uuid_at(&row, "projectId")? else {
-            return Ok(CaptureOutcome::Skipped("missing-project-id"));
+            return Ok(Err("missing-project-id"));
         };
         let Some(repository_id) = uuid_at(&row, "codeRepositoryId")? else {
-            return Ok(CaptureOutcome::Skipped("missing-repository-id"));
+            return Ok(Err("missing-repository-id"));
         };
         if uuid_at(&row, "securityCaseId")?.is_some() {
-            return Ok(CaptureOutcome::Skipped("security-case-pull-request"));
+            return Ok(Err("security-case-pull-request"));
         }
         // A person's chat opened no code-fix run: never the repository's shared memory.
         let Some(ai_run_id) = uuid_at(&row, "aiRunId")? else {
-            return Ok(CaptureOutcome::Skipped("no-codefix-run"));
+            return Ok(Err("no-codefix-run"));
         };
         let Ok(run) = self.read_run(ai_run_id, None).await else {
-            return Ok(CaptureOutcome::Skipped("originating-run-read-failed"));
+            return Ok(Err("originating-run-read-failed"));
         };
         let Some(run) = run else {
-            return Ok(CaptureOutcome::Skipped("originating-run-not-found"));
+            return Ok(Err("originating-run-not-found"));
         };
         if run
             .project_id
             .is_some_and(|run_project| run_project != project_id)
         {
-            return Ok(CaptureOutcome::Skipped("project-mismatch"));
+            return Ok(Err("project-mismatch"));
         }
         if run
             .run_type
             .as_deref()
             .is_some_and(|run_type| run_type != "CodeFix")
         {
-            return Ok(CaptureOutcome::Skipped("non-codefix-run"));
+            return Ok(Err("non-codefix-run"));
         }
         if run.is_restricted() {
-            return Ok(CaptureOutcome::Skipped("restricted-security-run"));
+            return Ok(Err("restricted-security-run"));
         }
         // A reply turn takes its privacy from the task's first turn.
         let first_turn = match run.code_task_id.filter(|task_id| *task_id != ai_run_id) {
             Some(task_id) => {
                 let Ok(found) = self.read_run(task_id, Some(project_id)).await else {
-                    return Ok(CaptureOutcome::Skipped("first-turn-read-failed"));
+                    return Ok(Err("first-turn-read-failed"));
                 };
                 let Some(found) = found else {
-                    return Ok(CaptureOutcome::Skipped("first-turn-not-found"));
+                    return Ok(Err("first-turn-not-found"));
                 };
                 if found.is_restricted() {
-                    return Ok(CaptureOutcome::Skipped("restricted-first-turn"));
+                    return Ok(Err("restricted-first-turn"));
                 }
                 Some(found)
             }
@@ -393,17 +494,43 @@ impl LessonCapture {
             .await
         {
             Ok(true) => {}
-            Ok(false) => return Ok(CaptureOutcome::Skipped("private-or-missing-incident")),
-            Err(_) => return Ok(CaptureOutcome::Skipped("incident-privacy-check-failed")),
+            Ok(false) => return Ok(Err("private-or-missing-incident")),
+            Err(_) => return Ok(Err("incident-privacy-check-failed")),
         }
         match self
             .all_there_and_not_private(false, project_id, &alerts)
             .await
         {
             Ok(true) => {}
-            Ok(false) => return Ok(CaptureOutcome::Skipped("private-or-missing-alert")),
-            Err(_) => return Ok(CaptureOutcome::Skipped("alert-privacy-check-failed")),
+            Ok(false) => return Ok(Err("private-or-missing-alert")),
+            Err(_) => return Ok(Err("alert-privacy-check-failed")),
         }
+        Ok(Ok(Eligible {
+            row,
+            project_id,
+            repository_id,
+            run,
+        }))
+    }
+
+    async fn capture_inner(
+        &self,
+        pull_request_id: Uuid,
+        new_state: PullRequestState,
+        now: DateTime<Utc>,
+    ) -> Result<CaptureOutcome, sqlx::Error> {
+        if new_state == PullRequestState::Open {
+            return Ok(CaptureOutcome::Skipped("still-open"));
+        }
+        let Eligible {
+            row,
+            project_id,
+            repository_id,
+            run,
+        } = match self.eligibility(pull_request_id).await? {
+            Ok(eligible) => eligible,
+            Err(reason) => return Ok(CaptureOutcome::Skipped(reason)),
+        };
 
         let Some(number) = row
             .try_get::<Option<i32>, _>("pullRequestNumber")?

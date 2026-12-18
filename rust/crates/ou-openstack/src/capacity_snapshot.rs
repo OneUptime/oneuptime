@@ -165,21 +165,10 @@ pub struct PlacementAnswer {
     pub by_aggregate: Value,
 }
 
-/// Whether JavaScript reads a JSON value as true.
-fn is_truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
-
 /// `value || {}`.
 fn or_empty_object(value: Option<&Value>) -> Value {
     value
-        .filter(|value| is_truthy(value))
+        .filter(|value| crate::js::is_truthy(value))
         .cloned()
         .unwrap_or_else(|| Value::Object(Map::new()))
 }
