@@ -74,6 +74,7 @@ mod security_log_line_check;
 pub mod security_log_scan;
 pub mod security_playbook_blocklist;
 pub mod security_playbook_decision;
+pub mod security_protected_addresses;
 pub mod security_protected_entities;
 pub mod security_sensitive_files;
 pub mod security_signals;

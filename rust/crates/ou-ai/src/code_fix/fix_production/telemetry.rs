@@ -13,6 +13,7 @@ use ou_db_ch::{ClickHouseClient, QuerySettings, TimeoutOverflowMode};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use super::performance_verdict::PerformanceMeasure;
 use super::verdict::{MissingStackTraceMeasure, OperationFailureMeasure};
 
 /// The resource attribute a service's telemetry names its version in
@@ -204,6 +205,54 @@ impl FixProductionTelemetry {
             }
         }
         Ok(false)
+    }
+
+    /// An operation's spans in the window and their p99, in milliseconds (`measureLatency`): the
+    /// service's spans of that name, or all of the service's when it names none, as the traces
+    /// table measures them.
+    pub async fn measure_latency(
+        &self,
+        window: &FixTelemetryWindow,
+        span_name: Option<&str>,
+    ) -> Result<PerformanceMeasure, String> {
+        let mut statement = Statement::from_sql(
+            "SELECT count() AS cnt, quantile(0.99)(durationUnixNano) / 1000000 AS p99_ms, \
+             toString(primaryEntityId) AS g0 FROM SpanItemV3 WHERE projectId = ",
+        );
+        statement
+            .push_param(ChParamType::String, window.project_id.to_string())
+            .push_sql(" AND startTime >= ")
+            .push_param(ChParamType::DateTime64, clickhouse_time(window.from))
+            .push_sql(" AND startTime <= ")
+            .push_param(ChParamType::DateTime64, clickhouse_time(window.to))
+            .push_sql(" AND retentionDate >= now()")
+            .push_sql(SERVICES_ONLY);
+        if let Some(service_id) = window.service_id {
+            push_services(&mut statement, &[service_id]);
+        }
+        if let Some(span_name) = span_name {
+            statement.push_sql(" AND name IN (");
+            statement.push_text_param(span_name, ParamOptions::plain());
+            statement.push_sql(")");
+        }
+        if let Some(version) = window.version.as_deref() {
+            push_version(&mut statement, version)?;
+        }
+        statement.push_sql(" GROUP BY g0 ORDER BY cnt DESC LIMIT 1");
+        let settings = QuerySettings {
+            bound_scan_memory: true,
+            ..QuerySettings::interactive()
+        };
+        let rows = self
+            .clickhouse
+            .query_statement_rows::<Value>(&statement, &settings)
+            .await
+            .map_err(|error| error.to_string())?;
+        let row = rows.first();
+        Ok(PerformanceMeasure {
+            span_count: row.map_or(0, |row| count(row, "cnt")),
+            p99_ms: row.map_or(0.0, |row| number(row, "p99_ms")),
+        })
     }
 
     /// An operation's spans in the window and how many failed (`measureOperationFailure`):

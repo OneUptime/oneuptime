@@ -1067,6 +1067,11 @@ impl AiState {
             pool: self.pipeline_store.pg_pool()?.clone(),
             billing_enabled: self.is_billing_enabled(),
             products: self.server_products.clone(),
+            // The Dashboard's address less its path: the server's own.
+            public_origin: self
+                .dashboard_url
+                .as_deref()
+                .map(|url| url.strip_suffix("/dashboard").unwrap_or(url).to_string()),
         })
     }
 

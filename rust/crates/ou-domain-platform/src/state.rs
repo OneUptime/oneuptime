@@ -1794,9 +1794,11 @@ pub struct SecurityBlocklistFeedRecord {
     pub source_ip_allowlist: Vec<String>,
     /// Active blocked entries for this feed.
     pub entries: Vec<BlocklistFeedEntry>,
-    /// Protected addresses that MUST NEVER appear in the served blocklist.
+    /// Protected addresses and ranges that MUST NEVER appear in the served blocklist, as
+    /// [`PlatformStore::hold_blocklist_feed_to_protections`] reads them.
     pub protected_addresses: HashSet<String>,
-    /// Simulates inability to read protected addresses -> returns HTTP 503 + Retry-After.
+    /// What would protect an entry could not be read: the feed serves nothing new (HTTP 503 with
+    /// Retry-After).
     pub protection_check_unavailable: bool,
     /// Total successful fetches recorded (non-HEAD 200/304).
     pub fetch_count: u64,
@@ -2531,6 +2533,16 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         &self,
         feed_id: &str,
     ) -> StoreResult<Option<SecurityBlocklistFeedRecord>>;
+    /// `feed` held to everything its project protects as it is served
+    /// (`SecurityBlocklistFeedProtection.check`), read only once a fetch is let in: its protected
+    /// addresses, and whether what would protect an entry could not be read. A store that reads
+    /// nothing of the kind keeps the feed's own.
+    async fn hold_blocklist_feed_to_protections(
+        &self,
+        feed: SecurityBlocklistFeedRecord,
+    ) -> StoreResult<SecurityBlocklistFeedRecord> {
+        Ok(feed)
+    }
     /// Upserts a blocklist feed.
     async fn upsert_blocklist_feed(&self, record: SecurityBlocklistFeedRecord) -> StoreResult<()>;
     /// Records a successful firewall fetch on a blocklist feed.
