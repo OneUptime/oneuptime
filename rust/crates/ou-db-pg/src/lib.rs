@@ -43,6 +43,7 @@ pub mod sql_script;
 pub mod table_permission;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod trial_features;
 pub mod unique_constraints;
 mod update_scope;
 pub mod workspace_messaging;
