@@ -8,6 +8,8 @@
 //! byte-identical copy. It is pure, and builds wherever Rust's standard library does.
 
 pub mod ceph;
+pub mod cloud;
+pub mod cloud_catalog;
 pub mod core;
 mod docker;
 pub mod docker_engine;
