@@ -2980,6 +2980,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-kubectl-policy",
  "ou-markdown",
  "ou-sandbox",
  "ou-schema-ir",
