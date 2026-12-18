@@ -472,13 +472,19 @@ async fn the_projects_ai_rules_decide_what_is_worked_on_and_on_which_provider() 
     };
     bucket(&h, true).await?;
     let provider = Uuid::new_v4();
-    h.run(&[&format!(
-        r#"INSERT INTO "AutoRemediationRule" ("version", "projectId", "name", "isEnabled",
+    h.run(&[
+        &format!(
+            r#"INSERT INTO "LlmProvider" ("_id", "version", "projectId", "name", "slug", "llmType")
+               VALUES ('{provider}', 1, '{{project}}', 'Our own', 'our-own', 'OpenAI')"#
+        ),
+        &format!(
+            r#"INSERT INTO "AutoRemediationRule" ("version", "projectId", "name", "isEnabled",
                "triggerEntityType", "llmProviderId", "dataSecurityChecks", "dataSecurityAnalyze",
                "dataSecurityContain", "dataSecurityFix", "dataSecurityJudge")
            VALUES (1, '{{project}}', 'Exposures', true, 'DataSecurityIssue', '{provider}',
                '["public-read"]', 'WithoutAsking', 'Off', 'Off', 'Suggest')"#
-    )])
+        ),
+    ])
     .await?;
     let model = Arc::new(Model::default());
     evaluate_project(&h.deps, h.project, Utc::now()).await?;
