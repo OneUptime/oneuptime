@@ -167,7 +167,7 @@ struct Entered {
 }
 
 impl Entered {
-    fn ask(&self, state: &CoreDomainState) -> Ask<'_> {
+    fn ask<'a>(&'a self, state: &'a CoreDomainState) -> Ask<'a> {
         Ask {
             pool: &self.pool,
             props: &self.props,
