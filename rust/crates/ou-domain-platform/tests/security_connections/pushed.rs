@@ -9,6 +9,7 @@ use ou_domain_platform::security_connections::pushed::{
 };
 use ou_domain_platform::security_connections::SecurityConnections;
 use ou_security::connector_normalizers::crowdsec::normalize;
+use ou_security::connector_normalizers::neuvector;
 use ou_security::log_parsers::json::{parse, JsValue};
 use ou_security::normalized_event::NormalizedEvent;
 use ou_security_connectors::Provider;
@@ -387,5 +388,67 @@ async fn alerts_naming_another_projects_connection_are_none_of_its() -> TestResu
         .await?;
     assert_eq!((result.received, result.rows.len()), (4, 0));
     assert!(server.events().await?.is_empty());
+    Ok(())
+}
+
+/// NeuVector's events as the ingest hands them over: read as NeuVector's.
+fn neuvector_events(payloads: &[Value]) -> Vec<NormalizedEvent> {
+    payloads
+        .iter()
+        .filter_map(|payload| match parse(&payload.to_string()) {
+            Some(JsValue::Object(payload)) => neuvector::normalize(&payload),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn neuvectors_runtime_detections_open_cases_and_its_cve_reports_add_to_the_risk_of_their_node(
+) -> TestResult {
+    let server = ou_testkit::or_skip!(server().await?);
+    let connection = server.connect("neuvector", json!({}), json!({})).await?;
+    server
+        .change(connection, r#""caseMinimumSeverity" = 'Medium'"#)
+        .await?;
+    let reported = at(10);
+    let events = neuvector_events(&[
+        // A runtime detection on worker-01's checkout workload.
+        json!({
+            "cluster": "prod-1", "name": "Container.Suspicious.Process", "level": "Critical",
+            "reported_at": reported, "host_name": "worker-01", "workload_name": "checkout-1",
+            "workload_domain": "payments", "proc_name": "nc", "id": "nv-incident-1",
+        }),
+        // A CVE scan report of worker-02's payments workload: no case, but risk.
+        json!({
+            "cluster_name": "prod-1", "name": "Container.Scan.Report", "level": "Info",
+            "reported_at": reported, "host_name": "worker-02", "workload_id": "abc",
+            "workload_name": "payments-api", "workload_domain": "payments",
+            "critical_vul_cnt": 1, "high_vul_cnt": 0, "critical_vuls": ["CVE-2024-1111"],
+        }),
+        // NeuVector's own quarantine of the workload: neither.
+        json!({
+            "cluster": "prod-1", "name": "Container.Quarantined", "level": "Info",
+            "reported_at": reported, "host_name": "worker-01", "workload_name": "checkout-1",
+            "workload_domain": "payments", "id": "nv-quarantine-1",
+        }),
+    ]);
+    assert_eq!(events.len(), 3);
+
+    let result = connections(&server)
+        .receive_pushed_alerts(server.project, connection, events)
+        .await?;
+    assert_eq!((result.rows.len(), result.detections), (3, 1));
+    let cases = server.rows(CASES).await?;
+    assert_eq!(cases.len(), 1, "{cases:?}");
+    assert!(cases[0]["entities"]
+        .to_string()
+        .contains("payments/checkout-1"));
+    let hosts = server
+        .rows(
+            r#"SELECT to_jsonb("entityValue") FROM "SecurityEntityRisk"
+               WHERE "entityType" = 'Host' ORDER BY "entityValue""#,
+        )
+        .await?;
+    assert_eq!(hosts, [json!("worker-01"), json!("worker-02")]);
     Ok(())
 }

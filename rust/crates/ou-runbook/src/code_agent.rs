@@ -3,6 +3,13 @@
 //! `AgentLoopDetector`, Red-to-Green `ReproductionVerification`, `BuildVerification`,
 //! and fail-closed `RunnerSandboxDriver` (`ou-runbook::code_agent`).
 
+use crate::code_agent_context::{
+    compact, describe as describe_compaction, measure_context_chars, shrink_context_size,
+    ContextSize, ContextState,
+};
+use crate::code_agent_retry::{
+    decide, describe_error, is_context_window_error, is_request_too_large,
+};
 use crate::code_agent_tools::{
     apply_edits, build_system_prompt, code_agent_tool_definitions, command_max_seconds,
     default_command_timeout_seconds, describe_command_timed_out, describe_edit, parse_plan,
@@ -164,6 +171,26 @@ pub enum CodeAgentError {
     /// person can act on.
     #[error("{0}")]
     Git(String),
+    /// A model call the OneUptime server did not answer with a completion, in its words.
+    #[error("{}", .0.message)]
+    ModelCall(ModelCallFailure),
+}
+
+/// A model call the OneUptime server did not answer with a completion (Node's
+/// `LlmCompletionError`), with what the agent needs to decide whether to make it again
+/// (`code_agent_retry`): the server's words - a provider's error, a limit the run reached, a run
+/// no longer running - or why it gave no answer, the status it answered with, and the kind of
+/// failure it named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelCallFailure {
+    /// What went wrong: the server's words when it answered, else why it did not.
+    pub message: String,
+    /// The HTTP status the server answered with; none when it never answered.
+    pub status: Option<u16>,
+    /// The kind of failure the server named (`failureKind`), when it did.
+    pub failure_kind: Option<String>,
+    /// The call got no answer before its time ran out.
+    pub timed_out: bool,
 }
 
 impl From<crate::git_command_error::GitCommandError> for CodeAgentError {
@@ -275,6 +302,20 @@ fn request_failure_text(error: reqwest::Error) -> String {
         Some(reason) if error.is_redirect() => reason.to_string(),
         _ => error.to_string(),
     }
+}
+
+/// The innermost cause of a request that ended before any answer, as the system said it
+/// (`Connection refused`, `operation timed out`): reqwest's own words name only what it was
+/// doing. None for a redirect, whose words say why it was not followed.
+fn innermost_cause(error: &reqwest::Error) -> Option<String> {
+    if error.is_redirect() {
+        return None;
+    }
+    let mut cause = std::error::Error::source(error)?;
+    while let Some(deeper) = cause.source() {
+        cause = deeper;
+    }
+    Some(cause.to_string())
 }
 
 /// Node's `RedirectOffServerError` message (Common/Utils/SameServerRedirect.ts): where
@@ -720,17 +761,76 @@ impl CodeFixBackendClient {
         messages: &[LlmMessage],
         tools: &[LlmToolDefinition],
     ) -> Result<LlmCompletionResponse, CodeAgentError> {
-        let val = self
-            .post_endpoint(
-                "/api/ai-agent-data/llm-completion",
-                json!({
-                    "taskId": task_id,
-                    "messages": messages,
-                    "tools": tools,
-                }),
-            )
-            .await?;
-        serde_json::from_value(val).map_err(backend_failure("invalid llm-completion response"))
+        self.llm_completion_within(task_id, messages, tools, LlmCallOptions::default())
+            .await
+    }
+
+    /// [`Self::llm_completion`], asking the model to write at most `options.max_tokens`
+    /// (`maxTokens`, the server's most when none) and giving the call up after
+    /// `options.timeout` (the client's own when none), as Node's `BackendAPI.llmCompletion`.
+    /// A call the server did not answer with a completion fails as a
+    /// [`CodeAgentError::ModelCall`]: in the server's words and with its status and the kind of
+    /// failure it named, or - when it never answered - saying the server could not be reached.
+    pub async fn llm_completion_within(
+        &self,
+        task_id: &str,
+        messages: &[LlmMessage],
+        tools: &[LlmToolDefinition],
+        options: LlmCallOptions,
+    ) -> Result<LlmCompletionResponse, CodeAgentError> {
+        const ROUTE: &str = "/api/ai-agent-data/llm-completion";
+        let mut body = self.default_auth_envelope();
+        body.insert("taskId".to_string(), json!(task_id));
+        body.insert("messages".to_string(), json!(messages));
+        body.insert("tools".to_string(), json!(tools));
+        if let Some(max_tokens) = options.max_tokens {
+            body.insert("maxTokens".to_string(), json!(max_tokens));
+        }
+        let mut request = self
+            .http
+            .post(self.endpoint(ROUTE))
+            .json(&Value::Object(body));
+        if let Some(timeout) = options.timeout {
+            request = request.timeout(timeout);
+        }
+        let unanswered = |error: reqwest::Error| {
+            let timed_out = error.is_timeout();
+            let cause = innermost_cause(&error)
+                .map(|cause| format!(": {cause}"))
+                .unwrap_or_default();
+            CodeAgentError::ModelCall(ModelCallFailure {
+                message: format!(
+                    "The OneUptime server could not be reached for the model call: {}{cause}",
+                    request_failure_text(error)
+                ),
+                status: None,
+                failure_kind: None,
+                timed_out,
+            })
+        };
+        let response = request.send().await.map_err(unanswered)?;
+        let status = response.status();
+        let bytes = response.bytes().await.map_err(unanswered)?;
+        // Node's BackendAPI reads an answer only when it is a 200 (HTTPResponse.isSuccess).
+        if status != reqwest::StatusCode::OK {
+            let answer: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            let message = answer.get("message").and_then(Value::as_str).map_or_else(
+                || format!("LLM completion request failed (HTTP {})", status.as_u16()),
+                |message| redact_secrets(message, &[], Some(&self.agent_key)),
+            );
+            return Err(CodeAgentError::ModelCall(ModelCallFailure {
+                message,
+                status: Some(status.as_u16()),
+                failure_kind: answer
+                    .get("failureKind")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                timed_out: false,
+            }));
+        }
+        let answer: Value = serde_json::from_slice(&bytes)
+            .map_err(backend_failure(format!("invalid JSON from {ROUTE}")))?;
+        serde_json::from_value(answer).map_err(backend_failure("invalid llm-completion response"))
     }
 
     /// Server-executed read-only production telemetry tool catalog: `POST /api/ai-agent-data/get-telemetry-tools`.
@@ -2641,6 +2741,17 @@ pub fn canonical_json(val: &Value) -> String {
     }
 }
 
+/// What a call's result is known by: the tool, its arguments however the model ordered or spaced
+/// them, and what it returned (Node's `agentLoopResultKey`). The detector keeps one per result a
+/// run saw, and forgets a result by it ([`AgentLoopDetector::forget_results`]).
+pub fn agent_loop_result_key(name: &str, arguments: &Value, output: &str) -> String {
+    format!(
+        "{name}\0{}\0{}",
+        fingerprint_text(&canonical_arguments(arguments)),
+        fingerprint_text(output)
+    )
+}
+
 /// Detects stuck or repeating agent loops across rounds.
 #[derive(Debug, Default)]
 pub struct AgentLoopDetector {
@@ -2675,6 +2786,20 @@ impl AgentLoopDetector {
         )
     }
 
+    /// Forgets the results the run's conversation has left out to stay inside the model's
+    /// context window, by their keys ([`agent_loop_result_key`]): the model no longer has them,
+    /// so a call made again to get one back is progress, not a circle (Node's `forgetResults`).
+    ///
+    /// Only those: a result the model still has is still seen, and the rounds without progress
+    /// go on counting, so a run that repeats a long command whose answer never changes is still
+    /// told to change course, and then stopped, however often its conversation is cut. The
+    /// failures counted stay counted too: a call that keeps failing the same way is stuck.
+    pub fn forget_results<'a>(&mut self, result_keys: impl IntoIterator<Item = &'a String>) {
+        for key in result_keys {
+            self.seen_results.remove(key);
+        }
+    }
+
     /// Evaluates one round of tool calls and returns `Continue`, `Nudge`, or `Stop`.
     pub fn record_round(&mut self, calls: &[AgentLoopToolCall]) -> AgentLoopVerdict {
         if calls.is_empty() {
@@ -2683,12 +2808,7 @@ impl AgentLoopDetector {
         let mut made_progress = false;
 
         for call in calls {
-            let key = format!(
-                "{}\0{}\0{}",
-                call.name,
-                fingerprint_text(&canonical_arguments(&call.arguments)),
-                fingerprint_text(&call.output)
-            );
+            let key = agent_loop_result_key(&call.name, &call.arguments, &call.output);
             if self.seen_results.insert(key.clone()) {
                 made_progress = true;
             }
@@ -3319,6 +3439,84 @@ pub struct LlmCompletionResponse {
     /// (Node's `CodeAgentRunLimits`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<Value>,
+    /// How many tokens one request to the model may hold, prompt and answer together, when the
+    /// server can tell (`contextWindowTokens`, Node's `LLMContextWindow`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window_tokens: Option<u64>,
+}
+
+/// The size a conversation is kept under when the server cannot tell the model's window
+/// (Node's `DEFAULT_MAX_CONTEXT_CHARS`).
+pub const DEFAULT_MAX_CONTEXT_CHARS: usize = 300_000;
+/// The least a conversation is kept under (`MIN_CONTEXT_CHARS`).
+pub const MIN_CONTEXT_CHARS: usize = 24_000;
+/// The most a conversation is kept under, however large the window
+/// (`MAX_CODE_AGENT_CONTEXT_CHARS`): every call sends all of it again, so past this a long task
+/// costs more with each call than a re-read saves. Twice the default, about 200,000 tokens.
+pub const MAX_CODE_AGENT_CONTEXT_CHARS: usize = 2 * DEFAULT_MAX_CONTEXT_CHARS;
+/// About how many characters a token holds, counted low: code and JSON hold fewer than prose
+/// (`CHARS_PER_TOKEN`).
+pub const CHARS_PER_TOKEN: u64 = 3;
+/// The share of what is left of the window, once the answer has its room, that the
+/// conversation and the tool definitions may fill: the rest is room for a count of characters
+/// that was off (`CONTEXT_WINDOW_SHARE`).
+pub const CONTEXT_WINDOW_SHARE: f64 = 0.85;
+/// The most one model call may write: the server's own most (`MAX_ANSWER_TOKENS`).
+pub const MAX_ANSWER_TOKENS: u64 = 16_384;
+/// The least room a small window keeps for the answer (`MIN_ANSWER_TOKENS`).
+pub const MIN_ANSWER_TOKENS: u64 = 1_024;
+
+/// The most tokens one call asks the model to write (`getAnswerTokensForWindow`):
+/// [`MAX_ANSWER_TOKENS`], or a quarter of a window too small to keep that much room, so the
+/// prompt still has three quarters of it.
+pub fn answer_tokens_for_window(context_window_tokens: u64) -> u64 {
+    (context_window_tokens / 4).clamp(MIN_ANSWER_TOKENS, MAX_ANSWER_TOKENS)
+}
+
+/// The size to keep a conversation under for a model whose window holds
+/// `context_window_tokens` (`getContextSizeForWindow`): the window less the room for the
+/// answer, in characters, a share of it, less what the tool definitions take - never under
+/// [`MIN_CONTEXT_CHARS`], never over [`MAX_CODE_AGENT_CONTEXT_CHARS`].
+pub fn context_chars_for_window(context_window_tokens: u64, tool_definition_chars: usize) -> usize {
+    let answer_tokens = answer_tokens_for_window(context_window_tokens);
+    let prompt_chars = context_window_tokens
+        .saturating_sub(answer_tokens)
+        .saturating_mul(CHARS_PER_TOKEN);
+    let shared = (prompt_chars as f64 * CONTEXT_WINDOW_SHARE).floor();
+    let chars = shared - tool_definition_chars as f64;
+    if chars <= MIN_CONTEXT_CHARS as f64 {
+        MIN_CONTEXT_CHARS
+    } else if chars >= MAX_CODE_AGENT_CONTEXT_CHARS as f64 {
+        MAX_CODE_AGENT_CONTEXT_CHARS
+    } else {
+        // Between the two bounds, so a whole number that fits.
+        chars as usize
+    }
+}
+
+/// `number` with a comma between each three digits, as `toLocaleString("en-US")` writes it.
+pub(crate) fn with_thousands(number: u64) -> String {
+    let digits = number.to_string();
+    let mut written = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            written.push(',');
+        }
+        written.push(digit);
+    }
+    written
+}
+
+/// What one model call asks besides its conversation and its tools (Node's `llmCompletion`
+/// data).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LlmCallOptions {
+    /// The most tokens the model may write (`maxTokens`): a small window's room for the answer
+    /// (Node's `getAnswerTokens`), the server's most when none.
+    pub max_tokens: Option<u64>,
+    /// How long the call may take before it is given up (`timeoutInMs`): until the task's last
+    /// call would be late (Node's `getCompletionTimeoutMs`), the client's own when none.
+    pub timeout: Option<Duration>,
 }
 
 /// Server-mediated transport trait for `InHouseCodeAgent`.
@@ -3332,6 +3530,25 @@ pub trait CodeAgentServer: Send + Sync + std::fmt::Debug {
         messages: &[LlmMessage],
         tools: &[LlmToolDefinition],
     ) -> Result<LlmCompletionResponse, CodeAgentError>;
+
+    /// [`Self::llm_completion`], with what else the call asks ([`LlmCallOptions`]).
+    async fn llm_completion_within(
+        &self,
+        task_id: &str,
+        messages: &[LlmMessage],
+        tools: &[LlmToolDefinition],
+        options: LlmCallOptions,
+    ) -> Result<LlmCompletionResponse, CodeAgentError> {
+        let _ = options;
+        self.llm_completion(task_id, messages, tools).await
+    }
+
+    /// Tells the server the run is still working (Node's `keepRunAlive`), while the agent waits
+    /// to make a failed model call again or a command runs, so the stale-run sweeper does not
+    /// fail it. A failure is dropped: the next one tries again.
+    async fn keep_run_alive(&self, task_id: &str) {
+        let _ = task_id;
+    }
 
     /// Executes a server-side read-only production telemetry tool.
     async fn run_telemetry_tool(
@@ -3359,6 +3576,24 @@ impl CodeAgentServer for CodeFixBackendClient {
         CodeFixBackendClient::llm_completion(self, task_id, messages, tools).await
     }
 
+    async fn llm_completion_within(
+        &self,
+        task_id: &str,
+        messages: &[LlmMessage],
+        tools: &[LlmToolDefinition],
+        options: LlmCallOptions,
+    ) -> Result<LlmCompletionResponse, CodeAgentError> {
+        CodeFixBackendClient::llm_completion_within(self, task_id, messages, tools, options).await
+    }
+
+    async fn keep_run_alive(&self, task_id: &str) {
+        if let Err(error) = self.update_task_status(task_id, "InProgress", None).await {
+            tracing::debug!(
+                "Could not tell the server the run is still working; the next keep-alive tries again: {error}"
+            );
+        }
+    }
+
     async fn run_telemetry_tool(
         &self,
         task_id: &str,
@@ -3380,28 +3615,6 @@ impl CodeAgentServer for CodeFixBackendClient {
             .unwrap_or("")
             .to_string())
     }
-}
-
-/// Compacts older tool messages when total context characters exceed `max_context_chars`.
-pub fn compact_messages(messages: &mut [LlmMessage], max_context_chars: usize) -> bool {
-    let total: usize = messages.iter().map(|m| m.content.len()).sum();
-    if total <= max_context_chars || messages.len() <= 4 {
-        return false;
-    }
-    let keep_tail = 3usize;
-    let end = messages.len().saturating_sub(keep_tail);
-    let mut compacted = false;
-    for msg in messages.iter_mut().take(end).skip(2) {
-        if msg.role == "tool" && msg.content.len() > 256 {
-            let preview: String = msg.content.chars().take(120).collect();
-            msg.content = format!(
-                "[compacted tool output ({} chars): {preview}... — left out to keep the conversation within the model's context window; run the tool again to get it back]",
-                msg.content.len()
-            );
-            compacted = true;
-        }
-    }
-    compacted
 }
 
 /// Runs the model's tool calls inside the workspace, behind `CodeAgentWorkspaceGuard` and
@@ -3904,6 +4117,45 @@ pub struct CodeAgentRunOutcome {
     pub changed_files: Vec<String>,
 }
 
+/// Past the run's deadline, the loop has this long to make its last call (Node's
+/// `ANSWER_GRACE_MS`; the server serves it, without tools, as long): no model call waits past it.
+const ANSWER_GRACE: Duration = Duration::from_secs(5 * 60);
+/// The least time a model call is given to answer: one asked for in the task's last moments still
+/// gets its answer (`MIN_COMPLETION_TIMEOUT_MS`).
+const MIN_COMPLETION_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+/// How often a wait before a model call is made again, or a command still running, tells the
+/// server the run is still working: well inside the stale-run sweeper's 12 minutes, even when a
+/// report is lost on the way (`AGENT_COMMAND_KEEP_ALIVE_INTERVAL_MS`).
+pub const KEEP_RUN_ALIVE_INTERVAL: Duration = Duration::from_secs(2 * 60);
+
+/// Whether a wait of `delay` from `now` would end too late for the call after it: at or past the
+/// run's `deadline` and the grace its last answer has. A run with no deadline is never late.
+fn ends_too_late(now: Instant, delay: Duration, deadline: Option<Instant>) -> bool {
+    deadline
+        .and_then(|deadline| deadline.checked_add(ANSWER_GRACE))
+        .is_some_and(|last| {
+            now.checked_add(delay)
+                .is_none_or(|retry_at| retry_at >= last)
+        })
+}
+
+/// How the agent waits before a failed model call is made again: the clock's own time, or a
+/// test's (Node's replaceable `CodeAgentCompletionRetry.sleep`).
+#[derive(Clone)]
+struct RetryPause(Arc<dyn Fn(Duration) -> BoxedFuture<'static, ()> + Send + Sync>);
+
+impl Default for RetryPause {
+    fn default() -> Self {
+        Self(Arc::new(|wait| Box::pin(tokio::time::sleep(wait))))
+    }
+}
+
+impl fmt::Debug for RetryPause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RetryPause")
+    }
+}
+
 /// Server-mediated `InHouseCodeAgent` (NEVER holds LLM provider keys).
 #[derive(Debug)]
 pub struct InHouseCodeAgent {
@@ -3915,12 +4167,40 @@ pub struct InHouseCodeAgent {
     max_context_chars: usize,
     task_log: Option<CodeFixTaskLog>,
     run: std::sync::Mutex<AgentRunState>,
+    retry_pause: RetryPause,
+    keep_alive_interval: Duration,
+}
+
+/// What one conversation keeps of its own size (Node's per-task `shrunkMaxChars` and
+/// `cutResultOrigins`).
+#[derive(Debug, Default)]
+struct ConversationFit {
+    /// The size a context window error cut the conversation to: kept for the rest of it,
+    /// whatever window the server says - it was wrong once.
+    shrunk_max_chars: Option<usize>,
+    /// The results it holds cut to their start and end, as its last compaction left them.
+    cut_result_origins: HashMap<String, String>,
+}
+
+/// What the note for the rounds a compaction leaves out says of the task: the plan as it stands
+/// and the files the model changed so far, in order.
+fn context_state(tools: &WorkspaceToolRuntime) -> ContextState {
+    let mut changed_files: Vec<String> = tools.changed_files().iter().cloned().collect();
+    changed_files.sort();
+    ContextState {
+        plan: (!tools.plan().is_empty()).then(|| render_plan(tools.plan())),
+        changed_files,
+    }
 }
 
 /// The run's limits as the server last said them, when its time is up, and the tool
 /// calls it has made: one task's, across its first run and its repairs.
 #[derive(Debug, Default)]
 struct AgentRunState {
+    /// The model's context window in tokens, as the server last said it (none until it has, or
+    /// when it cannot tell), and the size the conversation is kept under for it.
+    context_window_tokens: Option<u64>,
+    context_chars: Option<usize>,
     limits: CodeAgentRunLimits,
     started: Option<Instant>,
     deadline: Option<Instant>,
@@ -3942,10 +4222,30 @@ impl InHouseCodeAgent {
             // No cap on turns, as Node: the run's time limit and the limits the server
             // says with each answer end it.
             max_turns: usize::MAX,
-            max_context_chars: 120_000,
+            max_context_chars: DEFAULT_MAX_CONTEXT_CHARS,
             task_log: None,
             run: std::sync::Mutex::new(AgentRunState::default()),
+            retry_pause: RetryPause::default(),
+            keep_alive_interval: KEEP_RUN_ALIVE_INTERVAL,
         }
+    }
+
+    /// Waits with `pause` before a failed model call is made again, in place of the clock: a
+    /// test's, which records the wait and does not make it.
+    pub fn with_retry_pause<F, W>(mut self, pause: F) -> Self
+    where
+        F: Fn(Duration) -> W + Send + Sync + 'static,
+        W: Future<Output = ()> + Send + 'static,
+    {
+        self.retry_pause = RetryPause(Arc::new(move |wait| Box::pin(pause(wait))));
+        self
+    }
+
+    /// Tells the server the run is still working every `interval` while it waits or a command
+    /// runs, in place of [`KEEP_RUN_ALIVE_INTERVAL`].
+    pub fn with_keep_alive_interval(mut self, interval: Duration) -> Self {
+        self.keep_alive_interval = interval.max(Duration::from_millis(1));
+        self
     }
 
     /// Writes each tool call, and each verification step, to the task's log.
@@ -3983,9 +4283,200 @@ impl InHouseCodeAgent {
         run.limits = limits;
     }
 
+    /// Sizes the conversation to the model's context window, as the server said it with its
+    /// latest answer (`applyContextWindow`): what the window holds, less the answer's room and
+    /// what the tool definitions take ([`context_chars_for_window`]) - or the default when it
+    /// cannot tell. Said in the run's log when the window is new.
+    fn apply_context_window(
+        &self,
+        context_window_tokens: Option<u64>,
+        tool_definition_chars: usize,
+    ) {
+        let tokens = context_window_tokens.filter(|tokens| *tokens > 0);
+        let mut run = self.run_state();
+        let is_new = tokens.is_some() && tokens != run.context_window_tokens;
+        run.context_window_tokens = tokens;
+        run.context_chars =
+            tokens.map(|tokens| context_chars_for_window(tokens, tool_definition_chars));
+        let chars = run.context_chars.unwrap_or(self.max_context_chars);
+        drop(run);
+        if let (true, Some(tokens)) = (is_new, tokens) {
+            self.log_info(&format!(
+                "The model takes {} tokens in one request: the conversation is kept under {} characters.",
+                with_thousands(tokens),
+                with_thousands(u64::try_from(chars).unwrap_or(u64::MAX))
+            ));
+        }
+    }
+
+    /// The size the conversation is kept under: the model's window's, once the server has said
+    /// it, else the default.
+    fn context_chars(&self) -> usize {
+        self.run_state()
+            .context_chars
+            .unwrap_or(self.max_context_chars)
+    }
+
+    /// How many tokens a call asks the model to write (`getAnswerTokens`): fewer than the
+    /// server's most only for a window too small to keep that much room for the answer, so the
+    /// prompt fits beside it; none - the server's most - otherwise.
+    fn answer_tokens(&self) -> Option<u64> {
+        self.run_state()
+            .context_window_tokens
+            .map(answer_tokens_for_window)
+            .filter(|tokens| *tokens < MAX_ANSWER_TOKENS)
+    }
+
     fn log_info(&self, message: &str) {
         if let Some(log) = &self.task_log {
             log.info(message);
+        }
+    }
+
+    /// The size the conversation is kept under: what the model's window holds, once the server
+    /// has said it, else the default - and never more than a context window error cut it to.
+    fn context_size(&self, fit: &ConversationFit) -> ContextSize {
+        let fitted = self.context_chars();
+        ContextSize::new(
+            fit.shrunk_max_chars
+                .filter(|shrunk| *shrunk < fitted)
+                .unwrap_or(fitted),
+        )
+    }
+
+    /// Keeps the conversation inside the size this task keeps it under, or cuts it to that size
+    /// now, with `force` (Node's `keepWithinContext`, `code_agent_context`): whether anything was
+    /// cut. Getting back a result the model no longer has in any form is progress, so the loop
+    /// detector forgets those results - and only those.
+    fn keep_within_context(
+        &self,
+        messages: &mut Vec<LlmMessage>,
+        detector: &mut AgentLoopDetector,
+        fit: &mut ConversationFit,
+        state: &ContextState,
+        force: bool,
+    ) -> bool {
+        let outcome = compact(
+            std::mem::take(messages),
+            self.context_size(fit),
+            state,
+            force,
+            &fit.cut_result_origins,
+        );
+        if outcome.changed {
+            self.log_info(&describe_compaction(&outcome));
+            detector.forget_results(&outcome.forgotten_result_keys);
+            fit.cut_result_origins = outcome.cut_result_origins;
+        }
+        *messages = outcome.messages;
+        outcome.changed
+    }
+
+    /// One model call, made again when a repeat can help (Node's `requestCompletion`): the
+    /// conversation it was made with may come back cut to fit.
+    ///
+    /// - A conversation too long for the model's context window, or larger than the server takes
+    ///   in one request (HTTP 413), is cut to half the size and asked again at once - and the
+    ///   smaller size kept for the rest of the conversation. When nothing more can be cut, the
+    ///   call fails with the server's words.
+    /// - A provider down, overloaded or slow, or a server that could not be reached, is waited
+    ///   out (a minute, then five) with the run kept alive, never past the run's time; any other
+    ///   failure a repeat could fix gets one more try; one no repeat gets past fails at once
+    ///   (`code_agent_retry`).
+    async fn request_completion(
+        &self,
+        task_id: &str,
+        messages: &mut Vec<LlmMessage>,
+        tools: &[LlmToolDefinition],
+        detector: &mut AgentLoopDetector,
+        fit: &mut ConversationFit,
+        state: &ContextState,
+    ) -> Result<LlmCompletionResponse, CodeAgentError> {
+        let mut attempt = 1u32;
+        loop {
+            let call = LlmCallOptions {
+                max_tokens: self.answer_tokens(),
+                timeout: Some(self.completion_timeout()),
+            };
+            let error = match self
+                .server
+                .llm_completion_within(task_id, messages, tools, call)
+                .await
+            {
+                Ok(reply) => return Ok(reply),
+                Err(error) => error,
+            };
+            let too_large = is_request_too_large(&error);
+            if too_large || is_context_window_error(&error) {
+                let size = self.context_size(fit);
+                let Some(smaller) = shrink_context_size(size, measure_context_chars(messages))
+                else {
+                    return Err(error);
+                };
+                fit.shrunk_max_chars = Some(smaller.max_chars);
+                if !self.keep_within_context(messages, detector, fit, state, true) {
+                    return Err(error);
+                }
+                self.log_info(if too_large {
+                    "The conversation was larger than the OneUptime server takes in one request; trying again with less of it."
+                } else {
+                    "The model said the conversation was too long for its context window; trying again with less of it."
+                });
+                continue;
+            }
+            let decision = decide(&error, attempt, rand::random::<f64>());
+            let deadline = self.run_state().deadline;
+            if !decision.should_retry || ends_too_late(Instant::now(), decision.delay, deadline) {
+                return Err(error);
+            }
+            self.log_info(&format!(
+                "The model call failed ({}). Trying again in {} seconds (attempt {} of {}).",
+                describe_error(&error),
+                (decision.delay.as_millis() as f64 / 1000.0).round(),
+                attempt + 1,
+                decision.max_attempts
+            ));
+            self.wait_keeping_run_alive(task_id, decision.delay).await;
+            attempt += 1;
+        }
+    }
+
+    /// How long a model call may take before it is given up: until the task's last call would be
+    /// late (the run's deadline and the grace for the answer), never less than
+    /// [`MIN_COMPLETION_TIMEOUT`] (`getCompletionTimeoutMs`).
+    fn completion_timeout(&self) -> Duration {
+        self.run_state()
+            .deadline
+            .and_then(|deadline| deadline.checked_add(ANSWER_GRACE))
+            .map_or(MIN_COMPLETION_TIMEOUT, |last| {
+                last.saturating_duration_since(Instant::now())
+                    .max(MIN_COMPLETION_TIMEOUT)
+            })
+    }
+
+    /// Waits `delay` before a model call is made again, telling the server the run is still
+    /// working meanwhile - at once, and every keep-alive interval - so the stale-run sweeper does
+    /// not fail it (`waitKeepingRunAlive`).
+    async fn wait_keeping_run_alive(&self, task_id: &str, delay: Duration) {
+        self.server.keep_run_alive(task_id).await;
+        self.keeping_run_alive(task_id, (self.retry_pause.0)(delay))
+            .await;
+    }
+
+    /// `work`, telling the server every keep-alive interval while it is not done that the run is
+    /// still working (Node's `startAgentCommandKeepAlive`).
+    async fn keeping_run_alive<T>(&self, task_id: &str, work: impl Future<Output = T>) -> T {
+        let mut work = std::pin::pin!(work);
+        let mut beats = tokio::time::interval_at(
+            tokio::time::Instant::now() + self.keep_alive_interval,
+            self.keep_alive_interval,
+        );
+        beats.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                done = &mut work => return done,
+                _ = beats.tick() => self.server.keep_run_alive(task_id).await,
+            }
         }
     }
 
@@ -4222,6 +4713,7 @@ impl InHouseCodeAgent {
         let mut tools_rt =
             WorkspaceToolRuntime::new(guard, self.sandbox.clone(), self.redactor.clone());
         let mut detector = AgentLoopDetector::new();
+        let mut fit = ConversationFit::default();
 
         let can_run_cmds = self.can_run_commands();
         let repro_enabled = handler.supports_reproduction && can_run_cmds;
@@ -4301,11 +4793,21 @@ impl InHouseCodeAgent {
             if let Some(stop) = stop {
                 if stop.may_answer {
                     messages.push(message("user", limits.wind_down_instruction(stop.reason)));
+                    // A long task stays inside the model's context window, its last call too.
+                    let state = context_state(&tools_rt);
+                    self.keep_within_context(&mut messages, &mut detector, &mut fit, &state, false);
                     let reply = self
-                        .server
-                        .llm_completion(&ctx.task_id, &messages, &[])
+                        .request_completion(
+                            &ctx.task_id,
+                            &mut messages,
+                            &[],
+                            &mut detector,
+                            &mut fit,
+                            &state,
+                        )
                         .await?;
                     self.note_limits(reply.limits.as_ref());
+                    self.apply_context_window(reply.context_window_tokens, 0);
                     final_summary = self.redactor.redact(&reply.content, &[]);
                     turns += 1;
                 }
@@ -4324,24 +4826,26 @@ impl InHouseCodeAgent {
                 can_run_cmds.then_some(max_seconds),
                 handler.allows_ask_question,
             );
-            if compact_messages(&mut messages, self.max_context_chars)
-                && !tools_rt.plan().is_empty()
-            {
-                // As Node: the plan stays in front of the model when older turns are left out.
-                messages.push(message(
-                    "user",
-                    format!(
-                        "Your plan (update_plan), as it stands:\n{}",
-                        render_plan(tools_rt.plan())
-                    ),
-                ));
-            }
+            // A long task stays inside the model's context window: the plan and the files changed
+            // go into the note for the rounds left out.
+            let state = context_state(&tools_rt);
+            self.keep_within_context(&mut messages, &mut detector, &mut fit, &state, false);
 
             let reply = self
-                .server
-                .llm_completion(&ctx.task_id, &messages, &tool_defs)
+                .request_completion(
+                    &ctx.task_id,
+                    &mut messages,
+                    &tool_defs,
+                    &mut detector,
+                    &mut fit,
+                    &state,
+                )
                 .await?;
             self.note_limits(reply.limits.as_ref());
+            // What the tool definitions take of a request, in characters.
+            let tool_definition_chars =
+                serde_json::to_string(&tool_defs).map_or(0, |json| json.len());
+            self.apply_context_window(reply.context_window_tokens, tool_definition_chars);
             final_summary = self.redactor.redact(&reply.content, &[]);
 
             messages.push(LlmMessage {
@@ -4409,14 +4913,18 @@ impl InHouseCodeAgent {
                 } else if tc.name == "run_command" && !can_run_cmds {
                     ("run_command is not available on this Runner. Make the change with the file tools (read_file, edit_file, write_file, search_files and the others); the repository's own CI and the reviewer build and test it after the pull request opens.".to_string(), true)
                 } else if WORKSPACE_TOOL_NAMES.contains(&tc.name.as_str()) {
-                    tools_rt
-                        .execute_tool(
-                            &tc.name,
-                            &tc.arguments,
-                            handler.allows_ask_question,
-                            &mut repro,
-                        )
-                        .await
+                    let work = tools_rt.execute_tool(
+                        &tc.name,
+                        &tc.arguments,
+                        handler.allows_ask_question,
+                        &mut repro,
+                    );
+                    // A command may run for long: the run is kept alive while it does.
+                    if tc.name == "run_command" {
+                        self.keeping_run_alive(&ctx.task_id, work).await
+                    } else {
+                        work.await
+                    }
                 } else {
                     match self
                         .server
@@ -4522,5 +5030,75 @@ impl InHouseCodeAgent {
             pull_request_url,
             changed_files,
         })
+    }
+}
+
+#[cfg(test)]
+mod context_window_tests {
+    use super::*;
+
+    const TOOLS: usize = 12_000;
+
+    #[test]
+    fn the_answers_room_is_the_servers_most_or_a_quarter_of_a_small_window() {
+        assert_eq!(answer_tokens_for_window(1_000_000), 16_384);
+        assert_eq!(answer_tokens_for_window(200_000), 16_384);
+        assert_eq!(answer_tokens_for_window(65_536), 16_384);
+        assert_eq!(answer_tokens_for_window(32_000), 8_000);
+        assert_eq!(answer_tokens_for_window(8_000), 2_000);
+        assert_eq!(answer_tokens_for_window(2_048), 1_024);
+    }
+
+    #[test]
+    fn a_32000_token_window_holds_the_conversation_and_the_tools_beside_the_answer() {
+        let chars = context_chars_for_window(32_000, TOOLS);
+        assert_eq!(
+            chars,
+            ((32_000 - 8_000) as f64 * 3.0 * 0.85).floor() as usize - TOOLS
+        );
+        assert!((chars + TOOLS) as u64 / CHARS_PER_TOKEN + 8_000 <= 32_000);
+    }
+
+    #[test]
+    fn a_window_keeps_less_or_more_than_the_default_as_it_holds() {
+        // A 128,000-token window keeps less than the default, which could overflow it.
+        let chars = context_chars_for_window(128_000, TOOLS);
+        assert!(chars < DEFAULT_MAX_CONTEXT_CHARS);
+        assert!((chars + TOOLS) as u64 / CHARS_PER_TOKEN + 16_384 <= 128_000);
+        // A 200,000-token window keeps more.
+        assert!(context_chars_for_window(200_000, TOOLS) > DEFAULT_MAX_CONTEXT_CHARS);
+        // A 1,000,000-token window keeps up to the ceiling, twice the default.
+        assert_eq!(MAX_CODE_AGENT_CONTEXT_CHARS, 2 * DEFAULT_MAX_CONTEXT_CHARS);
+        assert_eq!(
+            context_chars_for_window(1_000_000, TOOLS),
+            MAX_CODE_AGENT_CONTEXT_CHARS
+        );
+        // A window too small for the tools alone is held to the floor.
+        assert_eq!(context_chars_for_window(4_096, TOOLS), MIN_CONTEXT_CHARS);
+        // The tool definitions take their room: more of them, a smaller conversation.
+        assert!(context_chars_for_window(64_000, 25_000) < context_chars_for_window(64_000, 5_000));
+    }
+
+    #[test]
+    fn a_wait_that_would_end_past_the_runs_time_and_its_answers_grace_is_not_made() {
+        let now = Instant::now();
+        // A run whose time is up now still has five minutes for its last answer: a wait of a
+        // minute and a fifth fits, one of six minutes does not.
+        assert!(!ends_too_late(now, Duration::from_secs(72), Some(now)));
+        assert!(ends_too_late(now, Duration::from_secs(360), Some(now)));
+        assert!(ends_too_late(now, Duration::from_secs(300), Some(now)));
+        // With an hour left, both fit.
+        let later = now.checked_add(Duration::from_secs(3_600));
+        assert!(!ends_too_late(now, Duration::from_secs(360), later));
+        // A run whose deadline nobody set waits.
+        assert!(!ends_too_late(now, Duration::from_secs(360), None));
+    }
+
+    #[test]
+    fn a_number_is_written_with_its_thousands() {
+        assert_eq!(with_thousands(0), "0");
+        assert_eq!(with_thousands(999), "999");
+        assert_eq!(with_thousands(32_000), "32,000");
+        assert_eq!(with_thousands(1_047_576), "1,047,576");
     }
 }

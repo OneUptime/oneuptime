@@ -149,6 +149,64 @@ async fn a_repositorys_branches_and_files_are_read_whichever_server_it_is_on() -
     assert!(git.has_branch(&listed.names[0]).await?);
     assert!(!git.has_branch("gone").await?);
     assert!(git.tree_paths("main").await.is_err());
+    assert!(git.file_text("main", "README.md").await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_file_is_read_whichever_server_it_is_on() -> TestResult {
+    let Some(db) = Db::fresh(PgHookRegistry::new()).await? else {
+        return Ok(());
+    };
+    db.add_project(PROJECT, None).await?;
+    let base = FakeGit::default().serve().await?;
+
+    let mut gitlab = reader_of(
+        &db,
+        "GitLab",
+        &base,
+        ("oneuptime-bot", gitlab_token()),
+        ("acme/backend", "api"),
+    )
+    .await?;
+    assert_eq!(
+        gitlab.file_text("develop", "src/a.ts").await?,
+        Some("export const a = 1;\n".to_string())
+    );
+    assert_eq!(gitlab.file_text("develop", "src/gone.ts").await?, None);
+
+    let mut forgejo = reader_of(
+        &db,
+        "Forgejo",
+        &base,
+        ("ada", forgejo_token()),
+        ("ada", "app"),
+    )
+    .await?;
+    assert_eq!(
+        forgejo.file_text("release/1", "jobs/run.go").await?,
+        Some("package jobs\n".to_string())
+    );
+
+    // A Git repository on an Azure DevOps Server: read through the file API beside it, with
+    // what Git signs in with.
+    let mut azure_devops = reader_of(
+        &db,
+        "Git",
+        &base,
+        ("ada", git_password()),
+        ("tfs/DefaultCollection/Shop/_git", "checkout"),
+    )
+    .await?;
+    assert!(azure_devops.azure_devops.is_some());
+    assert_eq!(
+        azure_devops.file_text("develop", "src/Program.cs").await?,
+        Some("class Program {}\n".to_string())
+    );
+    assert_eq!(
+        azure_devops.file_text("develop", "src/gone.cs").await?,
+        None
+    );
     Ok(())
 }
 

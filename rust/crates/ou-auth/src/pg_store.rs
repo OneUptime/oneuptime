@@ -24,6 +24,7 @@
 use crate::account_links::hash_link_token;
 use crate::attribution::{SignUpAttribution, UtmAttribution};
 use crate::first_admin::FIRST_ACCOUNT_LOCK_SQL;
+use crate::identity_provider_sign_out::OidcSessionSignIn;
 use crate::passkeys::StoredWebAuthnCredential;
 use crate::request_origin::{
     build_session_additional_info, read_sign_in_again_reauthenticated_at, truncate_short_text,
@@ -410,8 +411,25 @@ impl PgIdentityStore {
                 .unwrap_or(created_at),
             reauthenticated_at,
             additional_info: info,
-            saml_sign_in: sign_out.and_then(|record| self.saml_sign_in_of(&record)),
+            saml_sign_in: sign_out
+                .as_ref()
+                .and_then(|record| self.saml_sign_in_of(record)),
+            oidc_sign_in: sign_out.and_then(|record| self.oidc_sign_in_of(&record)),
         })
+    }
+
+    /// A session's OpenID Connect sign-in, from its `identityProviderSignOut`
+    /// (`OidcIdentityProviderSignOutRecord`, its ID token encrypted), when it is one OneUptime
+    /// may use (`readIdentityProviderSignOutRecord`).
+    fn oidc_sign_in_of(&self, record: &Value) -> Option<OidcSessionSignIn> {
+        let text = |field: &str| record.get(field).and_then(Value::as_str);
+        let id_token = self.decrypt(text("idToken")?.to_string());
+        OidcSessionSignIn::read(
+            text("providerType")?,
+            text("providerId")?,
+            text("endSessionEndpoint")?,
+            &id_token,
+        )
     }
 
     /// A session's SAML sign-in, from its `identityProviderSignOut`
@@ -855,6 +873,9 @@ impl PgIdentityStore {
                 email_claim: row.try_get("emailClaimName")?,
                 default_team_ids,
                 disable_sign_up_with_sso: row.try_get("noSignUp")?,
+                sign_out_of_identity_provider: row
+                    .try_get::<Option<bool>, _>("signsOut")?
+                    .unwrap_or(false),
                 global_attachments,
             })
         };
@@ -2097,6 +2118,48 @@ impl IdentityStore for PgIdentityStore {
                "version" = "version" + 1 WHERE "_id" = $2 AND "deletedAt" IS NULL"#,
         )
         .bind(record)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn record_session_oidc_sign_in(
+        &self,
+        session_id: &str,
+        sign_in: OidcSessionSignIn,
+    ) -> Result<(), AuthError> {
+        let Some(id) = id_of(session_id) else {
+            return Ok(());
+        };
+        let record = json!({
+            "providerType": sign_in.provider_type,
+            "providerId": sign_in.provider_id,
+            "endSessionEndpoint": sign_in.end_session_endpoint,
+            "idToken": ou_crypto::encrypt(&sign_in.id_token, &self.encryption_secret),
+        });
+        sqlx::query(
+            r#"UPDATE "UserSession" SET "identityProviderSignOut" = $1, "updatedAt" = now(),
+               "version" = "version" + 1 WHERE "_id" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(record)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn forget_identity_provider_sign_out(&self, session_id: &str) -> Result<(), AuthError> {
+        let Some(id) = id_of(session_id) else {
+            return Ok(());
+        };
+        sqlx::query(
+            r#"UPDATE "UserSession" SET "identityProviderSignOut" = NULL, "updatedAt" = now(),
+               "version" = "version" + 1
+               WHERE "_id" = $1 AND "identityProviderSignOut" IS NOT NULL"#,
+        )
         .bind(id)
         .execute(&self.pool)
         .await

@@ -698,6 +698,8 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(body["content"], json!("Applied fix in handler.rs"));
+    // The default provider's model, gpt-4o-mini: its window.
+    assert_eq!(body["contextWindowTokens"], json!(128_000));
     assert_eq!(body["toolCalls"][0]["name"], json!("read_file"));
     assert_eq!(body["message"]["role"], json!("assistant"));
     assert_eq!(llm.seen_tools.lock()[0], vec!["read_file".to_string()]);
@@ -2441,6 +2443,8 @@ async fn pg_the_coding_agent_is_held_to_its_runs_limits_and_told_them_with_each_
     .await?;
     assert_eq!(st, StatusCode::OK, "{reply}");
     assert_eq!(reply["toolCalls"][0]["name"], json!("read_file"));
+    // The model's window, for the worker to size its conversation to: gpt-4o-mini's.
+    assert_eq!(reply["contextWindowTokens"], json!(128_000));
     let limits = &reply["limits"];
     assert_eq!(limits["maxModelCalls"], json!(2));
     assert_eq!(limits["maxToolCalls"], Value::Null);
@@ -2472,7 +2476,6 @@ async fn pg_the_coding_agent_is_held_to_its_runs_limits_and_told_them_with_each_
             "maxToolCalls": 12,
         })
     );
-    assert_eq!(reply["contextWindowTokens"], Value::Null);
     let logged: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "LlmLog" WHERE "aiRunId" = $1"#)
         .bind(run_id)
         .fetch_one(&pool)
@@ -2717,5 +2720,146 @@ async fn pg_a_coding_agents_run_says_which_llm_provider_it_uses_instead_of_its_r
             .fetch_all(&pool)
             .await?;
     assert_eq!(used, vec![Some(own), Some(own)]);
+    Ok(())
+}
+
+/// A model whose every call fails, with the next of these.
+#[derive(Debug)]
+struct FailingLlm {
+    failures: Mutex<std::collections::VecDeque<LlmError>>,
+}
+
+#[async_trait]
+impl LlmCompletionBackend for FailingLlm {
+    async fn complete(
+        &self,
+        _request: &LLMCompletionRequest,
+    ) -> Result<LLMCompletionResponse, LlmError> {
+        Err(self
+            .failures
+            .lock()
+            .pop_front()
+            .unwrap_or_else(|| LlmError::Transport("no failure left".to_string())))
+    }
+}
+
+/// A coding agent's model call that fails is refused in the failure's words, which also name the
+/// kind of failure they tell: the Runner waits out an overloaded provider, cuts a conversation
+/// too long for the model's window, and gives up at once on a key the provider refuses, by it
+/// (Node's Runner read the words itself, with `AIRunRetryPolicy`).
+#[tokio::test]
+async fn a_coding_agents_failed_model_call_names_the_kind_of_failure() -> TestResult {
+    let provider_failure = |status: u16, message: &str| LlmError::ProviderHttp {
+        status,
+        message: message.to_string(),
+        provider_message: String::new(),
+        hint: None,
+    };
+    let llm = Arc::new(FailingLlm {
+        failures: Mutex::new(
+            [
+                provider_failure(
+                    400,
+                    "OpenAI API error: This model's maximum context length is 128000 tokens. However, your messages resulted in 130000 tokens.",
+                ),
+                provider_failure(529, "Anthropic API error: Overloaded"),
+                provider_failure(401, "OpenAI API error: Incorrect API key provided: sk-...abcd"),
+                LlmError::Transport(
+                    "The LLM provider could not be reached: connection refused".to_string(),
+                ),
+            ]
+            .into(),
+        ),
+    });
+    let store = Arc::new(InMemoryAiPipelinesStore::with_default_global_llm(
+        &default_provider(),
+    ));
+    let cache = Arc::new(LocalCacheBackend::new(16));
+    let billing = Arc::new(AIBillingService::new(cache, Arc::new(AlwaysSucceedCharger)));
+    let project_id = Uuid::new_v4().to_string();
+    billing.upsert_project(ProjectBillingState::enabled(&project_id, 10_000));
+    let runner_id = Uuid::new_v4().to_string();
+    let runner_key = "failing-model-runner-key-dddddddddddd";
+    store.register_runner(AiAgentRecord {
+        id: runner_id.clone(),
+        project_id: None,
+        is_global_ai_agent: true,
+        source: CodeFixAgentSource::Runner,
+        key: runner_key.to_string(),
+    });
+    let task_id = Uuid::new_v4().to_string();
+    store
+        .create_code_fix_task(CodeFixTaskRecord {
+            id: task_id.clone(),
+            project_id: project_id.clone(),
+            task_type: "FixException".to_string(),
+            status: "Queued".to_string(),
+            source_id: None,
+            pull_request_url: None,
+        })
+        .await?;
+    let app = build_app_pipelines_router(Arc::new(AiState::with_pipeline_store(
+        default_provider(),
+        billing,
+        llm,
+        store,
+    )));
+    let (st, body) = post_json(
+        &app,
+        "/api/ai-agent-task/get-pending-task",
+        json!({ "aiAgentId": runner_id, "aiAgentKey": runner_key, "supportedTaskTypes": ["FixException"] }),
+    )
+    .await?;
+    assert_eq!(
+        (st, body["task"]["id"].clone()),
+        (StatusCode::OK, json!(task_id))
+    );
+
+    let call = |task: &str| {
+        json!({
+            "aiAgentId": runner_id,
+            "aiAgentKey": runner_key,
+            "taskId": task,
+            "messages": [{ "role": "user", "content": "Fix it." }],
+        })
+    };
+    for (status, words, kind) in [
+        (
+            StatusCode::BAD_REQUEST,
+            "maximum context length is 128000 tokens",
+            "ContextWindow",
+        ),
+        (StatusCode::BAD_REQUEST, "Overloaded", "ProviderUnavailable"),
+        (
+            StatusCode::BAD_REQUEST,
+            "Incorrect API key provided",
+            "ProviderRejected",
+        ),
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "could not be reached",
+            "ProviderUnavailable",
+        ),
+    ] {
+        let (st, body) =
+            post_json(&app, "/api/ai-agent-data/llm-completion", call(&task_id)).await?;
+        assert_eq!(st, status, "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .is_some_and(|message| message.contains(words)),
+            "{body}"
+        );
+        assert_eq!(body["failureKind"], json!(kind), "{body}");
+    }
+    // A refusal whose words tell no kind says so: the Runner reads its status.
+    let (st, body) = post_json(
+        &app,
+        "/api/ai-agent-data/llm-completion",
+        call(&Uuid::new_v4().to_string()),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["failureKind"], json!("Other"), "{body}");
     Ok(())
 }

@@ -8,6 +8,7 @@ pub mod approvals;
 pub mod automate;
 pub mod condition;
 pub mod engine;
+pub mod escalate;
 pub mod investigate;
 pub mod lines;
 pub mod notify;

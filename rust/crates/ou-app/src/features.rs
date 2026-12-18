@@ -1036,6 +1036,9 @@ pub struct Builder {
     report: FeatureMounts,
     /// The app's router once every router is mounted, for what calls the app's own routes.
     app: AppRouterApiClient,
+    /// The Code product's state, once the API's routers made it: the MCP server's
+    /// `start_code_task` asks AI in a repository through it, as Code's routes do.
+    code_tasks: Option<Arc<ou_ai::code_task::CodeTaskApiState>>,
 }
 
 /// The biggest answer an in-process call to the app's own routes reads.
@@ -1821,6 +1824,7 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         ai_core,
         code_fix_readiness,
     );
+    builder.code_tasks = Some(Arc::clone(&code_tasks));
     let app_cache = context.datastores.app_cache();
     let (platform, platform_wiring) = crate::platform::router(
         context,
@@ -2564,6 +2568,10 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
             .with_server_products(server_products)
             // What is normal for a metric is read where no route answers it.
             .with_analytics(analytics_state(context, Arc::clone(&resolver)));
+    // start_code_task asks AI in Code as Code's own routes do; without them, it says so.
+    if let Some(code_tasks) = builder.code_tasks.clone() {
+        backend = backend.with_code_tasks(code_tasks);
+    }
     // search_docs and read_docs read the docs /docs serves; without them, they say so.
     match McpDocs::from_app_files(&context.files.app()) {
         Some(docs) => backend = backend.with_docs_reader(Arc::new(docs)),

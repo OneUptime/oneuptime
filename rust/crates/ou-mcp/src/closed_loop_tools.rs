@@ -2,9 +2,13 @@
 //! #14784): `record_deployment`, which records a deployment or another change as a change event
 //! of the caller's project - the marker deploy regressions and incidents are lined up against -
 //! `list_ai_insights`, which lists OneUptime AI's insights as far as the caller may read them
-//! and the AI runs that triaged and fixed them, and `list_auto_remediation_suggestions`, which
+//! and the AI runs that triaged and fixed them, `list_code_tasks`, which lists what people and
+//! OneUptime asked AI to do in the code of the repositories the caller may read, as Code lists
+//! it, and `list_auto_remediation_suggestions`, which
 //! lists the fixes OneUptime AI proposed for the incidents and alerts the caller sees, and
-//! `confirm_or_dismiss_insight`, which records whether an insight the caller may read was real.
+//! `confirm_or_dismiss_insight`, which records whether an insight the caller may read was real,
+//! and `start_code_task`, which asks AI to work in a repository's code as Code's request box
+//! does, held to what asking there is held to.
 //!
 //! As in Node, a tool runs as its caller - a project's API key, or a client signed in to a
 //! project with read and write access - and in that project alone: never as the Master API Key,
@@ -22,6 +26,11 @@
 //! and `Unexpected argument(s)` names what it refuses in that order.
 
 use chrono::{DateTime, Utc};
+use ou_ai::code_task::task_list::{
+    read_task_list, read_task_search, TaskList, TaskListRepositories, TaskListRequest, ALL_TASKS,
+    TASK_LIST_FILTERS,
+};
+use ou_ai::code_task::{read_task_branch, read_task_message, CodeTaskApiState};
 use ou_ai::{
     AiInsightAction, AiPipelineStore, PgAiPipelinesStore, RedactionOptions, ToolResultSerializer,
 };
@@ -142,8 +151,10 @@ pub fn is_closed_loop_tool(name: &str) -> bool {
         name,
         RECORD_DEPLOYMENT_TOOL_NAME
             | LIST_AI_INSIGHTS_TOOL_NAME
+            | LIST_CODE_TASKS_TOOL_NAME
             | LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME
             | CONFIRM_OR_DISMISS_INSIGHT_TOOL_NAME
+            | START_CODE_TASK_TOOL_NAME
     )
 }
 
@@ -188,6 +199,25 @@ pub fn closed_loop_tool_descriptors() -> Vec<McpToolDescriptor> {
         readable_columns: Vec::new(),
         is_analytics: false,
     }, McpToolDescriptor {
+        name: LIST_CODE_TASKS_TOOL_NAME.to_owned(),
+        description: "List AI Code Task threads across readable repositories (or one repositoryId) with state, PR links, and diff stats.".to_owned(),
+        input_schema: list_code_tasks_input_schema(),
+        // `readOnlyToolAnnotations({ idempotent: true })`.
+        annotations: ToolAnnotations {
+            title: "List Code Tasks".to_owned(),
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: true,
+            open_world_hint: false,
+        },
+        access: McpToolAccess::Read,
+        operation: McpOperation::Custom,
+        table_name: None,
+        crud_api_path: None,
+        required_permissions: Vec::new(),
+        readable_columns: Vec::new(),
+        is_analytics: false,
+    }, McpToolDescriptor {
         name: LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME.to_owned(),
         description: "List AI Auto-Remediation suggestions, proposed runbooks, command plans, and verification outcomes for visible incidents and alerts.".to_owned(),
         input_schema: list_suggestions_input_schema(),
@@ -217,6 +247,25 @@ pub fn closed_loop_tool_descriptors() -> Vec<McpToolDescriptor> {
             destructive_hint: true,
             idempotent_hint: true,
             open_world_hint: false,
+        },
+        access: McpToolAccess::Write,
+        operation: McpOperation::Custom,
+        table_name: None,
+        crud_api_path: None,
+        required_permissions: Vec::new(),
+        readable_columns: Vec::new(),
+        is_analytics: false,
+    }, McpToolDescriptor {
+        name: START_CODE_TASK_TOOL_NAME.to_owned(),
+        description: "Start an AI Code Task in a connected repository to investigate or fix code and open a pull request. Checks CodeTaskAccess and Project.enableAi.".to_owned(),
+        input_schema: start_code_task_input_schema(),
+        // `writeToolAnnotations({ openWorld: true })`.
+        annotations: ToolAnnotations {
+            title: "Start Code Task".to_owned(),
+            read_only_hint: false,
+            destructive_hint: true,
+            idempotent_hint: false,
+            open_world_hint: true,
         },
         access: McpToolAccess::Write,
         operation: McpOperation::Custom,
@@ -279,6 +328,9 @@ pub(crate) struct ClosedLoopTools<'a> {
     pub(crate) dashboard_base_url: Option<&'a str>,
     /// The products this server switches off; all are on without it.
     pub(crate) products: Option<&'a ServerProducts>,
+    /// The Code product, which `start_code_task` asks AI in a repository through; none on a
+    /// server that does not serve Code's routes.
+    pub(crate) code_tasks: Option<&'a CodeTaskApiState>,
 }
 
 impl ClosedLoopTools<'_> {
@@ -293,12 +345,14 @@ impl ClosedLoopTools<'_> {
         match tool_name {
             RECORD_DEPLOYMENT_TOOL_NAME => Some(self.record_deployment(ctx, arguments).await),
             LIST_AI_INSIGHTS_TOOL_NAME => Some(self.list_ai_insights(ctx, arguments).await),
+            LIST_CODE_TASKS_TOOL_NAME => Some(self.list_code_tasks(ctx, arguments).await),
             LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME => {
                 Some(self.list_auto_remediation_suggestions(ctx, arguments).await)
             }
             CONFIRM_OR_DISMISS_INSIGHT_TOOL_NAME => {
                 Some(self.confirm_or_dismiss_insight(ctx, arguments).await)
             }
+            START_CODE_TASK_TOOL_NAME => Some(self.start_code_task(ctx, arguments).await),
             _ => None,
         }
     }
@@ -903,6 +957,306 @@ impl ClosedLoopTools<'_> {
 }
 
 // ============================================================================
+// `list_code_tasks` (`handleListCodeTasks`)
+// ============================================================================
+
+/// `list_code_tasks`: lists the requests people and OneUptime made of AI in the project's code,
+/// as Code lists them.
+pub const LIST_CODE_TASKS_TOOL_NAME: &str = "list_code_tasks";
+
+/// The arguments `list_code_tasks` takes (`assertAllowedKeys`).
+const LIST_CODE_TASKS_ARGUMENTS: [&str; 6] = [
+    "repositoryId",
+    "filter",
+    "search",
+    "includeProductionReviews",
+    "limit",
+    "skip",
+];
+
+/// The longest search the schema allows (Node's `maxLength`; the search read is cut at
+/// `MAX_CODE_TASK_SEARCH_LENGTH`, as Code reads one).
+const CODE_TASK_SEARCH_SCHEMA_MAX_LENGTH: u64 = 200;
+
+fn list_code_tasks_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "repositoryId": { "type": "string", "description": "CodeRepository UUID." },
+            "filter": { "type": "string", "enum": TASK_LIST_FILTERS },
+            "search": {
+                "type": "string",
+                "maxLength": CODE_TASK_SEARCH_SCHEMA_MAX_LENGTH,
+                "description": "Title or #number search.",
+            },
+            "includeProductionReviews": {
+                "type": "boolean",
+                "description": "List PR production reviews.",
+            },
+            "limit": {
+                "type": "number",
+                "minimum": 1,
+                "maximum": MAX_LIST_LIMIT,
+                "description": "Max results (default 20).",
+            },
+            "skip": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": MAX_LIST_SKIP,
+                "description": "Pagination offset.",
+            },
+        },
+        "additionalProperties": false,
+    })
+}
+
+/// What a page of code tasks is answered with, Node's keys in Node's order.
+struct CodeTaskPage<'a> {
+    project_id: &'a str,
+    repository_id: Option<Uuid>,
+    tasks: Vec<Value>,
+    total: i64,
+    skip: i64,
+    limit: i64,
+    redaction_count: usize,
+}
+
+impl ClosedLoopTools<'_> {
+    /// `list_code_tasks` (`handleListCodeTasks`): the code tasks of the repositories the caller
+    /// may read, or of one of them, the latest first - held to the runs the caller may read
+    /// (`AIRunOutputReadFilter`), their words redacted.
+    async fn list_code_tasks(
+        &self,
+        ctx: &ToolExecutionContext,
+        arguments: &Map<String, Value>,
+    ) -> Result<Value, McpToolFailure> {
+        assert_allowed_arguments(
+            LIST_CODE_TASKS_TOOL_NAME,
+            &LIST_CODE_TASKS_ARGUMENTS,
+            arguments,
+        )?;
+        let Some(auth) = self.auth else {
+            return Err(McpToolFailure::from(not_run_message(
+                LIST_CODE_TASKS_TOOL_NAME,
+            )));
+        };
+        let caller = resolve_caller(auth, ctx, READ_FAMILY).await?;
+
+        let repository_id = read_optional_uuid(arguments, "repositoryId")?;
+        let filter =
+            read_optional_enum(arguments, "filter", &TASK_LIST_FILTERS)?.unwrap_or(ALL_TASKS);
+        let search = read_task_search(arguments.get("search"));
+        let is_production_reviews =
+            arguments.get("includeProductionReviews") == Some(&Value::Bool(true));
+        let limit = read_bounded_int(
+            arguments.get("limit"),
+            DEFAULT_LIST_LIMIT,
+            1,
+            MAX_LIST_LIMIT,
+        )?;
+        let skip = read_bounded_int(arguments.get("skip"), 0, 0, MAX_LIST_SKIP)?;
+
+        let project = Uuid::parse_str(&caller.project_id)
+            .map_err(|_| redacted_refusal(500, "Closed-loop tool execution failed."))?;
+        let pool = self
+            .service
+            .primary_pool()
+            .ok_or_else(|| redacted_refusal(500, "Closed-loop tool execution failed."))?;
+        let request = TaskListRequest {
+            repositories: match repository_id {
+                Some(id) => TaskListRepositories::One(id),
+                None => TaskListRepositories::Readable,
+            },
+            filter,
+            search,
+            is_production_reviews,
+            limit,
+            skip,
+        };
+        let list = read_task_list(self.service, pool, &caller.props, project, request)
+            .await
+            .map_err(|error| redacted_refusal(status_of(&error), &error.to_string()))?;
+        let (summaries, total) = match list {
+            TaskList::NothingReadable => {
+                // Nothing was read: Node answered so before it read a task.
+                let mut citation = Map::from_iter([("label".to_owned(), json!("Code Tasks (0)"))]);
+                if let Some(url) =
+                    dashboard_url(self.dashboard_base_url, &caller.project_id, "code")
+                {
+                    citation.insert("url".to_owned(), json!(url));
+                }
+                return Ok(json!({
+                    "success": true,
+                    "tool": LIST_CODE_TASKS_TOOL_NAME,
+                    "returnedCount": 0,
+                    "totalCount": 0,
+                    "skip": skip,
+                    "limit": limit,
+                    "hasMore": false,
+                    "redactionCount": 0,
+                    "tasks": [],
+                    "citation": citation,
+                }));
+            }
+            TaskList::Page { tasks, total_count } => (tasks, total_count),
+        };
+
+        let mut redaction_count = 0;
+        let tasks: Vec<Value> = summaries
+            .iter()
+            .map(|summary| {
+                let (task, count) = self.code_task_item(&caller.project_id, summary);
+                redaction_count += count;
+                task
+            })
+            .collect();
+        Ok(self.code_task_page(CodeTaskPage {
+            project_id: &caller.project_id,
+            repository_id,
+            tasks,
+            total,
+            skip,
+            limit,
+            redaction_count,
+        }))
+    }
+
+    /// A task as `list_code_tasks` answers it: what Code's list shows of it (`CodeTaskSummaryJSON`),
+    /// its words redacted, and a link to it; with how many redactions were made.
+    fn code_task_item(&self, project_id: &str, summary: &Map<String, Value>) -> (Value, usize) {
+        fn text(value: Option<&Value>) -> Option<&str> {
+            value.and_then(Value::as_str)
+        }
+        let pull_request = summary.get("pullRequest").and_then(Value::as_object);
+        let origin = summary.get("origin").and_then(Value::as_object);
+        let title = redact_text(text(summary.get("title")), None);
+        let reply = redact_text(
+            text(summary.get("latestReply")),
+            Some(MAX_SUMMARY_SNIPPET_LENGTH),
+        );
+        let pull_request_title = redact_text(
+            text(pull_request.and_then(|pull_request| pull_request.get("title"))),
+            None,
+        );
+        let origin_label = redact_text(text(origin.and_then(|origin| origin.get("label"))), None);
+        let error = redact_text(
+            text(summary.get("errorMessage")),
+            Some(MAX_SUMMARY_SNIPPET_LENGTH),
+        );
+        let count =
+            title.count + reply.count + pull_request_title.count + origin_label.count + error.count;
+
+        let id = text(summary.get("id")).unwrap_or_default().to_owned();
+        let field = |key: &str| summary.get(key).cloned().unwrap_or(Value::Null);
+        let mut item = Map::new();
+        item.insert("id".to_owned(), json!(id));
+        if let Some(number) = summary.get("taskNumber") {
+            item.insert("taskNumber".to_owned(), number.clone());
+        }
+        item.insert("title".to_owned(), json!(title.text));
+        item.insert("recipe".to_owned(), field("recipe"));
+        item.insert("state".to_owned(), field("state"));
+        item.insert("isQueued".to_owned(), field("isQueued"));
+        item.insert(
+            "codeRepositoryId".to_owned(),
+            match text(summary.get("codeRepositoryId")) {
+                Some(repository) if !repository.is_empty() => json!(repository),
+                _ => Value::Null,
+            },
+        );
+        item.insert("turnCount".to_owned(), field("turnCount"));
+        item.insert("createdAt".to_owned(), field("createdAt"));
+        item.insert("lastActivityAt".to_owned(), field("lastActivityAt"));
+        if !reply.text.is_empty() {
+            item.insert("latestReply".to_owned(), json!(reply.text));
+        }
+        if !error.text.is_empty() {
+            item.insert("errorMessage".to_owned(), json!(error.text));
+        }
+        if let Some(pull_request) = pull_request {
+            let mut shown = Map::new();
+            if let Some(number) = pull_request.get("number") {
+                shown.insert("number".to_owned(), number.clone());
+            }
+            if !pull_request_title.text.is_empty() {
+                shown.insert("title".to_owned(), json!(pull_request_title.text));
+            }
+            for key in ["url", "branch"] {
+                if let Some(value) = text(pull_request.get(key)).filter(|value| !value.is_empty()) {
+                    shown.insert(key.to_owned(), json!(value));
+                }
+            }
+            shown.insert(
+                "state".to_owned(),
+                pull_request.get("state").cloned().unwrap_or(Value::Null),
+            );
+            if let Some(production) = pull_request
+                .get("production")
+                .filter(|production| !production.is_null())
+            {
+                shown.insert("production".to_owned(), production.clone());
+            }
+            item.insert("pullRequest".to_owned(), Value::Object(shown));
+        }
+        if let Some(changes) = summary.get("changes").filter(|changes| !changes.is_null()) {
+            item.insert("changes".to_owned(), changes.clone());
+        }
+        if let Some(origin) = origin {
+            let mut shown = Map::new();
+            shown.insert(
+                "type".to_owned(),
+                origin.get("type").cloned().unwrap_or(Value::Null),
+            );
+            if let Some(record) = text(origin.get("recordId")).filter(|record| !record.is_empty()) {
+                shown.insert("recordId".to_owned(), json!(record));
+            }
+            if !origin_label.text.is_empty() {
+                shown.insert("label".to_owned(), json!(origin_label.text));
+            }
+            for key in ["url", "insightType"] {
+                if let Some(value) = text(origin.get(key)).filter(|value| !value.is_empty()) {
+                    shown.insert(key.to_owned(), json!(value));
+                }
+            }
+            item.insert("origin".to_owned(), Value::Object(shown));
+        }
+        let sub_path = format!("code/task/{}", encode_uri_component(&id));
+        if let Some(url) = dashboard_url(self.dashboard_base_url, project_id, &sub_path) {
+            item.insert("url".to_owned(), json!(url));
+        }
+        (Value::Object(item), count)
+    }
+
+    /// `list_code_tasks`' answer for a page of tasks, linked to the repository's tasks or Code.
+    fn code_task_page(&self, page: CodeTaskPage<'_>) -> Value {
+        let returned = page.tasks.len();
+        let sub_path = match page.repository_id {
+            Some(id) => format!("code/repository/{}", encode_uri_component(&id.to_string())),
+            None => "code".to_owned(),
+        };
+        let mut citation = Map::from_iter([(
+            "label".to_owned(),
+            json!(format!("Code Tasks ({returned} of {})", page.total)),
+        )]);
+        if let Some(url) = dashboard_url(self.dashboard_base_url, page.project_id, &sub_path) {
+            citation.insert("url".to_owned(), json!(url));
+        }
+        json!({
+            "success": true,
+            "tool": LIST_CODE_TASKS_TOOL_NAME,
+            "returnedCount": returned,
+            "totalCount": page.total,
+            "skip": page.skip,
+            "limit": page.limit,
+            "hasMore": page.skip + i64::try_from(returned).unwrap_or(i64::MAX) < page.total,
+            "redactionCount": page.redaction_count,
+            "tasks": page.tasks,
+            "citation": citation,
+        })
+    }
+}
+
+// ============================================================================
 // `list_auto_remediation_suggestions` (`handleListAutoRemediationSuggestions`)
 // ============================================================================
 
@@ -1326,46 +1680,8 @@ impl ClosedLoopTools<'_> {
             })?;
 
         // The insight as the caller reads it, in their project, and only if they may read the
-        // AI runs that triaged and fixed it (`AIRunOutputReadFilter.applyToRunKey`).
-        let reader = AiRunReader::of(&caller.props);
-        let narrowing: Vec<ScopePredicate> = match reader.reads_every_run {
-            true => Vec::new(),
-            false => INSIGHT_RUN_KEYS
-                .iter()
-                .map(|column| {
-                    ScopePredicate::AiRun(AiRunCondition::NamesReadableRun {
-                        column: (*column).to_owned(),
-                        reader: reader.clone(),
-                    })
-                })
-                .collect(),
-        };
-        let table = find_table("AIInsight")
-            .ok_or_else(|| redacted_refusal(500, "Closed-loop tool execution failed."))?;
-        let query = Map::from_iter([
-            ("_id".to_owned(), json!(insight_id.to_string())),
-            ("projectId".to_owned(), json!(caller.project_id)),
-        ]);
-        let mut find = FindBy::new(query, caller.props.clone());
-        find.select = Some(
-            ["_id", "projectId", "title", "status"]
-                .into_iter()
-                .map(|column| (column.to_owned(), json!(true)))
-                .collect(),
-        );
-        find.limit = 1;
-        find.narrowed_by = narrowing;
-        let found = self
-            .service
-            .find_with(table, find)
-            .await
-            .map_err(|error| redacted_refusal(status_of(&error), &error.to_string()))?;
-        let seen = found.rows.first().is_some_and(|row| {
-            row.get("projectId")
-                .and_then(ou_db_pg::relation_id::read)
-                .is_none_or(|project| project.eq_ignore_ascii_case(&caller.project_id))
-        });
-        if !seen {
+        // AI runs that triaged and fixed it.
+        if !self.sees_insight(&caller, insight_id).await? {
             return Err(refusal(404, INSIGHT_NOT_FOUND));
         }
 
@@ -1404,6 +1720,205 @@ impl ClosedLoopTools<'_> {
             "status": updated.status,
             "citation": citation,
         }))
+    }
+}
+
+// ============================================================================
+// `start_code_task` (`handleStartCodeTask`)
+// ============================================================================
+
+/// `start_code_task`: asks AI to investigate or fix code in a repository, as Code's own request
+/// box asks.
+pub const START_CODE_TASK_TOOL_NAME: &str = "start_code_task";
+
+/// The arguments `start_code_task` takes (`assertAllowedKeys`).
+const START_CODE_TASK_ARGUMENTS: [&str; 6] = [
+    "repositoryId",
+    "message",
+    "baseBranch",
+    "incidentId",
+    "alertId",
+    "aiInsightId",
+];
+
+fn start_code_task_input_schema() -> Value {
+    let id = |description: &str| json!({ "type": "string", "description": description });
+    json!({
+        "type": "object",
+        "properties": {
+            "repositoryId": id("CodeRepository UUID."),
+            "message": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Instructions for the AI agent.",
+            },
+            "baseBranch": id("Optional base branch name."),
+            "incidentId": id("Incident UUID context."),
+            "alertId": id("Alert UUID context."),
+            "aiInsightId": id("AIInsight UUID context."),
+        },
+        "required": ["repositoryId", "message"],
+        "additionalProperties": false,
+    })
+}
+
+impl ClosedLoopTools<'_> {
+    /// Whether the caller may read the insight `insight_id` of their project: as they read it,
+    /// and only if they may read the AI runs that triaged and fixed it
+    /// (`AIRunOutputReadFilter.applyToRunKey` on `triageAiRunId` and `fixAiRunId`).
+    async fn sees_insight(
+        &self,
+        caller: &ToolCaller,
+        insight_id: Uuid,
+    ) -> Result<bool, McpToolFailure> {
+        let reader = AiRunReader::of(&caller.props);
+        let narrowing: Vec<ScopePredicate> = match reader.reads_every_run {
+            true => Vec::new(),
+            false => INSIGHT_RUN_KEYS
+                .iter()
+                .map(|column| {
+                    ScopePredicate::AiRun(AiRunCondition::NamesReadableRun {
+                        column: (*column).to_owned(),
+                        reader: reader.clone(),
+                    })
+                })
+                .collect(),
+        };
+        let table = find_table("AIInsight")
+            .ok_or_else(|| redacted_refusal(500, "Closed-loop tool execution failed."))?;
+        let query = Map::from_iter([
+            ("_id".to_owned(), json!(insight_id.to_string())),
+            ("projectId".to_owned(), json!(caller.project_id)),
+        ]);
+        let mut find = FindBy::new(query, caller.props.clone());
+        find.select = Some(
+            ["_id", "projectId", "title", "status"]
+                .into_iter()
+                .map(|column| (column.to_owned(), json!(true)))
+                .collect(),
+        );
+        find.limit = 1;
+        find.narrowed_by = narrowing;
+        let found = self
+            .service
+            .find_with(table, find)
+            .await
+            .map_err(|error| redacted_refusal(status_of(&error), &error.to_string()))?;
+        Ok(found.rows.first().is_some_and(|row| {
+            row.get("projectId")
+                .and_then(ou_db_pg::relation_id::read)
+                .is_none_or(|project| project.eq_ignore_ascii_case(&caller.project_id))
+        }))
+    }
+
+    /// `start_code_task` (`handleStartCodeTask`): a task in a repository the caller may read and
+    /// ask AI to work in, while AI can work there - with the incident and alert it names as its
+    /// context, read as the caller reads them, on behalf of an insight they may read.
+    async fn start_code_task(
+        &self,
+        ctx: &ToolExecutionContext,
+        arguments: &Map<String, Value>,
+    ) -> Result<Value, McpToolFailure> {
+        assert_allowed_arguments(
+            START_CODE_TASK_TOOL_NAME,
+            &START_CODE_TASK_ARGUMENTS,
+            arguments,
+        )?;
+        let (Some(auth), Some(code)) = (self.auth, self.code_tasks) else {
+            return Err(McpToolFailure::from(not_run_message(
+                START_CODE_TASK_TOOL_NAME,
+            )));
+        };
+        let caller = resolve_caller(auth, ctx, FAMILY).await?;
+        // `ServerProducts.assertProductIsOn(ProductKey.Code)`.
+        if let Some(products) = self.products {
+            if let Some(off) = products.first_off(&[ProductKey::Code]).await {
+                return Err(refusal(403, product_off_message(off)));
+            }
+        }
+        let read_failed = |error: DbError| redacted_refusal(status_of(&error), &error.to_string());
+        let repository_id = read_required_uuid(arguments, "repositoryId")?;
+        let message = read_task_message(arguments.get("message")).map_err(read_failed)?;
+        let picked_branch = read_task_branch(arguments.get("baseBranch")).map_err(read_failed)?;
+        let incident_id = read_optional_uuid(arguments, "incidentId")?;
+        let alert_id = read_optional_uuid(arguments, "alertId")?;
+        let insight_id = read_optional_uuid(arguments, "aiInsightId")?;
+        let project = Uuid::parse_str(&caller.project_id)
+            .map_err(|_| redacted_refusal(500, "Closed-loop tool execution failed."))?;
+
+        // The repository as the caller reads it, held to what asking in Code is held to, and
+        // the incident and alert read into the task's context as the caller reads them.
+        let records: Vec<(&'static str, Uuid)> = incident_id
+            .map(|id| ("Incident", id))
+            .into_iter()
+            .chain(alert_id.map(|id| ("Alert", id)))
+            .collect();
+        let prepared = code
+            .prepare_agent_task(&caller.props, project, repository_id, &records)
+            .await
+            .map_err(read_failed)?;
+        // The insight, only when the caller may read it and the runs behind it.
+        if let Some(id) = insight_id {
+            if !self.sees_insight(&caller, id).await? {
+                return Err(refusal(404, INSIGHT_NOT_FOUND));
+            }
+        }
+        let repository = prepared.repository_id().to_string();
+        let repository_name = prepared.repository_name().map(str::to_owned);
+        let started = code
+            .start_prepared_task(
+                &caller.props,
+                project,
+                prepared,
+                &message,
+                picked_branch,
+                insight_id,
+            )
+            .await
+            .map_err(read_failed)?;
+
+        let task_id = started.task_id.to_string();
+        let title = redact_text(Some(&started.title), None);
+        let mut answer = Map::new();
+        answer.insert("success".to_owned(), json!(true));
+        answer.insert("tool".to_owned(), json!(START_CODE_TASK_TOOL_NAME));
+        answer.insert("taskId".to_owned(), json!(task_id));
+        answer.insert("repositoryId".to_owned(), json!(repository));
+        answer.insert(
+            "repositoryName".to_owned(),
+            repository_name
+                .filter(|name| !name.is_empty())
+                .map_or(Value::Null, |name| json!(name)),
+        );
+        answer.insert("status".to_owned(), json!(started.status));
+        answer.insert(
+            "title".to_owned(),
+            match title.text.is_empty() {
+                true => Value::Null,
+                false => json!(title.text),
+            },
+        );
+        if let Some(branch) = &started.base_branch {
+            answer.insert("baseBranch".to_owned(), json!(branch));
+        }
+        if let Some(id) = insight_id {
+            answer.insert("aiInsightId".to_owned(), json!(id.to_string()));
+        }
+        answer.insert("redactionCount".to_owned(), json!(title.count));
+        let label = match title.text.is_empty() {
+            true => task_id.clone(),
+            false => title.text.clone(),
+        };
+        let mut citation = Map::from_iter([(
+            "label".to_owned(),
+            json!(format!("Code Task started: {label}")),
+        )]);
+        let sub_path = format!("code/task/{}", encode_uri_component(&task_id));
+        if let Some(url) = dashboard_url(self.dashboard_base_url, &caller.project_id, &sub_path) {
+            citation.insert("url".to_owned(), json!(url));
+        }
+        answer.insert("citation".to_owned(), Value::Object(citation));
+        Ok(Value::Object(answer))
     }
 }
 
@@ -1765,7 +2280,7 @@ mod tests {
 
     #[test]
     fn each_schema_names_the_arguments_its_tool_takes() {
-        let tools: [(&str, Value, &[&str]); 4] = [
+        let tools: [(&str, Value, &[&str]); 6] = [
             (
                 RECORD_DEPLOYMENT_TOOL_NAME,
                 record_deployment_input_schema(),
@@ -1777,6 +2292,11 @@ mod tests {
                 &LIST_AI_INSIGHTS_ARGUMENTS,
             ),
             (
+                LIST_CODE_TASKS_TOOL_NAME,
+                list_code_tasks_input_schema(),
+                &LIST_CODE_TASKS_ARGUMENTS,
+            ),
+            (
                 LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME,
                 list_suggestions_input_schema(),
                 &LIST_SUGGESTIONS_ARGUMENTS,
@@ -1785,6 +2305,11 @@ mod tests {
                 CONFIRM_OR_DISMISS_INSIGHT_TOOL_NAME,
                 confirm_or_dismiss_insight_input_schema(),
                 &CONFIRM_OR_DISMISS_INSIGHT_ARGUMENTS,
+            ),
+            (
+                START_CODE_TASK_TOOL_NAME,
+                start_code_task_input_schema(),
+                &START_CODE_TASK_ARGUMENTS,
             ),
         ];
         for (tool, schema, arguments) in tools {
@@ -1803,7 +2328,7 @@ mod tests {
             .into_iter()
             .map(|tool| tool.name)
             .collect();
-        assert_eq!(listed.len(), 4);
+        assert_eq!(listed.len(), 6);
         assert!(listed.iter().all(|name| is_closed_loop_tool(name)));
     }
 

@@ -160,7 +160,7 @@ pub fn escape_reg_exp(text: &str) -> String {
 
 /// `toLegacyTextValue`: the pattern a text condition is matched by, and whether its answer is
 /// turned round; `None` for a pattern that is neither a regular expression nor a wildcard.
-fn text_pattern(op: &str, value: &Value) -> Option<(String, bool)> {
+pub fn text_pattern(op: &str, value: &Value) -> Option<(String, bool)> {
     let text = js::to_string(value);
     let literal = escape_reg_exp(&text);
     Some(match op {

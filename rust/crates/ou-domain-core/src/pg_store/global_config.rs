@@ -30,7 +30,9 @@ use crate::state::{
 use crate::DomainError;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_auth::server_sending::{can_send_email_publicly, email_setup_problem, ServerEmailConfig};
+use ou_auth::server_sending::{
+    can_send_email_publicly, email_config_from_env, email_setup_problem, ServerEmailConfig,
+};
 use ou_config::EnvSource;
 use ou_db_pg::server_products::{parse_server_products_settings, ProductKey};
 use ou_db_pg::AccessChange;
@@ -69,6 +71,143 @@ impl KeptEverywhere {
 
 fn non_empty_str(val: Option<&str>) -> Option<&str> {
     val.map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// What takes the server's email (`getEmailSentThrough`): the mail server's
+/// host, or the provider's name, with its region for Amazon SES; none while
+/// nothing is set up. Never a key, a username or a password. The settings
+/// are the ones the `GLOBAL_EMAIL_` variables set, once they are: none while
+/// something is wrong with them.
+pub(crate) fn email_sent_through(
+    row: Option<&ServerEmailConfig>,
+    env: &EnvSource,
+) -> Option<String> {
+    let config = match email_config_from_env(env) {
+        Some(Ok(config)) => config,
+        Some(Err(_)) => return None,
+        None => row?.clone(),
+    };
+    let server_type = non_empty_str(config.email_server_type.as_deref()).unwrap_or("Custom SMTP");
+    match server_type {
+        "Sendgrid" => return Some("SendGrid".to_string()),
+        "Amazon SES" => {
+            return Some(match non_empty_str(config.amazon_ses_region.as_deref()) {
+                Some(region) => format!("Amazon SES ({})", region.to_lowercase()),
+                None => "Amazon SES".to_string(),
+            })
+        }
+        "Mailgun" | "Postmark" | "Resend" => return Some(server_type.to_string()),
+        _ => {}
+    }
+    if non_empty_str(config.smtp_transport_type.as_deref())
+        .is_some_and(|transport| transport.eq_ignore_ascii_case("Microsoft Graph"))
+    {
+        return Some("Microsoft Graph".to_string());
+    }
+    non_empty_str(config.smtp_host.as_deref()).map(str::to_string)
+}
+
+/// A provider of SMS and calls by its stored name (`CallAndSmsProviderType`):
+/// its label, and whether it sends SMS and makes calls
+/// (`CALL_AND_SMS_PROVIDER_CATALOG`).
+fn call_and_sms_provider(name: &str) -> Option<(&'static str, bool, bool)> {
+    Some(match name {
+        "Twilio" => ("Twilio", true, true),
+        "Gateway" => ("Custom Webhook Gateway", true, true),
+        "HTTP Template" => ("HTTP Template (SMSEagle / Teltonika / Custom)", true, true),
+        "SMPP" => ("SMPP", true, false),
+        "SNPP" => ("SNPP (Pager)", true, false),
+        "AWS End User Messaging" => ("AWS End User Messaging", true, true),
+        "Amazon SNS" => ("Amazon SNS", true, false),
+        "Telnyx" => ("Telnyx", true, true),
+        "Vonage" => ("Vonage", true, true),
+        "Plivo" => ("Plivo", true, true),
+        "Azure Communication Services" => ("Azure Communication Services", true, true),
+        "Sinch" => ("Sinch", true, true),
+        "SIP Voice Gateway" => ("SIP Voice Gateway", false, true),
+        _ => return None,
+    })
+}
+
+/// A gateway's host name, as a message names what took it.
+fn gateway_host(url: &str) -> String {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_string))
+        .filter(|host| !host.is_empty())
+        .unwrap_or_else(|| "your SMS and call gateway".to_string())
+}
+
+/// The server's SMS and call settings that say what takes them.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CallAndSmsSentThroughSettings {
+    pub call_and_sms_provider: Option<String>,
+    pub gateway_url: Option<String>,
+    pub sms_provider: Option<String>,
+    pub call_provider: Option<String>,
+    pub sms_provider_config: Option<Value>,
+    pub call_provider_config: Option<Value>,
+}
+
+/// What takes the server's SMS (`is_call` false) or its calls
+/// (`getCallAndSmsSentThrough`): the gateway's host, the provider's name, or
+/// Twilio. Never the gateway's secret or a path that might carry one.
+pub(crate) fn call_and_sms_sent_through(
+    settings: &CallAndSmsSentThroughSettings,
+    is_call: bool,
+) -> String {
+    let (explicit, own_config, other_provider, other_config) = if is_call {
+        (
+            &settings.call_provider,
+            &settings.call_provider_config,
+            &settings.sms_provider,
+            &settings.sms_provider_config,
+        )
+    } else {
+        (
+            &settings.sms_provider,
+            &settings.sms_provider_config,
+            &settings.call_provider,
+            &settings.call_provider_config,
+        )
+    };
+    let legacy_gateway =
+        non_empty_str(settings.call_and_sms_provider.as_deref()) == Some("Gateway");
+    // The provider of the kind, else what every installation had (`resolveGlobalProvider`).
+    let provider = non_empty_str(explicit.as_deref())
+        .filter(|name| {
+            call_and_sms_provider(name)
+                .is_some_and(|(_, sms, call)| if is_call { call } else { sms })
+        })
+        .unwrap_or(if legacy_gateway { "Gateway" } else { "Twilio" });
+    let config_url = |config: &Option<Value>| {
+        config
+            .as_ref()
+            .and_then(|config| config.get("url"))
+            .and_then(Value::as_str)
+            .and_then(|url| non_empty_str(Some(url)))
+            .map(str::to_string)
+    };
+    if provider == "Gateway" {
+        let url = config_url(own_config)
+            .or_else(|| {
+                (non_empty_str(other_provider.as_deref()) == Some("Gateway"))
+                    .then(|| config_url(other_config))
+                    .flatten()
+            })
+            .or_else(|| non_empty_str(settings.gateway_url.as_deref()).map(str::to_string));
+        if let Some(url) = url {
+            return gateway_host(&url);
+        }
+    }
+    if provider != "Twilio" {
+        return call_and_sms_provider(provider)
+            .map_or_else(|| provider.to_string(), |(label, _, _)| label.to_string());
+    }
+    match non_empty_str(settings.gateway_url.as_deref()).filter(|_| legacy_gateway) {
+        Some(url) => gateway_host(url),
+        None => "Twilio".to_string(),
+    }
 }
 
 /// Evaluates whether the server's SMS and Call settings (DB + `GLOBAL_TWILIO_*` env)
@@ -546,6 +685,7 @@ impl GlobalConfigStore for PgCoreStore {
             let env = EnvSource::from_process_env().unwrap_or_default();
             config.email_set_up_problem = email_setup_problem(None, &env);
             config.email_configured = can_send_email_publicly(None, &env);
+            config.email_sent_through = email_sent_through(None, &env);
             config.sms_set_up_problem = Some("Nothing is set up for SMS.".to_string());
             config.call_set_up_problem = Some("Nothing is set up for phone calls.".to_string());
             config.twilio_configured = false;
@@ -610,6 +750,17 @@ impl GlobalConfigStore for PgCoreStore {
             };
             config.email_set_up_problem = email_setup_problem(Some(&email_cfg), &env);
             config.email_configured = can_send_email_publicly(Some(&email_cfg), &env);
+            config.email_sent_through = email_sent_through(Some(&email_cfg), &env);
+            let sent_through = CallAndSmsSentThroughSettings {
+                call_and_sms_provider: row.try_get("callAndSmsProvider")?,
+                gateway_url: row.try_get("callAndSmsGatewayUrl")?,
+                sms_provider: row.try_get("smsProvider")?,
+                call_provider: row.try_get("callProvider")?,
+                sms_provider_config: row.try_get("smsProviderConfig")?,
+                call_provider_config: row.try_get("callProviderConfig")?,
+            };
+            config.sms_sent_through = Some(call_and_sms_sent_through(&sent_through, false));
+            config.call_sent_through = Some(call_and_sms_sent_through(&sent_through, true));
 
             let (sms_problem, call_problem, twilio_ok) =
                 evaluate_call_and_sms_setup(&row, health.as_ref(), &env)?;
@@ -836,5 +987,140 @@ impl GlobalConfigStore for PgCoreStore {
             });
         }
         Ok((entries, has_more))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn what_takes_the_servers_email_is_its_host_or_its_providers_name() {
+        let env = EnvSource::new();
+        let row = |change: fn(&mut ServerEmailConfig)| {
+            let mut row = ServerEmailConfig::default();
+            change(&mut row);
+            row
+        };
+        assert_eq!(email_sent_through(None, &env), None);
+        assert_eq!(email_sent_through(Some(&row(|_| {})), &env), None);
+        assert_eq!(
+            email_sent_through(
+                Some(&row(
+                    |row| row.smtp_host = Some(" smtp.example.com ".to_string())
+                )),
+                &env
+            )
+            .as_deref(),
+            Some("smtp.example.com")
+        );
+        assert_eq!(
+            email_sent_through(
+                Some(&row(|row| {
+                    row.email_server_type = Some("Amazon SES".to_string());
+                    row.amazon_ses_region = Some("EU-WEST-1".to_string());
+                })),
+                &env
+            )
+            .as_deref(),
+            Some("Amazon SES (eu-west-1)")
+        );
+        for (server_type, name) in [
+            ("Sendgrid", "SendGrid"),
+            ("Mailgun", "Mailgun"),
+            ("Postmark", "Postmark"),
+            ("Resend", "Resend"),
+        ] {
+            assert_eq!(
+                email_sent_through(
+                    Some(&ServerEmailConfig {
+                        email_server_type: Some(server_type.to_string()),
+                        ..ServerEmailConfig::default()
+                    }),
+                    &env
+                )
+                .as_deref(),
+                Some(name)
+            );
+        }
+        assert_eq!(
+            email_sent_through(
+                Some(&row(|row| {
+                    row.smtp_transport_type = Some("Microsoft Graph".to_string());
+                    row.smtp_host = Some("ignored.example.com".to_string());
+                })),
+                &env
+            )
+            .as_deref(),
+            Some("Microsoft Graph")
+        );
+        // The GLOBAL_EMAIL_ settings say, once they are set.
+        let from_env = EnvSource::from_pairs([
+            ("GLOBAL_EMAIL_SERVER_TYPE", "SMTP"),
+            ("GLOBAL_EMAIL_SMTP_HOST", "mail.internal"),
+        ]);
+        assert_eq!(
+            email_sent_through(
+                Some(&row(
+                    |row| row.smtp_host = Some("smtp.example.com".to_string())
+                )),
+                &from_env
+            )
+            .as_deref(),
+            Some("mail.internal")
+        );
+    }
+
+    #[test]
+    fn what_takes_the_servers_sms_and_calls_is_its_gateway_its_provider_or_twilio() {
+        let of =
+            |provider: Option<&str>, sms: Option<&str>, call: Option<&str>, url: Option<&str>| {
+                CallAndSmsSentThroughSettings {
+                    call_and_sms_provider: provider.map(str::to_string),
+                    gateway_url: url.map(str::to_string),
+                    sms_provider: sms.map(str::to_string),
+                    call_provider: call.map(str::to_string),
+                    sms_provider_config: None,
+                    call_provider_config: None,
+                }
+            };
+        let nothing = of(None, None, None, None);
+        assert_eq!(call_and_sms_sent_through(&nothing, false), "Twilio");
+        assert_eq!(call_and_sms_sent_through(&nothing, true), "Twilio");
+        // The server's own gateway, by its host, never its path or secret.
+        let gateway = of(
+            Some("Gateway"),
+            None,
+            None,
+            Some("https://sms.internal:8443/send?token=abc"),
+        );
+        assert_eq!(call_and_sms_sent_through(&gateway, false), "sms.internal");
+        assert_eq!(
+            call_and_sms_sent_through(&of(Some("Gateway"), None, None, Some("not a url")), true),
+            "your SMS and call gateway"
+        );
+        // A provider of the kind; one that cannot make calls falls back for calls.
+        let sns = of(None, Some("Amazon SNS"), Some("Amazon SNS"), None);
+        assert_eq!(call_and_sms_sent_through(&sns, false), "Amazon SNS");
+        assert_eq!(call_and_sms_sent_through(&sns, true), "Twilio");
+        // A channel's own gateway URL, else the other channel's when it is a gateway too.
+        let channel = CallAndSmsSentThroughSettings {
+            sms_provider_config: Some(json!({ "url": "https://sms-gw.example.com/hook" })),
+            ..of(None, Some("Gateway"), Some("Gateway"), None)
+        };
+        assert_eq!(
+            call_and_sms_sent_through(&channel, false),
+            "sms-gw.example.com"
+        );
+        assert_eq!(
+            call_and_sms_sent_through(&channel, true),
+            "sms-gw.example.com"
+        );
+        // A gateway with no URL is named by its label.
+        assert_eq!(
+            call_and_sms_sent_through(&of(None, Some("Gateway"), None, None), false),
+            "Custom Webhook Gateway"
+        );
     }
 }

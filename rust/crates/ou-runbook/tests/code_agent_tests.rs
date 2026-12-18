@@ -16,7 +16,7 @@ use axum::{
     Json, Router,
 };
 use ou_runbook::{
-    code_fix_command_environment, compact_messages, fingerprint_text, is_same_server_redirect,
+    code_fix_command_environment, fingerprint_text, is_same_server_redirect,
     run_build_verification, without_runner_own_environment, AgentLoopDetector, AgentLoopToolCall,
     AgentLoopVerdict, CodeAgentError, CodeAgentServer, CodeAgentWorkspaceGuard,
     CodeFixBackendClient, CodeFixTaskContext, CodeFixTaskType, FixReproductionStatus,
@@ -761,49 +761,6 @@ fn loop_detector_compaction_and_reproduction_weakening_guard() {
     ); // no progress 4
     assert_eq!(det2.record_round(&[ok_call]), AgentLoopVerdict::Stop); // no progress 5 -> Stop
 
-    // Context compaction shrinks older large tool messages while keeping system/user/tail intact
-    let mut msgs = vec![
-        LlmMessage {
-            role: "system".to_string(),
-            content: "sys".to_string(),
-            tool_calls: vec![],
-            tool_call_id: None,
-        },
-        LlmMessage {
-            role: "user".to_string(),
-            content: "task".to_string(),
-            tool_calls: vec![],
-            tool_call_id: None,
-        },
-        LlmMessage {
-            role: "tool".to_string(),
-            content: "A".repeat(2_000),
-            tool_calls: vec![],
-            tool_call_id: Some("1".to_string()),
-        },
-        LlmMessage {
-            role: "assistant".to_string(),
-            content: "step".to_string(),
-            tool_calls: vec![],
-            tool_call_id: None,
-        },
-        LlmMessage {
-            role: "tool".to_string(),
-            content: "recent".to_string(),
-            tool_calls: vec![],
-            tool_call_id: Some("2".to_string()),
-        },
-        LlmMessage {
-            role: "assistant".to_string(),
-            content: "done".to_string(),
-            tool_calls: vec![],
-            tool_call_id: None,
-        },
-    ];
-    assert!(compact_messages(&mut msgs, 500));
-    assert!(msgs[2].content.contains("[compacted tool output"));
-    assert_eq!(msgs[4].content, "recent");
-
     // Red-to-Green ReproductionVerification + TestWeakeningGuard
     let mut repro = ReproductionStateMachine::new(true, None);
     assert_eq!(repro.phase(), ReproductionPhaseState::Initial);
@@ -903,6 +860,7 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
             // Turn 1: Run reproduction test -> fails (Red confirmed!) + call server telemetry tool
             LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "Reproducing bug first.".to_string(),
                 tool_calls: vec![
                     LlmToolCall {
@@ -920,6 +878,7 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
             // Turn 2: Edit source file to fix bug
             LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "Applying fix.".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "c3".to_string(),
@@ -934,6 +893,7 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
             // Turn 3: Re-run reproduction test -> passes (Green confirmed!)
             LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "Verifying fix.".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "c4".to_string(),
@@ -944,6 +904,7 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
             // Turn 4: Conclude
             LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "Fixed value.txt so check.test.sh passes.".to_string(),
                 tool_calls: Vec::new(),
             },
@@ -1014,6 +975,7 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
         replies: Mutex::new(VecDeque::from([
             LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "try 1".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "l1".to_string(),
@@ -1023,6 +985,7 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
             },
             LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "try 2".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "l2".to_string(),
@@ -1032,6 +995,7 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
             },
             LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "try 3".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "l3".to_string(),
@@ -1042,6 +1006,7 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
             // Stopped going round in a loop, the model is asked for a last answer, without tools.
             LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "missing.txt is not in the repository.".to_string(),
                 tool_calls: Vec::new(),
             },
@@ -1261,6 +1226,7 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
         replies: Mutex::new(VecDeque::from([
             LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "r1".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "1".to_string(),
@@ -1270,6 +1236,7 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
             },
             LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "r2".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "2".to_string(),
@@ -1279,6 +1246,7 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
             },
             LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "r3".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "3".to_string(),
@@ -1288,6 +1256,7 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
             },
             LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "r4-nudge".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "4".to_string(),
@@ -1297,6 +1266,7 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
             },
             LlmCompletionResponse {
                 limits: None,
+                context_window_tokens: None,
                 content: "asking".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "5".to_string(),
@@ -1327,6 +1297,7 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
     let skip_server = Arc::new(ScriptedCodeAgentServer {
         replies: Mutex::new(VecDeque::from([LlmCompletionResponse {
             limits: None,
+            context_window_tokens: None,
             content: "done".to_string(),
             tool_calls: Vec::new(),
         }])),

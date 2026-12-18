@@ -68,6 +68,7 @@ use crate::llm::{
     LLMMessage, LLMProviderConfig, LLMToolCall, LLMToolDefinition, LlmError, LlmType,
     SystemDnsLookup, INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
 };
+use crate::llm_context_window;
 use crate::notifications::{
     AiCreditsUsedUpOwnerNotice, AiNotificationSender, NoopAiNotificationSender,
 };
@@ -80,6 +81,7 @@ use crate::remediation::{
     approve_and_execute_suggestion_pg, compute_remediation_plan_fingerprint,
     is_valid_plan_fingerprint, post_remediation_feed, PLAN_CHANGED_MESSAGE,
 };
+use crate::run_attempts::classify_failure;
 use crate::run_limits::{AiRunLimitsSource, PgAiRunLimitsReader};
 use crate::run_transcript::{clamp_payload, is_truthy};
 use crate::service::{AiLogRequest, ProjectLlm};
@@ -101,7 +103,7 @@ use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderName};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
@@ -5737,10 +5739,47 @@ fn parse_runner_llm_tools(
     }
 }
 
+/// `/ai-agent-data/llm-completion`: one model call of a coding agent ([`code_fix_llm_answer`]).
+/// A call it does not answer is refused in its words, which also name the kind of failure they
+/// tell (`failureKind`, by the classifier the queue of AI runs uses): the Runner makes a failed
+/// call again, or cuts its conversation to fit, by it - as Node's Runner did reading the words
+/// with `AIRunRetryPolicy`, which a Runner here does not hold.
 async fn code_fix_llm_completion(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
+) -> Response {
+    match code_fix_llm_answer(state, headers, body).await {
+        Ok(answer) => answer.into_response(),
+        Err(refusal) => model_call_refusal(&refusal),
+    }
+}
+
+/// The answer to a model call the server refused, or that failed: the error's own envelope and
+/// status, with the kind of failure its words tell (`failureKind`).
+fn model_call_refusal(refusal: &AiError) -> Response {
+    let message = refusal.to_string();
+    let failure_kind = Map::from_iter([(
+        "failureKind".to_string(),
+        json!(classify_failure(&message).as_str()),
+    )]);
+    let envelope = ou_wire::build_error_response(
+        refusal.exception_code(),
+        &message,
+        ou_wire::ErrorField::Message,
+        Some(&failure_kind),
+        None,
+        None,
+    );
+    let status = axum::http::StatusCode::from_u16(envelope.status)
+        .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+    (status, Json(Value::Object(envelope.body))).into_response()
+}
+
+async fn code_fix_llm_answer(
+    state: Arc<AiState>,
+    headers: HeaderMap,
+    body: Map<String, Value>,
 ) -> Result<Json<Value>, AiError> {
     let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
     let run = if let Some(tid) = opt_str(&body, "taskId") {
@@ -5843,7 +5882,9 @@ async fn code_fix_llm_completion(
         } else {
             answer.tool_calls.unwrap_or_default()
         };
-        let mut reply = code_fix_completion_answer(answer.content, tool_calls);
+        let context_window_tokens = code_fix_context_window(&state, &answer.llm_log).await;
+        let mut reply =
+            code_fix_completion_answer(answer.content, tool_calls, context_window_tokens);
         if let Some(hold) = &hold {
             hold.tell(&mut reply, call_tokens, output_tokens);
         }
@@ -5902,7 +5943,16 @@ async fn code_fix_llm_completion(
     } else {
         resp.tool_calls.unwrap_or_default()
     };
-    let mut reply = code_fix_completion_answer(resp.content, tool_calls);
+    let context_window_tokens = llm_context_window::context_window_tokens(
+        Some(llm_context_window::llm_type_name(
+            state.default_provider.llm_type,
+        )),
+        resp.model_name
+            .as_deref()
+            .or(state.default_provider.model_name.as_deref()),
+        None,
+    );
+    let mut reply = code_fix_completion_answer(resp.content, tool_calls, context_window_tokens);
     if let Some(hold) = &hold {
         hold.tell(&mut reply, call_tokens, usage.completion_tokens);
     }
@@ -6055,7 +6105,43 @@ const CODE_FIX_MAX_TOKENS_PER_COMPLETION_CALL: u32 = 16_384;
 
 /// The answer of `/ai-agent-data/llm-completion`: Node's `stopReason` is `tool_use` when the
 /// model asked for tools and `stop` otherwise.
-fn code_fix_completion_answer(content: String, tool_calls: Vec<LLMToolCall>) -> Value {
+/// The window of the model a code-fix call went to (`CodeFixAgentCompletion.getContextWindowTokens`,
+/// `LLMContextWindow`): by the AI Log's provider type and model - an Ollama provider's by the
+/// `num_ctx` of its own Additional Parameters, read from it with any type the log lacks. None
+/// when OneUptime cannot tell: the worker keeps its default size.
+async fn code_fix_context_window(state: &AiState, log: &LlmLogRecord) -> Option<u64> {
+    let needs_provider = log
+        .llm_type
+        .as_deref()
+        .is_none_or(|llm_type| llm_type == "Ollama");
+    let provider = match (&state.llm_provider_store, log.llm_provider_id) {
+        (Some(store), Some(id)) if needs_provider => store.provider_by_id(id).await.ok().flatten(),
+        _ => None,
+    };
+    let llm_type = log.llm_type.as_deref().or_else(|| {
+        provider
+            .as_ref()
+            .and_then(|provider| provider.llm_type.as_deref())
+    });
+    let model_name = log.model_name.as_deref().or_else(|| {
+        provider
+            .as_ref()
+            .and_then(|provider| provider.model_name.as_deref())
+    });
+    llm_context_window::context_window_tokens(
+        llm_type,
+        model_name,
+        provider
+            .as_ref()
+            .and_then(|provider| provider.additional_params.as_ref()),
+    )
+}
+
+fn code_fix_completion_answer(
+    content: String,
+    tool_calls: Vec<LLMToolCall>,
+    context_window_tokens: Option<u64>,
+) -> Value {
     let tool_calls: Vec<Value> = tool_calls
         .into_iter()
         .map(|tc| {
@@ -6080,9 +6166,9 @@ fn code_fix_completion_answer(content: String, tool_calls: Vec<LLMToolCall>) -> 
             "content": content,
             "toolCalls": tool_calls,
         },
-        // How many tokens one request to the model may hold: this server cannot tell yet
-        // (Node's `LLMContextWindow`), so the worker keeps its default size.
-        "contextWindowTokens": null,
+        // How many tokens one request to the model may hold (`LLMContextWindow`): the worker
+        // sizes its conversation to it, and keeps its default size when it is null.
+        "contextWindowTokens": context_window_tokens,
     })
 }
 
