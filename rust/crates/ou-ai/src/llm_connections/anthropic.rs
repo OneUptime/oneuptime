@@ -16,7 +16,9 @@ use serde_json::{Map, Value};
 
 use super::error::LlmProviderError;
 use super::http::{read_array, ProviderClient};
-use super::usage::{allocate, day_from_iso_time, read_count, read_text, CostLine, TokenType, UsageRecord};
+use super::usage::{
+    allocate, day_from_iso_time, read_count, read_text, CostLine, TokenType, UsageRecord,
+};
 
 /// Anthropic's API (`ANTHROPIC_API_BASE_URL`).
 pub const ANTHROPIC_API_BASE_URL: &str = "https://api.anthropic.com/v1";

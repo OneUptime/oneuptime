@@ -77,9 +77,14 @@ pub fn token_type_of_cost_line(text: &str) -> Option<TokenType> {
     if lower.contains("uncached") || lower.contains("non-cached") {
         return Some(TokenType::Input);
     }
-    if ["cache_creation", "cache creation", "cache write", "cache_write"]
-        .iter()
-        .any(|words| lower.contains(words))
+    if [
+        "cache_creation",
+        "cache creation",
+        "cache write",
+        "cache_write",
+    ]
+    .iter()
+    .any(|words| lower.contains(words))
     {
         return Some(TokenType::CacheWrite);
     }
@@ -282,7 +287,10 @@ mod tests {
     #[test]
     fn a_cost_line_names_the_tokens_it_charges_for() {
         assert_eq!(token_type_of_cost_line("input"), Some(TokenType::Input));
-        assert_eq!(token_type_of_cost_line("Output Tokens"), Some(TokenType::Output));
+        assert_eq!(
+            token_type_of_cost_line("Output Tokens"),
+            Some(TokenType::Output)
+        );
         assert_eq!(
             token_type_of_cost_line("uncached_input_tokens"),
             Some(TokenType::Input)

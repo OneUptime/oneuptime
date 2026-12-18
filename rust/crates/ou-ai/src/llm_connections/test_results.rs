@@ -110,7 +110,12 @@ pub fn count_usage(records: &[UsageRecord], days: i64) -> TestCounts {
 
 /// A usage read that worked (`fromUsage`). With no usage at all it is a warning: the key works,
 /// but the account was idle or the key sees another organization than the one meant.
-pub fn from_usage(provider: &str, records: &[UsageRecord], days: i64, duration_ms: u64) -> TestResult {
+pub fn from_usage(
+    provider: &str,
+    records: &[UsageRecord],
+    days: i64,
+    duration_ms: u64,
+) -> TestResult {
     let counts = count_usage(records, days);
     let has_usage = counts.input_tokens + counts.output_tokens > 0.0
         || counts.requests > 0.0
@@ -226,7 +231,7 @@ mod tests {
                 "bad key",
                 &[],
             )),
-            &[key.clone()],
+            std::slice::from_ref(&key),
             5,
         );
         assert_eq!(failed.status, TestStatus::Fail);
@@ -234,7 +239,7 @@ mod tests {
         let settings = from_error(
             "openai",
             &TestFailure::Settings(format!("{key} is not an admin key")),
-            &[key.clone()],
+            std::slice::from_ref(&key),
             0,
         );
         assert_eq!(settings.failure_kind, Some(FailureKind::Settings));

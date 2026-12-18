@@ -215,7 +215,8 @@ pub async fn test_connection(
     let started = Instant::now();
     let end = add_days(start_of_utc_day(now), 1);
     let start = add_days(end, -LLM_CONNECTION_TEST_DAYS);
-    let elapsed = |started: Instant| u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let elapsed =
+        |started: Instant| u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let provider = settings.provider.as_str();
     if let Err(message) = validate_connector_settings(settings) {
         return from_error(
@@ -236,7 +237,12 @@ pub async fn test_connection(
         }
     };
     match read {
-        Ok(records) => from_usage(provider, &records, LLM_CONNECTION_TEST_DAYS, elapsed(started)),
+        Ok(records) => from_usage(
+            provider,
+            &records,
+            LLM_CONNECTION_TEST_DAYS,
+            elapsed(started),
+        ),
         Err(error) => from_error(
             provider,
             &TestFailure::Provider(error),

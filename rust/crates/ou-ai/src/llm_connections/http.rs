@@ -81,7 +81,8 @@ pub async fn get_json(
         request = request.header(name, value.clone());
     }
     // A transport that never settles cannot pin a read: a deadline of its own.
-    let answer = tokio::time::timeout(timeout + Duration::from_secs(1), transport.send(request)).await;
+    let answer =
+        tokio::time::timeout(timeout + Duration::from_secs(1), transport.send(request)).await;
     let response = match answer {
         Err(_) => {
             return Err(LlmProviderError::new(
@@ -153,6 +154,18 @@ pub struct ProviderClient<'a> {
     pub secret_values: Vec<String>,
     /// The requests made so far.
     pub requests: usize,
+}
+
+/// A client holds its key in its headers: only where it reads and how much it read is printed.
+impl std::fmt::Debug for ProviderClient<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderClient")
+            .field("base_url", &self.base_url)
+            .field("provider_title", &self.provider_title)
+            .field("timeout", &self.timeout)
+            .field("requests", &self.requests)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ProviderClient<'_> {

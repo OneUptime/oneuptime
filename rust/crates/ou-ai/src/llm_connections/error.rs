@@ -197,11 +197,13 @@ mod tests {
             "costs request",
             401,
             &format!("Incorrect API key provided: {secret}; also sk-ant-api03-abcdefghijklmnopqrstuvwxyz"),
-            &[secret.clone()],
+            std::slice::from_ref(&secret),
         );
         assert!(!error.message.contains(&secret), "{}", error.message);
         assert!(!error.message.contains("abcdefghijklmnopqrstuvwxyz"));
-        assert!(error.message.starts_with("OpenAI costs request failed with HTTP 401: "));
+        assert!(error
+            .message
+            .starts_with("OpenAI costs request failed with HTTP 401: "));
         assert_eq!(error.kind, FailureKind::Authentication);
         // The guidance's prefixes stay readable.
         assert_eq!(

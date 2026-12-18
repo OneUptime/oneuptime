@@ -171,7 +171,8 @@ pub fn read_cost_lines(buckets: &[Map<String, Value>]) -> Vec<CostLine> {
                 continue;
             };
             let amount = result.get("amount").and_then(Value::as_object);
-            let currency = read_text(amount.and_then(|amount| amount.get("currency"))).to_lowercase();
+            let currency =
+                read_text(amount.and_then(|amount| amount.get("currency"))).to_lowercase();
             let value = match amount.and_then(|amount| amount.get("value")) {
                 Some(Value::Number(number)) => number.as_f64().unwrap_or(f64::NAN),
                 Some(Value::String(text)) => text.trim().parse::<f64>().unwrap_or(f64::NAN),
@@ -223,7 +224,10 @@ pub async fn read_test_window(
 ) -> Result<Vec<UsageRecord>, LlmProviderError> {
     let completions = list_completions_buckets(client, start, end).await?;
     let costs = list_cost_buckets(client, start, end).await?;
-    Ok(allocate(&read_usage(&completions), &read_cost_lines(&costs)))
+    Ok(allocate(
+        &read_usage(&completions),
+        &read_cost_lines(&costs),
+    ))
 }
 
 #[cfg(test)]

@@ -8,9 +8,12 @@
 //!   (`DeployRegressionResponder`); this server cannot, so it refuses and changes nothing.
 //! - `POST /llm-observability-connection/test` (`LlmObservabilityConnectionAPI`): a test of an
 //!   OpenAI or Anthropic organization's admin key reads its last days of usage and cost
-//!   ([`crate::llm_connections`]); a test of another provider is refused with what is missing.
+//!   ([`crate::llm_connections`]); a test of another provider is refused, naming it.
 //! - `POST /llm-observability-connection/{id}/read-now`: no read of an AI connection runs on this
 //!   server yet, so a read is refused, after the caller is checked as Node checks them.
+//!
+//! Both refuse while LLM Observability is switched off on the server
+//! (`ServerProductRoutes.refuseWhileOff(ProductKey.Llm)`).
 //!
 //! [`find_accessible_insight`] is the access check every insight action shares
 //! (`AIInsightAPI.findAccessibleInsight`).
@@ -23,6 +26,7 @@ use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::Json;
 use chrono::{DateTime, Duration, Utc};
+use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{InteractionProps, UserType};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -105,16 +109,18 @@ pub fn llm_connection_provider_title(provider: &str) -> Option<&'static str> {
     })
 }
 
-/// What `/llm-observability-connection/test` answers on this server, naming the provider when
-/// the request does.
-pub fn llm_connection_test_not_available_message(provider: Option<&str>) -> String {
-    match provider.and_then(llm_connection_provider_title) {
-        Some(title) => format!(
-            "Testing {title} connections is not served by this OneUptime server yet. These settings were not checked."
-        ),
-        None => "Testing AI connections is not served by this OneUptime server yet. These settings were not checked."
-            .to_string(),
-    }
+/// The title of the provider `provider` names as stored, exactly (`isLlmConnectionProvider`).
+fn stored_provider_title(provider: &str) -> Option<&'static str> {
+    llm_connection_provider_title(provider)
+        .filter(|_| provider == provider.trim().to_ascii_lowercase())
+}
+
+/// What `/llm-observability-connection/test` answers for a provider whose test this server does
+/// not run yet.
+pub fn llm_connection_test_not_available_message(title: &str) -> String {
+    format!(
+        "Testing {title} connections is not served by this OneUptime server yet. These settings were not checked."
+    )
 }
 
 // ============================================================================
@@ -715,12 +721,21 @@ fn authorize_llm_connection_operator(
     Ok(Some(project_id))
 }
 
+/// `ServerProductRoutes.refuseWhileOff(ProductKey.Llm)`: AI connections are neither tested nor
+/// read while LLM Observability is switched off on this server.
+async fn refuse_while_llm_observability_off(state: &AiState) -> Result<(), AiError> {
+    if let Some(products) = state.server_products() {
+        products.assert_product_is_on(ProductKey::Llm).await?;
+    }
+    Ok(())
+}
+
 /// The settings a test reads with, or why there are none.
 enum SettingsToTest {
     /// Checked as a save checks them.
     Tested(Settings),
-    /// A provider whose test this server does not run yet.
-    NotServed(String),
+    /// A provider whose test this server does not run yet: its title.
+    NotServed(&'static str),
 }
 
 /// What keeps a test from reading.
@@ -749,15 +764,20 @@ async fn read_settings_to_test(
     let parse = |value: Option<&Value>, label: &str| {
         ou_security_connectors::settings::parse_json_object(value, label)
     };
+    // A provider that is none of the catalog's is a setting the form can fix
+    // (`getDefinitionOrThrow`); one whose test is not ported is refused as a request.
+    let untested = |stored: &str| match stored_provider_title(stored) {
+        Some(title) => Ok(SettingsToTest::NotServed(title)),
+        None => Err(form(
+            provider_text(body.get("provider")),
+            LLM_CONNECTION_PROVIDER_REFUSED_MESSAGE.to_string(),
+        )),
+    };
     match body.get("connectionId") {
         None | Some(Value::Null) => {
             let provider = provider_text(body.get("provider"));
             let Some(tested) = TestedProvider::of(&provider) else {
-                return if llm_connection_provider_title(&provider).is_some() {
-                    Ok(SettingsToTest::NotServed(provider))
-                } else {
-                    Err(form(provider, LLM_CONNECTION_PROVIDER_REFUSED_MESSAGE.to_string()))
-                };
+                return untested(&provider);
             };
             let config = parse(body.get("config"), "Settings")
                 .map_err(|message| form(provider.clone(), message))?;
@@ -772,28 +792,34 @@ async fn read_settings_to_test(
             let connection_id = connection_id
                 .as_str()
                 .and_then(|id| Uuid::parse_str(id.trim()).ok())
-                .ok_or_else(|| form(provider.clone(), LLM_CONNECTION_INVALID_ID_MESSAGE.to_string()))?;
+                .ok_or_else(|| {
+                    form(
+                        provider.clone(),
+                        LLM_CONNECTION_INVALID_ID_MESSAGE.to_string(),
+                    )
+                })?;
             let stored = read_stored_connection(state, caller, project_id, connection_id)
                 .await
                 .map_err(SettingsRefused::Request)?;
             let Some(tested) = TestedProvider::of(&stored.provider) else {
-                return Ok(SettingsToTest::NotServed(stored.provider));
+                return untested(&stored.provider);
             };
+            // A refusal names the provider the request named, as Node's test answer does.
             let config = match body.get("config") {
                 Some(config) => parse(Some(config), "Settings")
-                    .map_err(|message| form(stored.provider.clone(), message))?,
+                    .map_err(|message| form(provider.clone(), message))?,
                 None => stored.config,
             };
             let provided = match body.get("secrets") {
                 Some(secrets) => parse(Some(secrets), "Credentials")
-                    .map_err(|message| form(stored.provider.clone(), message))?,
+                    .map_err(|message| form(provider.clone(), message))?,
                 None => Map::new(),
             };
             let secrets = merge_secrets(tested, &stored.secrets, &provided)
-                .map_err(|message| form(stored.provider.clone(), message))?;
+                .map_err(|message| form(provider.clone(), message))?;
             validate_settings(tested, config, secrets, true)
                 .map(SettingsToTest::Tested)
-                .map_err(|message| form(stored.provider, message))
+                .map_err(|message| form(provider, message))
         }
     }
 }
@@ -813,9 +839,10 @@ async fn read_stored_connection(
     project_id: Option<&str>,
     connection_id: Uuid,
 ) -> Result<StoredConnection, AiError> {
-    let service = state.pipeline_store.pg_service().ok_or_else(|| {
-        AiError::Internal("This server cannot read AI connections.".to_string())
-    })?;
+    let service = state
+        .pipeline_store
+        .pg_service()
+        .ok_or_else(|| AiError::Internal("This server cannot read AI connections.".to_string()))?;
     let table = ou_db_pg::metadata::find_table("LlmObservabilityConnection").ok_or_else(|| {
         AiError::Internal("No table is named LlmObservabilityConnection.".to_string())
     })?;
@@ -832,7 +859,16 @@ async fn read_stored_connection(
             .collect()
     };
     let accessible = service
-        .find_by(table, query.clone(), Some(&select(&["_id", "projectId"])), None, 0, 1, &reader, false)
+        .find_by(
+            table,
+            query.clone(),
+            Some(&select(&["_id", "projectId"])),
+            None,
+            0,
+            1,
+            &reader,
+            false,
+        )
         .await
         .map_err(AiError::from)?;
     if accessible.rows.is_empty() {
@@ -880,13 +916,14 @@ pub(crate) async fn llm_observability_connection_test(
 ) -> Result<Json<Value>, AiError> {
     let body = body.map(|Json(body)| body).unwrap_or_default();
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    refuse_while_llm_observability_off(&state).await?;
     let project_id = authorize_llm_connection_operator(caller.as_ref(), &body)?;
     let settings =
         match read_settings_to_test(&state, caller.as_ref(), project_id.as_deref(), &body).await {
             Ok(SettingsToTest::Tested(settings)) => settings,
-            Ok(SettingsToTest::NotServed(provider)) => {
+            Ok(SettingsToTest::NotServed(title)) => {
                 return Err(AiError::BadData(llm_connection_test_not_available_message(
-                    Some(&provider),
+                    title,
                 )))
             }
             Err(SettingsRefused::Form { provider, message }) => {
@@ -895,9 +932,9 @@ pub(crate) async fn llm_observability_connection_test(
             }
             Err(SettingsRefused::Request(error)) => return Err(error),
         };
-    let transport = state.llm_connector_transport().ok_or_else(|| {
-        AiError::Internal("This server cannot reach AI providers.".to_string())
-    })?;
+    let transport = state
+        .llm_connector_transport()
+        .ok_or_else(|| AiError::Internal("This server cannot reach AI providers.".to_string()))?;
     let result = test_connection(&settings, transport.as_ref(), Utc::now(), None).await;
     Ok(Json(serde_json::to_value(result).unwrap_or(Value::Null)))
 }
@@ -913,6 +950,7 @@ pub(crate) async fn llm_observability_connection_read_now(
 ) -> Result<Json<Value>, AiError> {
     let body = body.map(|Json(body)| body).unwrap_or_default();
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    refuse_while_llm_observability_off(&state).await?;
     authorize_llm_connection_operator(caller.as_ref(), &body)?;
     if Uuid::parse_str(connection_id.trim()).is_err() {
         return Err(AiError::BadData(
@@ -1029,17 +1067,19 @@ mod tests {
     fn connection_refusals_name_the_provider() {
         // The register of what is not ported (`ou_app::not_ported`) names the refusal as
         // written in the source, `{title}` and all.
-        let openai = llm_connection_test_not_available_message(Some("openai"));
-        assert!(
-            openai.starts_with("Testing OpenAI connections is not served"),
-            "{openai}"
+        let cursor = llm_connection_test_not_available_message("Cursor");
+        assert_eq!(
+            cursor,
+            "Testing Cursor connections is not served by this OneUptime server yet. These settings were not checked."
         );
-        assert!(
-            openai.ends_with(" These settings were not checked."),
-            "{openai}"
+        // A provider is the catalog's as stored, exactly (`isLlmConnectionProvider`).
+        assert_eq!(stored_provider_title("cursor"), Some("Cursor"));
+        assert_eq!(
+            stored_provider_title("microsoft-365-copilot"),
+            Some("Microsoft 365 Copilot")
         );
-        assert!(
-            llm_connection_test_not_available_message(None).starts_with("Testing AI connections")
-        );
+        assert_eq!(stored_provider_title("Cursor"), None);
+        assert_eq!(stored_provider_title(" cursor"), None);
+        assert_eq!(stored_provider_title("openai-compatible"), None);
     }
 }
