@@ -15,6 +15,9 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::ai_rules::{postmortem_plan, PostmortemPlan};
+use ou_ai::llm_provider_choice::{
+    LlmProviderFallbackReason, LlmProviderSource, RuleLlmProviderChoice,
+};
 use ou_ai::prompt_text::field;
 use ou_ai::service::{AiLogRequest, ProjectLlm};
 use ou_ai::LLMMessage;
@@ -216,6 +219,17 @@ impl PostmortemDrafter {
             tracing::debug!(incident_id = %incident.id, "AI: no postmortem is drafted: {blocker}");
             return Ok(false);
         }
+        // The LLM provider the draft is written with: the one the rule that matched picks, else
+        // what it falls back to (`LlmProviderChoice.decideIfPicked`). Every call of the draft is
+        // handed it.
+        let llm_provider = self
+            .llm
+            .decide_llm_provider(incident.project_id, plan.llm_provider_id)
+            .await;
+        let plan = PostmortemPlan {
+            llm_provider_id: llm_provider.llm_provider_id,
+            ..plan
+        };
         let template = self.template(incident, &plan).await.map_err(failed)?;
         let draft = self
             .drafts
@@ -241,7 +255,7 @@ impl PostmortemDrafter {
             .update_one_by_id(table, incident.id, data, None, &InteractionProps::root())
             .await
             .map_err(|error| error.to_string())?;
-        self.tell(incident, &plan, template.as_ref(), &draft)
+        self.tell(incident, &plan, &llm_provider, template.as_ref(), &draft)
             .await?;
         Ok(true)
     }
@@ -427,6 +441,7 @@ impl PostmortemDrafter {
         &self,
         incident: &Wanted,
         plan: &PostmortemPlan,
+        llm_provider: &RuleLlmProviderChoice,
         template: Option<&Template>,
         draft: &str,
     ) -> Result<(), String> {
@@ -462,17 +477,7 @@ impl PostmortemDrafter {
                 )
             })
             .unwrap_or_default();
-        let rule = plan
-            .rule_name
-            .as_deref()
-            .filter(|_| plan.llm_provider_id.is_some())
-            .map(|name| {
-                format!(
-                    " It was written with the LLM provider of postmortem rule **{}**.",
-                    escape_markdown_inline(name)
-                )
-            })
-            .unwrap_or_default();
+        let rule = written_with(llm_provider, plan.rule_name.as_deref().unwrap_or(""));
         let number = incident
             .number
             .map(|number| format!(" #{number}"))
@@ -498,6 +503,46 @@ impl PostmortemDrafter {
             .await
             .map_err(|error| error.to_string())
     }
+}
+
+/// What the draft's feed item says of its LLM provider, after what it was drafted from
+/// (`describeDraftProvider`): nothing when no rule picked one; the provider the rule picked; or
+/// the one used instead, and why.
+fn written_with(choice: &RuleLlmProviderChoice, rule_name: &str) -> String {
+    if choice.activity.is_none() {
+        return String::new();
+    }
+    let rule = if rule_name.is_empty() {
+        "the postmortem rule".to_string()
+    } else {
+        format!("postmortem rule **{}**", escape_markdown_inline(rule_name))
+    };
+    let decision = &choice.decision;
+    let provider = decision
+        .provider
+        .as_ref()
+        .map(|provider| escape_markdown_inline(&provider.name));
+    let why = match decision.fallback_reason {
+        None => {
+            return provider
+                .map(|name| format!(" It was written with **{name}**, the LLM provider of {rule}."))
+                .unwrap_or_default();
+        }
+        Some(LlmProviderFallbackReason::CreditsUsedUp) => "runs on AI credits, which are used up",
+        Some(LlmProviderFallbackReason::SpendLimitReached) => {
+            "is stopped by the project's daily AI spend limit"
+        }
+        Some(LlmProviderFallbackReason::Unavailable) => "is no longer available",
+    };
+    let Some(name) = provider else {
+        return format!(" The LLM provider of {rule} {why}.");
+    };
+    let used = if decision.source == Some(LlmProviderSource::Global) {
+        "the global LLM provider"
+    } else {
+        "the project's default LLM provider"
+    };
+    format!(" It was written with **{name}**, {used}, because the LLM provider of {rule} {why}.")
 }
 
 /// Which template the model's answer names (`PostmortemTemplatePick.readAnswer`): by its
