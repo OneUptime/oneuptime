@@ -38,6 +38,7 @@ use chrono::Utc;
 use ou_base_api::AuthResolver;
 use ou_cache::CacheBackend;
 use ou_db_pg::PgService;
+use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryDispatch};
 use ou_http_kit::SsrfPolicy;
 use ou_security::{
     ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, RateLimitStore,
@@ -1513,6 +1514,37 @@ async fn handle_email_events(
 /// (`{ to, message, projectId, isSensitive, customTwilioConfig, ... }`) as well as
 /// `body`/`status_callback_url` aliases, writes `SmsLog` when `data_store` is configured,
 /// and returns `{}` (or `400 BadDataException` if unconfigured or missing fields).
+/// What OneUptime Health > Delivery is told of one message an internal send route sends,
+/// as each of the Node release's services told it (`NotificationDeliveryMetrics.measureDispatch`
+/// in `SmsService`, `CallService`, `WhatsAppService`, `TelegramService`, `WebhookService` and
+/// `WorkspaceUserNotificationService`): its channel, whether it pages someone on call (the
+/// body names `userOnCallLogTimelineId`), its project, and whose account it goes out on.
+fn route_delivery(
+    channel: DeliveryChannel,
+    body: &Value,
+    config: DeliveryConfig,
+) -> DeliveryDispatch {
+    DeliveryDispatch::start(channel)
+        .on_call_page(
+            body_wire_str(
+                body,
+                &["userOnCallLogTimelineId", "user_on_call_log_timeline_id"],
+            )
+            .is_some(),
+        )
+        .for_project(body_wire_str(body, &["projectId", "project_id"]))
+        .on_settings(config)
+}
+
+/// Whose account a message goes out on: the project's own config's, or the server's.
+fn account_of(on_project_account: bool) -> DeliveryConfig {
+    if on_project_account {
+        DeliveryConfig::Project
+    } else {
+        DeliveryConfig::Server
+    }
+}
+
 async fn handle_sms_send(
     State(state): State<Arc<NotificationRouterState>>,
     headers: HeaderMap,
@@ -1566,6 +1598,8 @@ async fn handle_sms_send(
     }
 
     if let Some(mut alt) = alt_cfg {
+        // A config the body names, or the project's own: the project's account.
+        let mut delivery = route_delivery(DeliveryChannel::Sms, &body, DeliveryConfig::Project);
         let mut created_log_id: Option<String> = None;
         if let (Some(store), Some(_)) = (&state.data_store, &project_id) {
             let cb_token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
@@ -1622,6 +1656,7 @@ async fn handle_sms_send(
                 .await
             {
                 if alt.status_callback_url.is_none() {
+                    // It reports how the message ended on the project's account.
                     alt.status_callback_url = explicit_callback.clone().or_else(|| {
                         alt_callbacks::alt_provider_status_callback_url(
                             &state.twilio_public_base_url,
@@ -1630,6 +1665,7 @@ async fn handle_sms_send(
                             &cb_token,
                             false,
                         )
+                        .map(|url| crate::delivery_reports::with_provider_config(&url, true))
                     });
                 }
                 created_log_id = Some(log_id);
@@ -1644,6 +1680,7 @@ async fn handle_sms_send(
             .await
         {
             Ok(res) => {
+                delivery.end_as_sent(true);
                 if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref())
                 {
                     if let Some(ext_id) = res.external_id.as_deref() {
@@ -1656,6 +1693,8 @@ async fn handle_sms_send(
                 (StatusCode::OK, Json(json!({}))).into_response()
             }
             Err(e) => {
+                delivery.set_failure_reason(crate::voice_sms::telephony_failure_reason(&e));
+                delivery.end_as_sent(false);
                 if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref())
                 {
                     let err_msg = e.to_string();
@@ -1689,7 +1728,12 @@ async fn handle_sms_send(
         .as_ref()
         .or_else(|| state.twilio_client.as_deref())
         .or(global_twilio_client.as_ref());
+    // The project's own Twilio account when the body names one (`customTwilioConfig`).
+    let on_project_account = custom_client.is_some();
+    let mut delivery = route_delivery(DeliveryChannel::Sms, &body, account_of(on_project_account));
     let Some(twilio) = client_ref else {
+        // Nothing to send it with: failed, as `SmsService` threw with no Twilio account.
+        delivery.end_as_sent(false);
         return answers::exception_answer(
             ExceptionCode::BadDataException,
             "Twilio is not configured for this server or project.",
@@ -1756,9 +1800,13 @@ async fn handle_sms_send(
             .await
         {
             if effective_callback_url.is_none() {
-                effective_callback_url = Some(format!(
-                    "{}/notification/sms/status-callback/{log_id}/{cb_token}",
-                    state.twilio_public_base_url.trim_end_matches('/')
+                // Its status callback says whose account it went out on (`withProviderConfig`).
+                effective_callback_url = Some(crate::delivery_reports::with_provider_config(
+                    &format!(
+                        "{}/notification/sms/status-callback/{log_id}/{cb_token}",
+                        state.twilio_public_base_url.trim_end_matches('/')
+                    ),
+                    on_project_account,
                 ));
             }
             created_log_id = Some(log_id);
@@ -1770,6 +1818,7 @@ async fn handle_sms_send(
         .await
     {
         Ok(_sid) => {
+            delivery.end_as_sent(true);
             if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref()) {
                 let _ = store
                     .update_sms_log_status(log_id, "Sent", None, None)
@@ -1778,6 +1827,8 @@ async fn handle_sms_send(
             (StatusCode::OK, Json(json!({}))).into_response()
         }
         Err(e) => {
+            delivery.set_failure_reason(crate::voice_sms::telephony_failure_reason(&e));
+            delivery.end_as_sent(false);
             if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref()) {
                 let err_msg = e.to_string();
                 let _ = store
@@ -1974,6 +2025,8 @@ async fn handle_call_make(
         if alt.locale.is_none() {
             alt.locale = Some(language.clone());
         }
+        // A config the body names, or the project's own: the project's account.
+        let mut delivery = route_delivery(DeliveryChannel::Call, &body, DeliveryConfig::Project);
 
         let mut created_log_id: Option<String> = None;
         if let (Some(store), Some(_)) = (&state.data_store, &project_id) {
@@ -2036,6 +2089,7 @@ async fn handle_call_make(
                 .await
             {
                 if alt.status_callback_url.is_none() {
+                    // It reports how the call ended on the project's account.
                     alt.status_callback_url = explicit_callback.clone().or_else(|| {
                         alt_callbacks::alt_provider_status_callback_url(
                             &state.twilio_public_base_url,
@@ -2044,6 +2098,7 @@ async fn handle_call_make(
                             &cb_token,
                             true,
                         )
+                        .map(|url| crate::delivery_reports::with_provider_config(&url, true))
                     });
                 }
                 if alt.kind == TelephonyProviderKind::Plivo && alt.answer_url.is_none() {
@@ -2067,6 +2122,7 @@ async fn handle_call_make(
             .await
         {
             Ok(res) => {
+                delivery.end_as_sent(true);
                 if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref())
                 {
                     if let Some(ext_id) = res.external_id.as_deref() {
@@ -2084,6 +2140,8 @@ async fn handle_call_make(
                 (StatusCode::OK, Json(json!({}))).into_response()
             }
             Err(e) => {
+                delivery.set_failure_reason(crate::voice_sms::telephony_failure_reason(&e));
+                delivery.end_as_sent(false);
                 if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref())
                 {
                     let err_msg = e.to_string();
@@ -2117,7 +2175,12 @@ async fn handle_call_make(
         .as_ref()
         .or_else(|| state.twilio_client.as_deref())
         .or(global_twilio_client.as_ref());
+    // The project's own Twilio account when the body names one (`customTwilioConfig`).
+    let on_project_account = custom_client.is_some();
+    let mut delivery = route_delivery(DeliveryChannel::Call, &body, account_of(on_project_account));
     let Some(twilio) = client_ref else {
+        // Nothing to call with: failed, as `CallService` threw with no Twilio account.
+        delivery.end_as_sent(false);
         return answers::exception_answer(
             ExceptionCode::BadDataException,
             "Twilio is not configured for this server or project.",
@@ -2185,9 +2248,13 @@ async fn handle_call_make(
             .await
         {
             if effective_callback_url.is_none() {
-                effective_callback_url = Some(format!(
-                    "{}/notification/call/status-callback/{log_id}/{cb_token}",
-                    state.twilio_public_base_url.trim_end_matches('/')
+                // Its status callback says whose account it went out on (`withProviderConfig`).
+                effective_callback_url = Some(crate::delivery_reports::with_provider_config(
+                    &format!(
+                        "{}/notification/call/status-callback/{log_id}/{cb_token}",
+                        state.twilio_public_base_url.trim_end_matches('/')
+                    ),
+                    on_project_account,
                 ));
             }
             created_log_id = Some(log_id);
@@ -2206,6 +2273,7 @@ async fn handle_call_make(
         .await
     {
         Ok(_sid) => {
+            delivery.end_as_sent(true);
             if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref()) {
                 let _ = store
                     .update_call_log_status(log_id, "Success", None, None)
@@ -2214,6 +2282,8 @@ async fn handle_call_make(
             (StatusCode::OK, Json(json!({}))).into_response()
         }
         Err(e) => {
+            delivery.set_failure_reason(crate::voice_sms::telephony_failure_reason(&e));
+            delivery.end_as_sent(false);
             if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref()) {
                 let err_msg = e.to_string();
                 let _ = store
@@ -3246,7 +3316,10 @@ async fn handle_telegram_send(
             &request_id,
         );
     };
+    // On the server's own bot.
+    let mut delivery = route_delivery(DeliveryChannel::Telegram, &body, DeliveryConfig::Server);
     let Some(client) = &state.telegram_client else {
+        delivery.end_as_sent(false);
         return answers::exception_answer(
             ExceptionCode::BadDataException,
             "Telegram bot is not configured on this server.",
@@ -3265,6 +3338,7 @@ async fn handle_telegram_send(
         }
     }
     let Some(bot_token) = bot_token else {
+        delivery.end_as_sent(false);
         return answers::exception_answer(
             ExceptionCode::BadDataException,
             "Telegram bot token is not configured.",
@@ -3290,8 +3364,15 @@ async fn handle_telegram_send(
         )
         .await
     {
-        Ok(_msg_id) => (StatusCode::OK, Json(json!({}))).into_response(),
-        Err(e) => provider_failure(&headers, &e),
+        Ok(_msg_id) => {
+            delivery.end_as_sent(true);
+            (StatusCode::OK, Json(json!({}))).into_response()
+        }
+        Err(e) => {
+            delivery.set_failure_reason(crate::messaging_push::telegram_failure_reason(&e));
+            delivery.end_as_sent(false);
+            provider_failure(&headers, &e)
+        }
     }
 }
 
@@ -3796,7 +3877,10 @@ async fn handle_whatsapp_send(
             &request_id,
         );
     };
+    // On the server's own WhatsApp account.
+    let mut delivery = route_delivery(DeliveryChannel::WhatsApp, &body, DeliveryConfig::Server);
     let Some(client) = &state.whatsapp_client else {
+        delivery.end_as_sent(false);
         return answers::exception_answer(
             ExceptionCode::BadDataException,
             "WhatsApp is not configured on this server.",
@@ -3824,6 +3908,7 @@ async fn handle_whatsapp_send(
         }
     }
     let (Some(access_token), Some(phone_number_id)) = (access_token, phone_number_id) else {
+        delivery.end_as_sent(false);
         return answers::exception_answer(
             ExceptionCode::BadDataException,
             "WhatsApp credentials are not configured.",
@@ -3898,8 +3983,15 @@ async fn handle_whatsapp_send(
     }
     state.whatsapp_sends.finish(on_its_way).await;
     match sent {
-        Ok(_id) => (StatusCode::OK, Json(json!({}))).into_response(),
-        Err(e) => provider_failure(&headers, &e),
+        Ok(_id) => {
+            delivery.end_as_sent(true);
+            (StatusCode::OK, Json(json!({}))).into_response()
+        }
+        Err(e) => {
+            delivery.set_failure_reason(crate::messaging_push::whatsapp_failure_reason(&e));
+            delivery.end_as_sent(false);
+            provider_failure(&headers, &e)
+        }
     }
 }
 
@@ -4132,6 +4224,8 @@ async fn handle_outgoing_webhook_send(
         Ok(b) => b,
         Err(resp) => return resp,
     };
+    // On its own endpoint, as `WebhookService` counted it.
+    let mut delivery = route_delivery(DeliveryChannel::Webhook, &body, DeliveryConfig::Project);
     let req: OutgoingWebhookRequest = match serde_json::from_value(body) {
         Ok(r) => r,
         Err(e) => {
@@ -4145,6 +4239,7 @@ async fn handle_outgoing_webhook_send(
     let ips = match resolve_webhook_target_ips(&req.url).await {
         Ok(ips) => ips,
         Err(msg) => {
+            delivery.end_as_sent(false);
             return answers::exception_answer(ExceptionCode::BadDataException, &msg, &request_id);
         }
     };
@@ -4159,8 +4254,12 @@ async fn handle_outgoing_webhook_send(
     )
     .await
     {
-        Ok(delivery) => (StatusCode::OK, Json(delivery)).into_response(),
+        Ok(answer) => {
+            delivery.end_as_sent(answer.delivered);
+            (StatusCode::OK, Json(answer)).into_response()
+        }
         Err(e) => {
+            delivery.end_as_sent(false);
             answers::exception_answer(ExceptionCode::BadDataException, &e.to_string(), &request_id)
         }
     }
@@ -4192,6 +4291,8 @@ async fn handle_slack_send(
         Ok(b) => b,
         Err(resp) => return resp,
     };
+    // On the project's own workspace connection.
+    let mut delivery = route_delivery(DeliveryChannel::Slack, &body, DeliveryConfig::Project);
     let req: SlackSendRequest = match serde_json::from_value(body) {
         Ok(r) => r,
         Err(e) => {
@@ -4203,6 +4304,7 @@ async fn handle_slack_send(
         }
     };
     let Some(slack) = &state.slack_client else {
+        delivery.end_as_sent(false);
         return answers::exception_answer(
             ExceptionCode::BadDataException,
             "Slack client is not configured.",
@@ -4222,6 +4324,7 @@ async fn handle_slack_send(
             .filter(|t| !t.trim().is_empty());
     }
     let Some(auth_token) = auth_token else {
+        delivery.end_as_sent(false);
         return answers::exception_answer(
             ExceptionCode::BadDataException,
             "Slack workspace auth token is not configured.",
@@ -4248,6 +4351,7 @@ async fn handle_slack_send(
         .await
     {
         Ok(res) => {
+            delivery.end_as_sent(true);
             if let (Some(store), Some(_)) = (&state.data_store, &req.project_id) {
                 let _ = store
                     .create_workspace_log(&stores::NewWorkspaceLog {
@@ -4267,7 +4371,11 @@ async fn handle_slack_send(
             }
             (StatusCode::OK, Json(res)).into_response()
         }
-        Err(e) => provider_failure(&headers, &e),
+        Err(e) => {
+            delivery.set_failure_reason(crate::slack::slack_failure_reason(&e));
+            delivery.end_as_sent(false);
+            provider_failure(&headers, &e)
+        }
     }
 }
 
@@ -4294,6 +4402,12 @@ async fn handle_teams_send(
         Ok(b) => b,
         Err(resp) => return resp,
     };
+    // On the project's own workspace connection.
+    let mut delivery = route_delivery(
+        DeliveryChannel::MicrosoftTeams,
+        &body,
+        DeliveryConfig::Project,
+    );
     let req: TeamsSendRequest = match serde_json::from_value(body) {
         Ok(r) => r,
         Err(e) => {
@@ -4305,6 +4419,7 @@ async fn handle_teams_send(
         }
     };
     let Some(teams) = &state.teams_client else {
+        delivery.end_as_sent(false);
         return answers::exception_answer(
             ExceptionCode::BadDataException,
             "Microsoft Teams client is not configured.",
@@ -4331,6 +4446,7 @@ async fn handle_teams_send(
             .filter(|t| !t.trim().is_empty());
     }
     let Some(bot_token) = bot_token else {
+        delivery.end_as_sent(false);
         return answers::exception_answer(
             ExceptionCode::BadDataException,
             "Microsoft Teams bot token is not configured.",
@@ -4350,6 +4466,7 @@ async fn handle_teams_send(
         .await
     {
         Ok(res) => {
+            delivery.end_as_sent(true);
             if let (Some(store), Some(_)) = (&state.data_store, &req.project_id) {
                 let _ = store
                     .create_workspace_log(&stores::NewWorkspaceLog {
@@ -4369,7 +4486,10 @@ async fn handle_teams_send(
             }
             (StatusCode::OK, Json(res)).into_response()
         }
-        Err(e) => provider_failure(&headers, &e),
+        Err(e) => {
+            delivery.end_as_sent(false);
+            provider_failure(&headers, &e)
+        }
     }
 }
 
