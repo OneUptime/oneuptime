@@ -53,6 +53,7 @@ serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
 subtle.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tower.workspace = true
@@ -66,4 +67,3 @@ ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-model-hooks.workspace = true
 ou-testkit.workspace = true
-tempfile.workspace = true

@@ -2625,7 +2625,12 @@ async fn mcp_events_sse_handler(
     State(state): State<Arc<McpState>>,
     RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
+    extensions: Extensions,
 ) -> Response {
+    // Rate limits, before anything else is read (Node's mcpRateLimitMiddleware on these routes).
+    if let Err(refusal) = check_mcp_request_rate_limits(&state, &headers, &extensions).await {
+        return mcp_rate_limit_refusal(refusal);
+    }
     let auth = match authenticate_mcp_event_request(&state, &headers, false).await {
         Ok(auth) => auth,
         Err(resp) => return resp,
@@ -2771,8 +2776,13 @@ async fn mcp_events_sse_handler(
 async fn mcp_webhook_create(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
+    extensions: Extensions,
     body_bytes: Bytes,
 ) -> Response {
+    // Rate limits, before anything else is read (Node's mcpRateLimitMiddleware on these routes).
+    if let Err(refusal) = check_mcp_request_rate_limits(&state, &headers, &extensions).await {
+        return mcp_rate_limit_refusal(refusal);
+    }
     if state.write_policy.read_only {
         return no_store_json(
             StatusCode::FORBIDDEN,
@@ -2867,7 +2877,12 @@ async fn mcp_webhook_list(
     State(state): State<Arc<McpState>>,
     RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
+    extensions: Extensions,
 ) -> Response {
+    // Rate limits, before anything else is read (Node's mcpRateLimitMiddleware on these routes).
+    if let Err(refusal) = check_mcp_request_rate_limits(&state, &headers, &extensions).await {
+        return mcp_rate_limit_refusal(refusal);
+    }
     let auth = match authenticate_mcp_event_request(&state, &headers, false).await {
         Ok(auth) => auth,
         Err(resp) => return resp,
@@ -2913,7 +2928,12 @@ async fn mcp_webhook_delete(
     State(state): State<Arc<McpState>>,
     Path(id): Path<String>,
     headers: HeaderMap,
+    extensions: Extensions,
 ) -> Response {
+    // Rate limits, before anything else is read (Node's mcpRateLimitMiddleware on these routes).
+    if let Err(refusal) = check_mcp_request_rate_limits(&state, &headers, &extensions).await {
+        return mcp_rate_limit_refusal(refusal);
+    }
     if state.write_policy.read_only || !state.write_policy.allow_destructive {
         return no_store_json(
             StatusCode::FORBIDDEN,
