@@ -26,7 +26,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::Poll;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use thiserror::Error;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -443,6 +443,9 @@ pub struct WalFlushReport {
     pub merged_inserts: usize,
     /// Number of permanently rejected poison records/chunks moved to the dead-letter log.
     pub dead_lettered_records: usize,
+    /// When the earliest of the segments those were in was begun: about when the first of
+    /// them was received (`None` when none was dead-lettered).
+    pub dead_lettered_since: Option<SystemTime>,
     /// Number of sealed WAL segments compacted (deleted) after completion.
     pub compacted_segments: usize,
 }
@@ -2117,15 +2120,26 @@ impl ClickHouseClient {
             let outcomes = join_all_futures(futures).await;
             let mut remaining = Vec::new();
             let mut transient_err: Option<ClickHouseError> = None;
+            let mut segment_dead_lettered = 0usize;
             for (flushed_recs, inserts_done, dlq_recs, unsent, err) in outcomes {
                 report.flushed_records = report.flushed_records.saturating_add(flushed_recs);
                 report.merged_inserts = report.merged_inserts.saturating_add(inserts_done);
                 report.dead_lettered_records =
                     report.dead_lettered_records.saturating_add(dlq_recs);
+                segment_dead_lettered = segment_dead_lettered.saturating_add(dlq_recs);
                 remaining.extend(unsent);
                 if transient_err.is_none() {
                     transient_err = err;
                 }
+            }
+            // What was dead-lettered of the segment was received from about when it was begun.
+            if segment_dead_lettered > 0 {
+                let begun = wal.segment_begun_at(seg_id).unwrap_or_else(SystemTime::now);
+                report.dead_lettered_since = Some(
+                    report
+                        .dead_lettered_since
+                        .map_or(begun, |since| since.min(begun)),
+                );
             }
 
             if let Some(err) = transient_err {

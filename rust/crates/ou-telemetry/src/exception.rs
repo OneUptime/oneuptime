@@ -15,8 +15,10 @@
 //! - Full 8-candidate lookup `[v1, kv1, v2, kv2, v3, kv3, v4, kv4]` + rekey map.
 //! - Log exception extraction: fingerprinted PRE-scrub, stored POST-scrub!
 
-use crate::apple_crash_match::APPLE_CRASH_REPORTER_ATTRIBUTE;
-use crate::apple_crash_register::build_signature;
+use crate::apple_crash_match::{
+    AppleCrashSignature, APPLE_CRASH_DUPLICATE_OF_ATTRIBUTE, APPLE_CRASH_REPORTER_ATTRIBUTE,
+};
+use crate::apple_crash_register::{build_signature, RegisteredAppleCrash};
 use crate::apple_crash_report::{
     get_attributed_apple_thread, is_apple_app_frame, parse_apple_crash_report, AppleCrashFrame,
     AppleCrashReport,
@@ -1777,23 +1779,56 @@ fn log_exception_attributes(
                 );
             }
         }
-        if fault.kind == MobileAppFaultKind::Crash {
-            let time_ms = i64::try_from(log.time_unix_nano / 1_000_000).unwrap_or(i64::MAX);
-            if let Some(signature) = build_signature(
-                &log.attributes,
-                &stored.stack_trace,
-                &stored.exception_type,
-                time_ms,
-            ) {
-                attributes.insert(
-                    APPLE_CRASH_REPORTER_ATTRIBUTE.to_string(),
-                    signature.reporter.as_str().to_string(),
-                );
-            }
+        if let Some(signature) = log_crash_signature(log, stored) {
+            attributes.insert(
+                APPLE_CRASH_REPORTER_ATTRIBUTE.to_string(),
+                signature.reporter.as_str().to_string(),
+            );
         }
     }
     with_app_installation_id(&mut attributes, &log.attributes);
     attributes
+}
+
+/// An iOS crash's signature (#9923), from its log record as stored and its exception as stored,
+/// at the time the record says it happened (Node's `AppleCrashRegister.buildSignature` of a
+/// crash): none for any other record, and for a crash that cannot be paired.
+pub fn log_crash_signature(
+    log: &LogItemV3,
+    stored: &ExceptionContent,
+) -> Option<AppleCrashSignature> {
+    let fault = detect_mobile_app_fault(&log.attributes)?;
+    if fault.kind != MobileAppFaultKind::Crash {
+        return None;
+    }
+    let time_ms = i64::try_from(log.time_unix_nano / 1_000_000).unwrap_or(i64::MAX);
+    build_signature(
+        &log.attributes,
+        &stored.stack_trace,
+        &stored.exception_type,
+        time_ms,
+    )
+}
+
+/// The second report of one iOS crash (#9923): kept under the first one's exception as evidence,
+/// named as a repeat of it (`duplicateOf`, [`APPLE_CRASH_DUPLICATE_OF_ATTRIBUTE`]), and counted
+/// nowhere. Its fingerprints become the first report's, so the occurrence is filed where that
+/// one is (Node's `collectExceptionFromLog` with `repeats`).
+pub fn mark_crash_repeat(
+    row: &mut ExceptionItemV3,
+    fingerprints: &mut OccurrenceFingerprints,
+    stored_only: &mut Vec<String>,
+    first: &RegisteredAppleCrash,
+) {
+    row.duplicate_of = first.occurrence_id.clone();
+    row.attributes.insert(
+        APPLE_CRASH_DUPLICATE_OF_ATTRIBUTE.to_string(),
+        first.occurrence_id.clone(),
+    );
+    row.attribute_keys = row.attributes.keys().cloned().collect();
+    *fingerprints = first.fingerprints_of_repeat(fingerprints);
+    row.fingerprint = fingerprints.primary_fingerprint.clone();
+    stored_only.clear();
 }
 
 /// The attributes an occurrence names its user in, the first one it carries winning
