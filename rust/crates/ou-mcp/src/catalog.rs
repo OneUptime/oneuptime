@@ -384,7 +384,6 @@ pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
     "find_code_for_exception",
     "search_code",
     "read_code_file",
-    "get_change_details",
     // Data Security (DataSecurityTools)
     "query_data_security_proposals",
     "draft_data_security_rule",

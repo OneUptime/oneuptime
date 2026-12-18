@@ -63,6 +63,7 @@ pub mod migration_status;
 pub mod network_check;
 pub mod network_page;
 pub mod network_targets;
+pub mod opened_address;
 pub mod own_work;
 pub mod postgres_health;
 pub mod probe_fleet;
@@ -72,6 +73,7 @@ pub mod process_health;
 pub mod process_registry;
 pub mod raised_log_level_audit;
 mod read_replica;
+pub mod realtime_connections;
 pub mod receiving_history;
 pub mod runtime_config;
 pub mod scheduled_jobs;
@@ -79,6 +81,7 @@ pub mod server_setup_backups;
 pub mod shared_visitor_addresses;
 pub mod status_health;
 pub mod stored_answer;
+pub mod telemetry_refusals;
 pub mod text;
 pub mod tls_certificates;
 pub mod twilio_callbacks;
@@ -883,6 +886,8 @@ impl AdminState {
     pub fn health_evaluator(&self) -> Option<PgInstallationHealthFindings> {
         let pool = self.postgres.clone()?;
         let mut eval = PgInstallationHealthFindings::new(pool)
+            // What this process's last Network check found, when Valkey does not say.
+            .with_network_check_store(self.network_check.clone())
             .with_thresholds(self.health_thresholds.clone())
             .with_monitored_queues(self.monitored_queues.clone())
             .with_self_heartbeat_host(self.self_heartbeat_host.clone())

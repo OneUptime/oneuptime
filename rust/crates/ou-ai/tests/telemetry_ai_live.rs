@@ -39,6 +39,7 @@ const INSIGHT_SLOW: &str = "7e1e0000-0000-4000-8000-0000000000e1";
 const INSIGHT_FAILING: &str = "7e1e0000-0000-4000-8000-0000000000e2";
 const INSIGHT_LOGS: &str = "7e1e0000-0000-4000-8000-0000000000e3";
 const INSIGHT_HOTSPOT: &str = "7e1e0000-0000-4000-8000-0000000000e4";
+const INSIGHT_METRIC: &str = "7e1e0000-0000-4000-8000-0000000000e5";
 const TASK: &str = "7e1e0000-0000-4000-8000-0000000000c1";
 const REPLY: &str = "7e1e0000-0000-4000-8000-0000000000c2";
 const TRIAGE: &str = "7e1e0000-0000-4000-8000-0000000000c3";
@@ -87,7 +88,10 @@ async fn seed(pool: &PgPool) -> TestResult {
                    now(), now()),
                   ('{INSIGHT_HOTSPOT}', '{PROJ}', 'fp-hotspot', 'parseCart is hot', 'x',
                    'ProfileHotspot', 'Medium', 'ActionRequired', 4, now(), now(), NULL, NULL, 1,
-                   now(), now());
+                   now(), now()),
+                  ('{INSIGHT_METRIC}', '{PROJ}', 'fp-metric', 'user_id on http.server.duration', 'x',
+                   'MetricHighCardinality', 'Medium', 'ActionRequired', 4, now(), now(), NULL, NULL,
+                   1, now(), now());
            INSERT INTO "AIRun" ("_id", "projectId", "runType", "codeFixTaskType", "status",
                   "needsUserInput", "userId", "codeRepositoryId", "codeTaskId",
                   "triggeredByAiInsightId", "title", "createdAt", "updatedAt", "version")
@@ -442,8 +446,8 @@ async fn fix_with_ai_on_a_finding_of_a_lane_not_ported_offers_nothing_and_is_ref
         "repositories": [],
         "taskId": null
     });
-    // A trace finding filed with no evidence to fix by offers nothing either.
-    for insight in [INSIGHT_LOGS, INSIGHT_HOTSPOT, INSIGHT_SLOW] {
+    // A trace or log finding filed with no evidence to fix by offers nothing either.
+    for insight in [INSIGHT_METRIC, INSIGHT_HOTSPOT, INSIGHT_SLOW, INSIGHT_LOGS] {
         let (status, body) = h
             .post(
                 "/telemetry-ai/fix-suggestion",
@@ -459,7 +463,7 @@ async fn fix_with_ai_on_a_finding_of_a_lane_not_ported_offers_nothing_and_is_ref
     let (status, body) = h
         .post(
             "/telemetry-ai/fix",
-            json!({ "insightId": INSIGHT_LOGS, "repositoryId": REPO_WEB }),
+            json!({ "insightId": INSIGHT_METRIC, "repositoryId": REPO_WEB }),
         )
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
