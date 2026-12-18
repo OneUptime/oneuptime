@@ -33,7 +33,8 @@
 //!
 //! Before the findings, the server's own subjects are told
 //! (`server_alert_subjects`): its email, SMS, calls, push, WhatsApp and
-//! Telegram, its custom channels, its global probes and global Runners, its
+//! Telegram, its custom channels, its global probes - none reporting, one
+//! behind, or one stopped while another reports - and global Runners, its
 //! background work, Valkey, PostgreSQL's connections, ClickHouse's insert
 //! backpressure and its disk. Node's other subjects are not told yet: what
 //! was kept of them in
@@ -63,8 +64,8 @@ use crate::executors::server_alert_destinations::{
 };
 use crate::executors::server_alert_subjects::{
     after_sending as subject_after_sending, is_told_by_capacity_email, plan as subject_plan,
-    read_subject_signals, read_subject_states, subject_state_json, text as subject_text,
-    SubjectSignals, SubjectStates,
+    raise_global_probes_behind_alarm, read_subject_signals, read_subject_states,
+    subject_state_json, text as subject_text, SubjectSignals, SubjectStates,
 };
 use crate::executors::server_sending_states::{
     read_server_sending_states, ServerSendingChannel, ServerSendingStates,
@@ -105,14 +106,19 @@ const SETUP_FINDING_PREFIX: &str = "setup-";
 /// The kinds of finding a subject of its own tells (`ServerAlerts`,
 /// `server_alert_subjects`), or that are of no use to tell
 /// (`FINDING_KINDS_TOLD_ELSEWHERE`). Node told more kinds by their subjects,
-/// which are not told here yet: the Slack and Teams apps, the global probes
-/// behind or stopped, and the App replicas refusing probe work. Their
-/// findings are told as findings until they are.
-pub const FINDING_KINDS_TOLD_ELSEWHERE: [&str; 12] = [
+/// which are not told here yet: the Slack and Teams apps, and the App
+/// replicas refusing probe work. Their findings are told as findings until
+/// they are.
+pub const FINDING_KINDS_TOLD_ELSEWHERE: [&str; 15] = [
     // WhatsApp and Telegram (`ServerAlertSubject::WhatsApp`, `Telegram`).
     "extended-sending-channel-failing",
     // `ServerAlertSubject::CustomChannels`.
     "custom-channel-failing",
+    // `ServerAlertSubject::GlobalProbesBehind` (#9500).
+    "global-probe-behind",
+    "global-probe-devices-behind",
+    // `ServerAlertSubject::GlobalProbesDisconnected` (#12953).
+    "global-probe-disconnected",
     // `ServerAlertSubject::GlobalRunners` (#12963).
     "global-runner-silent",
     // The background work.
@@ -1883,6 +1889,8 @@ pub async fn tell_master_admins_as(
             .await
         }
     };
+    // The alarm in the server log while a global probe has been behind for minutes.
+    raise_global_probes_behind_alarm(&signals, &settings, now);
     let subjects = tell_subjects(
         &deps.pool,
         &signals,

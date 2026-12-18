@@ -1,14 +1,15 @@
 //! How close two texts are in meaning, without a model (`Common/Utils/AI/MeaningMatch.ts`): the
 //! same thing said in other words - "too many connections" and "connection pool exhausted" - is
 //! one concept, other words are told by their stems, and a word few records hold says more than
-//! one they all do. What `search_incidents` and `search_alerts` find and rank past records by
-//! (`Server/Utils/AI/MeaningSearch.ts`).
+//! one they all do. What the MCP tools `search_incidents` and `search_alerts` find and rank past
+//! records by (`Server/Utils/AI/MeaningSearch.ts`), and what groups a service's past failures
+//! into the ones that keep happening ([`crate::service_knowledge`]).
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use ou_ai::prompt_text;
-use ou_sandbox::js::utf16::utf16_len;
+use crate::code_task::present::utf16_len;
+use crate::prompt_text;
 use regex_automata::meta::Regex;
 
 /// The most of one text that is read.
@@ -354,7 +355,7 @@ impl Term {
 /// What a text says: its terms in the order they were met, each with how often it was said, a
 /// concept weighing more, and the word it is known by.
 #[derive(Debug, Clone, Default)]
-pub(super) struct Terms(Vec<(Term, f64, String)>);
+pub struct Terms(Vec<(Term, f64, String)>);
 
 impl Terms {
     fn add(&mut self, term: Term, weight: f64, label: &str) {
@@ -371,12 +372,12 @@ impl Terms {
             .map(|(_, _, label)| label.as_str())
     }
 
-    pub(super) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
     /// The terms of `text` (`MeaningMatch.read`): the concepts it names, and the words left.
-    pub(super) fn read(text: &str) -> Self {
+    pub fn read(text: &str) -> Self {
         let patterns = patterns();
         let mut cleaned = prompt_text::field(Some(text), MAX_TEXT_LENGTH, None).to_lowercase();
         for noise in &patterns.noise {
@@ -412,7 +413,7 @@ impl Terms {
     /// The condition that finds, in a database, the records that may say the same
     /// (`getDatabasePattern`): any of the concepts, or a word that starts as one of these. None
     /// when the text says nothing.
-    pub(super) fn database_pattern(&self) -> Option<String> {
+    pub fn database_pattern(&self) -> Option<String> {
         let mut concepts: Vec<usize> = Vec::new();
         let mut words: Vec<(&str, f64)> = Vec::new();
         for (term, weight, _) in &self.0 {
@@ -529,18 +530,18 @@ fn stem(word: &str) -> String {
 
 /// How close a document is to a question (`MeaningScore`).
 #[derive(Debug, Clone, PartialEq, Default)]
-pub(super) struct Score {
+pub struct Score {
     /// From 0, nothing in common, to 1, the same terms in the same proportions.
-    pub(super) similarity: f64,
+    pub similarity: f64,
     /// The terms both have, the strongest first, as a reader knows them.
-    pub(super) shared_terms: Vec<String>,
+    pub shared_terms: Vec<String>,
     shared_concepts: usize,
     shared_words: usize,
 }
 
 impl Score {
     /// Whether the document is a match (`isMatch`): close enough, on a concept or on two words.
-    pub(super) fn is_match(&self) -> bool {
+    pub fn is_match(&self) -> bool {
         self.similarity >= MIN_SIMILARITY
             && (self.shared_concepts > 0 || self.shared_words >= MIN_SHARED_WORDS)
     }
@@ -548,7 +549,7 @@ impl Score {
 
 /// How close each of `documents` is to `query` (`rank`): the cosine of their terms, a term few of
 /// them hold weighing more.
-pub(super) fn rank(query: &Terms, documents: &[Terms]) -> Vec<Score> {
+pub fn rank(query: &Terms, documents: &[Terms]) -> Vec<Score> {
     let mut held_by: HashMap<&Term, usize> = HashMap::new();
     for terms in std::iter::once(query).chain(documents) {
         for (term, ..) in &terms.0 {

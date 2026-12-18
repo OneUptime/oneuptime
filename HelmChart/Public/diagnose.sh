@@ -2999,7 +2999,7 @@ check_logs() {
       if echo "$errs" | grep -qiE "out of memory|JavaScript heap"; then
         add_finding "CRIT" "log-out-of-memory" "$comp" \
           "Out-of-memory errors in $comp logs" \
-          "Raise the memory limit for $comp in values.yaml (resources.limits.memory): its Node.js heap follows it, at three quarters of the limit. A --max-old-space-size set in its NODE_OPTIONS (extraEnv) overrides that."
+          "Raise the memory limit for $comp in values.yaml (resources.limits.memory), and run helm upgrade: it caps what the pod uses."
       fi
     fi
   done

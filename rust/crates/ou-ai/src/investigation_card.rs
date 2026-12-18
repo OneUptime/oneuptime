@@ -815,7 +815,7 @@ pub(crate) async fn posted_report(
 }
 
 /// [`posted_report`], failing as a statement fails.
-pub(crate) async fn posted_report_of(
+pub async fn posted_report_of(
     pool: &PgPool,
     kind: SubjectKind,
     subject_id: Uuid,
@@ -1198,29 +1198,39 @@ async fn waiting_investigation(
     subject_id: Uuid,
     viewer: &Viewer,
 ) -> Result<Option<Value>, CardError> {
-    let Some((created_at, wait_until)) = waiting_of(pool, kind, viewer.tenant, subject_id).await?
+    let Some(wait) = investigation_wait(pool, kind, viewer.tenant, subject_id)
+        .await
+        .map_err(read_failed(kind.table()))?
     else {
         return Ok(None);
     };
-    let wait_minutes = match investigation_wait_minutes(created_at, wait_until) {
-        0 => 1,
-        minutes => minutes,
-    };
     Ok(Some(json!({
-        "waitUntil": iso_date(wait_until),
-        "waitMinutes": wait_minutes,
+        "waitUntil": iso_date(wait.wait_until),
+        "waitMinutes": wait.wait_minutes,
         "canStartNow": may_change_subject(service, kind, subject_id, viewer).await,
     })))
 }
 
-/// The subject's creation and the end of its wait, while it waits
-/// (`InvestigationRuleWait.getWaiting`).
-async fn waiting_of(
+/// The wait an investigation rule makes OneUptime AI keep before it investigates an incident or
+/// an alert (`WaitingInvestigation`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvestigationWait {
+    /// When it ends: OneUptime AI investigates the record then, if it is still open.
+    pub wait_until: DateTime<Utc>,
+    /// How long it is from when the record was created, in whole minutes: at least one, as a
+    /// wait of less than half a minute is still one (`getInvestigationWaitMinutes(…) || 1`).
+    pub wait_minutes: i64,
+}
+
+/// The wait of the incident or alert `subject_id` of `project_id`, while it waits
+/// (`InvestigationRuleWait.getWaiting`); none for a record that does not wait, or is not the
+/// project's.
+pub async fn investigation_wait(
     pool: &PgPool,
     kind: SubjectKind,
     project_id: Uuid,
     subject_id: Uuid,
-) -> Result<Option<(DateTime<Utc>, DateTime<Utc>)>, CardError> {
+) -> Result<Option<InvestigationWait>, sqlx::Error> {
     let sql = format!(
         r#"SELECT "createdAt", "aiInvestigationWaitUntil" FROM "{}"
             WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
@@ -1230,14 +1240,21 @@ async fn waiting_of(
         .bind(subject_id)
         .bind(project_id)
         .fetch_optional(pool)
-        .await
-        .map_err(read_failed(kind.table()))?;
+        .await?;
     let Some(row) = row else {
         return Ok(None);
     };
     let created_at: Option<DateTime<Utc>> = row.try_get("createdAt").ok();
     let wait_until: Option<DateTime<Utc>> = row.try_get("aiInvestigationWaitUntil").ok().flatten();
-    Ok(created_at.zip(wait_until))
+    Ok(created_at
+        .zip(wait_until)
+        .map(|(created_at, wait_until)| InvestigationWait {
+            wait_until,
+            wait_minutes: match investigation_wait_minutes(created_at, wait_until) {
+                0 => 1,
+                minutes => minutes,
+            },
+        }))
 }
 
 /// Why the subject has no investigation (`InvestigationEligibility.getNotStartedReason`): the
@@ -1693,11 +1710,11 @@ pub async fn investigation_investigate_now(
     let (viewer, kind, subject_id, pool) =
         subject_viewer_may_investigate(&state, &headers, &body, StartAction::InvestigateNow)
             .await?;
-    let waiting = waiting_of(&pool, kind, viewer.tenant, subject_id)
+    let waiting = investigation_wait(&pool, kind, viewer.tenant, subject_id)
         .await
         .ok()
         .flatten();
-    let Some((created_at, wait_until)) = waiting else {
+    let Some(wait) = waiting else {
         return Err(
             if has_investigation_run(&pool, viewer.tenant, kind.rule_entity(), subject_id)
                 .await
@@ -1721,11 +1738,6 @@ pub async fn investigation_investigate_now(
         INVESTIGATION_NOT_STARTED,
     )
     .await?;
-    // A wait of less than half a minute is still one (`getInvestigationWaitMinutes(…) || 1`).
-    let wait_minutes = match investigation_wait_minutes(created_at, wait_until) {
-        0 => 1,
-        minutes => minutes,
-    };
     let queued = enqueue_investigation(
         &pool,
         InvestigationToQueue {
@@ -1735,7 +1747,7 @@ pub async fn investigation_investigate_now(
             llm_provider_id,
             monitor_id: first_monitor_id(&pool, viewer.tenant, kind.rule_entity(), subject_id)
                 .await,
-            rule_wait_minutes: Some(wait_minutes),
+            rule_wait_minutes: Some(wait.wait_minutes),
             admission: Admission::NoRunAtAll,
         },
     )
@@ -1757,7 +1769,7 @@ pub async fn investigation_investigate_now(
         viewer.tenant,
         kind.rule_entity(),
         subject_id,
-        Some(wait_until),
+        Some(wait.wait_until),
         None,
     )
     .await;

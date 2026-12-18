@@ -521,6 +521,25 @@ impl IdentityStore for TwinStore {
             .await
     }
 
+    async fn update_user(&self, read: &UserRecord, changed: &UserRecord) -> Result<(), AuthError> {
+        if self.is_postgres_down(&self.is_account_store_down) {
+            let refusal = "The account could not be saved.".to_string();
+            return Err(AuthError::ServiceUnavailable(refusal));
+        }
+        self.ready().await?.update_user(read, changed).await
+    }
+
+    async fn create_first_user(
+        &self,
+        user: UserRecord,
+        attribution: Option<&SignUpAttribution>,
+    ) -> Result<Option<UserRecord>, AuthError> {
+        self.ready()
+            .await?
+            .create_first_user(user, attribution)
+            .await
+    }
+
     async fn upsert_user(&self, user: UserRecord) -> Result<UserRecord, AuthError> {
         if self.is_postgres_down(&self.is_account_store_down) {
             let refusal = "The account could not be saved.".to_string();
