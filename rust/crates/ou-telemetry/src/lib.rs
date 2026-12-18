@@ -32,6 +32,7 @@ pub mod production;
 pub mod profile_frames;
 pub mod scrub_rules;
 pub mod service_resolution;
+pub mod source_maps;
 pub mod span_repair;
 pub mod special_logs;
 pub mod stack_trace_parser;

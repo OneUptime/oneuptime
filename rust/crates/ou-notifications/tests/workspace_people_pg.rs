@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use ou_db_pg::workspace_messaging::{
     WorkspaceEventType, WorkspaceMessage, WorkspaceMessaging, WorkspaceRecord, WorkspaceType,
@@ -31,9 +31,12 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 type Requests = Arc<Mutex<Vec<(String, Value)>>>;
 
 const MATTERMOST_ACCOUNT: &str = "abcdefghijklmnopqrstuvwxyz";
+/// The Mattermost team the project is connected to, and its "on-call" channel.
+const MATTERMOST_TEAM: &str = "teamteamteamteamteamteam01";
+const MATTERMOST_CHANNEL: &str = "oncalloncalloncalloncall01";
 
 /// A Slack and a Mattermost in one server, which take every message; Slack calls each of its
-/// members "ana.lee".
+/// members "ana.lee", and each has a channel called "on-call".
 async fn start_workspaces() -> TestResult<(String, Requests)> {
     let requests: Requests = Arc::new(Mutex::new(Vec::new()));
     async fn slack(
@@ -48,15 +51,23 @@ async fn start_workspaces() -> TestResult<(String, Requests)> {
             "ok": true,
             "ts": "1700000000.000100",
             "user": { "name": "ana.lee" },
+            "channels": [{ "id": "C_ON_CALL", "name": "on-call" }],
         }))
+    }
+    async fn mattermost_channel(Path((team, name)): Path<(String, String)>) -> Json<Value> {
+        Json(json!({ "id": MATTERMOST_CHANNEL, "name": name, "team_id": team, "type": "O" }))
     }
     async fn mattermost(State(requests): State<Requests>, Json(said): Json<Value>) -> Json<Value> {
         requests.lock().push(("posts".to_string(), said));
-        Json(json!({ "id": "post1" }))
+        Json(json!({ "id": "postpostpostpostpostpost01" }))
     }
     let app = Router::new()
         .route("/api/{method}", post(slack))
         .route("/api/v4/posts", post(mattermost))
+        .route(
+            "/api/v4/teams/{team}/channels/name/{name}",
+            get(mattermost_channel),
+        )
         .with_state(Arc::clone(&requests));
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
@@ -117,10 +128,12 @@ async fn a_line_calls_and_mentions_somebody_by_the_account_they_connected_there(
     exec(&pool, r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version") VALUES ($1, 'Acme', 'acme-' || $1::text, NOW(), NOW(), 1)"#, &[project]).await?;
     exec(&pool, r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version") VALUES ($1, $2, 'Payments', 'payments-' || $1::text, NOW(), NOW(), 1)"#, &[policy, project]).await?;
     exec(&pool, r#"INSERT INTO "User" ("_id", "email", "name", "slug", "createdAt", "updatedAt", "version") VALUES ($1, 'ana-' || $1::text || '@example.com', 'Ana', 'ana-' || $1::text, NOW(), NOW(), 1), ($2, 'bob-' || $2::text || '@example.com', 'Bob', 'bob-' || $2::text, NOW(), NOW(), 1)"#, &[ana, bob]).await?;
-    let mattermost_token = json!({ "serverUrl": url, "accessToken": "mm-token" }).to_string();
-    for (workspace, token, channel) in [
-        ("Slack", "xoxb-acme", "C_ON_CALL"),
-        ("Mattermost", mattermost_token.as_str(), "on-call"),
+    let mattermost_token =
+        json!({ "serverUrl": url, "accessToken": "mm-token", "teamId": MATTERMOST_TEAM })
+            .to_string();
+    for (workspace, token, misc) in [
+        ("Slack", "xoxb-acme", json!({ "botUserId": "U_ONEUPTIME" })),
+        ("Mattermost", mattermost_token.as_str(), json!({})),
     ] {
         add(
             &service,
@@ -130,7 +143,7 @@ async fn a_line_calls_and_mentions_somebody_by_the_account_they_connected_there(
                 "workspaceType": workspace,
                 "workspaceProjectId": "T_ACME",
                 "authToken": token,
-                "miscData": {},
+                "miscData": misc,
             }),
         )
         .await?;
@@ -142,7 +155,7 @@ async fn a_line_calls_and_mentions_somebody_by_the_account_they_connected_there(
         .bind(Uuid::new_v4())
         .bind(project)
         .bind(workspace)
-        .bind(json!({ "shouldPostToExistingChannel": true, "existingChannelIds": [channel] }))
+        .bind(json!({ "shouldPostToExistingChannel": true, "existingChannelNames": "on-call" }))
         .execute(&pool)
         .await?;
     }
@@ -261,20 +274,24 @@ async fn a_line_calls_and_mentions_somebody_by_the_account_they_connected_there(
     };
     let slack = sent("chat.postMessage")?;
     assert_eq!(slack["channel"], json!("C_ON_CALL"));
-    // Slack mentions her and draws the moment; a typed name is text.
+    // Slack mentions her and draws the moment; a typed name is text, and a typed `<!here>` is
+    // broken by a word joiner, so Slack reads no mention in it (`neutralizeChatControlSequences`).
     assert_eq!(
         slack["blocks"][0]["text"]["text"],
-        json!("📞 <@U0123ANA> is now on call until <!date^1797612607^{date_short_pretty}|2026-12-18> at <!date^1797612607^{time}|16:50 UTC>, then @channel &lt;!here&gt;."),
+        json!("📞 <@U0123ANA> is now on call until <!date^1797612607^{date_short_pretty}|2026-12-18> at <!date^1797612607^{time}|16:50 UTC>, then @channel &lt;\u{2060}!here&gt;."),
         "{slack}"
     );
-    // Beside the blocks, and in a notification of them: whom it names, when in UTC.
+    // Beside the blocks, for a notification of them (`WorkspaceNotificationText`): her Slack
+    // account, and the moment in UTC, which nothing draws there.
     let fallback = slack["text"].as_str().unwrap_or_default();
     assert!(
-        fallback.starts_with("📞 @Ana is now on call until 2026-12-18 at 16:50 UTC"),
+        fallback.starts_with("📞 ")
+            && fallback.contains("@U0123ANA")
+            && fallback.contains(" is now on call until 2026-12-18 at 16:50 UTC"),
         "{fallback}"
     );
     let mattermost = sent("posts")?;
-    assert_eq!(mattermost["channel_id"], json!("on-call"));
+    assert_eq!(mattermost["channel_id"], json!(MATTERMOST_CHANNEL));
     assert_eq!(
         mattermost["message"],
         json!("📞 @ana is now on call until 2026-12-18 at 16:50 UTC, then @\u{2060}channel \\<!here\\>."),
