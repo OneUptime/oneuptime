@@ -1,8 +1,9 @@
 //! What the fixes OneUptime AI offers outside Code read - the fix pull request of an
-//! incident's or alert's investigation ([`super::fix_from_incident`]) and a trace's performance
-//! fix ([`super::fix_performance`]) - and start when a person asks: Code's gate, the
-//! repositories a person may use in Code, Code's runs, the traces a person may read, and the
-//! repositories a fix's facts resolve to.
+//! incident's or alert's investigation ([`super::fix_from_incident`]), a trace's performance
+//! fix ([`super::fix_performance`]) and a profile's slow function ([`super::profile_fix`]) - and
+//! start when a person asks: Code's gate, the repositories a person may use in Code, Code's
+//! runs, the traces and profiles a person may read, and the repositories a fix's facts resolve
+//! to.
 
 use std::fmt;
 use std::sync::Arc;
@@ -68,6 +69,11 @@ impl SuggestedFixes {
     /// The readiness checks, which resolve a fix's repository by its stack trace too.
     pub(crate) fn readiness(&self) -> &CodeFixReadiness {
         &self.readiness
+    }
+
+    /// Code's own state: its repositories, its gate, and the tasks it starts.
+    pub(crate) fn code(&self) -> &CodeTaskApiState {
+        &self.code
     }
 
     /// Code's runs of `project_id`.
