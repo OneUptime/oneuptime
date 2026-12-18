@@ -59,6 +59,7 @@ pub mod probe_refusal_alarm;
 pub mod probe_secrets;
 pub mod probe_step_gate;
 pub mod probe_store;
+pub mod probe_syslog_message;
 pub mod receiving_coverage;
 pub mod receiving_heartbeat;
 pub mod records;
