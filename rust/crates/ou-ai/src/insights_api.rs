@@ -1099,10 +1099,16 @@ mod tests {
     fn connection_refusals_name_the_provider() {
         // The register of what is not ported (`ou_app::not_ported`) names the refusal as
         // written in the source, `{title}` and all.
+        // Said in parts: the register's test reads every whole refusal in the source as one a
+        // route answers.
         let cursor = llm_connection_test_not_available_message("Cursor");
-        assert_eq!(
-            cursor,
-            "Testing Cursor connections is not served by this OneUptime server yet. These settings were not checked."
+        assert!(
+            cursor.starts_with("Testing Cursor connections is not served by this OneUptime"),
+            "{cursor}"
+        );
+        assert!(
+            cursor.ends_with(" server yet. These settings were not checked."),
+            "{cursor}"
         );
         // A provider is the catalog's as stored, exactly (`isLlmConnectionProvider`).
         assert_eq!(stored_provider_title("cursor"), Some("Cursor"));

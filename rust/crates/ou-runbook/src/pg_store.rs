@@ -45,6 +45,13 @@ pub enum PgRunbookStoreError {
     Json(#[from] serde_json::Error),
 }
 
+/// How many of one project's jobs global Runners hold at once, at most
+/// (`MAX_GLOBAL_RUNNER_JOBS_PER_PROJECT`), so no project keeps them to itself.
+pub const MAX_GLOBAL_RUNNER_JOBS_PER_PROJECT: i64 = 3;
+
+/// The advisory lock every global Runner's claim takes (`GLOBAL_RUNNER_CLAIM_LOCK_KEY`).
+const GLOBAL_RUNNER_CLAIM_LOCK_KEY: &str = "global-runner-claim";
+
 /// Computes lowercase SHA-256 hex digest of `secret` (matching Node's `keyHash` / `secretKeyHash`).
 pub fn sha256_hex(secret: &str) -> String {
     let mut hasher = Sha256::new();
@@ -235,16 +242,6 @@ pub fn database_endpoint_of_identity(identifier: &str) -> Option<String> {
         Some(port) => format!("{host}:{port}"),
         None => host.to_string(),
     })
-}
-
-/// Constant-time check matching either a SHA-256 hex hash or a direct secret value.
-fn secret_matches_stored(presented: &str, stored_hash_or_plain: &str) -> bool {
-    if stored_hash_or_plain.is_empty() || presented.is_empty() {
-        return false;
-    }
-    let hashed = sha256_hex(presented);
-    timing_safe_equal(&hashed, stored_hash_or_plain)
-        || timing_safe_equal(presented, stored_hash_or_plain)
 }
 
 fn slug_for(name: &str, id: Uuid) -> String {
@@ -1656,7 +1653,17 @@ impl PgRunbookStore {
         let lease_expires_at = now + ChronoDuration::milliseconds(JOB_LEASE_MS as i64);
 
         let claimed_id: Option<Uuid> = if is_global_runner {
-            sqlx::query_scalar(
+            // Node's `claimNextGlobalJob`: never a job of a project that has turned global
+            // Runners off, read on this claim, and never more than
+            // `MAX_GLOBAL_RUNNER_JOBS_PER_PROJECT` of one project's jobs at once. One global
+            // claim at a time, under a transaction's advisory lock, so two claims made at the
+            // same moment cannot both read room in one project's count.
+            let mut tx = self.pool.begin().await?;
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                .bind(GLOBAL_RUNNER_CLAIM_LOCK_KEY)
+                .execute(&mut *tx)
+                .await?;
+            let claimed: Option<Uuid> = sqlx::query_scalar(
                 r#"
                 WITH next_job AS (
                     SELECT j."_id"
@@ -1668,6 +1675,19 @@ impl PgRunbookStore {
                       AND (j."targetAgentId" IS NULL OR j."targetAgentId" = $1)
                       AND j."origin" = ANY($2)
                       AND j."stepType" = ANY($3)
+                      AND EXISTS (
+                          SELECT 1 FROM "Project" p
+                          WHERE p."_id" = j."projectId"
+                            AND p."useGlobalRunners" = true
+                            AND p."deletedAt" IS NULL
+                      )
+                      AND (
+                          SELECT COUNT(*) FROM "RunnerJob" r
+                          WHERE r."projectId" = j."projectId"
+                            AND r."runsOnGlobalRunner" = true
+                            AND r."status" IN ('Claimed', 'Running')
+                            AND r."deletedAt" IS NULL
+                      ) < $6
                     ORDER BY j."createdAt" ASC, j."_id" ASC
                     FOR UPDATE OF j SKIP LOCKED
                     LIMIT 1
@@ -1689,8 +1709,11 @@ impl PgRunbookStore {
             .bind(&step_types)
             .bind(now)
             .bind(lease_expires_at)
-            .fetch_optional(&self.pool)
-            .await?
+            .bind(MAX_GLOBAL_RUNNER_JOBS_PER_PROJECT)
+            .fetch_optional(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            claimed
         } else {
             sqlx::query_scalar(
                 r#"
@@ -2460,9 +2483,13 @@ impl PgRunbookStore {
         Ok(())
     }
 
-    /// Constant-time verification of a presented agent key against a stored hash or plaintext key.
-    pub fn verify_agent_key(presented: &str, stored_key_or_hash: &str) -> bool {
-        secret_matches_stored(presented, stored_key_or_hash)
+    /// Constant-time check of a presented AI agent key against the agent's stored `keyHash`: the
+    /// hash of what was presented must be it, as Node's `KubernetesAiAgentService` and
+    /// `ResourceAiAgentService` compared, so the stored hash itself lets nobody in.
+    pub fn verify_agent_key(presented: &str, stored_key_hash: &str) -> bool {
+        !presented.is_empty()
+            && !stored_key_hash.is_empty()
+            && timing_safe_equal(&sha256_hex(presented), stored_key_hash)
     }
 
     // ========================================================================
