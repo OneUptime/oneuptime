@@ -320,3 +320,8 @@ fn the_google_cloud_policy_says_what_node_says() -> TestResult {
 fn the_xcp_ng_policy_says_what_node_says() -> TestResult {
     holds_to_node(include_str!("fixtures/xcp_ng.json"))
 }
+
+#[test]
+fn the_database_policy_says_what_node_says() -> TestResult {
+    holds_to_node(include_str!("fixtures/database.json"))
+}
