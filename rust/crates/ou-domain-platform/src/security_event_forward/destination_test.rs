@@ -22,7 +22,7 @@ use crate::unserved::{
 };
 use crate::PlatformError;
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ou_db_pg::server_products::ProductKey;
@@ -75,15 +75,15 @@ fn members(body: &Bytes) -> Map<String, Value> {
 pub async fn post_test(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
-    Path(params): Path<HashMap<String, String>>,
     body: Bytes,
 ) -> Response {
+    let no_params = HashMap::new();
     if let Some(refused) = first_refusal(
         &CHECKS,
         Envelope::Thrown,
         &state,
         &headers,
-        &params,
+        &no_params,
         &Value::Null,
     )
     .await
@@ -110,7 +110,7 @@ async fn test(
         .security_connections
         .as_deref()
         .ok_or_else(|| bad_data("This server has no database to read destinations from."))?;
-    let settings = settings_to_test(destinations, &props, project_id, body).await?;
+    let settings = settings_to_test(destinations, props, project_id, body).await?;
     let product_name = destinations
         .deps
         .branding
