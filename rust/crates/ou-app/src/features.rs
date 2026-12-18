@@ -1398,6 +1398,7 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
     )
     .with_auth_resolver(context.auth.clone())
     .with_app_version(app_version(env))
+    .with_read_replica(context.datastores.read_replica.clone())
     .with_clickhouse(Arc::new(context.datastores.clickhouse.clone()))
     .with_cache(cache)
     .with_config_snapshot(AdminConfigSnapshot::from_env(env))
@@ -1781,9 +1782,11 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
     let resolver: Arc<dyn AuthResolver> = context.auth.clone();
     let prefix = "/api";
     let crud = BaseApiConfig {
+        // The API's counts, and the pages and records of the tables that only grow, from the
+        // read replica where they may be (#14692).
         executor: Arc::new(SqlxPgExecutor::new(
             context.datastores.postgres.clone(),
-            None,
+            context.datastores.read_replica.clone(),
         )),
         auth_resolver: Arc::clone(&resolver),
         service_config: context.database.config(),

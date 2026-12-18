@@ -1434,6 +1434,7 @@
     "ownChecksCapacity": "OneUptime's capacity check has not run since {{time}}, so no email warns before this server runs out of room.",
     "postgresIdleSlotFix": "If nothing needs replication slot {{slot}} any more, drop it to free the WAL it keeps: SELECT pg_drop_replication_slot('{{slot}}'). If a standby or a tool still needs it, bring that back so it catches up.",
     "postgresMultixactWraparound": "PostgreSQL multixact ID age is at {{percent}}% of the wraparound limit, where PostgreSQL halts all writes. Row locks that several transactions share, such as those of foreign keys, use multixact IDs.",
+    "postgresReadReplicaFallback": "The PostgreSQL read replica fell back to the primary database ({{count}} fallbacks recorded), which increases load on the primary.",
     "selfHeartbeatRefused": "The heartbeat URL answered {{status}} at {{time}}, so whoever watches this server from outside does not hear from it.",
     "slowPing": "{{datastore}} took more than {{seconds}} to answer a ping.",
     "slowPingFix": "Check that {{datastore}} is not overloaded or stuck, and read its log for the reason.",
