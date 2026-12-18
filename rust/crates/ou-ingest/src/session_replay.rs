@@ -9,8 +9,9 @@
 
 use crate::auth::{
     authenticate_telemetry_token, read_oneuptime_token, stamp_key_use, thrown_refusal, KeyType,
-    TelemetryIngestSurface, TelemetryKeyStore,
+    TelemetryIngestSurface, TelemetryKeyPolicy, TelemetryKeyStore,
 };
+use crate::product_analytics::product_analytics_events;
 use crate::replay_artifacts::{
     not_found_no_store, requested_recorder_hash, send_artifact, RecorderArtifacts,
     DEFAULT_RECORDER_PUBLIC_DIR, IMMUTABLE_RECORDER_CACHE_CONTROL, LOADER_CACHE_CONTROL,
@@ -26,6 +27,10 @@ use crate::replay_valkey::{
     consume_target, daily_project_byte_key, decode_uri_component, is_session_erased,
     is_usable_user_ref, monthly_application_byte_key, parse_counter_value, read_byte_counter,
     ReplayValkey,
+};
+use crate::rum_metrics::{
+    Application, Counted, IngestRumMetricStore, RumMetrics, SIGNAL_ID_ATTRIBUTE,
+    SIGNAL_NAME_ATTRIBUTE, SIGNAL_SESSIONS,
 };
 use crate::wire::{capture_request_id, gunzip_bounded, header_str, write_ch_rows, WireCodecError};
 use axum::body::{Body, Bytes};
@@ -57,6 +62,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use unicode_normalization::UnicodeNormalization;
 use url::Url;
 use uuid::Uuid;
 
@@ -94,6 +100,12 @@ const MAX_USER_REF_LEN: usize = 512;
 const PROVISIONAL_HEADER_MAX_ROUTES: usize = 100;
 /// Maximum trace IDs carried on provisional session headers.
 const PROVISIONAL_HEADER_MAX_TRACE_IDS: usize = 100;
+/// The signals a session has counted: project and session follow
+/// (`SESSION_REPLAY_SIGNAL_SET_KEY_PREFIX`).
+const COUNTED_SIGNALS_KEY_PREFIX: &str = "replay:signals:";
+/// How long they are kept after the session's last chunk that named one
+/// (`SESSION_REPLAY_SIGNAL_SET_TTL_SECONDS`).
+const COUNTED_SIGNALS_TTL_SECONDS: u64 = 24 * 60 * 60;
 /// Maximum custom signal names carried on a session.
 const MAX_CUSTOM_SIGNAL_NAMES: usize = 32;
 /// Maximum remembered sessions in the in-process header carry & form field caches.
@@ -713,7 +725,8 @@ fn read_sanitized_string_map(
     out
 }
 
-fn is_valid_visitor_id(s: &str) -> bool {
+/// A visitor's id as a recorder makes one (`SESSION_REPLAY_VISITOR_ID_PATTERN`).
+pub(crate) fn is_valid_visitor_id(s: &str) -> bool {
     s.len() == 32
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -910,11 +923,79 @@ fn should_redact_segment(segment: &str) -> bool {
     false
 }
 
-fn scrub_path(pathname: &str) -> String {
+/// A path in the one spelling the URL parser writes for its words
+/// (`UrlScrubber.normalizePathSpelling`): escapes in upper-case hex, and
+/// escaped characters beyond ASCII composed (NFC), so "/caf%c3%a9",
+/// "/cafe%CC%81" and "/café" are all "/caf%C3%A9", one page. Every other
+/// escape keeps its place: "/a%2Fb" is not "/a/b". Running it over its own
+/// result changes nothing.
+fn normalize_path_spelling(path: &str) -> String {
+    let bytes = path.as_bytes();
+    if !bytes.iter().any(|b| *b == b'%' || !b.is_ascii()) {
+        return path.to_string();
+    }
+    let escaped = |at: usize| -> Option<u8> {
+        let hex = path.get(at + 1..at + 3)?;
+        (bytes.get(at) == Some(&b'%') && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| u8::from_str_radix(hex, 16).ok())
+            .flatten()
+    };
+    let escape = |into: &mut String, byte: u8| into.push_str(&format!("%{byte:02X}"));
+    let spell = |words: &str, into: &mut String| {
+        for ch in words.nfc() {
+            if ch.is_ascii() {
+                into.push(ch);
+            } else {
+                ch.encode_utf8(&mut [0; 4])
+                    .bytes()
+                    .for_each(|byte| escape(into, byte));
+            }
+        }
+    };
+    let mut spelled = String::new();
+    // The words since the last escape kept as written, decoded.
+    let mut words = String::new();
+    let mut at = 0;
+    while let Some(ch) = path.get(at..).and_then(|rest| rest.chars().next()) {
+        let Some(lead) = escaped(at) else {
+            words.push(ch);
+            at += ch.len_utf8();
+            continue;
+        };
+        // A character's escapes: 2 to 4 bytes, as many as its first says.
+        let width = match lead {
+            0xc2..=0xdf => 2,
+            0xe0..=0xef => 3,
+            0xf0..=0xf4 => 4,
+            _ => 0,
+        };
+        let character = (0..width)
+            .map(|byte| escaped(at + 3 * byte))
+            .collect::<Option<Vec<u8>>>()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            // One that would be composed into ASCII stays escaped.
+            .filter(|text| !text.is_empty() && text.nfc().all(|c| !c.is_ascii()));
+        if let Some(character) = character {
+            words.push_str(&character);
+            at += 3 * width;
+            continue;
+        }
+        spell(&words, &mut spelled);
+        words.clear();
+        escape(&mut spelled, lead);
+        at += 3;
+    }
+    spell(&words, &mut spelled);
+    spelled
+}
+
+/// A path with its identifier-shaped segments redacted, in its one spelling
+/// (`UrlScrubber.scrubPath`).
+pub(crate) fn scrub_path(pathname: &str) -> String {
     if pathname.is_empty() || pathname == "/" {
         return "/".to_string();
     }
-    pathname
+    normalize_path_spelling(pathname)
         .split('/')
         .map(|seg| {
             if seg.is_empty() {
@@ -929,7 +1010,20 @@ fn scrub_path(pathname: &str) -> String {
         .join("/")
 }
 
-fn scrub_hash_route(fragment: Option<&str>) -> String {
+/// The path of a hash router's route, without the query a route can carry:
+/// "#/orders/42?tab=open" and "#!/orders/42" are "/orders/42"; none when the
+/// fragment is no route (`UrlScrubber.getHashRoute`).
+pub(crate) fn hash_route(hash: &str) -> Option<&str> {
+    let fragment = hash.strip_prefix('#')?;
+    let route = fragment.strip_prefix('!').unwrap_or(fragment);
+    route
+        .starts_with('/')
+        .then(|| route.split('?').next().unwrap_or(route))
+}
+
+/// A hash router's route scrubbed as a path is, after its "#"; empty for any
+/// other fragment, given without its "#" (`UrlScrubber.scrubHashRoute`).
+pub(crate) fn scrub_hash_route(fragment: Option<&str>) -> String {
     let Some(frag) = fragment else {
         return String::new();
     };
@@ -957,7 +1051,11 @@ pub fn scrub_replay_url(raw_url: &str) -> String {
     let (parsed, is_relative) = match Url::parse(trimmed) {
         Ok(u) => (u, false),
         Err(_) => match Url::parse(sentinel).and_then(|base| base.join(trimmed)) {
-            Ok(u) => (u, true),
+            // One without its scheme ("//cdn.example.com/a") names a site too.
+            Ok(u) => {
+                let is_relative = u.host_str() == Some("redacted.invalid");
+                (u, is_relative)
+            }
             Err(_) => return REDACTED.to_string(),
         },
     };
@@ -1398,6 +1496,13 @@ impl std::fmt::Debug for SessionReplayChunkStorage {
 }
 
 impl SessionReplayChunkStorage {
+    /// Writes rows of another table the recorders fill.
+    pub(crate) async fn write_rows(&self, table: &str, rows: &[Value]) -> Result<(), String> {
+        write_ch_rows(self.ingest_buffer.as_ref(), table, rows)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     /// Creates a `SessionReplayChunkStorage` offloading chunks `> 64 KiB` (or all
     /// chunks when `offload_all_chunks` is true).
     pub fn new(
@@ -2227,6 +2332,9 @@ enum CounterKind {
 /// A project's daily replay bytes when the instance sets none
 /// (`DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`).
 pub const DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY: i64 = 1024 * 1024 * 1024;
+/// How long a product analytics batch's id is remembered when the instance
+/// sets nothing else (`DEFAULT_PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS`).
+pub const DEFAULT_PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS: u64 = 10 * 60;
 /// The header a recorder names its user by (`SESSION_REPLAY_USER_REF_HEADER`).
 pub const SESSION_REPLAY_USER_REF_HEADER: &str = "x-oneuptime-user-ref";
 /// A config a browser may keep (`SESSION_REPLAY_CONFIG_CACHE_CONTROL`).
@@ -2264,6 +2372,10 @@ pub struct SessionReplaySettings {
     /// whose two-letter country code a session is recorded from (a CDN's
     /// `cf-ipcountry`); none records no country.
     pub trusted_geo_header: Option<String>,
+    /// `PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS`: how long a product
+    /// analytics batch's id is remembered, so a batch whose answer its
+    /// recorder lost is filed once.
+    pub product_analytics_batch_claim_ttl_seconds: u64,
 }
 
 impl std::fmt::Debug for SessionReplaySettings {
@@ -2281,13 +2393,17 @@ impl std::fmt::Debug for SessionReplaySettings {
                 &self.max_bytes_per_project_per_day,
             )
             .field("trusted_geo_header", &self.trusted_geo_header)
+            .field(
+                "product_analytics_batch_claim_ttl_seconds",
+                &self.product_analytics_batch_claim_ttl_seconds,
+            )
             .finish_non_exhaustive()
     }
 }
 
 impl Default for SessionReplaySettings {
     /// Node's defaults: ingest on, replay not offered, no debug, 1 GiB a
-    /// project a day, and no secret.
+    /// project a day, no secret, and a batch remembered 10 minutes.
     fn default() -> Self {
         Self {
             telemetry_ingestion_disabled: false,
@@ -2297,6 +2413,8 @@ impl Default for SessionReplaySettings {
             max_bytes_per_project_per_day: DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY,
             encryption_secret: String::new(),
             trusted_geo_header: None,
+            product_analytics_batch_claim_ttl_seconds:
+                DEFAULT_PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS,
         }
     }
 }
@@ -2340,6 +2458,19 @@ impl SessionReplaySettings {
             trusted_geo_header: env
                 .get_non_empty("SESSION_REPLAY_TRUSTED_GEO_HEADER")
                 .map(|header| header.to_ascii_lowercase()),
+            // A whole number of seconds of 1 or more (Node's
+            // `getProductAnalyticsBatchClaimTtlSeconds`).
+            product_analytics_batch_claim_ttl_seconds: u64::try_from(
+                env.parse_int(
+                    "PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS",
+                    i64::try_from(DEFAULT_PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS)
+                        .unwrap_or(i64::MAX),
+                    Some(1),
+                    None,
+                    warnings,
+                ),
+            )
+            .unwrap_or(DEFAULT_PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS),
         }
     }
 }
@@ -2382,6 +2513,8 @@ pub struct SessionReplayState {
     pub artifacts: Arc<RecorderArtifacts>,
     /// The instance's settings.
     pub settings: Arc<SessionReplaySettings>,
+    /// What is written to the metric store of the applications.
+    pub rum_metrics: Arc<RumMetrics>,
 }
 
 impl SessionReplayState {
@@ -2405,6 +2538,7 @@ impl SessionReplayState {
         artifacts: RecorderArtifacts,
         settings: SessionReplaySettings,
     ) -> Self {
+        let metric_store = IngestRumMetricStore::new(chunk_storage.ingest_buffer.clone(), None);
         Self {
             key_store,
             chunk_storage,
@@ -2413,6 +2547,17 @@ impl SessionReplayState {
             valkey,
             artifacts: Arc::new(artifacts),
             settings: Arc::new(settings),
+            rum_metrics: Arc::new(RumMetrics::new(Arc::new(metric_store))),
+        }
+    }
+
+    /// The same routes, the applications' metrics written through
+    /// `rum_metrics`, whose minutes the server writes as they end
+    /// ([`RumMetrics::run`]).
+    pub fn with_rum_metrics(self, rum_metrics: Arc<RumMetrics>) -> Self {
+        Self {
+            rum_metrics,
+            ..self
         }
     }
 
@@ -2461,6 +2606,7 @@ impl SessionReplayState {
 pub fn router(state: SessionReplayState) -> Router {
     let prefixed = Router::new()
         .route("/session-replay/v1/chunk", post(session_replay_chunk))
+        .route("/session-replay/v1/events", post(product_analytics_events))
         .route("/session-replay/v1/config", get(session_replay_config))
         .route("/session-replay/v1/validate", get(session_replay_validate))
         .route(
@@ -2755,34 +2901,46 @@ fn parse_int_prefix(value: &str) -> Option<u64> {
     (!digits.is_empty()).then(|| digits.parse::<u64>().unwrap_or(u64::MAX))
 }
 
-async fn session_replay_chunk(
-    State(state): State<SessionReplayState>,
-    headers: HeaderMap,
+/// A recorder's request past what every one is held to: its key, checked
+/// before its body is read. Without one, the answer it gets.
+pub(crate) async fn admit_recorder(
+    state: &SessionReplayState,
+    headers: &HeaderMap,
     body: Body,
-) -> Response {
+) -> Result<(TelemetryKeyPolicy, Vec<u8>), Box<Response>> {
     if state.settings.telemetry_ingestion_disabled {
         drain_in_background_bounded(body, UNAUTH_REFUSED_BODY_DRAIN_LIMIT);
-        return (StatusCode::OK, Json(json!({}))).into_response();
+        return Err(Box::new((StatusCode::OK, Json(json!({}))).into_response()));
     }
-    let token = read_oneuptime_token(&headers);
-    let key_policy = match authenticate_telemetry_token(
+    let token = read_oneuptime_token(headers);
+    let key = match authenticate_telemetry_token(
         state.key_store.as_ref(),
-        &headers,
+        headers,
         token.as_deref(),
         TelemetryIngestSurface::SessionReplay,
     )
     .await
     {
-        Ok(p) => p,
+        Ok(key) => key,
         Err(refusal) => {
             drain_in_background_bounded(body, UNAUTH_REFUSED_BODY_DRAIN_LIMIT);
-            return refusal.into_response();
+            return Err(Box::new(refusal.into_response()));
         }
     };
-    let body = match read_replay_body(&headers, body).await {
-        Ok(body) => body,
-        Err(response) => return response,
+    let body = read_replay_body(headers, body).await.map_err(Box::new)?;
+    Ok((key, body))
+}
+
+async fn session_replay_chunk(
+    State(state): State<SessionReplayState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let (key_policy, body) = match admit_recorder(&state, &headers, body).await {
+        Ok(admitted) => admitted,
+        Err(response) => return *response,
     };
+    let received_at = Utc::now();
 
     let (app_id, recorder_kind) = match read_replay_headers(&headers) {
         Ok(read) => read,
@@ -2990,10 +3148,78 @@ async fn session_replay_chunk(
                 },
             );
         }
+        // Only now that it is stored: a chunk sent again counts nothing twice.
+        count_signals(&state, &accepted, &frame.envelope, received_at).await;
     }
 
     state.mark_application_alive(&accepted.rum_application_id);
     send_chunk_directive(StatusCode::ACCEPTED, &decision)
+}
+
+/// Counts the session in each of the application's own signals the chunk
+/// names that it had not counted yet (`SessionReplaySignalMetrics.countChunk`):
+/// once a signal, whatever its chunks and tabs, in the minute the chunk
+/// arrived. The session's counted signals are a set in Valkey; when that
+/// cannot be read nothing is counted, since a gap in the series only resolves
+/// its alerts, and a session counted for every chunk would open them.
+async fn count_signals(
+    state: &SessionReplayState,
+    policy: &SessionReplayGatePolicy,
+    envelope: &SessionReplayChunkEnvelope,
+    received_at: DateTime<Utc>,
+) {
+    let mut names: Vec<&str> = Vec::new();
+    let mut keys: Vec<String> = Vec::new();
+    for name in &envelope.signals.custom_signal_names {
+        let key = name.to_lowercase();
+        if !keys.contains(&key) {
+            names.push(name);
+            keys.push(key);
+        }
+    }
+    let Some(valkey) = state.valkey.as_deref().filter(|_| !keys.is_empty()) else {
+        return;
+    };
+    let set = format!(
+        "{COUNTED_SIGNALS_KEY_PREFIX}{}:{}",
+        policy.project_id, envelope.session_id
+    );
+    let is_new = match valkey
+        .add_members(&set, &keys, COUNTED_SIGNALS_TTL_SECONDS)
+        .await
+    {
+        Ok(is_new) => is_new,
+        Err(error) => {
+            tracing::warn!(%error, "could not read which signals session {} has counted", envelope.session_id);
+            return;
+        }
+    };
+    let application = Application {
+        project_id: policy.project_id.clone(),
+        id: policy.rum_application_id.clone(),
+    };
+    let counted: Vec<Counted> = names
+        .into_iter()
+        .zip(&keys)
+        .zip(is_new)
+        .filter(|(_, is_new)| *is_new)
+        .map(|((name, key), _)| {
+            let id = policy.custom_signal_ids.get(key).cloned();
+            let attributes = [
+                (SIGNAL_NAME_ATTRIBUTE, Some(name.to_string())),
+                (SIGNAL_ID_ATTRIBUTE, id),
+            ];
+            Counted::new(
+                &application,
+                SIGNAL_SESSIONS,
+                attributes
+                    .into_iter()
+                    .filter_map(|(attribute, value)| Some((attribute, value?))),
+                received_at,
+            )
+        })
+        .collect();
+    state.rum_metrics.count(counted).await;
 }
 
 // ============================================================================
