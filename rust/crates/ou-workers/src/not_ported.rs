@@ -154,11 +154,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Moved monitors, dashboards, SLOs and feeds off retired Azure and Pub/Sub metrics; the job here matched none of Node's metric names.",
     ),
     partial(
-        "Cloud:SendCloudCostReports",
-        14598,
-        "Sends due reports to their people, teams, addresses and Slack channels; Node also posted them in the Microsoft Teams channels they name.",
-    ),
-    partial(
         "CloudConnection:Read",
         14927,
         "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what its accounts, and on AWS its resources, cost (Cost Explorer, Cost Management, the BigQuery billing export); Node also read their resources, metrics and changes, the ways to spend less their cloud recommends, and what their commitments cover.",
@@ -408,11 +403,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14514,
         "Re-queues waiting template changes, but fails running ones after 30 minutes where Node resumed them.",
     ),
-    not_run(
-        "NetworkControllerConnection:AddDevices",
-        14515,
-        "Added the chosen controller devices as network devices; the route adds them itself, and the job here only stamped a time.",
-    ),
     partial(
         "NetworkControllerConnection:Read",
         14515,
@@ -611,7 +601,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ServerSending:CheckServerCredentials",
         14998,
-        "Checks the Twilio, Telegram and WhatsApp credentials only, every run; Node also checked each email provider, when due, and kept the results apart from sends.",
+        "Checks the Twilio, Telegram and WhatsApp credentials only; Node also checked the server's email provider's - SMTP, Microsoft Graph, SendGrid, Amazon SES, Mailgun, Postmark or Resend.",
     ),
     partial(
         "Slo:EvaluateSlos",
