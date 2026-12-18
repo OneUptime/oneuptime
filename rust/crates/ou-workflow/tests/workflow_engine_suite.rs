@@ -3,6 +3,8 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_db_pg::trial_features::{TrialFeatureGate, TrialHeldBackFeature};
+use ou_db_pg::DbError;
 use ou_workflow::engine::{
     DRY_RUN_STARTED_LINE, MAX_TRIGGER_VALUES_LENGTH, NO_STEPS_TO_RUN_MESSAGE,
     RESUME_STATE_NOT_FOUND_MESSAGE, WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE,
@@ -562,6 +564,77 @@ async fn archived_and_turned_off_workflows_are_stopped_in_their_logs() -> TestRe
     let mut test_run = request("off");
     test_run.is_test_run = true;
     let log = engine.execute(test_run).await?;
+    assert_eq!(
+        (log.workflow_status, steps(&log)),
+        (WorkflowStatus::Success, vec!["t", "l"])
+    );
+    Ok(())
+}
+
+/// OneUptime Cloud, where the project has no card on file.
+#[derive(Debug)]
+struct NoCardOnFile;
+
+#[async_trait]
+impl TrialFeatureGate for NoCardOnFile {
+    fn holds_back(&self) -> bool {
+        true
+    }
+
+    async fn may_use(&self, _project_id: &str) -> Result<bool, DbError> {
+        Ok(false)
+    }
+}
+
+#[tokio::test]
+async fn a_trial_without_a_card_does_not_run_a_workflow_that_calls_out() -> TestResult {
+    let calls_out = workflow(
+        "calls-out",
+        vec![
+            node("t", "manual", json!({})),
+            node("j", "javascript", json!({ "code": "return {};" })),
+        ],
+        vec![edge("t", "out", "j")],
+    );
+    let logs_only = workflow(
+        "logs-only",
+        vec![
+            node("t", "manual", json!({})),
+            node("l", "log", json!({ "text": "ran" })),
+        ],
+        vec![edge("t", "out", "l")],
+    );
+    let (engine, store) = engine_with(vec![calls_out, logs_only]);
+    let engine = engine.with_trial_gate(Arc::new(NoCardOnFile));
+    let held_back = TrialHeldBackFeature::Workflows.held_back_message();
+
+    // A queued run stops before its first step, and its log says what would let it run.
+    store
+        .save_log(log_record("queued", "calls-out", WorkflowStatus::Scheduled))
+        .await?;
+    let mut run = request("calls-out");
+    run.workflow_log_id = Some("queued".to_string());
+    let log = engine.execute(run).await?;
+    assert_eq!(
+        (log.workflow_status, log.logs.as_str(), steps(&log)),
+        (
+            WorkflowStatus::Error,
+            held_back.as_str(),
+            Vec::<&str>::new()
+        )
+    );
+    assert!(log.completed_at.is_some());
+
+    // Without a log, the run is refused in the same words.
+    let refused = engine
+        .execute(request("calls-out"))
+        .await
+        .map(|log| log.workflow_status)
+        .map_err(|err| err.to_string());
+    assert_eq!(refused, Err(held_back));
+
+    // A workflow whose steps neither run code nor call out runs.
+    let log = engine.execute(request("logs-only")).await?;
     assert_eq!(
         (log.workflow_status, steps(&log)),
         (WorkflowStatus::Success, vec!["t", "l"])

@@ -15,21 +15,26 @@
 //!
 //! An incident's rule picks who hears of it (`reminderTarget`): its owners and its channels,
 //! the owners only, or the channels only, which get a status check-in instead and no owner is
-//! told. The incident's card carries the rule's own words (`reminderMessage`).
+//! told. The incident's card carries the rule's own words (`reminderMessage`), names every
+//! resource the incident affects (`LinkedAffectedResources`), and has Join call, Add Note and
+//! View Incident buttons under it in Slack, and Join call and View Incident in Microsoft Teams.
 //!
-//! Not yet as in Node (`ou_workers::not_ported`, #14513): the buttons under an incident's card
-//! in its channels (Join call, Add Note, View Incident); the resources affected, of which the
-//! email and the card name only the monitors (Node's `LinkedAffectedResources` named every kind
-//! the record links); and starting the workflows that watch a record's reminders when one is
-//! moved on.
+//! A reminder moved on starts the record's On Update workflows that watch its reminder columns,
+//! and only those (`OwnerReminderBacklog.startWorkflowsWatching`): a workflow that escalates at
+//! the third reminder.
+//!
+//! Not yet as in Node (`ou_workers::not_ported`): an Add Note button under the incident's card
+//! in Microsoft Teams, where a press of one opens no note dialog yet.
 
 use crate::rules::{
     find_matching_reminder_rule, has_reached_reminder_stop_state, MatchedReminderRule,
     ReminderRecordKind,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_db_pg::find_table;
 use ou_db_pg::workspace_messaging::{
-    WorkspaceEventType, WorkspaceMessage, WorkspaceRecord, WorkspaceUpdateKind,
+    WorkspaceButton, WorkspaceEventType, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceRecord,
+    WorkspaceType, WorkspaceUpdateKind,
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::alert_feed::ALERT_FEED;
@@ -39,6 +44,7 @@ use ou_model_hooks::feed::{
 };
 use ou_model_hooks::incident_feed::INCIDENT_FEED;
 use ou_model_hooks::DashboardUrl;
+use ou_workers::affected_resources;
 use ou_workers::cron::HandlerError;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::owner_notifications::{
@@ -66,6 +72,21 @@ const MAX_CUSTOM_MESSAGE_LENGTH: usize = 1000;
 
 /// The most video calls of an incident read (`LIMIT_PER_PROJECT`).
 const VIDEO_CALLS_READ_AT_MOST: i64 = 10_000;
+
+/// The most Join call buttons under an incident's card (`MAX_JOIN_BUTTONS`).
+const MAX_JOIN_BUTTONS: usize = 3;
+/// `ADD_NOTE_BUTTON_TITLE`.
+const ADD_NOTE_BUTTON_TITLE: &str = "📄 Add Note";
+/// `VIEW_INCIDENT_BUTTON_TITLE`.
+const VIEW_INCIDENT_BUTTON_TITLE: &str = "🔗 View Incident";
+/// What a press of Add Note asks of OneUptime in Slack: the note dialog (Node's
+/// `ViewAddIncidentNote`).
+const ADD_INCIDENT_NOTE_ACTION: &str = "AddIncidentNote";
+
+/// The reminder columns a move writes, which the workflows watching a record's reminders are
+/// started for.
+const NEXT_REMINDER_COLUMN: &str = "nextReminderNotificationAt";
+const SENT_COUNT_COLUMN: &str = "reminderNotificationSentCount";
 
 /// `ReminderTarget.WorkspaceChannelsOnly`.
 const WORKSPACE_CHANNELS_ONLY: &str = "WorkspaceChannelsOnly";
@@ -315,7 +336,7 @@ async fn remind(
     )
     .await?
     else {
-        move_from(pool, of, due.record_id, due.read, None, None, now).await?;
+        move_from(deps, of, due, due.read, None, None, now).await?;
         return Ok(false);
     };
     let interval = ChronoDuration::minutes(rule.interval_minutes.max(1));
@@ -324,9 +345,9 @@ async fn remind(
     if matches!(of.kind, ReminderRecordKind::ScheduledMaintenance) && !rule.remind_while_scheduled {
         if let Some(starts_at) = due.starts_at.filter(|starts_at| *starts_at > now) {
             move_from(
-                pool,
+                deps,
                 of,
-                due.record_id,
+                due,
                 due.read,
                 Some(starts_at + interval),
                 None,
@@ -347,7 +368,7 @@ async fn remind(
         .await
         .map_err(|error| error.to_string())?
         {
-            move_from(pool, of, due.record_id, due.read, None, None, now).await?;
+            move_from(deps, of, due, due.read, None, None, now).await?;
             return Ok(false);
         }
     }
@@ -365,7 +386,7 @@ async fn remind(
     if !tells_owners {
         // Channels only: moved on first, so of two runs at once one posts, then the status
         // check-in is posted and no owner is told.
-        if !send(pool, of, due.record_id, due.read, interval, now).await? {
+        if !send(deps, of, due, interval, now).await? {
             return Ok(false);
         }
         write_card(deps, &reminder, false, None, now).await;
@@ -375,7 +396,7 @@ async fn remind(
     // Whom it tells, written before it is moved on: a run stopped from here on leaves them to
     // a later run, and one stopped before the move leaves the reminder due.
     plan(deps, &reminder, now).await?;
-    if !send(pool, of, due.record_id, due.read, interval, now).await? {
+    if !send(deps, of, due, interval, now).await? {
         return Ok(false);
     }
     tell(deps, &reminder, now).await?;
@@ -386,16 +407,16 @@ async fn remind(
 /// compare-and-set, tried again once from the columns as they are now when only the time of
 /// the next one changed since they were read. Whether this run moved it.
 async fn send(
-    pool: &PgPool,
+    deps: &ExecutorDeps,
     of: Reminded,
-    record_id: Uuid,
-    read: ReminderColumns,
+    due: &DueRecord,
     interval: ChronoDuration,
     now: DateTime<Utc>,
 ) -> Result<bool, String> {
+    let (record_id, read) = (due.record_id, due.read);
     let next_at = Some(now + interval);
     let number = Some(read.number());
-    if move_from(pool, of, record_id, read, next_at, number, now).await? {
+    if move_from(deps, of, due, read, next_at, number, now).await? {
         return Ok(true);
     }
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -404,7 +425,7 @@ async fn send(
         table = of.table,
     )))
     .bind(record_id)
-    .fetch_optional(pool)
+    .fetch_optional(&deps.pool)
     .await
     .map_err(|error| error.to_string())?;
     let Some(row) = row else {
@@ -418,20 +439,23 @@ async fn send(
     if as_now.sent_count != read.sent_count || as_now.next_at.is_none() {
         return Ok(false);
     }
-    move_from(pool, of, record_id, as_now, next_at, number, now).await
+    move_from(deps, of, due, as_now, next_at, number, now).await
 }
 
 /// Sets the record's next reminder to `next_at` (none: its reminders stop) and, when given, its
-/// sent count, where its reminder columns are still `expected`: whether they were.
+/// sent count, where its reminder columns are still `expected`: whether they were. A move
+/// starts the record's On Update workflows that watch the columns it wrote, and only those
+/// (`OwnerReminderBacklog.startWorkflowsWatching`).
 async fn move_from(
-    pool: &PgPool,
+    deps: &ExecutorDeps,
     of: Reminded,
-    record_id: Uuid,
+    due: &DueRecord,
     expected: ReminderColumns,
     next_at: Option<DateTime<Utc>>,
     sent_count: Option<i32>,
     now: DateTime<Utc>,
 ) -> Result<bool, String> {
+    let record_id = due.record_id;
     let moved = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"UPDATE "{table}"
            SET "nextReminderNotificationAt" = $2,
@@ -450,10 +474,28 @@ async fn move_from(
     .bind(expected.next_at)
     .bind(expected.sent_count)
     .bind(now)
-    .execute(pool)
+    .execute(&deps.pool)
     .await
     .map_err(|error| error.to_string())?;
-    Ok(moved.rows_affected() > 0)
+    let is_moved = moved.rows_affected() > 0;
+    if is_moved {
+        let written: &[&str] = if sent_count.is_some() {
+            &[NEXT_REMINDER_COLUMN, SENT_COUNT_COLUMN]
+        } else {
+            &[NEXT_REMINDER_COLUMN]
+        };
+        if let Some(table) = find_table(of.table) {
+            deps.service
+                .start_workflows_watching(
+                    table,
+                    record_id,
+                    Some(due.project_id.to_string()),
+                    written,
+                )
+                .await;
+        }
+    }
+    Ok(is_moved)
 }
 
 /// Writes down whom `reminder` tells (`OwnerNotificationDeliveries.plan`): the record's owners,
@@ -903,7 +945,7 @@ async fn write_card(
             .opened_at
             .map_or(0, |opened_at| (now - opened_at).num_seconds()),
     );
-    let card = match of.kind {
+    let (card, buttons) = match of.kind {
         ReminderRecordKind::Incident => {
             incident_card(
                 deps,
@@ -916,35 +958,41 @@ async fn write_card(
             )
             .await
         }
-        ReminderRecordKind::Alert => FeedMarkdown::template(
-            &[
-                "🔔 **Reminder sent to owners of [Alert ",
-                "](",
-                ")**: This alert is still **",
-                "** and has been open for **",
-                "**.",
-            ],
-            &[
-                MarkdownArg::Text(&facts.number),
-                MarkdownArg::Text(&link),
-                MarkdownArg::Text(&facts.state),
-                MarkdownArg::Text(&open_for),
-            ],
+        ReminderRecordKind::Alert => (
+            FeedMarkdown::template(
+                &[
+                    "🔔 **Reminder sent to owners of [Alert ",
+                    "](",
+                    ")**: This alert is still **",
+                    "** and has been open for **",
+                    "**.",
+                ],
+                &[
+                    MarkdownArg::Text(&facts.number),
+                    MarkdownArg::Text(&link),
+                    MarkdownArg::Text(&facts.state),
+                    MarkdownArg::Text(&open_for),
+                ],
+            ),
+            Vec::new(),
         ),
-        ReminderRecordKind::ScheduledMaintenance => FeedMarkdown::template(
-            &[
-                "🔔 **Reminder sent to owners of [Scheduled Maintenance ",
-                "](",
-                ")**: This scheduled maintenance is still **",
-                "** and has been open for **",
-                "**.",
-            ],
-            &[
-                MarkdownArg::Text(&facts.number),
-                MarkdownArg::Text(&link),
-                MarkdownArg::Text(&facts.state),
-                MarkdownArg::Text(&open_for),
-            ],
+        ReminderRecordKind::ScheduledMaintenance => (
+            FeedMarkdown::template(
+                &[
+                    "🔔 **Reminder sent to owners of [Scheduled Maintenance ",
+                    "](",
+                    ")**: This scheduled maintenance is still **",
+                    "** and has been open for **",
+                    "**.",
+                ],
+                &[
+                    MarkdownArg::Text(&facts.number),
+                    MarkdownArg::Text(&link),
+                    MarkdownArg::Text(&facts.state),
+                    MarkdownArg::Text(&open_for),
+                ],
+            ),
+            Vec::new(),
         ),
     };
     let item = FeedItem {
@@ -972,6 +1020,11 @@ async fn write_card(
             card.into_string(),
         );
         message.update_kinds = Some(vec![WorkspaceUpdateKind::Reminders]);
+        if !buttons.is_empty() {
+            message
+                .blocks
+                .push(WorkspaceMessageBlocks::Buttons(buttons));
+        }
         deps.workspace_messaging.post_message(&message).await;
     }
     true
@@ -1094,7 +1147,8 @@ fn video_call_noun(provider: &str) -> &'static str {
 }
 
 /// An incident's reminder card (`IncidentReminderMessage.build`): what it is, how long it has
-/// been open, what it affects, its latest note, its bridges, and the rule's own words.
+/// been open, what it affects, its latest note, its bridges, and the rule's own words; with the
+/// buttons under it in the incident's channels.
 async fn incident_card(
     deps: &ExecutorDeps,
     reminder: &Reminder,
@@ -1103,7 +1157,7 @@ async fn incident_card(
     open_for: &str,
     notified_owners: bool,
     now: DateTime<Utc>,
-) -> MarkdownText {
+) -> (MarkdownText, Vec<WorkspaceButton>) {
     let pool = &deps.pool;
     let mut parts: Vec<MarkdownText> = Vec::new();
     let incident = FeedMarkdown::template(
@@ -1150,23 +1204,10 @@ async fn incident_card(
         )
     });
 
-    let resources: Vec<String> = sqlx::query_scalar(
-        r#"SELECT m."name"
-           FROM "IncidentMonitor" im
-           INNER JOIN "Monitor" m ON m."_id" = im."monitorId" AND m."deletedAt" IS NULL
-           WHERE im."incidentId" = $1
-           ORDER BY m."name" ASC"#,
-    )
-    .bind(reminder.record_id)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-    let resources = resources
-        .iter()
-        .map(|name| name.trim())
-        .filter(|name| !name.is_empty())
-        .collect::<Vec<_>>()
-        .join(", ");
+    // Every resource the incident's Affected Resources card lists, not its monitors alone.
+    let resources =
+        affected_resources::text_for_incident(pool, reminder.project_id, reminder.record_id, "")
+            .await;
     let resources = truncate_with_ellipsis(&resources, MAX_RESOURCES_LENGTH);
     if !resources.is_empty() {
         parts.push(FeedMarkdown::template(
@@ -1211,11 +1252,13 @@ async fn incident_card(
     .await
     .unwrap_or_default();
     let mut seen = std::collections::HashSet::new();
+    let mut bridges: Vec<(String, String)> = Vec::new();
     for (provider, join_url) in calls {
         let join_url = join_url.trim().to_string();
         if join_url.is_empty() || !seen.insert(join_url.clone()) {
             continue;
         }
+        bridges.push((provider.clone(), join_url.clone()));
         let words = if provider == "SlackHuddle" {
             "Join the huddle"
         } else {
@@ -1239,7 +1282,70 @@ async fn incident_card(
         parts.push(FeedMarkdown::as_markdown(&message));
     }
     let parts: Vec<MarkdownArg<'_>> = parts.iter().map(MarkdownArg::Markdown).collect();
-    FeedMarkdown::join(&parts, "\n\n")
+    (
+        FeedMarkdown::join(&parts, "\n\n"),
+        incident_card_buttons(reminder.record_id, link, &bridges),
+    )
+}
+
+/// The buttons under an incident's reminder card (`IncidentReminderMessage.getActionBlocks`): a
+/// Join call for each of its first three bridges with a link, the first of them the card's main
+/// action; Add Note; and View Incident. Add Note is drawn in Slack only, whose press opens the
+/// note dialog: Microsoft Teams answers no press of it yet.
+fn incident_card_buttons(
+    incident_id: Uuid,
+    link: &str,
+    bridges: &[(String, String)],
+) -> Vec<WorkspaceButton> {
+    let both = vec![WorkspaceType::Slack, WorkspaceType::MicrosoftTeams];
+    let mut buttons: Vec<WorkspaceButton> = Vec::new();
+    for (provider, join_url) in bridges.iter().take(MAX_JOIN_BUTTONS) {
+        if !is_link(join_url) {
+            continue;
+        }
+        buttons.push(WorkspaceButton {
+            title: join_button_title(provider).to_owned(),
+            url: Some(join_url.clone()),
+            action_id: "JoinVideoCall".to_owned(),
+            value: String::new(),
+            is_primary: buttons.is_empty(),
+            workspaces: both.clone(),
+        });
+    }
+    let incident_id = incident_id.to_string();
+    buttons.push(WorkspaceButton {
+        title: ADD_NOTE_BUTTON_TITLE.to_owned(),
+        url: None,
+        action_id: ADD_INCIDENT_NOTE_ACTION.to_owned(),
+        value: incident_id.clone(),
+        is_primary: false,
+        workspaces: vec![WorkspaceType::Slack],
+    });
+    if is_link(link) {
+        buttons.push(WorkspaceButton {
+            title: VIEW_INCIDENT_BUTTON_TITLE.to_owned(),
+            url: Some(link.to_owned()),
+            action_id: "ViewIncident".to_owned(),
+            value: incident_id,
+            is_primary: false,
+            workspaces: both,
+        });
+    }
+    buttons
+}
+
+/// What a bridge's Join button says (`VideoCallMessages.getJoinButtonTitle`).
+fn join_button_title(provider: &str) -> &'static str {
+    if provider == "SlackHuddle" {
+        "🎧 Join huddle"
+    } else {
+        "📞 Join call"
+    }
+}
+
+/// Whether `text` is a web address a button can open (`URL.fromString`).
+fn is_link(text: &str) -> bool {
+    url::Url::parse(text.trim()).is_ok_and(|link| matches!(link.scheme(), "http" | "https"))
 }
 
 /// The incident's latest public or internal note with words in it: what it says, when it was

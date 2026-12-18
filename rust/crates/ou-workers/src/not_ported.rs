@@ -124,11 +124,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Files new and rising exceptions and error log spikes only; Node also ran about 20 other detectors over traces, metrics, logs, profiles, RUM, deploys, feature flags and LLM data, opened a fix's pull request for a fault in the code, and ranked and correlated what it filed.",
     ),
     partial(
-        "AlertOwner:SendUnresolvedReminderNotification",
-        14513,
-        "Reminds the owners and the alert's channels; moving a reminder on starts none of the workflows that watch it.",
-    ),
-    partial(
         "AutoRemediation:VerifyRemediations",
         14507,
         "Undoes no fix of changes through MCP servers and starts no follow-up round after a fix that did not help; opens no lasting pull request for a kubectl change a GitOps controller put back.",
@@ -335,8 +330,8 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     ),
     partial(
         "IncidentOwner:SendUnresolvedReminderNotification",
-        14513,
-        "Reminds the owners and the incident's channels as each rule asks; the card in the channels has no Join call, Add Note or View Incident buttons and names only the monitors among the resources affected, and moving a reminder on starts none of the workflows that watch it.",
+        14950,
+        "Reminds the owners and the incident's channels as each rule asks; in Microsoft Teams the card has no Add Note button, as no press of one is answered there yet.",
     ),
     not_run(
         "IncomingEmailMonitor:CheckOnlineStatus",
@@ -369,19 +364,9 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Reads no LLM provider: each due connection records a failed read saying the provider cannot be read here, where Node pulled its usage.",
     ),
     partial(
-        "Measurement:Backfill",
-        14513,
-        "Computes measurement values, but stores statuses Node does not have, so the dashboard shows them as pending, and never marks a value invalid.",
-    ),
-    partial(
         "MessageQueue:CleanupStaleResources",
         14440,
         "Archives quiet queues without Node's guards for untouched and restored rows or its 500-row cap.",
-    ),
-    partial(
-        "MicrosoftTeams:SyncReactionNotes",
-        14510,
-        "Saves reactions on the 50 latest incidents' top-level messages as private notes by the first person who reacted and may add one; Node covered alerts, episodes, maintenance, replies and public notes, and told people who could not save.",
     ),
     partial(
         "Monitor:KeepCurrentStateConsistent",
@@ -419,11 +404,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Copies the list's maker and client name onto monitored devices' discovered details, but does not work each device's manufacturer out again from them, as Node did.",
     ),
     partial(
-        "OnCallDutySchedule:RefreshHandoffTime",
-        14513,
-        "Tells each person of their shifts, each policy's feed and its channels; the Slack user groups that follow the schedule wait for their own job's next round.",
-    ),
-    partial(
         "OpenStack:RefreshCapacity",
         14440,
         "Builds the capacity snapshot, but writes no capacity metrics and works out no forecasts.",
@@ -442,11 +422,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Probe:NotifyMajorReleaseBehind",
         14514,
         "Told probe owners, or else project owners, about custom probes a major release behind; the job here only counted probes.",
-    ),
-    partial(
-        "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
-        14513,
-        "Reminds the owners and the event's channels; moving a reminder on starts none of the workflows that watch it.",
     ),
     not_run(
         "SecurityAutomaticResponse:Decide",
@@ -546,7 +521,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEvents:RunSecurityEventConnection",
         14511,
-        "Runs a test, preview, import or poll of an Okta, CrowdStrike Falcon, Microsoft Defender XDR, Microsoft Sentinel, Microsoft Entra ID, Splunk Enterprise Security, Elastic Security, AWS Security Hub, Google Workspace or Cloudflare connection only; one of any other product, a CrowdSec or NeuVector test included, fails saying so, and what it stores is neither stamped with threat intel nor screened by the real-time rules.",
+        "Runs a test, preview, import or poll of an Okta, CrowdStrike Falcon, Microsoft Defender XDR, Microsoft Sentinel, Microsoft Entra ID, Splunk Enterprise Security, Elastic Security, AWS Security Hub, Google Workspace or Cloudflare connection, and the test of a CrowdSec or NeuVector one, only; one of Google SecOps fails saying so, and what it stores is neither stamped with threat intel nor screened by the real-time rules.",
     ),
     partial(
         "SecurityEvents:ScanLogsForSecurityEvents",
