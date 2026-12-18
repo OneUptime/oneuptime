@@ -47,6 +47,7 @@ use tracing::{debug, info, warn};
 
 /// What a resource AI agent serves and what it may run there: Node's resource command policy
 /// (`ou-resource-policy`), whose types and tokenizer every part of the agent shares.
+use ou_resource_policy::proxmox::{ProxmoxApiMethod, ProxmoxOutputFormat};
 pub use ou_resource_policy::{
     get_privilege_escalation_refusal, glob_matches_target, render_resource_display_command,
     tokenize_resource_command, AiResourceType, AiResourceTypeInfo, ResourceCommandPolicyResult,
@@ -233,271 +234,6 @@ fn extract_positional_targets(args: &[String], skip_first: usize) -> Vec<String>
     targets
 }
 
-fn has_streaming_flag(args: &[String]) -> bool {
-    args.iter().any(|a| {
-        matches!(a.as_str(), "-f" | "--follow" | "-w" | "--watch")
-            || a.starts_with("--follow=")
-            || a.starts_with("--watch=")
-    })
-}
-
-fn evaluate_docker_engine(argv: &[String]) -> ResourceCommandPolicyResult {
-    let args = &argv[1..];
-    // Reject remote-host / context switching / privileged flags.
-    for arg in args {
-        if matches!(
-            arg.as_str(),
-            "-H" | "--host" | "-c" | "--context" | "--config"
-        ) || arg.starts_with("--host=")
-            || arg.starts_with("--context=")
-            || arg.starts_with("--config=")
-            || arg.starts_with("-H=")
-            || arg == "--privileged"
-        {
-            return denied_policy(argv, format!("docker flag \"{arg}\" is denied"));
-        }
-    }
-    let Some(sub) = args.first().map(String::as_str) else {
-        return denied_policy(argv, "missing docker subcommand");
-    };
-    let sub2 = args.get(1).map(String::as_str).unwrap_or("");
-    match sub {
-        "ps" | "inspect" | "info" | "version" | "images" | "top" | "port" | "diff" => {
-            allowed_policy(
-                ResourceCommandTier::Read,
-                argv,
-                sub,
-                format!("read-only docker {sub}"),
-                Vec::new(),
-                false,
-            )
-        }
-        "logs" => {
-            if has_streaming_flag(args) {
-                return denied_policy(argv, "streaming docker logs (-f/--follow) is not allowed");
-            }
-            allowed_policy(
-                ResourceCommandTier::Read,
-                argv,
-                "logs",
-                "read-only docker logs",
-                Vec::new(),
-                false,
-            )
-        }
-        "stats" => {
-            if !args.iter().any(|a| a == "--no-stream") {
-                return denied_policy(argv, "docker stats requires --no-stream");
-            }
-            allowed_policy(
-                ResourceCommandTier::Read,
-                argv,
-                "stats",
-                "read-only docker stats",
-                Vec::new(),
-                false,
-            )
-        }
-        "network" | "volume" if matches!(sub2, "ls" | "inspect") => allowed_policy(
-            ResourceCommandTier::Read,
-            argv,
-            format!("{sub} {sub2}"),
-            format!("read-only docker {sub} {sub2}"),
-            Vec::new(),
-            false,
-        ),
-        "restart" | "start" | "unpause" | "update" => {
-            let targets = extract_positional_targets(args, 1);
-            if targets.is_empty() {
-                return denied_policy(argv, format!("docker {sub} requires a container target"));
-            }
-            allowed_policy(
-                ResourceCommandTier::SafeWrite,
-                argv,
-                sub,
-                format!("safe container change: docker {sub}"),
-                targets,
-                false,
-            )
-        }
-        "stop" | "pause" | "kill" | "rm" => {
-            let targets = extract_positional_targets(args, 1);
-            if targets.is_empty() {
-                return denied_policy(argv, format!("docker {sub} requires a container target"));
-            }
-            allowed_policy(
-                ResourceCommandTier::RiskyWrite,
-                argv,
-                sub,
-                format!("disruptive container change: docker {sub}"),
-                targets,
-                false,
-            )
-        }
-        _ => denied_policy(argv, format!("docker subcommand \"{sub}\" is not allowed")),
-    }
-}
-
-fn evaluate_docker_swarm(argv: &[String]) -> ResourceCommandPolicyResult {
-    let args = &argv[1..];
-    for arg in args {
-        if matches!(
-            arg.as_str(),
-            "-H" | "--host" | "-c" | "--context" | "--config"
-        ) || arg.starts_with("--host=")
-            || arg.starts_with("--context=")
-        {
-            return denied_policy(argv, format!("docker swarm flag \"{arg}\" is denied"));
-        }
-    }
-    let Some(sub) = args.first().map(String::as_str) else {
-        return denied_policy(argv, "missing docker swarm subcommand");
-    };
-    let sub2 = args.get(1).map(String::as_str).unwrap_or("");
-    match (sub, sub2) {
-        ("info" | "version", _) => allowed_policy(
-            ResourceCommandTier::Read,
-            argv,
-            sub,
-            format!("read-only docker {sub}"),
-            Vec::new(),
-            false,
-        ),
-        ("node", "ls" | "inspect" | "ps")
-        | ("service", "ls" | "inspect" | "ps")
-        | ("stack", "ls" | "ps" | "services") => allowed_policy(
-            ResourceCommandTier::Read,
-            argv,
-            format!("{sub} {sub2}"),
-            format!("read-only docker {sub} {sub2}"),
-            Vec::new(),
-            false,
-        ),
-        ("service", "logs") => {
-            if has_streaming_flag(args) {
-                return denied_policy(argv, "streaming service logs is not allowed");
-            }
-            allowed_policy(
-                ResourceCommandTier::Read,
-                argv,
-                "service logs",
-                "read-only docker service logs",
-                Vec::new(),
-                false,
-            )
-        }
-        ("service", "update" | "scale") => {
-            let targets = extract_positional_targets(args, 2)
-                .into_iter()
-                .map(|t| t.split('=').next().unwrap_or(&t).to_string())
-                .collect::<Vec<_>>();
-            if targets.is_empty() {
-                return denied_policy(argv, format!("docker service {sub2} requires a target"));
-            }
-            allowed_policy(
-                ResourceCommandTier::SafeWrite,
-                argv,
-                format!("service {sub2}"),
-                format!("safe swarm service change: docker service {sub2}"),
-                targets,
-                false,
-            )
-        }
-        ("service", "rollback" | "rm") => {
-            let targets = extract_positional_targets(args, 2);
-            if targets.is_empty() {
-                return denied_policy(argv, format!("docker service {sub2} requires a target"));
-            }
-            allowed_policy(
-                ResourceCommandTier::RiskyWrite,
-                argv,
-                format!("service {sub2}"),
-                format!("risky swarm service change: docker service {sub2}"),
-                targets,
-                false,
-            )
-        }
-        ("node", "update") => {
-            let targets = extract_positional_targets(args, 2);
-            if targets.is_empty() {
-                return denied_policy(argv, "docker node update requires a node target");
-            }
-            allowed_policy(
-                ResourceCommandTier::RiskyWrite,
-                argv,
-                "node update",
-                "node availability change requires human approval",
-                targets,
-                true,
-            )
-        }
-        _ => denied_policy(
-            argv,
-            format!("docker swarm command \"{sub} {sub2}\" is not allowed"),
-        ),
-    }
-}
-
-fn evaluate_pvesh(argv: &[String]) -> ResourceCommandPolicyResult {
-    let args = &argv[1..];
-    let Some(verb) = args.first().map(String::as_str) else {
-        return denied_policy(argv, "missing pvesh verb");
-    };
-    let Some(path) = args.get(1).map(String::as_str) else {
-        return denied_policy(argv, "missing pvesh API path");
-    };
-    let norm_path = path.trim_start_matches('/');
-    if norm_path.starts_with("access") || norm_path.contains("..") {
-        return denied_policy(argv, "Proxmox /access and path traversal are denied");
-    }
-    match verb {
-        "get" | "ls" => allowed_policy(
-            ResourceCommandTier::Read,
-            argv,
-            verb,
-            format!("read-only pvesh {verb}"),
-            Vec::new(),
-            false,
-        ),
-        "create" | "set" => {
-            // Expect nodes/<node>/(qemu|lxc)/<vmid>/status/<action>
-            let parts: Vec<&str> = norm_path.split('/').collect();
-            if parts.len() >= 6
-                && parts[0] == "nodes"
-                && matches!(parts[2], "qemu" | "lxc")
-                && parts[4] == "status"
-            {
-                let target = format!("{}/{}", parts[1], parts[3]);
-                let action = parts[5];
-                return match action {
-                    "start" | "reboot" | "resume" => allowed_policy(
-                        ResourceCommandTier::SafeWrite,
-                        argv,
-                        format!("guest {action}"),
-                        format!("safe Proxmox guest {action}"),
-                        vec![target],
-                        false,
-                    ),
-                    "stop" | "shutdown" | "suspend" | "reset" => allowed_policy(
-                        ResourceCommandTier::RiskyWrite,
-                        argv,
-                        format!("guest {action}"),
-                        format!("disruptive Proxmox guest {action}"),
-                        vec![target],
-                        false,
-                    ),
-                    _ => denied_policy(
-                        argv,
-                        format!("pvesh guest status action \"{action}\" is denied"),
-                    ),
-                };
-            }
-            denied_policy(argv, format!("pvesh {verb} on \"{path}\" is not allowed"))
-        }
-        _ => denied_policy(argv, format!("pvesh verb \"{verb}\" is not allowed")),
-    }
-}
-
 fn evaluate_simple_catalog(
     argv: &[String],
     read_verbs: &[&str],
@@ -588,10 +324,11 @@ pub fn evaluate_resource_argv(
     }
 
     match resource_type {
-        AiResourceType::DockerHost | AiResourceType::PodmanHost => evaluate_docker_engine(argv),
-        AiResourceType::DockerSwarmCluster => evaluate_docker_swarm(argv),
-        AiResourceType::ProxmoxCluster => evaluate_pvesh(argv),
-        AiResourceType::Host => ou_resource_policy::evaluate_argv(resource_type, argv),
+        AiResourceType::DockerHost
+        | AiResourceType::PodmanHost
+        | AiResourceType::DockerSwarmCluster
+        | AiResourceType::ProxmoxCluster
+        | AiResourceType::Host => ou_resource_policy::evaluate_argv(resource_type, argv),
         AiResourceType::DatabaseServer => evaluate_simple_catalog(
             argv,
             &[
@@ -2506,6 +2243,36 @@ pub async fn execute_proxmox_api_command(
             };
         }
     };
+    // Exactly the request the policy judged: no second reading of the words.
+    let request = match ou_resource_policy::proxmox::parse_proxmox_command(&cmd.argv) {
+        Ok(request) => request,
+        Err(reason) => {
+            return ResourceCommandExecutionResult {
+                success: false,
+                exit_code: -1,
+                stdout: String::new(),
+                stderr: String::new(),
+                truncated: false,
+                error: Some(format!(
+                    "{}: {reason}.",
+                    refusal_prefix(Some(cmd.resource_type))
+                )),
+            };
+        }
+    };
+    if request.output_format == Some(ProxmoxOutputFormat::Text) {
+        return ResourceCommandExecutionResult {
+            success: false,
+            exit_code: -1,
+            stdout: String::new(),
+            stderr: String::new(),
+            truncated: false,
+            error: Some(format!(
+                "{}: --output-format text is not available in this agent yet, so nothing was run; ask again with --output-format json or json-pretty.",
+                refusal_prefix(Some(cmd.resource_type))
+            )),
+        };
+    }
     let Some(candidate) = client.select_quorate_node(None).await else {
         return ResourceCommandExecutionResult {
             success: false,
@@ -2516,69 +2283,49 @@ pub async fn execute_proxmox_api_command(
             error: Some("no reachable Proxmox VE node".to_string()),
         };
     };
-    let verb = cmd.args.first().map(String::as_str).unwrap_or("get");
-    let api_path = cmd.args.get(1).map(String::as_str).unwrap_or("/version");
-    let method = match verb.to_ascii_lowercase().as_str() {
-        "get" | "ls" => Method::GET,
-        "create" | "post" => Method::POST,
-        "set" | "put" => Method::PUT,
-        "delete" => Method::DELETE,
-        other => {
-            return ResourceCommandExecutionResult {
-                success: false,
-                exit_code: -1,
-                stdout: String::new(),
-                stderr: String::new(),
-                truncated: false,
-                error: Some(format!("unsupported Proxmox pvesh verb '{other}'")),
-            };
-        }
+    let method = match request.method {
+        ProxmoxApiMethod::Get => Method::GET,
+        ProxmoxApiMethod::Post => Method::POST,
     };
-    let mut params: Vec<(String, String)> = Vec::new();
-    let mut idx = 2usize;
-    while idx < cmd.args.len() {
-        let tok = &cmd.args[idx];
-        if let Some(flag) = tok.strip_prefix("--").or_else(|| tok.strip_prefix('-')) {
-            if let Some((k, v)) = flag.split_once('=') {
-                params.push((k.to_string(), v.to_string()));
-            } else if idx + 1 < cmd.args.len() && !cmd.args[idx + 1].starts_with('-') {
-                params.push((flag.to_string(), cmd.args[idx + 1].clone()));
-                idx += 1;
-            } else {
-                params.push((flag.to_string(), "1".to_string()));
-            }
+    // Each segment encoded on its own: a task UPID holds ":", "@" and "!".
+    let encoded_path = request
+        .path
+        .split('/')
+        .map(|segment| utf8_percent_encode(segment, PATH_SEGMENT_ENCODE_SET).to_string())
+        .collect::<Vec<_>>()
+        .join("/");
+    let (api_path, form) = match method {
+        Method::GET if !request.params.is_empty() => {
+            let query = request
+                .params
+                .iter()
+                .map(|(key, value)| {
+                    format!(
+                        "{}={}",
+                        utf8_percent_encode(key, PATH_SEGMENT_ENCODE_SET),
+                        utf8_percent_encode(value, PATH_SEGMENT_ENCODE_SET)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("&");
+            (format!("{encoded_path}?{query}"), None)
         }
-        idx += 1;
-    }
-    let query_or_form = if method == Method::GET && !params.is_empty() {
-        let qs = params
-            .iter()
-            .map(|(k, v)| {
-                format!(
-                    "{}={}",
-                    utf8_percent_encode(k, PATH_SEGMENT_ENCODE_SET),
-                    utf8_percent_encode(v, PATH_SEGMENT_ENCODE_SET)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("&");
-        let sep = if api_path.contains('?') { "&" } else { "?" };
-        (format!("{api_path}{sep}{qs}"), None)
-    } else {
-        (api_path.to_string(), Some(params))
+        Method::GET => (encoded_path, None),
+        _ => (encoded_path, Some(request.params.clone())),
     };
     match client
-        .request_api_json(
-            method,
-            &candidate,
-            &query_or_form.0,
-            query_or_form.1.as_deref(),
-        )
+        .request_api_json(method, &candidate, &api_path, form.as_deref())
         .await
     {
-        Ok(val) => {
-            let pretty = serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
-            redacted_exec_result("pvesh", true, 0, &pretty, "", None)
+        Ok(envelope) => {
+            // The API wraps every answer as {"data": ...}: print the data, never the envelope.
+            let data = envelope.get("data").cloned().unwrap_or(Value::Null);
+            let text = if request.output_format == Some(ProxmoxOutputFormat::Json) {
+                data.to_string()
+            } else {
+                serde_json::to_string_pretty(&data).unwrap_or_else(|_| data.to_string())
+            };
+            redacted_exec_result("pvesh", true, 0, &text, "", None)
         }
         Err(err) => redacted_exec_result(
             "pvesh",
@@ -3865,12 +3612,15 @@ mod tests {
         );
 
         // Docker Swarm policy
+        // A drain moves every task off the node: always a human, as Node's policy has it.
         let swarm_node = evaluate_resource_argv(
             AiResourceType::DockerSwarmCluster,
             &[
                 "docker".into(),
                 "node".into(),
                 "update".into(),
+                "--availability".into(),
+                "drain".into(),
                 "node-1".into(),
             ],
         );
@@ -3908,7 +3658,8 @@ mod tests {
             ],
         );
         assert_eq!(pve_start.tier, ResourceCommandTier::SafeWrite);
-        assert_eq!(pve_start.targets, vec!["pve1/101"]);
+        // A guest is its VMID, unique across the cluster, whichever node it runs on.
+        assert_eq!(pve_start.targets, vec!["101"]);
         assert_eq!(
             evaluate_resource_argv(
                 AiResourceType::ProxmoxCluster,
@@ -4507,8 +4258,13 @@ mod tests {
         );
         assert_eq!(sw(&["docker", "info"]), ResourceCommandTier::Read);
         assert_eq!(sw(&["docker", "node", "ls"]), ResourceCommandTier::Read);
+        // A log read is bounded: --tail N or --since.
         assert_eq!(
             sw(&["docker", "service", "logs", "web"]),
+            ResourceCommandTier::Denied
+        );
+        assert_eq!(
+            sw(&["docker", "service", "logs", "--tail", "100", "web"]),
             ResourceCommandTier::Read
         );
         assert_eq!(
@@ -4519,9 +4275,10 @@ mod tests {
             sw(&["docker", "service", "update"]),
             ResourceCommandTier::Denied
         );
+        // Back to the spec it had: a reversible change to one service.
         assert_eq!(
             sw(&["docker", "service", "rollback", "web"]),
-            ResourceCommandTier::RiskyWrite
+            ResourceCommandTier::SafeWrite
         );
         assert_eq!(
             sw(&["docker", "service", "rollback"]),
@@ -5028,19 +4785,28 @@ mod tests {
     fn flag_values_and_empty_words_are_not_command_targets() {
         let policy = evaluate_resource_argv(
             AiResourceType::DockerHost,
-            &strings(&[
+            &strings(&["docker", "kill", "--signal", "KILL", "web-1"]),
+        );
+        assert_eq!(policy.tier, ResourceCommandTier::RiskyWrite);
+        assert_eq!(policy.targets, strings(&["web-1"]));
+        // An empty word names no container, and a flag given twice hides which one counts.
+        for argv in [
+            &["docker", "kill", "--signal", "KILL", "", "web-1"][..],
+            &[
                 "docker",
                 "kill",
                 "--signal",
                 "KILL",
                 "--signal=TERM",
-                "--force",
-                "",
                 "web-1",
-            ]),
-        );
-        assert_eq!(policy.tier, ResourceCommandTier::RiskyWrite);
-        assert_eq!(policy.targets, strings(&["web-1"]));
+            ],
+        ] {
+            assert_eq!(
+                evaluate_resource_argv(AiResourceType::DockerHost, &strings(argv)).tier,
+                ResourceCommandTier::Denied,
+                "{argv:?}"
+            );
+        }
     }
 
     /// Each job result a fake OneUptime was sent: the job id and the body.
@@ -5229,6 +4995,329 @@ mod tests {
         .await?;
         assert!(outcome.success, "{outcome:?}");
         assert_eq!(fs::read_to_string(&mark)?.trim(), "/proc/loadavg");
+        Ok(())
+    }
+
+    /// A job OneUptime AI queues for `command` on the resource `identifier` of `resource_type`.
+    fn resource_job(
+        id: &str,
+        origin: &str,
+        resource_type: &str,
+        identifier: &str,
+        command: &str,
+        tier: &str,
+    ) -> Result<ResourceCommandJob, String> {
+        let argv = tokenize_resource_command(command)?;
+        Ok(ResourceCommandJob {
+            job_id: id.to_string(),
+            origin: origin.to_string(),
+            timeout_in_ms: Some(5_000),
+            payload: json!({
+                "resourceType": resource_type,
+                "resourceIdentifier": identifier,
+                "program": argv.first(),
+                "args": argv.get(1..),
+                "command": command,
+                "tier": tier,
+            }),
+        })
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_investigation_never_reads_a_containers_secrets_or_reaches_another_engine(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir()?;
+        let mark = dir.path().join("ran");
+        let canary = dir.path().join("docker");
+        fs::write(
+            &canary,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{}'\necho '[]'\n",
+                mark.display()
+            ),
+        )?;
+        fs::set_permissions(&canary, fs::Permissions::from_mode(0o755))?;
+        let canary = canary.to_string_lossy().to_string();
+
+        let (base, results) = result_recording_server().await?;
+        let client = ResourceAiIngestClient::new(
+            &base,
+            "ingestion-key",
+            build_http_client(None, Duration::from_secs(5), true)?,
+        );
+        let mut cfg =
+            ResourceAiConfig::from_env(&EnvSource::new(), Some(AiResourceType::DockerHost));
+        cfg.resource_identifier = "prod-docker-01".to_string();
+        cfg.agent_id = "agent-1".to_string();
+
+        let refused = [
+            // A Go template prints a container's environment where no redactor can see it.
+            (
+                "docker inspect --type container --format '{{json .Config.Env}}' web",
+                "Go templates are not allowed",
+            ),
+            (
+                "docker container inspect -f '{{range .Config.Env}}{{.}} {{end}}' web",
+                "Go templates are not allowed",
+            ),
+            ("docker inspect web", "it needs --type"),
+            ("docker logs web", "needs --tail N"),
+            ("docker logs -f --tail 10 web", "streams the log"),
+            (
+                "docker -H tcp://203.0.113.9:2375 ps",
+                "comes before the docker command",
+            ),
+            (
+                "docker --context other ps",
+                "comes before the docker command",
+            ),
+            (
+                "docker exec web cat /run/secrets/db",
+                "runs a program inside a container",
+            ),
+            ("docker cp web:/etc/shadow /tmp/x", "copies files"),
+            ("docker history nginx", "build arguments with secrets"),
+            ("docker system df -v --format json", "RUN build step"),
+            ("docker events --since 1h", "needs both --since and --until"),
+            ("docker stats", "needs --no-stream"),
+            ("docker service ls", "only the Docker Swarm AI agent runs"),
+        ];
+        for (index, (command, why)) in refused.iter().enumerate() {
+            let job = resource_job(
+                &format!("deny-{index}"),
+                "AiInvestigation",
+                "DockerHost",
+                "prod-docker-01",
+                command,
+                "Read",
+            )?;
+            let outcome = handle_resource_command_job_with_env(
+                &cfg,
+                &EnvSource::new(),
+                &client,
+                &job,
+                None,
+                &[],
+                Some(&canary),
+                Duration::from_secs(10),
+            )
+            .await?;
+            let error = outcome.error.clone().unwrap_or_default();
+            assert!(!outcome.success, "{command} ran");
+            assert!(
+                error.starts_with("Refused by the Docker AI agent: "),
+                "{command}: {error}"
+            );
+            assert!(error.contains(why), "{command}: {error}");
+        }
+        assert!(
+            !mark.exists(),
+            "the canary ran: {:?}",
+            fs::read_to_string(&mark)
+        );
+        assert_eq!(results.lock().len(), refused.len());
+
+        // The reads Node allowed still run, as written.
+        let allowed = resource_job(
+            "allow",
+            "AiInvestigation",
+            "DockerHost",
+            "prod-docker-01",
+            "docker logs --tail 200 web",
+            "Read",
+        )?;
+        let outcome = handle_resource_command_job_with_env(
+            &cfg,
+            &EnvSource::new(),
+            &client,
+            &allowed,
+            None,
+            &[],
+            Some(&canary),
+            Duration::from_secs(10),
+        )
+        .await?;
+        assert!(outcome.success, "{outcome:?}");
+        assert_eq!(fs::read_to_string(&mark)?.trim(), "logs --tail 200 web");
+        Ok(())
+    }
+
+    /// Each request a fake Proxmox VE API was sent: method, path with its query, and body.
+    type SeenPveRequests = Arc<Mutex<Vec<(String, String, String)>>>;
+
+    #[tokio::test]
+    async fn the_proxmox_agent_sends_only_the_request_its_policy_judged(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let seen: SeenPveRequests = Arc::new(Mutex::new(Vec::new()));
+        let api = Router::new()
+            .fallback(
+                |State(seen): State<SeenPveRequests>,
+                 method: axum::http::Method,
+                 uri: axum::http::Uri,
+                 body: Bytes| async move {
+                    seen.lock().push((
+                        method.to_string(),
+                        uri.to_string(),
+                        String::from_utf8_lossy(&body).to_string(),
+                    ));
+                    Json(json!({ "data": [{ "upid": "UPID:pve1:x", "status": "OK" }] }))
+                },
+            )
+            .with_state(Arc::clone(&seen));
+        let pve = serve(api).await?;
+        let env = EnvSource::from_pairs([
+            ("PVE_HOST", pve.as_str()),
+            ("ONEUPTIME_AI_PVE_API_TOKEN_ID", "oneuptime@pve!ai"),
+            ("ONEUPTIME_AI_PVE_API_TOKEN_SECRET", "token-secret"),
+        ]);
+        let (base, _results) = result_recording_server().await?;
+        let client = ResourceAiIngestClient::new(
+            &base,
+            "ingestion-key",
+            build_http_client(None, Duration::from_secs(5), true)?,
+        );
+        let mut cfg =
+            ResourceAiConfig::from_env(&EnvSource::new(), Some(AiResourceType::ProxmoxCluster));
+        cfg.resource_identifier = "pve-prod".to_string();
+        cfg.agent_id = "agent-1".to_string();
+        let run = |id: &str,
+                   command: &str,
+                   origin: &str,
+                   tier: &str|
+         -> Result<ResourceCommandJob, String> {
+            resource_job(id, origin, "ProxmoxCluster", "pve-prod", command, tier)
+        };
+
+        let refused = [
+            (
+                "pvesh get /nodes/pve1/qemu/100/agent/file-read --file /etc/shadow",
+                "read files from",
+            ),
+            (
+                "pvesh get /nodes/pve1/qemu/100/agent/exec-status --pid 1",
+                "run commands in",
+            ),
+            ("pvesh get /access/users", "off-limits"),
+            (
+                "pvesh get /nodes/pve1/qemu/100/vncproxy",
+                "Proxmox equivalent of exec",
+            ),
+            ("pvesh get /cluster/status?full=1", "query string"),
+            ("pvesh get -timeout 5 /version", "single-dash"),
+            (
+                "pvesh get /nodes/pve1/qemu/100/config/../../../access",
+                "\"..\" segment",
+            ),
+            (
+                "pvesh get /nodes/pve1/execute",
+                "batch of arbitrary API calls",
+            ),
+        ];
+        for (index, (command, why)) in refused.iter().enumerate() {
+            let job = run(&format!("deny-{index}"), command, "AiInvestigation", "Read")?;
+            let outcome = handle_resource_command_job_with_env(
+                &cfg,
+                &env,
+                &client,
+                &job,
+                None,
+                &[],
+                None,
+                Duration::from_secs(10),
+            )
+            .await?;
+            let error = outcome.error.clone().unwrap_or_default();
+            assert!(!outcome.success, "{command} ran");
+            assert!(
+                error.starts_with("Refused by the Proxmox AI agent: "),
+                "{command}: {error}"
+            );
+            assert!(error.contains(why), "{command}: {error}");
+        }
+        // A change rated Read is read as what it is; a configuration change never runs.
+        for (command, why) in [
+            (
+                "pvesh create /nodes/pve1/qemu/100/status/stop",
+                "reads it as RiskyWrite",
+            ),
+            (
+                "pvesh set /nodes/pve1/qemu/100/config --memory 1024",
+                "changes configuration",
+            ),
+        ] {
+            let job = run("write", command, "AiInvestigation", "Read")?;
+            let outcome = handle_resource_command_job_with_env(
+                &cfg,
+                &env,
+                &client,
+                &job,
+                None,
+                &[],
+                None,
+                Duration::from_secs(10),
+            )
+            .await?;
+            assert!(outcome.error.unwrap_or_default().contains(why), "{command}");
+        }
+        assert!(
+            seen.lock()
+                .iter()
+                .all(|(_, path, _)| !path.contains("/agent/")
+                    && !path.contains("/access")
+                    && !path.contains("vncproxy")
+                    && !path.contains("/status/stop")
+                    && !path.contains("/config")),
+            "the API was asked: {:?}",
+            seen.lock()
+        );
+
+        // An allowed read is the one GET the policy built, and prints the data, not the envelope.
+        let tasks = run(
+            "tasks",
+            "pvesh get /nodes/pve1/tasks --errors 1 --limit 20 --output-format json",
+            "AiInvestigation",
+            "Read",
+        )?;
+        let outcome = handle_resource_command_job_with_env(
+            &cfg,
+            &env,
+            &client,
+            &tasks,
+            None,
+            &[],
+            None,
+            Duration::from_secs(10),
+        )
+        .await?;
+        assert!(outcome.success, "{outcome:?}");
+        assert_eq!(outcome.stdout, r#"[{"status":"OK","upid":"UPID:pve1:x"}]"#);
+        assert!(seen.lock().iter().any(|(method, path, _)| method == "GET"
+            && path == "/api2/json/nodes/pve1/tasks?errors=1&limit=20"));
+
+        // A task id's ":" "@" and "!" are encoded in its path segment.
+        let upid = run(
+            "upid",
+            "pvesh get /nodes/pve1/tasks/UPID:pve1:0001A2B3:0C4D5E6F:65A1B2C3:qmstart:101:root@pam:/status",
+            "AiInvestigation",
+            "Read",
+        )?;
+        let outcome = handle_resource_command_job_with_env(
+            &cfg,
+            &env,
+            &client,
+            &upid,
+            None,
+            &[],
+            None,
+            Duration::from_secs(10),
+        )
+        .await?;
+        assert!(outcome.success, "{outcome:?}");
+        assert!(seen.lock().iter().any(|(_, path, _)| path
+            == "/api2/json/nodes/pve1/tasks/UPID%3Apve1%3A0001A2B3%3A0C4D5E6F%3A65A1B2C3%3Aqmstart%3A101%3Aroot%40pam%3A/status"));
         Ok(())
     }
 
