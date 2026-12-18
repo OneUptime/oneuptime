@@ -30,6 +30,7 @@ ou-crypto.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-kubernetes.workspace = true
+ou-markdown.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-tz.workspace = true
 ou-workers = { version = "18.8.0", path = "../ou-workers" }
