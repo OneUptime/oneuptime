@@ -96,13 +96,13 @@ pub const SERVERLESS_INSTANCE_RESIGHTING_WINDOW_MINUTES: i32 = 4;
 
 /// Maintenance fence TTL for per-entity `lastSeenAt` and label promotion (5 minutes).
 const MAINTENANCE_FENCE_TTL: Duration = Duration::from_secs(5 * 60);
+const MAINTENANCE_FENCE_MAX_ENTRIES: u64 = 20_000;
 /// `HOST_PROXMOX_LINK_CACHE_NAMESPACE`: a host linked to its Proxmox guest's cluster, or
 /// found linked already, is not looked at again for a day. A miss is not remembered: the
 /// guest inventory may not have been read yet.
 const HOST_PROXMOX_LINK_CACHE_NAMESPACE: &str = "host-proxmox-guest-link";
 /// `HOST_PROXMOX_LINK_CACHE_EXPIRY_SECONDS`.
 const HOST_PROXMOX_LINK_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-const MAINTENANCE_FENCE_MAX_ENTRIES: u64 = 20_000;
 const MAX_LABEL_NAME_LENGTH: usize = 100;
 /// How long a resolution is kept, in this process and in the shared cache.
 pub const SERVICE_RESOLUTION_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
@@ -1771,8 +1771,6 @@ impl TelemetryServiceResolver {
         }
     }
 
-    /// Whether the maintenance of `entity_id` is this process's to do now: at most once a
-    /// window, on one process.
     /// `tryLinkHostToProxmoxGuest`: a host called what a Proxmox guest of its project is
     /// called is (almost certainly) the agent running inside that guest, so the host is
     /// linked to the guest's cluster and their pages show each other. On the host's
@@ -1802,6 +1800,8 @@ impl TelemetryServiceResolver {
         }
     }
 
+    /// Whether the maintenance of `entity_id` is this process's to do now: at most once a
+    /// window, on one process.
     pub(crate) async fn claim_maintenance_fence(
         &self,
         scope: &str,
