@@ -1330,6 +1330,47 @@ impl TelemetryReads for FakeTelemetry {
         }])
     }
 
+    async fn profile_types(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        body: &Value,
+    ) -> Result<Value, DbError> {
+        self.read(props, format!("{project_id} profile types {}", body["serviceIds"]))?;
+        Ok(json!({ "profileTypes": [
+            { "profileType": "cpu", "unit": "nanoseconds", "sampleCount": "400", "profileCount": 4 },
+        ] }))
+    }
+
+    async fn function_focus(
+        &self,
+        props: &InteractionProps,
+        project_id: Uuid,
+        body: &Value,
+    ) -> Result<Value, DbError> {
+        self.read(
+            props,
+            format!("{project_id} focus {} {}", body["functionName"], body["profileTypes"]),
+        )?;
+        if body["functionName"] != json!("parse") {
+            return Ok(json!({ "totalValue": 0, "windowTotal": 0, "callees": {}, "callers": {} }));
+        }
+        Ok(json!({
+            "functionName": "parse", "fileName": "src/parse.ts", "lineNumber": 12,
+            "selfValue": 10_000_000, "totalValue": 100_000_000, "sampleCount": 40,
+            "windowTotal": 400_000_000, "windowSampleCount": 160, "truncated": false,
+            "callees": {
+                "functionName": "parse", "fileName": "src/parse.ts", "selfValue": 10_000_000, "totalValue": 100_000_000,
+                "children": [
+                    { "functionName": "JSON.parse", "fileName": "node:internal/json", "selfValue": 60_000_000, "totalValue": 60_000_000, "children": [] },
+                ],
+            },
+            "callers": { "children": [
+                { "functionName": "handler", "fileName": "src/handler.ts", "selfValue": 0, "totalValue": 100_000_000, "children": [] },
+            ] },
+        }))
+    }
+
     async fn log_lines(
         &self,
         props: &InteractionProps,
@@ -1430,6 +1471,77 @@ async fn a_trace_and_a_log_search_go_with_a_request_as_the_person_may_read_them(
     assert_eq!(
         body["error"],
         json!("That trace could not be read. You may not have access to traces.")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_profile_goes_with_a_request_as_the_person_may_read_it() -> TestResult {
+    let telemetry = Arc::new(FakeTelemetry::default());
+    let reads = Arc::clone(&telemetry) as Arc<dyn TelemetryReads>;
+    let h = ou_testkit::or_skip!(
+        harness_with(move |state, _, _| state.with_telemetry(Arc::clone(&reads))).await?
+    );
+    let service = "c0de1000-0000-4000-8000-0000000000e7";
+    let ask = |context: Value| json!({ "repositoryId": REPO_WEB, "message": "Make it lighter", "context": context });
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            ask(json!([{
+                "type": "Profile", "serviceId": service, "functionName": "parse", "fileName": "src/parse.ts",
+                "startTime": "2026-12-10T09:00:00.000Z", "endTime": "2026-12-10T10:00:00.000Z",
+            }])),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let row = h.run(body["taskId"].as_str().ok_or("no taskId")?).await?;
+    let item = json_at(&row, "taskContext")["request"]["context"][0].clone();
+    assert_eq!(item["type"], json!("Profile"));
+    assert_eq!(item["label"], json!("Profile: parse"));
+    assert_eq!(item["fileName"], json!("src/parse.ts"));
+    assert_eq!(item["startTime"], json!("2026-12-10T09:00:00.000Z"));
+    let snapshot = item["snapshot"].as_str().unwrap_or_default();
+    for part in [
+        "The continuous profile, for the function below:\nFunction: parse\nFile: src/parse.ts:12",
+        "Whose code: the application's own code",
+        "Own-code time: 18% (70 ms)",
+        "- 25%: handler (src/handler.ts)",
+        "- 15%: JSON.parse (node:internal/json) (the language runtime)",
+    ] {
+        assert!(snapshot.contains(part), "no {part:?} in {snapshot}");
+    }
+    // Read as the person who asks: the kinds, then the function in CPU time.
+    let asked = telemetry.asked.lock().clone();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(asked.iter().all(|(who, _)| who.as_deref() == Some(OWNER)));
+
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            ask(json!([{ "type": "Profile", "serviceId": service, "functionName": "idle" }])),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["error"],
+        json!("That function took no time in this service's profiles in that time range. Pick a function shown in Profiles, or a longer time range.")
+    );
+    telemetry
+        .refuses
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            ask(json!([{ "type": "Profile", "serviceId": service, "functionName": "parse" }])),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["error"],
+        json!("That profile could not be read. You may not have access to profiles.")
     );
     Ok(())
 }
