@@ -31,9 +31,11 @@ use ou_ee::marketplace::{
     ResolvedMarketplacePurchase, SelfHostedUsageStore, AWS_EVENTS_SECRET_HEADER,
     AZURE_MARKETPLACE_API_RESOURCE_ID, MARKETPLACE_CLAIM_COOKIE,
 };
+use ou_ee::pg_marketplace::ClaimProjectTarget;
 use parking_lot::RwLock;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tower::ServiceExt;
@@ -2124,6 +2126,206 @@ async fn a_purchase_is_linked_only_to_a_project_its_buyer_may_move_over() -> Tes
     assert_eq!(
         now_billed,
         (Some("AWS".to_string()), Some("active".to_string()))
+    );
+    Ok(())
+}
+
+/// What the buyer holds in a project is read before a purchase is linked to it, and the link
+/// is written in one transaction. When OneUptime cannot read the one or write the other, the
+/// purchase page and the link answer the error, and nothing of the link is kept. The store
+/// checks the project again inside its transaction, so a project deleted, or billed by
+/// another purchase, since the buyer chose it is not linked either.
+#[tokio::test]
+async fn a_purchase_is_not_linked_when_its_project_cannot_be_checked_or_written() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let store = PgMarketplaceStore::new(pool.clone());
+    let ids = Identities::new();
+    let buyer_id = Uuid::new_v4();
+    sqlx::query(r#"INSERT INTO "User" (_id, version, email, slug) VALUES ($1, 1, 'unchecked@buyer.test', 'unchecked-buyer')"#)
+        .bind(buyer_id)
+        .execute(&pool)
+        .await?;
+    let buyer = ids.session_of(&buyer_id.to_string(), false)?;
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" (_id, version, name, slug, "paymentProviderSubscriptionStatus")
+           VALUES ($1, 1, 'Owned', $2, 'canceled')"#,
+    )
+    .bind(project_id)
+    .bind(format!("unchecked-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    let team_id = Uuid::new_v4();
+    sqlx::query(r#"INSERT INTO "Team" (_id, version, "projectId", name, slug) VALUES ($1, 1, $2, 'Team', $3)"#)
+        .bind(team_id)
+        .bind(project_id)
+        .bind(format!("unchecked-team-{}", team_id.simple()))
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"INSERT INTO "TeamMember" (_id, version, "teamId", "projectId", "userId", "hasAcceptedInvitation") VALUES ($1, 1, $2, $3, $4, true)"#)
+        .bind(Uuid::new_v4())
+        .bind(team_id)
+        .bind(project_id)
+        .bind(buyer_id)
+        .execute(&pool)
+        .await?;
+    let project = ids.known_project(&project_id.to_string());
+    ids.grant(&buyer_id.to_string(), project, &["ProjectOwner"])?;
+
+    let unreadable = "What the buyer holds in the project could not be read.";
+    let (auth, failing) = ids.auth_with_unreadable_permissions(unreadable);
+    let env = EnvSource::from_pairs([
+        ("BILLING_ENABLED", "true"),
+        ("HOST", "oneuptime.test"),
+        ("HTTP_PROTOCOL", "https"),
+    ]);
+    let state = Arc::new(PgCloudMarketplaceState::from_env(store.clone(), &env));
+    let app = build_pg_cloud_marketplace_api_router(state, auth);
+    let token = store
+        .record_claim(
+            CloudMarketplaceKind::Aws,
+            &ResolvedMarketplacePurchase::new("aws-unchecked-purchase"),
+        )
+        .await?;
+    let cookie = format!("{MARKETPLACE_CLAIM_COOKIE}={token}");
+    let cookie: Header = ("cookie", Box::leak(cookie.into_boxed_str()));
+    let choice = json!({ "projectId": project_id.to_string() }).to_string();
+    let link = || {
+        let app = app.clone();
+        let body = choice.clone().into_bytes();
+        async move {
+            send(
+                &app,
+                "POST",
+                "/marketplace/purchase/complete",
+                &[buyer, cookie],
+                Some(body),
+                Some("application/json"),
+            )
+            .await
+        }
+    };
+    let nothing_linked = || async {
+        let purchase: (Option<Uuid>, bool) = sqlx::query_as(
+            r#"SELECT "projectId", "linkedAt" IS NOT NULL FROM "MarketplaceSubscription"
+               WHERE "externalSubscriptionId" = 'aws-unchecked-purchase'"#,
+        )
+        .fetch_one(&pool)
+        .await?;
+        let billed: (Option<String>, Option<String>) = sqlx::query_as(
+            r#"SELECT "billingMarketplace", "paymentProviderSubscriptionStatus" FROM "Project" WHERE _id = $1"#,
+        )
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await?;
+        Ok::<_, sqlx::Error>((purchase, billed))
+    };
+    let as_seeded = ((None, false), (None, Some("canceled".to_string())));
+
+    // What the buyer holds in the project cannot be read: the purchase page and the link
+    // answer the error, and nothing is linked.
+    failing.store(true, Ordering::SeqCst);
+    let (status, _, page) = send(
+        &app,
+        "POST",
+        "/marketplace/purchase/details",
+        &[buyer, cookie],
+        None,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        (status, page),
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "error": unreadable })
+        )
+    );
+    let (status, _, answer) = link().await?;
+    assert_eq!(
+        (status, answer),
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "error": unreadable })
+        )
+    );
+    assert_eq!(nothing_linked().await?, as_seeded);
+    failing.store(false, Ordering::SeqCst);
+
+    // The buyer may link it, but the database refuses to write the link: the error is
+    // answered, and the transaction keeps nothing of it.
+    sqlx::query(
+        r#"CREATE FUNCTION refuse_linking() RETURNS trigger AS $$
+           BEGIN RAISE EXCEPTION 'The purchase cannot be written.'; END $$ LANGUAGE plpgsql"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TRIGGER refuse_linking BEFORE UPDATE ON "MarketplaceSubscription"
+           FOR EACH ROW EXECUTE FUNCTION refuse_linking()"#,
+    )
+    .execute(&pool)
+    .await?;
+    let (status, _, answer) = link().await?;
+    // PostgreSQL adds where in its own source it raised the error, which differs by release.
+    let said = answer["message"].as_str().unwrap_or_default();
+    assert!(
+        status == StatusCode::INTERNAL_SERVER_ERROR
+            && said.starts_with("error returned from database: The purchase cannot be written."),
+        "{status} {answer}"
+    );
+    assert_eq!(nothing_linked().await?, as_seeded);
+    sqlx::query(r#"DROP TRIGGER refuse_linking ON "MarketplaceSubscription""#)
+        .execute(&pool)
+        .await?;
+
+    // The store checks the project again in the link's transaction: one deleted since, or
+    // billed by another purchase since, is refused, and the purchase stays unlinked.
+    let purchase: Uuid = sqlx::query_scalar(
+        r#"SELECT _id FROM "MarketplaceSubscription" WHERE "externalSubscriptionId" = 'aws-unchecked-purchase'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    let gone = store
+        .complete_claim_target(
+            purchase,
+            buyer_id,
+            ClaimProjectTarget::Existing(Some(Uuid::new_v4())),
+            CloudMarketplaceKind::Aws,
+        )
+        .await;
+    assert_eq!(
+        gone,
+        Err(CompleteClaimError::BadRequest(
+            "Target project not found.".to_string()
+        ))
+    );
+    sqlx::query(r#"UPDATE "Project" SET "billingMarketplace" = 'Azure' WHERE _id = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let billed = store
+        .complete_claim_target(
+            purchase,
+            buyer_id,
+            ClaimProjectTarget::Existing(Some(project_id)),
+            CloudMarketplaceKind::Aws,
+        )
+        .await;
+    assert_eq!(
+        billed,
+        Err(CompleteClaimError::BadRequest(
+            "This project is already billed through a cloud marketplace purchase.".to_string()
+        ))
+    );
+    assert_eq!(
+        nothing_linked().await?,
+        (
+            (None, false),
+            (Some("Azure".to_string()), Some("canceled".to_string()))
+        )
     );
     Ok(())
 }

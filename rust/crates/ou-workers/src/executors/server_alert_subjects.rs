@@ -16,21 +16,35 @@
 //! The subjects told here, with Node's readers:
 //! - `email`, `sms`, `call`, `push`: where the server's own channels stand
 //!   (`ServerSendingStatus`, [`read_server_sending_states`]);
+//! - `whatsapp`, `telegram`: where the server's own WhatsApp and Telegram
+//!   stand (`ServerChannelAlerts`, [`read_extended_channel_states`]);
+//! - `customChannels`: a custom notification channel that is on stops
+//!   delivering pages (`CustomChannelAlerts`, `read_custom_channels`);
 //! - `globalProbes`: none of the server's global probes reports
 //!   (`ServerSendingStatus.getGlobalProbesStatus`);
+//! - `globalProbesDisconnected`: a global probe stops reporting while
+//!   another still reports, each one named once
+//!   (`GlobalProbesDisconnectedUtil`, [`read_global_probes_disconnected`]);
+//! - `globalRunners`: a global Runner that heartbeated once is marked
+//!   offline by `Runner:UpdateLiveStatus` (`GlobalRunnerHeartbeats.getOutage`,
+//!   `read_global_runners`);
+//! - `valkeyPressure`: Valkey under memory or eviction pressure
+//!   (`evaluateValkeyPressure`, [`valkey_pressure`] of
+//!   [`read_valkey_health`]);
 //! - `backgroundWork`: no server takes jobs from paging's, notifications' or
 //!   the scheduled jobs' queue, or their scheduled jobs are late
 //!   (`QueueLiveness`, read from `ou_jobs`);
 //! - `postgresConnections`: PostgreSQL's connections nearly all used
 //!   (`readPostgresConnectionCounts`);
+//! - `clickhouseBackpressure`: ClickHouse pushes back on the telemetry's
+//!   inserts, so ingest pauses (`TelemetryInsertBackpressure.isActive`,
+//!   the marker the telemetry writer keeps in Valkey);
 //! - `clickhouseDisk`: ClickHouse's fullest disk almost full
 //!   (`readClickhouseDisks`, `readClickhouseDiskSettings`).
 //!
 //! The other subjects of Node are not told yet, and what was kept of them is
-//! kept as it was: WhatsApp and Telegram, the custom notification channels,
-//! the Slack and Microsoft Teams apps, the global probes behind or stopped,
-//! the global Runners, the App replicas refusing probe work, Valkey under
-//! pressure, ClickHouse's insert backpressure, and backups (see
+//! kept as it was: the Slack and Microsoft Teams apps, the global probes
+//! behind, the App replicas refusing probe work, and backups (see
 //! `ServerAlerts:TellMasterAdmins` in `not_ported.rs`).
 
 use std::collections::BTreeMap;
@@ -49,8 +63,22 @@ use crate::executors::finding_alerts::{
     ServerAlertSubject, SERVER_ALERT_SEE_WHY,
 };
 use crate::executors::server_sending_states::{
-    ServerChannelState, ServerSendingState, ServerSendingStates,
+    read_extended_channel_states, ServerChannelState, ServerExtendedChannel,
+    ServerExtendedChannelState, ServerSendingState, ServerSendingStates,
 };
+use ou_admin::clickhouse_health::INSERT_BACKPRESSURE_KEY;
+use ou_admin::custom_channels::{read_custom_channels, CustomChannelFact};
+use ou_admin::global_probes_disconnected::{
+    read_global_probes_disconnected, DisconnectedGlobalProbe, GlobalProbesDisconnected,
+};
+use ou_admin::own_work::{read_global_runners, GlobalRunner};
+use ou_admin::valkey_health::{
+    read_valkey_health, valkey_pressure, ValkeyPressure, COUNTER_READINGS_KEY,
+    DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT,
+};
+use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_config::EnvSource;
+use ou_db_pg::server_products::SERVER_PRODUCTS_ENV_VAR;
 
 /// At most one message about a subject an hour (`SERVER_ALERT_MIN_INTERVAL_MS`).
 pub const SERVER_ALERT_MIN_INTERVAL: Duration = Duration::hours(1);
@@ -60,14 +88,21 @@ pub const SERVER_ALERT_MIN_INTERVAL: Duration = Duration::hours(1);
 pub const SERVER_ALERT_REMINDER: Duration = Duration::hours(24);
 
 /// The subjects told here, in Node's order (`SUBJECTS`).
-pub const SUBJECTS_TOLD: [ServerAlertSubject; 8] = [
+pub const SUBJECTS_TOLD: [ServerAlertSubject; 15] = [
     ServerAlertSubject::Email,
     ServerAlertSubject::Sms,
     ServerAlertSubject::Call,
     ServerAlertSubject::Push,
+    ServerAlertSubject::WhatsApp,
+    ServerAlertSubject::Telegram,
+    ServerAlertSubject::CustomChannels,
     ServerAlertSubject::GlobalProbes,
+    ServerAlertSubject::GlobalProbesDisconnected,
+    ServerAlertSubject::GlobalRunners,
     ServerAlertSubject::BackgroundWork,
+    ServerAlertSubject::ValkeyPressure,
     ServerAlertSubject::PostgresConnections,
+    ServerAlertSubject::ClickhouseBackpressure,
     ServerAlertSubject::ClickhouseDisk,
 ];
 
@@ -254,6 +289,298 @@ pub struct ClickhouseDiskSignal {
     pub critical_percent: f64,
 }
 
+/// The global probes a message names; the rest are counted (`PROBES_NAMED`).
+const PROBES_NAMED: usize = 2;
+
+/// Each global probe said to have stopped, the one stopped longest first
+/// (`GlobalProbesDisconnectedUtil.getStopped`): none while none reports -
+/// the `globalProbes` subject says that.
+pub fn stopped_global_probes(facts: &GlobalProbesDisconnected) -> Vec<&DisconnectedGlobalProbe> {
+    if facts.reporting.is_empty() {
+        return Vec::new();
+    }
+    let mut stopped: Vec<&DisconnectedGlobalProbe> = facts.disconnected.iter().collect();
+    stopped.sort_by_key(|probe| probe.last_alive);
+    stopped
+}
+
+/// What the Outage Notifications do about the global probes that stopped,
+/// against what they last told (`GlobalProbesStoppedNotice`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoppedNotice {
+    /// The probes a message names now, or none: nothing to tell. While one
+    /// is stopped, those no message named yet; once none is, those named
+    /// that report again.
+    pub tell: Option<Vec<String>>,
+    /// The probes the messages named to keep: while one is stopped, those
+    /// still stopped, so one that is back and stops again is told of again;
+    /// once none is, all of them, until a message says they report again.
+    pub keep: Vec<String>,
+}
+
+/// `GlobalProbesDisconnectedUtil.getNotice`: a probe that stopped is named
+/// once; once none is stopped, those named that report again are told of.
+/// Those named that are gone since - deleted, or a row left behind - are
+/// told of no more: a message that every probe is back would not be true of
+/// them. `told` is what the messages named while failing, none when not
+/// known.
+pub fn stopped_notice(
+    facts: &GlobalProbesDisconnected,
+    told_failing: bool,
+    told: Option<&[String]>,
+) -> StoppedNotice {
+    let stopped: Vec<String> = stopped_global_probes(facts)
+        .iter()
+        .map(|probe| probe.id.to_string())
+        .collect();
+    let named: Vec<String> = if told_failing {
+        told.map(<[String]>::to_vec).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if !stopped.is_empty() {
+        let fresh: Vec<String> = stopped
+            .iter()
+            .filter(|id| !named.contains(id))
+            .cloned()
+            .collect();
+        return StoppedNotice {
+            tell: (!fresh.is_empty()).then_some(fresh),
+            keep: named
+                .into_iter()
+                .filter(|id| stopped.contains(id))
+                .collect(),
+        };
+    }
+    if !told_failing {
+        return StoppedNotice {
+            tell: None,
+            keep: Vec::new(),
+        };
+    }
+    // Told failing without the probes it named: said again, unnamed.
+    if told.is_none() {
+        return StoppedNotice {
+            tell: Some(Vec::new()),
+            keep: Vec::new(),
+        };
+    }
+    let back: Vec<String> = named
+        .iter()
+        .filter(|id| {
+            facts
+                .reporting
+                .iter()
+                .any(|probe| probe.id.to_string() == **id)
+        })
+        .cloned()
+        .collect();
+    StoppedNotice {
+        tell: (!back.is_empty()).then_some(back),
+        keep: named,
+    }
+}
+
+/// Of a thing told of one by one, what to do now (`ServerAlertsUtil.getNotice`):
+/// the global probes that stopped, while they were read; none for every
+/// other subject.
+fn notice_of(
+    subject: ServerAlertSubject,
+    told: &SubjectState,
+    signals: &SubjectSignals,
+) -> Option<StoppedNotice> {
+    if subject != ServerAlertSubject::GlobalProbesDisconnected {
+        return None;
+    }
+    let facts = signals.global_probes_disconnected.as_ref()?;
+    Some(stopped_notice(
+        facts,
+        told.told == ServerAlertCondition::Failing,
+        told.about.as_deref(),
+    ))
+}
+
+/// What a global probe is called: its name, or its id when it has none.
+fn probe_label(id: &Uuid, name: &str) -> String {
+    let name = name.trim();
+    if name.is_empty() {
+        id.to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+/// "1 monitor is", "3 monitors are".
+fn monitors_are(count: u64) -> String {
+    if count == 1 {
+        "1 monitor is".to_string()
+    } else {
+        format!("{count} monitors are")
+    }
+}
+
+/// A global probe's monitors, in a message (`getMonitorsText`): how many no
+/// other probe checks, and how many are checked from fewer probes than set.
+fn probe_monitors_text(probe: &DisconnectedGlobalProbe) -> String {
+    let unchecked = probe.unchecked;
+    let fewer = probe.monitors.saturating_sub(unchecked);
+    match (unchecked > 0, fewer > 0) {
+        (true, true) => format!(
+            "{} checked by no other probe, and {fewer} {} checked from fewer probes than set.",
+            monitors_are(unchecked),
+            if fewer == 1 { "is" } else { "are" }
+        ),
+        (true, false) => format!("{} checked by no other probe.", monitors_are(unchecked)),
+        (false, true) => format!(
+            "{} checked from fewer probes than set.",
+            monitors_are(fewer)
+        ),
+        (false, false) => "No monitor uses it.".to_string(),
+    }
+}
+
+/// The first names, and how many more (`listNames`): "Probe-2, Probe-3 and 2 more".
+fn list_probe_names(names: &[String]) -> String {
+    let named = &names[..names.len().min(PROBES_NAMED)];
+    let more = names.len() - named.len();
+    if more > 0 {
+        return format!("{} and {more} more", named.join(", "));
+    }
+    match named {
+        [first, second] => format!("{first} and {second}"),
+        _ => named.concat(),
+    }
+}
+
+/// The global probes that stopped (`GlobalProbesDisconnectedUtil.getOutageText`):
+/// those the message names (`about`), with how long one has not reported and
+/// what that leaves of its monitors, or those that report again.
+fn global_probes_disconnected_text(
+    is_failing: bool,
+    server: &str,
+    facts: Option<&GlobalProbesDisconnected>,
+    about: &[String],
+    now: DateTime<Utc>,
+) -> (String, String) {
+    let is_named = |id: &Uuid| about.iter().any(|named| *named == id.to_string());
+    if !is_failing {
+        let back: Vec<String> = facts
+            .map(|facts| {
+                facts
+                    .reporting
+                    .iter()
+                    .filter(|probe| is_named(&probe.id))
+                    .map(|probe| probe_label(&probe.id, &probe.name))
+                    .collect()
+            })
+            .unwrap_or_default();
+        return match back.as_slice() {
+            [] => (
+                format!("Global probes of {server} all report again"),
+                format!("Global probes of {server} all report again."),
+            ),
+            [name] => (
+                format!("Global probe {name} of {server} reports again"),
+                format!("Global probe {name} of {server} reports again."),
+            ),
+            _ => (
+                format!("{} global probes of {server} report again", back.len()),
+                format!(
+                    "{} global probes of {server} report again: {}.",
+                    back.len(),
+                    list_probe_names(&back)
+                ),
+            ),
+        };
+    }
+    let stopped: Vec<&DisconnectedGlobalProbe> = facts
+        .map(stopped_global_probes)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|probe| is_named(&probe.id))
+        .collect();
+    match stopped.as_slice() {
+        [] => (
+            format!("A global probe of {server} stopped reporting"),
+            format!("A global probe of {server} stopped reporting while another still reports. {SERVER_ALERT_SEE_WHY}"),
+        ),
+        [probe] => {
+            let name = probe_label(&probe.id, &probe.name);
+            (
+                format!("Global probe {name} of {server} stopped reporting"),
+                format!(
+                    "Global probe {name} of {server} has not reported for {}. {} {SERVER_ALERT_SEE_WHY}",
+                    for_how_long(now - probe.last_alive),
+                    probe_monitors_text(probe)
+                ),
+            )
+        }
+        _ => {
+            let what_it_leaves = if stopped.iter().any(|probe| probe.unchecked > 0) {
+                "Some of their monitors are checked by no other probe."
+            } else if stopped.iter().any(|probe| probe.monitors > 0) {
+                "Their monitors are checked from fewer probes than set."
+            } else {
+                "No monitor uses them."
+            };
+            let names: Vec<String> = stopped
+                .iter()
+                .map(|probe| probe_label(&probe.id, &probe.name))
+                .collect();
+            (
+                format!("{} global probes of {server} stopped reporting", stopped.len()),
+                format!(
+                    "{} global probes of {server} stopped reporting: {}. {what_it_leaves} {SERVER_ALERT_SEE_WHY}",
+                    stopped.len(),
+                    list_probe_names(&names)
+                ),
+            )
+        }
+    }
+}
+
+/// What the Outage Notifications say of the global Runners, from the marks
+/// `Runner:UpdateLiveStatus` keeps (`GlobalRunnersOutage`): failing while
+/// one is marked offline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlobalRunnersOutage {
+    /// The global Runners marked offline, the one silent longest first.
+    pub offline: Vec<GlobalRunner>,
+    /// The global Runners that have ever heartbeated, marked or not.
+    pub total: usize,
+}
+
+impl GlobalRunnersOutage {
+    /// A global Runner is marked offline.
+    pub fn is_failing(&self) -> bool {
+        !self.offline.is_empty()
+    }
+}
+
+/// `GlobalRunnerHeartbeatsUtil.getOutage`: of the global Runners that have
+/// ever heartbeated, those marked offline, the one silent longest first.
+/// None - nothing to say - when none has ever heartbeated: nobody started
+/// one yet, which the server setup checklist says.
+pub fn global_runners_outage(runners: &[GlobalRunner]) -> Option<GlobalRunnersOutage> {
+    let ran: Vec<&GlobalRunner> = runners
+        .iter()
+        .filter(|runner| runner.last_alive.is_some())
+        .collect();
+    if ran.is_empty() {
+        return None;
+    }
+    let mut offline: Vec<GlobalRunner> = ran
+        .iter()
+        .filter(|runner| runner.marked_offline_at.is_some())
+        .map(|runner| (*runner).clone())
+        .collect();
+    offline.sort_by_key(|runner| runner.last_alive);
+    Some(GlobalRunnersOutage {
+        offline,
+        total: ran.len(),
+    })
+}
+
 /// Where the subjects told here stand; one not read says nothing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SubjectSignals {
@@ -263,10 +590,27 @@ pub struct SubjectSignals {
     pub global_probes: Option<GlobalProbesCount>,
     /// Its background work.
     pub background_work: Option<BackgroundWorkSignal>,
+    /// Valkey's memory and evictions; none when it was not read, or while
+    /// its memory is between the near-limit and the fix lines.
+    pub valkey_pressure: Option<ValkeyPressure>,
     /// PostgreSQL's connections.
     pub postgres_connections: Option<PostgresConnectionsSignal>,
+    /// Whether ClickHouse pushes back on the telemetry's inserts; none when
+    /// Valkey, which holds the marker, was not read.
+    pub clickhouse_backpressure: Option<bool>,
     /// ClickHouse's disk.
     pub clickhouse_disk: Option<ClickhouseDiskSignal>,
+    /// Where its WhatsApp and Telegram stand; none when they were not read.
+    pub extended_channels: Option<Vec<ServerExtendedChannelState>>,
+    /// The custom notification channels that are on; none when they were not
+    /// read (`ServerAlertCustomChannelsSignal`).
+    pub custom_channels: Option<Vec<CustomChannelFact>>,
+    /// The global probes, those stopped and those reporting; none when they
+    /// were not read (`globalProbesDisconnected`).
+    pub global_probes_disconnected: Option<GlobalProbesDisconnected>,
+    /// The global Runners marked offline; none when they were not read, no
+    /// global Runner ever heartbeated, or no Runner work runs on the server.
+    pub global_runners: Option<GlobalRunnersOutage>,
 }
 
 impl SubjectSignals {
@@ -276,8 +620,14 @@ impl SubjectSignals {
             sending,
             global_probes: None,
             background_work: None,
+            valkey_pressure: None,
             postgres_connections: None,
+            clickhouse_backpressure: None,
             clickhouse_disk: None,
+            extended_channels: None,
+            custom_channels: None,
+            global_probes_disconnected: None,
+            global_runners: None,
         }
     }
 }
@@ -553,14 +903,79 @@ async fn read_clickhouse_disk(
     evaluate_clickhouse_disk(&readings, is_on != Some(false), near_limit.map(f64::from))
 }
 
+/// Valkey's memory and evictions (`readValkeyPressure`), judged from the
+/// line from which ingest refuses telemetry as the ingest reads it
+/// (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`); none when it could not
+/// be read.
+async fn read_valkey_pressure(
+    valkey: Option<&ValkeyCacheBackend>,
+    env: &EnvSource,
+) -> Option<ValkeyPressure> {
+    let valkey = valkey?;
+    let mut warnings = Vec::new();
+    let refused_from = u64::try_from(env.parse_int(
+        "TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT",
+        i64::try_from(DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT).unwrap_or(85),
+        Some(0),
+        Some(100),
+        &mut warnings,
+    ))
+    .unwrap_or(DEFAULT_TELEMETRY_REFUSED_FROM_PERCENT);
+    match tokio::time::timeout(
+        READ_TIMEOUT,
+        read_valkey_health(valkey, COUNTER_READINGS_KEY),
+    )
+    .await
+    {
+        Ok(Ok((info, window))) => valkey_pressure(&info, window, refused_from),
+        Ok(Err(err)) => {
+            tracing::warn!(error = %err, "Could not read Valkey health; master admins are told nothing of Valkey pressure this time.");
+            None
+        }
+        Err(_) => {
+            tracing::warn!("Could not read Valkey health in time; master admins are told nothing of Valkey pressure this time.");
+            None
+        }
+    }
+}
+
+/// Whether ClickHouse pushes back on the telemetry's inserts
+/// (`readClickhouseBackpressure`): the marker the telemetry writer keeps in
+/// Valkey while it does. None when Valkey did not answer, where Node said
+/// it does not.
+async fn read_clickhouse_backpressure(valkey: Option<&ValkeyCacheBackend>) -> Option<bool> {
+    let valkey = valkey?;
+    match tokio::time::timeout(
+        READ_TIMEOUT,
+        CacheBackend::get(valkey, INSERT_BACKPRESSURE_KEY),
+    )
+    .await
+    {
+        Ok(Ok(marker)) => Some(marker.is_some()),
+        Ok(Err(err)) => {
+            tracing::warn!(error = %err, "Could not read ClickHouse insert backpressure; master admins are told nothing of it this time.");
+            None
+        }
+        Err(_) => {
+            tracing::warn!("Could not read ClickHouse insert backpressure in time; master admins are told nothing of it this time.");
+            None
+        }
+    }
+}
+
 /// Where the subjects told here stand now; a reader that fails says
-/// nothing of its subject this time, and changes nothing.
+/// nothing of its subject this time, and changes nothing. `env` is the
+/// server's environment, for `SERVER_PRODUCTS` and the line from which
+/// ingest refuses telemetry.
 pub async fn read_subject_signals(
     pool: &PgPool,
     clickhouse: Option<&ClickHouseClient>,
+    valkey: Option<&ValkeyCacheBackend>,
+    env: &EnvSource,
     sending: ServerSendingStates,
     now: DateTime<Utc>,
 ) -> SubjectSignals {
+    let server_products = env.get(SERVER_PRODUCTS_ENV_VAR).unwrap_or_default();
     let global_probes = match read_global_probes(pool).await {
         Ok(probes) => probes,
         Err(err) => {
@@ -568,12 +983,49 @@ pub async fn read_subject_signals(
             None
         }
     };
+    let extended_channels = match read_extended_channel_states(pool).await {
+        Ok(channels) => Some(channels),
+        Err(err) => {
+            tracing::warn!(error = %err, "Could not read where WhatsApp and Telegram stand; master admins are told nothing of them this time.");
+            None
+        }
+    };
+    let custom_channels = match read_custom_channels(pool).await {
+        Ok(channels) => Some(channels),
+        Err(err) => {
+            tracing::warn!(error = %err, "Could not read the custom channels; master admins are told nothing of them this time.");
+            None
+        }
+    };
+    // Marked by `Runner:UpdateLiveStatus` (`readGlobalRunnersOutage`); none
+    // while the products whose work they run are switched off.
+    let global_runners = match read_global_runners(pool, server_products).await {
+        Ok(runners) => global_runners_outage(&runners),
+        Err(err) => {
+            tracing::warn!(error = %err, "Could not read the global Runners; master admins are told nothing of them this time.");
+            None
+        }
+    };
+    // A global probe that stopped while another reports (#12953).
+    let global_probes_disconnected = match read_global_probes_disconnected(pool, now).await {
+        Ok(facts) => Some(facts),
+        Err(err) => {
+            tracing::warn!(error = %err, "Could not read the global probes that stopped; master admins are told nothing of them this time.");
+            None
+        }
+    };
     SubjectSignals {
         sending,
         global_probes,
+        global_probes_disconnected,
+        global_runners,
         background_work: read_background_work(pool, now).await,
+        valkey_pressure: read_valkey_pressure(valkey, env).await,
+        clickhouse_backpressure: read_clickhouse_backpressure(valkey).await,
         postgres_connections: read_postgres_connections(pool).await,
         clickhouse_disk: read_clickhouse_disk(pool, clickhouse).await,
+        extended_channels,
+        custom_channels,
     }
 }
 
@@ -592,17 +1044,58 @@ fn is_channel_subject(subject: ServerAlertSubject) -> bool {
     )
 }
 
+/// Where a channel subject stands (`ServerChannelAlerts.getStatus`): the
+/// server's own email, SMS, calls and push, or its WhatsApp and Telegram as
+/// read from their own statuses; none when it was not read.
 fn channel_state(
     subject: ServerAlertSubject,
-    sending: &ServerSendingStates,
+    signals: &SubjectSignals,
 ) -> Option<&ServerChannelState> {
+    let extended = |channel: ServerExtendedChannel| {
+        signals
+            .extended_channels
+            .as_ref()?
+            .iter()
+            .find(|state| state.channel == channel)
+            .map(|state| &state.state)
+    };
+    let sending = &signals.sending;
     match subject {
         ServerAlertSubject::Email => Some(&sending.email),
         ServerAlertSubject::Sms => Some(&sending.sms),
         ServerAlertSubject::Call => Some(&sending.call),
         ServerAlertSubject::Push => Some(&sending.push),
+        ServerAlertSubject::WhatsApp => extended(ServerExtendedChannel::WhatsApp),
+        ServerAlertSubject::Telegram => extended(ServerExtendedChannel::Telegram),
         _ => None,
     }
+}
+
+/// The custom channels that are on and failing, those that page everyone
+/// first (`CustomChannelHealthUtil.getFailing`).
+fn failing_custom_channels(channels: &[CustomChannelFact]) -> Vec<&CustomChannelFact> {
+    channels
+        .iter()
+        .filter(|channel| channel.is_failing() && channel.pages_everyone)
+        .chain(
+            channels
+                .iter()
+                .filter(|channel| channel.is_failing() && !channel.pages_everyone),
+        )
+        .collect()
+}
+
+/// Failing while a custom channel that is on fails, working once none does
+/// and one has delivered, nothing to say otherwise
+/// (`CustomChannelAlerts.isFailing`).
+fn custom_channels_condition(channels: &[CustomChannelFact]) -> Option<ServerAlertCondition> {
+    if channels.iter().any(CustomChannelFact::is_failing) {
+        return Some(ServerAlertCondition::Failing);
+    }
+    channels
+        .iter()
+        .any(|channel| channel.last_delivered_at.is_some())
+        .then_some(ServerAlertCondition::Working)
 }
 
 fn condition_of(is_failing: bool) -> ServerAlertCondition {
@@ -624,11 +1117,16 @@ pub fn condition(
         ServerAlertSubject::Email
         | ServerAlertSubject::Sms
         | ServerAlertSubject::Call
-        | ServerAlertSubject::Push => match channel_state(subject, &signals.sending)?.state {
+        | ServerAlertSubject::Push
+        | ServerAlertSubject::WhatsApp
+        | ServerAlertSubject::Telegram => match channel_state(subject, signals)?.state {
             ServerSendingState::Failing => Some(ServerAlertCondition::Failing),
             ServerSendingState::Working => Some(ServerAlertCondition::Working),
             _ => None,
         },
+        ServerAlertSubject::CustomChannels => {
+            custom_channels_condition(signals.custom_channels.as_deref()?)
+        }
         ServerAlertSubject::GlobalProbes => {
             let probes = signals.global_probes?;
             if probes.total <= 0 {
@@ -636,13 +1134,31 @@ pub fn condition(
             }
             Some(condition_of(probes.reporting <= 0))
         }
+        ServerAlertSubject::GlobalProbesDisconnected => {
+            let facts = signals.global_probes_disconnected.as_ref()?;
+            if facts.reporting.is_empty() {
+                return None;
+            }
+            Some(condition_of(!stopped_global_probes(facts).is_empty()))
+        }
+        ServerAlertSubject::GlobalRunners => signals
+            .global_runners
+            .as_ref()
+            .map(|outage| condition_of(outage.is_failing())),
         ServerAlertSubject::BackgroundWork => signals
             .background_work
+            .as_ref()
+            .map(|signal| condition_of(signal.is_failing)),
+        ServerAlertSubject::ValkeyPressure => signals
+            .valkey_pressure
             .as_ref()
             .map(|signal| condition_of(signal.is_failing)),
         ServerAlertSubject::PostgresConnections => signals
             .postgres_connections
             .map(|signal| condition_of(signal.is_failing)),
+        ServerAlertSubject::ClickhouseBackpressure => {
+            signals.clickhouse_backpressure.map(condition_of)
+        }
         ServerAlertSubject::ClickhouseDisk => signals
             .clickhouse_disk
             .as_ref()
@@ -664,6 +1180,9 @@ pub struct SubjectMessage {
     pub is_reminder: bool,
     /// Since when master admins were first told it fails (a reminder's).
     pub since: Option<String>,
+    /// Of a thing told of one by one, the ones it names: the global probes
+    /// that stopped, or that report again (`about`).
+    pub about: Option<Vec<String>>,
 }
 
 /// What to tell, and the state with any first look noted (`ServerAlertPlan`).
@@ -766,8 +1285,42 @@ pub fn plan(
                 noted
             }
         };
-        let is_reminder = is_reminder_due(&told, condition, now);
-        if told.told == condition && !is_reminder {
+        // A thing told of one by one (#12953): a global probe that stopped
+        // since the last message is a change too, and those named that are
+        // gone since are kept no more - when none named is back, it is over
+        // without a word.
+        let notice = notice_of(subject, &told, signals);
+        let tells = notice.as_ref().is_some_and(|notice| notice.tell.is_some());
+        // Failing still, a day after it was told: told once more, unless a
+        // global probe stopped since, which is a change.
+        let is_reminder = !tells && is_reminder_due(&told, condition, now);
+        if let Some(notice) = &notice {
+            let kept = if tells || told.told == condition {
+                SubjectState {
+                    about: if told.told == ServerAlertCondition::Failing {
+                        Some(notice.keep.clone())
+                    } else {
+                        told.about.clone()
+                    },
+                    ..told.clone()
+                }
+            } else {
+                SubjectState {
+                    told: condition,
+                    told_at: told.told_at.clone(),
+                    tried_at: told.tried_at.clone(),
+                    about: None,
+                    since: None,
+                }
+            };
+            if kept != told {
+                state.insert(subject.name(), kept);
+                has_state_changed = true;
+            }
+            if !tells && !is_reminder {
+                continue;
+            }
+        } else if told.told == condition && !is_reminder {
             continue;
         }
         if !is_message_due(&told, condition, now) {
@@ -788,6 +1341,14 @@ pub fn plan(
             } else {
                 None
             },
+            // A reminder names the global probes still stopped again.
+            about: notice.and_then(|notice| {
+                if is_reminder {
+                    Some(notice.keep)
+                } else {
+                    notice.tell
+                }
+            }),
         });
     }
     SubjectPlan {
@@ -825,11 +1386,28 @@ pub fn after_sending(
             }
             (ServerAlertCondition::Failing, _) => Some(at.clone()),
         };
+        // Told failing, every global probe named so far (#12953).
+        let about = message
+            .about
+            .as_ref()
+            .filter(|_| message.condition == ServerAlertCondition::Failing)
+            .map(|about| {
+                let mut named: Vec<String> = previous
+                    .as_ref()
+                    .filter(|previous| previous.told == ServerAlertCondition::Failing)
+                    .and_then(|previous| previous.about.clone())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|id| !about.contains(id))
+                    .collect();
+                named.extend(about.iter().cloned());
+                named
+            });
         SubjectState {
             told: message.condition,
             told_at: Some(at.clone()),
             tried_at: Some(at),
-            about: None,
+            about,
             since,
         }
     } else {
@@ -868,14 +1446,53 @@ pub fn text(
 ) -> (String, String) {
     let is_failing = message.condition == ServerAlertCondition::Failing;
     let (title, body) = match message.subject {
-        ServerAlertSubject::Sms | ServerAlertSubject::Call | ServerAlertSubject::Push => {
-            channel_text(message.subject, is_failing, server, &signals.sending, now)
+        ServerAlertSubject::Sms
+        | ServerAlertSubject::Call
+        | ServerAlertSubject::Push
+        | ServerAlertSubject::WhatsApp
+        | ServerAlertSubject::Telegram => channel_text(
+            message.subject,
+            is_failing,
+            server,
+            channel_state(message.subject, signals),
+            now,
+        ),
+        ServerAlertSubject::CustomChannels => custom_channels_text(
+            is_failing,
+            server,
+            signals.custom_channels.as_deref().unwrap_or_default(),
+        ),
+        ServerAlertSubject::GlobalProbesDisconnected => global_probes_disconnected_text(
+            is_failing,
+            server,
+            signals.global_probes_disconnected.as_ref(),
+            message.about.as_deref().unwrap_or_default(),
+            now,
+        ),
+        ServerAlertSubject::GlobalRunners => {
+            global_runners_text(is_failing, server, signals.global_runners.as_ref())
         }
         ServerAlertSubject::BackgroundWork => {
             background_work_text(is_failing, server, signals.background_work.as_ref())
         }
+        ServerAlertSubject::ValkeyPressure => {
+            valkey_pressure_text(is_failing, server, signals.valkey_pressure.as_ref())
+        }
         ServerAlertSubject::PostgresConnections => {
             postgres_connections_text(is_failing, server, signals.postgres_connections)
+        }
+        ServerAlertSubject::ClickhouseBackpressure => {
+            if is_failing {
+                (
+                    format!("ClickHouse on {server} is refusing telemetry inserts"),
+                    format!("ClickHouse on {server} is under insert backpressure and telemetry ingestion is paused. {SERVER_ALERT_SEE_WHY}"),
+                )
+            } else {
+                (
+                    format!("ClickHouse on {server} is accepting telemetry inserts again"),
+                    format!("ClickHouse on {server} is accepting telemetry inserts again and ingestion has resumed."),
+                )
+            }
         }
         ServerAlertSubject::ClickhouseDisk => {
             clickhouse_disk_text(is_failing, server, signals.clickhouse_disk.as_ref())
@@ -921,12 +1538,13 @@ pub fn text(
     (format!("{still}: {title}"), format!("{still}: {body}"))
 }
 
-/// The server's own SMS, calls and push (`ServerChannelAlerts.getText`).
+/// The server's own SMS, calls, push, WhatsApp and Telegram
+/// (`ServerChannelAlerts.getText`), from where the channel stands (`status`).
 fn channel_text(
     subject: ServerAlertSubject,
     is_failing: bool,
     server: &str,
-    sending: &ServerSendingStates,
+    status: Option<&ServerChannelState>,
     now: DateTime<Utc>,
 ) -> (String, String) {
     let (name, is_plural, lost, settings) = match subject {
@@ -941,6 +1559,18 @@ fn channel_text(
             true,
             "on-call pages by phone call do not reach anyone",
             "Settings > Call and SMS",
+        ),
+        ServerAlertSubject::WhatsApp => (
+            "WhatsApp messages",
+            true,
+            "notifications by WhatsApp do not reach anyone",
+            "Settings > WhatsApp",
+        ),
+        ServerAlertSubject::Telegram => (
+            "Telegram messages",
+            true,
+            "notifications by Telegram do not reach anyone",
+            "Settings > Telegram",
         ),
         _ => (
             "Push notifications",
@@ -961,7 +1591,6 @@ fn channel_text(
             ),
         );
     }
-    let status = channel_state(subject, sending);
     let failing = match parse(status.and_then(|status| status.failing_since.as_deref())) {
         Some(since) => format!(
             "{} been failing for {}",
@@ -982,6 +1611,136 @@ fn channel_text(
             code.map(|code| format!(" {code}")).unwrap_or_default()
         ),
     )
+}
+
+/// The custom channels (`CustomChannelAlerts.getText`): the failing ones by
+/// name and why in OneUptime's words ("HTTP 503"), the first two and how
+/// many more - never a URL, as the message also goes to a number and an
+/// address that are nobody's in particular.
+fn custom_channels_text(
+    is_failing: bool,
+    server: &str,
+    channels: &[CustomChannelFact],
+) -> (String, String) {
+    if !is_failing {
+        return (
+            format!("Custom channels of {server} deliver pages again"),
+            format!("Custom channels of {server} deliver pages again: none is failing."),
+        );
+    }
+    let failing = failing_custom_channels(channels);
+    if failing.len() <= 1 {
+        let channel = failing.first();
+        let name = channel.map_or("A custom channel", |channel| channel.name.as_str());
+        let why = channel
+            .and_then(|channel| channel.reason.as_deref())
+            .map(|reason| format!(" ({reason})"))
+            .unwrap_or_default();
+        let reach = if channel.is_some_and(|channel| channel.pages_everyone) {
+            "It pages everyone, so on-call pages may not reach people."
+        } else {
+            "Pages through it do not arrive."
+        };
+        return (
+            format!("Custom channel {name} of {server} stopped delivering pages"),
+            format!("Custom channel {name} of {server} stopped delivering pages{why}. {reach} See it in the Admin Dashboard, under Settings > Custom Channels."),
+        );
+    }
+    let named: Vec<String> = failing
+        .iter()
+        .take(CUSTOM_CHANNELS_NAMED)
+        .map(|channel| match &channel.reason {
+            Some(reason) => format!("{} ({reason})", channel.name),
+            None => channel.name.clone(),
+        })
+        .collect();
+    let more = failing.len() - named.len();
+    let names = match named.split_last() {
+        Some((last, first)) if more == 0 => format!("{} and {last}", first.join(", ")),
+        _ => format!("{} and {more} more", named.join(", ")),
+    };
+    (
+        format!(
+            "{} custom channels of {server} stopped delivering pages",
+            failing.len()
+        ),
+        format!(
+            "{} custom channels of {server} stopped delivering pages: {names}. See them in the Admin Dashboard, under Settings > Custom Channels.",
+            failing.len()
+        ),
+    )
+}
+
+/// The failing custom channels a message names; the rest are counted (`CHANNELS_NAMED`).
+const CUSTOM_CHANNELS_NAMED: usize = 2;
+
+/// Valkey under pressure (`getValkeyPressureText`): why, in a few words,
+/// and what it risks. This release has one Valkey: never the queue Valkey.
+fn valkey_pressure_text(
+    is_failing: bool,
+    server: &str,
+    signal: Option<&ValkeyPressure>,
+) -> (String, String) {
+    if !is_failing {
+        return (
+            format!("Valkey on {server} is healthy again"),
+            format!(
+                "Valkey on {server} is back within its memory limit with noeviction configured."
+            ),
+        );
+    }
+    let body = match signal.and_then(|signal| signal.reason.as_deref()) {
+        Some(reason) => format!("Valkey on {server} is under pressure ({reason}), risking lost background jobs and locks. {SERVER_ALERT_SEE_WHY}"),
+        None => format!("Valkey on {server} is under memory or eviction pressure, risking lost background jobs and locks. {SERVER_ALERT_SEE_WHY}"),
+    };
+    (format!("Valkey on {server} is under pressure"), body)
+}
+
+/// How a message names a global Runner (`GlobalRunnerHeartbeatsUtil.getLabel`):
+/// "Global Runner eu-west", or its name alone when that already says Runner;
+/// its id when it has no name.
+fn global_runner_label(runner: &GlobalRunner) -> String {
+    let name = runner
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map_or_else(|| runner.id.to_string(), str::to_string);
+    if name.to_lowercase().contains("runner") {
+        name
+    } else {
+        format!("Global Runner {name}")
+    }
+}
+
+/// The global Runners (`GlobalRunnerHeartbeatsUtil.getOutageText`): one by
+/// name, several counted - OneUptime Health lists each - and what happens to
+/// the runbook steps meanwhile.
+fn global_runners_text(
+    is_failing: bool,
+    server: &str,
+    outage: Option<&GlobalRunnersOutage>,
+) -> (String, String) {
+    let offline = outage.map_or(&[][..], |outage| outage.offline.as_slice());
+    let Some(first) = offline.first().filter(|_| is_failing) else {
+        return (
+            format!("Global Runners of {server} heartbeat again"),
+            format!("Global Runners of {server} heartbeat again: none is offline."),
+        );
+    };
+    let total = outage.map_or(0, |outage| outage.total).max(offline.len());
+    let what_happens = if total > offline.len() {
+        "runbook steps run on the other global Runners."
+    } else {
+        "runbook steps that use global Runners wait and then fail."
+    };
+    let which = if offline.len() == 1 {
+        format!("{} of {server} is offline", global_runner_label(first))
+    } else {
+        format!("{} global Runners of {server} are offline", offline.len())
+    };
+    let body = format!("{which}: {what_happens} {SERVER_ALERT_SEE_WHY}");
+    (which, body)
 }
 
 /// Twilio's error code in a failure, with what it means
@@ -1448,14 +2207,21 @@ mod tests {
             ..ServerSendingStates::default()
         };
         assert_eq!(
-            channel_text(ServerAlertSubject::Sms, true, "s", &sending, now),
+            channel_text(ServerAlertSubject::Sms, true, "s", Some(&sending.sms), now),
             (
                 "SMS from s stopped working".to_string(),
                 "SMS from s has been failing for 3 hours, so on-call pages by SMS do not reach anyone. Twilio error 30007: Twilio or the carrier filtered the SMS as spam. See why in the Admin Dashboard, under Settings > Call and SMS.".to_string()
             )
         );
         assert_eq!(
-            channel_text(ServerAlertSubject::Push, false, "s", &sending, now).0,
+            channel_text(
+                ServerAlertSubject::Push,
+                false,
+                "s",
+                Some(&sending.push),
+                now
+            )
+            .0,
             "Push notifications from s work again"
         );
         assert_eq!(
@@ -1467,6 +2233,604 @@ mod tests {
         assert_eq!(
             twilio_code_words(Some("Twilio error 300071")).as_deref(),
             Some("Twilio error 300071.")
+        );
+        Ok(())
+    }
+
+    fn custom_channel(name: &str, pages_everyone: bool, health: Value) -> CustomChannelFact {
+        ou_admin::custom_channels::fact_of(name, Some(name), pages_everyone, Some(&health))
+    }
+
+    #[test]
+    fn whatsapp_and_telegram_stand_where_their_own_statuses_say() -> TestResult {
+        let now = at("2026-12-16T12:00:00.000Z")?;
+        let settings = crate::executors::server_sending_states::ServerExtendedSettings {
+            whatsapp_access_token: Some("token".to_string()),
+            whatsapp_phone_number_id: Some("1234".to_string()),
+            telegram_bot_token: Some("bot".to_string()),
+        };
+        let failing = json!({"failingSince": "2026-12-16T10:00:00.000Z", "lastFailure": "Meta refused: (#131030) Recipient not allowed"});
+        let working = json!({"lastSucceededAt": "2026-12-16T11:00:00.000Z"});
+        let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
+        signals.extended_channels = Some(vec![
+            crate::executors::server_sending_states::extended_state_of(
+                ServerExtendedChannel::WhatsApp,
+                &settings,
+                Some(&failing),
+            ),
+            crate::executors::server_sending_states::extended_state_of(
+                ServerExtendedChannel::Telegram,
+                &settings,
+                Some(&working),
+            ),
+        ]);
+        assert_eq!(
+            condition(ServerAlertSubject::WhatsApp, &signals),
+            Some(ServerAlertCondition::Failing)
+        );
+        assert_eq!(
+            condition(ServerAlertSubject::Telegram, &signals),
+            Some(ServerAlertCondition::Working)
+        );
+        // A failing WhatsApp says for how long, never what Meta said.
+        assert_eq!(
+            channel_text(
+                ServerAlertSubject::WhatsApp,
+                true,
+                "s",
+                channel_state(ServerAlertSubject::WhatsApp, &signals),
+                now
+            ),
+            (
+                "WhatsApp messages from s stopped working".to_string(),
+                "WhatsApp messages from s have been failing for 2 hours, so notifications by WhatsApp do not reach anyone. See why in the Admin Dashboard, under Settings > WhatsApp.".to_string()
+            )
+        );
+        assert_eq!(
+            channel_text(ServerAlertSubject::Telegram, false, "s", None, now),
+            (
+                "Telegram messages from s work again".to_string(),
+                "Telegram messages from s go out again.".to_string()
+            )
+        );
+        // Like SMS, a channel failing at the first look is only noted.
+        assert_eq!(
+            first_look(ServerAlertSubject::Telegram, ServerAlertCondition::Failing).told,
+            ServerAlertCondition::Failing
+        );
+        // Not read, or not set up: nothing to say.
+        let none = SubjectSignals::of_sending(ServerSendingStates::default());
+        assert_eq!(condition(ServerAlertSubject::WhatsApp, &none), None);
+        let mut unset = SubjectSignals::of_sending(ServerSendingStates::default());
+        unset.extended_channels = Some(vec![
+            crate::executors::server_sending_states::extended_state_of(
+                ServerExtendedChannel::Telegram,
+                &crate::executors::server_sending_states::ServerExtendedSettings::default(),
+                Some(&failing),
+            ),
+        ]);
+        assert_eq!(condition(ServerAlertSubject::Telegram, &unset), None);
+        Ok(())
+    }
+
+    #[test]
+    fn custom_channels_are_told_by_name_and_why_never_their_url() {
+        let failing = |status: u64| json!({"failingSince": "2026-12-16T10:00:00.000Z", "failure": "http-status", "statusCode": status});
+        let delivered = json!({"lastSucceededAt": "2026-12-16T11:00:00.000Z"});
+        let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
+        // None on, or none that delivered or failed: nothing to say.
+        assert_eq!(
+            condition(ServerAlertSubject::CustomChannels, &signals),
+            None
+        );
+        signals.custom_channels = Some(vec![custom_channel("Pager", true, json!({}))]);
+        assert_eq!(
+            condition(ServerAlertSubject::CustomChannels, &signals),
+            None
+        );
+        signals.custom_channels = Some(vec![custom_channel("Pager", true, delivered.clone())]);
+        assert_eq!(
+            condition(ServerAlertSubject::CustomChannels, &signals),
+            Some(ServerAlertCondition::Working)
+        );
+        let one = vec![
+            custom_channel("Pager", false, delivered.clone()),
+            custom_channel("Company app", true, failing(503)),
+        ];
+        assert_eq!(
+            custom_channels_condition(&one),
+            Some(ServerAlertCondition::Failing)
+        );
+        assert_eq!(
+            custom_channels_text(true, "s", &one),
+            (
+                "Custom channel Company app of s stopped delivering pages".to_string(),
+                "Custom channel Company app of s stopped delivering pages (HTTP 503). It pages everyone, so on-call pages may not reach people. See it in the Admin Dashboard, under Settings > Custom Channels.".to_string()
+            )
+        );
+        // Those that page everyone first, the first two named and the rest counted.
+        let three = vec![
+            custom_channel("Ops hook", false, failing(500)),
+            custom_channel("Company app", true, failing(503)),
+            custom_channel(
+                "Night bell",
+                false,
+                json!({"failingSince": "2026-12-16T10:00:00.000Z", "failure": "timeout"}),
+            ),
+        ];
+        assert_eq!(
+            custom_channels_text(true, "s", &three).1,
+            "3 custom channels of s stopped delivering pages: Company app (HTTP 503), Ops hook (HTTP 500) and 1 more. See them in the Admin Dashboard, under Settings > Custom Channels."
+        );
+        assert_eq!(
+            custom_channels_text(true, "s", &three[..2]).1,
+            "2 custom channels of s stopped delivering pages: Company app (HTTP 503) and Ops hook (HTTP 500). See them in the Admin Dashboard, under Settings > Custom Channels."
+        );
+        assert_eq!(
+            custom_channels_text(false, "s", &[]),
+            (
+                "Custom channels of s deliver pages again".to_string(),
+                "Custom channels of s deliver pages again: none is failing.".to_string()
+            )
+        );
+        // Not a channel of the server's own: failing at the first look, it is told once.
+        assert_eq!(
+            first_look(
+                ServerAlertSubject::CustomChannels,
+                ServerAlertCondition::Failing
+            )
+            .told,
+            ServerAlertCondition::Working
+        );
+    }
+
+    fn global_runner(
+        id: u128,
+        name: Option<&str>,
+        silent_minutes: Option<i64>,
+        is_marked: bool,
+    ) -> Result<GlobalRunner, chrono::ParseError> {
+        let now = at("2026-12-16T12:00:00.000Z")?;
+        Ok(GlobalRunner {
+            id: Uuid::from_u128(id),
+            name: name.map(str::to_string),
+            last_alive: silent_minutes.map(|minutes| now - Duration::minutes(minutes)),
+            marked_offline_at: is_marked.then_some(now),
+        })
+    }
+
+    #[test]
+    fn global_runners_are_told_from_their_offline_marks() -> TestResult {
+        // None ever heartbeated: nothing to say, as nobody started one yet.
+        assert_eq!(
+            global_runners_outage(&[global_runner(1, Some("eu-west"), None, false)?]),
+            None
+        );
+        let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
+        assert_eq!(condition(ServerAlertSubject::GlobalRunners, &signals), None);
+
+        // One heartbeats, one never did: working.
+        signals.global_runners = global_runners_outage(&[
+            global_runner(1, Some("eu-west"), Some(1), false)?,
+            global_runner(2, Some("new"), None, true)?,
+        ]);
+        assert_eq!(
+            signals.global_runners.as_ref().map(|outage| outage.total),
+            Some(1)
+        );
+        assert_eq!(
+            condition(ServerAlertSubject::GlobalRunners, &signals),
+            Some(ServerAlertCondition::Working)
+        );
+
+        // One marked offline while another heartbeats: told by name.
+        let one = global_runners_outage(&[
+            global_runner(1, Some("eu-west"), Some(30), true)?,
+            global_runner(2, Some("us-east"), Some(1), false)?,
+        ]);
+        signals.global_runners = one.clone();
+        assert_eq!(
+            condition(ServerAlertSubject::GlobalRunners, &signals),
+            Some(ServerAlertCondition::Failing)
+        );
+        assert_eq!(
+            global_runners_text(true, "s", one.as_ref()),
+            (
+                "Global Runner eu-west of s is offline".to_string(),
+                "Global Runner eu-west of s is offline: runbook steps run on the other global Runners. See OneUptime Health in the Admin Dashboard.".to_string()
+            )
+        );
+
+        // Every one offline: counted, the one silent longest first; a name
+        // that says Runner is said alone, and one with no name by its id.
+        let all = global_runners_outage(&[
+            global_runner(1, Some("Global Runner"), Some(10), true)?,
+            global_runner(2, Some(" "), Some(60), true)?,
+        ])
+        .ok_or("outage")?;
+        assert_eq!(all.offline[0].id, Uuid::from_u128(2));
+        assert_eq!(global_runner_label(&all.offline[1]), "Global Runner");
+        assert_eq!(
+            global_runner_label(&all.offline[0]),
+            format!("Global Runner {}", Uuid::from_u128(2))
+        );
+        assert_eq!(
+            global_runners_text(true, "s", Some(&all)).1,
+            "2 global Runners of s are offline: runbook steps that use global Runners wait and then fail. See OneUptime Health in the Admin Dashboard."
+        );
+        let alone = GlobalRunnersOutage {
+            offline: all.offline[1..].to_vec(),
+            total: 1,
+        };
+        assert_eq!(
+            global_runners_text(true, "s", Some(&alone)).1,
+            "Global Runner of s is offline: runbook steps that use global Runners wait and then fail. See OneUptime Health in the Admin Dashboard."
+        );
+        assert_eq!(
+            global_runners_text(false, "s", Some(&all)),
+            (
+                "Global Runners of s heartbeat again".to_string(),
+                "Global Runners of s heartbeat again: none is offline.".to_string()
+            )
+        );
+        // Not a channel of the server's own: failing at the first look, it is told once.
+        assert_eq!(
+            first_look(
+                ServerAlertSubject::GlobalRunners,
+                ServerAlertCondition::Failing
+            )
+            .told,
+            ServerAlertCondition::Working
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn clickhouse_backpressure_is_told_while_its_marker_is_there() {
+        let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
+        assert_eq!(
+            condition(ServerAlertSubject::ClickhouseBackpressure, &signals),
+            None
+        );
+        signals.clickhouse_backpressure = Some(true);
+        let message = |condition: ServerAlertCondition| SubjectMessage {
+            subject: ServerAlertSubject::ClickhouseBackpressure,
+            condition,
+            channels: Vec::new(),
+            is_reminder: false,
+            since: None,
+            about: None,
+        };
+        assert_eq!(
+            condition(ServerAlertSubject::ClickhouseBackpressure, &signals),
+            Some(ServerAlertCondition::Failing)
+        );
+        let now = Utc::now();
+        assert_eq!(
+            text(&message(ServerAlertCondition::Failing), "s", &signals, now),
+            (
+                "ClickHouse on s is refusing telemetry inserts".to_string(),
+                "ClickHouse on s is under insert backpressure and telemetry ingestion is paused. See OneUptime Health in the Admin Dashboard.".to_string()
+            )
+        );
+        signals.clickhouse_backpressure = Some(false);
+        assert_eq!(
+            condition(ServerAlertSubject::ClickhouseBackpressure, &signals),
+            Some(ServerAlertCondition::Working)
+        );
+        assert_eq!(
+            text(&message(ServerAlertCondition::Working), "s", &signals, now),
+            (
+                "ClickHouse on s is accepting telemetry inserts again".to_string(),
+                "ClickHouse on s is accepting telemetry inserts again and ingestion has resumed."
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn valkey_pressure_is_told_with_why() {
+        let pressure = |reason: Option<&str>| ValkeyPressure {
+            is_failing: reason.is_some(),
+            reason: reason.map(str::to_string),
+        };
+        let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
+        // Not read, or between the lines: nothing to say.
+        assert_eq!(
+            condition(ServerAlertSubject::ValkeyPressure, &signals),
+            None
+        );
+        signals.valkey_pressure = Some(pressure(Some("memory is at 91% of its limit")));
+        assert_eq!(
+            condition(ServerAlertSubject::ValkeyPressure, &signals),
+            Some(ServerAlertCondition::Failing)
+        );
+        assert_eq!(
+            valkey_pressure_text(true, "s", signals.valkey_pressure.as_ref()),
+            (
+                "Valkey on s is under pressure".to_string(),
+                "Valkey on s is under pressure (memory is at 91% of its limit), risking lost background jobs and locks. See OneUptime Health in the Admin Dashboard.".to_string()
+            )
+        );
+        assert_eq!(
+            valkey_pressure_text(true, "s", None).1,
+            "Valkey on s is under memory or eviction pressure, risking lost background jobs and locks. See OneUptime Health in the Admin Dashboard."
+        );
+        signals.valkey_pressure = Some(pressure(None));
+        assert_eq!(
+            condition(ServerAlertSubject::ValkeyPressure, &signals),
+            Some(ServerAlertCondition::Working)
+        );
+        assert_eq!(
+            valkey_pressure_text(false, "s", signals.valkey_pressure.as_ref()),
+            (
+                "Valkey on s is healthy again".to_string(),
+                "Valkey on s is back within its memory limit with noeviction configured."
+                    .to_string()
+            )
+        );
+        // Not a channel of the server's own: failing at the first look, it is told once.
+        assert_eq!(
+            first_look(
+                ServerAlertSubject::ValkeyPressure,
+                ServerAlertCondition::Failing
+            )
+            .told,
+            ServerAlertCondition::Working
+        );
+    }
+
+    fn probes(
+        disconnected: &[(u128, &str, i64, u64, u64)],
+        reporting: &[(u128, &str)],
+    ) -> Result<GlobalProbesDisconnected, chrono::ParseError> {
+        let now = at("2026-12-16T12:00:00.000Z")?;
+        Ok(GlobalProbesDisconnected {
+            disconnected: disconnected
+                .iter()
+                .map(
+                    |(id, name, minutes, monitors, unchecked)| DisconnectedGlobalProbe {
+                        id: Uuid::from_u128(*id),
+                        name: name.to_string(),
+                        last_alive: now - Duration::minutes(*minutes),
+                        monitors: *monitors,
+                        unchecked: *unchecked,
+                    },
+                )
+                .collect(),
+            reporting: reporting
+                .iter()
+                .map(
+                    |(id, name)| ou_admin::global_probes_disconnected::ReportingGlobalProbe {
+                        id: Uuid::from_u128(*id),
+                        name: name.to_string(),
+                    },
+                )
+                .collect(),
+        })
+    }
+
+    fn ids(ids: &[u128]) -> Vec<String> {
+        ids.iter()
+            .map(|id| Uuid::from_u128(*id).to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_global_probe_that_stops_is_named_once() -> TestResult {
+        // None reports: the globalProbes subject says more; nothing here.
+        let none = probes(&[(1, "eu", 10, 2, 1)], &[])?;
+        let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
+        signals.global_probes_disconnected = Some(none);
+        assert_eq!(
+            condition(ServerAlertSubject::GlobalProbesDisconnected, &signals),
+            None
+        );
+        // All report: working; one stopped while another reports: failing.
+        let all = probes(&[], &[(1, "eu"), (2, "us")])?;
+        assert_eq!(stopped_notice(&all, false, None).tell, None);
+        let one = probes(&[(1, "eu", 10, 3, 1)], &[(2, "us")])?;
+        signals.global_probes_disconnected = Some(one.clone());
+        assert_eq!(
+            condition(ServerAlertSubject::GlobalProbesDisconnected, &signals),
+            Some(ServerAlertCondition::Failing)
+        );
+        assert_eq!(
+            stopped_notice(&one, false, None),
+            StoppedNotice {
+                tell: Some(ids(&[1])),
+                keep: Vec::new()
+            }
+        );
+        // Named already: nothing new; another stops: only it is told.
+        assert_eq!(
+            stopped_notice(&one, true, Some(&ids(&[1]))),
+            StoppedNotice {
+                tell: None,
+                keep: ids(&[1])
+            }
+        );
+        let two = probes(&[(1, "eu", 70, 3, 1), (3, "ap", 5, 0, 0)], &[(2, "us")])?;
+        assert_eq!(
+            stopped_notice(&two, true, Some(&ids(&[1]))),
+            StoppedNotice {
+                tell: Some(ids(&[3])),
+                keep: ids(&[1])
+            }
+        );
+        // All back: those named that report again; one deleted since is not.
+        let back = probes(&[], &[(1, "eu"), (2, "us")])?;
+        assert_eq!(
+            stopped_notice(&back, true, Some(&ids(&[1, 3]))),
+            StoppedNotice {
+                tell: Some(ids(&[1])),
+                keep: ids(&[1, 3])
+            }
+        );
+        let gone = probes(&[], &[(2, "us")])?;
+        assert_eq!(
+            stopped_notice(&gone, true, Some(&ids(&[3]))),
+            StoppedNotice {
+                tell: None,
+                keep: ids(&[3])
+            }
+        );
+        // Told failing by a release that named none: said again, unnamed.
+        assert_eq!(
+            stopped_notice(&back, true, None),
+            StoppedNotice {
+                tell: Some(Vec::new()),
+                keep: Vec::new()
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_plan_names_each_stopped_probe_once_and_the_ones_back() -> TestResult {
+        let now = at("2026-12-16T12:00:00.000Z")?;
+        let settings = ServerAlertSettings::of(None, None, None, false, None);
+        let signals_of = |facts: GlobalProbesDisconnected| {
+            let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
+            signals.global_probes_disconnected = Some(facts);
+            signals
+        };
+        let subject = ServerAlertSubject::GlobalProbesDisconnected.name();
+        let mut state = SubjectStates::new();
+        state.insert(
+            subject,
+            SubjectState {
+                told: ServerAlertCondition::Working,
+                told_at: None,
+                tried_at: None,
+                about: None,
+                since: None,
+            },
+        );
+        // One stops: told, naming it.
+        let one = signals_of(probes(&[(1, "eu", 10, 3, 1)], &[(2, "us")])?);
+        let first = plan(&one, &state, &settings, now);
+        assert_eq!(first.messages.len(), 1);
+        assert_eq!(first.messages[0].about, Some(ids(&[1])));
+        assert_eq!(
+            text(&first.messages[0], "s", &one, now),
+            (
+                "Global probe eu of s stopped reporting".to_string(),
+                "Global probe eu of s has not reported for 10 minutes. 1 monitor is checked by no other probe, and 2 are checked from fewer probes than set. See OneUptime Health in the Admin Dashboard.".to_string()
+            )
+        );
+        let state = after_sending(&first.state, &first.messages[0], true, now);
+        assert_eq!(
+            state.get(subject).and_then(|told| told.about.clone()),
+            Some(ids(&[1]))
+        );
+
+        // Within the hour, another stops: it waits for the hour.
+        let two = signals_of(probes(
+            &[(1, "eu", 40, 3, 1), (3, "ap", 5, 0, 0)],
+            &[(2, "us")],
+        )?);
+        let soon = now + Duration::minutes(30);
+        assert!(plan(&two, &state, &settings, soon).messages.is_empty());
+        // An hour on: only the new one is named, and both are kept.
+        let later = now + Duration::minutes(61);
+        let second = plan(&two, &state, &settings, later);
+        assert_eq!(second.messages.len(), 1);
+        assert_eq!(second.messages[0].about, Some(ids(&[3])));
+        assert_eq!(
+            text(&second.messages[0], "s", &two, later).1,
+            "Global probe ap of s has not reported for 1 hour. No monitor uses it. See OneUptime Health in the Admin Dashboard."
+        );
+        let state = after_sending(&second.state, &second.messages[0], true, later);
+        assert_eq!(
+            state.get(subject).and_then(|told| told.about.clone()),
+            Some(ids(&[1, 3]))
+        );
+
+        // Both report again: the all-clear names them, on the next look.
+        let back = signals_of(probes(&[], &[(1, "eu"), (2, "us"), (3, "ap")])?);
+        let next = later + Duration::minutes(5);
+        let third = plan(&back, &state, &settings, next);
+        assert_eq!(third.messages.len(), 1);
+        assert_eq!(third.messages[0].condition, ServerAlertCondition::Working);
+        assert_eq!(
+            text(&third.messages[0], "s", &back, next),
+            (
+                "2 global probes of s report again".to_string(),
+                "2 global probes of s report again: eu and ap.".to_string()
+            )
+        );
+        let state = after_sending(&third.state, &third.messages[0], true, next);
+        assert_eq!(
+            state.get(subject).map(|told| told.told),
+            Some(ServerAlertCondition::Working)
+        );
+
+        // One that stopped and was deleted before it was back: over without a word.
+        let mut failing = state.clone();
+        failing.insert(
+            subject,
+            SubjectState {
+                told: ServerAlertCondition::Failing,
+                told_at: Some(iso(next)),
+                tried_at: Some(iso(next)),
+                about: Some(ids(&[9])),
+                since: Some(iso(next)),
+            },
+        );
+        let quiet = plan(
+            &signals_of(probes(&[], &[(2, "us")])?),
+            &failing,
+            &settings,
+            next,
+        );
+        assert!(quiet.messages.is_empty());
+        assert!(quiet.has_state_changed);
+        assert_eq!(
+            quiet.state.get(subject).map(|told| told.told),
+            Some(ServerAlertCondition::Working)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn several_stopped_probes_are_named_two_and_counted() -> TestResult {
+        let now = at("2026-12-16T12:00:00.000Z")?;
+        let facts = probes(
+            &[(1, "eu", 30, 1, 0), (3, " ", 20, 0, 0), (4, "sa", 10, 0, 0)],
+            &[(2, "us")],
+        )?;
+        let id3 = Uuid::from_u128(3).to_string();
+        assert_eq!(
+            global_probes_disconnected_text(true, "s", Some(&facts), &ids(&[1, 3, 4]), now),
+            (
+                "3 global probes of s stopped reporting".to_string(),
+                format!("3 global probes of s stopped reporting: eu, {id3} and 1 more. Their monitors are checked from fewer probes than set. See OneUptime Health in the Admin Dashboard.")
+            )
+        );
+        assert_eq!(
+            global_probes_disconnected_text(true, "s", Some(&facts), &[], now).1,
+            "A global probe of s stopped reporting while another still reports. See OneUptime Health in the Admin Dashboard."
+        );
+        assert_eq!(
+            global_probes_disconnected_text(false, "s", Some(&facts), &ids(&[2]), now),
+            (
+                "Global probe us of s reports again".to_string(),
+                "Global probe us of s reports again.".to_string()
+            )
+        );
+        assert_eq!(
+            global_probes_disconnected_text(false, "s", Some(&facts), &[], now).0,
+            "Global probes of s all report again"
+        );
+        // Not a channel of the server's own: failing at the first look, it is told once.
+        assert_eq!(
+            first_look(
+                ServerAlertSubject::GlobalProbesDisconnected,
+                ServerAlertCondition::Failing
+            )
+            .told,
+            ServerAlertCondition::Working
         );
         Ok(())
     }

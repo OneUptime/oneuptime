@@ -1552,3 +1552,59 @@ async fn what_fails_after_a_variable_is_written_is_logged() -> TestResult {
     assert!(compared.is_err(), "{compared:?}");
     Ok(())
 }
+
+/// A run of a workflow that runs as Project Owner acts with that right only while whoever gave
+/// it still holds it (`WorkflowRunAsAuthority.resolveForRun`): given by a Project Admin, who is
+/// no Project Owner, the run is stopped before it acts, saying why; given by a Project Owner, it
+/// acts as one.
+#[tokio::test]
+async fn a_run_acts_as_project_owner_only_while_its_giver_holds_it() -> TestResult {
+    let Some(harness) = start().await? else {
+        return Ok(());
+    };
+    for (user, permission) in [(OWNER, "ProjectOwner"), (ADMIN, "ProjectAdmin")] {
+        let team = seed(
+            &harness.pool,
+            "Team",
+            json!({ "projectId": PROJECT, "slug": Uuid::new_v4().to_string() }),
+            json!({ "name": permission }),
+        )
+        .await?;
+        let member = json!({ "projectId": PROJECT, "teamId": team, "userId": user, "hasAcceptedInvitation": true });
+        seed(&harness.pool, "TeamMember", member, json!({})).await?;
+        let held = json!({ "projectId": PROJECT, "teamId": team, "permission": permission, "isBlockPermission": false });
+        seed(&harness.pool, "TeamPermission", held, json!({})).await?;
+    }
+    let run_as = json!("ProjectOwner");
+    let given = run_as::resolve_for_run(
+        &harness.pool,
+        &harness.service,
+        PROJECT,
+        Some(&run_as),
+        None,
+        Some(OWNER),
+        None,
+    )
+    .await?;
+    assert_eq!(given.run_as, RunAsKind::ProjectOwner);
+    assert_eq!(given.given_by_user_id.as_deref(), Some(OWNER));
+
+    let refused = run_as::resolve_for_run(
+        &harness.pool,
+        &harness.service,
+        PROJECT,
+        Some(&run_as),
+        None,
+        Some(ADMIN),
+        None,
+    )
+    .await;
+    match refused {
+        Err(ou_workflow::WorkflowError::NotAuthorized(words)) => assert!(
+            words.contains("This workflow runs as") && words.contains("who no longer holds"),
+            "{words}"
+        ),
+        other => return Err(format!("a run given by a Project Admin went on: {other:?}").into()),
+    }
+    Ok(())
+}

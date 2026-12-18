@@ -16,9 +16,8 @@ use async_trait::async_trait;
 use chrono::Utc;
 use fred::interfaces::LuaInterface;
 use ou_db_pg::workspace_messaging::{
-    record_created_follow_up_key, NotPortedWorkspaceMessaging, WorkspaceChannelNameSource,
-    WorkspaceEventType, WorkspaceMessageBlocks, WorkspaceMessaging, WorkspaceRecord,
-    RECORD_FOLLOW_UP_QUEUE,
+    record_created_follow_up_key, WorkspaceChannelNameSource, WorkspaceEventType,
+    WorkspaceMessageBlocks, WorkspaceMessaging, WorkspaceRecord, RECORD_FOLLOW_UP_QUEUE,
 };
 use ou_db_pg::{find_table, InteractionProps, PgRow};
 use ou_model_hooks::created_entries::created_entry;
@@ -62,16 +61,14 @@ pub struct RecordCreatedFollowUpConsumer {
     deps: ExecutorDeps,
     kind: FollowUpHandlerKind,
     feeds: RecordFeeds,
-    /// What opens a record's channels and posts in them: nothing yet. The record channels of
-    /// #14853 open them once they post what these jobs write (the registers say so until then),
-    /// so no job opens a channel through the engine that names it otherwise.
+    /// What opens a record's channels and posts in them: the server's workspace messaging.
     messaging: Arc<dyn WorkspaceMessaging>,
 }
 
 impl RecordCreatedFollowUpConsumer {
     /// Creates a consumer for `kind` backed by `deps`.
     pub fn new(deps: ExecutorDeps, kind: FollowUpHandlerKind) -> Self {
-        let messaging: Arc<dyn WorkspaceMessaging> = Arc::new(NotPortedWorkspaceMessaging);
+        let messaging: Arc<dyn WorkspaceMessaging> = Arc::clone(&deps.workspace_messaging);
         let feeds = RecordFeeds::new(DashboardUrl::from_env(&deps.env), Arc::clone(&messaging));
         Self {
             deps,
