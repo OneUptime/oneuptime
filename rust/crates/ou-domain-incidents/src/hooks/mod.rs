@@ -35,7 +35,10 @@ pub use episode_roles::{
     MOVE_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE, REASSIGN_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE,
 };
 pub use external_calendars::EXTERNAL_CALENDAR_LIMIT_MESSAGE;
-pub(crate) use feeds::{enqueue_episode_members_added_post, sync_episode_after_member_change};
+pub(crate) use feeds::{
+    enqueue_episode_members_added_post, sync_episode_after_member_change, write_feed_entry,
+    FeedRecordKind,
+};
 pub use incident_roles::{
     ALREADY_HOLDS_INCIDENT_ROLE_MESSAGE, ALREADY_HOLDS_TARGET_ROLE_MESSAGE,
     MOVE_ONE_ROLE_AT_A_TIME_MESSAGE, NOT_A_PROJECT_MEMBER_ROLE_MESSAGE,
@@ -73,7 +76,7 @@ pub use user_overrides::{
 use crate::policy_runs::schedule_roster::ScheduleChangeTellerRelay;
 use crate::policy_runs::undelivered_level::UndeliveredLevelsRelay;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
-use ou_db_pg::workspace_messaging::{NotPortedWorkspaceMessaging, WorkspaceMessagingRelay};
+use ou_db_pg::workspace_messaging::WorkspaceMessagingRelay;
 use ou_db_pg::{DbError, HookContext, HookRegistryError, InteractionProps, PgHookRegistry, PgRow};
 use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::{js, DashboardUrl};
@@ -162,14 +165,11 @@ impl IncidentsHookDeps {
         }
     }
 
-    /// What the hooks write records' feeds with. Their entries are written as Node wrote them,
-    /// and posted nowhere yet: the record channels of #14853 post them once they open the
-    /// channels (the registers say so until then), so no hook posts through the engine that
-    /// opens none.
+    /// What the hooks write records' feeds and tell their channels with.
     fn feeds(&self) -> RecordFeeds {
         RecordFeeds::new(
             self.dashboard_url.clone(),
-            Arc::new(NotPortedWorkspaceMessaging),
+            Arc::new(self.workspace_messaging.clone()),
         )
     }
 

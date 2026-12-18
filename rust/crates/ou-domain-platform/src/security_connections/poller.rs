@@ -373,7 +373,7 @@ impl Run<'_> {
         result: &mut RunResult,
     ) -> Result<(), RunError> {
         let definition = self.definition;
-        let connector = self.runs.connector(definition.provider)?;
+        let connector = self.runs.connector(definition.provider);
         let settings = self.connection.settings()?;
         connector.validate_settings(&settings)?;
         result.checks.push(phase.check(

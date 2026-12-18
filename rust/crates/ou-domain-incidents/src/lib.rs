@@ -5,6 +5,7 @@
 pub mod ai_activity;
 pub mod call_keypad;
 pub mod call_transcripts;
+pub mod custom_channel_actions;
 pub mod domain_jobs;
 pub mod draft_context;
 pub mod draft_prompts;
