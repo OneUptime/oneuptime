@@ -119,7 +119,8 @@ pub(crate) fn to_json(message: &WorkspaceMessage) -> Value {
             WorkspaceMessageBlocks::Buttons(buttons) => {
                 Some(Value::Array(buttons.iter().map(button_json).collect()))
             }
-            WorkspaceMessageBlocks::CreatedCard => None,
+            // The Created card is kept as `hasCreatedCard`.
+            _ => None,
         })
         .collect();
     if !rows.is_empty() {
