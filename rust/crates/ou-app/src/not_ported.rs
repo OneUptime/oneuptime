@@ -312,13 +312,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Reading what OneUptime protects is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/security-protected-entity/automatic",
-        ],
-        issue: 14511,
-    },
-    NotPortedRoute {
         answer: "Reading where the blocklist is enforced is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-block/destinations",
@@ -340,13 +333,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-case/:caseId/ai-response/start",
         ],
         issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Retrying a fix that did not work in production is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/ai-agent-task-pull-request/retry-regressed-fix",
-        ],
-        issue: 14464,
     },
     NotPortedRoute {
         answer: "Running a rule on past events is not served by this OneUptime server yet.",

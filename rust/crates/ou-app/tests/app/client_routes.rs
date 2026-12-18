@@ -62,7 +62,6 @@ const INGRESS: &str = include_str!("../../../../../packages/Nginx/default.conf.t
 const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     // #14462: OneUptime AI's answers and drafts.
     // #14464: the Code product.
-    ("POST", "/api/ai-agent-task-pull-request/retry-regressed-fix", "#14464"),
     ("POST", "/api/code-task/review-again/{}", "#14464"),
     ("POST", "/api/code-task/review-pull-request/{}", "#14464"),
     // #14466: Test connection of the AI provider accounts and company AI tools whose connector
@@ -107,7 +106,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/security-event/attack-campaigns/network-challenge", "#14511"),
     ("POST", "/api/security-event/attack-campaigns/network-check", "#14511"),
     ("POST", "/api/security-event/attack-campaigns/of-case-address", "#14511"),
-    ("POST", "/api/security-protected-entity/automatic", "#14511"),
     ("POST", "/api/security-trusted-proxies/automatic", "#14511"),
     ("POST", "/api/security-user-erasure-request/progress", "#14511"),
     ("POST", "/api/security-watchlist/import", "#14511"),

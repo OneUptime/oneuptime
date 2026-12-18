@@ -11,8 +11,8 @@
 //! incident or alert - or one since deleted, whose privacy can no longer be told.
 //!
 //! Read on GitHub, as the OneUptime GitHub App, through the installation the project is bound
-//! to. Not yet on GitLab, Forgejo and Gitea, whose pull requests' commits and comments this
-//! server does not read: theirs teach nothing here.
+//! to; on GitLab, Forgejo and Gitea through the repository's connection, each answer settled on
+//! it, OneUptime's own commits and comments told by the connection's account.
 
 use std::sync::Arc;
 
@@ -22,6 +22,7 @@ use ou_code_host::github::app::pull_request_lessons::{
 };
 use ou_code_host::github::app::GitHubApp;
 use ou_code_host::github::binding::is_repository_installation_bound;
+use ou_code_host::hosts::connection_api::CodeHostConnectionApi;
 use ou_code_host::kind::CodeRepositoryType;
 use ou_code_host::pull_request_state::PullRequestState;
 use ou_db_pg::PgService;
@@ -35,6 +36,7 @@ use super::extractor::{
     ProductionRegression, PullRequestMeta, ReviewComment, ReviewOutcome,
 };
 use super::store::{LessonStore, RecordedLessons};
+use crate::code_fix::pull_request_opener::CodeHosts;
 use crate::code_task::context::carried_records;
 
 /// The most of people's commits read one by one, when the base branch was merged in between
@@ -54,20 +56,22 @@ pub enum CaptureOutcome {
     Skipped(&'static str),
 }
 
-/// What reads a pull request's lessons and keeps them: the database, the shared cache, and the
-/// OneUptime GitHub App.
+/// What reads a pull request's lessons and keeps them: the database, the shared cache, the
+/// OneUptime GitHub App, and the connections GitLab, Forgejo and Gitea are reached through.
 #[derive(Clone)]
 pub struct LessonCapture {
     store: LessonStore,
     pool: PgPool,
     db: Arc<PgService>,
     github_app: Option<Arc<GitHubApp>>,
+    code_hosts: Option<CodeHosts>,
 }
 
 impl std::fmt::Debug for LessonCapture {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LessonCapture")
             .field("has_github_app", &self.github_app.is_some())
+            .field("reads_connections", &self.code_hosts.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -209,7 +213,16 @@ impl LessonCapture {
             pool,
             db,
             github_app: None,
+            code_hosts: None,
         }
+    }
+
+    /// Reads GitLab's, Forgejo's and Gitea's pull requests through their repositories'
+    /// connections, with `code_hosts`.
+    #[must_use]
+    pub fn with_code_hosts(mut self, code_hosts: Option<CodeHosts>) -> Self {
+        self.code_hosts = code_hosts;
+        self
     }
 
     /// Reads GitHub's pull requests as `github_app`.
@@ -545,40 +558,72 @@ impl LessonCapture {
                 .flatten()
                 .filter(|text| !text.trim().is_empty())
         };
-        // GitHub's, through the installation the project is bound to.
+        // GitHub's, through the installation the project is bound to; GitLab's, Forgejo's and
+        // Gitea's through the repository's connection.
         let hosted_at = CodeRepositoryType::read(text("repositoryHostedAt").as_deref());
-        let installation_id = text("gitHubAppInstallationId");
-        let organization_name = text("repoOrganizationName").or_else(|| text("organizationName"));
-        let repository_name = text("repoName").or_else(|| text("repositoryName"));
-        let (
-            Some(github_app),
-            CodeRepositoryType::GitHub,
-            Some(installation_id),
-            Some(organization_name),
-            Some(repository_name),
-        ) = (
-            self.github_app.as_deref(),
-            hosted_at,
-            installation_id,
-            organization_name,
-            repository_name,
-        )
-        else {
-            return Ok(CaptureOutcome::Skipped("code-host-reader-unavailable"));
-        };
-        let is_bound =
-            is_repository_installation_bound(&self.db, Some(project_id), Some(&installation_id))
+        let mut reader = match hosted_at {
+            CodeRepositoryType::GitHub => {
+                let installation_id = text("gitHubAppInstallationId");
+                let organization_name =
+                    text("repoOrganizationName").or_else(|| text("organizationName"));
+                let repository_name = text("repoName").or_else(|| text("repositoryName"));
+                let (
+                    Some(github_app),
+                    Some(installation_id),
+                    Some(organization_name),
+                    Some(repository_name),
+                ) = (
+                    self.github_app.as_deref(),
+                    installation_id,
+                    organization_name,
+                    repository_name,
+                )
+                else {
+                    return Ok(CaptureOutcome::Skipped("code-host-reader-unavailable"));
+                };
+                let is_bound = is_repository_installation_bound(
+                    &self.db,
+                    Some(project_id),
+                    Some(&installation_id),
+                )
                 .await
                 .unwrap_or(false);
-        if !is_bound {
-            return Ok(CaptureOutcome::Skipped("code-host-reader-unavailable"));
-        }
-        let Some(token) = github_app
-            .pull_request_learning_token(&installation_id)
-            .await
-        else {
-            return Ok(CaptureOutcome::Skipped("code-host-reader-unavailable"));
+                if !is_bound {
+                    return Ok(CaptureOutcome::Skipped("code-host-reader-unavailable"));
+                }
+                let Some(token) = github_app
+                    .pull_request_learning_token(&installation_id)
+                    .await
+                else {
+                    return Ok(CaptureOutcome::Skipped("code-host-reader-unavailable"));
+                };
+                LearningReader::GitHub {
+                    app: github_app,
+                    token,
+                    organization_name,
+                    repository_name,
+                }
+            }
+            CodeRepositoryType::GitLab | CodeRepositoryType::Forgejo => {
+                let Some(code_hosts) = &self.code_hosts else {
+                    return Ok(CaptureOutcome::Skipped("code-host-reader-unavailable"));
+                };
+                let api = code_hosts
+                    .connection_api(&repository_id.to_string())
+                    .await
+                    .ok()
+                    .flatten()
+                    .filter(|api| api.gitlab.is_some() || api.forgejo.is_some());
+                let Some(api) = api else {
+                    return Ok(CaptureOutcome::Skipped("code-host-reader-unavailable"));
+                };
+                LearningReader::Connection(Box::new(api))
+            }
+            CodeRepositoryType::Git => {
+                return Ok(CaptureOutcome::Skipped("code-host-reader-unavailable"));
+            }
         };
+        let bot_logins = reader.bot_logins();
 
         let ai_files = run.ai_files();
         let ai_paths: Vec<String> = ai_files.iter().map(|file| file.path.clone()).collect();
@@ -589,19 +634,14 @@ impl LessonCapture {
         };
         let mut candidates = Vec::new();
         if new_state == PullRequestState::Merged {
-            match github_app
-                .pull_request_commits(&token, &organization_name, &repository_name, number)
-                .await
-            {
+            match reader.commits(number).await {
                 Ok(commits) => {
                     let commits: Vec<CommitSnapshot> = commits.into_iter().map(commit_snapshot).collect();
-                    let follow_up = find_human_follow_up_commits(&commits, &[]);
+                    let follow_up = find_human_follow_up_commits(&commits, &bot_logins);
                     if let (Some(ai_last), false) = (&follow_up.ai_last_commit_sha, follow_up.human_commits.is_empty()) {
                         let human_files = self
                             .human_edit_files(
-                                github_app,
-                                &token,
-                                (&organization_name, &repository_name),
+                                &mut reader,
                                 ai_last,
                                 &follow_up.human_commits,
                                 follow_up.has_intermediate_branch_merge,
@@ -613,7 +653,7 @@ impl LessonCapture {
                                 &human_files,
                                 &follow_up.human_commits,
                                 meta,
-                                &[],
+                                &bot_logins,
                             ));
                         }
                     }
@@ -623,8 +663,8 @@ impl LessonCapture {
                 ),
             }
         }
-        let comments: Vec<ReviewComment> = github_app
-            .pull_request_review_comments(&token, &organization_name, &repository_name, number)
+        let comments: Vec<ReviewComment> = reader
+            .review_comments(number)
             .await
             .into_iter()
             .map(review_comment)
@@ -640,7 +680,7 @@ impl LessonCapture {
                 outcome,
                 meta,
                 &ai_paths,
-                &[],
+                &bot_logins,
             ));
         }
         if candidates.is_empty() {
@@ -663,9 +703,7 @@ impl LessonCapture {
     /// files are not theirs - each of their commits read on its own, at most five.
     async fn human_edit_files(
         &self,
-        github_app: &GitHubApp,
-        token: &ou_code_host::github::app::pull_request_lessons::PullRequestLearningToken,
-        (organization_name, repository_name): (&str, &str),
+        reader: &mut LearningReader<'_>,
         ai_last_commit_sha: &str,
         human_commits: &[CommitSnapshot],
         has_intermediate_branch_merge: bool,
@@ -674,24 +712,15 @@ impl LessonCapture {
             let Some(last) = human_commits.last() else {
                 return Vec::new();
             };
-            return github_app
-                .compare_with_patches(
-                    token,
-                    organization_name,
-                    repository_name,
-                    ai_last_commit_sha,
-                    &last.sha,
-                )
+            return reader
+                .compare_with_patches(ai_last_commit_sha, &last.sha)
                 .await
                 .map(|files| files.into_iter().map(changed_file).collect())
                 .unwrap_or_default();
         }
         let mut by_path: Vec<ChangedFile> = Vec::new();
         for commit in human_commits.iter().take(MAX_INDIVIDUAL_COMMIT_FETCHES) {
-            let Ok(files) = github_app
-                .commit_files_with_patches(token, organization_name, repository_name, &commit.sha)
-                .await
-            else {
+            let Ok(files) = reader.commit_files_with_patches(&commit.sha).await else {
                 continue;
             };
             for file in files.into_iter().map(changed_file) {
@@ -716,6 +745,187 @@ impl LessonCapture {
             }
         }
         by_path
+    }
+}
+
+/// Where a pull request's commits, changes and comments are read from to learn from it (Node's
+/// `PullRequestLearningReader`): GitHub's through the OneUptime GitHub App, GitLab's, Forgejo's
+/// and Gitea's through the repository's connection, each answer settled on it.
+enum LearningReader<'a> {
+    GitHub {
+        app: &'a GitHubApp,
+        token: ou_code_host::github::app::pull_request_lessons::PullRequestLearningToken,
+        organization_name: String,
+        repository_name: String,
+    },
+    Connection(Box<CodeHostConnectionApi>),
+}
+
+impl LearningReader<'_> {
+    /// Who OneUptime's own commits and comments are by on the host: the connection's account
+    /// (`botLogins`); on GitHub, the App's marks tell them.
+    fn bot_logins(&self) -> Vec<String> {
+        match self {
+            Self::GitHub { .. } => Vec::new(),
+            Self::Connection(api) => api.account_login.clone().into_iter().collect(),
+        }
+    }
+
+    /// The pull request's commits (`listCommits`).
+    async fn commits(&mut self, number: i64) -> Result<Vec<LearningCommit>, String> {
+        match self {
+            Self::GitHub {
+                app,
+                token,
+                organization_name,
+                repository_name,
+            } => app
+                .pull_request_commits(token, organization_name, repository_name, number)
+                .await
+                .map_err(|error| error.to_string()),
+            Self::Connection(api) => {
+                let read = match (&api.gitlab, &api.forgejo) {
+                    (Some(gitlab), _) => {
+                        gitlab
+                            .list_merge_request_commits(&api.gitlab_project, number)
+                            .await
+                    }
+                    (None, Some(forgejo)) => {
+                        forgejo
+                            .list_pull_request_commits(&api.owner, &api.name, number)
+                            .await
+                    }
+                    (None, None) => return Ok(Vec::new()),
+                };
+                api.settle(read).await.map_err(|error| error.to_string())
+            }
+        }
+    }
+
+    /// The files changed from `base` to `head`, with their diffs where the host gives them
+    /// (`compareWithPatches`): Forgejo and Gitea compare without them.
+    async fn compare_with_patches(
+        &mut self,
+        base: &str,
+        head: &str,
+    ) -> Result<Vec<LearningFile>, String> {
+        match self {
+            Self::GitHub {
+                app,
+                token,
+                organization_name,
+                repository_name,
+            } => app
+                .compare_with_patches(token, organization_name, repository_name, base, head)
+                .await
+                .map_err(|error| error.to_string()),
+            Self::Connection(api) => {
+                let read = match &api.gitlab {
+                    Some(gitlab) => Some(
+                        gitlab
+                            .compare_commits_with_patches(&api.gitlab_project, base, head)
+                            .await,
+                    ),
+                    None => None,
+                };
+                match read {
+                    Some(read) => api.settle(read).await.map_err(|error| error.to_string()),
+                    None => api
+                        .compare_commits(base, head)
+                        .await
+                        .map(|range| range.files.into_iter().map(learning_file_of).collect())
+                        .map_err(|error| error.to_string()),
+                }
+            }
+        }
+    }
+
+    /// One commit's files, with their diffs where the host gives them (`getCommitWithPatches`):
+    /// Forgejo and Gitea read it without them.
+    async fn commit_files_with_patches(&mut self, sha: &str) -> Result<Vec<LearningFile>, String> {
+        match self {
+            Self::GitHub {
+                app,
+                token,
+                organization_name,
+                repository_name,
+            } => app
+                .commit_files_with_patches(token, organization_name, repository_name, sha)
+                .await
+                .map_err(|error| error.to_string()),
+            Self::Connection(api) => {
+                let read = match &api.gitlab {
+                    Some(gitlab) => Some(
+                        gitlab
+                            .commit_files_with_patches(&api.gitlab_project, sha)
+                            .await,
+                    ),
+                    None => None,
+                };
+                match read {
+                    Some(read) => api.settle(read).await.map_err(|error| error.to_string()),
+                    None => api
+                        .commit(sha)
+                        .await
+                        .map(|(_, files)| files.into_iter().map(learning_file_of).collect())
+                        .map_err(|error| error.to_string()),
+                }
+            }
+        }
+    }
+
+    /// The pull request's comments (`listReviewComments`); what cannot be read is none.
+    async fn review_comments(&mut self, number: i64) -> Vec<LearningComment> {
+        match self {
+            Self::GitHub {
+                app,
+                token,
+                organization_name,
+                repository_name,
+            } => {
+                app.pull_request_review_comments(token, organization_name, repository_name, number)
+                    .await
+            }
+            Self::Connection(api) => {
+                let read = match (&api.gitlab, &api.forgejo) {
+                    (Some(gitlab), _) => Some(
+                        gitlab
+                            .list_merge_request_notes(&api.gitlab_project, number)
+                            .await,
+                    ),
+                    // Forgejo's and Gitea's two lists answer none for what they cannot read,
+                    // so there is nothing to settle on the connection.
+                    (None, Some(forgejo)) => {
+                        return forgejo
+                            .list_pull_request_comments(&api.owner, &api.name, number)
+                            .await;
+                    }
+                    (None, None) => None,
+                };
+                match read {
+                    Some(read) => api.settle(read).await.unwrap_or_default(),
+                    None => Vec::new(),
+                }
+            }
+        }
+    }
+}
+
+/// A file of a Forgejo or Gitea comparison or commit, which carries no diff.
+fn learning_file_of(file: ou_code_host::hosts::types::CodeHostCommitFile) -> LearningFile {
+    LearningFile {
+        path: file.path,
+        status: file.status,
+        previous_path: None,
+        additions: file
+            .additions
+            .and_then(|additions| i64::try_from(additions).ok())
+            .unwrap_or(0),
+        deletions: file
+            .deletions
+            .and_then(|deletions| i64::try_from(deletions).ok())
+            .unwrap_or(0),
+        patch: None,
     }
 }
 

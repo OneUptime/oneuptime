@@ -7,6 +7,7 @@
 //! - [`gitlab`], [`forgejo`]: the two APIs, read with an access token.
 //! - [`commits`]: what a deploy shipped - commits, their files and pull requests - on either of
 //!   them.
+//! - [`learning`]: what a merged or closed pull request is read for, to learn from it.
 //! - [`changed_files`], [`failing_ci`]: the files a pull request changes, and what its
 //!   failing CI said, on either of them. [`unified_diff`] reads a diff file by file.
 //! - [`smart_http`]: a plain Git repository, read with Git's own protocol; [`azure_devops`]: one
@@ -28,6 +29,7 @@ pub mod failing_ci;
 pub mod forgejo;
 pub mod gitlab;
 pub mod http;
+pub mod learning;
 pub mod reviews;
 pub mod smart_http;
 pub mod types;

@@ -2170,10 +2170,13 @@ fn ai(
         Arc::clone(&ai_core.ai_service) as Arc<dyn ou_ai::ProjectLlm>,
         Arc::clone(&code_fix_readiness),
     );
+    // A regressed fix's second round is told the occurrences of its exception since its
+    // deploy (#14464).
     code_state = code_state
         .with_live(live.clone())
         .with_telemetry(Arc::new(telemetry))
-        .with_exception_fixes(exception_fixes);
+        .with_exception_fixes(exception_fixes)
+        .with_clickhouse(context.datastores.clickhouse.clone());
     let code_state = Arc::new(code_state);
     // A saving's pull request starts its task through Code's own state (#14929).
     let for_savings = Arc::clone(&code_state);
