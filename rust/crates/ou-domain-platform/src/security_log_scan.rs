@@ -23,10 +23,13 @@
 //! addresses and users a scrub rule hid behind the address and user vaults or the rule that hid
 //! them, marking OneUptime's own CloudTrail session, naming OpenStack projects, threat intel's
 //! stamps, storing once a record another way reads too (Entra ID sign-ins, cloud audit logs),
-//! the project's trusted proxies (the private addresses every project trusts are), what each site
-//! answered in the scans of the last day (a scan judges a request by its own pages alone), the
-//! refusals of an ingestion budget, the real-time rules' screen and the risk of the threats.
+//! the load balancers among the project's own cloud resources, what its ingestion budgets
+//! refused and the risk of the threats.
 
+use crate::security_arrivals::{
+    iso, keep_refused_telemetry, push_after_arrival_place, push_arrival_order, read_ch_date,
+    read_iso, read_page_end, ArrivalPlace, PartialWindow,
+};
 use crate::security_case_ingest::{
     record_detections, SecurityDetectionSignal, SOURCE_CONNECTED_PRODUCT,
 };
@@ -34,25 +37,26 @@ use crate::security_event_rows::{
     build_security_event_row, insert_security_event_rows, telemetry_service_from_name,
     TelemetryServiceMetadata,
 };
+use crate::security_sensitive_files::{SensitiveFileScan, SensitiveFileSites};
 use crate::security_signals::entities::{
     entities_from_observables, merge_security_entities, SecurityEntity, ENTITY_HOST,
     ENTITY_IP_ADDRESS, ENTITY_USER,
 };
 use crate::security_signals::matched_events::{build_matched_event, MatchedEvents};
 use crate::security_signals::ocsf_severity_id;
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use crate::security_trusted_proxies::trusted_proxies_of;
+use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::{
     format_clickhouse_datetime, format_clickhouse_datetime64, ChParamType, ClickHouseClient,
     ParamOptions, QuerySettings, Statement,
 };
-use ou_security::log_parsers::sensitive_file_answers::{
-    create_sensitive_file_memory, judge_sensitive_file_answers, keep_sensitive_file_outcomes,
-};
+use ou_security::log_parsers::sensitive_file_answers::keep_sensitive_file_outcomes;
 use ou_security::log_parsers::{
     parse_security_log_line, security_log_prefilter, SecurityLogLine, SecurityLogPrefilter,
-    SECURITY_LOG_FORMAT_ATTRIBUTE,
+    TrustedProxies, SECURITY_LOG_FORMAT_ATTRIBUTE,
 };
 use ou_security::normalized_event::NormalizedEvent;
+use ou_security_rules::real_time;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
@@ -123,71 +127,12 @@ pub struct LogScanSummary {
     pub cases_opened: u64,
 }
 
-/// Where a paged read of arrivals goes on from: the arrival second of the last row read and its
-/// id (`ArrivalPlace`, the log scan's order being `createdAt` then `_id`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ArrivalPlace {
-    created_at: DateTime<Utc>,
-    id: String,
-}
-
-fn iso(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(SecondsFormat::Millis, true)
-}
-
-fn read_iso(value: Option<&Value>) -> Option<DateTime<Utc>> {
-    let text = value?.as_str()?;
-    if text.is_empty() {
-        return None;
-    }
-    DateTime::parse_from_rfc3339(text)
-        .ok()
-        .map(|at| at.with_timezone(&Utc))
-}
-
-fn read_ch_date(value: Option<&Value>) -> Option<DateTime<Utc>> {
-    ou_db_ch::parse_datetime_str(value?.as_str()?).ok()
-}
-
-/// Where a scan goes on from in the window its cursor is at: the place its last turn kept there
-/// and how many of the window's rows were read (`readPartialWindowPlace`).
-fn read_partial_window_place(
-    previous: &Map<String, Value>,
-    cursor: DateTime<Utc>,
-) -> (Option<ArrivalPlace>, u64) {
-    if previous.get("partialWindowStart").and_then(Value::as_str) != Some(iso(cursor).as_str()) {
-        return (None, 0);
-    }
-    let processed = previous
-        .get("partialWindowProcessed")
-        .and_then(Value::as_f64)
-        .filter(|n| n.is_finite() && *n > 0.0)
-        .map_or(0, |n| n.trunc() as u64);
-    let created_at = read_iso(previous.get("partialWindowLastArrivedAt"));
-    let keys: Vec<String> = previous
-        .get("partialWindowLastKeys")
-        .and_then(Value::as_array)
-        .map(|keys| {
-            keys.iter()
-                .filter_map(|k| k.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    match (created_at, keys.first()) {
-        (Some(created_at), Some(id)) if keys.len() == 1 => (
-            Some(ArrivalPlace {
-                created_at,
-                id: id.clone(),
-            }),
-            processed,
-        ),
-        _ => (None, processed),
-    }
-}
+/// The columns a page of lines is ordered by after its arrival.
+const LOG_SCAN_ORDER_COLUMNS: [&str; 1] = ["_id"];
 
 /// The prefilter as a condition on the body, each list of words one parameter, kept out of the
 /// query's plan (`LogService.buildSecurityLogPrefilter`).
-fn prefilter_condition(prefilter: &SecurityLogPrefilter) -> Statement {
+pub(crate) fn prefilter_condition(prefilter: &SecurityLogPrefilter) -> Statement {
     let keep_out = ParamOptions::keep_out_of_plan();
     let mut stmt = Statement::from_sql("(multiSearchAnyCaseInsensitive(body, ");
     stmt.push_text_array_param(&prefilter.any_of, keep_out);
@@ -261,23 +206,12 @@ async fn find_candidates(
         format_clickhouse_datetime(arrived_until),
     );
     if let Some(after) = after {
-        stmt.push_sql(" AND createdAt >= ");
-        stmt.push_param(
-            ChParamType::DateTime,
-            format_clickhouse_datetime(after.created_at),
-        );
-        stmt.push_sql(" AND (createdAt > ");
-        stmt.push_param(
-            ChParamType::DateTime,
-            format_clickhouse_datetime(after.created_at),
-        );
-        stmt.push_sql(" OR (_id > ");
-        stmt.push_param(ChParamType::String, after.id.clone());
-        stmt.push_sql("))");
+        push_after_arrival_place(&mut stmt, &LOG_SCAN_ORDER_COLUMNS, after);
     }
     stmt.push_sql(" AND ");
     stmt.append(prefilter);
-    stmt.push_sql(" ORDER BY createdAt ASC, _id ASC LIMIT ");
+    push_arrival_order(&mut stmt, &LOG_SCAN_ORDER_COLUMNS);
+    stmt.push_sql(" LIMIT ");
     stmt.push_param(ChParamType::Int64, LOG_SCAN_PAGE_SIZE.to_string());
     if offset > 0 {
         stmt.push_sql(" OFFSET ");
@@ -296,8 +230,9 @@ fn text_of(row: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// A log row as the parsers read it (`SecurityLogLine`).
-fn log_line_of(row: &Value, now: DateTime<Utc>) -> SecurityLogLine {
+/// A log row as the parsers read it (`SecurityLogLine`), with the proxies the project trusts to
+/// say where a request came from.
+fn log_line_of(row: &Value, now: DateTime<Utc>, proxies: &TrustedProxies) -> SecurityLogLine {
     let attributes = row
         .get("attributes")
         .and_then(Value::as_object)
@@ -318,7 +253,7 @@ fn log_line_of(row: &Value, now: DateTime<Utc>) -> SecurityLogLine {
         trace_id: text_of(row, "traceId"),
         span_id: text_of(row, "spanId"),
         session_id: text_of(row, "sessionId"),
-        trusted_proxies: None,
+        trusted_proxies: Some(proxies.clone()),
     }
 }
 
@@ -669,14 +604,13 @@ async fn scan_source(
         .and_then(|c| DateTime::parse_from_rfc3339(c).ok())
         .map_or(until, |c| c.with_timezone(&Utc));
     let previous = &source.last_scan_result;
-    let (mut resume_after, mut resume_processed) = read_partial_window_place(previous, cursor);
+    let mut resume = PartialWindow::read(previous, cursor, LOG_SCAN_ORDER_COLUMNS.len());
     let (mut skipped_from, mut skipped_to) = (String::new(), String::new());
     if cursor < oldest_allowed {
         skipped_from = iso(cursor);
         skipped_to = iso(oldest_allowed);
         cursor = oldest_allowed;
-        resume_after = None;
-        resume_processed = 0;
+        resume = PartialWindow::default();
     }
     let mut last_found_by_format: Map<String, Value> = previous
         .get("lastFoundAtByFormat")
@@ -696,20 +630,35 @@ async fn scan_source(
     let mut windows = 0u64;
     let mut scanned_to = cursor;
     let scanned_from = cursor;
-    let mut partial: Option<(DateTime<Utc>, u64, Option<ArrivalPlace>)> = None;
+    let mut partial = PartialWindow::default();
     let mut service: Option<TelemetryServiceMetadata> = None;
     let mut last_event_found_at: Option<DateTime<Utc>> = None;
     let mut threats_left = LOG_THREATS_PER_SCAN_LIMIT;
-    let mut site_memory = create_sensitive_file_memory(now.timestamp_millis());
+    let proxies = trusted_proxies_of(deps, source.project_id).await;
+    let mut sites = SensitiveFileSites::for_scan(
+        deps.cache.clone(),
+        source.project_id,
+        SensitiveFileScan::Logs,
+        now.timestamp_millis(),
+    );
 
     'windows: while cursor < until {
         let window_end = (cursor + Duration::seconds(LOG_SCAN_WINDOW_IN_SECONDS)).min(until);
-        let mut after = resume_after.take();
-        let mut processed = resume_processed;
-        let mut offset = if after.is_some() { 0 } else { processed };
+        let resumed = std::mem::take(&mut resume);
+        let mut processed = resumed.processed;
+        let mut offset = if resumed.after.is_some() {
+            0
+        } else {
+            processed
+        };
+        let mut after = resumed.after;
         loop {
             if counts.logs_read >= LOG_SCAN_MAX_LINES_PER_RUN as u64 || Instant::now() >= deadline {
-                partial = Some((cursor, processed, after));
+                partial = PartialWindow {
+                    start: Some(cursor),
+                    processed,
+                    after,
+                };
                 break 'windows;
             }
             let rows = find_candidates(
@@ -726,12 +675,12 @@ async fn scan_source(
             counts.logs_read += rows.len() as u64;
             let parsed: Vec<NormalizedEvent> = rows
                 .iter()
-                .flat_map(|row| parse_security_log_line(&log_line_of(row, now)))
+                .flat_map(|row| parse_security_log_line(&log_line_of(row, now, &proxies)))
                 .collect();
             // A request for a file that holds secrets that the site answered with what no record
             // says is decided by what the same site answered the scan's other requests, or is no
             // event; one answered with the site's own page found nothing (#10912, #11036).
-            let mut events = judge_sensitive_file_answers(parsed, Some(&mut site_memory));
+            let mut events = sites.judge(parsed).await;
             keep_sensitive_file_outcomes(&mut events);
             if !events.is_empty() {
                 if service.is_none() {
@@ -752,6 +701,7 @@ async fn scan_source(
                     .map(|event| build_security_event_row(event, source.project_id, service, now))
                     .collect();
                 insert_security_event_rows(clickhouse, &stored_rows).await?;
+                real_time::screen(&deps.pool, source.project_id, &stored_rows).await;
                 for event in &events {
                     let format = format_of(event);
                     *by_format.entry(format.clone()).or_insert(0) += 1;
@@ -776,18 +726,7 @@ async fn scan_source(
             if rows.len() < LOG_SCAN_PAGE_SIZE {
                 break;
             }
-            let last = rows
-                .last()
-                .ok_or("A full page of logs came back with no last line.")?;
-            let created_at = read_ch_date(last.get("createdAt")).ok_or(
-                "A log line the security scan read has no arrival time, so where the scan got to in its window cannot be kept.",
-            )?;
-            let id = last
-                .get("_id")
-                .and_then(Value::as_str)
-                .ok_or("A log line the security scan read has no id, so where the scan got to in its window cannot be kept.")?
-                .to_string();
-            after = Some(ArrivalPlace { created_at, id });
+            after = read_page_end(&rows, &LOG_SCAN_ORDER_COLUMNS, "log line")?;
         }
         cursor = window_end;
         windows += 1;
@@ -800,34 +739,25 @@ async fn scan_source(
             "SecurityLogScanner: the project fell more than {LOG_SCAN_MAX_BACKLOG_IN_HOURS} hours behind; the logs that arrived between {skipped_from} and {skipped_to} were not read"
         );
     }
-    let (partial_start, partial_processed, partial_arrived, partial_keys) = match &partial {
-        Some((start, processed, after)) => (
-            iso(*start),
-            *processed,
-            after.as_ref().map_or(String::new(), |a| iso(a.created_at)),
-            after.as_ref().map_or_else(Vec::new, |a| vec![a.id.clone()]),
-        ),
-        None => (String::new(), 0, String::new(), Vec::new()),
-    };
-    let result = json!({
-        "logsRead": counts.logs_read,
-        "eventsFound": counts.events_found,
-        "byFormat": by_format,
-        "lastFoundAtByFormat": last_found_by_format,
-        "windows": windows,
-        "casesOpened": counts.cases_opened,
-        "skippedBacklog": !skipped_from.is_empty(),
-        "skippedFrom": skipped_from,
-        "skippedTo": skipped_to,
-        "partialWindowStart": partial_start,
-        "partialWindowProcessed": partial_processed,
-        "partialWindowLastArrivedAt": partial_arrived,
-        "partialWindowLastKeys": partial_keys,
-        "scannedFrom": iso(scanned_from),
-        "scannedTo": iso(scanned_to),
-        "refusedTelemetry": [],
-        "refusedTelemetryObservation": Value::Null,
-    });
+    sites.save().await;
+    let mut result = Map::new();
+    for (key, value) in [
+        ("logsRead", json!(counts.logs_read)),
+        ("eventsFound", json!(counts.events_found)),
+        ("byFormat", json!(by_format)),
+        ("lastFoundAtByFormat", json!(last_found_by_format)),
+        ("windows", json!(windows)),
+        ("casesOpened", json!(counts.cases_opened)),
+        ("skippedBacklog", json!(!skipped_from.is_empty())),
+        ("skippedFrom", json!(skipped_from)),
+        ("skippedTo", json!(skipped_to)),
+        ("scannedFrom", json!(iso(scanned_from))),
+        ("scannedTo", json!(iso(scanned_to))),
+    ] {
+        result.insert(key.to_string(), value);
+    }
+    partial.write(&mut result);
+    keep_refused_telemetry(previous, &mut result);
     sqlx::query(
         r#"UPDATE "SecurityLogSource"
            SET "cursor" = $2, "lastScannedAt" = $3, "lastError" = NULL, "lastScanResult" = $4,
@@ -837,7 +767,7 @@ async fn scan_source(
     .bind(source.id)
     .bind(iso(cursor))
     .bind(now)
-    .bind(result)
+    .bind(Value::Object(result))
     .bind(last_event_found_at)
     .execute(&deps.pool)
     .await
@@ -848,25 +778,6 @@ async fn scan_source(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_scan_goes_on_from_the_line_after_where_it_stopped_in_its_window() {
-        let cursor = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
-            .map(|at| at.with_timezone(&Utc))
-            .unwrap_or_default();
-        let previous = json!({
-            "partialWindowStart": iso(cursor),
-            "partialWindowProcessed": 1000,
-            "partialWindowLastArrivedAt": "2026-01-01T00:01:00.000Z",
-            "partialWindowLastKeys": ["abc"],
-        });
-        let previous = previous.as_object().cloned().unwrap_or_default();
-        let (after, processed) = read_partial_window_place(&previous, cursor);
-        assert_eq!(processed, 1000);
-        assert_eq!(after.map(|a| a.id), Some("abc".to_string()));
-        let other = cursor + Duration::minutes(5);
-        assert_eq!(read_partial_window_place(&previous, other), (None, 0));
-    }
 
     #[test]
     fn open_cases_from_severity_is_read_as_an_ocsf_severity() {

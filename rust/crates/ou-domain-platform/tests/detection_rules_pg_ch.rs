@@ -9,13 +9,17 @@
 
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::LocalCacheBackend;
+use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{
-    format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient, ClickHouseConfig,
-    QuerySettings, Statement,
+    format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient, QuerySettings,
+    Statement,
 };
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::detection_rule_evaluator::evaluate_due_detection_rules;
+use ou_domain_platform::detection_rule_evaluator::real_time::evaluate_real_time;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
+use ou_jobs::PgJobQueue;
+use ou_security_rules::real_time::{self, RealTimeJob};
 use ou_testkit::TestClickHouseDatabase;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
@@ -28,46 +32,9 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const SECRET: &str = "detection-rules-test-encryption-secret-0123456789";
 
-/// The security events table alone, as the baseline makes it (`SecurityEventItemV1`), on a
-/// database of the test's own: the run reads and writes no other.
+/// The tables a run reads and writes, as the baseline makes them, on a database of the test's own.
 async fn fresh_clickhouse() -> TestResult<Option<(TestClickHouseDatabase, ClickHouseClient)>> {
-    let Some(db) = TestClickHouseDatabase::reserve()? else {
-        return Ok(None);
-    };
-    let server = db.server();
-    let mut config = ClickHouseConfig::new(&server.base_url);
-    config.database = db.database().to_string();
-    config.username = server.username.clone();
-    config.password = server.password.clone();
-    let client = ClickHouseClient::new(config)?;
-    client
-        .execute_on_server(&format!(
-            "CREATE DATABASE IF NOT EXISTS `{}`",
-            db.database()
-        ))
-        .await?;
-    client
-        .execute(
-            "CREATE TABLE IF NOT EXISTS SecurityEventItemV1 (
-                `projectId` String, `primaryEntityId` String, `primaryEntityType` Nullable(String),
-                `time` DateTime64(9), `eventUid` String, `categoryUid` Int32, `categoryName` String,
-                `classUid` Int32, `className` String, `activityName` String, `severityId` Int32,
-                `severityName` String, `statusName` String, `message` String, `vendorName` String,
-                `productName` String, `ruleId` String, `ruleName` String,
-                `mitreTactics` Array(String), `mitreTechniques` Array(String),
-                `principalUser` String, `principalHost` String, `principalIp` String,
-                `principalProcess` String, `processName` String, `processPath` String,
-                `processCommandLine` String, `parentProcessName` String, `parentProcessPath` String,
-                `parentProcessCommandLine` String, `targetUser` String, `targetHost` String,
-                `targetIp` String, `targetPort` Int32, `targetResource` String,
-                `observables` Array(String), `traceId` String, `spanId` String,
-                `sessionId` String, `requestOutcome` String, `attributes` Map(String, String),
-                `attributeKeys` Array(String) DEFAULT mapKeys(attributes),
-                `retentionDate` DateTime, `_id` String, `createdAt` DateTime
-            ) ENGINE = MergeTree() PARTITION BY toYYYYMMDD(time) ORDER BY (projectId, time, primaryEntityId)",
-        )
-        .await?;
-    Ok(Some((db, client)))
+    Ok(fresh_clickhouse_tables(&["SecurityEventItemV1", "ThreatIntelIndicatorItemV1"]).await?)
 }
 
 struct Seeded {
@@ -522,7 +489,7 @@ async fn a_run_opens_alerts_incidents_findings_and_cases_as_each_rule_says_and_s
         .is_some());
     assert_eq!(
         failed.get::<Option<String>, _>("lastError").as_deref(),
-        Some("Correlation rules are not evaluated by this OneUptime server yet.")
+        Some("Sigma correlation \"Spray\": an event_count correlation needs a condition, such as `gte: 10`.")
     );
 
     // The run after: what arrived late is judged now, once, by when it arrived; the alerts of
@@ -620,5 +587,568 @@ async fn a_stretch_judged_again_after_a_stop_does_each_firing_once() -> TestResu
         .await?,
         1
     );
+    Ok(())
+}
+
+/// A sign-in that worked, as [`sign_in_event`] stores one that failed.
+fn sign_in_that_worked(
+    project: Uuid,
+    user: &str,
+    ip: &str,
+    time: DateTime<Utc>,
+    arrived: DateTime<Utc>,
+) -> Value {
+    let mut event = sign_in_event(project, user, ip, time, arrived);
+    event["statusName"] = json!("Success");
+    event["message"] = json!(format!("Accepted password for {user} from {ip}"));
+    event
+}
+
+const MANY_FAILURES: &str = "title: Many failures
+name: many_failures
+correlation:
+  type: event_count
+  rules: [failed_sign_in]
+  group-by: principalUser
+  timespan: 5m
+  condition: {gte: 5}
+---
+title: Failed sign-in
+name: failed_sign_in
+detection:
+  selection: {className: Authentication, statusName: Failure}
+  condition: selection";
+
+async fn findings_by_message(ch: &ClickHouseClient, rule: Uuid) -> TestResult<Vec<String>> {
+    Ok(findings_of(ch, rule)
+        .await?
+        .iter()
+        .map(|finding| finding["message"].as_str().unwrap_or("").to_string())
+        .collect())
+}
+
+#[tokio::test]
+async fn correlations_fire_once_for_each_group_their_events_complete() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse().await?);
+    let project = seed_project(&pool).await?.project_id;
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        hooked_service(&pool)?,
+        Arc::new(LocalCacheBackend::new(1024)),
+    )
+    .with_clickhouse(ch.clone());
+    let now = Utc::now();
+    let arrived = now - Duration::minutes(4);
+    let at = |seconds: i64| now - Duration::minutes(6) + Duration::seconds(seconds);
+    let yesterday = now - Duration::days(1);
+
+    let (office, attacker, home) = ("192.0.2.10", "203.0.113.7", "192.0.2.99");
+    let mut rows = vec![
+        // What came before: where each person signs in from.
+        sign_in_that_worked(project, "alice", office, yesterday, yesterday),
+        sign_in_that_worked(project, "erin", home, yesterday, yesterday),
+        // Alice's password is guessed, then used; Erin signs in from home as ever; Frank, whom
+        // nothing was seen of before, from anywhere is nothing new.
+        sign_in_that_worked(project, "alice", attacker, at(60), arrived),
+        sign_in_that_worked(project, "erin", home, at(61), arrived),
+        sign_in_that_worked(project, "frank", "198.51.100.1", at(62), arrived),
+    ];
+    for attempt in 0..5 {
+        rows.push(sign_in_event(
+            project,
+            "alice",
+            attacker,
+            at(attempt * 5),
+            arrived,
+        ));
+    }
+    // Two more people from the same address: three in all, and one failure each.
+    for user in ["bob", "carol"] {
+        rows.push(sign_in_event(project, user, attacker, at(30), arrived));
+    }
+    store_events(&ch, &rows).await?;
+
+    let save = |name: &'static str, yaml: String| {
+        let pool = pool.clone();
+        async move { save_rule(&pool, project, name, &yaml, 1, None, None, None).await }
+    };
+    let worked = save(
+        "Signed in",
+        "title: Signed in\nname: signed_in\ndetection:\n  s: {statusName: Success}\n  condition: s"
+            .to_string(),
+    )
+    .await?;
+    sqlx::query(r#"UPDATE "DetectionRule" SET "isEnabled" = false WHERE "_id" = $1"#)
+        .bind(worked)
+        .execute(&pool)
+        .await?;
+    // The second step is the project's other rule, read by its name.
+    let guessed = save(
+        "Guessed password",
+        format!("title: Guessed\nlevel: critical\ncorrelation:\n  type: temporal_ordered\n  rules: [many_failures, signed_in]\n  group-by: principalUser\n  timespan: 10m\n---\n{MANY_FAILURES}"),
+    )
+    .await?;
+    let together = save(
+        "Failures and a sign-in",
+        format!("title: Both\ncorrelation:\n  type: temporal\n  rules: [many_failures, signed_in]\n  group-by: principalUser\n  timespan: 10m\n---\n{MANY_FAILURES}"),
+    )
+    .await?;
+    let failed_sign_in = MANY_FAILURES.split("---\n").nth(1).unwrap_or("");
+    let spray = save(
+        "Password spray",
+        format!("title: Spray\ncorrelation:\n  type: value_count\n  rules: [failed_sign_in]\n  group-by: principalIp\n  timespan: 10m\n  condition: {{gte: 3, field: principalUser}}\n---\n{failed_sign_in}"),
+    )
+    .await?;
+    let new_address = save(
+        "New address",
+        "title: New address\ncorrelation:\n  type: new_value\n  rules: [signed_in]\n  group-by: who\n  timespan: 7d\n  condition: {field: principalIp}\n  aliases: {who: {signed_in: principalUser}}"
+            .to_string(),
+    )
+    .await?;
+
+    let summary = evaluate_due_detection_rules(&deps, now, StdDuration::from_secs(240)).await?;
+    assert_eq!(
+        (summary.rules_evaluated, summary.rules_failed),
+        (4, 0),
+        "{summary:?}"
+    );
+    assert_eq!(
+        findings_by_message(&ch, guessed).await?,
+        ["Detection: Guessed password — alice (6 events; Many failures (5+ events in 5 minutes), then Signed in, 40 seconds apart)"]
+    );
+    assert_eq!(
+        findings_by_message(&ch, together).await?,
+        ["Detection: Failures and a sign-in — alice (6 events; Many failures (5+ events in 5 minutes), Signed in, within 40 seconds)"]
+    );
+    assert_eq!(
+        findings_by_message(&ch, spray).await?,
+        [format!("Detection: Password spray — {attacker} (7 events; 3 different principalUser values in 10 minutes (7 events))")]
+    );
+    let findings = findings_of(&ch, new_address).await?;
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    let summary_text = format!("First principalIp in 1 week: {attacker}");
+    assert_eq!(
+        findings[0]["message"],
+        format!("Detection: New address — alice (1 events; {summary_text})")
+    );
+    assert_eq!(findings[0]["observables"], json!(["alice", attacker]));
+    let attributes = &findings[0]["attributes"];
+    assert_eq!(
+        attributes["oneuptime.detection.correlation_type"],
+        "new_value"
+    );
+    assert_eq!(attributes["oneuptime.detection.summary"], summary_text);
+    assert_eq!(attributes["oneuptime.detection.group_value"], "alice");
+
+    // The alert and the case say what happened, and the case keeps the events behind it.
+    let described: String = sqlx::query_scalar(
+        r#"SELECT "description" FROM "Alert" WHERE "projectId" = $1 AND "title" = '[Detection] Guessed password — alice'"#,
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        described.contains("What happened: Many failures (5+ events in 5 minutes), then Signed in, 40 seconds apart."),
+        "{described}"
+    );
+    let kept: Value = sqlx::query_scalar(
+        r#"SELECT "matchedEvents" FROM "SecurityDetection" WHERE "detectionRuleId" = $1"#,
+    )
+    .bind(guessed)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        kept.to_string().contains("Accepted password for alice"),
+        "{kept}"
+    );
+
+    // One more failure arrives late: the groups it is in were complete before it, and fire no
+    // more. One more person tried from another address completes a group of its own.
+    let late = now + Duration::minutes(4);
+    let mut more = vec![sign_in_event(project, "alice", attacker, at(20), late)];
+    for user in ["bob", "carol", "dave"] {
+        more.push(sign_in_event(project, user, "198.51.100.77", at(90), late));
+    }
+    store_events(&ch, &more).await?;
+    let later = now + Duration::minutes(8);
+    let summary = evaluate_due_detection_rules(&deps, later, StdDuration::from_secs(240)).await?;
+    assert_eq!(
+        (summary.rules_evaluated, summary.rules_failed),
+        (4, 0),
+        "{summary:?}"
+    );
+    assert_eq!(findings_of(&ch, guessed).await?.len(), 1);
+    assert_eq!(findings_of(&ch, together).await?.len(), 1);
+    assert_eq!(findings_of(&ch, new_address).await?.len(), 1);
+    let spray = findings_by_message(&ch, spray).await?;
+    assert_eq!(spray.len(), 2, "{spray:?}");
+    assert!(spray
+        .iter()
+        .any(|message| message.contains("198.51.100.77 (3 events")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_rule_that_reads_watchlists_matches_their_values_and_names_one_the_project_lacks(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse().await?);
+    let project = seed_project(&pool).await?.project_id;
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        hooked_service(&pool)?,
+        Arc::new(LocalCacheBackend::new(1024)),
+    )
+    .with_clickhouse(ch.clone());
+    let now = Utc::now();
+    let (happened, arrived) = (now - Duration::minutes(5), now - Duration::minutes(4));
+    let rows: Vec<Value> = [
+        ("Alice", "203.0.113.7"),
+        ("svc-backup", "203.0.113.8"),
+        ("bob", "203.0.113.9"),
+        ("carol", "198.51.100.20"),
+        ("dave", "192.0.2.5"),
+    ]
+    .into_iter()
+    .map(|(user, ip)| sign_in_event(project, user, ip, happened, arrived))
+    .collect();
+    store_events(&ch, &rows).await?;
+
+    let feed = Uuid::new_v4();
+    let watchlist = |name: &'static str,
+                     entity_type: &'static str,
+                     source: &'static str,
+                     values: Vec<&'static str>| {
+        let pool = pool.clone();
+        async move {
+            let id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "SecurityWatchlist" ("_id", "version", "projectId", "name", "entityType",
+                       "source", "threatIntelFeedId", "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, 1, $2, $3, $4, $5, $6, 'System', NOW(), NOW())"#,
+            )
+            .bind(id)
+            .bind(project)
+            .bind(name)
+            .bind(entity_type)
+            .bind(source)
+            .bind((source == "Threat Intel Feed").then_some(feed))
+            .execute(&pool)
+            .await?;
+            for value in values {
+                sqlx::query(
+                    r#"INSERT INTO "SecurityWatchlistItem" ("_id", "version", "projectId", "securityWatchlistId",
+                           "value", "createdByActorType", "createdAt", "updatedAt")
+                       VALUES ($1, 1, $2, $3, $4, 'System', NOW(), NOW())"#,
+                )
+                .bind(Uuid::new_v4())
+                .bind(project)
+                .bind(id)
+                .bind(value)
+                .execute(&pool)
+                .await?;
+            }
+            Ok::<(), sqlx::Error>(())
+        }
+    };
+    sqlx::query(
+        r#"INSERT INTO "ThreatIntelFeed" ("_id", "version", "projectId", "name", "feedType", "isEnabled",
+               "minimumConfidence", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Bad addresses', 'PlainList', true, 50, 'System', NOW(), NOW())"#,
+    )
+    .bind(feed)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    watchlist("VIP_users", "User", "Manual", vec!["alice", "svc-*"]).await?;
+    watchlist("offices", "IP Address", "Manual", vec!["198.51.100.0/24"]).await?;
+    watchlist("bad_addresses", "IP Address", "Threat Intel Feed", vec![]).await?;
+    let indicator = |value: &str, revoked: bool| {
+        json!({
+            "projectId": project.to_string(), "feedId": feed.to_string(), "feedName": "Bad addresses",
+            "stixId": format!("indicator--{value}"), "indicatorType": "ipv4-addr",
+            "indicatorValue": value, "indicatorName": value, "confidence": 90, "revoked": revoked,
+            "validFrom": format_clickhouse_datetime64(now - Duration::days(2)),
+            "validUntil": format_clickhouse_datetime64(now + Duration::days(2)),
+            "version": 1,
+            "retentionDate": format_clickhouse_datetime(now + Duration::days(30)),
+            "_id": Uuid::now_v7().to_string(),
+            "createdAt": format_clickhouse_datetime(now),
+        })
+    };
+    let indicators = [
+        indicator("203.0.113.9", false),
+        indicator("192.0.2.5", true),
+    ];
+    let body: String = indicators.iter().map(|row| format!("{row}\n")).collect();
+    ch.insert_json_each_row_bytes("ThreatIntelIndicatorItemV1", body.as_bytes())
+        .await?;
+
+    let reads = |field: &str, list: &str| {
+        format!("title: W\ndetection:\n  s:\n    {field}|expand: '%{list}%'\n  condition: s")
+    };
+    let mut rules = Vec::new();
+    for (name, yaml) in [
+        ("VIPs", reads("user", "vip_users")),
+        ("Offices", reads("observables", "Offices")),
+        ("Feed", reads("src_ip", "bad_addresses")),
+        ("Missing", reads("user", "no_such_list")),
+    ] {
+        rules.push(save_rule(&pool, project, name, &yaml, 1, Some(false), None, None).await?);
+    }
+    let summary = evaluate_due_detection_rules(&deps, now, StdDuration::from_secs(240)).await?;
+    assert_eq!(
+        (summary.rules_evaluated, summary.rules_failed),
+        (3, 1),
+        "{summary:?}"
+    );
+    for (rule, groups) in [
+        (rules[0], vec!["203.0.113.7", "203.0.113.8"]),
+        (rules[1], vec!["198.51.100.20"]),
+        (rules[2], vec!["203.0.113.9"]),
+    ] {
+        let found = findings_of(&ch, rule).await?;
+        let mut values: Vec<&str> = found
+            .iter()
+            .filter_map(|finding| finding["attributes"]["oneuptime.detection.group_value"].as_str())
+            .collect();
+        values.sort_unstable();
+        assert_eq!(values, groups);
+    }
+    let error: Option<String> =
+        sqlx::query_scalar(r#"SELECT "lastError" FROM "DetectionRule" WHERE "_id" = $1"#)
+            .bind(rules[3])
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        error.as_deref(),
+        Some("There is no watchlist named no_such_list in this project. Create it under Security Events > Detections > Watchlists, or fix its name in the rule.")
+    );
+    Ok(())
+}
+
+/// The real-time jobs waiting, taken off the queue.
+async fn take_real_time_jobs(pool: &PgPool) -> TestResult<Vec<RealTimeJob>> {
+    let payloads: Vec<Value> = sqlx::query_scalar(
+        r#"DELETE FROM "ou_jobs" WHERE "payload"->>'jobName' = 'DetectionRules:EvaluateRealTime'
+           RETURNING "payload""#,
+    )
+    .fetch_all(pool)
+    .await?;
+    payloads
+        .into_iter()
+        .map(|mut payload| Ok(serde_json::from_value(payload["data"].take())?))
+        .collect()
+}
+
+#[tokio::test]
+async fn rules_in_real_time_judge_the_events_of_a_write_once_they_can_be_read() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let project = seed_project(&pool).await?.project_id;
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        hooked_service(&pool)?,
+        Arc::new(LocalCacheBackend::new(1024)),
+    )
+    .with_clickhouse(ch.clone());
+    let budget = StdDuration::from_secs(120);
+    let each = save_rule(
+        &pool,
+        project,
+        "Root",
+        "title: R\ndetection:\n  s: {user: root}\n  condition: s",
+        1,
+        None,
+        None,
+        None,
+    )
+    .await?;
+    let three = save_rule(
+        &pool,
+        project,
+        "Three",
+        FAILED_SIGN_IN_SIGMA,
+        3,
+        Some(false),
+        None,
+        None,
+    )
+    .await?;
+    let off = save_rule(
+        &pool,
+        project,
+        "Off",
+        FAILED_SIGN_IN_SIGMA,
+        1,
+        None,
+        None,
+        None,
+    )
+    .await?;
+    sqlx::query(
+        r#"UPDATE "DetectionRule" SET "isRealTime" = true, "isEnabled" = ("_id" <> $2) WHERE "projectId" = $1"#,
+    )
+    .bind(project)
+    .bind(off)
+    .execute(&pool)
+    .await?;
+
+    // Nothing a rule may match, nothing queued.
+    let now = Utc::now();
+    let mut quiet = sign_in_event(project, "ana", "192.0.2.1", now, now);
+    quiet["statusName"] = json!("Success");
+    assert_eq!(real_time::screen(&pool, project, &[quiet]).await, 0);
+
+    let address = "203.0.113.7";
+    let write: Vec<Value> = ["root", "ana", "bob"]
+        .iter()
+        .map(|user| sign_in_event(project, user, address, now, now))
+        .collect();
+    assert_eq!(real_time::screen(&pool, project, &write).await, 1);
+    let job = take_real_time_jobs(&pool).await?.remove(0);
+    assert_eq!((job.events.len(), job.rules.len()), (3, 2));
+
+    // Not there yet: looked for again, and no rule says anything of it.
+    evaluate_real_time(&deps, &job, budget).await?;
+    let again = take_real_time_jobs(&pool).await?.remove(0);
+    assert_eq!(again.attempt, 2);
+    assert!(findings_of(&ch, each).await?.is_empty());
+
+    store_events(&ch, &write).await?;
+    let summary = evaluate_real_time(&deps, &again, budget).await?;
+    assert_eq!(
+        (summary.rules_evaluated, summary.rules_failed),
+        (2, 0),
+        "{summary:?}"
+    );
+    assert_eq!(
+        findings_by_message(&ch, each).await?,
+        [format!("Detection: Root — {address} (1 events)")]
+    );
+    assert_eq!(
+        findings_by_message(&ch, three).await?,
+        [format!("Detection: Three — {address} (3 events)")]
+    );
+    assert!(findings_of(&ch, off).await?.is_empty());
+    assert_eq!(
+        count(
+            &pool,
+            r#"SELECT COUNT(*) FROM "Alert" WHERE "projectId" = $1"#,
+            project
+        )
+        .await?,
+        1
+    );
+    let matched: Option<DateTime<Utc>> =
+        sqlx::query_scalar(r#"SELECT "lastMatchAt" FROM "DetectionRule" WHERE "_id" = $1"#)
+            .bind(three)
+            .fetch_one(&pool)
+            .await?;
+    assert!(matched.is_some());
+
+    // A window that reached its count fires no more for the events that come after.
+    let after = [sign_in_event(project, "eve", address, now, now)];
+    store_events(&ch, &after).await?;
+    real_time::screen(&pool, project, &after).await;
+    for job in take_real_time_jobs(&pool).await? {
+        evaluate_real_time(&deps, &job, budget).await?;
+    }
+    assert_eq!(findings_of(&ch, three).await?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_rule_is_checked_when_saved_and_handed_over_as_it_moves_to_real_time() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let project = seed_project(&pool).await?.project_id;
+    let service = hooked_service(&pool)?;
+    let rules = ou_db_pg::metadata::find_table("DetectionRule").ok_or("DetectionRule")?;
+    let root = ou_db_pg::InteractionProps::root();
+    let save = |yaml: &str, more: Value| {
+        let mut record = json!({ "projectId": project, "sigmaRuleYaml": yaml });
+        if let (Some(record), Some(more)) = (record.as_object_mut(), more.as_object()) {
+            record.extend(more.clone());
+        }
+        let (service, root) = (Arc::clone(&service), root.clone());
+        async move {
+            let record = record.as_object().cloned().unwrap_or_default();
+            service
+                .create(rules, record, &root, Vec::new())
+                .await
+                .map(|created| created.record)
+        }
+    };
+    let plain = "title: Root signs in\ndetection:\n  s: {user: root}\n  condition: s";
+    let expression = plain.replace("user: root", "'user|re': root");
+    for (yaml, more, refusal) in [
+        ("title: T", json!({}), "Sigma rule: a `detection` mapping is required."),
+        (plain, json!({ "matchCountThreshold": 0 }), "Match count threshold must be a whole number between 1 and 1000000."),
+        (
+            "title: C\ncorrelation:\n  type: event_count\n  rules: [other]\n  timespan: 5m\n  condition: {gte: 2}",
+            json!({}),
+            "Sigma correlation \"C\": \"other\" is not in this YAML, nor the name or id of one of your detection rules.",
+        ),
+        (
+            &plain.replace("user: root", "'user|expand': '%vips%'"),
+            json!({}),
+            "There is no watchlist named vips in this project.",
+        ),
+        (
+            &expression,
+            json!({ "isRealTime": true }),
+            "This rule cannot run in real time. It uses a regular expression (|re)",
+        ),
+    ] {
+        let refused = match save(yaml, more).await {
+            Ok(_) => return Err(format!("{yaml} was saved").into()),
+            Err(error) => error.to_string(),
+        };
+        assert!(refused.contains(refusal), "{refused}");
+    }
+
+    let created = save(plain, json!({ "isRealTime": false, "isEnabled": true })).await?;
+    assert_eq!(created["name"], "Root signs in");
+    let id: Uuid = serde_json::from_value(created["_id"].clone())?;
+    assert!(take_real_time_jobs(&pool).await?.is_empty());
+    let last_run = Utc::now() - Duration::minutes(11);
+    sqlx::query(r#"UPDATE "DetectionRule" SET "lastEvaluatedAt" = $2 WHERE "_id" = $1"#)
+        .bind(id)
+        .bind(last_run)
+        .execute(&pool)
+        .await?;
+    let change = |data: Value| {
+        let (service, root) = (Arc::clone(&service), root.clone());
+        async move {
+            service
+                .update_one_by_id(
+                    rules,
+                    id,
+                    data.as_object().cloned().unwrap_or_default(),
+                    None,
+                    &root,
+                )
+                .await
+        }
+    };
+    change(json!({ "isRealTime": true })).await?;
+    let handover = take_real_time_jobs(&pool).await?.remove(0);
+    assert_eq!(handover.rule_id, Some(id));
+    let window = handover.window.ok_or("a window")?;
+    assert!((window.start_time - last_run).num_seconds().abs() <= 1);
+    assert!(window.end_time > Utc::now());
+
+    // Back to its schedule it goes on from now: its events were judged as they came.
+    change(json!({ "isRealTime": false })).await?;
+    assert!(take_real_time_jobs(&pool).await?.is_empty());
+    let resumes: DateTime<Utc> =
+        sqlx::query_scalar(r#"SELECT "lastEvaluatedAt" FROM "DetectionRule" WHERE "_id" = $1"#)
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+    assert!((Utc::now() - resumes).num_seconds() < 180);
     Ok(())
 }

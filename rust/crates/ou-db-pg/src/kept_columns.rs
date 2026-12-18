@@ -1,0 +1,640 @@
+//! A column the caller reads on fewer of a table's records than their read of the table reaches -
+//! the address a monitor takes email at, for a Viewer of the whole project who may edit only the
+//! monitors carrying one label, or only the ones their team owns - is left out of the other records
+//! a read hands back ([`crate::rbac::ColumnWithholdingPlan`]). What it holds there is not read
+//! another way either, since a match or an order says it one guess at a time (Node's
+//! `OwnedScopePermission.getColumnsKeptToOwners` and `AccessControlPermission
+//! .getColumnsKeptToLabels`):
+//!
+//! - **a filter on it reaches only the records it is read on** ([`query_narrowing`], Node's
+//!   `BasePermission.addRecordScopeToQuery` and `AccessControlPermission.getLabelGrantsForQuery`,
+//!   of the columns a query compares), and so does a count grouped by it (Node's `aggregateBy`,
+//!   of the columns it reads);
+//! - **a list is not put in its order** ([`sort_refusal`], Node's `OwnedScopePermission
+//!   .checkSortOnColumnsKeptToOwners` and `AccessControlPermission.checkSortOnColumnsKeptToLabels`).
+//!
+//! A column is kept so only where the read reaches further than the column: none of a table without
+//! labels (for labels) or without owners (for owners), none where every record the read reaches is
+//! one the column is read on, and none for a caller with a grant over the whole project that reads
+//! it. OneUptime itself and a server admin read everything.
+
+use crate::metadata::{find_column, operational_wildcard_for};
+use crate::owned_scope::{
+    has_owners, narrows_records, owned_only_team_ids, owned_records_condition,
+};
+use crate::props::{DatabaseRequestType, InteractionProps, UserPermission};
+use crate::query::ScopePredicate;
+use crate::rbac::{
+    column_wildcard_for, effective_column_permissions, label_join_of, HeldPermissions, RbacEngine,
+};
+use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
+use serde_json::{Map, Value};
+use std::collections::BTreeSet;
+use uuid::Uuid;
+
+/// What the allow rows of some permissions reach of a labelled table's records (Node's
+/// `LabelGrant`): no labels when they reach every record - one of them reaches the whole project,
+/// or none is limited to labels - and otherwise the labels they are limited to, with the teams of
+/// the grants scoped to Owned beside them, whose records they reach as well.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct LabelGrant {
+    label_ids: BTreeSet<Uuid>,
+    owned_team_ids: Option<BTreeSet<Uuid>>,
+}
+
+impl LabelGrant {
+    /// Node's `LabelAccess.getGrant`: what the caller's rows granting one of `permissions` reach of
+    /// `table`'s records for `op`.
+    fn of(
+        table: &PgTableDescriptor,
+        op: DatabaseRequestType,
+        permissions: &[&str],
+        held: &HeldPermissions,
+    ) -> Self {
+        if permissions
+            .iter()
+            .any(|permission| held.allowed_project_wide.contains(*permission))
+        {
+            return Self::default();
+        }
+        let granting = |row: &&UserPermission| {
+            row.is_allow_row() && permissions.contains(&row.permission.as_str())
+        };
+        let label_ids: BTreeSet<Uuid> = held
+            .rows
+            .iter()
+            .filter(granting)
+            .filter(|row| row.is_limited_to_labels())
+            .flat_map(|row| &row.label_ids)
+            .filter_map(|id| Uuid::parse_str(id.trim()).ok())
+            .collect();
+        if label_ids.is_empty() {
+            return Self::default();
+        }
+        let owned: Vec<&UserPermission> = held
+            .rows
+            .iter()
+            .filter(granting)
+            .filter(|row| row.is_owned_scoped())
+            .collect();
+        if owned.is_empty() {
+            return Self {
+                label_ids,
+                owned_team_ids: None,
+            };
+        }
+        // A grant scoped to Owned that the scope narrows nothing of reaches every record.
+        if !narrows_records(table, op) {
+            return Self::default();
+        }
+        Self {
+            label_ids,
+            owned_team_ids: Some(team_ids_of(&owned)),
+        }
+    }
+
+    /// Node's `LabelAccess.isGrantWithin`: whether every record this grant reaches is one `within`
+    /// reaches - its labels are all `within`'s, and the teams of its grants scoped to Owned, if it
+    /// has any, are all `within`'s too.
+    fn is_within(&self, within: &Self) -> bool {
+        if !self.label_ids.is_subset(&within.label_ids) {
+            return false;
+        }
+        match (&self.owned_team_ids, &within.owned_team_ids) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(teams), Some(within_teams)) => teams.is_subset(within_teams),
+        }
+    }
+}
+
+/// The teams of `rows`, each once (Node's `HeldPermissionsUtil.getTeamIdsOfRows`); a row no team
+/// gives names none.
+fn team_ids_of(rows: &[&UserPermission]) -> BTreeSet<Uuid> {
+    rows.iter()
+        .filter_map(|row| row.team_id.as_deref())
+        .filter_map(|team| Uuid::parse_str(team.trim()).ok())
+        .collect()
+}
+
+/// The permissions whose allow rows grant an operation (Node's `HeldPermissionsUtil
+/// .getGrantingPermissions`): `accepted`, and the table's wildcard unless a block with no labels
+/// takes it away.
+fn granting_permissions(
+    accepted: &[&'static str],
+    wildcard: Option<&'static str>,
+    held: &HeldPermissions,
+) -> Vec<&'static str> {
+    let usable = wildcard.filter(|wildcard| !held.blocked.contains(*wildcard));
+    accepted.iter().copied().chain(usable).collect()
+}
+
+/// Node's `AccessControlPermission.getColumnsKeptToLabels`, of one column: what the caller's grants
+/// that read `column` reach, when they are limited to labels that leave out some of the records
+/// their read of `table` reaches. None of a table without labels, or of a caller in no project.
+fn kept_to_labels(
+    table: &PgTableDescriptor,
+    column: &PgColumnDescriptor,
+    props: &InteractionProps,
+    held: &HeldPermissions,
+) -> Option<LabelGrant> {
+    if table.access_control_column.is_none() || props.normalized_tenant_id().is_none() {
+        return None;
+    }
+    let read = DatabaseRequestType::Read;
+    let readers = effective_column_permissions(table, column, read);
+    if readers.is_empty() {
+        return None;
+    }
+    let table_readers = granting_permissions(
+        RbacEngine::table_permissions(table, read),
+        operational_wildcard_for(table, read),
+        held,
+    );
+    let read_grant = LabelGrant::of(table, read, &table_readers, held);
+    let column_readers =
+        granting_permissions(&readers, column_wildcard_for(table, read, &readers), held);
+    let column_grant = LabelGrant::of(table, read, &column_readers, held);
+    // Read wherever the table is, or on every record the read keeps to already.
+    let is_kept = !column_grant.label_ids.is_empty()
+        && (read_grant.label_ids.is_empty() || !read_grant.is_within(&column_grant));
+    is_kept.then_some(column_grant)
+}
+
+/// Node's `OwnedScopePermission.getColumnsKeptToOwnersWithTeams`, of one column: the teams whose
+/// records the caller reads `column` on, beside their own, when it is one only those who may change
+/// `table`'s records read (a Runner's key, the address a monitor takes email at), they read it only
+/// by grants scoped to Owned, and their read of the table reaches records those grants' teams do
+/// not own. None of a table without owners, and none for a caller with a grant over the whole
+/// project, or limited to labels, that reads it.
+fn kept_to_owners(
+    table: &PgTableDescriptor,
+    column: &PgColumnDescriptor,
+    props: &InteractionProps,
+    held: &HeldPermissions,
+) -> Option<BTreeSet<Uuid>> {
+    if !has_owners(table) {
+        return None;
+    }
+    let readers = effective_column_permissions(table, column, DatabaseRequestType::Read);
+    let changers = RbacEngine::table_permissions(table, DatabaseRequestType::Update);
+    if readers.is_empty() || !readers.iter().all(|reader| changers.contains(reader)) {
+        return None;
+    }
+    if readers
+        .iter()
+        .any(|reader| held.allowed_project_wide.contains(*reader))
+    {
+        return None;
+    }
+    let granting: Vec<&UserPermission> = held
+        .rows
+        .iter()
+        .filter(|row| row.is_allow_row() && readers.contains(&row.permission.as_str()))
+        .collect();
+    if granting.is_empty() || !granting.iter().all(|row| row.is_owned_scoped()) {
+        return None;
+    }
+    let column_teams = team_ids_of(&granting);
+    let is_kept = match owned_only_team_ids(table, props, DatabaseRequestType::Read) {
+        // The read reaches records nobody owning them gave the caller.
+        None => true,
+        // A read held to what the caller owns, by rows of no team: kept to nobody's.
+        Some(read_teams) if read_teams.is_empty() => false,
+        // The read reaches no record but the ones the column is read on.
+        Some(read_teams) => !read_teams.iter().all(|team| column_teams.contains(team)),
+    };
+    is_kept.then_some(column_teams)
+}
+
+/// What a refusal calls `column`: its title, or its name.
+fn title_of(column: &PgColumnDescriptor) -> &'static str {
+    column.title.unwrap_or(column.name)
+}
+
+/// Node's `OwnedScopePermission.getColumnKeptToOwnersRefusal`.
+fn kept_to_owners_refusal(table: &PgTableDescriptor, column: &PgColumnDescriptor) -> String {
+    let (title, plural) = (title_of(column), table.plural_name);
+    format!(
+        "Your access lets you read the {title} only of the {plural} you or your teams own, so you cannot sort or filter {plural} by it."
+    )
+}
+
+/// Node's `AccessControlPermission.checkSortOnColumnsKeptToLabels` refusal.
+fn kept_to_labels_refusal(table: &PgTableDescriptor, column: &PgColumnDescriptor) -> String {
+    let (title, plural) = (title_of(column), table.plural_name);
+    format!(
+        "Your access lets you read the {title} only of the {plural} carrying some labels, so you cannot sort {plural} by it."
+    )
+}
+
+/// Why a read of `table` may not be put in the order `sort` asks for: the first column it orders
+/// by that the caller reads only on the records they or their teams own, or else the first they
+/// read only on the records carrying some labels (Node's `checkSortOnColumnsKeptToOwners`, then
+/// `checkSortOnColumnsKeptToLabels`). `None` when nothing it orders by is kept so.
+pub(crate) fn sort_refusal(
+    table: &PgTableDescriptor,
+    sort: &Map<String, Value>,
+    props: &InteractionProps,
+    held: &HeldPermissions,
+) -> Option<String> {
+    if props.is_root || props.is_master_admin {
+        return None;
+    }
+    let ordered: Vec<&PgColumnDescriptor> = sort
+        .iter()
+        .filter(|(_, order)| !order.is_null())
+        .filter_map(|(name, _)| find_column(table, name))
+        .collect();
+    if let Some(column) = ordered
+        .iter()
+        .find(|column| kept_to_owners(table, column, props, held).is_some())
+    {
+        return Some(kept_to_owners_refusal(table, column));
+    }
+    ordered
+        .iter()
+        .find(|column| kept_to_labels(table, column, props, held).is_some())
+        .map(|column| kept_to_labels_refusal(table, column))
+}
+
+/// The columns of its own record a query compares (Node's `QueryColumnsCompared.getColumns`),
+/// each once: its keys, and for a filter whose key is no column, the fields of a free-text search,
+/// the columns each group of a filter of several groups compares, and the relations a filter by
+/// linked records names. A filter by owners compares none: it reads the owner tables.
+fn columns_compared(query: &Map<String, Value>, named: &mut Vec<String>) {
+    let mut add = |name: &str| {
+        if !named.iter().any(|each| each == name) {
+            named.push(name.to_string());
+        }
+    };
+    for (key, value) in query {
+        match value.get("_type").and_then(Value::as_str) {
+            Some("MultiSearch") => {
+                let fields = value.get("fields").and_then(Value::as_array);
+                for field in fields.into_iter().flatten().filter_map(Value::as_str) {
+                    add(field);
+                }
+            }
+            Some("FilterGroups") => {
+                let groups = value.get("groups").and_then(Value::as_array);
+                for group in groups.into_iter().flatten().filter_map(Value::as_object) {
+                    let mut in_group = Vec::new();
+                    columns_compared(group, &mut in_group);
+                    for column in &in_group {
+                        add(column);
+                    }
+                }
+            }
+            Some("LinkedTo") => {
+                let relations = value.get("relations").and_then(Value::as_object);
+                for relation in relations.into_iter().flat_map(Map::keys) {
+                    add(relation);
+                }
+            }
+            Some("OwnedBy") => {}
+            _ => add(key),
+        }
+    }
+}
+
+/// What a read of `table` filtered by `query` is narrowed to beside its own grants: for each column
+/// the query compares that the caller reads on fewer records than the read reaches, the records
+/// they read it on - the ones they or that column's teams own, or the ones carrying one of its
+/// labels (and those its owned grants reach beside them). A match on such a column says what it
+/// holds on the records it is left out of (Node's `BasePermission.addRecordScopeToQuery`, by
+/// `OwnedScopePermission.getTeamListsOfColumnsKeptToOwnersNamed`, and `AccessControlPermission
+/// .getLabelGrantsForQuery`).
+pub(crate) fn query_narrowing(
+    table: &PgTableDescriptor,
+    query: &Map<String, Value>,
+    props: &InteractionProps,
+    held: &HeldPermissions,
+) -> Vec<ScopePredicate> {
+    if props.is_root || props.is_master_admin {
+        return Vec::new();
+    }
+    let mut compared = Vec::new();
+    columns_compared(query, &mut compared);
+    let user = props
+        .user_id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id.trim()).ok());
+    let owned_by = |teams: BTreeSet<Uuid>| {
+        owned_records_condition(table, props, user, teams.into_iter().collect())
+    };
+    let mut predicates = Vec::new();
+    for column in compared.iter().filter_map(|name| find_column(table, name)) {
+        let predicate = if let Some(teams) = kept_to_owners(table, column, props, held) {
+            owned_by(teams)
+        } else if let Some(grant) = kept_to_labels(table, column, props, held) {
+            let Some((join_table, source_fk, target_fk)) = label_join_of(table) else {
+                continue;
+            };
+            let carrying = ScopePredicate::HasAnyLabel {
+                join_table,
+                source_fk,
+                target_fk,
+                label_ids: grant.label_ids.into_iter().collect(),
+            };
+            match grant.owned_team_ids {
+                None => carrying,
+                Some(teams) => ScopePredicate::Or(vec![carrying, owned_by(teams)]),
+            }
+        } else {
+            continue;
+        };
+        if !predicates.contains(&predicate) {
+            predicates.push(predicate);
+        }
+    }
+    predicates
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metadata::find_table;
+    use crate::props::{PermissionScope, UserTenantAccessPermission};
+    use serde_json::json;
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
+    const TEAM: &str = "22222222-2222-4222-8222-222222222222";
+    const OTHER_TEAM: &str = "33333333-3333-4333-8333-333333333333";
+    const PAYMENTS: &str = "44444444-4444-4444-8444-444444444444";
+    const SEARCH: &str = "55555555-5555-4555-8555-555555555555";
+    const USER: &str = "66666666-6666-4666-8666-666666666666";
+
+    /// The address a monitor takes email at: read only by those who may edit monitors.
+    const ADDRESS: &str = "incomingEmailCustomLocalPart";
+
+    fn monitor() -> Result<&'static PgTableDescriptor, Box<dyn std::error::Error>> {
+        Ok(find_table("Monitor").ok_or("no Monitor table")?)
+    }
+
+    /// Somebody in `PROJECT` holding `rows`.
+    fn caller(rows: Vec<UserPermission>) -> InteractionProps {
+        let mut props = InteractionProps::for_user(USER, Some(PROJECT));
+        props.user_tenant_access_permission.insert(
+            PROJECT.to_string(),
+            UserTenantAccessPermission {
+                permissions: rows,
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        props
+    }
+
+    fn held(props: &InteractionProps) -> HeldPermissions {
+        RbacEngine::held_permissions_for(props, props.normalized_tenant_id().as_deref())
+    }
+
+    fn on_label(permission: &str, label: &str) -> UserPermission {
+        UserPermission::allow(permission)
+            .with_labels([label])
+            .with_scope(PermissionScope::Labels)
+            .with_team(TEAM, None::<String>)
+    }
+
+    fn owned(permission: &str, team: &str) -> UserPermission {
+        UserPermission::allow(permission)
+            .with_scope(PermissionScope::Owned)
+            .with_team(team, None::<String>)
+    }
+
+    fn sort_by(column: &str) -> Map<String, Value> {
+        json!({ column: "ASC" })
+            .as_object()
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn refusal_of(rows: Vec<UserPermission>, column: &str) -> TestResult<Option<String>> {
+        let props = caller(rows);
+        Ok(sort_refusal(
+            monitor()?,
+            &sort_by(column),
+            &props,
+            &held(&props),
+        ))
+    }
+
+    #[test]
+    fn an_order_by_a_column_read_on_fewer_labels_than_the_records_is_refused() -> TestResult {
+        let refusal = refusal_of(
+            vec![
+                UserPermission::allow("Viewer"),
+                on_label("EditProjectMonitor", PAYMENTS),
+            ],
+            ADDRESS,
+        )?;
+        assert_eq!(
+            refusal.as_deref(),
+            Some(
+                "Your access lets you read the Incoming Email Custom Address only of the Monitors carrying some labels, so you cannot sort Monitors by it."
+            )
+        );
+        // The columns the Viewer reads on every monitor stay orderable.
+        let props = caller(vec![
+            UserPermission::allow("Viewer"),
+            on_label("EditProjectMonitor", PAYMENTS),
+        ]);
+        assert_eq!(
+            sort_refusal(monitor()?, &sort_by("name"), &props, &held(&props)),
+            None
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_order_is_refused_only_where_the_read_reaches_further_than_the_column() -> TestResult {
+        // The read and the column keep to the same label: every record read shows the column.
+        let same = refusal_of(
+            vec![
+                on_label("ReadProjectMonitor", PAYMENTS),
+                on_label("EditProjectMonitor", PAYMENTS),
+            ],
+            ADDRESS,
+        )?;
+        assert_eq!(same, None);
+        // A read of two labels, the column on one of them: the other label's records leave it out.
+        let narrower = refusal_of(
+            vec![
+                on_label("ReadProjectMonitor", PAYMENTS),
+                on_label("ReadProjectMonitor", SEARCH),
+                on_label("EditProjectMonitor", PAYMENTS),
+            ],
+            ADDRESS,
+        )?;
+        assert!(narrower.is_some_and(|refusal| refusal.contains("carrying some labels")));
+        // A grant over the whole project that reads the column reads it everywhere.
+        let everywhere = refusal_of(
+            vec![
+                UserPermission::allow("Viewer"),
+                UserPermission::allow("EditProjectMonitor"),
+                on_label("EditProjectMonitor", PAYMENTS),
+            ],
+            ADDRESS,
+        )?;
+        assert_eq!(everywhere, None);
+        Ok(())
+    }
+
+    #[test]
+    fn an_order_by_a_column_read_only_on_owned_records_is_refused() -> TestResult {
+        let refusal = refusal_of(
+            vec![
+                UserPermission::allow("Viewer"),
+                owned("EditProjectMonitor", TEAM),
+            ],
+            ADDRESS,
+        )?;
+        assert_eq!(
+            refusal.as_deref(),
+            Some(
+                "Your access lets you read the Incoming Email Custom Address only of the Monitors you or your teams own, so you cannot sort or filter Monitors by it."
+            )
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_order_is_left_alone_where_the_read_keeps_to_the_records_owned_already() -> TestResult {
+        // Read and edited only as an owner, by the same team: the column is on every record read.
+        let same = refusal_of(
+            vec![
+                owned("ReadProjectMonitor", TEAM),
+                owned("EditProjectMonitor", TEAM),
+            ],
+            ADDRESS,
+        )?;
+        assert_eq!(same, None);
+        // Read through two teams' records, edited through one of them: the other's leave it out.
+        let wider = refusal_of(
+            vec![
+                owned("ReadProjectMonitor", TEAM),
+                owned("ReadProjectMonitor", OTHER_TEAM),
+                owned("EditProjectMonitor", TEAM),
+            ],
+            ADDRESS,
+        )?;
+        assert!(wider.is_some_and(|refusal| refusal.contains("you or your teams own")));
+        Ok(())
+    }
+
+    #[test]
+    fn the_server_a_server_admin_and_a_null_order_are_never_refused() -> TestResult {
+        let rows = vec![
+            UserPermission::allow("Viewer"),
+            owned("EditProjectMonitor", TEAM),
+        ];
+        for who in ["root", "admin"] {
+            let mut props = caller(rows.clone());
+            props.is_root = who == "root";
+            props.is_master_admin = who == "admin";
+            let refusal = sort_refusal(monitor()?, &sort_by(ADDRESS), &props, &held(&props));
+            assert_eq!(refusal, None, "{who}");
+        }
+        let props = caller(rows);
+        let unordered = json!({ ADDRESS: null })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            sort_refusal(monitor()?, &unordered, &props, &held(&props)),
+            None
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_query_compares_its_keys_and_the_columns_its_filter_shapes_name() {
+        let query = json!({
+            "name": "api",
+            "description": { "_type": "Search", "value": "x" },
+            "anything": { "_type": "MultiSearch", "fields": ["name", ADDRESS], "value": "x" },
+            "groups": { "_type": "FilterGroups", "groups": [
+                { "monitorType": "Manual" },
+                { "slug": "x", "name": "y" },
+            ] },
+            "linked": { "_type": "LinkedTo", "relations": { "labels": ["x"] } },
+            "owners": { "_type": "OwnedBy", "userIds": ["x"] },
+        });
+        let mut compared = Vec::new();
+        columns_compared(query.as_object().unwrap_or(&Map::new()), &mut compared);
+        compared.sort();
+        let mut expected = [
+            ADDRESS,
+            "description",
+            "labels",
+            "monitorType",
+            "name",
+            "slug",
+        ];
+        expected.sort_unstable();
+        assert_eq!(compared, expected);
+    }
+
+    fn narrowing_of(rows: Vec<UserPermission>, query: Value) -> TestResult<Vec<ScopePredicate>> {
+        let props = caller(rows);
+        let query = query.as_object().cloned().unwrap_or_default();
+        Ok(query_narrowing(monitor()?, &query, &props, &held(&props)))
+    }
+
+    #[test]
+    fn a_filter_on_a_column_read_on_fewer_records_reaches_only_those() -> TestResult {
+        let by_address = json!({ ADDRESS: "desk" });
+        let on_payments = narrowing_of(
+            vec![
+                UserPermission::allow("Viewer"),
+                on_label("EditProjectMonitor", PAYMENTS),
+            ],
+            by_address.clone(),
+        )?;
+        assert!(
+            matches!(on_payments.as_slice(), [ScopePredicate::HasAnyLabel { label_ids, .. }]
+                if label_ids.iter().map(Uuid::to_string).collect::<Vec<_>>() == [PAYMENTS]),
+            "{on_payments:?}"
+        );
+        let owned_only = narrowing_of(
+            vec![
+                UserPermission::allow("Viewer"),
+                owned("EditProjectMonitor", TEAM),
+            ],
+            by_address.clone(),
+        )?;
+        assert!(
+            matches!(owned_only.as_slice(), [ScopePredicate::OwnedByGrant { grant_team_ids, .. }]
+                if grant_team_ids.iter().map(Uuid::to_string).collect::<Vec<_>>() == [TEAM]),
+            "{owned_only:?}"
+        );
+        // Nothing narrows a filter on a column read wherever the read reaches.
+        let everywhere = narrowing_of(
+            vec![
+                UserPermission::allow("Viewer"),
+                UserPermission::allow("EditProjectMonitor"),
+            ],
+            by_address.clone(),
+        )?;
+        assert_eq!(everywhere, Vec::new());
+        let same_labels = narrowing_of(
+            vec![
+                on_label("ReadProjectMonitor", PAYMENTS),
+                on_label("EditProjectMonitor", PAYMENTS),
+            ],
+            by_address,
+        )?;
+        assert_eq!(same_labels, Vec::new());
+        let by_name = narrowing_of(
+            vec![
+                UserPermission::allow("Viewer"),
+                on_label("EditProjectMonitor", PAYMENTS),
+            ],
+            json!({ "name": "api" }),
+        )?;
+        assert_eq!(by_name, Vec::new());
+        Ok(())
+    }
+}

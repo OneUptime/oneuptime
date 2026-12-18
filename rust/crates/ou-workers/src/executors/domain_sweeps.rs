@@ -306,7 +306,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                 )
                 .await?
             }
-            "NetworkControllerConnection:Read" | "NetworkControllerConnection:AddDevices" => {
+            "NetworkControllerConnection:Read" => {
                 mark_single_connection_read(
                     &self.deps,
                     "NetworkControllerConnection",
@@ -328,7 +328,8 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             | "NetworkDeviceDiscovery:RunDiscoveryImports"
             | "NetworkDeviceDiscovery:SweepDiscoveryImports"
             | "NetworkDeviceDiscovery:SyncDiscoveredDeviceInventory"
-            | "NetworkAlertPolicy:ReconcilePolicies" => {
+            | "NetworkAlertPolicy:ReconcilePolicies"
+            | "NetworkControllerConnection:AddDevices" => {
                 return Err(HandlerError::Failed(format!(
                     "{} is run by the network jobs' executors (ou_domain_core::infra_jobs), which this process did not register.",
                     spec.name

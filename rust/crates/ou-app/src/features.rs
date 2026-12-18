@@ -559,6 +559,13 @@ impl Composition {
                 report.clone(),
                 async move { gate.wait_for_shutdown().await },
             ));
+            // And the ledger its on-call pages are counted in, for OneUptime
+            // Health (#14998): in a server process alone, as its record.
+            if process_registry::records_itself() {
+                ou_admin::delivery_ledger::install(ou_admin::delivery_ledger::DeliveryLedger::new(
+                    Arc::clone(&valkey),
+                ));
+            }
             // And its own record, as Node's `ProcessRegistry.start` (#14998): its
             // view every ten seconds, which Health > Processes lists, and how
             // each of its boots ended.
@@ -1406,6 +1413,12 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
         context.database.licensing(),
         crate::billing_enabled(context.env),
     )));
+    // Where the server's WhatsApp and Telegram stand, for when either fails.
+    let state = state.with_extended_channel_source(Arc::new(
+        ou_workers::executors::server_sending_states::HealthExtendedChannels::new(
+            context.datastores.postgres.clone(),
+        ),
+    ));
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
     builder.wired(ADMIN_ROUTER, context.log_levels.wiring());
 }
@@ -1942,6 +1955,12 @@ fn ai(
         .with_live(live.clone())
         .with_telemetry(Arc::new(telemetry));
     let code_state = Arc::new(code_state);
+    // The fix pull request of an investigation, from the record's AI card: Code's gate,
+    // repositories and runs, its repository resolved as a fix's is.
+    let suggested_fixes = ou_ai::code_fix::suggested_fixes::SuggestedFixes::new(
+        Arc::clone(&code_state),
+        Arc::clone(&code_fix_readiness),
+    );
     builder.mount(
         feature_set,
         CODE_TASK_ROUTER,
@@ -2047,7 +2066,9 @@ fn ai(
     // Ask AI's routes and the investigation card's buttons refuse while their product is
     // switched off on this server (Admin Dashboard > Settings > Products), as Node's
     // `ServerProductRoutes` refuse them (#14462).
-    state_builder = state_builder.with_server_products(products);
+    state_builder = state_builder
+        .with_server_products(products)
+        .with_suggested_fixes(suggested_fixes);
     if let Some(ch_client) =
         ai_clickhouse_query_client(context.env, context.datastores.clickhouse.database())
     {

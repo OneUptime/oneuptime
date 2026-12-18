@@ -101,7 +101,9 @@ async fn fluent_and_syslog_http_udp_tcp_ingest() -> TestResult {
     assert_eq!(rfc5424.app_name.as_deref(), Some("myapp"));
     assert_eq!(rfc5424.proc_id.as_deref(), Some("1234"));
     assert_eq!(rfc5424.msg_id.as_deref(), Some("ID47"));
-    assert_eq!(rfc5424.message, "BOM message");
+    // The byte order mark goes, and the letters `BOM` the RFC writes in its place, as Node's
+    // stripBom took them.
+    assert_eq!(rfc5424.message, "message");
     assert_eq!(
         rfc5424
             .structured_data

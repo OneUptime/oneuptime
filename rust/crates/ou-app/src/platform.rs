@@ -27,6 +27,7 @@ use ou_domain_platform::{build_api_router, PlatformAuth};
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
 use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
 use ou_security::CacheRateLimitStore;
+use ou_workers::executors::workspace_summaries::workspace_bot_posts_with;
 use ou_workers::executors::workspace_user_groups::workspace_user_groups_with;
 use ou_workers::{BrandingSource, ExecutorDeps, OneUptimeBranding};
 
@@ -39,7 +40,7 @@ use crate::rule_runs::RecordRuleRuns;
 /// What keeps the on-call user groups in step for the schedule page's card:
 /// the records' service with every table's hooks, Slack, the server's
 /// Microsoft Teams app, the groups' locks in Valkey, and the product's name.
-fn workspace_user_groups(context: &Context<'_>) -> WorkspaceUserGroupSync {
+pub(crate) fn workspace_user_groups(context: &Context<'_>) -> WorkspaceUserGroupSync {
     let branding: Arc<dyn BrandingSource> = match context.edition.module() {
         Some(module) => Arc::new(EnterpriseBranding(Arc::clone(module))),
         None => Arc::new(OneUptimeBranding),
@@ -115,6 +116,11 @@ where
         context.database.service(),
     )))
     .with_workspace_user_groups(Arc::new(workspace_user_groups(context)))
+    .with_workspace_bot_posts(workspace_bot_posts_with(
+        context.datastores.postgres.clone(),
+        context.database.service(),
+        env,
+    ))
     .with_security_connections(SecurityConnections::new(stores));
     // OneUptime AI converts an imported dashboard's query through the project's model.
     let state = match project_llm {
