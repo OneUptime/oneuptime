@@ -196,6 +196,7 @@ fn is_domain(host: &str) -> bool {
 
 /// What makes, moves and deletes the monitors of the projects connected to the resources a
 /// server bills through Vercel.
+#[derive(Debug)]
 pub struct VercelMonitors<'a> {
     /// The resources and the installations' tokens.
     pub(crate) billing: VercelBilling<'a>,

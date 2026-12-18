@@ -1202,6 +1202,7 @@ async fn delete_vercel_resource(
 /// billing plan, which the team sees in its Vercel dashboard, and it follows. The other
 /// marketplaces bill the new plan's per-user price from the next hourly usage report on, and
 /// need telling nothing. Asked only with billing on, as Node's `ProjectService` asked.
+#[derive(Debug)]
 pub struct MarketplacePlanChanges {
     runtime: Arc<BillingHookRuntimeCell>,
 }
