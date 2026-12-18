@@ -1123,6 +1123,8 @@ async fn hashed_string_password_envelopes_hash_with_fresh_salt_on_user_and_unwra
     let sp_pw = sp_pw.ok_or("status page masterPassword missing")?;
     assert_ne!(sp_pw, "StatusSecret1!");
     assert!(!sp_pw.contains("HashedString"));
+    // Salted at once, in the column's own salt column (Node's `hashSaltColumn`).
+    assert!(sp_salt.is_some() && sp_pw.starts_with("scrypt$"), "{sp_pw}");
     assert!(verify_password(
         "StatusSecret1!",
         &sp_pw,
@@ -1160,6 +1162,7 @@ async fn hashed_string_password_envelopes_hash_with_fresh_salt_on_user_and_unwra
     .fetch_one(&pool)
     .await?;
     let sp_pw2 = sp_pw2.ok_or("updated status page masterPassword missing")?;
+    assert!(sp_salt2.is_some() && sp_pw2.starts_with("scrypt$"), "{sp_pw2}");
     assert!(verify_password(
         "StatusSecret2!",
         &sp_pw2,
@@ -1210,6 +1213,7 @@ async fn hashed_string_password_envelopes_hash_with_fresh_salt_on_user_and_unwra
     let dash_pw = dash_pw.ok_or("dashboard masterPassword missing")?;
     assert_ne!(dash_pw, "DashboardSecret1!");
     assert!(!dash_pw.contains("HashedString"));
+    assert!(dash_salt.is_some() && dash_pw.starts_with("scrypt$"), "{dash_pw}");
     assert!(verify_password(
         "DashboardSecret1!",
         &dash_pw,
@@ -1247,6 +1251,7 @@ async fn hashed_string_password_envelopes_hash_with_fresh_salt_on_user_and_unwra
     .fetch_one(&pool)
     .await?;
     let dash_pw2 = dash_pw2.ok_or("updated dashboard masterPassword missing")?;
+    assert!(dash_salt2.is_some() && dash_pw2.starts_with("scrypt$"), "{dash_pw2}");
     assert!(verify_password(
         "DashboardSecret2!",
         &dash_pw2,

@@ -7362,14 +7362,18 @@ impl PgService {
                 let cipher = encrypt(raw_str, &self.config.encryption_secret);
                 row.insert(col.name.to_string(), Value::String(cipher));
             } else if col.hashed && !raw_str.starts_with("scrypt$") {
-                let hashed = if find_column(table, "passwordSalt").is_some() {
+                // Hashed with the column's own salt column, as Node's `hashSaltColumn` names it
+                // for every hashed column there is (`password` -> `passwordSalt`,
+                // `masterPassword` -> `masterPasswordSalt`): a fresh salt unless the write names one.
+                let salt_column = format!("{}Salt", col.name);
+                let hashed = if find_column(table, &salt_column).is_some() {
                     let salt = row
-                        .get("passwordSalt")
+                        .get(&salt_column)
                         .and_then(Value::as_str)
                         .filter(|s| !s.is_empty())
                         .map(ToString::to_string)
                         .unwrap_or_else(generate_password_salt);
-                    row.insert("passwordSalt".to_string(), Value::String(salt.clone()));
+                    row.insert(salt_column, Value::String(salt.clone()));
                     hash_password(raw_str, &salt, &self.config.encryption_secret)
                         .map_err(database_error)?
                 } else {
@@ -12222,8 +12226,9 @@ mod tests {
         assert!(!info.is_owned_by_caller);
         assert_eq!(info.team_ids, vec![T1.to_string()]);
 
-        // Hashed columns: a master password with no salt column is hashed bare, a user's
-        // password with the salt it was sent with.
+        // Hashed columns: a master password is hashed at once with a fresh salt in its own
+        // salt column (Node's `hashSaltColumn`), never bare; a user's password with the salt it
+        // was sent with.
         let page_tbl = find_pg_table("StatusPage").ok_or("StatusPage")?;
         service
             .create(
@@ -12235,7 +12240,15 @@ mod tests {
             .await?;
         let stored = exec.all_rows("StatusPage");
         let secret = &service.config.encryption_secret;
+        let salt = stored[0]
+            .get("masterPasswordSalt")
+            .and_then(Value::as_str)
+            .ok_or("no master password salt")?;
         assert_eq!(
+            stored[0].get("masterPassword"),
+            Some(&json!(hash_password("hunter2", salt, secret)?))
+        );
+        assert_ne!(
             stored[0].get("masterPassword"),
             Some(&json!(legacy_hash_bare("hunter2", secret)))
         );
