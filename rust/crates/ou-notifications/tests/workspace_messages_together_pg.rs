@@ -47,6 +47,11 @@ async fn start_slack() -> Result<(String, Posts), std::io::Error> {
                         "conversations.members" => {
                             Json(json!({ "ok": true, "members": ["U_BOT"] }))
                         }
+                        // The channels a rule names, found by their names.
+                        "conversations.list" => Json(json!({ "ok": true, "channels": [
+                            { "id": "C_ALL", "name": "c_all" },
+                            { "id": "C_API", "name": "c_api" },
+                        ] })),
                         _ => Json(json!({ "ok": true })),
                     }
                 },
@@ -63,9 +68,10 @@ async fn start_slack() -> Result<(String, Posts), std::io::Error> {
 
 /// A rule of monitors posting to `channel`, only of those whose name holds `name`, when given.
 async fn rule(pool: &PgPool, project: Uuid, channel: &str, name: Option<&str>) -> TestResult {
+    // By its name, as the Dashboard saves a rule's existing channels.
     let mut rule = json!({
         "shouldPostToExistingChannel": true,
-        "existingChannelIds": [channel],
+        "existingChannelNames": channel.to_lowercase(),
     });
     if let Some(name) = name {
         rule["filterCondition"] = json!("All");
