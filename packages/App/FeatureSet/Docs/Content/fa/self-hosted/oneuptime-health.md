@@ -172,7 +172,7 @@ echo "SELECT usename, application_name, state, count(*) FROM pg_stat_activity GR
 echo "SELECT client_addr, state, count(*) FROM pg_stat_activity WHERE datname = current_database() GROUP BY 1, 2 ORDER BY 3 DESC; SELECT pid, client_addr, now() - query_start AS running_for, left(query, 100) FROM pg_stat_activity WHERE datname = current_database() AND state <> 'idle' ORDER BY 3 DESC LIMIT 10; SHOW max_connections;" | sh Scripts/Install/WithConfig.sh docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-اگر OneUptime به اتصال‌های بیشتری نیاز دارد، `DATABASE_MAX_OPEN_CONNECTIONS` را در `config.env` بالاتر از ۲۰، مقدار پیش‌فرضش، تنظیم کنید، طوری که استخر همهٔ کانتینرها روی هم در حد `max_connections` در PostgreSQL (`POSTGRES_MAX_CONNECTIONS`) بماند. سپس `npm start` را اجرا کنید.
+اگر OneUptime به اتصال‌های بیشتری نیاز دارد، `DATABASE_MAX_OPEN_CONNECTIONS` را در `config.env` بالاتر از ۵۰، مقدار پیش‌فرضش، تنظیم کنید، طوری که استخر همهٔ کانتینرها روی هم در حد `max_connections` در PostgreSQL (`POSTGRES_MAX_CONNECTIONS`) بماند. سپس `npm start` را اجرا کنید.
 @tab Kubernetes
 ببینید کدام پادها اتصال‌ها را در اختیار دارند، در چه وضعیتی، و کدام پرس‌وجوها طولانی‌ترین زمان را در حال اجرا بوده‌اند:
 
@@ -406,7 +406,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep -i replica
 
 ### تنظیمات نشست PostgreSQL
 
-OneUptime هنگام اتصال، `lock_timeout` و `jit=off` را از PostgreSQL می‌خواهد. یک تجمیع‌کنندهٔ اتصال جلوی PostgreSQL، مانند PgBouncer خودتان، آن‌ها را حذف کرده است، پس یک پرس‌وجو می‌تواند بی‌پایان منتظر یک قفل بماند.
+وقتی `DATABASE_LOCK_TIMEOUT_MS` و `DATABASE_DISABLE_JIT` تنظیم شده باشند، OneUptime هنگام اتصال، `lock_timeout` و `jit=off` را از PostgreSQL می‌خواهد. یک تجمیع‌کنندهٔ اتصال جلوی PostgreSQL، مانند PgBouncer خودتان، آن‌ها را حذف کرده است، پس یک پرس‌وجو می‌تواند بی‌پایان منتظر یک قفل بماند.
 
 :::tabs
 @tab Docker Compose

@@ -70,6 +70,7 @@ use ou_domain_core::cloud_cost_reports::routes::{
 };
 use ou_domain_core::cloud_cost_reports::sender::ReportReader;
 use ou_domain_core::cloud_tags::routes::{routes as cloud_tag_routes, CoverageRoutesState};
+use ou_domain_incidents::twilio::TwilioStatusCallbackSignatures;
 use ou_domain_platform::security_playbook_decision::PlatformPlaybookApprovalPresses;
 use ou_frontend_host::api_reference::ApiReferenceEngine;
 use ou_frontend_host::docs::{load_docs_locales, DocsContentStore, DocsEngine, DocsNavGroup};
@@ -1468,7 +1469,7 @@ fn identity(context: &Context<'_>, builder: &mut Builder) {
 }
 
 /// The notification router's name in the report.
-const NOTIFICATION_ROUTER: &str = "ou_notifications::router::notification_router (/api/notification, provider webhooks, workspace routes, push relay and master-admin broadcast email) on PgWhatsAppStatusStore, MailService, CacheRateLimitStore and AuthResolverSessions";
+const NOTIFICATION_ROUTER: &str = "ou_notifications::router::notification_router (/api/notification, provider webhooks, workspace routes, push relay and master-admin broadcast email) on PgWhatsAppStatusStore, MailService, CacheRateLimitStore, AuthResolverSessions and TwilioStatusCallbackSignatures (Twilio's status callbacks checked against PgTwilioAccounts, refusals counted in the shared cache)";
 
 /// Expo Push API endpoints used when `EXPO_ACCESS_TOKEN` is configured.
 const EXPO_PUSH_SEND_URL: &str = "https://exp.host/--/api/v2/push/send";
@@ -1523,12 +1524,24 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
         .get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_ID")
         .map(|app_id| Arc::new(BotFrameworkTokenVerifier::new(teams_cloud, app_id, None)));
 
+    // Twilio's SMS status, call status and answering machine callbacks are checked against the
+    // accounts their messages and calls went out on, as the on-call keypad is, and each refusal
+    // and acceptance is counted where OneUptime Health reads them.
+    let twilio_status_callback_checks = TwilioStatusCallbackSignatures::new(
+        crate::incidents::twilio_accounts(context),
+        Some(context.config.base_url()),
+    )
+    .with_cache(
+        context.datastores.cache_backend(),
+        context.datastores.atomic_cache(),
+    );
     let state = NotificationRouterState {
         mail_service: Some(mail),
         user_emails: Some(Arc::new(PgUserEmails::new(context.database.service()))),
         twilio_client,
         twilio_webhook_auth_token: twilio_token,
         twilio_public_base_url: context.config.base_url(),
+        twilio_status_callback_checks: Some(Arc::new(twilio_status_callback_checks)),
         keypad_signing_secret: context.signing_key.active_key().to_string(),
         gateway_client,
         gateway_callback_token,

@@ -31,11 +31,12 @@
 //!   the linear matcher runs ([`ou_model_hooks::linear_pattern`]).
 //! - `DataSecurityComplianceSetting`: [`data_security_compliance_setting`], against the
 //!   frameworks' catalog ([`compliance_catalog`]).
-//! - `DataAsset`: [`data_asset`], its label and owner rules matched as Node's engines match
-//!   them ([`rule_criteria`]).
-//! - `SecurityUserErasureRequest`, `DataStore`, `SecurityBlocklistFeed`,
-//!   `SecurityBlockCloudWaf`, `SecurityHunt`, `SecurityPlaybookRun`:
-//!   [`security_record_hooks`].
+//! - `DataAsset` and `DataStore`: [`data_asset`], [`data_store`], their labels and owners given
+//!   by the project's rules as Node's engines give them ([`label_owner_rules`],
+//!   [`rule_criteria`]), and a probe's stores made due at once ([`probe_stores`]).
+//! - `DataSecurityIssue`: [`data_security_issue`].
+//! - `SecurityUserErasureRequest`, `SecurityBlocklistFeed`, `SecurityBlockCloudWaf`,
+//!   `SecurityHunt`, `SecurityPlaybookRun`: [`security_record_hooks`].
 //! - `ServiceLevelObjective`, `ServiceLevelObjectiveBurnRateRule`,
 //!   `ServiceLevelObjectiveErrorBudgetPolicyTier`: [`slo_hooks`].
 
@@ -51,14 +52,18 @@ mod data_rows;
 pub mod data_security_check_setting;
 pub mod data_security_compliance_setting;
 pub mod data_security_custom_data_type;
+pub mod data_security_issue;
 pub mod data_security_jobs;
 pub mod data_security_residency_rule;
 pub mod data_security_setting;
 pub mod data_source;
+pub mod data_store;
 pub mod data_store_finding;
 pub mod detection_rule;
 pub mod detection_rule_exception;
+pub mod label_owner_rules;
 pub mod network_address_block;
+pub mod probe_stores;
 pub mod rule_criteria;
 pub mod security_automatic_response_policy;
 pub mod security_block;
@@ -93,9 +98,11 @@ use data_product::DataProductHooks;
 use data_security_check_setting::DataSecurityCheckSettingHooks;
 use data_security_compliance_setting::DataSecurityComplianceSettingHooks;
 use data_security_custom_data_type::DataSecurityCustomDataTypeHooks;
+use data_security_issue::DataSecurityIssueHooks;
 use data_security_residency_rule::DataSecurityResidencyRuleHooks;
 use data_security_setting::DataSecuritySettingHooks;
 use data_source::DataSourceHooks;
+use data_store::DataStoreHooks;
 use data_store_finding::DataStoreFindingHooks;
 use detection_rule::DetectionRuleHooks;
 use detection_rule_exception::DetectionRuleExceptionHooks;
@@ -112,7 +119,7 @@ use security_entity_criticality::SecurityEntityCriticalityHooks;
 use security_log_source::SecurityLogSourceHooks;
 use security_protected_entity::SecurityProtectedEntityHooks;
 use security_record_hooks::{
-    DataStoreHooks, SecurityBlockCloudWafHooks, SecurityBlocklistFeedHooks, SecurityHuntHooks,
+    SecurityBlockCloudWafHooks, SecurityBlocklistFeedHooks, SecurityHuntHooks,
     SecurityPlaybookRunHooks, SecurityUserErasureRequestHooks,
 };
 use security_telemetry_source::SecurityTelemetrySourceHooks;
@@ -173,7 +180,11 @@ pub fn register_model_hooks(
         "SecurityUserErasureRequest",
         Arc::new(SecurityUserErasureRequestHooks),
     )?;
-    registry.register_additional("DataStore", Arc::new(DataStoreHooks))?;
+    registry.register_additional("DataStore", Arc::new(DataStoreHooks::new(deps.clone())))?;
+    registry.register_additional(
+        "DataSecurityIssue",
+        Arc::new(DataSecurityIssueHooks::new(deps.clone())),
+    )?;
     registry.register_additional("DataCheck", Arc::new(DataCheckHooks::new(deps.clone())))?;
     registry.register_additional("DataSource", Arc::new(DataSourceHooks))?;
     registry.register_additional(

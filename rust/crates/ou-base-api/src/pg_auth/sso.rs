@@ -6,8 +6,8 @@
 //! to sign in with takes only that one.
 
 use super::PgAuthResolver;
-use crate::auth::{node_header, request_cookies, SsoCheckStatus};
-use crate::session_token::{decode_sso_sign_in, is_uuid_text, SsoSignIn};
+use crate::auth::{node_header, request_cookies, SsoCheckStatus, SsoEvidence, SsoShown};
+use crate::session_token::{decode_sso_sign_in, is_uuid_text, SsoSignIn, SSO_PROVIDER_TYPES};
 use crate::signing_key::database_error;
 use chrono::{DateTime, Utc};
 use http::HeaderMap;
@@ -65,7 +65,92 @@ fn is_global_kind(sign_in: &SsoSignIn) -> bool {
     )
 }
 
+/// `McpOAuthSso.toEvidence`: the sign-in's provider and when it lapses. One that names no kind of
+/// provider OneUptime knows, or cannot say when it lapses, is no evidence.
+fn to_evidence(sign_in: SsoSignIn, captured_at: Option<DateTime<Utc>>) -> Option<SsoEvidence> {
+    let provider_type = sign_in
+        .sso_provider_type
+        .filter(|kind| SSO_PROVIDER_TYPES.contains(&kind.as_str()))?;
+    Some(SsoEvidence {
+        provider_type,
+        provider_id: sign_in.sso_provider_id.filter(|id| is_uuid_text(id)),
+        expires_at: DateTime::from_timestamp_millis(sign_in.expires_at_ms? as i64)?,
+        captured_at,
+    })
+}
+
 impl PgAuthResolver {
+    /// `McpOAuthSso.getRequirement`: the provider a person has to have signed in with for the
+    /// project (`Some(None)`: any of them), and `None` where they need not have at all. The
+    /// project's own switch asks everybody; the server's, everybody but master admins.
+    async fn sso_requirement(
+        &self,
+        user_id: &str,
+        project_id: &str,
+    ) -> Result<Option<Option<String>>, DbError> {
+        let access = self.project_access(project_id).await?;
+        let is_asked = access.as_ref().is_some_and(|a| a.require_sso_for_login)
+            || (self.global_require_sso().await?
+                && !self.account_standing(user_id).await?.is_master_admin);
+        Ok(is_asked.then(|| access.and_then(|a| a.require_sso_with_provider_id)))
+    }
+
+    /// `sso_shown`: the sign-in the request satisfies the project's requirement with, copied.
+    pub(super) async fn sign_in_shown(
+        &self,
+        user_id: &str,
+        project_id: &str,
+        headers: &HeaderMap,
+    ) -> Result<SsoShown, DbError> {
+        let Some(pinned) = self.sso_requirement(user_id, project_id).await? else {
+            return Ok(SsoShown::NotAsked);
+        };
+        let sign_in = self
+            .sign_in_that_satisfies(headers, project_id, user_id, pinned.as_deref())
+            .await?;
+        let captured_at = DateTime::from_timestamp_millis(self.now_ms());
+        Ok(sign_in
+            .and_then(|sign_in| to_evidence(sign_in, captured_at))
+            .map_or(SsoShown::Awaited, SsoShown::Shown))
+    }
+
+    /// `is_sso_satisfied_by`: the copy has not lapsed, is of the provider the project names when
+    /// it names one, and that provider still vouches for it - on, and not turned off since the
+    /// copy was made, as the sign-in was given before then.
+    pub(super) async fn is_evidence_satisfied(
+        &self,
+        user_id: &str,
+        project_id: &str,
+        evidence: Option<&SsoEvidence>,
+    ) -> Result<bool, DbError> {
+        let Some(pinned) = self.sso_requirement(user_id, project_id).await? else {
+            return Ok(true);
+        };
+        let Some(evidence) =
+            evidence.filter(|evidence| evidence.expires_at.timestamp_millis() > self.now_ms())
+        else {
+            return Ok(false);
+        };
+        let sign_in = SsoSignIn {
+            user_id: user_id.to_string(),
+            project_id: Some(project_id.to_string()),
+            sso_provider_id: evidence.provider_id.clone(),
+            sso_provider_type: Some(evidence.provider_type.clone()),
+            issued_at_ms: evidence
+                .captured_at
+                .map(|captured| captured.timestamp_millis() as f64),
+            expires_at_ms: None,
+        };
+        if !is_provider_satisfied(&sign_in, pinned.as_deref()) {
+            return Ok(false);
+        }
+        if is_global_kind(&sign_in) {
+            self.does_global_provider_govern(&sign_in, project_id).await
+        } else {
+            self.does_project_provider_vouch(&sign_in, project_id).await
+        }
+    }
+
     /// `check_project_sso`: a master admin is not held to the server's own Require SSO to Sign
     /// In, only to a project's.
     pub(super) async fn sso_status(
@@ -80,25 +165,26 @@ impl PgAuthResolver {
             return Ok(SsoCheckStatus::Satisfied);
         }
         let pinned = access.and_then(|a| a.require_sso_with_provider_id);
-        let satisfied = self
-            .is_sso_satisfied(headers, project_id, user_id, pinned.as_deref())
+        let sign_in = self
+            .sign_in_that_satisfies(headers, project_id, user_id, pinned.as_deref())
             .await?;
-        Ok(if satisfied {
+        Ok(if sign_in.is_some() {
             SsoCheckStatus::Satisfied
         } else {
             SsoCheckStatus::Awaited
         })
     }
 
-    /// `answerIsSsoSatisfiedForProject`: a project's own sign-in first (a failure to read its
-    /// provider is answered only when the server's does not let them in either).
-    async fn is_sso_satisfied(
+    /// `answerIsSsoSatisfiedForProject`: the sign-in that lets them in, a project's own first (a
+    /// failure to read its provider is answered only when the server's does not let them in
+    /// either).
+    async fn sign_in_that_satisfies(
         &self,
         headers: &HeaderMap,
         project_id: &str,
         user_id: &str,
         pinned: Option<&str>,
-    ) -> Result<bool, DbError> {
+    ) -> Result<Option<SsoSignIn>, DbError> {
         let now_ms = self.now_ms();
         let mut lookup_error = None;
         let project_sign_in = self
@@ -112,7 +198,7 @@ impl PgAuthResolver {
             });
         if let Some(sign_in) = project_sign_in {
             match self.does_project_provider_vouch(&sign_in, project_id).await {
-                Ok(true) => return Ok(true),
+                Ok(true) => return Ok(Some(sign_in)),
                 Ok(false) => {}
                 Err(error) => lookup_error = Some(error),
             }
@@ -125,10 +211,10 @@ impl PgAuthResolver {
                 .does_global_provider_govern(&sign_in, project_id)
                 .await?
             {
-                return Ok(true);
+                return Ok(Some(sign_in));
             }
         }
-        lookup_error.map_or(Ok(false), Err)
+        lookup_error.map_or(Ok(None), Err)
     }
 
     /// `getSsoTokens`: the project sign-ins the request carries, by the project each is for;

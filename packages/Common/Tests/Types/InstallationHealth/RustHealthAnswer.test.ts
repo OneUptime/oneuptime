@@ -9,6 +9,9 @@ import {
   INSTALLATION_HEALTH_ACTION_WORDS,
   InstallationHealthActionKind,
 } from "../../../Types/InstallationHealth/InstallationHealthActions";
+import HostChecksUtil, {
+  HostChecksSource,
+} from "../../../Types/InstallationHealth/HostChecks";
 import { fillTemplate } from "../../../Types/Translator";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
@@ -37,6 +40,7 @@ const UNFILLED_PLACEHOLDER: RegExp = /\{\{/;
 
 type RawAnswer = {
   findings: Array<Record<string, unknown>>;
+  hostChecks?: unknown;
   unchecked: Array<Record<string, unknown>>;
   checked: Array<string>;
   version: { current: string };
@@ -63,6 +67,35 @@ describe("the Rust server's OneUptime Health answer", () => {
     for (const check of raw.checked) {
       expect(Object.values(InstallationHealthCheck)).toContain(check);
     }
+  });
+
+  test("the card reads each report of the scheduled doctors the server says", () => {
+    const raw: RawAnswer = readRaw();
+    const answer: InstallationHealthAnswer | null =
+      InstallationHealthUtil.parseAnswer(raw);
+
+    expect(answer?.hostChecks).toEqual([
+      {
+        source: HostChecksSource.Host,
+        receivedAt: "2026-12-16T08:45:00.000Z",
+        everyMinutes: 15,
+        isOverdue: true,
+        skipped: ["disk-space"],
+      },
+    ]);
+    expect(HostChecksUtil.readLines(raw.hostChecks)).toEqual(
+      answer?.hostChecks,
+    );
+    // Each kind the doctor found is the doctor's own, under its source.
+    expect(
+      answer?.findings
+        .map((finding: InstallationHealthFinding): string => {
+          return finding.id;
+        })
+        .filter((id: string): boolean => {
+          return HostChecksUtil.sourceOfFindingId(id) !== null;
+        }),
+    ).toEqual(["host-checks-overdue", "host-check-container-restarting"]);
   });
 
   test("each finding is in the catalogue's words, filled as the page fills them", () => {
