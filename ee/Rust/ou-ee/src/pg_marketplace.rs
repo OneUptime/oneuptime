@@ -2700,9 +2700,15 @@ mod tests {
             assert_eq!(refused.into_response().status(), status);
         }
 
-        assert_eq!(
-            legacy_marketplace_kind_str(CloudMarketplaceKind::Vercel),
-            "vercel"
-        );
+        // What early Rust builds wrote, which every lookup still matches.
+        for (kind, legacy) in [
+            (CloudMarketplaceKind::Aws, "aws"),
+            (CloudMarketplaceKind::Azure, "azure"),
+            (CloudMarketplaceKind::GoogleCloud, "google-cloud"),
+            (CloudMarketplaceKind::Vercel, "vercel"),
+        ] {
+            assert_eq!(legacy_marketplace_kind_str(kind), legacy);
+            assert_eq!(parse_marketplace_kind(legacy), Some(kind));
+        }
     }
 }
