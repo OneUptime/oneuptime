@@ -6,8 +6,9 @@
 //! - Sentry (`POST /sentry/api/{sentryProjectId}/{envelope,store}`)
 
 use crate::auth::{
-    authenticate_http, check_project_signal_shed_429, ingestion_disabled_ok_response,
-    shed_refusal_with_message, stamp_key_use, IngestSignal, TelemetryIngestSurface, TelemetryState,
+    authenticate_http, check_project_signal_shed_429, check_telemetry_token,
+    ingestion_disabled_ok_response, shed_refusal_with_message, stamp_key_use, IngestSignal,
+    TelemetryIngestSurface, TelemetryState,
 };
 use crate::compatible_decoders::{
     datadog_tags_to_key_values, decode_datadog_series_proto, decode_datadog_sketches_proto,
@@ -26,8 +27,9 @@ use crate::wire::{
     ProtoReader, WireCodecError,
 };
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -108,6 +110,10 @@ pub fn router(state: TelemetryState) -> Router {
         .nest("/telemetry", prefixed.clone())
         .merge(prefixed)
         .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            key_before_body,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
             state.key_store,
             stamp_key_use,
         ))
@@ -119,6 +125,98 @@ pub fn router(state: TelemetryState) -> Router {
 // 0. The ingestion key, where another tool's client puts it
 //    (CompatibleIngestCredential.ts)
 // ============================================================================
+
+/// Where a compatible route that reads a body takes its caller's key from, as its handler reads
+/// it: one of OneUptime's headers or the route's schemes ([`compatible_key`]), or a Sentry SDK's
+/// `X-Sentry-Auth` or `?sentry_key=` ([`extract_sentry_key`]).
+#[derive(Debug, Clone, Copy)]
+enum BodyRouteKey {
+    Schemes(&'static [KeyScheme]),
+    Sentry,
+}
+
+/// The key a compatible route that reads a body takes, and the surface it writes to, by the
+/// route's path (with or without `/telemetry`, and a trailing slash): what its handler hands
+/// [`authenticate_http`]. `None` for a route that reads no body.
+fn body_route(path: &str) -> Option<(BodyRouteKey, TelemetryIngestSurface)> {
+    use BodyRouteKey::{Schemes, Sentry};
+    use TelemetryIngestSurface as S;
+    let path = path.strip_prefix("/telemetry").unwrap_or(path);
+    let path = path.trim_end_matches('/');
+    Some(match path {
+        "/prometheus/api/v1/write" => (Schemes(PROMETHEUS_KEY_SCHEMES), S::PrometheusRemoteWrite),
+        "/loki/api/v1/push" => (Schemes(LOKI_KEY_SCHEMES), S::Loki),
+        "/services/collector"
+        | "/services/collector/event"
+        | "/services/collector/event/1.0"
+        | "/services/collector/raw" => (Schemes(SPLUNK_KEY_SCHEMES), S::SplunkHec),
+        "/datadog/api/v2/logs"
+        | "/api/v2/logs"
+        | "/datadog/api/v1/series"
+        | "/datadog/api/v2/series"
+        | "/datadog/api/beta/sketches"
+        | "/datadog/api/v1/check_run"
+        | "/datadog/api/v0.2/traces" => (Schemes(DATADOG_KEY_SCHEMES), S::Datadog),
+        "/datadog/v0.3/traces" | "/datadog/v0.4/traces" | "/datadog/v0.5/traces" => {
+            (Schemes(DATADOG_TRACER_KEY_SCHEMES), S::Datadog)
+        }
+        _ => {
+            let mut parts = path.strip_prefix("/sentry/api/")?.split('/');
+            let (project, kind) = (parts.next()?, parts.next()?);
+            if project.is_empty() || parts.next().is_some() || !matches!(kind, "envelope" | "store")
+            {
+                return None;
+            }
+            (Sentry, S::Sentry)
+        }
+    })
+}
+
+/// A compatible route reads its body only once its caller's key is accepted (Node's
+/// `RequestBodyAfterAuthentication`, #10222): the key its handler reads is checked here first -
+/// missing or unknown, switched off, expired, of a type that may not write there - and refused in
+/// the guard's own words, before a byte of the body is read, so a request without a key holds no
+/// memory however large a body it sends. A key accepted goes on to the handler, which reads the
+/// body and checks the key again, counting it against the key's requests a minute. `/api/v2/logs`
+/// at the root is Datadog's only with `DD-API-KEY`, and a 404 otherwise, as its handler answers.
+async fn key_before_body(
+    State(state): State<TelemetryState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let takes_body = matches!(*request.method(), Method::POST | Method::PUT);
+    let route = takes_body
+        .then(|| body_route(request.uri().path()))
+        .flatten();
+    let Some((key, surface)) = route.filter(|_| !state.shedding.is_ingestion_disabled()) else {
+        return next.run(request).await;
+    };
+    let headers = request.headers();
+    if request.uri().path().trim_end_matches('/') == "/api/v2/logs"
+        && header_str(headers, "dd-api-key")
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let token = match key {
+        BodyRouteKey::Schemes(schemes) => Some(compatible_key(headers, schemes)),
+        // A query the handler cannot read it refuses before it reads the body.
+        BodyRouteKey::Sentry => Query::<SentryQuery>::try_from_uri(request.uri())
+            .ok()
+            .map(|Query(query)| extract_sentry_key(headers, &query)),
+    };
+    let Some(token) = token else {
+        return next.run(request).await;
+    };
+    let checked =
+        check_telemetry_token(state.key_store.as_ref(), headers, token.as_deref(), surface).await;
+    match checked {
+        Ok(_) => next.run(request).await,
+        Err(refusal) => refusal.into_response(),
+    }
+}
 
 /// Where a compatible client puts its ingestion key (Node's
 /// `CompatibleCredentialScheme`); each route tries the ones its clients use,

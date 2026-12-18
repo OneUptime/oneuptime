@@ -56,6 +56,14 @@ impl ProjectAuth {
         matrix_credentials(&self.auth_token, &self.misc_data)
     }
 
+    /// What the connection says under `key` (`botUserId`, `webClientUrl`): what its token says,
+    /// for a Mattermost or Matrix token that is JSON naming its server beside the bot's own token,
+    /// else what its `miscData` does; none for nothing or only blanks.
+    pub fn connection_value(&self, key: &str) -> Option<String> {
+        let token = serde_json::from_str::<Value>(&self.auth_token).ok();
+        credential(token.as_ref(), &self.misc_data, key)
+    }
+
     /// Whether the rooms OneUptime opens on this Matrix homeserver are public: only when the
     /// connection says so (`defaultRoomVisibility`).
     pub fn opens_public_matrix_rooms(&self) -> bool {
