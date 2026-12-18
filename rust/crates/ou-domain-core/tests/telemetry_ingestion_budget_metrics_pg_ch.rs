@@ -237,7 +237,10 @@ async fn every_budget_counted_today_is_published_and_its_owners_told_once_a_day(
     let now = Utc::now();
     let zone: ou_tz::Tz = TIMEZONE.parse()?;
     let ahead = Duration::minutes(180 + i64::try_from(Uuid::new_v4().as_u128() % 1080)?);
-    let reset_time = (now + ahead).with_timezone(&zone).format("%H:%M").to_string();
+    let reset_time = (now + ahead)
+        .with_timezone(&zone)
+        .format("%H:%M")
+        .to_string();
     let day = compute_budget_day(now, Some(&reset_time), Some(TIMEZONE));
 
     // The instance: 1 GB of logs a day, 10 GB across every signal, warned
