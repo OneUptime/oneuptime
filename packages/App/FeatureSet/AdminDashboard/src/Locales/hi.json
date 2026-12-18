@@ -7620,5 +7620,10 @@
   "Grace period ended": "ग्रेस अवधि खत्म हो गई",
   "Partly sent": "आंशिक रूप से भेजा गया",
   "No recipients": "कोई प्राप्तकर्ता नहीं",
-  "People": "लोग"
+  "People": "लोग",
+  "Blocked Email Domains": "ब्लॉक किए गए ईमेल डोमेन",
+  "Nobody can sign up with an email address at these domains or their subdomains. Accounts that already exist can still sign in.": "इन डोमेन या इनके सबडोमेन के ईमेल पते से कोई भी साइन अप नहीं कर सकता। पहले से मौजूद खाते अब भी साइन इन कर सकते हैं।",
+  "Edit Blocked Domains": "ब्लॉक किए गए डोमेन संपादित करें",
+  "One domain per line, such as example.com. A change applies to the next sign-up.": "हर पंक्ति में एक डोमेन, जैसे example.com। बदलाव अगले साइन अप से लागू होता है।",
+  "No domains are blocked.": "कोई डोमेन ब्लॉक नहीं है।"
 }

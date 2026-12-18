@@ -31,6 +31,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_crypto::decrypt_with_rotation;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, QuerySettings, Statement};
+use ou_db_pg::trial_features::TrialHeldBackFeature;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::ExecutorDeps;
@@ -556,6 +557,55 @@ pub async fn scan_single_data_store(
             rows_read: 0,
             findings_found: 0,
             message: Some("Content scanning is disabled.".to_string()),
+        });
+    }
+
+    // Scanning connects OneUptime's own workers to the store: held back from a
+    // trial without a card (`ou_db_pg::trial_features`), for stores saved before
+    // that was asked too. The store waits for its next scan, as a disabled one does.
+    let may_scan = deps
+        .trial_gate
+        .may_use(&project_id.to_string())
+        .await
+        .map_err(|err| format!("Failed to read whether project {project_id} may scan: {err}"))?;
+    if !may_scan {
+        let message = TrialHeldBackFeature::DataSecurityScans.held_back_message();
+        let scan_id = insert_scan_row(
+            &deps.pool,
+            project_id,
+            store_id,
+            SCAN_STATUS_SKIPPED,
+            now,
+            Some(&message),
+        )
+        .await?;
+        let _ = finalize_scan_row(
+            &deps.pool,
+            scan_id,
+            SCAN_STATUS_SKIPPED,
+            0,
+            0,
+            0,
+            0,
+            Some(&message),
+        )
+        .await;
+        let _ = sqlx::query(
+            r#"UPDATE "DataStore"
+               SET "contentScanStatus" = $2, "nextContentScanAt" = $3, "updatedAt" = NOW()
+               WHERE "_id" = $1"#,
+        )
+        .bind(store_id)
+        .bind(SCAN_STATUS_SKIPPED)
+        .bind(next_scan_at)
+        .execute(&deps.pool)
+        .await;
+        return Ok(StoreScanOutcome {
+            status: SCAN_STATUS_SKIPPED.to_string(),
+            objects_read: 0,
+            rows_read: 0,
+            findings_found: 0,
+            message: Some(message),
         });
     }
 
@@ -1446,6 +1496,17 @@ pub async fn collect_store_with_deps(
     store_id: Uuid,
 ) -> Result<Option<crate::data_observability::table_health_ingest::TableHealthIngestResult>, String>
 {
+    // Collecting here connects OneUptime's own workers to the store: held back
+    // from a trial without a card (`ou_db_pg::trial_features`), for stores saved
+    // before that was asked too.
+    if !deps
+        .trial_gate
+        .may_use(&project_id.to_string())
+        .await
+        .map_err(|err| format!("Failed to read whether project {project_id} may collect: {err}"))?
+    {
+        return Ok(None);
+    }
     let Some(clickhouse) = deps.clickhouse.clone() else {
         return Err(
             "Data Observability cannot collect a store: the telemetry database is not reachable from this process.".to_string(),

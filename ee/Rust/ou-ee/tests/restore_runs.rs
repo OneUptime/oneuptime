@@ -51,6 +51,8 @@ async fn data_of_a_backup(
     setting: Option<Value>,
     then: &str,
 ) -> Fallible<String> {
+    // Made by this release: with each of its migrations.
+    ou_db_pg::run_release_migrations(&pool).await?;
     for project in projects {
         add_project(&pool, project).await?;
     }

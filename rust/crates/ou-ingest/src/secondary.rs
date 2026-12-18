@@ -20,12 +20,12 @@ use crate::otlp_bridge::{
     materialize_otlp_metrics_to_json, OverBudget,
 };
 use crate::secondary_decoders::{
-    build_kubernetes_cost_rows_and_metrics, build_product_analytics_rows,
-    cloudwatch_json_metric_to_otlp, cloudwatch_log_event_to_otlp, decode_pyroscope_payload_to_otlp,
-    mqtt_payload_to_otlp_metrics, resolve_kubernetes_cluster_id,
-    try_decode_firehose_otlp10_metrics, wrap_scope_logs, DEFAULT_SECONDARY_RETENTION_DAYS,
+    build_kubernetes_cost_rows_and_metrics, cloudwatch_json_metric_to_otlp,
+    cloudwatch_log_event_to_otlp, decode_pyroscope_payload_to_otlp, mqtt_payload_to_otlp_metrics,
+    resolve_kubernetes_cluster_id, try_decode_firehose_otlp10_metrics, wrap_scope_logs,
+    DEFAULT_SECONDARY_RETENTION_DAYS,
 };
-use crate::secondary_stores::{AnalyticsAppResolution, DedupClaimOutcome, DedupNamespace};
+use crate::secondary_stores::{DedupClaimOutcome, DedupNamespace};
 use crate::wire::{
     capture_request_id, decode_body_http, decode_http_body, extract_bearer_token, gunzip_bounded,
     header_str, is_gzip_magic, json_error, json_refusal, map_wire_codec_error,
@@ -107,8 +107,6 @@ pub const PUBSUB_MAX_WIRE_BYTES: usize = 1024 * 1024;
 pub const PUBSUB_MAX_DATA_BYTES: usize = 512 * 1024;
 /// OpAMP protobuf message cap (1 MiB).
 pub const OPAMP_MAX_BYTES: usize = 1024 * 1024;
-/// Product analytics batch wire cap (64 KiB, `PRODUCT_ANALYTICS_MAX_BATCH_BYTES`).
-pub const PRODUCT_ANALYTICS_MAX_BATCH_BYTES: usize = 64 * 1024;
 /// Maximum Kubernetes cost allocation rows per request (`MAX_KUBERNETES_COST_ALLOCATIONS_PER_REQUEST`).
 pub const MAX_K8S_COST_ALLOCATIONS: usize = 5_000;
 /// Maximum single MQTT packet size (256 KiB payload + 8 KiB header headroom).
@@ -166,10 +164,6 @@ pub fn router_with_mqtt(state: TelemetryState, mqtt_broker: Arc<MqttBroker>) -> 
         .route("/openlineage/api/v1/lineage", post(openlineage_ingest))
         .route("/dbt/v1/artifacts", post(dbt_artifacts_ingest))
         .route("/kubernetes-cost/ingest", post(kubernetes_cost_ingest))
-        .route(
-            "/session-replay/v1/events",
-            post(product_analytics_events_ingest),
-        )
         .route(
             "/fivetran/v1/webhook/{ingestionKeyId}",
             post(fivetran_webhook_ingest),
@@ -4948,197 +4942,6 @@ async fn kubernetes_cost_ingest(
     }
 
     Ok((StatusCode::OK, Json(json!({}))).into_response())
-}
-
-async fn product_analytics_events_ingest(
-    State(state): State<TelemetryState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Response, Response> {
-    if state.shedding.is_ingestion_disabled() {
-        return Ok(ingestion_disabled_ok_response());
-    }
-    let token = read_oneuptime_token(&headers);
-    let origin = header_str(&headers, "origin");
-    let policy = authenticate_http(
-        state.key_store.as_ref(),
-        &headers,
-        token.as_deref(),
-        TelemetryIngestSurface::SessionReplay,
-    )
-    .await?;
-
-    if body.len() > PRODUCT_ANALYTICS_MAX_BATCH_BYTES {
-        return Ok((
-            StatusCode::PAYLOAD_TOO_LARGE,
-            Json(json!({
-                "reason": "payload-too-large",
-                "message": format!(
-                    "A product analytics batch may not exceed {PRODUCT_ANALYTICS_MAX_BATCH_BYTES} bytes."
-                ),
-            })),
-        )
-            .into_response());
-    }
-
-    // Read as the session replay routes read them, refused in Node's words
-    // with the product analytics answer's own `{ reason, message }`.
-    let (app_id, recorder_kind) = match crate::session_replay::read_replay_headers(&headers) {
-        Ok(read) => read,
-        Err((reason, message)) => {
-            return Ok((
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "reason": reason, "message": message })),
-            )
-                .into_response())
-        }
-    };
-
-    let parsed: Value = serde_json::from_slice(&body).map_err(|_| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "reason": "not-an-object",
-                "message": "The product analytics batch could not be read."
-            })),
-        )
-            .into_response()
-    })?;
-    let Some(obj) = parsed.as_object() else {
-        return Ok((
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "reason": "not-an-object",
-                "message": "The product analytics batch could not be read."
-            })),
-        )
-            .into_response());
-    };
-
-    let app_policy = if let Some(ref store) = state.analytics_app_store {
-        match store.resolve(&policy.project_id, app_id).await {
-            AnalyticsAppResolution::Allowed(app) => Some(app),
-            AnalyticsAppResolution::Disabled(reason) => {
-                return Ok(product_analytics_204(reason));
-            }
-            AnalyticsAppResolution::Unavailable(_) => {
-                return Ok((
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({ "reason": "policy-unavailable" })),
-                )
-                    .into_response());
-            }
-        }
-    } else {
-        state
-            .analytics_apps
-            .read()
-            .get(&app_id.to_ascii_lowercase())
-            .cloned()
-    };
-    if let Some(app) = app_policy {
-        if !app.enabled {
-            return Ok(product_analytics_204("disabled"));
-        }
-        if !app.allowed_origins.is_empty() {
-            if let Some(req_origin) = origin.map(str::trim).filter(|o| !o.is_empty()) {
-                if !app
-                    .allowed_origins
-                    .iter()
-                    .any(|o| o.eq_ignore_ascii_case(req_origin) || o == "*")
-                {
-                    return Ok((
-                        StatusCode::FORBIDDEN,
-                        Json(json!({ "reason": "origin-refused" })),
-                    )
-                        .into_response());
-                }
-            }
-        }
-        let consent = obj
-            .get("consentState")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if app.require_consent && consent != "Granted" && consent != "NotRequired" {
-            return Ok((
-                StatusCode::CONFLICT,
-                Json(json!({ "reason": "consent-required" })),
-            )
-                .into_response());
-        }
-    }
-
-    let batch_id = obj
-        .get("batchId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    let dedup_key = if !batch_id.is_empty() {
-        let key = format!("{}:{batch_id}", policy.project_id);
-        match state
-            .claim_dedup(DedupNamespace::ProductAnalytics, &key)
-            .await
-        {
-            DedupClaimOutcome::Claimed => Some(key),
-            DedupClaimOutcome::Duplicate => {
-                return Ok(
-                    (StatusCode::ACCEPTED, Json(json!({ "reason": "duplicate" }))).into_response(),
-                );
-            }
-            DedupClaimOutcome::Unavailable => {
-                return Ok((
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({ "reason": "dedup-unavailable" })),
-                )
-                    .into_response());
-            }
-        }
-    } else {
-        None
-    };
-
-    let _ = recorder_kind;
-    let now = Utc::now();
-    let (rows, metrics_req) = build_product_analytics_rows(&policy.project_id, app_id, obj, now);
-
-    if let Err(resp) = write_rows_http(
-        state.ingest_buffer.as_ref(),
-        "RumProductAnalyticsEventV1",
-        &rows,
-    )
-    .await
-    {
-        if let Some(ref key) = dedup_key {
-            state
-                .release_dedup(DedupNamespace::ProductAnalytics, key)
-                .await;
-        }
-        return Err(resp);
-    }
-    if !metrics_req.resource_metrics.is_empty() {
-        let _ = ingest_otlp_metrics_raw(
-            state.ingest_buffer.as_ref(),
-            state.otlp_service.as_deref(),
-            &policy.project_id,
-            &policy.id,
-            None,
-            &metrics_req,
-            false,
-            body.len() as u64,
-        )
-        .await;
-    }
-
-    Ok((StatusCode::ACCEPTED, Json(json!({ "reason": "accepted" }))).into_response())
-}
-
-fn product_analytics_204(reason: &'static str) -> Response {
-    let mut resp = StatusCode::NO_CONTENT.into_response();
-    resp.headers_mut().insert(
-        "x-oneuptime-replay-reason",
-        HeaderValue::from_static(reason),
-    );
-    resp
 }
 
 async fn fivetran_webhook_ingest(
