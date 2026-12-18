@@ -65,9 +65,11 @@ pub use rate_limit::{
     OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig,
     OnCallCalendarFeedRateLimitScope, PublicDashboardRateLimit, PublicDashboardRateLimitBucket,
     PublicDashboardRateLimitConfig, PublicDashboardRateLimitScope, RateLimitDecision,
-    RateLimitStore, RateLimitStoreError, SubscriberNotificationPreviewRateLimit,
+    RateLimitStore, RateLimitStoreError, SecurityBlocklistFeedRateLimit,
+    SecurityBlocklistFeedRateLimitScope, SubscriberNotificationPreviewRateLimit,
     SubscriberNotificationRateLimitScope, SubscriberNotificationTestSendRateLimit, SystemClock,
     VerificationBucketConfig, VerificationCodeRateLimit, VerificationCodeRateLimitBucket,
     VerificationCodeRateLimitConfig, VerificationCodeRateLimitScope, WrongClusterKeyLimit,
     WrongClusterKeyRefusal, MAX_KEY_SEGMENT_LENGTH, RATE_LIMIT_TTL_MULTIPLIER,
+    SECURITY_BLOCKLIST_FEED_RATE_LIMITED_MESSAGE,
 };
