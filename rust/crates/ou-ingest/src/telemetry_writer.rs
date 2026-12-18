@@ -268,16 +268,6 @@ fn refused_insert(table: &str, rows: usize, error: &ClickHouseError) -> Response
     )
 }
 
-/// Whether `table` is written as a ClickHouse table's name, and nothing else
-/// that could stand in an `INSERT`.
-fn is_table_name(table: &str) -> bool {
-    let mut characters = table.chars();
-    characters
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && characters.all(|next| next.is_ascii_alphanumeric() || next == '_')
-}
-
 /// A post of NDJSON: a first line that names the table and, mostly, how many
 /// rows follow, then the rows, handed on as they came. They are ClickHouse's
 /// to read; here each only has to look like a JSON object, and all of them to
@@ -340,10 +330,11 @@ fn read_envelope(body: &[u8]) -> Result<(WalRecord, usize), Unreadable> {
     Ok((WalRecord { table, payload }, rows.len()))
 }
 
-/// The table a post names.
+/// The table a post names, as it names it: whether this server writes rows to
+/// it is [`known_writer_table`]'s to say.
 fn table_of(post: &Value) -> Option<String> {
     let table = post.get("tableName")?.as_str()?.trim();
-    is_table_name(table).then(|| table.to_string())
+    (!table.is_empty()).then(|| table.to_string())
 }
 
 /// `GET /metrics/telemetry-writer-shed-rate`: the posts the whole tier refused
@@ -411,7 +402,6 @@ mod tests {
             "{bad\n",
             "{\"tableName\":\"\"}\n",
             "{\"tableName\":\"LogItemV3\",\"rowCount\":2}\n{\"a\":1}\n",
-            "{\"tableName\":\"LogItemV3 SELECT 1 --\"}\n{\"a\":1}\n",
         ] {
             let read = read_ndjson(post.as_bytes().to_vec());
             assert!(matches!(read, Err(Unreadable::Post(_))), "{post}: {read:?}");
@@ -429,6 +419,33 @@ mod tests {
         assert_eq!(ndjson, Err(Unreadable::Rows("Malformed NDJSON row.")));
         let envelope = read_envelope(br#"{"tableName":"LogItemV3","rows":["a"]}"#);
         assert!(matches!(envelope, Err(Unreadable::Rows(_))), "{envelope:?}");
+    }
+
+    #[test]
+    fn rows_for_a_table_this_server_does_not_write_are_asked_again_and_not_written() {
+        assert!(known_writer_table("LogItemV3").is_ok());
+        // Node's answer for any other name, however it is written: 503, which a sender on a newer
+        // release posts again once this writer runs it.
+        for table in [
+            "LogItemV4",
+            "logitemv3",
+            "system.users",
+            "LogItemV3 SELECT 1 --",
+        ] {
+            let refused = known_writer_table(table).err();
+            assert_eq!(
+                refused.map(|answer| answer.status()),
+                Some(StatusCode::SERVICE_UNAVAILABLE),
+                "{table}"
+            );
+        }
+        // The name is read as the post gives it, so the check sees it whole.
+        let read =
+            read_ndjson(b"{\"tableName\":\" LogItemV3 SELECT 1 -- \"}\n{\"a\":1}\n".to_vec());
+        assert_eq!(
+            read.map(|(batch, rows)| (batch.table, rows)),
+            Ok(("LogItemV3 SELECT 1 --".to_string(), 1))
+        );
     }
 
     #[test]
