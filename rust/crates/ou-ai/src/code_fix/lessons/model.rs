@@ -246,7 +246,7 @@ const DAY_SECONDS: i64 = 24 * 60 * 60;
 struct SecretRule {
     regex: Regex,
     replacement: &'static str,
-    accept: fn(&str, &Captures) -> bool,
+    accept: AcceptMatch,
 }
 
 fn always(_: &str, _: &Captures) -> bool {
@@ -294,6 +294,10 @@ fn not_glued_before(text: &str, captures: &Captures) -> bool {
         .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
+/// Whether a match of a rule is redacted, given the text and the match: the lookarounds
+/// Node's patterns had, which this engine has not.
+type AcceptMatch = fn(&str, &Captures) -> bool;
+
 const SECRET_WORDS: &str = "password|passwd|passphrase|secret|token|credential|authorization|cookie|api[_-]?key|private[_-]?key|access[_-]?key|connection[_-]?string|dsn";
 
 /// Node's `LESSON_SECRET_PATTERNS`, in their order.
@@ -304,7 +308,7 @@ static SECRET_RULES: LazyLock<Vec<SecretRule>> = LazyLock::new(|| {
     let key_value = format!(
         r#"(?i)\b([A-Za-z0-9_.-]{{0,32}}(?:{SECRET_WORDS})[A-Za-z0-9_.-]{{0,32}})(\s*[=:]\s*)("[^"]*"|'[^']*'|(?:Bearer|Basic|Token)\s+[^\s,;&)\]}}"']+|[^\s,;&)\]}}"']{{4,}})"#
     );
-    let rules: Vec<(String, &'static str, fn(&str, &Captures) -> bool)> = vec![
+    let rules: Vec<(String, &'static str, AcceptMatch)> = vec![
         (
             r"(?i)\b(Bearer|Basic|Token)\s+([A-Za-z0-9._~+/=-]{8,})".to_string(),
             "$1 [REDACTED]",
@@ -416,12 +420,7 @@ static NOT_FINGERPRINTED: LazyLock<Option<Regex>> = LazyLock::new(|| compiled(r"
 /// `text` with each match of `regex` that `accept` takes replaced by `replacement` (`$1`, `$2`
 /// naming its groups); a match `accept` refuses is left, and the search goes on from the
 /// character after its start, as a pattern with the lookaround would have.
-fn replace_where(
-    regex: &Regex,
-    text: &str,
-    replacement: &str,
-    accept: fn(&str, &Captures) -> bool,
-) -> String {
+fn replace_where(regex: &Regex, text: &str, replacement: &str, accept: AcceptMatch) -> String {
     let mut captures = regex.create_captures();
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
