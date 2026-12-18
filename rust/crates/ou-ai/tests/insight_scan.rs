@@ -4,9 +4,10 @@
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
+use ou_ai::code_task::telemetry::{LogLine, LogSearch, TelemetryReads, TraceSpan};
 use ou_ai::insight_scan::InsightScanner;
 use ou_db_pg::server_products::ServerProducts;
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -769,5 +770,589 @@ async fn spiking_exceptions_and_error_logs_are_counted_in_clickhouse() -> TestRe
         "payments"
     );
     assert_eq!(evidence["logSpike"]["topServices"][0]["count"], 150);
+    Ok(())
+}
+
+async fn seed_lane_project(
+    pool: &PgPool,
+    traces: bool,
+    profiles: bool,
+) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAiInsights",
+               "enableProfileInsights", "enableTraceInsights", "enableExceptionInsights",
+               "enableLogInsights", "enableMetricInsights")
+           VALUES ($1, 1, 'Lanes', $2, FALSE, $3, $4, FALSE, FALSE, FALSE)"#,
+    )
+    .bind(id)
+    .bind(format!("lanes-{id}"))
+    .bind(profiles)
+    .bind(traces)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// One span as the ingest writes it.
+struct SpanSeed<'a> {
+    project_id: Uuid,
+    service_id: Uuid,
+    trace_id: &'a str,
+    span_id: String,
+    parent_span_id: Option<&'a str>,
+    name: &'a str,
+    kind: &'a str,
+    start: DateTime<Utc>,
+    duration_ms: i64,
+    status_code: i32,
+    status_message: &'a str,
+    events: Value,
+    attributes: Value,
+}
+
+fn span_row(seed: SpanSeed<'_>) -> Value {
+    let end = seed.start + Duration::milliseconds(seed.duration_ms);
+    let nanos = |at: DateTime<Utc>| at.timestamp_nanos_opt().unwrap_or(0);
+    json!({
+        "_id": Uuid::new_v4().to_string(),
+        "projectId": seed.project_id.to_string(),
+        "primaryEntityId": seed.service_id.to_string(),
+        "primaryEntityType": "OpenTelemetry",
+        "startTime": ch_time(seed.start),
+        "endTime": ch_time(end),
+        "startTimeUnixNano": nanos(seed.start),
+        "endTimeUnixNano": nanos(end),
+        "durationUnixNano": seed.duration_ms * 1_000_000,
+        "traceId": seed.trace_id,
+        "spanId": seed.span_id,
+        "parentSpanId": seed.parent_span_id,
+        "statusCode": seed.status_code,
+        "statusMessage": seed.status_message,
+        "name": seed.name,
+        "kind": seed.kind,
+        "hasException": seed.events.to_string().contains("\"exception\""),
+        "isRootSpan": seed.parent_span_id.is_none(),
+        "events": seed.events.to_string(),
+        "attributes": seed.attributes,
+        "entityKeys": [],
+        "retentionDate": "2099-01-01 00:00:00",
+        "createdAt": seed.start.format("%Y-%m-%d %H:%M:%S").to_string(),
+    })
+}
+
+/// The Traces lane reads the span table's aggregates and spans in ClickHouse and the services in
+/// Postgres, and files a slow operation, a failing one and missing tracing (#14466 finding 6):
+/// once an hour, the look claimed in the cache.
+#[tokio::test]
+async fn the_traces_lane_files_slow_failing_and_untraced_operations() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = seed_lane_project(&pool, true, false).await?;
+    let checkout = seed_service(&pool, project_id, "checkout").await?;
+    let payments = seed_service(&pool, project_id, "payments").await?;
+    let edge = seed_service(&pool, project_id, "edge").await?;
+    let now = Utc::now();
+    let mut spans = Vec::new();
+
+    // checkout: GET /orders takes 2 s; its slowest request runs the same query 40 times.
+    for index in 0..80 {
+        let trace_id = format!("{index:032x}");
+        spans.push(span_row(SpanSeed {
+            project_id,
+            service_id: checkout,
+            trace_id: &trace_id,
+            span_id: format!("root{index}"),
+            parent_span_id: None,
+            name: "GET /orders",
+            kind: "SPAN_KIND_SERVER",
+            start: now - Duration::minutes(50) + Duration::seconds(index * 30),
+            duration_ms: 2000,
+            status_code: 1,
+            status_message: "",
+            events: json!([]),
+            attributes: json!({}),
+        }));
+    }
+    let slowest = "4bf92f3577b34da6a3ce929d0e0e4736";
+    let slowest_start = now - Duration::minutes(20);
+    spans.push(span_row(SpanSeed {
+        project_id,
+        service_id: checkout,
+        trace_id: slowest,
+        span_id: "slowest".to_string(),
+        parent_span_id: None,
+        name: "GET /orders",
+        kind: "SPAN_KIND_SERVER",
+        start: slowest_start,
+        duration_ms: 2100,
+        status_code: 1,
+        status_message: "",
+        events: json!([]),
+        attributes: json!({}),
+    }));
+    for index in 0..40 {
+        spans.push(span_row(SpanSeed {
+            project_id,
+            service_id: checkout,
+            trace_id: slowest,
+            span_id: format!("query{index}"),
+            parent_span_id: Some("slowest"),
+            name: "SELECT orders",
+            kind: "SPAN_KIND_CLIENT",
+            start: slowest_start + Duration::milliseconds(100 + index * 45),
+            duration_ms: 40,
+            status_code: 1,
+            status_message: "",
+            events: json!([]),
+            attributes: json!({
+                "db.system": "postgresql",
+                "db.statement": format!("SELECT * FROM orders WHERE id = {index}"),
+                "code.filepath": "src/orders/list.ts",
+                "code.function": "listOrders",
+                "code.lineno": "42",
+            }),
+        }));
+    }
+
+    // payments: 30 of POST /charge's 100 requests fail, each saying why.
+    for index in 0..100 {
+        let failed = index % 10 < 3;
+        let trace_id = format!("{:032x}", 1000 + index);
+        spans.push(span_row(SpanSeed {
+            project_id,
+            service_id: payments,
+            trace_id: &trace_id,
+            span_id: format!("charge{index}"),
+            parent_span_id: None,
+            name: "POST /charge",
+            kind: "SPAN_KIND_SERVER",
+            start: now - Duration::minutes(55) + Duration::seconds(index * 30),
+            duration_ms: 120,
+            status_code: if failed { 2 } else { 1 },
+            status_message: "",
+            events: if failed {
+                json!([{
+                    "name": "exception",
+                    "time": ch_time(now),
+                    "timeUnixNano": 0,
+                    "attributes": {
+                        "exception.type": "TimeoutError",
+                        "exception.message": "payment provider did not answer",
+                        "exception.stacktrace": "TimeoutError: payment provider did not answer\n    at charge (src/pay.ts:9:3)",
+                    },
+                }])
+            } else {
+                json!([])
+            },
+            attributes: if failed {
+                json!({ "http.response.status_code": "503" })
+            } else {
+                json!({})
+            },
+        }));
+    }
+
+    // edge: 520 spans of the hour, each its trace's only one.
+    for index in 0..520 {
+        let trace_id = format!("{:032x}", 5000 + index);
+        spans.push(span_row(SpanSeed {
+            project_id,
+            service_id: edge,
+            trace_id: &trace_id,
+            span_id: format!("edge{index}"),
+            parent_span_id: None,
+            name: if index % 4 == 0 {
+                "POST /login"
+            } else {
+                "GET /"
+            },
+            kind: "SPAN_KIND_SERVER",
+            start: now - Duration::minutes(58) + Duration::seconds(index * 6),
+            duration_ms: 10,
+            status_code: 1,
+            status_message: "",
+            events: json!([]),
+            attributes: json!({}),
+        }));
+    }
+    clickhouse
+        .insert_json_each_row_bytes("SpanItemV3", ndjson(&spans).as_bytes())
+        .await?;
+
+    let claims: Arc<dyn ou_cache::AtomicCacheBackend> =
+        Arc::new(ou_cache::LocalCacheBackend::new(1000));
+    let scanner = InsightScanner::new(
+        pool.clone(),
+        Some(clickhouse.clone()),
+        products(&pool, ""),
+        None,
+    )
+    .with_look_claims(Arc::clone(&claims));
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(summary.created, 3, "{summary:?}");
+    assert_eq!(summary.routed, 3, "{summary:?}");
+
+    let rows = insights(&pool, project_id).await?;
+    let of = |insight_type: &str| {
+        rows.iter()
+            .find(|row| {
+                row.try_get::<String, _>("insightType").ok().as_deref() == Some(insight_type)
+            })
+            .ok_or(format!("no {insight_type} filed"))
+    };
+
+    let slow = of("TraceSlowOperation")?;
+    assert_eq!(
+        slow.try_get::<String, _>("title")?,
+        "GET /orders in checkout runs the same database query 40 times"
+    );
+    assert_eq!(
+        slow.try_get::<String, _>("fingerprint")?,
+        format!("trace-slow:{checkout}:GET /orders")
+    );
+    assert_eq!(slow.try_get::<String, _>("status")?, "ActionRequired");
+    assert_eq!(slow.try_get::<String, _>("severity")?, "High");
+    assert_eq!(
+        slow.try_get::<Option<Uuid>, _>("telemetryServiceId")?,
+        Some(checkout)
+    );
+    assert_eq!(
+        slow.try_get::<Option<String>, _>("serviceName")?.as_deref(),
+        Some("checkout")
+    );
+    let evidence: Value = slow.try_get("evidence")?;
+    assert_eq!(evidence["trace"]["kind"], "Slow");
+    assert_eq!(evidence["trace"]["spanCount"], 81);
+    assert_eq!(evidence["trace"]["sampleTraceId"], slowest);
+    assert_eq!(evidence["trace"]["sampleSpanId"], "slowest");
+    // Read from the spans' start and end, as nanoseconds since the epoch in a double.
+    let duration = evidence["trace"]["sampleDurationMs"]
+        .as_f64()
+        .unwrap_or_default();
+    assert!((duration - 2100.0).abs() < 0.01, "{duration}");
+    assert_eq!(
+        evidence["trace"]["performanceFindings"][0]["findingType"],
+        "NPlusOneQuery"
+    );
+    assert_eq!(evidence["trace"]["performanceFindings"][0]["spanCount"], 40);
+    assert_eq!(
+        evidence["trace"]["codeLocations"],
+        json!([{ "filePath": "src/orders/list.ts", "functionName": "listOrders", "lineNumber": 42 }])
+    );
+    let detail: String = slow.try_get("detailMarkdown")?;
+    assert!(
+        detail.starts_with("**Slow operation in checkout**"),
+        "{detail}"
+    );
+    assert!(detail.contains("- Operation: `GET /orders`"), "{detail}");
+    assert!(
+        detail.contains(&format!("- Slowest request: trace `{slowest}`, 2.1\u{a0}s")),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("  - Query: `SELECT * FROM orders WHERE id = ?`"),
+        "{detail}"
+    );
+    let trace_id: Option<String> =
+        sqlx::query_scalar(r#"SELECT "traceId" FROM "AIInsight" WHERE "_id" = $1"#)
+            .bind(slow.try_get::<Uuid, _>("_id")?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(trace_id.as_deref(), Some(slowest));
+
+    let failing = of("TraceFailingOperation")?;
+    assert_eq!(
+        failing.try_get::<String, _>("title")?,
+        "POST /charge in payments fails 30% of the time"
+    );
+    assert_eq!(failing.try_get::<String, _>("severity")?, "High");
+    assert_eq!(
+        failing.try_get::<Option<Uuid>, _>("telemetryServiceId")?,
+        Some(payments)
+    );
+    let evidence: Value = failing.try_get("evidence")?;
+    assert_eq!(evidence["trace"]["failedSpanCount"], 30);
+    assert_eq!(evidence["trace"]["spanCount"], 100);
+    assert_eq!(evidence["trace"]["error"]["exceptionType"], "TimeoutError");
+    assert_eq!(evidence["trace"]["error"]["statusCode"], "503");
+    assert_eq!(evidence["trace"]["error"]["sampleMatches"], 5);
+    assert_eq!(evidence["trace"]["error"]["sampleSize"], 5);
+    assert_eq!(evidence["trace"]["sampleDurationMs"], 120);
+    let detail: String = failing.try_get("detailMarkdown")?;
+    assert!(detail.contains("- Failed: 30 (30%)"), "{detail}");
+    assert!(
+        detail.contains("- In each of the 5 most recent failures"),
+        "{detail}"
+    );
+
+    let missing = of("TraceMissingTracing")?;
+    assert_eq!(
+        missing.try_get::<String, _>("title")?,
+        "edge's requests have no spans inside them"
+    );
+    assert_eq!(missing.try_get::<String, _>("severity")?, "Low");
+    assert_eq!(
+        missing.try_get::<String, _>("fingerprint")?,
+        format!("trace-missing-tracing:{edge}:NoChildSpans:")
+    );
+    let evidence: Value = missing.try_get("evidence")?;
+    assert_eq!(evidence["trace"]["gap"], "NoChildSpans");
+    assert_eq!(evidence["trace"]["spanCount"], 520);
+    assert_eq!(
+        evidence["trace"]["topOperations"],
+        json!([
+            { "name": "GET /", "spanCount": 390 },
+            { "name": "POST /login", "spanCount": 130 }
+        ])
+    );
+
+    // The hour's look is claimed: a second scan in the hour reads no trace again.
+    let again = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(again.created, 0, "{again:?}");
+    assert_eq!(again.refreshed, 0, "{again:?}");
+    Ok(())
+}
+
+/// The Profiler's reads, as the Profiles lane asks them: a checkout service whose own
+/// `parseOrder` takes 30% of the hour, 5% the day before. It keeps the services it was asked
+/// about.
+#[derive(Debug, Default)]
+struct Profiler {
+    asked: parking_lot::Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl TelemetryReads for Profiler {
+    async fn trace_spans(
+        &self,
+        _props: &InteractionProps,
+        _project_id: Uuid,
+        _trace_id: &str,
+        _limit: u32,
+    ) -> Result<Vec<TraceSpan>, DbError> {
+        Ok(Vec::new())
+    }
+
+    async fn log_lines(
+        &self,
+        _props: &InteractionProps,
+        _project_id: Uuid,
+        _search: &LogSearch,
+    ) -> Result<Vec<LogLine>, DbError> {
+        Ok(Vec::new())
+    }
+
+    async fn profile_types(
+        &self,
+        _props: &InteractionProps,
+        _project_id: Uuid,
+        body: &Value,
+    ) -> Result<Value, DbError> {
+        for id in body["serviceIds"].as_array().into_iter().flatten() {
+            self.asked
+                .lock()
+                .push(id.as_str().unwrap_or_default().to_string());
+        }
+        Ok(json!({ "profileTypes": [
+            { "profileType": "cpu", "unit": "nanoseconds", "sampleCount": "4000", "profileCount": 40 }
+        ] }))
+    }
+
+    async fn function_list(
+        &self,
+        _props: &InteractionProps,
+        _project_id: Uuid,
+        body: &Value,
+    ) -> Result<Value, DbError> {
+        // The hour is read with 50 functions, the day before with 200.
+        Ok(if body["limit"] == json!(50) {
+            json!({ "functions": [
+                { "functionName": "parseOrder", "fileName": "src/orders.ts", "frameType": "", "ownValue": 30_000_000, "sampleCount": 300 },
+                { "functionName": "JSON.parse", "fileName": "node:internal/json", "frameType": "", "ownValue": 20_000_000, "sampleCount": 200 }
+            ], "windowTotal": 100_000_000, "windowSampleCount": 1000 })
+        } else {
+            json!({ "functions": [
+                { "functionName": "parseOrder", "fileName": "src/orders.ts", "frameType": "", "ownValue": 5_000_000, "sampleCount": 50 }
+            ], "windowTotal": 100_000_000, "windowSampleCount": 1000 })
+        })
+    }
+
+    async fn function_focus(
+        &self,
+        _props: &InteractionProps,
+        _project_id: Uuid,
+        body: &Value,
+    ) -> Result<Value, DbError> {
+        // The day before's window ends an hour before the hour's starts.
+        let recent = body["endTime"]
+            .as_str()
+            .and_then(|end| DateTime::parse_from_rfc3339(end).ok())
+            .is_some_and(|end| end.with_timezone(&Utc) > Utc::now() - Duration::hours(2));
+        // In the hour, two thirds of its time is the runtime's JSON.parse it calls: its own code's
+        // share counts it, 30%.
+        let (self_value, total, samples, runtime) = if recent {
+            (10_000_000, 30_000_000, 300, 20_000_000)
+        } else {
+            (5_000_000, 5_000_000, 50, 0)
+        };
+        let children = match runtime {
+            0 => json!([]),
+            runtime => json!([
+                { "functionName": "JSON.parse", "fileName": "node:internal/json", "selfValue": runtime, "totalValue": runtime, "children": [] }
+            ]),
+        };
+        Ok(json!({
+            "functionName": "parseOrder", "fileName": "src/orders.ts", "lineNumber": 42,
+            "selfValue": self_value, "totalValue": total, "sampleCount": samples,
+            "windowTotal": 100_000_000, "windowSampleCount": 1000, "truncated": false,
+            "callees": { "functionName": "parseOrder", "fileName": "src/orders.ts", "selfValue": self_value, "totalValue": total, "children": children },
+            "callers": { "children": [
+                { "functionName": "handleOrder", "fileName": "src/routes.ts", "selfValue": 0, "totalValue": total, "children": [] }
+            ] }
+        }))
+    }
+}
+
+fn profile_row(
+    project_id: Uuid,
+    entity_id: Uuid,
+    entity_type: &str,
+    start: DateTime<Utc>,
+    samples: i32,
+) -> Value {
+    let end = start + Duration::seconds(10);
+    let nanos = |at: DateTime<Utc>| at.timestamp_nanos_opt().unwrap_or(0);
+    json!({
+        "_id": Uuid::new_v4().to_string(),
+        "projectId": project_id.to_string(),
+        "primaryEntityId": entity_id.to_string(),
+        "primaryEntityType": entity_type,
+        "profileId": Uuid::new_v4().to_string(),
+        "startTime": ch_time(start),
+        "endTime": ch_time(end),
+        "startTimeUnixNano": nanos(start),
+        "endTimeUnixNano": nanos(end),
+        "durationNano": 10_000_000_000_i64,
+        "profileType": "cpu",
+        "unit": "nanoseconds",
+        "attributes": {},
+        "entityKeys": [],
+        "sampleCount": samples,
+        "retentionDate": "2099-01-01 00:00:00",
+        "createdAt": start.format("%Y-%m-%d %H:%M:%S").to_string(),
+    })
+}
+
+/// The Profiles lane reads which services were profiled in ClickHouse and the services and the
+/// company AI tools' connections in Postgres, and files slow code for the busiest service only
+/// (#14466 finding 6): never a host's profiles, never a company AI tool's private service.
+#[tokio::test]
+async fn the_profiles_lane_reads_the_profiled_services_and_files_slow_code() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = seed_lane_project(&pool, false, true).await?;
+    let checkout = seed_service(&pool, project_id, "checkout").await?;
+    let assistant = seed_service(&pool, project_id, "assistant").await?;
+    let quiet = seed_service(&pool, project_id, "quiet").await?;
+    let host = Uuid::new_v4();
+    // The company AI tool's conversations are read by admins only: its service is private.
+    sqlx::query(
+        r#"INSERT INTO "LlmObservabilityConnection" (version, "projectId", name, provider, secrets,
+               "serviceId", "conversationReaders")
+           VALUES (1, $1, 'Claude', 'claude-enterprise', '{}', $2, 'admins')"#,
+    )
+    .bind(project_id)
+    .bind(assistant)
+    .execute(&pool)
+    .await?;
+
+    let now = Utc::now();
+    let rows = vec![
+        profile_row(
+            project_id,
+            checkout,
+            "OpenTelemetry",
+            now - Duration::minutes(30),
+            400,
+        ),
+        profile_row(project_id, checkout, "", now - Duration::minutes(20), 400),
+        profile_row(
+            project_id,
+            assistant,
+            "OpenTelemetry",
+            now - Duration::minutes(25),
+            9000,
+        ),
+        profile_row(project_id, host, "Host", now - Duration::minutes(25), 9000),
+        // Under the hour's floor of samples.
+        profile_row(
+            project_id,
+            quiet,
+            "OpenTelemetry",
+            now - Duration::minutes(25),
+            300,
+        ),
+        // Before the hour.
+        profile_row(
+            project_id,
+            quiet,
+            "OpenTelemetry",
+            now - Duration::minutes(90),
+            9000,
+        ),
+    ];
+    clickhouse
+        .insert_json_each_row_bytes("ProfileItemV3", ndjson(&rows).as_bytes())
+        .await?;
+
+    let profiler = Arc::new(Profiler::default());
+    let scanner = InsightScanner::new(
+        pool.clone(),
+        Some(clickhouse.clone()),
+        products(&pool, ""),
+        None,
+    )
+    .with_telemetry_reads(Arc::clone(&profiler) as Arc<dyn TelemetryReads>)
+    .with_look_claims(Arc::new(ou_cache::LocalCacheBackend::new(1000)));
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(summary.created, 1, "{summary:?}");
+
+    // Only the busiest service of the project's own, profiled enough, was read closely.
+    let asked = profiler.asked.lock().clone();
+    assert!(!asked.is_empty());
+    assert!(
+        asked.iter().all(|id| *id == checkout.to_string()),
+        "{asked:?}"
+    );
+
+    let rows = insights(&pool, project_id).await?;
+    assert_eq!(rows.len(), 1);
+    let insight = &rows[0];
+    assert_eq!(
+        insight.try_get::<String, _>("insightType")?,
+        "ProfileHotspot"
+    );
+    assert_eq!(insight.try_get::<String, _>("status")?, "ActionRequired");
+    assert_eq!(
+        insight.try_get::<String, _>("title")?,
+        "parseOrder grew to 30% of the CPU time in checkout, from 5.0%"
+    );
+    assert_eq!(
+        insight.try_get::<String, _>("fingerprint")?,
+        format!("profile-hotspot:{checkout}:cpu:parseOrder:src/orders.ts")
+    );
+    assert_eq!(
+        insight.try_get::<Option<Uuid>, _>("telemetryServiceId")?,
+        Some(checkout)
+    );
+    let evidence: Value = insight.try_get("evidence")?;
+    assert_eq!(evidence["profile"]["reason"], "Grew");
+    assert_eq!(evidence["profile"]["serviceId"], checkout.to_string());
+
+    // The hour's look is claimed: a second scan in the hour reads no profile again.
+    let again = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(again.created + again.refreshed, 0, "{again:?}");
+    assert_eq!(profiler.asked.lock().len(), asked.len());
     Ok(())
 }

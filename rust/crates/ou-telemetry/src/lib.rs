@@ -18,6 +18,8 @@ pub mod decompress;
 pub mod discovery;
 pub mod entity_registry;
 pub mod exception;
+pub mod exception_merge;
+pub mod exception_split_heal;
 pub mod exception_store;
 pub mod host_readings;
 pub mod ingest_attribution;

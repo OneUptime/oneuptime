@@ -4,7 +4,7 @@
 
 use crate::cloud_budgets::costs::{add_days, add_months, start_of_month, CostBasis};
 use crate::cloud_savings::cloud::CloudError;
-use chrono::{Datelike, NaiveDate};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -284,6 +284,39 @@ impl ReadBudget {
 pub const BUDGET_SPENT_MESSAGE: &str =
     "The read reached its limit before the costs: they are read again shortly.";
 
+/// The most accounts of an organization - AWS accounts, Google Cloud projects, Azure
+/// subscriptions - one connection reads (`CLOUD_MAX_ORGANIZATION_ACCOUNTS`). An organization
+/// with more is read for its first ones, and its reads say so.
+pub const CLOUD_MAX_ORGANIZATION_ACCOUNTS: usize = 50;
+
+/// An organization's accounts in the order a read takes them (`orderLeastRecentlyRead`): the
+/// one read least recently first, and one never read before any other, so that a read that
+/// stops at its limit reaches the rest the next time rather than starting over at the first.
+/// Accounts read at the same time keep the order they were listed in.
+pub fn order_least_recently_read<T>(
+    accounts: Vec<T>,
+    read_at: impl Fn(&T) -> Option<DateTime<Utc>>,
+) -> Vec<T> {
+    let mut ordered: Vec<(Option<DateTime<Utc>>, usize, T)> = accounts
+        .into_iter()
+        .enumerate()
+        .map(|(index, account)| (read_at(&account), index, account))
+        .collect();
+    // Never read (`None`) sorts before any time.
+    ordered.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    ordered.into_iter().map(|(_, _, account)| account).collect()
+}
+
+/// The warning an organization with more accounts than one connection reads gets: how many
+/// it has, how many are read, and what to do (`getOrganizationLimitWarning`).
+pub fn organization_limit_warning(total: usize, noun: &str) -> Option<String> {
+    (total > CLOUD_MAX_ORGANIZATION_ACCOUNTS).then(|| {
+        format!(
+            "The organization has {total} {noun}: this connection reads the first {CLOUD_MAX_ORGANIZATION_ACCOUNTS}. Connect the others with a connection of their own."
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,5 +395,36 @@ mod tests {
             "no"
         );
         assert!(ReadError::BudgetSpent.to_string().contains("limit"));
+    }
+
+    #[test]
+    fn the_least_recently_read_go_first() {
+        let read_at: BTreeMap<&str, DateTime<Utc>> = [
+            ("b", "2026-12-15T00:00:00.000Z"),
+            ("c", "2026-12-14T00:00:00.000Z"),
+            ("e", "2026-12-14T00:00:00.000Z"),
+        ]
+        .into_iter()
+        .filter_map(|(id, at)| {
+            DateTime::parse_from_rfc3339(at)
+                .ok()
+                .map(|at| (id, at.with_timezone(&Utc)))
+        })
+        .collect();
+        // Never read first, as listed; then the oldest read; read at the same time, as listed.
+        assert_eq!(
+            order_least_recently_read(vec!["b", "e", "c", "a", "d"], |id| read_at.get(id).copied()),
+            vec!["a", "d", "e", "c", "b"]
+        );
+        assert!(order_least_recently_read(Vec::<&str>::new(), |_| None).is_empty());
+    }
+
+    #[test]
+    fn an_organization_past_the_limit_is_told_what_is_read() {
+        assert_eq!(organization_limit_warning(50, "accounts"), None);
+        assert_eq!(
+            organization_limit_warning(51, "projects").as_deref(),
+            Some("The organization has 51 projects: this connection reads the first 50. Connect the others with a connection of their own.")
+        );
     }
 }

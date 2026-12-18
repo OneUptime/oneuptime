@@ -70256,7 +70256,6 @@
   "So far this server looks only for new and rising exceptions and error log spikes, not yet for slowdowns, regressions, drift or other problems.": "حتى الآن يبحث هذا الخادم فقط عن الاستثناءات الجديدة والمتزايدة والارتفاعات المفاجئة في سجلات الأخطاء، ولا يبحث بعد عن التباطؤات أو التراجعات أو الانحرافات أو غيرها من المشكلات.",
   "This server does not check logs for repeated errors, unlogged failures or noisy lines yet.": "لا يفحص هذا الخادم السجلات بعد بحثًا عن الأخطاء المتكررة والإخفاقات غير المسجلة والأسطر المزعجة.",
   "This server does not look for metrics to improve or missing metrics yet.": "لا يبحث هذا الخادم بعد عن مقاييس يمكن تحسينها أو مقاييس ناقصة.",
-  "This server does not look through traces for slow and failing operations or missing tracing yet.": "لا يبحث هذا الخادم بعد في التتبعات عن العمليات البطيئة والفاشلة أو التتبع الناقص.",
   "Blocked Email Domains": "نطاقات البريد الإلكتروني المحظورة",
   "What each account used and what it cost, by day, model, project, key and person.": "ما استخدمه كل حساب وتكلفته، حسب اليوم والنموذج والمشروع والمفتاح والشخص."
 }
