@@ -20,13 +20,14 @@ use super::common::{
     SecurityDataHookDeps,
 };
 use super::network_address_block::parse as parse_address_block;
-use super::security_blocklist_jobs::queue_reconcile;
+use super::security_blocklist_jobs::{queue_reconcile, queue_reconciles, ReconcileOptions};
 use async_trait::async_trait;
 use ou_crypto::legacy_hash_bare;
 use ou_db_pg::{
-    relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, InteractionProps,
-    ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow, UpdateBy,
+    relation_id, CarryForward, CreateBy, DbError, DeleteBy, FindBy, HookContext, InteractionProps,
+    ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgRow, UpdateBy,
 };
+use ou_security::log_parsers::js::{js_prefix, js_trim};
 use rand::RngCore;
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
@@ -316,9 +317,45 @@ const FEED_SECRET_COLUMNS: [&str; 6] = [
 /// Maximum number of source addresses/ranges in a blocklist feed allowlist.
 pub const SECURITY_BLOCKLIST_FEED_MAX_ALLOWED_SOURCES: usize = 50;
 
-/// Default display name for a firewall type (`SECURITY_BLOCKLIST_FEED_FIREWALL_NAMES`).
-pub fn blocklist_feed_default_name(firewall: &str) -> &'static str {
-    match firewall {
+/// What reads a feed (`SecurityBlocklistFeedFirewall`), in the order its form offers them.
+pub const BLOCKLIST_FEED_FIREWALLS: [&str; 12] = [
+    "PaloAlto",
+    "FortiGate",
+    "CheckPoint",
+    "Cisco",
+    "OPNsense",
+    "PfSense",
+    "Nftables",
+    "Ipset",
+    "Nginx",
+    "HAProxy",
+    "WindowsFirewall",
+    "Other",
+];
+
+/// The addresses a feed serves (`SecurityBlocklistFeedFamily`).
+pub const BLOCKLIST_FEED_FAMILIES: [&str; 3] = ["Both", "IPv4", "IPv6"];
+
+/// What a feed whose name is cleared is told.
+pub const BLOCKLIST_FEED_NAME_REQUIRED: &str =
+    "Give the feed a name: the firewall or proxy that reads it, such as Palo Alto edge firewall.";
+
+/// What a feed asked to serve another family of addresses is told.
+pub const BLOCKLIST_FEED_FAMILY_REFUSED: &str = "A feed serves Both, IPv4 or IPv6 addresses.";
+
+/// The longest name a feed keeps.
+const BLOCKLIST_FEED_NAME_MAX_LENGTH: usize = 100;
+
+/// What only OneUptime reads of a feed (`SERVER_ONLY_COLUMNS`): left out of what any other
+/// caller selects.
+const FEED_SERVER_ONLY_COLUMNS: [&str; 4] =
+    ["secret", "previousSecret", "servedValues", "servedBodyMd5"];
+
+/// The name a feed made for `firewall` gets when nobody gives one
+/// (`getSecurityBlocklistFeedDefaultName`): "FortiGate feed", or "Blocklist feed" for a firewall
+/// of no maker's.
+pub fn blocklist_feed_default_name(firewall: &str) -> String {
+    let maker = match firewall {
         "PaloAlto" => "Palo Alto Networks",
         "FortiGate" => "FortiGate",
         "CheckPoint" => "Check Point",
@@ -330,8 +367,9 @@ pub fn blocklist_feed_default_name(firewall: &str) -> &'static str {
         "Nginx" => "nginx",
         "HAProxy" => "HAProxy",
         "WindowsFirewall" => "Windows Firewall",
-        _ => "Blocklist Feed",
-    }
+        _ => return "Blocklist feed".to_string(),
+    };
+    format!("{maker} feed")
 }
 
 /// Default IP family for a firewall type (`getSecurityBlocklistFeedDefaultFamily`).
@@ -341,6 +379,65 @@ pub fn blocklist_feed_default_family(firewall: &str) -> &'static str {
     } else {
         "Both"
     }
+}
+
+/// Whether a write leaves `value` unsaid as JavaScript reads it: absent, `null`, `false`, `0` or
+/// empty text.
+fn is_unsaid(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null | Value::Bool(false)) => true,
+        Some(Value::String(text)) => text.is_empty(),
+        Some(Value::Number(number)) => number.as_f64() == Some(0.0),
+        Some(_) => false,
+    }
+}
+
+/// `normalizeSettings`: what a person writes of a feed, the one way - a name trimmed and never
+/// empty, a firewall and what it serves from their lists, and an allowlist read the way
+/// addresses are kept, one a line.
+///
+/// # Errors
+///
+/// What cannot be read, in the words the feed form shows.
+pub fn normalize_blocklist_feed_settings(data: &mut PgRow) -> Result<(), DbError> {
+    if let Some(name) = data.get("name") {
+        let name = name.as_str().map(js_trim).unwrap_or_default();
+        if name.is_empty() {
+            return Err(DbError::BadData(BLOCKLIST_FEED_NAME_REQUIRED.to_string()));
+        }
+        let name = js_prefix(name, BLOCKLIST_FEED_NAME_MAX_LENGTH).to_string();
+        data.insert("name".to_string(), Value::String(name));
+    }
+    if data.get("firewall").is_some_and(|firewall| {
+        !firewall
+            .as_str()
+            .is_some_and(|firewall| BLOCKLIST_FEED_FIREWALLS.contains(&firewall))
+    }) {
+        return Err(DbError::BadData(format!(
+            "A feed's firewall is one of {}.",
+            BLOCKLIST_FEED_FIREWALLS.join(", ")
+        )));
+    }
+    if data.get("family").is_some_and(|family| {
+        !family
+            .as_str()
+            .is_some_and(|family| BLOCKLIST_FEED_FAMILIES.contains(&family))
+    }) {
+        return Err(DbError::BadData(BLOCKLIST_FEED_FAMILY_REFUSED.to_string()));
+    }
+    if let Some(allowlist) = data.get("allowedSourceAddresses") {
+        let entries = parse_blocklist_feed_allowlist(allowlist.as_str().unwrap_or_default())
+            .map_err(DbError::BadData)?;
+        data.insert(
+            "allowedSourceAddresses".to_string(),
+            if entries.is_empty() {
+                Value::Null
+            } else {
+                Value::String(entries.join("\n"))
+            },
+        );
+    }
+    Ok(())
 }
 
 /// Parses and validates a feed's `allowedSourceAddresses` text, splitting on
@@ -405,7 +502,21 @@ impl SecurityBlocklistFeedHooks {
     pub fn new(deps: SecurityDataHookDeps) -> Self {
         Self { deps }
     }
+
+    async fn queue_reconciles(&self, project_ids: &[String]) {
+        let project_ids: Vec<&str> = project_ids.iter().map(String::as_str).collect();
+        queue_reconciles(
+            self.deps.postgres.as_ref(),
+            self.deps.cache.as_deref(),
+            &project_ids,
+            ReconcileOptions::default(),
+        )
+        .await;
+    }
 }
+
+/// The projects whose feeds a delete removes, carried to its success.
+struct FeedProjects(Vec<String>);
 
 #[async_trait]
 impl ModelHooks for SecurityBlocklistFeedHooks {
@@ -422,55 +533,33 @@ impl ModelHooks for SecurityBlocklistFeedHooks {
             .entry("projectId".to_string())
             .or_insert_with(|| json!(project_id));
 
-        let firewall = truthy_text_of(&create_by.data, "firewall")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Other")
-            .to_string();
-        create_by
-            .data
-            .insert("firewall".to_string(), Value::String(firewall.clone()));
-
-        if truthy_text_of(&create_by.data, "name")
-            .map(str::trim)
-            .is_none_or(str::is_empty)
-        {
-            let default_name = blocklist_feed_default_name(&firewall);
+        // A feed's firewall is Other unless said, and it is named after its firewall unless
+        // someone names it.
+        if is_unsaid(create_by.data.get("firewall")) {
             create_by
                 .data
-                .insert("name".to_string(), json!(default_name));
-        } else if let Some(n) = text_of(&create_by.data, "name").map(|s| s.trim().to_string()) {
-            create_by.data.insert("name".to_string(), Value::String(n));
+                .insert("firewall".to_string(), json!("Other"));
         }
-
-        if truthy_text_of(&create_by.data, "family")
-            .map(str::trim)
+        let firewall = text_of(&create_by.data, "firewall")
+            .unwrap_or_default()
+            .to_string();
+        if text_of(&create_by.data, "name")
+            .map(js_trim)
             .is_none_or(str::is_empty)
         {
+            create_by.data.insert(
+                "name".to_string(),
+                Value::String(blocklist_feed_default_name(&firewall)),
+            );
+        }
+        // What its firewall's maker documents: IPv4 for Check Point, both for the rest.
+        if is_unsaid(create_by.data.get("family")) {
             create_by.data.insert(
                 "family".to_string(),
                 json!(blocklist_feed_default_family(&firewall)),
             );
         }
-
-        if let Some(raw_allow) = create_by
-            .data
-            .get("allowedSourceAddresses")
-            .and_then(Value::as_str)
-            .map(ToString::to_string)
-        {
-            let entries = parse_blocklist_feed_allowlist(&raw_allow).map_err(DbError::BadData)?;
-            if entries.is_empty() {
-                create_by
-                    .data
-                    .insert("allowedSourceAddresses".to_string(), Value::Null);
-            } else {
-                create_by.data.insert(
-                    "allowedSourceAddresses".to_string(),
-                    Value::String(entries.join("\n")),
-                );
-            }
-        }
+        normalize_blocklist_feed_settings(&mut create_by.data)?;
 
         // Strip any client-supplied secret columns (server always mints the secret).
         for col in FEED_SECRET_COLUMNS {
@@ -538,68 +627,95 @@ impl ModelHooks for SecurityBlocklistFeedHooks {
             ));
         }
 
-        if let Some(raw_allow) = update_by
-            .data
-            .get("allowedSourceAddresses")
-            .and_then(Value::as_str)
-            .map(ToString::to_string)
-        {
-            let entries = parse_blocklist_feed_allowlist(&raw_allow).map_err(DbError::BadData)?;
-            if entries.is_empty() {
-                update_by
-                    .data
-                    .insert("allowedSourceAddresses".to_string(), Value::Null);
-            } else {
-                update_by.data.insert(
-                    "allowedSourceAddresses".to_string(),
-                    Value::String(entries.join("\n")),
-                );
-            }
-        }
+        normalize_blocklist_feed_settings(&mut update_by.data)?;
 
         Ok(OnUpdate::new(update_by))
     }
 
+    /// A feed changed - what it serves, its secret - says so on its blocks' rows at once: the
+    /// projects of the feeds it changed are reconciled.
     async fn on_update_success(
         &self,
-        _ctx: HookContext<'_>,
-        on_update: &mut OnUpdate,
-        _updated_ids: &[Uuid],
+        ctx: HookContext<'_>,
+        _on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if let Some(project_id) = on_update.update_by.props.normalized_tenant_id() {
-            queue_reconcile(
-                self.deps.postgres.as_ref(),
-                self.deps.cache.as_deref(),
-                &project_id,
-            )
-            .await;
+        let mut project_ids: Vec<String> = Vec::new();
+        for id in updated_ids {
+            let feed = ctx
+                .service
+                .find_one_by_id(
+                    ctx.table,
+                    *id,
+                    Some(&select(&["_id", "projectId"])),
+                    &InteractionProps::root(),
+                )
+                .await?;
+            if let Some(project_id) = feed.as_ref().and_then(|feed| id_of(feed, "projectId")) {
+                if !project_ids.contains(&project_id) {
+                    project_ids.push(project_id);
+                }
+            }
         }
+        self.queue_reconciles(&project_ids).await;
         Ok(())
     }
 
+    /// The feeds the delete removes, with the delete held to exactly them: every project that
+    /// loses one has its blocks reconciled, and none that keeps its feeds does.
     async fn on_before_delete(
         &self,
-        _ctx: HookContext<'_>,
-        delete_by: DeleteBy,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
-        Ok(OnDelete::new(delete_by))
+        let feeds = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(
+                ctx.table,
+                &mut delete_by,
+                &select(&["_id", "projectId"]),
+            )
+            .await?;
+        let mut project_ids: Vec<String> = Vec::new();
+        for project_id in feeds.iter().filter_map(|feed| id_of(feed, "projectId")) {
+            if !project_ids.contains(&project_id) {
+                project_ids.push(project_id);
+            }
+        }
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(FeedProjects(project_ids)),
+        ))
     }
 
+    /// A deleted feed is no longer a destination: its blocks' rows say so at once.
     async fn on_delete_success(
         &self,
         _ctx: HookContext<'_>,
         on_delete: &mut OnDelete,
         _deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if let Some(project_id) = on_delete.delete_by.props.normalized_tenant_id() {
-            queue_reconcile(
-                self.deps.postgres.as_ref(),
-                self.deps.cache.as_deref(),
-                &project_id,
-            )
-            .await;
+        if let Some(FeedProjects(project_ids)) = on_delete.carry_forward.take::<FeedProjects>() {
+            self.queue_reconciles(&project_ids).await;
         }
         Ok(())
+    }
+
+    /// What only OneUptime reads is left out of what any other caller selects, rather than the
+    /// read refused: a client that selects every column the docs show is answered the rest.
+    async fn on_before_find(
+        &self,
+        _ctx: HookContext<'_>,
+        mut find_by: FindBy,
+    ) -> Result<OnFind, DbError> {
+        if !find_by.props.is_root {
+            if let Some(select) = find_by.select.as_mut() {
+                for column in FEED_SERVER_ONLY_COLUMNS {
+                    select.remove(column);
+                }
+            }
+        }
+        Ok(OnFind::new(find_by))
     }
 }
 
