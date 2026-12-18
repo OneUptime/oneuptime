@@ -829,6 +829,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
     fn number(text: &str, number: u64, prefix: &str) -> RunRecordReference {
         RunRecordReference::Number {
             text: text.to_string(),
@@ -910,7 +912,7 @@ mod tests {
     }
 
     #[test]
-    fn what_happened_is_read_as_the_trigger_reads_it() {
+    fn what_happened_is_read_as_the_trigger_reads_it() -> TestResult {
         assert_eq!(what_happened_for_run(None), Ok("created"));
         assert_eq!(what_happened_for_run(Some(&json!(null))), Ok("created"));
         assert_eq!(what_happened_for_run(Some(&json!("  "))), Ok("created"));
@@ -935,9 +937,9 @@ mod tests {
         );
         // Quoted as one line, cut at forty characters.
         let long = format!("de\nleted {}", "x".repeat(60));
-        let Err(refusal) = what_happened_for_run(Some(&json!(long))) else {
-            panic!("a long value is refused");
-        };
+        let refusal = what_happened_for_run(Some(&json!(long)))
+            .err()
+            .ok_or("a long value is refused")?;
         assert_eq!(
             refusal,
             format!(
@@ -945,6 +947,7 @@ mod tests {
                 "x".repeat(30)
             )
         );
+        Ok(())
     }
 
     #[test]
@@ -968,10 +971,8 @@ mod tests {
     }
 
     #[test]
-    fn incidents_are_numbered_and_named_by_their_columns() {
-        let Some(incident) = ou_db_pg::find_table("Incident") else {
-            panic!("the schema has incidents");
-        };
+    fn incidents_are_numbered_and_named_by_their_columns() -> TestResult {
+        let incident = ou_db_pg::find_table("Incident").ok_or("the schema has incidents")?;
         assert_eq!(
             run_record_columns(incident),
             RunRecordColumns {
@@ -982,9 +983,7 @@ mod tests {
                 name_column: Some("title"),
             }
         );
-        let Some(monitor) = ou_db_pg::find_table("Monitor") else {
-            panic!("the schema has monitors");
-        };
+        let monitor = ou_db_pg::find_table("Monitor").ok_or("the schema has monitors")?;
         assert_eq!(
             run_record_columns(monitor),
             RunRecordColumns {
@@ -1002,6 +1001,7 @@ mod tests {
         );
         assert_eq!(format_record_number(Some(&json!("8")), None), None);
         assert_eq!(format_record_number(None, None), None);
+        Ok(())
     }
 
     #[test]
@@ -1042,7 +1042,7 @@ mod tests {
     }
 
     #[test]
-    fn an_option_is_what_the_panel_reads() {
+    fn an_option_is_what_the_panel_reads() -> TestResult {
         let row = Map::from_iter([
             (
                 "_id".to_string(),
@@ -1056,9 +1056,7 @@ mod tests {
             ("incidentNumberWithPrefix".to_string(), json!("INC-8")),
             ("title".to_string(), json!("Database is down")),
         ]);
-        let Some(incident) = ou_db_pg::find_table("Incident") else {
-            panic!("the schema has incidents");
-        };
+        let incident = ou_db_pg::find_table("Incident").ok_or("the schema has incidents")?;
         let option = to_option(&row, run_record_columns(incident), RunRecordMatch::Number);
         assert_eq!(
             serde_json::to_value(option).ok(),
@@ -1083,6 +1081,7 @@ mod tests {
             .ok(),
             Some(json!({ "id": "0f8fad5b-d9cb-469f-a165-70867728950e", "matchedBy": "Recent" }))
         );
+        Ok(())
     }
 
     #[test]
