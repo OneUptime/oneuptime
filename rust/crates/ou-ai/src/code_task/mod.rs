@@ -239,6 +239,11 @@ impl CodeTaskApiState {
         &self.pool
     }
 
+    /// What reads the traces and logs a person may read.
+    pub(crate) fn telemetry(&self) -> Option<&Arc<dyn TelemetryReads>> {
+        self.telemetry.as_ref()
+    }
+
     pub(crate) fn gate(&self) -> gate::Gate<'_> {
         gate::Gate {
             db: &self.db,

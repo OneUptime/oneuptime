@@ -739,6 +739,7 @@ impl DomainJobExecutor for RefreshHandoffTime {
             public_base_url: &public_base_url,
             locks: &locks,
             channels: &PolicyChannels::from_executor_deps(&self.deps),
+            user_groups: self.deps.workspace_user_groups.as_ref(),
         };
         let count = run_refresh_handoff_time(&handoff, Utc::now(), &has_passed)
             .await
@@ -816,6 +817,7 @@ impl DomainJobExecutor for TellLayerChanges {
             public_base_url: &public_base_url,
             locks: &locks,
             channels: &PolicyChannels::from_executor_deps(&self.deps),
+            user_groups: self.deps.workspace_user_groups.as_ref(),
         };
         let count = run_tell_layer_changes(&handoff, Utc::now(), &has_passed)
             .await

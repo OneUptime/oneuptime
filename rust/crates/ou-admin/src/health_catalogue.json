@@ -1379,6 +1379,8 @@
     "customChannelPagesEveryone": "Custom channel {{name}} pages everyone, and its pages have failed since {{since}} ({{reason}}), so on-call pages may reach nobody.",
     "databaseMigratedBy": "The database was migrated by a newer version of OneUptime than this one: it has {{migrations}} this version does not know, and OneUptime {{version}} ran on it from {{time}}.",
     "globalRunnerSilentWithOthers": "{{runner}} has not heartbeated since {{time}}. Runbook steps that use global Runners run on the others until it is back.",
+    "messagingChannelCredentialsRefused": "{{channel}} refused this server's credentials when they were checked on {{checkedAt}}: {{error}}",
+    "messagingChannelFailingSince": "{{channel}} notifications have been failing since {{since}}: {{error}}",
     "notReceivingOngoing": "No OneUptime process has been able to take in and store data since {{from}}, for {{duration}}, so telemetry and heartbeats sent now are lost unless their senders send them again.",
     "notReceivingOngoingDatastoresFix": "Fix the datastores that do not answer first: {{datastores}}. OneUptime takes in data only while PostgreSQL, ClickHouse and Valkey answer.",
     "notReceivingSeveral": "OneUptime was not receiving data {{times}} between {{from}} and {{to}}, for {{duration}} in all: no process could take it in and store it, as during a restart or an upgrade.",

@@ -76,7 +76,7 @@ const DEFAULT_REFUSED_REASON: &str = "The provider refused the credentials.";
 const DEFAULT_UNCHECKED_REASON: &str = "The provider did not answer.";
 
 /// What to look at when a provider was not reached.
-const NETWORK_CHECK_HINT: &str =
+pub(crate) const NETWORK_CHECK_HINT: &str =
     "Run the Network check on Admin Health to see whether this server can reach it.";
 
 /// Meta's codes that refuse the token or the account itself: a token not valid or expired
@@ -374,16 +374,17 @@ impl Default for CredentialsCheckTargets {
 
 /// A provider that was not reached, or did not answer in time: the check could not tell, and
 /// says why (`ProviderNotReached`).
-struct ProviderNotReached(String);
+pub(crate) struct ProviderNotReached(pub(crate) String);
 
-/// One read-only request, answered: its status and body (`MailApiAnswer`).
-struct Answer {
-    status: u16,
-    body: String,
+/// One read-only request, answered: its status, headers and body (`MailApiAnswer`).
+pub(crate) struct CheckAnswer {
+    pub(crate) status: u16,
+    pub(crate) headers: reqwest::header::HeaderMap,
+    pub(crate) body: String,
 }
 
 /// Why a request got no answer: the innermost cause, as Node's `describeNetworkError` reads it.
-fn describe_network_error(err: &reqwest::Error) -> String {
+pub(crate) fn describe_network_error(err: &reqwest::Error) -> String {
     let mut reason = err.to_string();
     let mut source = std::error::Error::source(err);
     while let Some(cause) = source {
@@ -395,7 +396,7 @@ fn describe_network_error(err: &reqwest::Error) -> String {
 
 /// Runs one check, and keeps the credentials out of whatever it says (`run`): a provider not
 /// reached could not tell.
-async fn run(
+pub(crate) async fn run(
     secrets: &[&str],
     check: impl Future<Output = Result<CredentialsCheckOutcome, ProviderNotReached>>,
 ) -> CredentialsCheckOutcome {
@@ -413,7 +414,10 @@ async fn run(
 
 /// One read-only request (`read`): a request that got no answer - the network, the proxy,
 /// the time it may take - is a provider not reached.
-async fn read(provider: &str, request: RequestBuilder) -> Result<Answer, ProviderNotReached> {
+pub(crate) async fn read(
+    provider: &str,
+    request: RequestBuilder,
+) -> Result<CheckAnswer, ProviderNotReached> {
     let not_reached = |err: reqwest::Error| {
         ProviderNotReached(if err.is_timeout() {
             format!(
@@ -434,12 +438,17 @@ async fn read(provider: &str, request: RequestBuilder) -> Result<Answer, Provide
         .await
         .map_err(not_reached)?;
     let status = response.status().as_u16();
+    let headers = response.headers().clone();
     let body = response.text().await.map_err(not_reached)?;
-    Ok(Answer { status, body })
+    Ok(CheckAnswer {
+        status,
+        headers,
+        body,
+    })
 }
 
 /// A JSON object, from text or a value; empty for anything else (`readRecord`).
-fn read_record(value: Option<&Value>) -> Map<String, Value> {
+pub(crate) fn read_record(value: Option<&Value>) -> Map<String, Value> {
     let parsed = match value {
         Some(Value::String(text)) => serde_json::from_str(text).unwrap_or(Value::Null),
         Some(other) => other.clone(),
@@ -452,19 +461,19 @@ fn read_record(value: Option<&Value>) -> Map<String, Value> {
 }
 
 /// Text on one line; empty for anything else (`readWords`).
-fn read_words(value: Option<&Value>) -> String {
+pub(crate) fn read_words(value: Option<&Value>) -> String {
     value
         .and_then(Value::as_str)
         .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
         .unwrap_or_default()
 }
 
-fn is_success(status: u16) -> bool {
+pub(crate) fn is_success(status: u16) -> bool {
     (200..300).contains(&status)
 }
 
 /// `: words`, or `.` when there are none.
-fn said_or_stop(words: &str) -> String {
+pub(crate) fn said_or_stop(words: &str) -> String {
     if words.is_empty() {
         ".".to_owned()
     } else {
@@ -680,4 +689,62 @@ pub async fn check_whatsapp(
         )))
     })
     .await
+}
+
+/// The SMTP replies that refuse a sign-in: 535 and 534 (RFC 4954), 530.
+const SMTP_AUTH_REFUSAL_CODES: [u16; 3] = [530, 534, 535];
+
+/// A token URL's refusal, as the OAuth token request words it: Node's
+/// `OAuth provider: 401`, or this server's `token endpoint returned HTTP 401`.
+fn oauth_refusal_status(message: &str) -> Option<u16> {
+    ["OAuth provider: ", "returned HTTP "]
+        .into_iter()
+        .find_map(|mark| {
+            let at = message.find(mark)? + mark.len();
+            let digits: String = message[at..].chars().take(3).collect();
+            (digits.len() == 3 && digits.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| digits.parse().ok())
+                .flatten()
+        })
+}
+
+/// A token URL that refused the client - a 4xx other than throttling, or its words for a
+/// client it does not take - as the OAuth token request words it (`readOAuthRefusal`); none
+/// for anything else.
+pub(crate) fn read_oauth_refusal(message: &str) -> Option<CredentialsCheckOutcome> {
+    let refused_status = oauth_refusal_status(message)
+        .is_some_and(|status| (400..500).contains(&status) && status != 408 && status != 429);
+    let refused_words = ["invalid_client", "unauthorized_client", "invalid_grant"]
+        .iter()
+        .any(|words| message.contains(words));
+    (refused_status || refused_words).then(|| {
+        CredentialsCheckOutcome::refused(format!(
+            "The OAuth provider did not accept the credentials: {message}"
+        ))
+    })
+}
+
+/// What a failed EHLO and AUTH says (`readSmtpError`): the sign-in refused (535, 534, 530), or
+/// its OAuth token refused by the token URL; anything else - the server not reached, TLS -
+/// could not tell.
+pub(crate) fn read_smtp_failure(
+    response_code: Option<u16>,
+    message: &str,
+) -> CredentialsCheckOutcome {
+    let message = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    let message = if message.is_empty() {
+        "the mail server did not say why".to_owned()
+    } else {
+        message
+    };
+    if response_code.is_some_and(|code| SMTP_AUTH_REFUSAL_CODES.contains(&code)) {
+        return CredentialsCheckOutcome::refused(format!(
+            "The mail server did not accept the credentials: {message}"
+        ));
+    }
+    read_oauth_refusal(&message).unwrap_or_else(|| {
+        CredentialsCheckOutcome::unchecked(format!(
+            "The mail server could not be checked: {message} {NETWORK_CHECK_HINT}"
+        ))
+    })
 }

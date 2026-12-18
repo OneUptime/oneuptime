@@ -72,7 +72,9 @@ pub enum Subject {
 pub(super) const COLUMNS: &str = r#"s."_id", s."projectId", s."incidentId", s."alertId",
     s."aiRunId", s."autoRemediationRuleId", s."ruleNameSnapshot", s."suggestionType",
     s."commandPlan", s."mcpToolCallPlan", s."verificationWindowMinutes", s."resourceType",
-    s."resourceId", s."kubernetesClusterId", s."createdAt", s."updatedAt""#;
+    s."resourceId", s."kubernetesClusterId", s."createdAt", s."updatedAt", s."approvedAt",
+    s."runbookId", s."runbookNameSnapshot", s."runbookExecutionId", s."runbookTrackRecord",
+    s."verificationDeadlineAt", s."verificationNote", s."autoResolveOnRecovery""#;
 
 /// A fix, as the jobs read its row.
 #[derive(Debug, Clone, PartialEq)]
@@ -109,6 +111,22 @@ pub struct Suggestion {
     pub created_at: Option<DateTime<Utc>>,
     /// When it last changed.
     pub updated_at: Option<DateTime<Utc>>,
+    /// When a person approved it.
+    pub approved_at: Option<DateTime<Utc>>,
+    /// The runbook it is.
+    pub runbook_id: Option<Uuid>,
+    /// What that was called then.
+    pub runbook_name_snapshot: Option<String>,
+    /// The run of it.
+    pub runbook_execution_id: Option<Uuid>,
+    /// How that runbook went before, and the runbook that undoes it, as stored.
+    pub runbook_track_record: Option<Value>,
+    /// When its verification gives up on the service recovering.
+    pub verification_deadline_at: Option<DateTime<Utc>>,
+    /// What its verification found.
+    pub verification_note: Option<String>,
+    /// Whether its incident or alert is resolved once it helped.
+    pub auto_resolve_on_recovery: bool,
 }
 
 impl Suggestion {
@@ -136,6 +154,16 @@ impl Suggestion {
             kubernetes_cluster_id: row.try_get("kubernetesClusterId")?,
             created_at: row.try_get("createdAt")?,
             updated_at: row.try_get("updatedAt")?,
+            approved_at: row.try_get("approvedAt")?,
+            runbook_id: row.try_get("runbookId")?,
+            runbook_name_snapshot: row.try_get("runbookNameSnapshot")?,
+            runbook_execution_id: row.try_get("runbookExecutionId")?,
+            runbook_track_record: row.try_get("runbookTrackRecord")?,
+            verification_deadline_at: row.try_get("verificationDeadlineAt")?,
+            verification_note: row.try_get("verificationNote")?,
+            auto_resolve_on_recovery: row
+                .try_get::<Option<bool>, _>("autoResolveOnRecovery")?
+                .unwrap_or(false),
         })
     }
 
@@ -144,6 +172,19 @@ impl Suggestion {
         self.incident_id
             .map(Subject::Incident)
             .or_else(|| self.alert_id.map(Subject::Alert))
+    }
+
+    /// What its runbook is called.
+    pub fn runbook_name(&self) -> &str {
+        self.runbook_name_snapshot
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .unwrap_or("Runbook")
+    }
+
+    /// Whether its verification's window is over at `now`.
+    pub fn is_past_deadline(&self, now: DateTime<Utc>) -> bool {
+        self.verification_deadline_at.is_some_and(|at| at < now)
     }
 
     /// When a verification that starts at `now` gives up on the service recovering.
