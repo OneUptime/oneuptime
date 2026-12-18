@@ -30,6 +30,7 @@ use ou_notifications::custom_channel::{
     CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE, DEFAULT_MQTT_CLIENT_ID_PREFIX, DEFAULT_MQTT_QOS,
     DEFAULT_MQTT_TOPIC_TEMPLATE,
 };
+use ou_notifications::delivery_reports::with_provider_config;
 use ou_notifications::email::EmailFileAttachment;
 use ou_notifications::email_log::{clip_text, redact_subscription_credentials, EmailAbout};
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
@@ -1913,7 +1914,11 @@ impl ChannelDispatcher {
             .await
             .ok();
 
-        let twilio_cb = self.twilio_sms_status_callback_url(log_id, &callback_token);
+        // The address the provider reports how it ended on says whose account it went out on
+        // (`withProviderConfig`), for OneUptime Health > Delivery.
+        let twilio_cb = self
+            .twilio_sms_status_callback_url(log_id, &callback_token)
+            .map(|url| with_provider_config(&url, has_custom_provider));
 
         // Dispatch via project provider, or unified server telephony config (alt / gateway / GlobalConfig Twilio / env Twilio).
         let dispatch_res: Result<String, String> = if let Some((ref cfg, ref sms_from)) =
@@ -1928,7 +1933,8 @@ impl ChannelDispatcher {
                             &lid.to_string(),
                             &callback_token,
                             false,
-                        );
+                        )
+                        .map(|url| with_provider_config(&url, true));
                     }
                 }
                 self.alternative_dispatcher
@@ -2481,7 +2487,11 @@ impl ChannelDispatcher {
             .await
             .ok();
 
-        let twilio_cb = self.twilio_call_status_callback_url(call_log_id, &callback_token);
+        // The address the provider reports how it ended on says whose account it went out on
+        // (`withProviderConfig`), for OneUptime Health > Delivery.
+        let twilio_cb = self
+            .twilio_call_status_callback_url(call_log_id, &callback_token)
+            .map(|url| with_provider_config(&url, has_custom_provider));
         let twilio_amd = self.twilio_call_amd_callback_url(call_log_id, &callback_token, about);
 
         let dispatch_res: Result<String, String> = if let Some((ref cfg, _)) = project_cfg {
@@ -2495,7 +2505,8 @@ impl ChannelDispatcher {
                             &lid_str,
                             &callback_token,
                             true,
-                        );
+                        )
+                        .map(|url| with_provider_config(&url, true));
                     }
                     if alt_cfg.kind == TelephonyProviderKind::Plivo && alt_cfg.answer_url.is_none()
                     {

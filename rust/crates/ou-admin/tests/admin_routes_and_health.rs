@@ -4163,3 +4163,260 @@ async fn the_capacity_plan_reads_the_telemetry_counted_and_names_the_profile_tha
     assert_eq!(plan["changes"], json!([]), "{plan}");
     Ok(())
 }
+
+/// The Delivery page reads what every sender counted (#14868, the Node
+/// release's `getDeliveryAnswer`): each channel's last hour and last day,
+/// why messages failed with what each code means and its provider's page, how
+/// many projects a failure reached, every on-call page together and the policy
+/// runs that never started - in the keys `NotificationDeliveryAnswer` has. The
+/// support bundle keeps the same, and each of the last 24 hours. Keys of this
+/// test's own in the Valkey every test shares, taken out after.
+#[tokio::test]
+async fn the_delivery_page_reads_what_every_sender_counted() -> TestResult {
+    use ou_admin::delivery_ledger::{
+        DeliveryChannel, DeliveryConfig, DeliveryLedger, DeliveryOutcome, LedgerKey, LedgerRecord,
+        NOTIFICATION_DELIVERY_CHANNELS,
+    };
+
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let prefix = format!("ou-admin-test:{}:", Uuid::new_v4());
+    let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
+    let now = Utc::now();
+    let record =
+        |channel, config, is_on_call_page, outcome, reason: &str, project: Option<Uuid>| {
+            LedgerRecord {
+                key: LedgerKey {
+                    channel,
+                    config,
+                    is_on_call_page,
+                    outcome,
+                    reason: reason.to_string(),
+                },
+                project_id: project.map(|id| id.to_string()),
+                at: Some(now),
+            }
+        };
+    let project = Uuid::new_v4();
+    for written in [
+        record(
+            DeliveryChannel::Sms,
+            DeliveryConfig::Server,
+            true,
+            DeliveryOutcome::Sent,
+            "",
+            None,
+        ),
+        record(
+            DeliveryChannel::Sms,
+            DeliveryConfig::Server,
+            true,
+            DeliveryOutcome::Sent,
+            "",
+            None,
+        ),
+        record(
+            DeliveryChannel::Sms,
+            DeliveryConfig::Server,
+            true,
+            DeliveryOutcome::Sent,
+            "",
+            None,
+        ),
+        record(
+            DeliveryChannel::Sms,
+            DeliveryConfig::Server,
+            true,
+            DeliveryOutcome::Undelivered,
+            "twilio:30003",
+            Some(project),
+        ),
+        record(
+            DeliveryChannel::Email,
+            DeliveryConfig::Project,
+            false,
+            DeliveryOutcome::Failed,
+            "smtp:535",
+            Some(project),
+        ),
+        record(
+            DeliveryChannel::Email,
+            DeliveryConfig::Server,
+            false,
+            DeliveryOutcome::NotSent,
+            "",
+            None,
+        ),
+        record(
+            DeliveryChannel::OnCallPolicy,
+            DeliveryConfig::Server,
+            true,
+            DeliveryOutcome::NotStarted,
+            "",
+            Some(project),
+        ),
+    ] {
+        ledger.write(&written).await?;
+    }
+    let auth = Arc::new(InMemoryAuthResolver::new("delivery-jwt-secret"));
+    let master_jwt = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: Uuid::new_v4().to_string(),
+        session_id: Some("sess-delivery".to_string()),
+        is_master_admin: true,
+        exp: Some((Utc::now() + ChronoDuration::hours(1)).timestamp()),
+    })?;
+    let auth_hdr = format!("Bearer {master_jwt}");
+    let router = build_admin_router(
+        base_admin_state(pool.clone())
+            .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+            .with_cache(Arc::clone(&valkey) as Arc<dyn CacheBackend>)
+            .with_delivery_ledger_prefix(prefix.clone()),
+    );
+    let headers = [("authorization", auth_hdr.as_str())];
+    let (st, _, answer) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/delivery",
+        &headers,
+        None,
+    )
+    .await?;
+    let (bundle_status, _, bundle) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/support-bundle",
+        &headers,
+        None,
+    )
+    .await?;
+    // Every key this test wrote, taken out of the Valkey the tests share.
+    let hour_ms = now.timestamp_millis().div_euclid(3_600_000) * 3_600_000;
+    for hour in [hour_ms - 3_600_000, hour_ms] {
+        valkey.delete(&ledger.minutes_key(hour)).await?;
+        valkey.delete(&ledger.hours_key(hour)).await?;
+    }
+    for channel in NOTIFICATION_DELIVERY_CHANNELS {
+        for config in DeliveryConfig::ALL {
+            valkey
+                .delete(&ledger.failed_projects_key(channel, config))
+                .await?;
+        }
+    }
+
+    assert_eq!(st, StatusCode::OK, "{answer}");
+    assert_eq!(answer["isChecked"], true, "{answer}");
+    let channels = answer["channels"].as_array().ok_or("channels")?;
+    assert_eq!(channels.len(), 12);
+    let sms = &channels[1];
+    assert_eq!(sms["channel"], "sms");
+    assert_eq!(
+        sms["lastDay"]["counts"],
+        json!({"sent": 3, "failed": 0, "notSent": 0, "delivered": 0, "undelivered": 1, "answered": 0, "notAnswered": 0})
+    );
+    // Of the three handed to Twilio, one never arrived.
+    let success = sms["lastHour"]["successPercent"]
+        .as_f64()
+        .ok_or("successPercent")?;
+    assert!((success - 200.0 / 3.0).abs() < 1e-9, "{success}");
+    assert_eq!(
+        sms["projectsAffected"]["lastDay"],
+        json!({"server": 1, "project": 0})
+    );
+    let email = &channels[0];
+    assert_eq!(email["lastDay"]["counts"]["failed"], 1);
+    assert_eq!(email["lastDay"]["counts"]["notSent"], 1);
+    assert_eq!(
+        email["projectsAffected"]["lastDay"],
+        json!({"server": 0, "project": 1})
+    );
+    let reasons = answer["reasons"].as_array().ok_or("reasons")?;
+    assert_eq!(reasons.len(), 2, "{answer}");
+    let twilio = reasons
+        .iter()
+        .find(|reason| reason["reason"] == "twilio:30003")
+        .ok_or("twilio")?;
+    assert_eq!(twilio["channel"], "sms");
+    assert_eq!(twilio["config"], "server");
+    assert_eq!(twilio["label"], "Twilio 30003");
+    assert_eq!(twilio["meaning"], "The phone is off or out of reach.");
+    assert_eq!(
+        twilio["url"],
+        "https://www.twilio.com/docs/api/errors/30003"
+    );
+    assert_eq!(twilio["lastHour"], 1);
+    let smtp = reasons
+        .iter()
+        .find(|reason| reason["reason"] == "smtp:535")
+        .ok_or("smtp")?;
+    assert_eq!(smtp["config"], "project");
+    assert_eq!(smtp["url"], "/docs/emails/smtp#troubleshooting");
+    assert_eq!(answer["onCallPages"]["lastHour"]["counts"]["sent"], 3);
+    assert_eq!(
+        answer["onCallPages"]["lastHour"]["counts"]["undelivered"],
+        1
+    );
+    assert_eq!(
+        answer["policyRunsNotStarted"],
+        json!({"lastHour": 1, "lastDay": 1})
+    );
+    assert_eq!(
+        answer["emailReputation"],
+        json!({"sent": 0, "bounced": 0, "complained": 0})
+    );
+
+    assert_eq!(bundle_status, StatusCode::OK);
+    let delivery = &bundle["delivery"];
+    assert_eq!(delivery["isChecked"], true, "{delivery}");
+    assert_eq!(delivery["channels"], answer["channels"]);
+    let hours = delivery["hours"].as_array().ok_or("hours")?;
+    assert_eq!(hours.len(), 24);
+    let this_hour = hours.last().ok_or("this hour")?;
+    assert_eq!(
+        this_hour["counts"].as_array().map(Vec::len),
+        Some(5),
+        "{this_hour}"
+    );
+    Ok(())
+}
+
+/// Without Valkey, nothing is said of delivery: the page says the counts could
+/// not be read, never that nothing was sent (`getUncheckedAnswer`).
+#[tokio::test]
+async fn without_valkey_the_delivery_page_is_not_checked() -> TestResult {
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    let auth = Arc::new(InMemoryAuthResolver::new("delivery-unchecked-secret"));
+    let master_jwt = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: Uuid::new_v4().to_string(),
+        session_id: Some("sess-delivery-unchecked".to_string()),
+        is_master_admin: true,
+        exp: Some((Utc::now() + ChronoDuration::hours(1)).timestamp()),
+    })?;
+    let auth_hdr = format!("Bearer {master_jwt}");
+    let router = build_admin_router(
+        base_admin_state(pool.clone())
+            .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>),
+    );
+    let (st, _, answer) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/delivery",
+        &[("authorization", auth_hdr.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(answer["isChecked"], false);
+    assert_eq!(answer["channels"], json!([]));
+    assert_eq!(
+        answer["onCallPages"]["lastDay"]["successPercent"],
+        Value::Null
+    );
+    Ok(())
+}
