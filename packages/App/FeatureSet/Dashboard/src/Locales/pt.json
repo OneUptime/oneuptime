@@ -70257,7 +70257,6 @@
   "So far this server looks only for new and rising exceptions and error log spikes, not yet for slowdowns, regressions, drift or other problems.": "Por enquanto, este servidor procura apenas exceções novas ou em alta e picos de logs de erro, ainda não lentidões, regressões, desvios nem outros problemas.",
   "This server does not check logs for repeated errors, unlogged failures or noisy lines yet.": "Este servidor ainda não verifica os logs em busca de erros repetidos, falhas não registradas ou linhas ruidosas.",
   "This server does not look for metrics to improve or missing metrics yet.": "Este servidor ainda não procura métricas a melhorar nem métricas que faltam.",
-  "This server does not look through profiles for slow code yet.": "Este servidor ainda não procura código lento nos perfis.",
   "This server does not look through traces for slow and failing operations or missing tracing yet.": "Este servidor ainda não procura nos traços operações lentas ou com falha nem rastreamento ausente.",
   "Blocked Email Domains": "Domínios de e-mail bloqueados"
 }

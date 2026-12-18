@@ -70257,7 +70257,6 @@
   "So far this server looks only for new and rising exceptions and error log spikes, not yet for slowdowns, regressions, drift or other problems.": "目前此伺服器只尋找新出現和激增的例外以及錯誤日誌峰值，尚不尋找變慢、回歸、漂移或其他問題。",
   "This server does not check logs for repeated errors, unlogged failures or noisy lines yet.": "此伺服器尚不檢查日誌中反覆出現的錯誤、未記錄的失敗或雜訊日誌行。",
   "This server does not look for metrics to improve or missing metrics yet.": "此伺服器尚不尋找需要改進的指標或缺少的指標。",
-  "This server does not look through profiles for slow code yet.": "此伺服器尚不在效能剖析中尋找慢速程式碼。",
   "This server does not look through traces for slow and failing operations or missing tracing yet.": "此伺服器尚不在追蹤中尋找慢速操作、失敗的操作或缺少的追蹤檢測。",
   "Blocked Email Domains": "已封鎖的電子郵件網域"
 }

@@ -17,6 +17,8 @@
 pub mod error_logs;
 pub mod exception_text;
 pub mod exceptions;
+pub mod looks;
+pub mod profiles;
 pub mod scanner;
 pub mod stack_traces;
 pub mod store;
@@ -39,19 +41,22 @@ pub const EXCEPTION_SPIKE: &str = "ExceptionSpike";
 pub const ERROR_LOG_SPIKE: &str = "ErrorLogSpike";
 /// `AIInsightType.ExceptionMissingStackTrace`.
 pub const EXCEPTION_MISSING_STACK_TRACE: &str = "ExceptionMissingStackTrace";
+/// `AIInsightType.ProfileHotspot`.
+pub const PROFILE_HOTSPOT: &str = "ProfileHotspot";
 
 /// The insight types whose detectors run on this server.
-pub const PORTED_INSIGHT_TYPES: [&str; 4] = [
+pub const PORTED_INSIGHT_TYPES: [&str; 5] = [
     NEW_EXCEPTION,
     EXCEPTION_SPIKE,
     ERROR_LOG_SPIKE,
     EXCEPTION_MISSING_STACK_TRACE,
+    PROFILE_HOTSPOT,
 ];
 
 /// Node's detectors that do not run on this server, by the insight type each files: AI
 /// Insights' own (`Detectors/Index.ts` `getAllDetectors`) and the telemetry lanes'
 /// (`getTelemetryAiDetectors`).
-pub const NOT_PORTED_INSIGHT_TYPES: [&str; 22] = [
+pub const NOT_PORTED_INSIGHT_TYPES: [&str; 21] = [
     "TraceLatencyRegression",
     "DeployRegression",
     "LlmBadAnswerSpike",
@@ -63,7 +68,6 @@ pub const NOT_PORTED_INSIGHT_TYPES: [&str; 22] = [
     "MetricDrift",
     "DataDrift",
     "FeatureFlagRegression",
-    "ProfileHotspot",
     "TraceFailingOperation",
     "TraceSlowOperation",
     "TraceMissingTracing",
@@ -122,6 +126,9 @@ pub struct DetectorContext<'a> {
     pub project_id: Uuid,
     /// The scan's one clock: every window is measured from it.
     pub now: DateTime<Utc>,
+    /// The Profiler's reads, as OneUptime: the detectors that read profiles find nothing
+    /// without them.
+    pub telemetry: Option<&'a dyn crate::code_task::telemetry::TelemetryReads>,
 }
 
 /// A deterministic sensor over one project's telemetry (Node's `InsightDetector`).

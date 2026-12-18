@@ -19,9 +19,12 @@ use uuid::Uuid;
 
 use super::error_logs::ErrorLogSpikeDetector;
 use super::exceptions::{ExceptionSpikeDetector, NewExceptionDetector};
+use super::looks::{claim_look, LookSchedule};
+use super::profiles::ProfileHotspotDetector;
 use super::stack_traces::ExceptionMissingStackTraceDetector;
 use super::store::{reroute_stranded_insights, route_new_insight, upsert_candidates};
 use super::{DetectorContext, InsightCandidate, InsightDetector};
+use crate::code_task::telemetry::TelemetryReads;
 use crate::insight_triage::start_waiting_triages;
 use crate::investigation_start::InvestigationStarter;
 use crate::service::ProjectLlm;
@@ -38,6 +41,12 @@ pub const INSIGHT_SCAN_CURSOR_KEY: &str = "ai-insight-scan-cursor";
 
 /// How long the cursor is kept.
 pub const INSIGHT_SCAN_CURSOR_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The Profiles lane's look: once an hour (`TELEMETRY_AI_LANES.Profile.scanEveryMinutes`).
+pub const PROFILE_LANE_LOOK: LookSchedule = LookSchedule::every(60);
+
+/// The Exceptions lane's look: every 15 minutes, which is every scan.
+pub const EXCEPTION_LANE_LOOK: LookSchedule = LookSchedule::every(15);
 
 /// A project with the switches the scan reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,18 +79,35 @@ impl ScannedProject {
             || self.enable_metric_insights
     }
 
+    /// The looks of the lanes that are on and run less often than every scan, each once
+    /// (`claimDueLooks`): the Profiles lane's hourly one.
+    pub fn looks(&self) -> Vec<LookSchedule> {
+        let mut looks = Vec::new();
+        if self.enable_profile_insights && !PROFILE_LANE_LOOK.is_on_every_scan() {
+            looks.push(PROFILE_LANE_LOOK);
+        }
+        looks
+    }
+
     /// The detectors that run for the project, each kind once (Node's
-    /// `getDetectorsForProject`): AI Insights' while it is on, then the Exceptions lane's
-    /// while that is on - AI Insights' own two, and the services whose exceptions carry no
-    /// stack trace. No other lane's detectors run on this server.
-    pub fn detectors(&self) -> Vec<Box<dyn InsightDetector>> {
+    /// `getDetectorsForProject`): AI Insights' while it is on, then each lane's while that is
+    /// on and its look is due (`is_due`) - the Profiles lane's slow code, and the Exceptions
+    /// lane's AI Insights' own two and the services whose exceptions carry no stack trace. No
+    /// other lane's detectors run on this server.
+    pub fn detectors(
+        &self,
+        is_due: &dyn Fn(LookSchedule) -> bool,
+    ) -> Vec<Box<dyn InsightDetector>> {
         let mut detectors: Vec<Box<dyn InsightDetector>> = Vec::new();
         if self.enable_ai_insights {
             detectors.push(Box::new(NewExceptionDetector));
             detectors.push(Box::new(ExceptionSpikeDetector));
             detectors.push(Box::new(ErrorLogSpikeDetector));
         }
-        if self.enable_exception_insights {
+        if self.enable_profile_insights && is_due(PROFILE_LANE_LOOK) {
+            detectors.push(Box::new(ProfileHotspotDetector));
+        }
+        if self.enable_exception_insights && is_due(EXCEPTION_LANE_LOOK) {
             if !self.enable_ai_insights {
                 detectors.push(Box::new(NewExceptionDetector));
                 detectors.push(Box::new(ExceptionSpikeDetector));
@@ -153,6 +179,8 @@ pub struct InsightScanner {
     cache: Option<Arc<dyn CacheBackend>>,
     /// The projects' AI service: with it, the insights that wait for a triage get one.
     project_llm: Option<Arc<dyn ProjectLlm>>,
+    /// The Profiler's reads: with them, the Profiles lane finds slow code.
+    telemetry: Option<Arc<dyn TelemetryReads>>,
 }
 
 impl std::fmt::Debug for InsightScanner {
@@ -183,7 +211,15 @@ impl InsightScanner {
             server_products,
             cache,
             project_llm: None,
+            telemetry: None,
         }
+    }
+
+    /// Reads profiles with the Profiler's own reads, as OneUptime.
+    #[must_use]
+    pub fn with_telemetry_reads(mut self, telemetry: Arc<dyn TelemetryReads>) -> Self {
+        self.telemetry = Some(telemetry);
+        self
     }
 
     /// Triages what is found with the projects' AI service.
@@ -214,6 +250,8 @@ impl InsightScanner {
             };
         }
 
+        // What the lanes' looks go by without a cache: when the run began.
+        let run_started_at = Utc::now();
         let start_after = self.read_cursor().await;
         let round = Mutex::new(RoundState {
             last_started: None,
@@ -225,7 +263,8 @@ impl InsightScanner {
             None => vec![(None, None)],
         };
         for (after, before) in passes {
-            self.scan_pass(after, before, &round, out_of_time).await;
+            self.scan_pass(after, before, &round, out_of_time, run_started_at)
+                .await;
             if round.lock().stopped {
                 let cursor = round.lock().last_started.or(start_after);
                 self.save_cursor(cursor).await;
@@ -247,6 +286,7 @@ impl InsightScanner {
         before: Option<Uuid>,
         round: &Mutex<RoundState>,
         out_of_time: &(dyn Fn() -> bool + Send + Sync),
+        run_started_at: chrono::DateTime<Utc>,
     ) {
         let mut after = after;
         loop {
@@ -288,7 +328,7 @@ impl InsightScanner {
                             state.last_started = Some(project.id);
                         }
                     }
-                    let summary = self.scan_project(&project).await;
+                    let summary = self.scan_project_in_run(&project, run_started_at).await;
                     round.lock().summary.add(&summary);
                 })
                 .await;
@@ -345,7 +385,16 @@ impl InsightScanner {
     /// `Detected` are routed first, then every detector runs on its own - one failing does not
     /// blind the others - the new rows are routed, and what waits for a triage gets one.
     pub async fn scan_project(&self, project: &ScannedProject) -> ProjectScanSummary {
-        let mut summary = self.find_insights(project).await;
+        self.scan_project_in_run(project, Utc::now()).await
+    }
+
+    /// The same, in a run that began at `run_started_at`.
+    async fn scan_project_in_run(
+        &self,
+        project: &ScannedProject,
+        run_started_at: chrono::DateTime<Utc>,
+    ) -> ProjectScanSummary {
+        let mut summary = self.find_insights(project, run_started_at).await;
         if let Some(project_llm) = &self.project_llm {
             let starter = InvestigationStarter {
                 pool: &self.pool,
@@ -364,7 +413,11 @@ impl InsightScanner {
         summary
     }
 
-    async fn find_insights(&self, project: &ScannedProject) -> ProjectScanSummary {
+    async fn find_insights(
+        &self,
+        project: &ScannedProject,
+        run_started_at: chrono::DateTime<Utc>,
+    ) -> ProjectScanSummary {
         let mut summary = ProjectScanSummary::default();
         match reroute_stranded_insights(&self.pool, project.id).await {
             Ok(routed) => summary.routed += routed,
@@ -376,14 +429,24 @@ impl InsightScanner {
         }
 
         let now = Utc::now();
+        // A look that runs less often than every scan runs on the project's first scan of its
+        // period (`claimDueLooks`).
+        let mut due: Vec<LookSchedule> = Vec::new();
+        for look in project.looks() {
+            if claim_look(self.cache.as_deref(), project.id, look, now, run_started_at).await {
+                due.push(look);
+            }
+        }
+        let is_due = |look: LookSchedule| look.is_on_every_scan() || due.contains(&look);
         let ctx = DetectorContext {
             pool: &self.pool,
             clickhouse: self.clickhouse.as_ref(),
             project_id: project.id,
             now,
+            telemetry: self.telemetry.as_deref(),
         };
         let mut candidates: Vec<InsightCandidate> = Vec::new();
-        for detector in project.detectors() {
+        for detector in project.detectors(&is_due) {
             match detector.detect(&ctx).await {
                 Ok(found) => candidates.extend(found),
                 Err(error) => tracing::error!(
@@ -469,10 +532,24 @@ mod tests {
 
     fn kinds(project: &ScannedProject) -> Vec<&'static str> {
         project
-            .detectors()
+            .detectors(&|_| true)
             .iter()
             .map(|detector| detector.insight_type())
             .collect()
+    }
+
+    #[test]
+    fn the_profiles_lane_looks_for_slow_code_once_an_hour() {
+        let mut profiled = project(false, false, false);
+        profiled.enable_profile_insights = true;
+        assert!(profiled.is_scanned());
+        assert_eq!(profiled.looks(), vec![PROFILE_LANE_LOOK]);
+        assert_eq!(kinds(&profiled), ["ProfileHotspot"]);
+        // Not due on this scan: nothing runs.
+        assert!(profiled
+            .detectors(&|look: LookSchedule| look.is_on_every_scan())
+            .is_empty());
+        assert!(project(true, true, false).looks().is_empty());
     }
 
     #[test]
