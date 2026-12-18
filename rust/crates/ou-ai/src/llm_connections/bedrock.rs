@@ -656,19 +656,19 @@ mod tests {
             response_body: Some(body.to_string()),
         };
         assert_eq!(
-            classify(failure(r#"{"__type":"#InvalidSignatureException"}"#)).kind,
+            classify(failure(r##"{"__type":"#InvalidSignatureException"}"##)).kind,
             FailureKind::Authentication
         );
         assert_eq!(
-            classify(failure(r#"{"__type":"#AccessDeniedException"}"#)).kind,
+            classify(failure(r##"{"__type":"#AccessDeniedException"}"##)).kind,
             FailureKind::Permission
         );
         assert_eq!(
-            classify(failure(r#"{"__type":"#ThrottlingException"}"#)).kind,
+            classify(failure(r##"{"__type":"#ThrottlingException"}"##)).kind,
             FailureKind::RateLimited
         );
         assert_eq!(
-            classify(failure(r#"{"__type":"#InvalidParameterValue"}"#)).kind,
+            classify(failure(r##"{"__type":"#InvalidParameterValue"}"##)).kind,
             FailureKind::Other
         );
         assert_eq!(read_timestamp(&json!(1_797_465_600)), day_millis());
