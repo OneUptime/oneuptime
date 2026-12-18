@@ -354,6 +354,48 @@ pub fn build(facts: NetworkPageFacts, read_at: DateTime<Utc>) -> NetworkPageAnsw
     }
 }
 
+/// `HTTP_PROTOCOL://HOST`: the address people open (`AddressCheck.targetOf`),
+/// or `None` for a HOST that is no host name: empty, or holding a space, "/",
+/// "?", "#" or "@", or a port that is none.
+pub fn public_address_of(host: &str, is_https: bool) -> Option<String> {
+    let host = host.trim().to_lowercase();
+    if host
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '@'))
+    {
+        return None;
+    }
+    // The name without its port: an IPv6 address keeps its brackets.
+    let (bare, port) = match host.rsplit_once(':') {
+        Some((name, port))
+            if !port.is_empty()
+                && port.len() <= 5
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && (!name.contains(':') || name.ends_with(']')) =>
+        {
+            (name, Some(port))
+        }
+        _ => (host.as_str(), None),
+    };
+    let hostname = bare
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(bare)
+        .trim();
+    if hostname.is_empty() {
+        return None;
+    }
+    if let Some(port) = port {
+        if !(1..=65535).contains(&port.parse::<u32>().ok()?) {
+            return None;
+        }
+    }
+    Some(format!(
+        "{}://{host}",
+        if is_https { "https" } else { "http" }
+    ))
+}
+
 /// Every custom domain's certificates, counted (`countCustomDomainCertificates`):
 /// the free ones the renewals found something wrong with, each once, and why
 /// their last orders failed, most domains first; and the uploaded ones that
@@ -764,6 +806,26 @@ mod tests {
                 domains: 3
             }]
         );
+    }
+
+    #[test]
+    fn the_public_address_is_host_with_its_scheme() {
+        assert_eq!(
+            public_address_of(" OneUptime.example.com ", true).as_deref(),
+            Some("https://oneuptime.example.com")
+        );
+        assert_eq!(
+            public_address_of("oneuptime.example.com:8080", false).as_deref(),
+            Some("http://oneuptime.example.com:8080")
+        );
+        assert_eq!(
+            public_address_of("[2001:db8::1]:8443", true).as_deref(),
+            Some("https://[2001:db8::1]:8443")
+        );
+        assert_eq!(public_address_of("", true), None);
+        assert_eq!(public_address_of("example.com/path", true), None);
+        assert_eq!(public_address_of("user@example.com", true), None);
+        assert_eq!(public_address_of("example.com:0", true), None);
     }
 
     #[test]

@@ -4249,7 +4249,8 @@ async fn the_network_check_reaches_each_host_the_settings_use_and_the_page_reads
     let page = &checked["page"];
     assert_eq!(page["network"], checked["result"]);
     assert_eq!(page["address"], Value::Null);
-    assert_eq!(page["publicAddress"], "https://admin.example.test");
+    // HTTP_PROTOCOL is http unless set.
+    assert_eq!(page["publicAddress"], "http://admin.example.test");
     let outbound = page["findings"]["outbound"].as_array().ok_or("outbound")?;
     assert_eq!(outbound.len(), 1, "{page}");
     assert_eq!(

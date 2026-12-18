@@ -1459,13 +1459,9 @@ async fn read_network_page(
                 .collect()
         }),
     };
-    let public_address = crate::tls_certificates::target_of(&tls.host, tls.is_https).map(|_| {
-        format!(
-            "{}://{}",
-            if tls.is_https { "https" } else { "http" },
-            tls.host.trim().to_lowercase()
-        )
-    });
+    // HTTP_PROTOCOL://HOST, as the server is set up: the address people open
+    // (`AddressCheck.targetOf`), when HOST is one.
+    let public_address = crate::network_page::public_address_of(&state.ingress.host, tls.is_https);
     build(
         NetworkPageFacts {
             install_kind: Some(settings.install_kind),
