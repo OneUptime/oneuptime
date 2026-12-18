@@ -237,7 +237,7 @@ pub struct WasteFinding {
 /// `toTime` of a fact: `new Date(value).getTime()`; no time for no value, `null`, `""`, and
 /// whatever JavaScript reads as no date. A number is a time already; a list reads as the text it
 /// joins to, and an object as none.
-fn fact_time(value: Option<&Value>) -> Option<f64> {
+pub(crate) fn fact_time(value: Option<&Value>) -> Option<f64> {
     match value? {
         Value::Null => None,
         Value::String(text) if text.is_empty() => None,
