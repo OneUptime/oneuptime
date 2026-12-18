@@ -42,11 +42,12 @@ type Words = (&'static str, &'static str, &'static str, Identifier);
 const NODE_WORDS: &[(&str, &str, &str, &str, Identifier)] = &[
     ("CephCluster", "Ceph Cluster", "ceph", "Ceph cluster", None),
     // A cloud environment: the only kind a person adds, as its kind and a resource's provider
-    // id are the server's to set. A cloud resource is ingest's alone (below).
+    // id are the server's to set, linked under App Platforms by its kind's noun. A cloud
+    // resource is ingest's alone (below).
     (
         "CloudResource",
-        "Cloud Resource",
-        "cloud",
+        "Cloud Environment",
+        "app-platforms",
         "cloud environment",
         Some(("Resource identifier", "resourceIdentifier")),
     ),
