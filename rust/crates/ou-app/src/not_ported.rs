@@ -425,20 +425,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
 /// or read that this server does not do, wholly or in part, sorted by table.
 pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
     NotPortedHook {
-        table: "Alert",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14853,
-        missing: "Invited the people paged for the alert to its Slack, Microsoft Teams, Mattermost and Matrix channels whose rules add the people on call.",
-    },
-    NotPortedHook {
-        table: "AlertEpisode",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14853,
-        missing: "Invited the people paged for the episode to its Slack, Microsoft Teams, Mattermost and Matrix channels whose rules add the people on call.",
-    },
-    NotPortedHook {
         table: "AlertVideoCall",
         when: &[When::Create],
         gap: Gap::Partial,
@@ -486,27 +472,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 15134,
         missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
-    },
-    NotPortedHook {
-        table: "Incident",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14853,
-        missing: "Invited the people paged for the incident to its Slack, Microsoft Teams, Mattermost and Matrix channels whose rules add the people on call.",
-    },
-    NotPortedHook {
-        table: "IncidentAlert",
-        when: &[When::Create, When::Delete],
-        gap: Gap::Partial,
-        issue: 14853,
-        missing: "Said in Node's words, in the incident's feed and the alert's, which alert was linked to or unlinked from which incident, and posted the incident's entry in its Slack, Microsoft Teams, Mattermost and Matrix channels.",
-    },
-    NotPortedHook {
-        table: "IncidentEpisode",
-        when: &[When::Create, When::Update, When::Delete],
-        gap: Gap::Partial,
-        issue: 14853,
-        missing: "Invited the people paged for the episode to its Slack, Microsoft Teams, Mattermost and Matrix channels whose rules add the people on call.",
     },
     NotPortedHook {
         table: "IncidentVideoCall",
