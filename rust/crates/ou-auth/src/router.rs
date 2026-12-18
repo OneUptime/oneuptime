@@ -205,6 +205,9 @@ pub struct IdentityAppState {
     /// for a sign-in link or for SSO sign-in links. Off until set with
     /// [`IdentityAppState::with_captcha`] (`CAPTCHA_ENABLED`).
     pub captcha: CaptchaVerifier,
+    /// The installation's SAML signing key once read from the store: it never changes while a
+    /// process runs (Node's `InstanceSamlSigningKeyService`).
+    pub instance_saml_signing_key: Arc<tokio::sync::OnceCell<Option<crate::saml::SamlSigningKey>>>,
 }
 
 impl IdentityAppState {
@@ -233,7 +236,22 @@ impl IdentityAppState {
             seat_limit_checker: Arc::new(NoSeatLimit),
             wrong_codes: Arc::new(TwoFactorWrongCodes::default()),
             captcha: CaptchaVerifier::new(false, None),
+            instance_saml_signing_key: Arc::default(),
         })
+    }
+
+    /// The SAML signing key this server signs with: the configured one, else the installation's
+    /// own, read from the store or made there by whichever server asks first (Node's
+    /// `InstanceSamlSigningKeyService.getKeyPair`). `None` where no key can be kept.
+    pub async fn saml_signing_key(&self) -> Result<Option<crate::saml::SamlSigningKey>, AuthError> {
+        if let Some(key) = &self.config.saml_signing_key {
+            return Ok(Some(key.clone()));
+        }
+        let read = self
+            .instance_saml_signing_key
+            .get_or_try_init(|| self.store.instance_saml_signing_key())
+            .await?;
+        Ok(read.clone())
     }
 
     /// The same state, counting each account's wrong second-step codes in
@@ -5097,7 +5115,7 @@ async fn respond_to_mobile_sso_success(
 async fn handle_saml_signing_certificate(
     State(state): State<Arc<IdentityAppState>>,
 ) -> Result<Response, AuthError> {
-    let key = state.config.saml_signing_key.as_ref().ok_or_else(|| {
+    let key = state.saml_signing_key().await?.ok_or_else(|| {
         AuthError::NotFound("SAML signing certificate is not configured.".to_string())
     })?;
     Ok((
@@ -5273,8 +5291,13 @@ async fn start_saml_redirect(
         });
     }
 
-    let request_id = force_authn
-        .then(|| create_saml_sign_in_again_request_id(&state.config.token_signing_key, Utc::now()));
+    let request_id = force_authn.then(|| {
+        create_saml_sign_in_again_request_id(
+            &state.config.token_signing_key,
+            &provider.id,
+            Utc::now(),
+        )
+    });
     let url = create_saml_request_url(
         &provider.sign_on_url,
         &sp.reply_url,
@@ -5527,7 +5550,9 @@ async fn handle_project_saml_acs(
     let sign_in_again = verified
         .in_response_to
         .as_deref()
-        .and_then(|id| read_saml_sign_in_again_request_id(&state.config.token_signing_key, id))
+        .and_then(|id| {
+            read_saml_sign_in_again_request_id(&state.config.token_signing_key, &provider_id, id)
+        })
         .map(|requested_at| judge_sign_in_again(requested_at, verified.authn_instant, now));
     complete_project_sso_login(
         &state,
@@ -5684,7 +5709,9 @@ async fn handle_global_saml_acs(
     let sign_in_again = verified
         .in_response_to
         .as_deref()
-        .and_then(|id| read_saml_sign_in_again_request_id(&state.config.token_signing_key, id))
+        .and_then(|id| {
+            read_saml_sign_in_again_request_id(&state.config.token_signing_key, &provider_id, id)
+        })
         .map(|requested_at| judge_sign_in_again(requested_at, verified.authn_instant, now));
     complete_global_sso_login(
         &state,
@@ -6043,9 +6070,10 @@ async fn take_saml_sign_out(
             SAML_SIGN_OUT_NOT_SET_UP_MESSAGE,
         ));
     };
-    let sp_key = state.config.saml_signing_key.as_ref().ok_or_else(|| {
+    let sp_key = state.saml_signing_key().await?.ok_or_else(|| {
         AuthError::ServiceUnavailable("SAML signing key not configured.".to_string())
     })?;
+    let sp_key = &sp_key;
     // Project and global providers, the only ones signed out here, always
     // have a Single Logout URL.
     let slo_url = sp.single_logout_url.as_deref().unwrap_or_default();

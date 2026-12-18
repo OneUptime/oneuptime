@@ -372,6 +372,12 @@ pub async fn start_with_auth(
     ou_telemetry_jobs::register_executors(&mut executors, &deps);
     ou_domain_platform::register_executors(&mut executors, &deps);
     ou_domain_security::register_executors(&mut executors, &deps);
+    // OneUptime AI's work on Data Security's issues, asked through the project's AI.
+    ou_domain_platform::data_security::ai::executor::register_executors(
+        &mut executors,
+        &deps,
+        Arc::clone(&ai_service) as Arc<dyn ProjectLlm>,
+    );
     register_wave4_executors(
         &mut executors,
         pool.clone(),

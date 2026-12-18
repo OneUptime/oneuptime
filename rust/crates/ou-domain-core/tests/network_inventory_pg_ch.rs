@@ -757,7 +757,11 @@ async fn group_c_network_sites_usage_latency_hosts_imports_and_clickhouse_parity
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "cloud-machine failed: {machine_json}");
-    assert_eq!(machine_json["machine"]["_id"], aws_cr_id.to_string());
+    assert_eq!(
+        machine_json["machine"]["cloudResourceId"],
+        aws_cr_id.to_string()
+    );
+    assert_eq!(machine_json["machine"]["instanceId"], "i-0abc123456");
 
     let (st, of_cr_json) = send_json(
         &app,
@@ -769,7 +773,7 @@ async fn group_c_network_sites_usage_latency_hosts_imports_and_clickhouse_parity
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "of-cloud-resource failed: {of_cr_json}");
-    assert_eq!(of_cr_json["host"]["id"], aws_host_id.to_string());
+    assert_eq!(of_cr_json["host"]["hostId"], aws_host_id.to_string());
 
     // -----------------------------------------------------------------------
     // 4. #14156 — Live ClickHouse LogItemV3 HostLogSession lines (GET & POST)

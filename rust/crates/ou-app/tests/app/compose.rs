@@ -1543,6 +1543,20 @@ async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_r
     assert_eq!(first.status, 200, "{}", first.body);
     let second = post_json(router, "/api/identity/forgot-password", &reset, &own).await?;
     assert_eq!(second.status, 429, "{}", second.body);
+    // A body larger than the route takes is refused before any route sees it.
+    let too_large = send(
+        router,
+        request(
+            Method::POST,
+            "/api/identity/forgot-password",
+            &[
+                ("content-type", "application/json"),
+                ("content-length", "1000000000000"),
+            ],
+        )?,
+    )
+    .await?;
+    assert_eq!(too_large.status, 413, "{}", too_large.body);
 
     // `/metrics` exposes both runtime Prometheus metrics and telemetry WAL metrics (#14434).
     let metrics = get(router, "/metrics", &own).await?;
@@ -1550,6 +1564,32 @@ async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_r
     assert!(
         metrics.body.contains("oneuptime_telemetry_wal_"),
         "expected WAL metrics on /metrics: {}",
+        metrics.body
+    );
+
+    // Each request is counted once in the HTTP metrics of the Monitor OneUptime page, under
+    // the route the mounted routers matched, never as unmatched (#14608); the refused body
+    // under no route, as Node counted it ahead of its body limits.
+    let counted = |route: &str, code: &str, class: &str| {
+        ou_runtime::app_metrics::http::SERVER_REQUEST_COUNT.sum_of(&[
+            ("http.request.method", "POST"),
+            ("http.route", route),
+            ("http.response.status_code", code),
+            ("status_class", class),
+        ])
+    };
+    assert_eq!(counted("/api/identity/forgot-password", "200", "2xx"), 1.0);
+    assert_eq!(counted("/api/identity/forgot-password", "429", "4xx"), 1.0);
+    let unmatched = ou_runtime::app_metrics::http::UNMATCHED_ROUTE;
+    assert_eq!(counted(unmatched, "200", "2xx"), 0.0);
+    assert_eq!(counted(unmatched, "413", "4xx"), 1.0);
+    assert!(
+        metrics.body.contains(
+            "http_server_request_count_total{http_request_method=\"POST\",\
+             http_response_status_code=\"200\",http_route=\"/api/identity/forgot-password\",\
+             status_class=\"2xx\"} 1\n"
+        ),
+        "expected the HTTP metrics on /metrics: {}",
         metrics.body
     );
 

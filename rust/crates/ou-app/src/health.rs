@@ -16,6 +16,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_db_ch::ClickHouseClient;
+use ou_runtime::app_metrics::health::{record_dependency_check, Dependency};
 use ou_runtime::HealthCheckFn;
 use ou_wire::error::{build_error_response, ErrorField, ExceptionCode};
 use serde_json::{json, Value};
@@ -177,6 +178,7 @@ pub async fn check_clickhouse(client: &ClickHouseClient) -> Result<(), String> {
 
 async fn database_status(axum::extract::State(health): axum::extract::State<Health>) -> Response {
     answer(
+        Dependency::Database,
         check_postgres_with_tls(&health.postgres, &health.postgres_tls).await,
         "Database is not connected",
     )
@@ -186,6 +188,7 @@ async fn global_cache_status(
     axum::extract::State(health): axum::extract::State<Health>,
 ) -> Response {
     answer(
+        Dependency::GlobalCache,
         check_cache(health.cache.as_deref()).await,
         "Global cache is not connected",
     )
@@ -195,14 +198,17 @@ async fn analytics_database_status(
     axum::extract::State(health): axum::extract::State<Health>,
 ) -> Response {
     answer(
+        Dependency::AnalyticsDatabase,
         check_clickhouse(&health.clickhouse).await,
         "Analytics database is not connected",
     )
 }
 
 /// `{"status": "ok"}`, or Node's error answer naming the datastore (the
-/// detail goes to the log: the route is open to anyone).
-fn answer(result: Result<(), String>, refusal: &str) -> Response {
+/// detail goes to the log: the route is open to anyone), each counted in
+/// `status.dependency.check.count` by `dependency` and outcome.
+fn answer(dependency: Dependency, result: Result<(), String>, refusal: &str) -> Response {
+    record_dependency_check(dependency, result.is_ok());
     match result {
         Ok(()) => (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response(),
         Err(detail) => {

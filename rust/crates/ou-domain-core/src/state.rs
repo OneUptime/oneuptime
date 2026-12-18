@@ -1205,7 +1205,9 @@ pub struct NotificationDeletionImpact {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalConfigState {
-    /// Whether SMTP/email is configured.
+    /// Whether this server can send email (`ServerSendingStatus.canSendEmailPubliclyFrom`): set
+    /// up, and not refused without ever having sent. Whether it is set up at all is
+    /// `email_set_up_problem`.
     pub email_configured: bool,
     /// Whether Twilio SMS/call is configured.
     pub twilio_configured: bool,
@@ -1274,7 +1276,8 @@ pub struct GlobalConfigState {
     /// Whether to suggest server accounts when inviting (`suggestServerAccountsWhenInviting`).
     #[serde(default)]
     pub suggest_server_accounts_when_inviting: bool,
-    /// Email setup problem string when known not set up (`ServerChannelSetup.getEmailSetUpProblem`).
+    /// Why email is not set up, if it is not (`ServerChannelSetup.getEmailSetUpProblem`): the
+    /// email channel's status is "not set up" by this alone, as Node's was.
     #[serde(default)]
     pub email_set_up_problem: Option<String>,
     /// SMS setup problem string when known not set up.
@@ -3461,7 +3464,9 @@ pub trait NetworkInventoryStore: Send + Sync {
     ) -> Result<HashMap<String, String>, DomainError> {
         Ok(HashMap::new())
     }
-    /// Matches a host to its 1-to-1 `CloudResource` VM (`#14156`).
+    /// The cloud VM a host is (`CloudHostMachineJSON`, `#14156`): Postgres links them as Node's
+    /// `CloudHostLinks` does (`cloud_host_links`); a store without the cloud inventory knows only
+    /// the resource a host record names.
     async fn get_host_cloud_machine(
         &self,
         project_id: &str,
@@ -3472,9 +3477,9 @@ pub trait NetworkInventoryStore: Send + Sync {
         };
         Ok(host
             .cloud_resource_id
-            .map(|cid| json!({ "_id": cid, "cloudResourceId": cid })))
+            .map(|cid| json!({ "cloudResourceId": cid })))
     }
-    /// Matches a `CloudResource` VM to its 1-to-1 `Host` (`#14156`).
+    /// The host a cloud VM is (`CloudVmHostJSON`, `#14156`), as for `get_host_cloud_machine`.
     async fn get_host_of_cloud_resource(
         &self,
         project_id: &str,
@@ -3487,9 +3492,9 @@ pub trait NetworkInventoryStore: Send + Sync {
         });
         Ok(host.map(|h| {
             json!({
-                "id": h.id,
-                "hostname": h.hostname,
-                "cloudResourceId": h.cloud_resource_id,
+                "hostId": h.id,
+                "name": h.hostname,
+                "hostIdentifier": h.hostname,
             })
         }))
     }

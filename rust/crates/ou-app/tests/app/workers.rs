@@ -527,7 +527,7 @@ async fn the_server_s_workers_read_ai_connections() -> TestResult {
                     JobDeadline::none(),
                 ))
                 .await?;
-            Ok::<_, Box<dyn std::error::Error>>(())
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
         }
     };
     run("LlmObservability:PullDueConnections", json!({})).await?;

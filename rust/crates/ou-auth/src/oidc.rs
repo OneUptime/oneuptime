@@ -439,12 +439,16 @@ impl SsrfGuardedOidcHttpFetcher {
             false,
             &mut Vec::new(),
         );
+        let blocks_private = billing_enabled || block_private;
         Self {
             policy: SsrfPolicy {
                 allowed_protocols: vec!["https".to_string(), "http".to_string()],
-                allow_private_networks: !(billing_enabled || block_private),
+                allow_private_networks: !blocks_private,
                 allowlist: Vec::new(),
-                opaque_errors: false,
+                // Where private addresses are refused, a host that does not resolve, resolves to
+                // no address or to one refused is answered alike (Node's `EgressGuard`), so the
+                // answer says nothing of the names and addresses of the server's own network.
+                opaque_errors: blocks_private,
             },
             retry: RetryConfig::default(),
         }
@@ -482,18 +486,21 @@ impl OidcHttpFetcher for SsrfGuardedOidcHttpFetcher {
             .unwrap_or(host);
         let port = parsed.port_or_known_default().unwrap_or(443);
 
+        let opaque = self.policy.opaque_errors;
+        let unreachable =
+            || AuthError::BadData(format!("OIDC provider host {bare} could not be reached."));
         let resolved_ips: Vec<IpAddr> = if let Ok(ip) = bare.parse::<IpAddr>() {
             vec![ip]
         } else {
-            tokio::net::lookup_host((bare, port))
-                .await
-                .map_err(|e| {
-                    AuthError::ServiceUnavailable(format!(
+            match tokio::net::lookup_host((bare, port)).await {
+                Ok(found) => found.map(|sa| sa.ip()).collect(),
+                Err(_) if opaque => return Err(unreachable()),
+                Err(e) => {
+                    return Err(AuthError::ServiceUnavailable(format!(
                         "Failed to resolve OIDC host '{bare}': {e}"
-                    ))
-                })?
-                .map(|sa| sa.ip())
-                .collect()
+                    )))
+                }
+            }
         };
 
         let resp = send_pinned_request(
@@ -505,7 +512,11 @@ impl OidcHttpFetcher for SsrfGuardedOidcHttpFetcher {
             headers,
             body,
         )
-        .await?;
+        .await
+        .map_err(|error| match error {
+            ou_http_kit::client::HttpClientError::Ssrf(_) if opaque => unreachable(),
+            other => AuthError::from(other),
+        })?;
         Ok(OidcHttpResponse {
             status: resp.status.as_u16(),
             body: resp.body.to_vec(),
