@@ -829,22 +829,12 @@ pub fn build_all_tool_metadata() -> Vec<AiToolMetadata> {
             "steps": {"type": "array"}
         }), &["steps"]),
         setup_tool(&crate::setup_actions::website::SetUpWebsiteMonitoring),
-        write_tool("set_up_monitor", "Create an SSL, TCP, Ping, Metric, or Log monitor.", true, true, json!({
-            "kind": {"type": "string"},
-            "name": {"type": "string"},
-            "address": {"type": "string"},
-            "port": {"type": "integer"}
-        }), &["kind", "name"]),
+        setup_tool(&crate::setup_actions::monitor::SetUpMonitor),
         write_tool("set_up_service_monitor", "Create a recommended telemetry monitor for a discovered service.", true, true, json!({
             "service": {"type": "string"},
             "monitor": {"type": "string"}
         }), &["service"]),
-        write_tool("set_up_slo", "Create a Service Level Objective (SLO) with target percentage and rolling window.", true, true, json!({
-            "name": {"type": "string"},
-            "sliType": {"type": "string"},
-            "targetPercentage": {"type": "number"},
-            "windowDays": {"type": "integer"}
-        }), &["name", "targetPercentage"]),
+        setup_tool(&crate::setup_actions::slo::SetUpSlo),
         write_tool("publish_status_page", "Create a new status page and attach monitors to it.", true, true, json!({
             "name": {"type": "string"},
             "monitors": {"type": "array"}
@@ -1904,9 +1894,16 @@ impl PgClickHouseToolExecutor {
                 self.run_setup_action(&crate::setup_actions::website::SetUpWebsiteMonitoring, args)
                     .await
             }
-            "set_up_monitor" | "set_up_service_monitor" => self.tool_create_monitor(args).await,
+            "set_up_monitor" => {
+                self.run_setup_action(&crate::setup_actions::monitor::SetUpMonitor, args)
+                    .await
+            }
+            "set_up_service_monitor" => self.tool_create_monitor(args).await,
             "publish_status_page" => self.tool_publish_status_page(args).await,
-            "set_up_slo" => self.tool_create_slo(args).await,
+            "set_up_slo" => {
+                self.run_setup_action(&crate::setup_actions::slo::SetUpSlo, args)
+                    .await
+            }
             other if write_set.contains(other) => Ok(json_outcome(
                 json!({
                     "status": "approval_required",
@@ -3934,28 +3931,6 @@ impl PgClickHouseToolExecutor {
             .await?;
         Ok(json_outcome(
             json!({ "statusPageId": record_id(&created), "name": name }),
-            1,
-        ))
-    }
-
-    async fn tool_create_slo(&self, args: &Value) -> Result<ToolExecutionOutcome, String> {
-        let name = arg_str(args, "name").ok_or_else(|| "name is required.".to_string())?;
-        let target = args
-            .get("targetPercentage")
-            .and_then(Value::as_f64)
-            .unwrap_or(99.9);
-        let created = self
-            .create_record(
-                "ServiceLevelObjective",
-                Map::from_iter([
-                    ("name".to_string(), json!(name)),
-                    ("targetPercentage".to_string(), json!(target)),
-                ]),
-                "set_up_slo",
-            )
-            .await?;
-        Ok(json_outcome(
-            json!({ "sloId": record_id(&created), "name": name, "targetPercentage": target }),
             1,
         ))
     }

@@ -217,6 +217,18 @@ pub struct LiveSubscriberNotifier {
     sms_gateway_client: Option<CallAndSmsGatewayClient>,
 }
 
+/// Counts a subscriber's SMS - a confirmation, a welcome, a link to manage the subscription -
+/// for OneUptime Health > Delivery, as Node's `SmsService` counted every SMS: on the server's
+/// own settings, for the page's project; sent, or failed with its provider's code when it said
+/// one.
+fn count_subscriber_sms(project_id: &str, went_out: bool, failure_reason: Option<String>) {
+    let mut dispatch =
+        ou_delivery_ledger::DeliveryDispatch::start(ou_delivery_ledger::DeliveryChannel::Sms)
+            .for_project(Some(project_id));
+    dispatch.set_failure_reason(failure_reason);
+    dispatch.end_as_sent(went_out);
+}
+
 impl LiveSubscriberNotifier {
     /// Builds a notifier backed by an existing [`MailService`] (used by tests and callers
     /// that construct their own mail transport).
@@ -349,6 +361,13 @@ impl LiveSubscriberNotifier {
                 status_callback_url: None,
             });
             let outcome = gateway.send(CallAndSmsGatewayEvent::Sms, &payload).await;
+            count_subscriber_sms(
+                &message.project_id,
+                outcome.delivered,
+                outcome
+                    .status_code
+                    .and_then(ou_delivery_ledger::reason::of_http_status),
+            );
             if !outcome.delivered {
                 tracing::warn!(
                     subscriber_id = %message.subscriber_id,
@@ -359,14 +378,26 @@ impl LiveSubscriberNotifier {
             return;
         }
         if let Some(ref twilio) = self.twilio_client {
-            if let Err(err) = twilio.send_sms(&message.destination, &text, None).await {
+            let sent = twilio.send_sms(&message.destination, &text, None).await;
+            count_subscriber_sms(
+                &message.project_id,
+                sent.is_ok(),
+                sent.as_ref()
+                    .err()
+                    .and_then(ou_notifications::voice_sms::telephony_failure_reason),
+            );
+            if let Err(err) = sent {
                 tracing::warn!(
                     error = %err,
                     subscriber_id = %message.subscriber_id,
                     "Status page subscriber SMS delivery failed"
                 );
             }
+            return;
         }
+        // Nothing to send it with: failed, as Node's `SmsService` threw when the server had
+        // no Twilio account or gateway.
+        count_subscriber_sms(&message.project_id, false, None);
     }
 
     async fn send_webhook_message(&self, message: &SubscriberNotificationMessage) {
@@ -2267,7 +2298,11 @@ mod tests {
         SubscriberNotificationKind, SubscriberNotificationMessage, SubscriberNotifier,
     };
     use async_trait::async_trait;
+    use ou_cache::{CacheBackend, ValkeyCacheBackend};
     use ou_db_pg::{DbError, PgRow};
+    use ou_delivery_ledger::{
+        DeliveryChannel, DeliveryConfig, DeliveryLedger, LedgerRead, HOUR_MS,
+    };
     use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
     use ou_notifications::email_log::EmailLogRow;
     use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -2277,6 +2312,7 @@ mod tests {
     use ou_notifications::email_store::EmailStore;
     use ou_notifications::email_templates::EmailRenderSettings;
     use ou_notifications::notification_records::NotificationRecords;
+    use ou_notifications::voice_sms::TwilioClient;
     use parking_lot::Mutex;
     use serde_json::{json, Map};
     use std::sync::Arc;
@@ -2499,5 +2535,107 @@ mod tests {
             .body
             .contains("https://status.acme.test/unsubscribe/1"));
         assert!(sent[2].body.contains("https://status.acme.test/manage/2"));
+    }
+
+    /// A Twilio stand-in on `127.0.0.1` that answers every request with `status` and `body`.
+    async fn fake_twilio(
+        status: u16,
+        body: &'static str,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let status = axum::http::StatusCode::from_u16(status)?;
+        let answer = move || async move {
+            let json = [(axum::http::header::CONTENT_TYPE, "application/json")];
+            (status, json, body)
+        };
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, axum::Router::new().fallback(answer)).await;
+        });
+        Ok(base)
+    }
+
+    /// A subscriber's SMS is counted for OneUptime Health > Delivery as Node's `SmsService`
+    /// counted it (#14868): on the server's own settings, for the page's project; sent,
+    /// failed with Twilio's code, or failed with none to send it with. Keys of this test's
+    /// own in the Valkey every test shares, taken out after.
+    #[tokio::test]
+    async fn a_subscriber_s_sms_is_counted() -> Result<(), Box<dyn std::error::Error>> {
+        let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
+            return Ok(());
+        };
+        let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+        let prefix = format!("ou-domain-platform-test:{}:", uuid::Uuid::new_v4());
+        let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
+        ou_delivery_ledger::install(ledger.clone());
+        let project_id = uuid::Uuid::new_v4().to_string();
+        let taking = fake_twilio(201, r#"{"sid":"SM1","status":"queued"}"#).await?;
+        let refusing =
+            fake_twilio(400, r#"{"code":21610,"message":"Unsubscribed recipient"}"#).await?;
+        for base in [Some(taking), Some(refusing), None] {
+            let notifier = LiveSubscriberNotifier {
+                mail_service: None,
+                twilio_client: base
+                    .map(|base| TwilioClient::new("AC1", "token", "+15550001111", Some(base))),
+                sms_gateway_client: None,
+            };
+            notifier
+                .send_subscriber_message(SubscriberNotificationMessage {
+                    kind: SubscriberNotificationKind::Confirmation,
+                    project_id: project_id.clone(),
+                    status_page_id: "sp-1".to_string(),
+                    subscriber_id: "sub-1".to_string(),
+                    page_title: "Acme Cloud Status".to_string(),
+                    channel: "sms".to_string(),
+                    destination: "+14155550100".to_string(),
+                    action_url: "https://status.acme.test/confirm/1".to_string(),
+                    unsubscribe_url: "https://status.acme.test/unsubscribe/1".to_string(),
+                    language: None,
+                    status_page_url: "https://status.acme.test".to_string(),
+                    logo_url: None,
+                    is_public_status_page: true,
+                    smtp_config_id: None,
+                    footer_text: None,
+                })
+                .await;
+        }
+
+        // Counted without being waited for.
+        let mut read = LedgerRead::default();
+        for _ in 0..50 {
+            read = ledger.read(chrono::Utc::now()).await?;
+            if read.hours.iter().map(|count| count.count).sum::<u64>() >= 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let hour = chrono::Utc::now().timestamp_millis().div_euclid(HOUR_MS) * HOUR_MS;
+        for hour in [hour - HOUR_MS, hour] {
+            valkey.delete(&ledger.minutes_key(hour)).await?;
+            valkey.delete(&ledger.hours_key(hour)).await?;
+        }
+        for config in DeliveryConfig::ALL {
+            let key = ledger.failed_projects_key(DeliveryChannel::Sms, config);
+            valkey.delete(&key).await?;
+        }
+        let mut fields: Vec<(String, u64)> = read
+            .hours
+            .iter()
+            .map(|count| (count.key.to_field(), count.count))
+            .collect();
+        fields.sort();
+        assert_eq!(
+            fields,
+            vec![
+                ("sms|server|0|failed|".to_string(), 1),
+                ("sms|server|0|failed|twilio:21610".to_string(), 1),
+                ("sms|server|0|sent|".to_string(), 1),
+            ]
+        );
+        let failed = read.projects.iter().find(|projects| {
+            projects.channel == DeliveryChannel::Sms && projects.config == DeliveryConfig::Server
+        });
+        assert_eq!(failed.map(|projects| projects.last_day), Some(1));
+        Ok(())
     }
 }

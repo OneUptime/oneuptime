@@ -10,8 +10,10 @@
 use crate::valkey_gates::{is_retryable_clickhouse_insert_error, TelemetryInsertBackpressure};
 use ou_config::EnvSource;
 use ou_db_ch::{
-    ClickHouseClient, ClickHouseError, IngestBuffer, LocalDiskWal, WalConfig, WalRecord,
+    active_wal_inserts, collection_name, ClickHouseClient, ClickHouseError, IngestBuffer,
+    LocalDiskWal, WalConfig, WalRecord,
 };
+use ou_runtime::app_metrics::telemetry_ingest;
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::collections::hash_map::Entry;
@@ -419,6 +421,47 @@ impl WalBatchWriter {
                 .backpressure_rejections_total
                 .load(Ordering::Relaxed),
         }
+    }
+
+    /// Reads the gauges of the Monitor OneUptime page's telemetry ingestion table, as Node's
+    /// fan-in writer reported them (`registerFanInGauges`): the rows still in memory by table
+    /// (`oneuptime.telemetry.fanin.buffered_rows`); the bytes not yet in ClickHouse, in memory
+    /// and in the write-ahead log on disk (`pending_bytes`); and the batches being written to
+    /// ClickHouse now (`active_inserts`). A writer that is gone reads nothing.
+    pub fn observe_own_metrics(self: &Arc<Self>) {
+        let writer = Arc::downgrade(self);
+        telemetry_ingest::FANIN_BUFFERED_ROWS.observe(move || {
+            let Some(writer) = writer.upgrade() else {
+                return Vec::new();
+            };
+            let state = writer.state.lock();
+            let mut rows: Vec<(f64, Vec<(String, String)>)> = state
+                .tables
+                .iter()
+                .filter(|(_, batch)| batch.rows > 0)
+                .map(|(table, batch)| {
+                    (
+                        batch.rows as f64,
+                        vec![(
+                            "db.collection.name".to_string(),
+                            collection_name(table).to_string(),
+                        )],
+                    )
+                })
+                .collect();
+            rows.sort_by(|a, b| a.1.cmp(&b.1));
+            rows
+        });
+        let writer = Arc::downgrade(self);
+        telemetry_ingest::FANIN_PENDING_BYTES.observe(move || {
+            writer.upgrade().map_or_else(Vec::new, |writer| {
+                let stats = writer.stats();
+                let pending = (stats.in_memory_bytes as u64).saturating_add(stats.wal_disk_bytes);
+                vec![(pending as f64, Vec::new())]
+            })
+        });
+        telemetry_ingest::FANIN_ACTIVE_INSERTS
+            .observe(|| vec![(active_wal_inserts() as f64, Vec::new())]);
     }
 
     /// Renders Prometheus text exposition metrics for WAL buffer usage, capacity,
@@ -992,6 +1035,7 @@ impl WalBatchWriter {
         client: ClickHouseClient,
         mut shutdown: tokio::sync::watch::Receiver<bool>,
     ) -> tokio::task::JoinHandle<()> {
+        self.observe_own_metrics();
         let writer = Arc::clone(self);
         let notify = Arc::clone(&self.flush_notify);
         let interval_dur = self.config.flush_interval.max(Duration::from_millis(10));
