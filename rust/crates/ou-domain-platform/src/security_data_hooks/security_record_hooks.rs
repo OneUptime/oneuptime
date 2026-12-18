@@ -14,17 +14,15 @@
 //!   `cloudProvider`, `wafId`, `name`, `region`, and defaults `clientAddress`/`status`.
 //! - `SecurityHunt` (`SecurityHuntService.ts`):
 //!   computes `nextRunAt` from the hunt's schedule on create and update.
-//! - `SecurityPlaybookRun` (`SecurityPlaybookRunService.ts`):
-//!   populates `playbookName`, `trigger`, `steps`, initial `stepResults`, `status = 'Queued'`,
-//!   and enqueues `SecurityPlaybooks:RunPlaybook`.
+//!
+//! A `SecurityPlaybookRun`'s hooks are `ou-domain-security`'s, with the engine that runs it.
 
 use super::common::{
-    date_text, enqueue, id_of, now, object, person_of, select, table, text_of, truthy_text_of,
-    worker_job, SecurityDataHookDeps,
+    date_text, id_of, now, object, person_of, select, table, text_of, truthy_text_of,
+    SecurityDataHookDeps,
 };
 use super::network_address_block::parse as parse_address_block;
 use super::security_blocklist_jobs::queue_reconcile;
-use super::security_case::{build_initial_step_results, RUN_PLAYBOOK_JOB_NAME};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_crypto::legacy_hash_bare;
@@ -36,7 +34,6 @@ use rand::RngCore;
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 use std::collections::HashSet;
-use std::time::Duration as StdDuration;
 use uuid::Uuid;
 
 // ============================================================================
@@ -919,190 +916,5 @@ impl ModelHooks for SecurityHuntHooks {
             }
         }
         Ok(OnUpdate::new(update_by))
-    }
-}
-
-// ============================================================================
-// SecurityPlaybookRun Hooks (SecurityPlaybookRunService.ts, #14476 Finding 1)
-// ============================================================================
-
-#[derive(Debug)]
-struct PlaybookRunCreateCarry {
-    playbook_name: String,
-    trigger: String,
-    steps: Vec<Value>,
-    step_results: Vec<Value>,
-    triggered_by_user_id: Option<String>,
-}
-
-/// Model hooks for `SecurityPlaybookRun` (`#14476` Finding 1): populates
-/// `playbookName`, `trigger`, `steps`, `stepResults`, and `status = 'Queued'` from
-/// the linked `SecurityPlaybook` and enqueues `SecurityPlaybooks:RunPlaybook`.
-#[derive(Debug, Clone)]
-pub struct SecurityPlaybookRunHooks {
-    deps: SecurityDataHookDeps,
-}
-
-impl SecurityPlaybookRunHooks {
-    /// Builds `SecurityPlaybookRunHooks`.
-    pub fn new(deps: SecurityDataHookDeps) -> Self {
-        Self { deps }
-    }
-}
-
-#[async_trait]
-impl ModelHooks for SecurityPlaybookRunHooks {
-    async fn on_before_create(
-        &self,
-        ctx: HookContext<'_>,
-        mut create_by: CreateBy,
-    ) -> Result<OnCreate, DbError> {
-        let project_id = id_of(&create_by.data, "projectId")
-            .or_else(|| create_by.props.normalized_tenant_id())
-            .ok_or_else(|| DbError::BadData("A playbook run needs a project.".to_string()))?;
-        create_by
-            .data
-            .entry("projectId".to_string())
-            .or_insert_with(|| json!(project_id));
-
-        let playbook_id = relation_id::read_consistent(
-            &create_by.data,
-            &["securityPlaybookId", "securityPlaybook"],
-            "Security Playbook",
-        )?;
-
-        let mut playbook_name = truthy_text_of(&create_by.data, "playbookName")
-            .unwrap_or("Security Playbook")
-            .to_string();
-        let mut trigger = truthy_text_of(&create_by.data, "trigger")
-            .unwrap_or("Manual")
-            .to_string();
-        let mut steps = create_by
-            .data
-            .get("steps")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-
-        if let Some(ref pb_id) = playbook_id {
-            create_by
-                .data
-                .insert("securityPlaybookId".to_string(), json!(pb_id));
-            create_by.data.remove("securityPlaybook");
-
-            let pb_table = table("SecurityPlaybook")?;
-            let q = object([("_id", json!(pb_id)), ("projectId", json!(project_id))]);
-            let cols = select(&["_id", "name", "trigger", "steps"]);
-            if let Some(pb) = ctx
-                .service
-                .find_by(
-                    pb_table,
-                    q,
-                    Some(&cols),
-                    None,
-                    0,
-                    1,
-                    &InteractionProps::root(),
-                    false,
-                )
-                .await?
-                .rows
-                .into_iter()
-                .next()
-            {
-                if let Some(name) = truthy_text_of(&pb, "name") {
-                    playbook_name = name.to_string();
-                }
-                if let Some(tr) = truthy_text_of(&pb, "trigger") {
-                    if truthy_text_of(&create_by.data, "trigger").is_none() {
-                        trigger = tr.to_string();
-                    }
-                }
-                if steps.is_empty() {
-                    if let Some(pb_steps) = pb.get("steps").and_then(Value::as_array) {
-                        steps = pb_steps.clone();
-                    }
-                }
-            }
-        }
-
-        let step_results = create_by
-            .data
-            .get("stepResults")
-            .and_then(Value::as_array)
-            .cloned()
-            .filter(|a| !a.is_empty())
-            .unwrap_or_else(|| build_initial_step_results(&steps));
-
-        let triggered_by_user_id = id_of(&create_by.data, "triggeredByUserId")
-            .or_else(|| person_of(&create_by.props).map(ToString::to_string));
-
-        Ok(OnCreate::with_carry_forward(
-            create_by,
-            CarryForward::new(PlaybookRunCreateCarry {
-                playbook_name,
-                trigger,
-                steps,
-                step_results,
-                triggered_by_user_id,
-            }),
-        ))
-    }
-
-    async fn on_create_permitted(
-        &self,
-        _ctx: HookContext<'_>,
-        on_create: &mut OnCreate,
-    ) -> Result<(), DbError> {
-        let Some(carry) = on_create.carry_forward.take::<PlaybookRunCreateCarry>() else {
-            return Ok(());
-        };
-        let data = &mut on_create.create_by.data;
-        data.insert("playbookName".to_string(), json!(carry.playbook_name));
-        data.insert("trigger".to_string(), json!(carry.trigger));
-        data.insert("steps".to_string(), Value::Array(carry.steps));
-        data.insert("stepResults".to_string(), Value::Array(carry.step_results));
-        data.entry("status".to_string())
-            .or_insert_with(|| json!("Queued"));
-        data.entry("currentStepIndex".to_string())
-            .or_insert_with(|| json!(0));
-        data.entry("threatIntelMatched".to_string())
-            .or_insert_with(|| json!(false));
-        if let Some(uid) = carry.triggered_by_user_id {
-            data.insert("triggeredByUserId".to_string(), json!(uid));
-        }
-        Ok(())
-    }
-
-    async fn on_create_success(
-        &self,
-        _ctx: HookContext<'_>,
-        on_create: &mut OnCreate,
-        created: PgRow,
-    ) -> Result<PgRow, DbError> {
-        let Some(run_id) = id_of(&created, "_id") else {
-            return Ok(created);
-        };
-        let Some(project_id) =
-            id_of(&created, "projectId").or_else(|| id_of(&on_create.create_by.data, "projectId"))
-        else {
-            return Ok(created);
-        };
-        let status = truthy_text_of(&created, "status").unwrap_or("Queued");
-        if status == "Queued" {
-            let job = worker_job(
-                RUN_PLAYBOOK_JOB_NAME,
-                json!({ "projectId": project_id, "runId": run_id }),
-                StdDuration::ZERO,
-                Some(format!("security-playbook-run-{run_id}")),
-            );
-            enqueue(
-                self.deps.postgres.as_ref(),
-                &job,
-                "SecurityPlaybookRunHooks: could not enqueue SecurityPlaybooks:RunPlaybook:",
-            )
-            .await;
-        }
-        Ok(created)
     }
 }
