@@ -15,6 +15,12 @@
 //! minute. What was read last is served while the next read runs, and is
 //! kept when that read fails, tried again a few seconds later; only the
 //! first read is waited for, once for every batch that asks meanwhile.
+//!
+//! A project whose budgets or usage metrics setting were just saved on this
+//! server is forgotten ([`AttributionSettings::forget_project`]): its next
+//! batch waits for a read, and a read that started before the save stores
+//! nothing, so the change applies at once here and within a minute on every
+//! other server.
 
 use crate::auth::BudgetSignal;
 use crate::ttl_cache::{CacheClock, TtlCache};
@@ -23,6 +29,7 @@ use parking_lot::Mutex;
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -106,6 +113,9 @@ pub struct AttributionConfig {
 struct Remembered<T> {
     value: Arc<T>,
     read_again_at: Instant,
+    // Saved on this server since it was read: the next batch waits for a
+    // read, and the value is kept only should that read fail (`isForgotten`).
+    is_forgotten: bool,
 }
 
 // Not derived: the value is shared, so it need not be `Clone` itself.
@@ -114,6 +124,7 @@ impl<T> Clone for Remembered<T> {
         Self {
             value: Arc::clone(&self.value),
             read_again_at: self.read_again_at,
+            is_forgotten: self.is_forgotten,
         }
     }
 }
@@ -125,6 +136,9 @@ struct SharedRead<T> {
     remembered: Mutex<Option<Remembered<T>>>,
     // Held by the read in flight, so there is one.
     reading: tokio::sync::Mutex<()>,
+    // Moved on, under `remembered`'s lock, each time what was read is
+    // forgotten: a read that started before stores nothing.
+    generation: AtomicU64,
 }
 
 impl<T> Default for SharedRead<T> {
@@ -132,6 +146,7 @@ impl<T> Default for SharedRead<T> {
         Self {
             remembered: Mutex::new(None),
             reading: tokio::sync::Mutex::new(()),
+            generation: AtomicU64::new(0),
         }
     }
 }
@@ -141,8 +156,13 @@ impl<T: Default + Send + Sync + 'static> SharedRead<T> {
         self.remembered.lock().clone()
     }
 
+    /// What was last read and not forgotten since.
+    fn current(&self) -> Option<Remembered<T>> {
+        self.last().filter(|last| !last.is_forgotten)
+    }
+
     /// What was read last, read again behind the caller when it is due; the
-    /// first read is waited for.
+    /// first read, and the first after it was forgotten, is waited for.
     async fn get<F>(
         self: &Arc<Self>,
         clock: &Arc<dyn CacheClock>,
@@ -152,31 +172,36 @@ impl<T: Default + Send + Sync + 'static> SharedRead<T> {
     where
         F: Future<Output = Result<T, sqlx::Error>> + Send + 'static,
     {
-        if let Some(last) = self.last() {
+        if let Some(last) = self.current() {
             if clock.now() >= last.read_again_at {
                 let shared = Arc::clone(self);
                 let clock = Arc::clone(clock);
                 // One read at a time: whoever finds one running leaves it to it.
                 tokio::spawn(async move {
                     if let Ok(_reading) = shared.reading.try_lock() {
-                        shared.store(&clock, what, read().await);
+                        let generation = shared.generation.load(Ordering::SeqCst);
+                        shared.store(&clock, what, generation, read().await);
                     }
                 });
             }
             return last.value;
         }
         let _reading = self.reading.lock().await;
-        if let Some(read_meanwhile) = self.last() {
+        if let Some(read_meanwhile) = self.current() {
             return read_meanwhile.value;
         }
-        self.store(clock, what, read().await)
+        let generation = self.generation.load(Ordering::SeqCst);
+        self.store(clock, what, generation, read().await)
     }
 
-    /// Keeps what a read found, or what was read before it when it failed.
+    /// Keeps what a read found, or what was read before it when it failed;
+    /// a read that started before what was read was forgotten (`generation`
+    /// moved on) keeps nothing, and only answers the batch that waited for it.
     fn store(
         &self,
         clock: &Arc<dyn CacheClock>,
         what: &'static str,
+        generation: u64,
         read: Result<T, sqlx::Error>,
     ) -> Arc<T> {
         let (value, ttl) = match read {
@@ -193,15 +218,33 @@ impl<T: Default + Send + Sync + 'static> SharedRead<T> {
                 )
             }
         };
-        *self.remembered.lock() = Some(Remembered {
-            value: Arc::clone(&value),
-            read_again_at: clock.now() + ttl,
-        });
+        let mut remembered = self.remembered.lock();
+        if self.generation.load(Ordering::SeqCst) == generation {
+            *remembered = Some(Remembered {
+                value: Arc::clone(&value),
+                read_again_at: clock.now() + ttl,
+                is_forgotten: false,
+            });
+        }
         value
     }
 
+    /// What was read was saved anew on this server: the next batch waits for
+    /// a read, a read already running stores nothing, and what was read last
+    /// stays should that read fail (`forgetProject`).
     fn forget(&self) {
-        *self.remembered.lock() = None;
+        let mut remembered = self.remembered.lock();
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        if let Some(last) = remembered.as_mut() {
+            last.is_forgotten = true;
+        }
+    }
+
+    /// Drops what was read, and any read running.
+    fn clear(&self) {
+        let mut remembered = self.remembered.lock();
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        *remembered = None;
     }
 }
 
@@ -234,12 +277,29 @@ impl AttributionSettings {
         }
     }
 
-    /// Forgets everything read, so the next batch waits for a read: what was
-    /// saved on this server applies at once (`forgetProject`), and for tests.
+    /// Forgets everything read, so the next batch waits for a read
+    /// (`clearCaches`, for tests).
     pub fn forget(&self) {
+        self.usage_projects.clear();
+        self.budget_projects.clear();
+        self.projects.lock().clear();
+    }
+
+    /// Forgets what is remembered of `project_id`, whose team or label
+    /// budgets, its own budgets or its usage metrics setting were just saved
+    /// on this server (`forgetProject`): its next batch waits for a read, a
+    /// read already running stores nothing, and what was read last stays
+    /// should that read fail. Every other server reads it within a minute.
+    pub fn forget_project(&self, project_id: Uuid) {
+        let project = self
+            .projects
+            .lock()
+            .get(&project_id.to_string(), self.clock.now());
+        if let Some(project) = project {
+            project.forget();
+        }
         self.usage_projects.forget();
         self.budget_projects.forget();
-        self.projects.lock().clear();
     }
 
     /// The projects that publish their usage as metrics
@@ -507,6 +567,48 @@ mod tests {
 
         shared.forget();
         assert_eq!(*shared.get(&clock, "numbers", || async { Ok(9) }).await, 9);
+    }
+
+    #[tokio::test]
+    async fn what_is_saved_here_is_read_at_once_and_a_read_begun_before_keeps_nothing(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let clock: Arc<dyn CacheClock> = ManualClock::new();
+        let shared: Arc<SharedRead<usize>> = Arc::default();
+        assert_eq!(*shared.get(&clock, "numbers", || async { Ok(1) }).await, 1);
+
+        // Saved on this server: the next batch waits for a read, which is kept.
+        shared.forget();
+        assert_eq!(*shared.get(&clock, "numbers", || async { Ok(2) }).await, 2);
+        assert_eq!(*shared.get(&clock, "numbers", || async { Ok(3) }).await, 2);
+
+        // Saved again while a read runs: that read answers the batch waiting for
+        // it and keeps nothing, so the next batch reads again.
+        shared.forget();
+        let (started, has_started) = tokio::sync::oneshot::channel::<()>();
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let waiting = tokio::spawn({
+            let (shared, clock) = (Arc::clone(&shared), Arc::clone(&clock));
+            async move {
+                shared
+                    .get(&clock, "numbers", move || async move {
+                        let _ = started.send(());
+                        let _ = released.await;
+                        Ok(4)
+                    })
+                    .await
+            }
+        });
+        has_started.await?;
+        shared.forget();
+        let _ = release.send(());
+        assert_eq!(*waiting.await?, 4);
+        assert_eq!(*shared.get(&clock, "numbers", || async { Ok(5) }).await, 5);
+
+        // A read after a save that fails keeps what was read last.
+        shared.forget();
+        let fails = || async { Err(sqlx::Error::PoolClosed) };
+        assert_eq!(*shared.get(&clock, "numbers", fails).await, 5);
+        Ok(())
     }
 
     #[test]

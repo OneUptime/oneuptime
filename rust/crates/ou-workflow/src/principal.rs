@@ -16,8 +16,43 @@ use ou_db_pg::{
     InteractionProps, PlanType, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission, UserType,
 };
+use serde_json::{Map, Value};
 
 use crate::types::WorkflowRunAs;
+
+/// The columns of a code repository that decide what the project's Runners run: its commands and
+/// the Runner it picks (`CODE_REPOSITORY_COMMAND_COLUMNS`, `CODE_REPOSITORY_RUNNER_COLUMNS`).
+const CODE_REPOSITORY_RUNNER_WORK_COLUMNS: [&str; 6] = [
+    "setupCommand",
+    "buildCommand",
+    "testCommand",
+    "runnerId",
+    "runner",
+    "isGlobalRunnerPicked",
+];
+
+/// Whether a create sets a code repository's command or picks its Runner (`setsCommand`,
+/// `picksRunner`): a value that is not empty.
+fn creates_runner_work(data: &Map<String, Value>) -> bool {
+    let set = |value: Option<&Value>| match value {
+        None | Some(Value::Null) => false,
+        Some(Value::String(text)) => !text.trim().is_empty(),
+        Some(Value::Object(record)) if record.contains_key("_id") || record.contains_key("id") => {
+            ou_db_pg::relation_id::read(&Value::Object(record.clone()))
+                .is_some_and(|id| !id.trim().is_empty())
+        }
+        Some(_) => true,
+    };
+    [
+        "setupCommand",
+        "buildCommand",
+        "testCommand",
+        "runnerId",
+        "runner",
+    ]
+    .iter()
+    .any(|column| set(data.get(*column)))
+}
 
 /// The tables of who is in which team with which permissions (`TEAM_ACCESS_TABLES`).
 pub const TEAM_ACCESS_TABLES: [&str; 6] = [
@@ -231,6 +266,35 @@ impl RunPrincipal {
         }
         None
     }
+}
+
+/// Why a step of a run with the default permissions may not write `data` to `table`, if it may not
+/// (`CodeRepositoryService.assertWorkflowDoesNotWriteWhatRunnersRun`): such a workflow acts as a
+/// Project Admin, and a Project Member may build one, so it would let its builder set a code
+/// repository's command, or pick its Runner, which they may not as a person. A create is held
+/// when it sets one; a change when it writes any of the columns, a clear included.
+pub fn runner_work_refusal(
+    table: &str,
+    write: StepWrite,
+    grant: &RunAsGrant,
+    data: &Map<String, Value>,
+) -> Option<String> {
+    if table != "CodeRepository" || grant.is_raised() {
+        return None;
+    }
+    let (writes, verb) = match write {
+        StepWrite::Create => (creates_runner_work(data), "create"),
+        StepWrite::Update => (
+            CODE_REPOSITORY_RUNNER_WORK_COLUMNS
+                .iter()
+                .any(|column| data.contains_key(*column)),
+            "change",
+        ),
+        StepWrite::Delete => (false, "delete"),
+    };
+    writes.then(|| format!(
+        "Workflows that run with the default permissions don't change what the project's Runners run, so this step can't {verb} a code repository's setup, build or test commands or its Runner. To let this workflow do it, choose what it runs as in its Settings: Project Owner, or a custom role that has Edit Runbook or Runbook Admin as well as the repository's own permissions."
+    ))
 }
 
 /// What a refusal calls a setting (`WorkflowRunAsChoice`'s title).
