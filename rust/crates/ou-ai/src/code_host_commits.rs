@@ -103,6 +103,32 @@ fn host_error(error: CodeHostHttpError) -> CommitReadError {
     }
 }
 
+/// A repository's history with everything its host answers of it (Node's
+/// `CodeHostCommitReader`): how a range compares and how many commits it holds, each file's
+/// lines added and removed where the host counts them, and when a pull request was merged -
+/// what `get_change_details` lists.
+#[async_trait]
+pub trait CodeHostCommitReader: Send + Sync {
+    /// `compare`: the commits from `base` to `head` and the files they changed.
+    async fn compare_range(
+        &self,
+        base: &str,
+        head: &str,
+    ) -> Result<CodeHostCommitRange, CommitReadError>;
+
+    /// `getCommit`: one commit, and the files it changed.
+    async fn commit_and_files(
+        &self,
+        sha: &str,
+    ) -> Result<(CodeHostCommitSummary, Vec<CodeHostCommitFile>), CommitReadError>;
+
+    /// `listPullRequestsForCommit`: the pull (or merge) requests a commit came from.
+    async fn pull_requests_for_commit(
+        &self,
+        sha: &str,
+    ) -> Result<Vec<CodeHostPullRequestSummary>, CommitReadError>;
+}
+
 /// A GitHub repository's history, through the App's installation (`CodeHostCommits.gitHub`).
 #[derive(Debug)]
 pub struct GitHubCommitReader {
@@ -189,6 +215,34 @@ impl CommitReader for GitHubCommitReader {
     }
 }
 
+#[async_trait]
+impl CodeHostCommitReader for GitHubCommitReader {
+    async fn compare_range(
+        &self,
+        base: &str,
+        head: &str,
+    ) -> Result<CodeHostCommitRange, CommitReadError> {
+        self.history.compare(base, head).await.map_err(github_error)
+    }
+
+    async fn commit_and_files(
+        &self,
+        sha: &str,
+    ) -> Result<(CodeHostCommitSummary, Vec<CodeHostCommitFile>), CommitReadError> {
+        self.history.commit(sha).await.map_err(github_error)
+    }
+
+    async fn pull_requests_for_commit(
+        &self,
+        sha: &str,
+    ) -> Result<Vec<CodeHostPullRequestSummary>, CommitReadError> {
+        self.history
+            .pull_requests_of_commit(sha)
+            .await
+            .map_err(github_error)
+    }
+}
+
 /// A GitLab project's, or a Forgejo or Gitea repository's, history through its connection
 /// (`CodeHostCommits.gitLab`, `.forgejo`): one read at a time, each answer settled on the
 /// connection.
@@ -270,6 +324,34 @@ impl CommitReader for ConnectionCommitReader {
             summary_of(commit),
             files.into_iter().map(changed_file_of).collect(),
         ))
+    }
+}
+
+#[async_trait]
+impl CodeHostCommitReader for ConnectionCommitReader {
+    async fn compare_range(
+        &self,
+        base: &str,
+        head: &str,
+    ) -> Result<CodeHostCommitRange, CommitReadError> {
+        let mut api = self.api.lock().await;
+        api.compare_commits(base, head).await.map_err(host_error)
+    }
+
+    async fn commit_and_files(
+        &self,
+        sha: &str,
+    ) -> Result<(CodeHostCommitSummary, Vec<CodeHostCommitFile>), CommitReadError> {
+        let mut api = self.api.lock().await;
+        api.commit(sha).await.map_err(host_error)
+    }
+
+    async fn pull_requests_for_commit(
+        &self,
+        sha: &str,
+    ) -> Result<Vec<CodeHostPullRequestSummary>, CommitReadError> {
+        let mut api = self.api.lock().await;
+        api.pull_requests_of_commit(sha).await.map_err(host_error)
     }
 }
 
@@ -362,6 +444,25 @@ impl CodeHostCommits {
             repository_name: text_at(row, "repositoryName"),
             github_app_installation_id: text_at(row, "gitHubAppInstallationId"),
         }))
+    }
+
+    /// The history of the GitHub repository `organization_name/repository_name`, through
+    /// `installation_id` (`CodeHostCommits.gitHub`) - none on a server without the GitHub App.
+    /// The caller has proved the installation is the project's.
+    pub fn github_reader(
+        &self,
+        installation_id: &str,
+        organization_name: &str,
+        repository_name: &str,
+    ) -> Option<GitHubCommitReader> {
+        self.github_app.as_ref().map(|app| {
+            GitHubCommitReader::new(
+                Arc::clone(app),
+                installation_id,
+                organization_name,
+                repository_name,
+            )
+        })
     }
 
     /// The history of a GitLab, Forgejo or Gitea repository of the project, through its

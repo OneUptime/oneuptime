@@ -7,6 +7,7 @@
 //! goes through several cases.
 
 mod baseline;
+mod change_details;
 mod changes;
 mod gates;
 mod harness;

@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_ai::code_host_commits::CodeHostCommits;
 use ou_ai::code_task::CodeTaskApiState;
 use ou_analytics_api::AnalyticsApiState;
 use ou_base_api::{AuthResolver, ResolvedApiKey, SsoEvidence, MASTER_API_KEY_AUDIT_NAME};
@@ -123,6 +124,7 @@ pub struct PgMcpBackend {
     docs_reader: Option<Arc<dyn McpDocsReader>>,
     code_tasks: Option<Arc<CodeTaskApiState>>,
     ai_outcomes: Option<Arc<dyn McpAiOutcomes>>,
+    code_commits: Option<Arc<CodeHostCommits>>,
 }
 
 impl fmt::Debug for PgMcpBackend {
@@ -136,6 +138,7 @@ impl fmt::Debug for PgMcpBackend {
             .field("has_docs_reader", &self.docs_reader.is_some())
             .field("has_code_tasks", &self.code_tasks.is_some())
             .field("has_ai_outcomes", &self.ai_outcomes.is_some())
+            .field("reads_code_commits", &self.code_commits.is_some())
             .finish()
     }
 }
@@ -153,6 +156,7 @@ impl PgMcpBackend {
             docs_reader: None,
             code_tasks: None,
             ai_outcomes: None,
+            code_commits: None,
         }
     }
 
@@ -173,6 +177,7 @@ impl PgMcpBackend {
             docs_reader: None,
             code_tasks: None,
             ai_outcomes: None,
+            code_commits: None,
         }
     }
 
@@ -223,6 +228,15 @@ impl PgMcpBackend {
         self
     }
 
+    /// What repositories' histories are opened with: what `get_change_details` reads a change's
+    /// commits through, from GitHub through the App and from any other host through its
+    /// connection.
+    #[must_use]
+    pub fn with_code_commits(mut self, code_commits: Arc<CodeHostCommits>) -> Self {
+        self.code_commits = Some(code_commits);
+        self
+    }
+
     /// OneUptime AI's read-only tools, run as the caller on this backend's service and routes.
     fn toolbox(&self) -> Toolbox<'_> {
         Toolbox {
@@ -232,6 +246,7 @@ impl PgMcpBackend {
             analytics: self.analytics.as_deref(),
             products: self.server_products.as_ref(),
             dashboard_base_url: self.dashboard_base_url.as_deref(),
+            code_commits: self.code_commits.as_deref(),
         }
     }
 
