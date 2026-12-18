@@ -506,7 +506,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEvents:RunSecurityEventConnection",
         14511,
-        "What a preview, import or poll stores is neither stamped with threat intel nor screened by the real-time rules.",
+        "What an import or a poll stores is not stamped with threat intel.",
     ),
     partial(
         "SecurityEvents:ScanLogsForSecurityEvents",
