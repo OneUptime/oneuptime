@@ -30,7 +30,6 @@ DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS	18.7.0	A job waits for a PostgreSQL con
 DATABASE_READ_REPLICA_PASSWORD		Nothing in this release of OneUptime reads it.
 DATABASE_READ_REPLICA_PORT		Nothing in this release of OneUptime reads it.
 DATABASE_READ_REPLICA_USERNAME		Nothing in this release of OneUptime reads it.
-DATABASE_SERVER_MIN_CALLS	18.7.0	OneUptime does not find database servers from the database calls in the spans it receives yet, so there is no number of calls to wait for (#14440).
 DISABLE_TELEMETRY_FOR_TEST_SERVER	18.7.0	The test server sends no telemetry of its own, so there is nothing to turn off.	true	false
 ENABLE_PROFILING_FOR_TEST_SERVER	18.7.0	The test server has no profiler, so there is nothing to turn on.	false
 ERROR_STACK_TRACE_LIMIT	18.7.0	OneUptime's server is written in Rust, and the scripts it runs report errors without a stack trace, so there is no stack trace depth to set.
@@ -70,14 +69,15 @@ PUBSUB_BATCH_MAX_PENDING_MIB	18.7.0	OneUptime writes each Pub/Sub push to its te
 RECORDING_RULE_CONCURRENCY	18.7.0	OneUptime computes recording rules one at a time, and does not compute several at once yet (#14693).
 RECORD_CREATED_FOLLOW_UP_IN_QUEUE	18.7.0	OneUptime always queues a new record's follow-up steps in PostgreSQL, so there is nothing to switch.	true
 REDIS_IP_FAMILY	18.7.0	OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.
-REDIS_QUEUE_DB		Nothing in this release of OneUptime reads it.
-REDIS_QUEUE_PASSWORD		Nothing in this release of OneUptime reads it.
-REDIS_QUEUE_PORT		Nothing in this release of OneUptime reads it.
-REDIS_QUEUE_SENTINELS		Nothing in this release of OneUptime reads it.
-REDIS_QUEUE_SENTINEL_NAME		Nothing in this release of OneUptime reads it.
-REDIS_QUEUE_SENTINEL_PASSWORD		Nothing in this release of OneUptime reads it.
-REDIS_QUEUE_SENTINEL_USERNAME		Nothing in this release of OneUptime reads it.
-REDIS_QUEUE_USERNAME		Nothing in this release of OneUptime reads it.
+REDIS_QUEUE_DB	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+REDIS_QUEUE_HOST	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+REDIS_QUEUE_PASSWORD	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+REDIS_QUEUE_PORT	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+REDIS_QUEUE_SENTINELS	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+REDIS_QUEUE_SENTINEL_NAME	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+REDIS_QUEUE_SENTINEL_PASSWORD	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+REDIS_QUEUE_SENTINEL_USERNAME	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+REDIS_QUEUE_USERNAME	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
 SESSION_REPLAY_INLINE_STAGING_MAX_BYTES	18.7.0	OneUptime stores each session replay chunk while it answers the request, so no replay body is staged.	65536
 SESSION_REPLAY_WORKER_CONCURRENCY	18.7.0	OneUptime stores each session replay chunk while it answers the request, and its replay worker only drains the chunks a Node.js release left queued, so there is no replay worker to size.	20
 SLO_EVALUATION_CONCURRENCY	18.7.0	OneUptime evaluates SLOs one at a time, and does not evaluate several at once yet (#14693).
@@ -112,12 +112,17 @@ TELEMETRY_WRITER_NDJSON		Nothing in this release of OneUptime reads it.
 TELEMETRY_WRITER_REQUEST_TIMEOUT_MS		Nothing in this release of OneUptime reads it.	90000
 TELEMETRY_WRITER_URL		Nothing in this release of OneUptime reads it.
 VALKEY_IP_FAMILY	18.7.0	OneUptime connects to each address Valkey's host name resolves to, IPv4 and IPv6, in turn, so there is no address family to choose.
-VALKEY_QUEUE_DB		Nothing in this release of OneUptime reads it.
-VALKEY_QUEUE_PORT		Nothing in this release of OneUptime reads it.
-VALKEY_QUEUE_SENTINELS		Nothing in this release of OneUptime reads it.
-VALKEY_QUEUE_SENTINEL_NAME		Nothing in this release of OneUptime reads it.
-VALKEY_QUEUE_SENTINEL_USERNAME		Nothing in this release of OneUptime reads it.
-VALKEY_QUEUE_USERNAME		Nothing in this release of OneUptime reads it.
+VALKEY_QUEUE_DB	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+VALKEY_QUEUE_HOST	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.	8Gi
+VALKEY_QUEUE_PASSWORD	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+VALKEY_QUEUE_PASSWORD_FILE	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+VALKEY_QUEUE_PORT	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+VALKEY_QUEUE_SENTINELS	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.	false	[]
+VALKEY_QUEUE_SENTINEL_NAME	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+VALKEY_QUEUE_SENTINEL_PASSWORD	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+VALKEY_QUEUE_SENTINEL_PASSWORD_FILE	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+VALKEY_QUEUE_SENTINEL_USERNAME	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
+VALKEY_QUEUE_USERNAME	18.7.0	OneUptime keeps its queues in PostgreSQL, so it connects to no Valkey for them.
 WATCHED_TABLES_INCLUDED_PER_PROJECT	18.7.0	OneUptime does not price or limit watched tables yet (#14516).	100
 WATCHED_TABLE_PRICE_IN_USD	18.7.0	OneUptime does not price or limit watched tables yet (#14516).	1
 WATCHED_TABLE_VOLUME_PRICE_IN_USD	18.7.0	OneUptime does not price or limit watched tables yet (#14516).	0.25

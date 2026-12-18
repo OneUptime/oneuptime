@@ -16,8 +16,10 @@ hex.workspace = true
 hmac.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
+ou-databases.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
+ou-markdown.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
 ou-telemetry.workspace = true
