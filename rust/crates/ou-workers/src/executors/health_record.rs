@@ -19,8 +19,10 @@
 //! `ou_admin::stored_answer`), so loading OneUptime Health does not ask every
 //! datastore again, and for the banner's counts.
 //!
-//! Not ported: the upgrade reports Node wrote after a version change settled
-//! (`RecordUpgradeReports`).
+//! Then, from the record it just wrote, the report of each upgrade whose
+//! new release has run for 15 minutes (`RecordUpgradeReports`, #12894,
+//! [`crate::executors::upgrade_reports`]): one that cannot be written is
+//! tried again at the next check.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -47,6 +49,7 @@ use crate::executors::finding_alerts::{
     HEALTH_OVERVIEW_PATH,
 };
 use crate::executors::support::{failed, ExecutorDeps};
+use crate::executors::upgrade_reports::record_upgrade_reports;
 
 /// The row of the server's settings.
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
@@ -159,6 +162,9 @@ pub async fn record_health_findings(
             tracing::error!(
                 "{RECORD_FINDINGS_JOB_NAME}: could not drop the record's oldest rows: {err}"
             );
+        }
+        if let Err(err) = record_upgrade_reports(deps, Utc::now()).await {
+            tracing::error!("{RECORD_FINDINGS_JOB_NAME}: could not write an upgrade report: {err}");
         }
         Ok(recorded)
     })

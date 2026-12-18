@@ -39,6 +39,7 @@ use crate::record_privacy::{
 };
 use crate::related_columns::filter_conditions;
 use crate::relation_id;
+use crate::rule_emptied_limits;
 use crate::session_audit::SessionAuditEvent;
 use crate::table_permission::column_write_refusal;
 use crate::unique_constraints::{
@@ -1786,6 +1787,13 @@ fn normalize_bytea_base64_for_hooks(table: &PgTableDescriptor, row: &mut PgRow) 
 /// Normalizes any remaining valid string values on `bytea` columns (such as `""` or base64 written
 /// by a hook) into Node's `JSONFunctions` `Buffer` wire form right before storage so the returned
 /// record matches what Postgres reads back (#14303).
+/// Whether `data` switches on a rule some list limits (`isEnabled: true` on a rule kind with
+/// lists): what `RuleEmptiedLimits.refuseSwitchOnWhileEmptied` is asked of.
+fn is_rule_switch_on(table: &PgTableDescriptor, data: &PgRow) -> bool {
+    data.get("isEnabled") == Some(&Value::Bool(true))
+        && !rule_emptied_limits::lists_of(table.table_name).is_empty()
+}
+
 fn normalize_bytea_for_wire(table: &PgTableDescriptor, row: &mut PgRow) {
     for col in table.columns() {
         if col.sql_type != "bytea" {
@@ -5947,6 +5955,27 @@ impl PgService {
             })
             .await?;
         }
+        // A rule OneUptime switched off because every record a list of it was limited to was
+        // deleted stays off until the list says something again (Node's
+        // `RuleEmptiedLimits.refuseSwitchOnWhileEmptied`).
+        let switches_rule_on = is_rule_switch_on(table, &update_by.data);
+        if switches_rule_on {
+            if let Some(pool) = self.primary_pool() {
+                let mut written = update_by.data.clone();
+                if let Some(changes) = &update_by.list_changes {
+                    for list in changes.keys() {
+                        written.entry(list.clone()).or_insert(Value::Null);
+                    }
+                }
+                rule_emptied_limits::refuse_switch_on_while_emptied(
+                    pool,
+                    table.table_name,
+                    &update_row_ids,
+                    &written,
+                )
+                .await?;
+            }
+        }
         let before_published = boxed(|| {
             self.snapshot_published_images_before_update(table, &update_row_ids, &written_scalars)
         })
@@ -6060,6 +6089,13 @@ impl PgService {
                 self.after_update_media(table, &updated_ids, &written_scalars, before_published)
             })
             .await;
+        }
+        // A rule switched on again: why OneUptime had switched it off is said no more.
+        if switches_rule_on && !updated_ids.is_empty() {
+            if let Some(pool) = self.primary_pool() {
+                rule_emptied_limits::clear_after_switch_on(pool, table.table_name, &updated_ids)
+                    .await;
+            }
         }
 
         for (id, report) in row_change_reports {
@@ -6324,6 +6360,21 @@ impl PgService {
             .await;
 
         let compiled = compile_delete(table, &branches, hard_delete, props)?;
+        // A rule limited to these rows alone is switched off first, with a note of why, and put
+        // back if the DELETE fails: the database takes a deleted row out of every rule's list,
+        // and an empty list puts no limit on a rule (Node's `deleteSwitchingOffEmptiedRules`).
+        // A failure to switch such a rule off refuses the delete.
+        let emptied = match self.primary_pool() {
+            Some(pool) if !rule_emptied_limits::lists_holding(table.table_name).is_empty() => {
+                // Only the rows the DELETE removes: those its branches reach, read as the caller.
+                let page = (0, page_size(ids.len()));
+                let reached = self
+                    .read_ids(table, &branches, props, page, delete_by.finds_deleted_rows)
+                    .await?;
+                rule_emptied_limits::before_delete(pool, table.table_name, &reached).await?
+            }
+            _ => None,
+        };
         // Marked for the read replica's routing as it starts, and once it is done in its rows'
         // projects too, read before they are gone (Node's `markWriteForReadReplica`).
         self.config
@@ -6332,7 +6383,7 @@ impl PgService {
             .await;
         let record_tenants = self.tenants_of_ids(table, &ids).await;
         *statement = FailedStatement::write(false);
-        let affected = self
+        let deleted = self
             .executor
             .delete(&DeleteExecRequest {
                 table,
@@ -6341,12 +6392,30 @@ impl PgService {
                 hard_delete,
                 props: props.clone(),
             })
-            .await?;
+            .await;
+        let affected = match deleted {
+            Ok(affected) => affected,
+            Err(error) => {
+                if let Some(pool) = self.primary_pool() {
+                    rule_emptied_limits::after_delete_failed(pool, emptied.as_ref()).await;
+                }
+                return Err(error);
+            }
+        };
         *statement = FailedStatement::AROUND_WRITE;
         self.config
             .replica_router
             .mark_write(props, table.table_name, &record_tenants)
             .await;
+        if let Some(pool) = self.primary_pool() {
+            if affected == 0 {
+                // Nothing was deleted: the rules stay as they were.
+                rule_emptied_limits::after_delete_failed(pool, emptied.as_ref()).await;
+            } else {
+                let noted = rule_emptied_limits::after_delete(pool, emptied).await;
+                self.record_rules_switched_off(&noted, props).await;
+            }
+        }
         if affected == 0 {
             return Ok((0, Vec::new()));
         }
@@ -8071,6 +8140,32 @@ impl PgService {
     ) {
         self.emit_audit(table, op, record_id, project_id.map(str::to_string), props)
             .await;
+    }
+
+    /// Each rule a delete switched off or noted, in its audit log: changed by whoever made the
+    /// delete, in the rule's own project (`RuleEmptiedLimits.recordInAuditTrail`).
+    async fn record_rules_switched_off(
+        &self,
+        noted: &[rule_emptied_limits::RuleNotedByDelete],
+        props: &InteractionProps,
+    ) {
+        for rule in noted {
+            let Some(table) = crate::metadata::find_table(rule.rule_table) else {
+                continue;
+            };
+            let project = rule
+                .project_id
+                .map(|id| id.to_string())
+                .or_else(|| props.tenant_id.clone());
+            self.emit_audit(
+                table,
+                DatabaseRequestType::Update,
+                &rule.rule_id.to_string(),
+                project,
+                props,
+            )
+            .await;
+        }
     }
 
     /// The audit log's entry of a change to a record written around `update_by` - the labels a
