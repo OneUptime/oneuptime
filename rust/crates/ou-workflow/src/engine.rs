@@ -43,6 +43,7 @@ use ou_db_pg::trial_features::{
     workflow_component_calls_out, NothingHeldBack, TrialFeatureGate, TrialHeldBackFeature,
 };
 use ou_http_kit::SsrfPolicy;
+use ou_runtime::app_metrics::automation;
 use ou_sandbox::{DnsLookup, HttpBridge, SandboxRunner};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -1008,12 +1009,26 @@ impl WorkflowEngine {
         &self,
         req: ExecuteWorkflowRequest,
     ) -> BoxFuture<'_, Result<WorkflowLogRecord, WorkflowError>> {
-        Box::pin(self.run_request(req))
+        Box::pin(async move {
+            let mode = if req.is_dry_run {
+                "dry_run"
+            } else if req.is_test_run {
+                "test_run"
+            } else {
+                "live"
+            };
+            let started = Instant::now();
+            let mut cancelled = false;
+            let ran = self.run_request(req, &mut cancelled).await;
+            count_workflow_run(&ran, cancelled, mode, started);
+            ran
+        })
     }
 
     async fn run_request(
         &self,
         req: ExecuteWorkflowRequest,
+        cancelled: &mut bool,
     ) -> Result<WorkflowLogRecord, WorkflowError> {
         let now = Utc::now();
         let started_instant = Instant::now();
@@ -1091,6 +1106,7 @@ impl WorkflowEngine {
             None => None,
         };
         if let Some(message) = cancellation {
+            *cancelled = true;
             // Node skips a scheduled run, which has no log, without writing one.
             let mut log = existing_log.ok_or_else(|| WorkflowError::BadData(message.clone()))?;
             log.logs = [log.logs.as_str(), message.as_str()]
@@ -1488,9 +1504,13 @@ impl WorkflowEngine {
                     child_invoker: Arc::clone(&child_invoker),
                     logs: &mut step_logs,
                 };
-                self.registry
+                let component_started = Instant::now();
+                let ran = self
+                    .registry
                     .execute(&node.component_id, &resolved_args, &mut run_ctx)
-                    .await
+                    .await;
+                count_workflow_component(&node.component_id, &ran, component_started);
+                ran
             };
 
             // Global deadline check AFTER every step.
@@ -1914,6 +1934,60 @@ fn unreadable_argument_message(
         "Invalid JSON provided for argument {arg_id}. JSON parse error: {}. JSON: {}",
         unreadable.reason, unreadable.text
     )
+}
+
+/// A workflow run counted in OneUptime's own metrics, as Node's `RunWorkflow` counted each
+/// (`recordWorkflowRunMetric`): by `outcome` (`success`, `error`, `timeout`, `suspended` while it
+/// waits, `cancelled` for a run that did not go on) and `mode` (`live`, `dry_run`, `test_run`).
+fn count_workflow_run(
+    ran: &Result<WorkflowLogRecord, WorkflowError>,
+    cancelled: bool,
+    mode: &str,
+    started: Instant,
+) {
+    let outcome = match ran {
+        Ok(_) if cancelled => "cancelled",
+        Ok(log) => match log.workflow_status {
+            WorkflowStatus::Success => "success",
+            WorkflowStatus::Error => "error",
+            WorkflowStatus::Timeout => "timeout",
+            WorkflowStatus::Waiting => "suspended",
+            WorkflowStatus::Scheduled
+            | WorkflowStatus::Running
+            | WorkflowStatus::WorkflowCountExceeded
+            | WorkflowStatus::NotScheduled => "cancelled",
+        },
+        Err(_) => "error",
+    };
+    automation::record(
+        &automation::WORKFLOW_RUN_COUNT,
+        &automation::WORKFLOW_RUN_DURATION,
+        started.elapsed().as_secs_f64() * 1000.0,
+        &[("outcome", outcome), ("mode", mode)],
+    );
+}
+
+/// A component run counted in OneUptime's own metrics (`recordWorkflowComponentMetric`): by its
+/// id, as Node cut it, and `outcome`: `error` when it failed or went out of its error port.
+fn count_workflow_component<E>(
+    component_id: &str,
+    ran: &Result<crate::components::ComponentRunOutcome, E>,
+    started: Instant,
+) {
+    let outcome = match ran {
+        Ok(outcome) if outcome.execute_port != "error" => "success",
+        _ => "error",
+    };
+    let component = automation::bounded_name(component_id);
+    automation::record(
+        &automation::WORKFLOW_COMPONENT_COUNT,
+        &automation::WORKFLOW_COMPONENT_DURATION,
+        started.elapsed().as_secs_f64() * 1000.0,
+        &[
+            ("workflow.component.id", component.as_str()),
+            ("outcome", outcome),
+        ],
+    );
 }
 
 /// Node's refusal of a step whose component it does not have.
