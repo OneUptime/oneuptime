@@ -461,7 +461,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityPlaybooks:RunPlaybook",
         14511,
-        "Takes the steps that change the case (assign, priority, status, note, labels, tasks), check threat intel, look up entity activity, declare an incident (not yet linked to the hosts, clusters and services the case names), email people, post to Slack or Microsoft Teams, send a webhook, run a workflow, and Stop, with approvals, conditions and continue-on-failure, but fails every other step saying it does not take it yet: containment and its undo in Okta, CrowdStrike, Defender, NeuVector, Entra ID, Google Workspace and cloud data stores, address blocks, paging (and OneUptime AI's hold of a page), data store owners, status page announcements, runbooks, evidence and Fix with AI.",
+        "Takes the steps that change the case (assign, priority, status, note, labels, tasks), check threat intel, look up entity activity, page on-call and declare an incident (the alert or incident not yet linked to the hosts, clusters and services the case names), email people, post to Slack or Microsoft Teams, send a webhook, run a workflow, and Stop, with approvals, conditions and continue-on-failure, but not OneUptime AI's hold of a page, and fails every other step saying it does not take it yet: containment and its undo in Okta, CrowdStrike, Defender, NeuVector, Entra ID, Google Workspace and cloud data stores, address blocks, data store owners, status page announcements, runbooks, evidence and Fix with AI.",
     ),
     partial(
         "SecurityWatchlists:ReadListsFromUrls",
