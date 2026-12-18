@@ -46,6 +46,18 @@ use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+#[path = "support/scim.rs"]
+mod scim_service;
+
+/// The SCIM store over `pool`, writing teams and memberships through the hooks the app registers.
+fn scim_store(
+    pool: &sqlx::PgPool,
+    is_billing_enabled: bool,
+) -> Result<PgScimStore, Box<dyn std::error::Error>> {
+    let service = scim_service::service(pool, is_billing_enabled, Arc::default())?;
+    Ok(PgScimStore::new(pool.clone(), service, is_billing_enabled))
+}
+
 fn active_license() -> Arc<LicenseProvider> {
     Arc::new(LicenseProvider::new(
         Arc::new(InMemoryLicenseInputsLoader::new(LicenseInputs {
@@ -611,12 +623,10 @@ async fn pg_scim_hooks_flags_adoption_logs_and_oauth_parity() -> TestResult {
 
     // ---- 2. Live PgScimApiState using the hook-hashed bearer tokens ----
     let signing_key = TokenSigningKey::from_encryption_secret(Some("wave2-pg-signing-key-01"));
-    let store = Arc::new(
-        PgScimStore::new(pool.clone(), true).with_encryption_secrets(
-            "wave2-pg-enc-secret".to_string(),
-            Some("secret".to_string()),
-        ),
-    );
+    let store = Arc::new(scim_store(&pool, true)?.with_encryption_secrets(
+        "wave2-pg-enc-secret".to_string(),
+        Some("secret".to_string()),
+    ));
     let state = Arc::new(PgScimApiState {
         license: active_license(),
         token_signing_key: signing_key.clone(),
@@ -1065,8 +1075,7 @@ async fn pg_scim_hooks_flags_adoption_logs_and_oauth_parity() -> TestResult {
     assert_eq!(st, StatusCode::NOT_FOUND);
 
     // Empty encryption secret leaves default intact; dropping ProjectSCIMLog proves fail-open SCIM logging.
-    let default_store =
-        PgScimStore::new(pool.clone(), false).with_encryption_secrets(String::new(), None);
+    let default_store = scim_store(&pool, false)?.with_encryption_secrets(String::new(), None);
     assert_eq!(default_store.encryption_secret(), "secret");
     sqlx::query(r#"DROP TABLE "ProjectSCIMLog" CASCADE"#)
         .execute(&pool)

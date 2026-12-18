@@ -24,6 +24,29 @@ pub const MAX_FRAMES_PER_RESOLVE_REQUEST: usize = 10_000;
 /// The most frames one resolve resolves (`MAX_FRAMES_TO_RESOLVE`): the frames past it are
 /// handed back as they came, so the answer always has one frame for each frame asked about.
 pub const MAX_FRAMES_TO_RESOLVE: usize = 500;
+/// `SOURCE_MAP_MAX_BYTES_PER_RESOLVE`'s default: how many bytes of a release's maps one resolve
+/// may read (512 MiB, Node's `SourceMapMaxBytesPerResolve`).
+pub const DEFAULT_MAX_BYTES_PER_RESOLVE: usize = 512 * 1024 * 1024;
+
+/// `SOURCE_MAP_MAX_BYTES_PER_RESOLVE` as this server is set: a whole number of 1 or more, else
+/// [`DEFAULT_MAX_BYTES_PER_RESOLVE`] (Node's `parsePositiveIntegerFromEnv`). The Dashboard's
+/// resolves and what OneUptime AI and Code are told of an exception read the same budget.
+pub fn max_bytes_per_resolve() -> usize {
+    max_bytes_per_resolve_of(
+        std::env::var("SOURCE_MAP_MAX_BYTES_PER_RESOLVE")
+            .ok()
+            .as_deref(),
+    )
+}
+
+/// The budget `value` sets ([`max_bytes_per_resolve`]).
+pub fn max_bytes_per_resolve_of(value: Option<&str>) -> usize {
+    value
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|bytes| *bytes > 0)
+        .unwrap_or(DEFAULT_MAX_BYTES_PER_RESOLVE)
+}
+
 /// Maximum source map uncompressed size in bytes (50 MiB).
 pub const MAX_SOURCE_MAP_SIZE_IN_BYTES: usize = 50 * 1024 * 1024;
 /// Lines of context shown on each side of the resolved line (`SNIPPET_CONTEXT_LINES`).
@@ -994,6 +1017,20 @@ mod tests {
         assert_eq!(clean_source_path("webpack://my-app"), "webpack://my-app");
         // Not a scheme: kept.
         assert_eq!(clean_source_path("1http://x/a.ts"), "1http://x/a.ts");
+    }
+
+    #[test]
+    fn one_resolve_reads_as_many_bytes_of_maps_as_the_server_is_set_to() {
+        assert_eq!(max_bytes_per_resolve_of(Some("1048576")), 1_048_576);
+        assert_eq!(max_bytes_per_resolve_of(Some(" 2048 ")), 2048);
+        // Unset, empty, none or not a number: Node's 512 MiB.
+        for value in [None, Some(""), Some("0"), Some("-5"), Some("lots")] {
+            assert_eq!(
+                max_bytes_per_resolve_of(value),
+                512 * 1024 * 1024,
+                "{value:?}"
+            );
+        }
     }
 
     #[test]

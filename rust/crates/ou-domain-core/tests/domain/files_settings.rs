@@ -1351,7 +1351,9 @@ async fn a_master_admin_reads_whether_email_and_twilio_are_set_up() -> TestResul
     let log_id = "e1000000-0000-4000-8000-000000000001";
     let failed_id = "e1000000-0000-4000-8000-000000000002";
     configure(&fx, |cfg| {
+        // Nothing set up for email: no set-up of its own, so it cannot send either.
         cfg.email_configured = false;
+        cfg.email_set_up_problem = Some("Nothing is set up for email.".to_string());
         cfg.twilio_configured = false;
         cfg.email_logs = vec![
             json!({
