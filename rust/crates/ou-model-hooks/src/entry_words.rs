@@ -415,7 +415,7 @@ mod tests {
         let disk = linked_mention("Alert #3", "https://ou.test/3", Some("Disk full"), None);
         let payroll = linked_mention("Alert #4", "https://ou.test/4", None, Some("alert"));
         assert_eq!(
-            declared_from_alerts(&[disk.clone()], None),
+            declared_from_alerts(std::slice::from_ref(&disk), None),
             "🔗 Declared from 1 alert:\n\n- **[Alert #3](https://ou.test/3)**: Disk full"
         );
         assert_eq!(
