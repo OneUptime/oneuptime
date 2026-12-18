@@ -30,7 +30,6 @@ mod exceptions;
 mod insights;
 mod investigation;
 mod logs;
-mod meaning;
 mod metrics;
 mod monitors;
 mod on_call;
@@ -53,6 +52,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use chrono::Utc;
+use ou_ai::meaning;
 use ou_ai::{RedactionOptions, ToolResultSerializer};
 use ou_analytics_api::AnalyticsApiState;
 use ou_base_api::AuthResolver;

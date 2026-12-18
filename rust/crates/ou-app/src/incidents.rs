@@ -27,6 +27,7 @@ use ou_ai::AiService;
 use ou_base_api::AuthResolver;
 use ou_cache::redis_semaphore::Semaphore;
 use ou_db_pg::server_products::ServerProducts;
+use ou_domain_incidents::call_keypad::DomainKeypadAnswers;
 use ou_domain_incidents::paging_feed::PagingFeed;
 use ou_domain_incidents::pg::{
     PgIncidentsStore, PgOnCallStore, PgTwilioAccounts, ServerTwilioEnvironment,
@@ -205,6 +206,11 @@ pub fn router(
     state.set_server_products(server_products);
     // What a record's page offers is asked of the checks the app's own writes run.
     state.set_record_service(context.database.service());
+    // A key pressed on another provider's call is answered as one pressed on Twilio's.
+    context
+        .database
+        .keypad_answers()
+        .fill(Arc::new(DomainKeypadAnswers::new(Arc::clone(&state))));
     state.set_call_transcripts(transcripts_of_calls);
     state.setup_health.configure(SetupHealthSettings {
         is_billing_enabled: crate::billing_enabled(context.env),
