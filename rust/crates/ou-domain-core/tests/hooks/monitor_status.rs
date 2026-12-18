@@ -348,9 +348,12 @@ async fn monitoring_turned_off_and_on_is_marked_on_the_timeline() -> Res<()> {
     Ok(())
 }
 
-/// A monitor's status written with the monitor is a status event too. A project member's
-/// update may not write it here (OneUptime moves it on once the monitor exists), so it is a
-/// master admin's that does, and the refused one moves nothing.
+/// A monitor's status written with the monitor is a status event too, whoever may update the
+/// monitor writes it, as Node's API took it (#14949): an API key that may edit monitors, the
+/// Dashboard's update naming the status by its relation, a master admin. Each status event
+/// says why, ends the one before it, is filed and posted, and its owners are to be told; the
+/// monitor is in its status. A status of another project is refused in Node's words, and
+/// moves nothing.
 #[tokio::test]
 async fn a_status_written_on_the_monitor_is_a_status_event() -> Res<()> {
     let Some(seeded) = Seeded::start().await? else {
@@ -363,26 +366,91 @@ async fn a_status_written_on_the_monitor_is_a_status_event() -> Res<()> {
             None,
         )
         .await?;
+    let monitor = seeded.monitor.to_string();
+    let key = seeded
+        .api
+        .api_key(&["ReadProjectMonitor", "EditProjectMonitor"]);
     let degraded = json!({ "currentMonitorStatusId": seeded.degraded.to_string() });
     let (status, answer) = seeded
         .api
-        .update("monitor", &seeded.monitor.to_string(), degraded.clone())
-        .await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
-    assert_eq!(seeded.events().await?.len(), 1);
-    assert_eq!(seeded.current_status().await?, seeded.operational);
-    let (status, answer) = seeded
-        .api
-        .update_as_master_admin("monitor", &seeded.monitor.to_string(), degraded)
+        .update_with_api_key(key, "monitor", &monitor, degraded)
         .await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let events = seeded.events().await?;
     assert_eq!(events.len(), 2);
+    assert_eq!(events[0].ends_at, events[1].starts_at);
     assert_eq!(events[1].monitor_status_id, seeded.degraded);
+    assert_eq!(events[1].ends_at, None);
+    assert!(!events[1].is_owner_notified);
     assert_eq!(
         events[1].root_cause.as_deref(),
         Some("This status was changed when the monitor was updated.")
     );
     assert_eq!(seeded.current_status().await?, seeded.degraded);
+    assert_eq!(
+        followed_up(&seeded.api.pool).await?,
+        [events[1].id.to_string()]
+    );
+
+    // Another project's status is no status of this monitor's.
+    let elsewhere = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'Other', $2, 1)"#,
+    )
+    .bind(elsewhere)
+    .bind(format!("other-{elsewhere}"))
+    .execute(&seeded.api.pool)
+    .await?;
+    let foreign: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, priority)
+           VALUES (1, $1, 'Down', $2, '#ff0000', 1) RETURNING _id"#,
+    )
+    .bind(elsewhere)
+    .bind(format!("down-{}", Uuid::new_v4().simple()))
+    .fetch_one(&seeded.api.pool)
+    .await?;
+    let (status, refused) = seeded
+        .api
+        .update_with_api_key(
+            key,
+            "monitor",
+            &monitor,
+            json!({ "currentMonitorStatusId": foreign.to_string() }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(
+        message_of(&refused),
+        format!("This monitor references records that are not in this project: Current Monitor Status \"{foreign}\". Please pick values from this project and try again.")
+    );
+    assert_eq!(seeded.events().await?.len(), 2);
+    assert_eq!(seeded.current_status().await?, seeded.degraded);
+
+    let offline = json!({ "currentMonitorStatus": { "_id": seeded.offline.to_string() } });
+    let (status, answer) = seeded.api.update("monitor", &monitor, offline).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let operational = json!({ "currentMonitorStatusId": seeded.operational.to_string() });
+    let (status, answer) = seeded
+        .api
+        .update_as_master_admin("monitor", &monitor, operational)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let statuses: Vec<Uuid> = seeded
+        .events()
+        .await?
+        .iter()
+        .map(|event| event.monitor_status_id)
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            seeded.operational,
+            seeded.degraded,
+            seeded.offline,
+            seeded.operational
+        ]
+    );
+    assert_eq!(seeded.current_status().await?, seeded.operational);
+    assert_eq!(followed_up(&seeded.api.pool).await?.len(), 3);
     Ok(())
 }
