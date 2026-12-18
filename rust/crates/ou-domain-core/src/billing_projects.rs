@@ -609,65 +609,68 @@ async fn perform_change_plan(
         .trial_ends_at_ms
         .and_then(DateTime::<Utc>::from_timestamp_millis);
 
-    let (next_sub_id, next_metered_sub_id, next_status, next_trial_end_dt, pending_cancellation) = match provider
-        .change_plan_full(ChangePlanRequest {
-            project_id,
-            subscription_id,
-            metered_subscription_id: project.payment_provider_metered_subscription_id.as_deref(),
-            server_metered_plans: &metered_plans,
-            new_plan: target_plan,
-            quantity: preserved_seats,
-            is_yearly,
-            end_trial_at: existing_trial_end,
-            require_payment_method,
-        })
-        .await
-    {
-        Ok(outcome) => {
-            let status = if outcome.trial_ends_at.is_some_and(|dt| dt > Utc::now()) {
-                "trialing".to_string()
-            } else {
-                project
-                    .payment_provider_subscription_status
-                    .clone()
-                    .unwrap_or_else(|| "active".to_string())
-            };
-            (
-                outcome.subscription_id,
-                Some(outcome.metered_subscription_id),
-                status,
-                outcome.trial_ends_at,
-                outcome.subscription_ids_pending_cancellation,
-            )
-        }
-        Err(BillingError::NotEnabled) => {
-            let current_items = provider
-                .get_subscription_items(subscription_id)
-                .await
-                .map_err(billing_error_to_domain)?;
-            let updated = provider
-                .change_plan(subscription_id, &current_items, payment_provider_plan_id)
-                .await
-                .map_err(billing_error_to_domain)?;
-            if preserved_seats > 1 {
-                provider
-                    .change_quantity(&updated.id, preserved_seats, payment_provider_plan_id)
+    let (next_sub_id, next_metered_sub_id, next_status, next_trial_end_dt, pending_cancellation) =
+        match provider
+            .change_plan_full(ChangePlanRequest {
+                project_id,
+                subscription_id,
+                metered_subscription_id: project
+                    .payment_provider_metered_subscription_id
+                    .as_deref(),
+                server_metered_plans: &metered_plans,
+                new_plan: target_plan,
+                quantity: preserved_seats,
+                is_yearly,
+                end_trial_at: existing_trial_end,
+                require_payment_method,
+            })
+            .await
+        {
+            Ok(outcome) => {
+                let status = if outcome.trial_ends_at.is_some_and(|dt| dt > Utc::now()) {
+                    "trialing".to_string()
+                } else {
+                    project
+                        .payment_provider_subscription_status
+                        .clone()
+                        .unwrap_or_else(|| "active".to_string())
+                };
+                (
+                    outcome.subscription_id,
+                    Some(outcome.metered_subscription_id),
+                    status,
+                    outcome.trial_ends_at,
+                    outcome.subscription_ids_pending_cancellation,
+                )
+            }
+            Err(BillingError::NotEnabled) => {
+                let current_items = provider
+                    .get_subscription_items(subscription_id)
                     .await
                     .map_err(billing_error_to_domain)?;
+                let updated = provider
+                    .change_plan(subscription_id, &current_items, payment_provider_plan_id)
+                    .await
+                    .map_err(billing_error_to_domain)?;
+                if preserved_seats > 1 {
+                    provider
+                        .change_quantity(&updated.id, preserved_seats, payment_provider_plan_id)
+                        .await
+                        .map_err(billing_error_to_domain)?;
+                }
+                let trial_end_dt = updated
+                    .trial_end
+                    .and_then(|secs| Utc.timestamp_opt(secs, 0).single());
+                (
+                    updated.id,
+                    project.payment_provider_metered_subscription_id.clone(),
+                    updated.status,
+                    trial_end_dt,
+                    Vec::new(),
+                )
             }
-            let trial_end_dt = updated
-                .trial_end
-                .and_then(|secs| Utc.timestamp_opt(secs, 0).single());
-            (
-                updated.id,
-                project.payment_provider_metered_subscription_id.clone(),
-                updated.status,
-                trial_end_dt,
-                Vec::new(),
-            )
-        }
-        Err(err) => return Err(billing_error_to_domain(err)),
-    };
+            Err(err) => return Err(billing_error_to_domain(err)),
+        };
 
     if let Some(pool) = state.store.pg_pool() {
         sqlx::query(

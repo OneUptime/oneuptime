@@ -76,7 +76,10 @@ impl BillingMailer for Mailbox {
 
 fn plans() -> SubscriptionPlans {
     SubscriptionPlans::from_env([
-        ("SUBSCRIPTION_PLAN_FREE", "Free,price_free,price_free_y,0,0,1,0"),
+        (
+            "SUBSCRIPTION_PLAN_FREE",
+            "Free,price_free,price_free_y,0,0,1,0",
+        ),
         (
             "SUBSCRIPTION_PLAN_GROWTH",
             "Growth,price_growth,price_growth_y,22,220,2,0",
@@ -259,7 +262,11 @@ async fn a_downgrade_tells_the_owners_what_stopped_and_the_operator_of_the_chang
     let verdict = format!("billing-admission-{project}");
     let generation = format!("billing-admission-{project}-generation");
     cache
-        .set(&verdict, "authorized|7".to_string(), Duration::from_secs(600))
+        .set(
+            &verdict,
+            "authorized|7".to_string(),
+            Duration::from_secs(600),
+        )
         .await?;
     cache
         .set(&generation, "7".to_string(), Duration::from_secs(600))
@@ -354,6 +361,7 @@ async fn a_change_that_stops_nothing_tells_the_owners_nothing() -> TestResult {
         operator_slack_webhook: None,
         slack: &slack,
     };
+    assert!(format!("{notices:?}").starts_with("PlanChangeNotices"));
     let now = Utc::now();
     for (from, to) in [
         (Some("price_free"), "price_scale"),
@@ -371,15 +379,19 @@ async fn a_change_that_stops_nothing_tells_the_owners_nothing() -> TestResult {
         );
     }
     // Nothing left to stop: no live keys, no SCIM.
-    for table in ["ApiKey", "ProjectSCIM", "StatusPageSCIM"] {
-        sqlx::query(&format!(r#"DELETE FROM "{table}" WHERE "projectId" = $1"#))
-            .bind(project)
-            .execute(&pool)
-            .await?;
+    for statement in [
+        r#"DELETE FROM "ApiKey" WHERE "projectId" = $1"#,
+        r#"DELETE FROM "ProjectSCIM" WHERE "projectId" = $1"#,
+        r#"DELETE FROM "StatusPageSCIM" WHERE "projectId" = $1"#,
+    ] {
+        sqlx::query(statement).bind(project).execute(&pool).await?;
     }
     assert_eq!(
         notices
-            .notify_if_stopped(&change(project, Some("price_scale"), "price_free", &[]), now)
+            .notify_if_stopped(
+                &change(project, Some("price_scale"), "price_free", &[]),
+                now
+            )
             .await,
         PlanDowngradeNoticeOutcome::NothingStopped
     );
@@ -436,11 +448,16 @@ async fn what_cannot_be_told_is_logged_and_never_fails_the_change() -> TestResul
         ..refused_mail
     };
     assert_eq!(
-        without_mailer.notify_if_stopped(&downgrade, Utc::now()).await,
+        without_mailer
+            .notify_if_stopped(&downgrade, Utc::now())
+            .await,
         PlanDowngradeNoticeOutcome::Failed
     );
     let without_scale = SubscriptionPlans::from_env([
-        ("SUBSCRIPTION_PLAN_FREE", "Free,price_free,price_free_y,0,0,1,0"),
+        (
+            "SUBSCRIPTION_PLAN_FREE",
+            "Free,price_free,price_free_y,0,0,1,0",
+        ),
         (
             "SUBSCRIPTION_PLAN_GROWTH",
             "Growth,price_growth,price_growth_y,22,220,2,0",
@@ -452,7 +469,9 @@ async fn what_cannot_be_told_is_logged_and_never_fails_the_change() -> TestResul
         ..without_mailer
     };
     assert_eq!(
-        unknown_plans.notify_if_stopped(&downgrade, Utc::now()).await,
+        unknown_plans
+            .notify_if_stopped(&downgrade, Utc::now())
+            .await,
         PlanDowngradeNoticeOutcome::Failed
     );
     // Slack refuses the post: logged, after its retries.
@@ -478,6 +497,67 @@ async fn what_cannot_be_told_is_logged_and_never_fails_the_change() -> TestResul
         BillingHookRuntime::default(),
     )));
     off.after_plan_change(&downgrade).await;
+    Ok(())
+}
+
+/// Where the database refuses part way: a notice whose record cannot be written was still sent
+/// (logged), one whose project or owners cannot be read is not; and subscriptions left open
+/// with no Slack webhook to tell are logged.
+#[tokio::test]
+async fn where_the_database_refuses_part_way_the_notice_says_so() -> TestResult {
+    ou_testkit::trace_everything();
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project = project(&pool, "Free").await?;
+    let mailbox = Mailbox::default();
+    let slack = SlackClient::new("https://slack.test/api", false);
+    let plans = plans();
+    let notices = PlanChangeNotices {
+        pool: &pool,
+        plans: &plans,
+        mailer: Some(&mailbox),
+        dashboard_url: "https://oneuptime.test/dashboard",
+        cache: None,
+        operator_slack_webhook: None,
+        slack: &slack,
+    };
+    let downgrade = change(
+        project,
+        Some("price_growth"),
+        "price_free",
+        &["sub_left_open"],
+    );
+    let rename = |table: &str, from: &str, to: &str| {
+        let sql = format!(r#"ALTER TABLE "{table}" RENAME COLUMN "{from}" TO "{to}""#);
+        let pool = pool.clone();
+        async move {
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&pool)
+                .await
+                .map(|_| ())
+        }
+    };
+    rename("Project", "planCutoffNoticeSentAt", "noticeSentAtGone").await?;
+    assert_eq!(
+        notices.notify_if_stopped(&downgrade, Utc::now()).await,
+        PlanDowngradeNoticeOutcome::Told
+    );
+    assert_eq!(mailbox.sent.lock().len(), 1);
+    rename("Project", "noticeSentAtGone", "planCutoffNoticeSentAt").await?;
+    assert_eq!(notice_sent_at(&pool, project).await?, None);
+    for (table, column) in [("TeamPermission", "permission"), ("Project", "name")] {
+        rename(table, column, "gone").await?;
+        assert_eq!(
+            notices.notify_if_stopped(&downgrade, Utc::now()).await,
+            PlanDowngradeNoticeOutcome::Failed,
+            "{table}.{column}"
+        );
+        rename(table, "gone", column).await?;
+    }
+    assert_eq!(mailbox.sent.lock().len(), 1, "nobody else was told");
+    notices.after_plan_change(&downgrade).await;
+    assert_eq!(mailbox.sent.lock().len(), 2);
     Ok(())
 }
 

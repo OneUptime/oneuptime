@@ -18,8 +18,9 @@ use ou_billing::{
 };
 use ou_db_pg::PlanType;
 use ou_domain_core::billing_projects::{
-    PlanChanged, ProjectBillingHooks, ADMIN_INVOICE_NOT_FOUND_MESSAGE, ADMIN_INVOICE_OF_ANOTHER_PROJECT_MESSAGE,
-    BILLING_DISABLED_NO_INVOICES_MESSAGE, NO_PAYMENTS_METHODS_MESSAGE, PROJECT_ID_MISMATCH_MESSAGE,
+    PlanChanged, ProjectBillingHooks, ADMIN_INVOICE_NOT_FOUND_MESSAGE,
+    ADMIN_INVOICE_OF_ANOTHER_PROJECT_MESSAGE, BILLING_DISABLED_NO_INVOICES_MESSAGE,
+    NO_PAYMENTS_METHODS_MESSAGE, PROJECT_ID_MISMATCH_MESSAGE,
 };
 use ou_domain_core::projects::{
     CLEAR_PROJECT_PERSON_SIGN_IN_NOT_CLEARABLE_MESSAGE,
@@ -515,7 +516,10 @@ async fn a_billing_owner_changes_the_projects_plan() -> TestResult {
 /// What the Enterprise Edition's billing was told of plan changes: each change, and each
 /// marketplace-billed project's marketplace and new plan.
 #[derive(Default)]
-struct ToldPlanChanges(Mutex<Vec<(String, String, String)>>, Mutex<Vec<PlanChanged>>);
+struct ToldPlanChanges(
+    Mutex<Vec<(String, String, String)>>,
+    Mutex<Vec<PlanChanged>>,
+);
 
 #[async_trait::async_trait]
 impl ProjectBillingHooks for ToldPlanChanges {

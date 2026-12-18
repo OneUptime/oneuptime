@@ -94,7 +94,6 @@ fn scim_store(
 #[derive(Debug, Clone)]
 struct RecordedEmail {
     to: String,
-    subject: String,
     template: String,
 }
 
@@ -114,14 +113,13 @@ impl BillingMailer for RecordingMailer {
     async fn send_template(
         &self,
         recipient: &str,
-        subject: &str,
+        _subject: &str,
         template: &str,
         _vars: Map<String, Value>,
         _project_id: Option<Uuid>,
     ) -> Result<(), String> {
         self.sent.lock().push(RecordedEmail {
             to: recipient.to_string(),
-            subject: subject.to_string(),
             template: template.to_string(),
         });
         Ok(())
@@ -668,10 +666,6 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
                 json!([{ "id": "pm_acme", "type": "card", "card": { "last4": "4242" } }]),
                 false,
             ),
-            list(
-                json!([{ "id": "pm_acme", "type": "card", "card": { "last4": "4242" } }]),
-                false,
-            ),
         ],
     );
     mock.on(
@@ -817,64 +811,41 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
     .await?;
     mock.on(
         "GET /subscriptions/sub_acme",
-        vec![
-            reply(
-                200,
-                json!({
-                    "id": "sub_acme",
-                    "customer": "cus_acme",
-                    "status": "active",
-                    "items": { "data": [{ "id": "si_acme", "quantity": 3, "price": { "id": "plan_scale_m" } }] }
-                }),
-            ),
-            reply(
-                200,
-                json!({
-                    "id": "sub_acme",
-                    "customer": "cus_acme",
-                    "status": "active",
-                    "items": { "data": [{ "id": "si_acme", "quantity": 3, "price": { "id": "plan_growth_m", "recurring": { "usage_type": "licensed" } } }] }
-                }),
-            ),
-        ],
+        vec![reply(
+            200,
+            json!({
+                "id": "sub_acme",
+                "customer": "cus_acme",
+                "status": "active",
+                "items": { "data": [{ "id": "si_acme", "quantity": 3, "price": { "id": "plan_growth_m", "recurring": { "usage_type": "licensed" } } }] }
+            }),
+        )],
     );
     mock.on(
         "POST /subscriptions/sub_acme",
-        vec![
-            reply(200, json!({ "id": "sub_acme", "status": "active" })),
-            reply(200, json!({ "id": "sub_acme", "status": "trialing" })),
-        ],
+        vec![reply(
+            200,
+            json!({ "id": "sub_acme", "status": "trialing" }),
+        )],
     );
     mock.on(
         "GET /subscriptions/sub_acme_met",
-        vec![
-            reply(
-                200,
-                json!({
-                    "id": "sub_acme_met",
-                    "customer": "cus_acme",
-                    "status": "active",
-                    "items": { "data": [{ "id": "si_am", "price": { "id": "price_old", "recurring": { "usage_type": "metered" } } }] }
-                }),
-            ),
-            reply(
-                200,
-                json!({
-                    "id": "sub_acme_met",
-                    "customer": "cus_acme",
-                    "status": "active",
-                    "items": { "data": [{ "id": "si_am", "price": { "id": "price_old", "recurring": { "usage_type": "metered" } } }] }
-                }),
-            ),
-        ],
+        vec![reply(
+            200,
+            json!({
+                "id": "sub_acme_met",
+                "customer": "cus_acme",
+                "status": "active",
+                "items": { "data": [{ "id": "si_am", "price": { "id": "price_old", "recurring": { "usage_type": "metered" } } }] }
+            }),
+        )],
     );
     mock.on(
         "POST /subscriptions/sub_acme_met",
-        vec![
-            reply(200, json!({ "id": "sub_acme_met", "status": "active" })),
-            reply(200, json!({ "id": "sub_acme_met", "status": "active" })),
-            reply(200, json!({ "id": "sub_acme_met", "status": "trialing" })),
-        ],
+        vec![reply(
+            200,
+            json!({ "id": "sub_acme_met", "status": "trialing" }),
+        )],
     );
     let ext_end = now + ChronoDuration::days(21);
     store

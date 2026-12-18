@@ -298,6 +298,20 @@ pub struct PlanChangeNotices<'a> {
     pub slack: &'a SlackClient,
 }
 
+/// Never prints the webhook: its address is the channel's credential.
+impl std::fmt::Debug for PlanChangeNotices<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlanChangeNotices")
+            .field("dashboard_url", &self.dashboard_url)
+            .field("has_mailer", &self.mailer.is_some())
+            .field(
+                "has_operator_slack_webhook",
+                &self.operator_slack_webhook.is_some(),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
 impl PlanChangeNotices<'_> {
     /// Everything a plan change tells, in Node's order: the pay-as-you-go answer, replaced
     /// subscriptions that could not be cancelled, the owners' notice, then the operator's
@@ -617,7 +631,10 @@ mod tests {
 
     fn plans() -> SubscriptionPlans {
         SubscriptionPlans::from_env([
-            ("SUBSCRIPTION_PLAN_FREE", "Free,price_free,price_free_y,0,0,1,0"),
+            (
+                "SUBSCRIPTION_PLAN_FREE",
+                "Free,price_free,price_free_y,0,0,1,0",
+            ),
             (
                 "SUBSCRIPTION_PLAN_GROWTH",
                 "Growth,price_growth,price_growth_y,22,220,2,0",
@@ -739,6 +756,16 @@ mod tests {
         assert_eq!(
             project_plan_changed_text(&unknown),
             "*Project Plan Changed:*\n*Project Name:* N/A\n*Project ID:* 00000000-0000-0000-0000-000000000000\n*Project Created By:* ada@acme.test\n*Plan:* N/A\n*Subscription Status:* N/A"
+        );
+        let nobody = PlanChangedProject {
+            name: Some("Tom & Jerry".to_string()),
+            created_owner_name: None,
+            created_owner_email: None,
+            ..project.clone()
+        };
+        assert_eq!(
+            project_plan_changed_text(&nobody),
+            "*Project Plan Changed:*\n*Project Name:* Tom &amp; Jerry\n*Project ID:* 00000000-0000-0000-0000-000000000000\n*Plan:* Scale\n*Subscription Status:* active"
         );
         assert_eq!(describe_person(Some(" Ada "), None).as_deref(), Some("Ada"));
         assert_eq!(describe_person(Some(" "), Some(" ")), None);

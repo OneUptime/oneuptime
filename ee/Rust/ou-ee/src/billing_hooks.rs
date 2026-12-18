@@ -45,8 +45,8 @@ use ou_db_pg::{
 use ou_domain_core::billing_projects::{
     PlanChanged, ProjectBillingHooks as CoreProjectBillingHooks,
 };
-use ou_notifications::slack::SlackClient;
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_notifications::slack::SlackClient;
 use ou_workers::queues::QueueName;
 use parking_lot::{Mutex, RwLock};
 use serde_json::{json, Value};
@@ -164,7 +164,7 @@ impl Default for BillingHookRuntime {
 }
 
 /// What a plan change's notices are sent with on this server ([`PlanChangeNotices`]).
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct PlanChangeNoticeSettings {
     /// Where the owners' emails go out.
     pub mailer: Option<Arc<dyn BillingMailer>>,
@@ -177,24 +177,16 @@ pub struct PlanChangeNoticeSettings {
     pub slack: SlackClient,
 }
 
-impl Default for PlanChangeNoticeSettings {
-    fn default() -> Self {
-        Self {
-            mailer: None,
-            dashboard_url: String::new(),
-            operator_slack_webhook: None,
-            slack: SlackClient::default(),
-        }
-    }
-}
-
 /// Never prints the webhook: its address is the channel's credential.
 impl fmt::Debug for PlanChangeNoticeSettings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PlanChangeNoticeSettings")
             .field("has_mailer", &self.mailer.is_some())
             .field("dashboard_url", &self.dashboard_url)
-            .field("has_operator_slack_webhook", &self.operator_slack_webhook.is_some())
+            .field(
+                "has_operator_slack_webhook",
+                &self.operator_slack_webhook.is_some(),
+            )
             .finish_non_exhaustive()
     }
 }
