@@ -446,6 +446,8 @@ struct DiscoveredDbWorkload {
     database_identifier: String,
     display_name: String,
     db_system: &'static str,
+    /// What found it, as Node's `DatabaseServerDiscoverySource` names it (`kubernetes`,
+    /// `docker`, `podman`): the Databases list's filter, its Overview and its feed line read it.
     discovery_source: &'static str,
     k8s_cluster_id: Option<Uuid>,
     k8s_namespace: Option<String>,
@@ -767,7 +769,7 @@ pub async fn discover_container_databases(
                     database_identifier: wk_ident,
                     display_name: format!("{wk_name} ({ns})"),
                     db_system,
-                    discovery_source: "kubernetes-inventory",
+                    discovery_source: "kubernetes",
                     k8s_cluster_id: Some(cluster_id),
                     k8s_namespace: Some(ns.clone()),
                     workload_kind: Some(wk_kind.to_string()),
@@ -823,14 +825,14 @@ pub async fn discover_container_databases(
             "DockerResource",
             "dockerHostId",
             "docker",
-            "docker-inventory",
+            "docker",
         ),
         (
             "PodmanHost",
             "PodmanResource",
             "podmanHostId",
             "podman",
-            "podman-inventory",
+            "podman",
         ),
     ] {
         if deadline.has_passed() {

@@ -18,7 +18,7 @@ use crate::js_json::js_text_or_empty;
 use crate::kubectl_policy::js_trim;
 use crate::linked_records::{Linked, LinkedRecords};
 use crate::pg_store::{
-    deterministic_cluster_uuid, deterministic_resource_uuid, parse_cloud_ai_agent_key,
+    deterministic_cluster_uuid, deterministic_resource_uuid, parse_cloud_ai_agent_key, sha256_hex,
     CloudAiAgentAuthResult, PgRunbookStore, PgRunbookStoreError, DATABASE_SERVER_RESOURCE_TYPE,
 };
 use crate::variables::{
@@ -216,7 +216,7 @@ pub struct RegisteredKubernetesAiAgent {
     pub project_id: Uuid,
     /// Cluster name / identifier.
     pub cluster_identifier: String,
-    /// Secret agent key.
+    /// The SHA-256 hex digest of the agent's key (`keyHash`): the key itself is never kept.
     pub key: String,
     /// Connection status.
     pub connection_status: RunnerConnectionStatus,
@@ -254,7 +254,7 @@ pub struct RegisteredResourceAiAgent {
     pub resource_identifier: String,
     /// Human-readable resource name.
     pub resource_name: String,
-    /// Secret agent key.
+    /// The SHA-256 hex digest of the agent's key (`keyHash`): the key itself is never kept.
     pub key: String,
     /// Connection status.
     pub connection_status: RunnerConnectionStatus,
@@ -4013,7 +4013,7 @@ async fn handle_k8s_ai_register(
             );
         }
         let agent_key = generate_webhook_secret_key();
-        ex.key = agent_key.clone();
+        ex.key = sha256_hex(&agent_key);
         ex.connection_status = RunnerConnectionStatus::Connected;
         ex.last_alive = Some(now);
         if version.is_some() {
@@ -4049,7 +4049,7 @@ async fn handle_k8s_ai_register(
         id: agent_id,
         project_id,
         cluster_identifier: cluster_name.to_string(),
-        key: agent_key.clone(),
+        key: sha256_hex(&agent_key),
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: Some(now),
         version,
@@ -4574,7 +4574,7 @@ async fn register_resource_ai_agent_inner(
             );
         }
         let agent_key = generate_webhook_secret_key();
-        ex.key = agent_key.clone();
+        ex.key = sha256_hex(&agent_key);
         ex.resource_identifier = resource_identifier.to_string();
         ex.resource_name = resource_name.clone();
         ex.connection_status = RunnerConnectionStatus::Connected;
@@ -4621,7 +4621,7 @@ async fn register_resource_ai_agent_inner(
         resource_type: resource_type.to_string(),
         resource_identifier: resource_identifier.to_string(),
         resource_name: resource_name.clone(),
-        key: agent_key.clone(),
+        key: sha256_hex(&agent_key),
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: Some(now),
         version,

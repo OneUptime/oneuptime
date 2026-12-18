@@ -128,6 +128,13 @@ impl App {
         })
     }
 
+    /// Waits for the work routes do once they have answered: a link written and emailed.
+    pub async fn settled(&self) -> TestResult {
+        let done = self.state.after_answer.wait();
+        tokio::time::timeout(std::time::Duration::from_secs(30), done).await?;
+        Ok(())
+    }
+
     pub async fn send(
         &self,
         req: Request<Body>,
