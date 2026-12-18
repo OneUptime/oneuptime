@@ -4681,13 +4681,23 @@ impl PgService {
             .await?;
 
         // Per-record column withholding (labels / owners / @OwnerOnlyColumn)
-        let row_ids: Vec<Uuid> = rows
-            .iter()
-            .filter_map(|r| r.get("_id").and_then(|v| extract_uuid(v).ok()))
-            .collect();
-        if !rbac_res.withholding.is_empty() && !row_ids.is_empty() {
-            self.apply_withholding(table, &mut rows, &row_ids, &rbac_res.withholding)
-                .await?;
+        if !rbac_res.withholding_by_tenant.is_empty() {
+            self.apply_withholding_by_tenant(
+                table,
+                &mut rows,
+                &rbac_res.withholding,
+                &rbac_res.withholding_by_tenant,
+            )
+            .await?;
+        } else {
+            let row_ids: Vec<Uuid> = rows
+                .iter()
+                .filter_map(|r| r.get("_id").and_then(|v| extract_uuid(v).ok()))
+                .collect();
+            if !rbac_res.withholding.is_empty() && !row_ids.is_empty() {
+                self.apply_withholding(table, &mut rows, &row_ids, &rbac_res.withholding)
+                    .await?;
+            }
         }
         // And the related records' columns their own read keeps from the caller.
         self.withhold_related_columns(table, select, props, &mut rows)
@@ -6469,16 +6479,19 @@ impl PgService {
             ))
         })?;
 
-        // Verify caller can update the list order column on this table
+        // The row, as the caller may give it another number (Node's `ContiguousOrder.move`): a
+        // write of the list's number column, held to the update's own scope and to the private
+        // record rule an update keeps to. A row the caller may only read is not theirs to move.
         let mut check_patch = Map::new();
         check_patch.insert(spec.column.to_string(), json!(1));
-        let _ =
+        let checked =
             self.config
                 .rbac
-                .check_update_permission(table, &Map::new(), &check_patch, props)?;
+                .check_update_permission(table, &id_query(id), &check_patch, props)?;
+        let narrowing = privacy_narrowing(table, props, ServiceRequest::Update);
 
-        // Fetch target row to read its scope column values
         let held = std::iter::once("createdAt")
+            .chain(table.tenant_column)
             .chain(spec.scope_columns.iter().copied())
             .filter(|column| find_column(table, column).is_some());
         let mut scope_sel = Map::new();
@@ -6486,17 +6499,32 @@ impl PgService {
             scope_sel.insert(column.to_string(), Value::Bool(true));
         }
 
-        let target_row = self
-            .find_one_by_id(table, id, Some(&scope_sel), props)
+        let Some(target_row) = self
+            .read_rows_of_write(
+                table,
+                narrowed(checked.branches, &narrowing),
+                &scope_sel,
+                (0, 1),
+                (props, false),
+            )
             .await?
-            .ok_or_else(|| DbError::NotFound(format!("{} not found.", table.singular_name)))?;
+            .into_iter()
+            .next()
+        else {
+            // Missing to whoever may not read it; refused, and why, to whoever may.
+            return Err(self
+                .get_unwritten_by_id_error(table, id, props, DatabaseRequestType::Update)
+                .await);
+        };
 
-        // Query all sibling rows in the same list scope
+        // Every row of its list, in its project: the rows that step aside are the move's own
+        // bookkeeping, read as OneUptime, so a row the caller does not see keeps its place too.
         let mut sibling_query = Map::new();
-        let scope_values = spec
-            .scope_columns
-            .iter()
-            .filter_map(|column| Some((*column, target_row.get(*column)?)));
+        let scope_values = table
+            .tenant_column
+            .into_iter()
+            .chain(spec.scope_columns.iter().copied())
+            .filter_map(|column| Some((column, target_row.get(column)?)));
         for (column, value) in scope_values {
             let cond = if value.is_null() {
                 json!({ "_type": "IsNull" })
@@ -6506,21 +6534,23 @@ impl PgService {
             sibling_query.insert(column.to_string(), cond);
         }
 
-        let siblings = self
-            .find_by(
+        let (siblings, _) = self
+            .read_rows(
                 table,
-                sibling_query,
+                vec![ScopedQueryBranch {
+                    query: sibling_query,
+                    scope_predicates: Vec::new(),
+                }],
                 Some(&scope_sel),
                 None,
-                0,
-                10_000,
-                props,
+                (0, 10_000),
+                &InteractionProps::root(),
+                false,
                 false,
             )
             .await?;
 
         let places: Vec<(String, Option<i64>, Option<String>)> = siblings
-            .rows
             .iter()
             .filter_map(|r| {
                 let rid = r.get("_id").and_then(Value::as_str)?.to_string();
@@ -6584,6 +6614,19 @@ impl PgService {
             self.config
                 .replica_router
                 .mark_write(props, table.table_name);
+            // In the audit log, each row given another number as an update by the caller
+            // (Node's `ContiguousOrder.recordInAuditLog`).
+            let tenant_id = Self::event_tenant_id(table, &target_row, props);
+            for row in &changed {
+                self.emit_audit(
+                    table,
+                    DatabaseRequestType::Update,
+                    &row.id,
+                    tenant_id.clone(),
+                    props,
+                )
+                .await;
+            }
             if let Some(hooks) = hooks {
                 hooks
                     .on_move_in_list_success(ctx, &target_row, &changed, props)
@@ -7468,6 +7511,101 @@ impl PgService {
                 .unwrap_or((&[], &[]));
             plan.apply_to_row(row, row_labels, ou, ot);
         }
+        Ok(())
+    }
+
+    /// A read across projects: each row held to its own project's plan, as that project's
+    /// grants keep its columns (Node's `withholdColumnsKeptToLabelsByProject`), and a row whose
+    /// project cannot be told to every project's plan at once - never more than the caller may
+    /// read. A row's project is read off the row, else from the database.
+    async fn apply_withholding_by_tenant(
+        &self,
+        table: &'static PgTableDescriptor,
+        rows: &mut Vec<PgRow>,
+        withholding: &ColumnWithholdingPlan,
+        by_tenant: &[(Uuid, ColumnWithholdingPlan)],
+    ) -> Result<(), DbError> {
+        // A row of a project that keeps no column back is held to nothing; one whose project
+        // cannot be told, to every project's plan at once.
+        let plan_of = |tenant: Option<Uuid>| match tenant {
+            Some(tenant) => by_tenant
+                .iter()
+                .find(|(id, _)| *id == tenant)
+                .map(|(_, plan)| plan),
+            None => Some(withholding),
+        };
+        let id_of = |row: &PgRow| row.get("_id").and_then(|v| extract_uuid(v).ok());
+        let mut tenant_of: HashMap<Uuid, Uuid> = HashMap::new();
+        if let Some(tc) = table.tenant_column {
+            let mut unknown = Vec::new();
+            for row in rows.iter() {
+                let Some(id) = id_of(row) else {
+                    continue;
+                };
+                match row.get(tc).and_then(|v| extract_uuid(v).ok()) {
+                    Some(tenant) => {
+                        tenant_of.insert(id, tenant);
+                    }
+                    None => unknown.push(id),
+                }
+            }
+            if !unknown.is_empty() {
+                let select = Map::from_iter([
+                    ("_id".to_string(), Value::Bool(true)),
+                    (tc.to_string(), Value::Bool(true)),
+                ]);
+                let ids: Vec<Value> = unknown.iter().map(|id| json!(id.to_string())).collect();
+                let branch = ScopedQueryBranch {
+                    query: Map::from_iter([(
+                        "_id".to_string(),
+                        json!({ "_type": "Includes", "value": ids }),
+                    )]),
+                    scope_predicates: Vec::new(),
+                };
+                let limit = u32::try_from(unknown.len()).unwrap_or(u32::MAX);
+                let (found, _) = self
+                    .read_rows(
+                        table,
+                        vec![branch],
+                        Some(&select),
+                        None,
+                        (0, limit),
+                        &InteractionProps::root(),
+                        true,
+                        false,
+                    )
+                    .await?;
+                for row in &found {
+                    if let (Some(id), Some(tenant)) =
+                        (id_of(row), row.get(tc).and_then(|v| extract_uuid(v).ok()))
+                    {
+                        tenant_of.insert(id, tenant);
+                    }
+                }
+            }
+        }
+
+        // The rows of each project together, held to its plan, then put back in their order.
+        let mut by_tenant: HashMap<Option<Uuid>, (Vec<usize>, Vec<PgRow>)> = HashMap::new();
+        for (index, row) in std::mem::take(rows).into_iter().enumerate() {
+            let tenant = id_of(&row).and_then(|id| tenant_of.get(&id).copied());
+            let group = by_tenant.entry(tenant).or_default();
+            group.0.push(index);
+            group.1.push(row);
+        }
+        let mut placed = Vec::new();
+        for (tenant, (indices, mut group)) in by_tenant {
+            if let Some(plan) = plan_of(tenant).filter(|plan| !plan.is_empty()) {
+                let ids: Vec<Uuid> = group.iter().filter_map(id_of).collect();
+                if !ids.is_empty() {
+                    self.apply_withholding(table, &mut group, &ids, plan)
+                        .await?;
+                }
+            }
+            placed.extend(indices.into_iter().zip(group));
+        }
+        placed.sort_by_key(|(index, _)| *index);
+        *rows = placed.into_iter().map(|(_, row)| row).collect();
         Ok(())
     }
 

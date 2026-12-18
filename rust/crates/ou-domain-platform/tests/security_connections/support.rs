@@ -21,6 +21,9 @@ pub type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>
 pub const OKTA_URL: &str = "https://acme.okta.com";
 pub const OKTA_TOKEN: &str = "00Zx9QkLm3VpR7tWyB2nHc5JdF8gS4aE6uK1oP0iNv";
 pub const FALCON_SECRET: &str = "Zq3vT8kLmN5pR7sU2wXyA4bC6dE9fGhJ";
+pub const SECOPS_INSTANCE: &str = "projects/acme-security/locations/us/instances/3f0c8b2a";
+pub const SECOPS_TOKEN: &str = "ya29.c.b0AXv0zTFakePlatformSecOpsToken";
+const GOOGLE_TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
 
 pub struct Server {
     pub pool: PgPool,
@@ -198,6 +201,65 @@ pub fn okta_event(uuid: &str, published: DateTime<Utc>) -> Value {
 /// An Okta whose log holds `events`, whatever it is asked for.
 pub fn okta(events: Vec<Value>) -> Arc<FakeApi> {
     FakeApi::new(move |_, _| Ok(answer(200, &json!(events))))
+}
+
+/// A Google Cloud service account's key of the test's own, as a person pastes it.
+pub fn secops_key() -> TestResult<String> {
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256)?;
+    Ok(json!({
+        "type": "service_account",
+        "client_email": "reader@acme-security.iam.gserviceaccount.com",
+        "private_key": key.serialize_pem(),
+        "token_uri": GOOGLE_TOKEN_URI
+    })
+    .to_string())
+}
+
+/// A rule's detection in Google SecOps, made at `created`, of what happened at `detected`.
+pub fn secops_detection(id: &str, created: DateTime<Utc>, detected: DateTime<Utc>) -> Value {
+    json!({
+        "id": id,
+        "type": "RULE_DETECTION",
+        "createdTime": iso(created),
+        "detectionTime": iso(detected),
+        "detection": [{
+            "ruleName": "Suspicious LLMNR traffic",
+            "ruleId": "ru_7b0c1e5a",
+            "alertState": "ALERTING",
+            "ruleLabels": [{ "key": "severity", "value": "High" }]
+        }],
+        "collectionElements": [{ "label": "e", "references": [{ "event": {
+            "metadata": { "eventType": "NETWORK_CONNECTION" },
+            "principal": { "hostname": "ws-042", "ip": ["10.20.0.42"] }
+        } }] }]
+    })
+}
+
+/// A Google SecOps whose rules made `detections`, whatever it is asked for: no curated rule found
+/// anything, and the alerts view is quiet.
+pub fn secops(detections: Vec<Value>) -> Arc<FakeApi> {
+    let respond = move |request: &HttpRequest| -> HttpResponse {
+        if request.url == GOOGLE_TOKEN_URI {
+            return answer(
+                200,
+                &json!({ "access_token": SECOPS_TOKEN, "expires_in": 3599 }),
+            );
+        }
+        let path = path_of(request);
+        if path.ends_with(":legacySearchDetections") {
+            answer(200, &json!({ "detections": detections }))
+        } else if path.ends_with(":countAllCuratedRuleSetDetections") {
+            answer(200, &json!({}))
+        } else if path.ends_with(":legacyFetchAlertsView") {
+            answer(
+                200,
+                &json!([{ "complete": true, "baselineAlertsCount": 0 }]),
+            )
+        } else {
+            answer(404, &json!({ "path": path }))
+        }
+    };
+    FakeApi::new(move |request, _| Ok(respond(request)))
 }
 
 /// An alert of CrowdStrike Falcon's, of `severity` on `host`.
