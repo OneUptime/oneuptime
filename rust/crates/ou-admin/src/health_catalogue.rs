@@ -95,6 +95,36 @@ pub struct CatalogueLimits {
     /// How long before the certificate people get at HOST expires OneUptime
     /// Health says so (`SERVED_CERTIFICATE_WARNING_DAYS`).
     pub served_certificate_warning_days: i64,
+    /// From how many months before its end of life a datastore's version is
+    /// worth moving off (`END_OF_LIFE_WARNING_MONTHS`).
+    pub end_of_life_warning_months: u32,
+}
+
+/// When one version of a datastore stops getting fixes (`DatastoreEndOfLife`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct DatastoreEndOfLife {
+    /// The version, as it compares: `"15"`.
+    pub version: String,
+    /// The day its project stops fixing it, as an ISO date: `"2027-11-11"`.
+    pub date: String,
+}
+
+/// The versions of one datastore OneUptime runs on (`DatastoreSupport`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatastoreSupport {
+    /// `PostgreSQL`, `ClickHouse` or `Valkey`.
+    pub datastore: String,
+    /// How many of a version's numbers compare: 1 for `"15"`, 2 for `"26.7"`.
+    pub precision: usize,
+    /// The oldest version OneUptime runs on.
+    pub minimum: String,
+    /// The newest version OneUptime is tested on.
+    pub newest_tested: String,
+    /// What a new install runs, and what to move to.
+    pub recommended: String,
+    /// When each version stops getting fixes, where its project says.
+    pub end_of_life: Vec<DatastoreEndOfLife>,
 }
 
 /// What OneUptime Health says of the certificate people get at HOST, for
@@ -179,6 +209,8 @@ pub struct Catalogue {
     pub plurals: BTreeMap<String, PluralWords>,
     /// The presets' titles (`PRESET_TITLES`).
     pub preset_titles: BTreeMap<String, String>,
+    /// The datastore versions OneUptime runs on (`SUPPORTED_DATASTORE_VERSIONS`).
+    pub datastore_versions: Vec<DatastoreSupport>,
     /// The limits.
     pub limits: CatalogueLimits,
 }
