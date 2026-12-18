@@ -32,6 +32,31 @@ async fn subscriber(server: &Server, page: &str, email: &str) -> TestResult<Stri
     Ok(id)
 }
 
+/// A confirmed subscriber of `page` reached at `contact` in `column` - its phone
+/// (`subscriberPhone`) or its webhook (`subscriberWebhook`) - cancelled a day ago when
+/// `is_cancelled`.
+async fn subscriber_at(
+    server: &Server,
+    page: &str,
+    (column, contact): (&str, &str),
+    is_cancelled: bool,
+) -> TestResult<String> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let reached_at = |name: &str| (column == name).then_some(contact);
+    sqlx::query(
+        r#"INSERT INTO "StatusPageSubscriber" ("_id", "version", "projectId", "statusPageId", "subscriberPhone", "subscriberWebhook", "isSubscriptionConfirmed", "isUnsubscribed", "unsubscribedAt") VALUES ($1::uuid, 1, $2::uuid, $3::uuid, $4, $5, true, $6, CASE WHEN $6 THEN now() - interval '1 day' END)"#,
+    )
+    .bind(&id)
+    .bind(&server.project)
+    .bind(page)
+    .bind(reached_at("subscriberPhone"))
+    .bind(reached_at("subscriberWebhook"))
+    .bind(is_cancelled)
+    .execute(&server.pool)
+    .await?;
+    Ok(id)
+}
+
 /// Whether the subscriber `id` is cancelled, and whether it says when.
 async fn cancelled(server: &Server, id: &str) -> TestResult<(bool, bool)> {
     let row = sqlx::query_as(
@@ -116,6 +141,54 @@ async fn a_subscriber_cancelled_by_the_team_says_when_and_is_turned_back_on_wher
     let (status, answer) = change(&server, &member, path, &ada, subscribe).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(cancelled(&server, &ada).await?, (false, false));
+    Ok(())
+}
+
+/// `checkContactsNotTakenWhenSubscribedAgain` asks for a contact however it is written
+/// (`findSubscriptionsOfContacts`): a cancelled subscription of a phone stays cancelled while
+/// another subscription of its page has the phone's line written another way, and a webhook's
+/// while another has the address it is sent to; it is turned back on once that one is gone.
+#[tokio::test]
+async fn a_subscriber_is_not_turned_back_on_where_its_phone_or_webhook_is_taken_however_written(
+) -> TestResult {
+    let Some(server) = Server::start().await? else {
+        return Ok(());
+    };
+    let members = server.team(&[allow("ProjectMember", &[])]).await?;
+    let member = server.member_of(&members).await?;
+    let page = status_page(&server).await?;
+    let path = "/status-page-subscriber";
+    let subscribe = json!({ "isUnsubscribed": false });
+    let cases = [
+        ("subscriberPhone", "+1 415 555 0100", "0014155550100"),
+        (
+            "subscriberWebhook",
+            "https://Hooks.Example.com:443/a",
+            "https://hooks.example.com/%61",
+        ),
+    ];
+    for (column, cancelled_at, taken_at) in cases {
+        let old = subscriber_at(&server, &page, (column, cancelled_at), true).await?;
+        let taken = subscriber_at(&server, &page, (column, taken_at), false).await?;
+        let (status, answer) = change(&server, &member, path, &old, subscribe.clone()).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{column}: {answer}");
+        assert_eq!(
+            answer,
+            json!({ "error": CONTACT_ALREADY_SUBSCRIBED_MESSAGE }),
+            "{column}"
+        );
+        assert_eq!(cancelled(&server, &old).await?, (true, true), "{column}");
+
+        server
+            .run(
+                r#"DELETE FROM "StatusPageSubscriber" WHERE "_id" = $1::uuid"#,
+                &[&taken],
+            )
+            .await?;
+        let (status, answer) = change(&server, &member, path, &old, subscribe.clone()).await?;
+        assert_eq!(status, StatusCode::OK, "{column}: {answer}");
+        assert_eq!(cancelled(&server, &old).await?, (false, false), "{column}");
+    }
     Ok(())
 }
 

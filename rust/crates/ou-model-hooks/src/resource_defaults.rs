@@ -39,6 +39,7 @@ use ou_db_pg::{
     OnUpdate, PgHookRegistry, PgRow, PlanType, ProjectScopedReference, UpdateBy,
 };
 use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier};
+use ou_security::subscriber_messages::{phone_line, webhook_address};
 use ou_tz::Tz;
 use serde_json::{json, Map, Number, Value};
 use sqlx::PgPool;
@@ -5411,16 +5412,20 @@ struct SubscriberUpdateCarry {
     being_unsubscribed: Vec<String>,
 }
 
-/// Whether `row` is a subscription of one of `contacts` (a column and its value), as a create
-/// matches them: an email address whatever its case, every other contact as written.
+/// Whether `row` is a subscription of one of `contacts` (a column and its value), however either
+/// is written (`findSubscriptionsOfContacts`, `SubscriberContactKey`): an email address whatever
+/// its case, a phone number by its line (`+1 415 555 0100` and `0014155550100` ring one phone),
+/// and a webhook - a subscriber's own, a Slack or a Microsoft Teams channel's - by the address it
+/// is sent to.
 fn has_one_of_contacts(row: &PgRow, contacts: &[(&str, String)]) -> bool {
     contacts.iter().any(|(column, contact)| {
-        extract_str(row.get(*column)).is_some_and(|held| {
-            if *column == "subscriberEmail" {
-                held.eq_ignore_ascii_case(contact)
-            } else {
-                held == *contact
+        extract_str(row.get(*column)).is_some_and(|held| match *column {
+            "subscriberEmail" => held.eq_ignore_ascii_case(contact),
+            "subscriberPhone" => {
+                let line = phone_line(contact);
+                !line.is_empty() && phone_line(&held) == line
             }
+            _ => webhook_address(&held) == webhook_address(contact),
         })
     })
 }
