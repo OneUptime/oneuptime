@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_ai::code_host_commits::CodeHostCommits;
 use ou_ai::code_task::CodeTaskApiState;
 use ou_analytics_api::AnalyticsApiState;
 use ou_base_api::{AuthResolver, ResolvedApiKey, SsoEvidence, MASTER_API_KEY_AUDIT_NAME};
@@ -51,6 +52,7 @@ use crate::catalog::{
 };
 use crate::closed_loop_tools::ClosedLoopTools;
 use crate::consent::ProjectDirectory;
+use crate::data_table_tools::run_data_table_tool;
 use crate::docs_tools::{run_docs_tool, McpDocsReader};
 use crate::oauth::{
     ClientAuthMethod, LiveAccessChecker, LiveUserAccess, McpOAuthScope, McpOAuthStore,
@@ -125,6 +127,7 @@ pub struct PgMcpBackend {
     code_tasks: Option<Arc<CodeTaskApiState>>,
     ai_outcomes: Option<Arc<dyn McpAiOutcomes>>,
     workflow_runs: Option<Arc<dyn McpWorkflowRuns>>,
+    code_commits: Option<Arc<CodeHostCommits>>,
 }
 
 impl fmt::Debug for PgMcpBackend {
@@ -139,6 +142,7 @@ impl fmt::Debug for PgMcpBackend {
             .field("has_code_tasks", &self.code_tasks.is_some())
             .field("has_ai_outcomes", &self.ai_outcomes.is_some())
             .field("has_workflow_runs", &self.workflow_runs.is_some())
+            .field("reads_code_commits", &self.code_commits.is_some())
             .finish()
     }
 }
@@ -157,6 +161,7 @@ impl PgMcpBackend {
             code_tasks: None,
             ai_outcomes: None,
             workflow_runs: None,
+            code_commits: None,
         }
     }
 
@@ -178,6 +183,7 @@ impl PgMcpBackend {
             code_tasks: None,
             ai_outcomes: None,
             workflow_runs: None,
+            code_commits: None,
         }
     }
 
@@ -236,6 +242,15 @@ impl PgMcpBackend {
         self
     }
 
+    /// What repositories' histories are opened with: what `get_change_details` reads a change's
+    /// commits through, from GitHub through the App and from any other host through its
+    /// connection.
+    #[must_use]
+    pub fn with_code_commits(mut self, code_commits: Arc<CodeHostCommits>) -> Self {
+        self.code_commits = Some(code_commits);
+        self
+    }
+
     /// OneUptime AI's read-only tools, run as the caller on this backend's service and routes.
     fn toolbox(&self) -> Toolbox<'_> {
         Toolbox {
@@ -245,6 +260,7 @@ impl PgMcpBackend {
             analytics: self.analytics.as_deref(),
             products: self.server_products.as_ref(),
             dashboard_base_url: self.dashboard_base_url.as_deref(),
+            code_commits: self.code_commits.as_deref(),
         }
     }
 
@@ -718,6 +734,14 @@ impl McpToolBackend for PgMcpBackend {
             return result.map_err(|failure| failure.message);
         }
 
+        // Whether a watched table is fresh, from Data Observability's route, as the caller
+        // (WorkflowTools' get_data_table_freshness).
+        if let Some(result) =
+            run_data_table_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
+        {
+            return result.map_err(|failure| failure.message);
+        }
+
         // Logs, metrics, spans and the other telemetry, from the model's analytics route, as the
         // caller (#14465).
         if let Some(result) =
@@ -971,6 +995,12 @@ impl McpToolBackend for PgMcpBackend {
         // Setup Health reads its route too, and a refusal keeps the route's status code and answer.
         if let Some(result) =
             run_setup_health_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
+        {
+            return result;
+        }
+        // So does a table's freshness.
+        if let Some(result) =
+            run_data_table_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
         {
             return result;
         }

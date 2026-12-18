@@ -184,7 +184,7 @@ pub fn read_gitlab_diff_files(raw: Option<&Value>) -> Vec<CodeHostCommitFile> {
 
 impl GitLabApi {
     /// GitLab's compare of two commits, as it answers it (`readCompare`).
-    async fn read_compare(
+    pub(crate) async fn read_compare(
         &self,
         project: &str,
         from: &str,

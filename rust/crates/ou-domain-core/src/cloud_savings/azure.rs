@@ -99,7 +99,7 @@ pub(crate) fn is_tenant(value: &str) -> bool {
 }
 
 /// An ARM id OneUptime may send a request to: "/subscriptions/...", nothing that leaves it.
-fn is_resource_id(value: &str) -> bool {
+pub(crate) fn is_resource_id(value: &str) -> bool {
     value.starts_with("/subscriptions/")
         && !value.contains("..")
         && !value.contains(['?', '#', '\\', ' '])

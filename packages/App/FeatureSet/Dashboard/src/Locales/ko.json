@@ -70254,7 +70254,6 @@
   "Read every 15 minutes, Cursor every hour. Usage and cost arrive in Usage, under Provider accounts, and a budget can count them.": "15분마다, Cursor는 1시간마다 읽습니다. 사용량과 비용은 사용량의 공급자 계정에 도착하며 예산으로 집계할 수 있습니다.",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "회사가 비용을 내는 AI 도구에 구성원이 묻는 내용을 사람별 대화로 보여 줍니다. 다르게 선택하지 않는 한 프로젝트 소유자와 프로젝트 관리자만 읽을 수 있습니다.",
   "So far this server looks only for new and rising exceptions and error log spikes, not yet for slowdowns, regressions, drift or other problems.": "지금은 이 서버가 새로 생기거나 늘어나는 예외와 오류 로그 급증만 찾으며, 속도 저하, 회귀, 드리프트 등 다른 문제는 아직 찾지 않습니다.",
-  "This server does not look for metrics to improve or missing metrics yet.": "이 서버는 아직 개선할 메트릭과 누락된 메트릭을 찾지 않습니다.",
   "Blocked Email Domains": "차단된 이메일 도메인",
   "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "각 계정의 사용 내역과 비용을 일, 모델, 프로젝트, 키, 사람별로 보여 줍니다. 키와 클릭 한 번이면 되고 코드는 필요 없습니다. 사용량은 사용량의 공급자 계정에 도착합니다."
 }

@@ -4,6 +4,8 @@
 mod custom_domain_allowed;
 mod datastore_health;
 mod ingress_certificates;
+mod migrations_health;
+mod realtime_connections;
 mod server_setup_backups;
 mod status_health;
 mod stored_answer;

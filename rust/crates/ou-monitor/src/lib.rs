@@ -42,6 +42,7 @@ pub mod incoming_secrets;
 pub mod incoming_signature;
 pub mod infra_scoping;
 pub mod ingest_jobs;
+pub mod ingest_loss;
 pub mod js_expression;
 pub mod lock_renewal;
 pub mod metric_eval;

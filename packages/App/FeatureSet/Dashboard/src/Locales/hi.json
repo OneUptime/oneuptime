@@ -70254,7 +70254,6 @@
   "Read every 15 minutes, Cursor every hour. Usage and cost arrive in Usage, under Provider accounts, and a budget can count them.": "हर 15 मिनट में पढ़ा जाता है, Cursor हर घंटे। उपयोग और लागत उपयोग में, प्रदाता खातों के अंतर्गत आते हैं, और बजट उन्हें गिन सकता है।",
   "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise.": "आपकी कंपनी जिन AI टूल का भुगतान करती है, उनसे आपके लोग क्या पूछते हैं, व्यक्ति के अनुसार बातचीत के रूप में। जब तक आप कुछ और न चुनें, केवल प्रोजेक्ट स्वामी और प्रोजेक्ट एडमिन ही उन्हें पढ़ सकते हैं।",
   "So far this server looks only for new and rising exceptions and error log spikes, not yet for slowdowns, regressions, drift or other problems.": "अभी यह सर्वर केवल नए और बढ़ते अपवाद तथा त्रुटि लॉग में स्पाइक खोजता है; धीमापन, रिग्रेशन, ड्रिफ़्ट या दूसरी समस्याएँ यह अभी नहीं खोजता।",
-  "This server does not look for metrics to improve or missing metrics yet.": "यह सर्वर अभी सुधारने लायक मेट्रिक्स या छूटे हुए मेट्रिक्स नहीं खोजता।",
   "Blocked Email Domains": "ब्लॉक किए गए ईमेल डोमेन",
   "What each account used and what it cost, by day, model, project, key and person. A key and a click, no code. Usage arrives in Usage, under Provider accounts.": "हर खाते ने क्या उपयोग किया और कितनी लागत आई, दिन, मॉडल, प्रोजेक्ट, कुंजी और व्यक्ति के अनुसार। एक कुंजी और एक क्लिक, कोई कोड नहीं। उपयोग, उपयोग में प्रदाता खातों के अंतर्गत आता है।"
 }

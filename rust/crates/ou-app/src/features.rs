@@ -17,6 +17,8 @@
 //! Express calls `next()` there), and [`crate::http::not_found`] what the
 //! frontends do not.
 
+use ou_ai::code_fix::pull_request_opener::CodeHosts;
+use ou_ai::code_host_commits::CodeHostCommits;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -938,6 +940,17 @@ async fn drain_handles(
         report.otlp_finished = all_finished;
         if all_finished {
             tracing::info!("graceful shutdown: OTLP telemetry WAL flusher and shedder stopped");
+        }
+    }
+
+    // The telemetry lost since the last write (`TelemetryIngestLoss.flush`).
+    if let Some(ledger) = ou_monitor::ingest_loss::installed() {
+        let remaining = shutdown_budget.remaining();
+        if tokio::time::timeout(remaining, ledger.flush())
+            .await
+            .is_err()
+        {
+            tracing::warn!("graceful shutdown: the telemetry lost was not recorded within budget");
         }
     }
 
@@ -2157,10 +2170,13 @@ fn ai(
         Arc::clone(&ai_core.ai_service) as Arc<dyn ou_ai::ProjectLlm>,
         Arc::clone(&code_fix_readiness),
     );
+    // A regressed fix's second round is told the occurrences of its exception since its
+    // deploy (#14464).
     code_state = code_state
         .with_live(live.clone())
         .with_telemetry(Arc::new(telemetry))
-        .with_exception_fixes(exception_fixes);
+        .with_exception_fixes(exception_fixes)
+        .with_clickhouse(context.datastores.clickhouse.clone());
     let code_state = Arc::new(code_state);
     // A saving's pull request starts its task through Code's own state (#14929).
     let for_savings = Arc::clone(&code_state);
@@ -2547,7 +2563,13 @@ fn analytics_state(
             .with_pg_pool(context.datastores.postgres.clone())
             .with_encryption_secret(keys::encryption_secret(context.env))
             .with_previous_encryption_secret(context.env.previous_encryption_secret())
-            .with_compatible_query_limit(Arc::new(query_limit)),
+            .with_compatible_query_limit(Arc::new(query_limit))
+            // Where a merge of exceptions is recorded for the person who asked (Node's
+            // `TelemetryExceptionMerge.recordInAuditLog`).
+            .with_audit_log(crate::enterprise::audit_log_recorder(
+                context.edition.module(),
+                context.datastores,
+            )),
     )
 }
 
@@ -2723,6 +2745,16 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
         allow_destructive: env.parse_switch("MCP_ALLOW_DESTRUCTIVE", true, false, &mut warnings),
     };
     let server_products = ServerProducts::from_env(context.database.service(), env, &mut warnings);
+    // get_change_details reads what a deploy shipped from its repository's host: GitHub's
+    // through the App, any other's through its connection, as the code tools reach them.
+    let mut code_commits =
+        CodeHostCommits::new(context.database.service()).with_code_hosts(CodeHosts::guarded(
+            context.database.service(),
+            code_hosts_block_private_addresses(env, &mut warnings),
+        ));
+    if let Some(app) = github_app(env) {
+        code_commits = code_commits.with_github_app(Arc::new(app));
+    }
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
@@ -2767,6 +2799,7 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
             context.database,
             Arc::clone(&resolver),
         )));
+    backend = backend.with_code_commits(Arc::new(code_commits));
     // search_docs and read_docs read the docs /docs serves; without them, they say so.
     match McpDocs::from_app_files(&context.files.app()) {
         Some(docs) => backend = backend.with_docs_reader(Arc::new(docs)),

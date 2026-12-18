@@ -7,9 +7,11 @@
 //! Azure stream's decoder reads too). A resource's metrics are asked a call per grain, each when
 //! its grain's window has something new: its minute metrics every read, an hourly one once an
 //! hour, a key metric marked as kept at five minutes in a five-minute call every 15 minutes.
-//! Within a call every metric is served with every aggregation it names
-//! ([`partition_calls`]). A Service Bus or Event Hubs namespace's metrics are split by its
-//! entities, a key metric the catalog splits alone by its dimension.
+//! How the calls are made - aggregations, batches, how many at once and asking again - is
+//! [`super::azure_metric_reads`]'s. A Service Bus or Event Hubs namespace's metrics are split
+//! by its entities, a key metric the catalog splits alone by its dimension. A metric Azure said
+//! lately it does not serve for a resource is left out until it is asked again
+//! ([`super::azure_metric_memory`]).
 //!
 //! Each series is written as the collector's `azure_monitor` receiver writes it: named
 //! `azure_<metric>_<aggregation>`, on the resource's ARM id, name, type, group, location and
@@ -22,11 +24,16 @@ use super::azure_catalog::{
     AzureTypeKeyMetrics, AZURE_DIMENSION_ATTRIBUTE_PREFIX, AZURE_FIVE_MINUTE_GRAIN,
     AZURE_FIVE_MINUTE_READ_MINUTES,
 };
+use super::azure_metric_memory::{is_unsupported_now, MetricStatus};
+use super::azure_metric_reads::{MetricFailure, MetricPlace, MetricRequest};
 use super::payload::{
     connection_resource_attributes, string_attribute, CloudMetric, CloudMetricDatapointSet,
     CloudMetricGroup, CloudMetricPoint, OtlpAttribute,
 };
 use super::windows::{metric_window, metric_window_policy, MetricWindow};
+use crate::cloud_parity::{
+    get_cloud_added_metrics_of_type, CloudAddedMetric, CLOUD_ADDED_METRIC_MAX_SPLIT_VALUES,
+};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -109,6 +116,141 @@ pub struct SelectedMetric {
     pub unit: String,
     /// Every aggregation its definition says it is served with.
     pub supported_aggregations: Vec<String>,
+    /// A metric a person added to the reads (`CloudAddedMetrics`), after the key metrics: read
+    /// in their calls while a call has room, and one kept at five minutes in the five-minute
+    /// call, every 15 minutes.
+    pub is_added: bool,
+    /// An addition read split by one of its dimensions (#9808): in a call of its own, whose
+    /// filter splits it alone, the busiest [`CLOUD_ADDED_METRIC_MAX_SPLIT_VALUES`] values of it.
+    pub split_by: Option<String>,
+}
+
+/// The additions read for every resource of a type, Azure's (`getAzureTypeAdditions`).
+pub fn type_additions(added: &[CloudAddedMetric], resource_type: &str) -> Vec<CloudAddedMetric> {
+    get_cloud_added_metrics_of_type(added, resource_type)
+        .into_iter()
+        .filter(|metric| metric.provider == "azure")
+        .collect()
+}
+
+/// The additions of a resource that are its own, by its ARM id (`getAzureResourceAdditions`).
+pub fn resource_additions(
+    added: &[CloudAddedMetric],
+    arm_id: &str,
+    resource_type: &str,
+) -> Vec<CloudAddedMetric> {
+    added
+        .iter()
+        .filter(|metric| {
+            metric.provider == "azure"
+                && metric.scope == "resource"
+                && metric.resource_type.eq_ignore_ascii_case(resource_type)
+                && metric
+                    .azure_resource_id
+                    .as_deref()
+                    .unwrap_or("")
+                    .eq_ignore_ascii_case(arm_id)
+        })
+        .cloned()
+        .collect()
+}
+
+/// The metrics added to a resource: its type's, then its own (`getAzureAdditionsOfResource`).
+pub fn additions_of_resource(
+    added: &[CloudAddedMetric],
+    arm_id: &str,
+    resource_type: &str,
+) -> Vec<CloudAddedMetric> {
+    let mut of_resource = type_additions(added, resource_type);
+    of_resource.extend(resource_additions(added, arm_id, resource_type));
+    of_resource
+}
+
+/// The added metrics of a selection, in the order they were added, each once and none that is
+/// a key metric of the type: it is read as one (`getAzureAddedNames`). Lowercased.
+fn added_names(key_metrics: &AzureTypeKeyMetrics, added: &[CloudAddedMetric]) -> Vec<String> {
+    let key_names: HashSet<String> = read_metric_names(key_metrics)
+        .into_iter()
+        .map(str::to_lowercase)
+        .collect();
+    let mut names: Vec<String> = Vec::new();
+    for metric in added {
+        let name = metric.name.to_lowercase();
+        if !key_names.contains(&name) && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// A selection with each addition's split as it is added now (#9808): a selection is kept a
+/// day, an addition's split is read from the additions (`applyAzureSplits`).
+pub fn apply_splits(
+    selected: Vec<SelectedMetric>,
+    added: &[CloudAddedMetric],
+) -> Vec<SelectedMetric> {
+    selected
+        .into_iter()
+        .map(|metric| {
+            if !metric.is_added {
+                return metric;
+            }
+            let split_by = added
+                .iter()
+                .find(|addition| addition.name.eq_ignore_ascii_case(&metric.name))
+                .and_then(|addition| addition.split_by.clone())
+                .filter(|split| !split.is_empty());
+            SelectedMetric { split_by, ..metric }
+        })
+        .collect()
+}
+
+/// The aggregation a split read picks its busiest values by, as Azure Monitor's orderby names
+/// it (`getAzureSplitOrder`): "sum desc" for a total.
+pub fn split_order(aggregation: &str) -> String {
+    let name = aggregation.trim().to_lowercase();
+    let name = match name.as_str() {
+        "total" => "sum",
+        "" => "average",
+        other => other,
+    };
+    format!("{name} desc")
+}
+
+/// A resource's own additions as it is read with them, after `selection`: each with the
+/// aggregation and grain its definition gave when it was added, and none `selection` reads
+/// already (`withAzureResourceAdditions`).
+pub fn with_resource_additions(
+    selection: Vec<SelectedMetric>,
+    added: &[CloudAddedMetric],
+) -> Vec<SelectedMetric> {
+    let mut names: HashSet<String> = selection
+        .iter()
+        .map(|metric| metric.name.to_lowercase())
+        .collect();
+    let mut merged = selection;
+    for metric in added {
+        let grain = metric
+            .grain
+            .as_deref()
+            .and_then(|grain| pick_grain(&[grain.to_string()]));
+        let Some(grain) = grain else {
+            continue;
+        };
+        if !names.insert(metric.name.to_lowercase()) {
+            continue;
+        }
+        merged.push(SelectedMetric {
+            name: metric.name.clone(),
+            aggregation: metric.aggregation.clone(),
+            grain,
+            unit: metric.unit.clone(),
+            supported_aggregations: Vec::new(),
+            is_added: true,
+            split_by: None,
+        });
+    }
+    merged
 }
 
 /// A metric definitions answer, read (`getMetricDefinitions`).
@@ -167,10 +309,13 @@ pub fn pick_grain(grains: &[String]) -> Option<String> {
 }
 
 /// The key metrics a resource type is read with, as its definitions allow, in the catalog's
-/// order, at most [`max_metrics_per_resource`] (`selectAzureMetrics`).
+/// order, at most [`max_metrics_per_resource`]; then the metrics added to it (`added`) its
+/// definitions list, each with the aggregation it was added with when its definition still
+/// offers it, else its primary one (`selectAzureMetrics`).
 pub fn select_metrics(
     key_metrics: &AzureTypeKeyMetrics,
     definitions: &[MetricDefinition],
+    added: &[CloudAddedMetric],
 ) -> Vec<SelectedMetric> {
     let by_name: HashMap<String, &MetricDefinition> = definitions
         .iter()
@@ -193,20 +338,61 @@ pub fn select_metrics(
             grain,
             unit: definition.unit.clone(),
             supported_aggregations: definition.supported_aggregations.clone(),
+            is_added: false,
+            split_by: None,
         });
         if selected.len() >= max_metrics_per_resource() {
             break;
         }
     }
+    for name in added_names(key_metrics, added) {
+        let Some(definition) = by_name.get(&name) else {
+            continue;
+        };
+        let Some(grain) = pick_grain(&definition.time_grains) else {
+            continue;
+        };
+        if definition.primary_aggregation.is_empty() {
+            continue;
+        }
+        let wanted = added
+            .iter()
+            .find(|metric| metric.name.to_lowercase() == name)
+            .map(|metric| metric.aggregation.as_str())
+            .filter(|wanted| !wanted.is_empty());
+        let supported = &definition.supported_aggregations;
+        let aggregation = match wanted {
+            Some(wanted)
+                if supported.is_empty()
+                    || supported
+                        .iter()
+                        .any(|aggregation| aggregation.eq_ignore_ascii_case(wanted)) =>
+            {
+                wanted.to_string()
+            }
+            _ => definition.primary_aggregation.clone(),
+        };
+        selected.push(SelectedMetric {
+            name: definition.name.clone(),
+            aggregation,
+            grain,
+            unit: definition.unit.clone(),
+            supported_aggregations: definition.supported_aggregations.clone(),
+            is_added: true,
+            split_by: None,
+        });
+    }
     selected
 }
 
 /// The selections of several resources of a type together, each metric once - the first
-/// resource to publish it keeps its aggregation and grain - in the catalog's order
-/// (`mergeAzureSelections`).
+/// resource to publish it keeps its aggregation and grain - in the catalog's order, at most
+/// [`max_metrics_per_resource`]; then the metrics added to the type (`added`), in the order
+/// they were added (`mergeAzureSelections`).
 pub fn merge_selections(
     key_metrics: &AzureTypeKeyMetrics,
     selections: &[Vec<SelectedMetric>],
+    added: &[CloudAddedMetric],
 ) -> Vec<SelectedMetric> {
     let mut by_name: HashMap<String, &SelectedMetric> = HashMap::new();
     for metric in selections.iter().flatten() {
@@ -221,18 +407,38 @@ pub fn merge_selections(
             break;
         }
     }
+    for name in added_names(key_metrics, added) {
+        if let Some(metric) = by_name.get(&name) {
+            merged.push(SelectedMetric {
+                is_added: true,
+                ..(*metric).clone()
+            });
+        }
+    }
     merged
 }
 
-/// A short fingerprint of a type's key metrics: a selection made for another list of them is
-/// read again (`getAzureKeyMetricsFingerprint`, Node's djb2 to the bit).
-pub fn fingerprint(key_metrics: &AzureTypeKeyMetrics) -> String {
+/// How many metrics a type's selection holds once every one its key metrics and additions name
+/// is found: the other samples would add nothing.
+pub fn selection_size(key_metrics: &AzureTypeKeyMetrics, added: &[CloudAddedMetric]) -> usize {
+    read_metric_names(key_metrics)
+        .len()
+        .min(max_metrics_per_resource())
+        + added_names(key_metrics, added).len()
+}
+
+/// A short fingerprint of a type's key metrics, and of the metrics added to it: a selection made
+/// for another list of them is read again, so a release that adds metrics - or a person who
+/// adds one - reads them from the next read, not a day later (`getAzureKeyMetricsFingerprint`,
+/// Node's djb2 to the bit).
+pub fn fingerprint(key_metrics: &AzureTypeKeyMetrics, added: &[CloudAddedMetric]) -> String {
     let text = std::iter::once(format!("v{AZURE_SELECTION_VERSION}"))
         .chain(
             read_metric_names(key_metrics)
                 .into_iter()
                 .map(str::to_string),
         )
+        .chain(added.iter().map(|metric| format!("+{}", metric.name)))
         .map(|name| name.to_lowercase())
         .collect::<Vec<_>>()
         .join("|");
@@ -292,6 +498,8 @@ pub fn read_cached_selection(
                     .filter(|aggregation| !aggregation.is_empty())
                     .map(str::to_string)
                     .collect(),
+                is_added: metric.get("added") == Some(&Value::Bool(true)),
+                split_by: None,
             })
             .collect(),
     )
@@ -317,6 +525,9 @@ pub fn to_cached_selection(
                 });
                 if !metric.supported_aggregations.is_empty() {
                     kept["aggregations"] = json!(metric.supported_aggregations);
+                }
+                if metric.is_added {
+                    kept["added"] = json!(true);
                 }
                 kept
             })
@@ -405,10 +616,13 @@ pub fn read_groups(
     groups
 }
 
-/// The read group a selected metric of the type is read in (`getAzureReadGroupKey`).
+/// The read group a selected metric of the type is read in (`getAzureReadGroupKey`): the
+/// five-minute call's for a metric marked as read at five minutes that its definition offers at
+/// five minutes at its finest - and for an added one kept at five minutes, which a call of its
+/// own every read would cost a call a resource each read - else its grain's.
 pub fn read_group_key(resource_type: &str, metric: &SelectedMetric) -> String {
     if metric.grain.eq_ignore_ascii_case(AZURE_FIVE_MINUTE_GRAIN)
-        && is_five_minute_key_metric(resource_type, &metric.name)
+        && (metric.is_added || is_five_minute_key_metric(resource_type, &metric.name))
     {
         five_minute_cursor()
     } else {
@@ -427,23 +641,38 @@ pub struct CallGroup {
     pub window: MetricWindow,
     /// Its metrics.
     pub metrics: Vec<SelectedMetric>,
-    /// The dimension its series are split by.
+    /// The dimension its series are split by: a resource a call, never a batch...
     pub split_by: Option<String>,
     /// The most series of each metric.
     pub top: Option<usize>,
+    /// The aggregation a split read picks its busiest values by ("sum desc").
+    pub order_by: Option<String>,
+    /// ...but a key metric's own split: every metric of the group has the dimension, as the
+    /// catalog documents it, so a batch's one filter asks each resource of it alike.
+    pub batches_split: bool,
+    /// Whether a split answered at its `top` says the resource has more than were read.
+    pub reports_capped: bool,
 }
 
 /// What a resource asks Azure Monitor for this read (`buildAzureMetricRequest`): its metrics by
-/// read group - each whose window is due - and by split.
+/// read group - each whose window is due - and by split. A Service Bus or Event Hubs namespace's
+/// are split by its entities. A key metric the catalog splits alone is asked in a call of its
+/// own, which the type's resources share in batches. A metric Azure said lately it does not
+/// serve for the resource is left out until it is asked again (`status`).
 pub fn build_request(
     resource: &ResourceToRead,
     selected: &[SelectedMetric],
     groups: &BTreeMap<String, ReadGroup>,
-) -> Vec<CallGroup> {
+    status: Option<&MetricStatus>,
+    now: DateTime<Utc>,
+) -> MetricRequest {
     let type_split =
         key_metrics(&resource.resource_type).and_then(|entry| entry.split_by_dimension.clone());
     let mut calls: Vec<(String, CallGroup)> = Vec::new();
     for metric in selected {
+        if is_unsupported_now(status, &metric.name, now) {
+            continue;
+        }
         let key = read_group_key(&resource.resource_type, metric);
         let Some(group) = groups.get(&key) else {
             continue;
@@ -452,18 +681,44 @@ pub fn build_request(
         let Some(window) = group.window else {
             continue;
         };
-        let key_split = key_metric_split(&resource.resource_type, &metric.name);
-        let call_key = format!("{key}\n{}", key_split.unwrap_or(""));
+        let order_by = metric
+            .split_by
+            .as_ref()
+            .map(|_| split_order(&metric.aggregation));
+        // A key metric split alone; never an addition, which has its own.
+        let key_split = if metric.is_added {
+            None
+        } else {
+            key_metric_split(&resource.resource_type, &metric.name)
+        };
+        let call_key = format!(
+            "{key}\n{}\n{}",
+            metric.split_by.as_deref().or(key_split).unwrap_or(""),
+            order_by.as_deref().unwrap_or("")
+        );
         match calls.iter_mut().find(|(existing, _)| *existing == call_key) {
             Some((_, call)) => call.metrics.push(metric.clone()),
             None => {
-                let (split_by, top) = match (key_split, &type_split) {
-                    (Some(split), _) => (Some(split.to_string()), Some(key_metric_split_top())),
-                    (None, Some(split)) => {
-                        (Some(split.clone()), Some(max_split_series_per_metric()))
-                    }
-                    (None, None) => (None, None),
-                };
+                // The split rides on the resource's own call, never a call per queue: an
+                // addition's by its own dimension, a namespace's by its entities. A key metric's
+                // split alone is a call of its own, whose resources share batches.
+                let (split_by, top, batches_split) =
+                    match (&metric.split_by, key_split, &type_split) {
+                        (Some(split), _, _) => (
+                            Some(split.clone()),
+                            Some(CLOUD_ADDED_METRIC_MAX_SPLIT_VALUES),
+                            false,
+                        ),
+                        (None, Some(split), _) => {
+                            (Some(split.to_string()), Some(key_metric_split_top()), true)
+                        }
+                        (None, None, Some(split)) => (
+                            Some(split.clone()),
+                            Some(max_split_series_per_metric()),
+                            false,
+                        ),
+                        (None, None, None) => (None, None, false),
+                    };
                 calls.push((
                     call_key,
                     CallGroup {
@@ -473,86 +728,25 @@ pub fn build_request(
                         metrics: vec![metric.clone()],
                         split_by,
                         top,
+                        order_by,
+                        batches_split,
+                        // An added metric's split stops at its cap by design, and a key metric's
+                        // values are a few categories; a namespace's says so.
+                        reports_capped: metric.split_by.is_none() && key_split.is_none(),
                     },
                 ));
             }
         }
     }
-    calls.into_iter().map(|(_, call)| call).collect()
-}
-
-/// A read group's metrics in calls, [`max_metrics_per_resource`] at most each, so every metric
-/// of a call is served with every aggregation the call names; the metrics served with fewest
-/// aggregations are placed first, and each call keeps the metrics in their order
-/// (`partitionAzureMetricCalls`).
-pub fn partition_calls(metrics: &[SelectedMetric]) -> Vec<Vec<SelectedMetric>> {
-    let max = max_metrics_per_resource().max(1);
-    struct Item {
-        index: usize,
-        own: String,
-        allowed: HashSet<String>,
+    MetricRequest {
+        place: MetricPlace {
+            arm_id: resource.arm_id.clone(),
+            subscription_id: resource.subscription_id.clone(),
+            region: resource.location.clone(),
+            resource_type: resource.resource_type.clone(),
+        },
+        groups: calls.into_iter().map(|(_, call)| call).collect(),
     }
-    let items: Vec<Item> = metrics
-        .iter()
-        .enumerate()
-        .map(|(index, metric)| {
-            let own = metric.aggregation.trim().to_lowercase();
-            let mut allowed: HashSet<String> = metric
-                .supported_aggregations
-                .iter()
-                .map(|aggregation| aggregation.trim().to_lowercase())
-                .collect();
-            allowed.insert(own.clone());
-            Item {
-                index,
-                own,
-                allowed,
-            }
-        })
-        .collect();
-    let mut order: Vec<&Item> = items.iter().collect();
-    order.sort_by_key(|item| (item.allowed.len(), item.index));
-    let mut calls: Vec<(Vec<&Item>, HashSet<String>)> = Vec::new();
-    for item in order {
-        let fits = calls.iter_mut().find(|(members, aggregations)| {
-            if members.len() >= max {
-                return false;
-            }
-            let mut named: HashSet<&String> = aggregations.iter().collect();
-            named.insert(&item.own);
-            std::iter::once(item)
-                .chain(members.iter().copied())
-                .all(|member| {
-                    named
-                        .iter()
-                        .all(|aggregation| member.allowed.contains(*aggregation))
-                })
-        });
-        match fits {
-            Some((members, aggregations)) => {
-                members.push(item);
-                aggregations.insert(item.own.clone());
-            }
-            None => calls.push((vec![item], HashSet::from([item.own.clone()]))),
-        }
-    }
-    let mut calls: Vec<Vec<&Item>> = calls
-        .into_iter()
-        .map(|(mut members, _)| {
-            members.sort_by_key(|member| member.index);
-            members
-        })
-        .collect();
-    calls.sort_by_key(|members| members.first().map_or(usize::MAX, |member| member.index));
-    calls
-        .into_iter()
-        .map(|members| {
-            members
-                .into_iter()
-                .filter_map(|member| metrics.get(member.index).cloned())
-                .collect()
-        })
-        .collect()
 }
 
 /// The aggregations a call names: each of its metrics' own, once (`getCallAggregations`).
@@ -660,6 +854,54 @@ pub fn read_metric_series(
         }
     }
     series
+}
+
+/// The metrics Azure Monitor answered with an error of their own - an errorCode other than
+/// Success - while it answered the call's others (`readMetricFailures`).
+pub fn read_metric_failures(answer: &Value) -> Vec<MetricFailure> {
+    let text = |value: Option<&Value>| value.and_then(Value::as_str).unwrap_or("").to_string();
+    answer
+        .get("value")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|metric| {
+            let code = text(metric.get("errorCode")).trim().to_string();
+            if code.is_empty() || code.eq_ignore_ascii_case("success") {
+                return None;
+            }
+            Some(MetricFailure {
+                metric_name: text(metric.get("name").and_then(|name| name.get("value"))),
+                code,
+                message: text(metric.get("errorMessage")),
+            })
+        })
+        .collect()
+}
+
+/// The metrics answered with `top` series or more: there were more to read
+/// (`readCappedMetrics`).
+pub fn read_capped_metrics(answer: &Value, top: usize) -> Vec<String> {
+    answer
+        .get("value")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|metric| {
+            let name = metric
+                .get("name")
+                .and_then(|name| name.get("value"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let series = metric
+                .get("timeseries")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            (!name.is_empty() && series >= top).then(|| name.to_string())
+        })
+        .collect()
 }
 
 /// The azure_monitor receiver's datapoint attributes, with a split series' dimension values as
@@ -779,6 +1021,7 @@ mod tests {
             grain: "PT1M".to_string(),
             unit: "Count".to_string(),
             supported_aggregations: supported.iter().map(|s| (*s).to_string()).collect(),
+            ..SelectedMetric::default()
         }
     }
 
@@ -800,7 +1043,7 @@ mod tests {
             { "name": { "value": "Disk Read Bytes" }, "primaryAggregationType": "",
               "metricAvailabilities": [{ "timeGrain": "PT1M" }] }
         ]}));
-        let selected = select_metrics(vm, &definitions);
+        let selected = select_metrics(vm, &definitions, &[]);
         assert_eq!(
             selected,
             vec![
@@ -814,6 +1057,7 @@ mod tests {
                         "Minimum".to_string(),
                         "Maximum".to_string()
                     ],
+                    ..SelectedMetric::default()
                 },
                 SelectedMetric {
                     name: "Network In Total".to_string(),
@@ -821,12 +1065,13 @@ mod tests {
                     grain: "PT1H".to_string(),
                     unit: "Bytes".to_string(),
                     supported_aggregations: Vec::new(),
+                    ..SelectedMetric::default()
                 },
             ]
         );
         // Kept and read back as the state keeps it.
         let now = Utc::now();
-        let print = fingerprint(vm);
+        let print = fingerprint(vm, &[]);
         let cached = to_cached_selection(&selected, &print, now);
         assert_eq!(
             read_cached_selection(Some(&cached), &print, now, false),
@@ -855,21 +1100,27 @@ mod tests {
     }
 
     #[test]
-    fn calls_ask_only_aggregations_every_metric_is_served_with() {
-        let metrics = vec![
-            metric("A", "Average", &["Average", "Total"]),
-            metric("B", "Total", &["Average", "Total"]),
-            metric("C", "Maximum", &[]),
-            metric("D", "Average", &["Average"]),
-        ];
-        let calls: Vec<Vec<String>> = partition_calls(&metrics)
-            .iter()
-            .map(|call| call.iter().map(|metric| metric.name.clone()).collect())
-            .collect();
-        assert_eq!(calls, vec![vec!["A", "D"], vec!["B"], vec!["C"]]);
+    fn a_call_names_each_aggregation_once_and_failures_and_caps_are_read() {
         assert_eq!(
             call_aggregations(&[metric("A", "Average", &[]), metric("B", "average", &[])]),
             vec!["Average".to_string()]
+        );
+        let answer = json!({ "value": [
+            { "name": { "value": "Requests" }, "errorCode": "Success", "timeseries": [{}, {}] },
+            { "name": { "value": "Hits" }, "errorCode": "BadRequest", "errorMessage": "Sampling type is not found." },
+            { "name": { "value": "Bytes" }, "timeseries": [{}] }
+        ]});
+        assert_eq!(
+            read_metric_failures(&answer),
+            vec![MetricFailure {
+                metric_name: "Hits".to_string(),
+                code: "BadRequest".to_string(),
+                message: "Sampling type is not found.".to_string(),
+            }]
+        );
+        assert_eq!(
+            read_capped_metrics(&answer, 2),
+            vec!["Requests".to_string()]
         );
     }
 
@@ -901,6 +1152,215 @@ mod tests {
         assert_eq!(
             series[0].dimensions,
             vec![("entityname".to_string(), "orders".to_string())]
+        );
+    }
+
+    fn addition(
+        name: &str,
+        scope: &str,
+        overrides: impl FnOnce(&mut CloudAddedMetric),
+    ) -> CloudAddedMetric {
+        let mut metric = CloudAddedMetric {
+            key: String::new(),
+            provider: "azure".to_string(),
+            scope: scope.to_string(),
+            resource_type: "Microsoft.Compute/virtualMachines".to_string(),
+            cloud_resource_id: (scope == "resource").then(|| "c1".to_string()),
+            azure_resource_id: (scope == "resource").then(|| "/subscriptions/s/resourceGroups/g/providers/Microsoft.Compute/virtualMachines/a".to_string()),
+            account_id: None,
+            region: None,
+            dimensions: None,
+            resource_labels: None,
+            namespace: None,
+            name: name.to_string(),
+            aggregation: "Average".to_string(),
+            grain: Some("PT1M".to_string()),
+            unit: "BytesPerSecond".to_string(),
+            split_by: None,
+            resource_label_keys: None,
+            added_at: "2026-12-18T10:00:00.000Z".to_string(),
+            added_by_user_id: None,
+        };
+        overrides(&mut metric);
+        metric
+    }
+
+    #[test]
+    fn an_addition_is_read_after_the_key_metrics_with_the_aggregation_it_was_added_with() {
+        let Some(vm) = key_metrics("Microsoft.Compute/virtualMachines") else {
+            return;
+        };
+        let definitions = read_definitions(&json!({ "value": [
+            { "name": { "value": "Data Disk Read Bytes/sec" }, "unit": "BytesPerSecond", "primaryAggregationType": "Average",
+              "supportedAggregationTypes": ["Average", "Maximum"], "metricAvailabilities": [{ "timeGrain": "PT1M" }] },
+            { "name": { "value": "Queue Depth" }, "unit": "Count", "primaryAggregationType": "Average",
+              "supportedAggregationTypes": ["Average"], "metricAvailabilities": [{ "timeGrain": "PT1M" }] },
+            { "name": { "value": "Percentage CPU" }, "unit": "Percent", "primaryAggregationType": "Average",
+              "metricAvailabilities": [{ "timeGrain": "PT1M" }] }
+        ]}));
+        let added = vec![
+            addition("Data Disk Read Bytes/sec", "type", |metric| {
+                metric.aggregation = "Maximum".to_string()
+            }),
+            addition("Queue Depth", "type", |metric| {
+                metric.aggregation = "Total".to_string()
+            }),
+            // A key metric added is read as one.
+            addition("percentage cpu", "type", |_| {}),
+            addition("Not Published", "type", |_| {}),
+        ];
+        let selected = select_metrics(vm, &definitions, &added);
+        let summary: Vec<(String, String, bool)> = selected
+            .iter()
+            .map(|metric| {
+                (
+                    metric.name.clone(),
+                    metric.aggregation.clone(),
+                    metric.is_added,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("Percentage CPU".to_string(), "Average".to_string(), false),
+                (
+                    "Data Disk Read Bytes/sec".to_string(),
+                    "Maximum".to_string(),
+                    true
+                ),
+                ("Queue Depth".to_string(), "Average".to_string(), true),
+            ]
+        );
+        // Merged, the additions follow the key metrics; kept, they stay additions.
+        let merged = merge_selections(vm, std::slice::from_ref(&selected), &added);
+        assert_eq!(merged, selected);
+        assert_eq!(
+            selection_size(vm, &added),
+            read_metric_names(vm).len().min(max_metrics_per_resource()) + 3
+        );
+        let now = Utc::now();
+        let print = fingerprint(vm, &added);
+        assert_ne!(
+            print,
+            fingerprint(vm, &[]),
+            "an addition reads the definitions again"
+        );
+        let cached = to_cached_selection(&selected, &print, now);
+        assert_eq!(
+            read_cached_selection(Some(&cached), &print, now, false),
+            Some(selected)
+        );
+    }
+
+    #[test]
+    fn a_resources_own_additions_follow_its_selection_at_a_grain_a_call_can_ask() {
+        let selection = vec![metric("Percentage CPU", "Average", &[])];
+        let merged = with_resource_additions(
+            selection.clone(),
+            &[
+                addition("percentage cpu", "resource", |_| {}),
+                addition("Data Disk Read Bytes/sec", "resource", |_| {}),
+                addition("Data Disk Read Bytes/sec", "resource", |metric| {
+                    metric.aggregation = "Maximum".to_string()
+                }),
+                addition("No Grain", "resource", |metric| {
+                    metric.grain = Some("P7D".to_string())
+                }),
+            ],
+        );
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[1].name, "Data Disk Read Bytes/sec");
+        assert_eq!(merged[1].aggregation, "Average");
+        assert!(merged[1].is_added);
+        // Its split is the one it has now.
+        let split = apply_splits(
+            merged,
+            &[addition("data disk read bytes/sec", "type", |metric| {
+                metric.split_by = Some("LUN".to_string())
+            })],
+        );
+        assert_eq!(split[1].split_by.as_deref(), Some("LUN"));
+        assert_eq!(split[0].split_by, None);
+        assert_eq!(split_order("Total"), "sum desc");
+        assert_eq!(split_order("Maximum"), "maximum desc");
+        assert_eq!(split_order(""), "average desc");
+        // Of a resource: the type's, then its own, by its ARM id.
+        let own = addition("Own", "resource", |_| {});
+        let other = addition("Other", "resource", |metric| {
+            metric.azure_resource_id = Some("/subscriptions/s/x".to_string())
+        });
+        let of = additions_of_resource(
+            &[own.clone(), other, addition("Typed", "type", |_| {})],
+            "/SUBSCRIPTIONS/s/resourceGroups/g/providers/Microsoft.Compute/virtualMachines/a",
+            "microsoft.compute/virtualmachines",
+        );
+        assert_eq!(
+            of.iter()
+                .map(|metric| metric.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Typed", "Own"]
+        );
+    }
+
+    #[test]
+    fn a_split_addition_is_a_call_of_its_own_and_one_kept_at_five_minutes_rides_the_five_minute_call(
+    ) {
+        let resource = ResourceToRead {
+            arm_id:
+                "/subscriptions/s/resourceGroups/g/providers/Microsoft.Compute/virtualMachines/a"
+                    .to_string(),
+            name: "a".to_string(),
+            resource_type: "Microsoft.Compute/virtualMachines".to_string(),
+            location: "westeurope".to_string(),
+            subscription_id: "s".to_string(),
+            ..ResourceToRead::default()
+        };
+        let now = DateTime::parse_from_rfc3339("2026-12-18T10:07:30Z")
+            .map(|at| at.with_timezone(&Utc))
+            .unwrap_or_default();
+        let groups = read_groups(&Map::new(), now);
+        let mut split = metric("Data Disk Read Bytes/sec", "Total", &[]);
+        split.is_added = true;
+        split.split_by = Some("LUN".to_string());
+        let mut five = metric("Five Minute Only", "Average", &[]);
+        five.is_added = true;
+        five.grain = "PT5M".to_string();
+        let request = build_request(
+            &resource,
+            &[metric("Percentage CPU", "Average", &[]), split, five],
+            &groups,
+            None,
+            now,
+        );
+        // A call group's read group, split, top, order and whether it reports a cap.
+        type Shape = (String, Option<String>, Option<usize>, Option<String>, bool);
+        let calls: Vec<Shape> = request
+            .groups
+            .iter()
+            .map(|group| {
+                (
+                    group.group_key.clone(),
+                    group.split_by.clone(),
+                    group.top,
+                    group.order_by.clone(),
+                    group.reports_capped,
+                )
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            vec![
+                ("PT1M".to_string(), None, None, None, true),
+                (
+                    "PT1M".to_string(),
+                    Some("LUN".to_string()),
+                    Some(CLOUD_ADDED_METRIC_MAX_SPLIT_VALUES),
+                    Some("sum desc".to_string()),
+                    false
+                ),
+                (five_minute_cursor(), None, None, None, true),
+            ]
         );
     }
 }

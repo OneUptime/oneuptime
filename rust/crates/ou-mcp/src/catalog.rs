@@ -360,8 +360,7 @@ const NOT_PORTED_YET: &str = "it has not been ported to this server yet.";
 /// before it could run them. None is listed; a call of one is answered with an error the agent
 /// can read - never a success, as nothing is done (#14465).
 pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
-    // Data Observability (WorkflowTools)
-    "get_data_table_freshness",
+    // Data Observability (WorkflowTools): its route is not served yet (#14516).
     "get_data_table_lineage",
     // Setup (SetupTools)
     "set_up_website_monitoring",
@@ -380,11 +379,9 @@ pub const TOOLS_NOT_OFFERED_YET: &[&str] = &[
     "get_pull_request_production_verdict",
     "watch_pull_request_in_production",
     // Read and investigate (SreIntelligenceTools)
-    "query_feature_flag_impact",
     "find_code_for_exception",
     "search_code",
     "read_code_file",
-    "get_change_details",
     // Data Security (DataSecurityTools)
     "query_data_security_proposals",
     "draft_data_security_rule",
@@ -541,6 +538,7 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
                 || table.starts_with("DataPipeline")
                 || table.starts_with("DataProduct")
                 || table.starts_with("DataCheck")
+                || name == "get_data_table_freshness"
         }
         "cloud-costs" => {
             table.starts_with("CloudCost")
@@ -1524,6 +1522,7 @@ fn build_curated_static_tools() -> Vec<McpToolDescriptor> {
     .into_iter()
     .chain(crate::workflow_tools::workflow_tool_descriptors())
     .chain(crate::setup_health_tool::setup_health_tool_descriptors())
+    .chain(crate::data_table_tools::data_table_tool_descriptors())
     .chain(crate::public_status_page_tools::public_status_page_tool_descriptors())
     .chain(crate::closed_loop_tools::closed_loop_tool_descriptors())
     .chain(crate::toolbox::descriptors())

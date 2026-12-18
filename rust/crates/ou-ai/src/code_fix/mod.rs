@@ -71,8 +71,9 @@
 //! - [`telemetry_ai_fix`]: what every telemetry lane's "Fix with AI" shares
 //!   (`TelemetryAiFix`, `TelemetryAiFixSuggestion`); [`request_insight_fix`]: the planner of the
 //!   lanes whose fixes are Code requests, the Traces lane's ([`trace_insight_fix`],
-//!   `TraceInsightFix`) and the Logs lane's ([`log_insight_fix`], `LogInsightFix`); and the
-//!   Exceptions lane's ([`exception_insight_fix`], `ExceptionInsightFix`).
+//!   `TraceInsightFix`), the Logs lane's ([`log_insight_fix`], `LogInsightFix`) and the Metrics
+//!   lane's ([`metric_insight_fix`], `MetricInsightFix`); and the Exceptions lane's
+//!   ([`exception_insight_fix`], `ExceptionInsightFix`).
 //! - [`telemetry_improvement`]: a service's logging or tracing improved, and what its page
 //!   offers of it (`TelemetryImprovementTaskTrigger`).
 
@@ -97,6 +98,7 @@ pub mod instrumentation_fix;
 pub mod lessons;
 pub mod live;
 pub mod log_insight_fix;
+pub mod metric_insight_fix;
 pub mod on_its_way;
 pub mod profile_evidence;
 pub mod profile_fix;
