@@ -1,6 +1,7 @@
 //! Complete Wave 5 SLO / SLI / Error Budget / Burn Rate / Policy Tier /
 //! Release Check / Monthly Report engine and Axum routes.
 
+use crate::slo_metric_counting::parse_slo_metric_search;
 use crate::state::{
     MonitorTimelineEntry, PlatformDomainState, SliType, SloBurnRateRuleRecord,
     SloErrorBudgetPolicyTierRecord, SloEventBucket, SloMetricKind, SloMetricQueryConfig,
@@ -692,27 +693,10 @@ pub fn validate_metric_query_config(cfg: &SloMetricQueryConfig) -> Result<(), Pl
 }
 
 fn validate_metric_filter(filter: &str) -> Result<(), PlatformError> {
-    let trimmed = filter.trim();
-    if trimmed.len() > SLO_METRIC_FILTER_MAX_LENGTH {
-        return Err(PlatformError::BadData(format!(
-            "A metric search can be at most {SLO_METRIC_FILTER_MAX_LENGTH} characters long."
-        )));
-    }
-    let terms: Vec<&str> = trimmed.split_whitespace().collect();
-    if terms.len() > SLO_METRIC_FILTER_MAX_TERMS {
-        return Err(PlatformError::BadData(format!(
-            "A metric search can have at most {SLO_METRIC_FILTER_MAX_TERMS} terms."
-        )));
-    }
-    for term in terms {
-        let stripped = term.strip_prefix('-').unwrap_or(term);
-        if !stripped.starts_with('@') || !stripped.contains(':') {
-            return Err(PlatformError::BadData(format!(
-                "A metric search takes the metric's attributes, such as @http.route:/checkout* or @http.response.status_code:<500. \"{term}\" is not one."
-            )));
-        }
-    }
-    Ok(())
+    // Node's `parseSloMetricSearch`: every term an attribute, `@k:v` or `k:v`; free text refused.
+    parse_slo_metric_search(Some(filter))
+        .map(|_| ())
+        .map_err(|problem| PlatformError::BadData(problem.message()))
 }
 
 /// Evaluates whether a series' attributes match a simple `@key:pred` metric

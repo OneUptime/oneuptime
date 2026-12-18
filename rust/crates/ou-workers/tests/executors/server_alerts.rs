@@ -1573,3 +1573,137 @@ async fn valkey_under_pressure_is_told_to_each_destination_with_why() -> TestRes
     );
     Ok(())
 }
+
+/// A global probe, Connected or Disconnected, that last reported
+/// `silent_minutes` ago (or never).
+async fn global_probe(
+    pool: &PgPool,
+    name: &str,
+    connection: &str,
+    silent_minutes: Option<i64>,
+) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "version", "name", "key", "probeVersion", "isGlobalProbe", "connectionStatus", "slug", "lastAlive")
+           VALUES ($1, 1, $2, $3, '1.0.0', TRUE, $4, $5, $6)"#,
+    )
+    .bind(id)
+    .bind(name)
+    .bind(Uuid::new_v4().to_string())
+    .bind(connection)
+    .bind(format!("probe-{}", Uuid::new_v4().simple()))
+    .bind(silent_minutes.map(|minutes| Utc::now() - Duration::minutes(minutes)))
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+#[tokio::test]
+async fn a_global_probe_that_stops_is_named_to_each_destination_once() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = server(&pool, &Arc::new(Mailbox::default()));
+    let (receiver, base) = stand_in().await?;
+    create_master_admin(&pool, "admin@example.com").await?;
+    server_email(&pool).await?;
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "serverAlertDestinations" = $2 WHERE "_id" = $1"#)
+        .bind(Uuid::nil())
+        .bind(
+            json!([{"id": "hook", "kind": "webhook", "name": "Ops", "url": format!("{base}/hooks/in"), "secret": SECRET}])
+                .to_string(),
+        )
+        .execute(&pool)
+        .await?;
+    let sender = sender(&deps, &base);
+    global_probe(&pool, "us-east", "connected", Some(1)).await?;
+    let eu = global_probe(&pool, "eu-west", "connected", Some(1)).await?;
+    // Never reported: not stopped. Left behind a month ago, no monitor: left out.
+    global_probe(&pool, "never", "disconnected", None).await?;
+    global_probe(&pool, "old-key", "disconnected", Some(60 * 24 * 40)).await?;
+    // One look of the job, the global probes read from the server.
+    let tell = |now: chrono::DateTime<Utc>| {
+        let deps = &deps;
+        let sender = &sender;
+        async move {
+            let facts = ou_admin::global_probes_disconnected::read_global_probes_disconnected(
+                &deps.pool,
+                Utc::now(),
+            )
+            .await
+            .map_err(|err| HandlerError::Failed(err.to_string()))?;
+            let signals = move |sending: ServerSendingStates| {
+                let mut signals = SubjectSignals::of_sending(sending);
+                signals.global_probes_disconnected = Some(facts.clone());
+                signals
+            };
+            let senders = KeptSenders::default();
+            let sent =
+                finding_alerts::tell_master_admins_as(deps, &senders, sender, Some(&signals), now)
+                    .await?;
+            let pushes = senders.pushes.lock().clone();
+            Ok::<_, HandlerError>((sent, pushes))
+        }
+    };
+    let now = Utc::now();
+
+    // All report at the first look: noted, nothing told.
+    assert_eq!(tell(now).await?, (0, Vec::new()));
+    assert!(receiver.take().is_empty());
+    let state = server_alert_state(&pool).await?;
+    assert_eq!(
+        state["globalProbesDisconnected"]["told"], "working",
+        "{state}"
+    );
+
+    // eu-west stops while us-east reports: told by name, by push and to the destination.
+    sqlx::query(r#"UPDATE "Probe" SET "connectionStatus" = 'disconnected', "lastAlive" = now() - interval '10 minutes' WHERE "_id" = $1"#)
+        .bind(eu)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        tell(now + Duration::minutes(5)).await?,
+        (
+            1,
+            vec!["Global probe eu-west of status.example.com stopped reporting".to_string()]
+        )
+    );
+    let received = receiver.take();
+    assert_eq!(received.len(), 1, "{received:?}");
+    assert_eq!(
+        received[0].body["findingKey"],
+        "outage:globalProbesDisconnected"
+    );
+    assert!(received[0].body["words"].as_str().is_some_and(|words| words
+        .starts_with("Global probe eu-west of status.example.com has not reported for ")
+        && words.contains(" minutes. No monitor uses it. See OneUptime Health")));
+    let state = server_alert_state(&pool).await?;
+    assert_eq!(
+        state["globalProbesDisconnected"]["told"], "failing",
+        "{state}"
+    );
+    assert_eq!(
+        state["globalProbesDisconnected"]["about"],
+        json!([eu.to_string()]),
+        "{state}"
+    );
+
+    // The next look: named already, nothing new.
+    assert_eq!(tell(now + Duration::minutes(10)).await?, (0, Vec::new()));
+
+    // It reports again: the all-clear names it, on the next look.
+    sqlx::query(r#"UPDATE "Probe" SET "connectionStatus" = 'connected', "lastAlive" = now() WHERE "_id" = $1"#)
+        .bind(eu)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        tell(now + Duration::minutes(15)).await?,
+        (
+            1,
+            vec!["Global probe eu-west of status.example.com reports again".to_string()]
+        )
+    );
+    assert_eq!(
+        server_alert_state(&pool).await?["globalProbesDisconnected"]["told"],
+        "working"
+    );
+    Ok(())
+}
