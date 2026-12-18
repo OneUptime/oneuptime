@@ -609,17 +609,32 @@ fn neighbours(list: Vec<Neighbour>, window_total: f64) -> Vec<NeighbourEvidence>
         .collect()
 }
 
+/// A finding the function's own reading confirmed: the reading, what the gates read of it and
+/// why it passed.
+#[derive(Debug, Clone)]
+pub struct Confirmed<'a> {
+    /// The function's own reading.
+    pub evidence: &'a ProfileFunctionEvidence,
+    /// What the gates read of it.
+    pub reading: ProfileInsightReading,
+    /// Why it passed.
+    pub reason: ProfileFixReason,
+}
+
 /// The insight a confirmed finding becomes (`buildCandidate`).
 pub fn build_candidate(
     service_id: Uuid,
     service_name: &str,
     kind: &ProfileKind,
     category: ProfileCategory,
-    evidence: &ProfileFunctionEvidence,
-    reading: ProfileInsightReading,
-    reason: ProfileFixReason,
+    confirmed: Confirmed<'_>,
     baseline: ProfileWindow,
 ) -> InsightCandidate {
+    let Confirmed {
+        evidence,
+        reading,
+        reason,
+    } = confirmed;
     let window_total = evidence.window_total();
     let profile = ProfileEvidence {
         service_id: service_id.to_string(),
@@ -939,9 +954,11 @@ async fn detect_in_service(
             service_name,
             &kind,
             category,
-            &evidence,
-            reading,
-            reason,
+            Confirmed {
+                evidence: &evidence,
+                reading,
+                reason,
+            },
             baseline,
         ));
     }
