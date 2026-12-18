@@ -161,6 +161,15 @@ impl TestApp {
         });
 
         let store = ou_auth::testing::store(&cfg);
+        // A server whose email is set up: one that cannot send it refuses every emailed link.
+        store.set_server_email_config(Some(ou_auth::server_sending::ServerEmailConfig {
+            email_server_type: Some("Custom SMTP".to_string()),
+            smtp_host: Some("smtp.example.com".to_string()),
+            smtp_port: Some(587),
+            smtp_from_email: Some("noreply@example.com".to_string()),
+            smtp_from_name: Some("OneUptime".to_string()),
+            ..Default::default()
+        }));
         let challenges = Arc::new(InMemoryChallengeStore::new());
         let fetcher = Arc::new(MockFetcher::default());
         let mailer = Arc::new(InMemoryAccountMailer::new());
@@ -179,6 +188,13 @@ impl TestApp {
             sp_saml_key,
             secret,
         })
+    }
+
+    /// Waits for the work routes do once they have answered: a link written and emailed.
+    async fn settled(&self) -> Result<(), Box<dyn std::error::Error>> {
+        let done = self.state.after_answer.wait();
+        tokio::time::timeout(std::time::Duration::from_secs(30), done).await?;
+        Ok(())
     }
 
     async fn send(
@@ -760,6 +776,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
     assert_eq!(st, StatusCode::OK);
     assert_eq!(fp, json!({}));
     // The token goes to the inbox only; the test reads it from the email.
+    app.settled().await?;
     let reset_tok = emailed_token(&app.mailer, "/accounts/reset-password/")?;
     let (st, _, _) = app
         .post_json(
@@ -779,6 +796,7 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(ml, json!({}));
+    app.settled().await?;
     let ml_tok = emailed_token(&app.mailer, "/accounts/magic-link-login/")?;
     let (st, _, ml_login) = app
         .post_json(
@@ -2024,6 +2042,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
         .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(sp_fp, json!({}));
+    app.settled().await?;
     let sp_reset_tok = emailed_private_reset_token(&app.mailer)?;
     let (st, _, _) = app
         .post_json(
@@ -2042,6 +2061,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
         .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(sp_ml, json!({}));
+    app.settled().await?;
     let sp_ml_tok = emailed_token(&app.mailer, "/magic-link-login/")?;
     let (st, _, _) = app
         .post_json(
@@ -2113,6 +2133,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
             .await?;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(fp, json!({}));
+        app.settled().await?;
         let reset_tok = emailed_private_reset_token(&app.mailer)?;
         let kept = app.store.find_private_user_by_email(kind, res_id, email);
         let kept = kept.await?.and_then(|u| u.reset_password_token);

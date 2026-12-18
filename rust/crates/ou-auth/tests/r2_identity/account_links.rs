@@ -24,6 +24,18 @@ use tokio::sync::Notify;
 
 const SERVER: &str = "https://oneuptime.example.com";
 
+/// A server whose email is set up, so the links it is asked for go out.
+fn sends_email(app: &App) {
+    app.store.set_server_email_config(Some(ServerEmailConfig {
+        email_server_type: Some("Custom SMTP".to_string()),
+        smtp_host: Some("smtp.example.com".to_string()),
+        smtp_port: Some(587),
+        smtp_from_email: Some("noreply@example.com".to_string()),
+        smtp_from_name: Some("OneUptime".to_string()),
+        ..Default::default()
+    }));
+}
+
 /// What Node keeps of a link's token: `HashedString.hashValue(token,
 /// EncryptionSecret)`, the SHA-256 of the secret and the token.
 fn node_hash(token: &str) -> String {
@@ -52,6 +64,7 @@ fn message(text: &str) -> Value {
 
 async fn a_reset_link_is_mailed_kept_as_its_hash_and_works_once_for_a_day() -> TestResult {
     let app = App::new()?;
+    sends_email(&app);
     app.store
         .upsert_user(user("ada@example.com", "Old-Password-1")?)
         .await?;
@@ -124,6 +137,7 @@ async fn a_reset_link_is_mailed_kept_as_its_hash_and_works_once_for_a_day() -> T
 
 async fn an_account_with_no_password_is_sent_its_first_and_sso_accounts_nothing() -> TestResult {
     let app = App::new()?;
+    sends_email(&app);
     let mut invited = user("invited@example.com", "unused")?;
     invited.password_hash = String::new();
     app.store.upsert_user(invited).await?;
@@ -174,6 +188,7 @@ async fn an_account_with_no_password_is_sent_its_first_and_sso_accounts_nothing(
 
 async fn a_sign_in_link_is_mailed_kept_as_its_hash_and_signs_in_once() -> TestResult {
     let app = App::new()?;
+    sends_email(&app);
     let mut ada = user("ada@example.com", "Ada-Password-1")?;
     ada.is_email_verified = false;
     app.store.upsert_user(ada).await?;
@@ -258,6 +273,7 @@ async fn a_sign_in_link_is_mailed_kept_as_its_hash_and_signs_in_once() -> TestRe
 
 async fn a_sign_in_link_is_spent_only_once_its_second_step_passes() -> TestResult {
     let app = App::new()?;
+    sends_email(&app);
     let secret = generate_totp_secret();
     let mut ada = user("ada@example.com", "Ada-Password-1")?;
     ada.enable_two_factor_auth = true;
@@ -331,6 +347,7 @@ async fn a_sign_in_link_is_spent_only_once_its_second_step_passes() -> TestResul
 /// again the link works.
 async fn while_sign_in_links_are_turned_off_none_is_sent_or_signs_anyone_in() -> TestResult {
     let app = App::new()?;
+    sends_email(&app);
     let secret = generate_totp_secret();
     let mut ada = user("ada@example.com", "Ada-Password-1")?;
     ada.enable_two_factor_auth = true;
@@ -417,6 +434,7 @@ async fn while_sign_in_links_are_turned_off_none_is_sent_or_signs_anyone_in() ->
 /// token on a rejected password, and clears any pending magic link on success.
 async fn reset_password_enforces_password_rule_and_clears_pending_magic_link() -> TestResult {
     let app = App::new()?;
+    sends_email(&app);
     app.store
         .upsert_user(user("ada@example.com", "Old-Strong-Password-1!")?)
         .await?;
@@ -536,6 +554,7 @@ async fn a_link_is_emailed_after_the_answer_and_says_who_asked() -> TestResult {
     let mailer = Arc::new(HeldMailer::default());
     let held = Arc::clone(&mailer);
     let app = App::new()?.changed(|state| state.with_mailer(held))?;
+    sends_email(&app);
     app.store
         .upsert_user(user("ada@example.com", "Old-Password-1")?)
         .await?;

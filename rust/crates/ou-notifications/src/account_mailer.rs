@@ -367,7 +367,7 @@ impl NotificationAccountMailer {
 
     /// Sends `rendering` of the email `kind` to `to`. A failure is logged, without the link an
     /// email may carry: a link is a credential.
-    async fn deliver(&self, kind: &dyn std::fmt::Debug, to: &str, rendering: Rendering) {
+    async fn deliver(&self, kind: &(dyn std::fmt::Debug + Sync), to: &str, rendering: Rendering) {
         let (subject, template, vars) = rendering;
         let sent = self
             .mail_service
