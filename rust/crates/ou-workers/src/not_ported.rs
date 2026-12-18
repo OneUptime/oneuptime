@@ -508,11 +508,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14511,
         "Polled TAXII with sign-in, cursor and pages, plain lists, Google SecOps and CrowdSec; the job here wrote indicator types Node never reads and duplicated indicators.",
     ),
-    partial(
-        "XcpNg:WarnExpiringApiTokens",
-        14440,
-        "Warns on the pool feed and by email only, ignoring opt-outs; Node also sent SMS, calls and push under the person's settings.",
-    ),
 ];
 
 /// `job`'s entry in [`NOT_PORTED_JOBS`], if it has one.
