@@ -8,6 +8,7 @@ pub mod config;
 pub mod containers;
 pub mod data_observability;
 pub mod database_identity;
+pub mod docker_ai;
 pub mod framework;
 pub mod health;
 pub mod host;

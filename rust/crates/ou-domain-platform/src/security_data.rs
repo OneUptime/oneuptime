@@ -801,10 +801,6 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
         // -- DataObservabilityAPI --
         .merge(crate::data_observability::store_routes::routes())
         .route(
-            "/data-observability/data-products/{id}/sync",
-            refusing(MethodFilter::POST, &DO_OPERATE),
-        )
-        .route(
             "/data-observability/alerts/{id}/{action}",
             refusing_actions(MethodFilter::POST, &DO_ALERT_ACTIONS),
         )
