@@ -28,6 +28,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use serde_json::{json, Map, Value};
 
+pub mod check_runs;
 pub mod code;
 pub mod commits;
 pub mod conversation;

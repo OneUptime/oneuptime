@@ -20,6 +20,7 @@ use ou_db_pg::{
     DbError, PgService, PgServiceConfig, SqlxPgExecutor, UserGlobalAccessPermission,
     UserPermission, UserTenantAccessPermission,
 };
+use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
 use ou_notifications::email_settings::{
@@ -34,8 +35,8 @@ use ou_notifications::router::{
 };
 use ou_notifications::voice_sms::{compute_twilio_signature, TwilioClient};
 use router_support::{
-    assert_unexplained, post_json, post_json_with_headers, router, send, FakeProvider,
-    RecordingMailTransport, TestAuthFixture, TestResult,
+    assert_unexplained, counted_fields, failed_projects, post_json, post_json_with_headers, router,
+    send, FakeProvider, OwnLedger, RecordingMailTransport, TestAuthFixture, TestResult,
 };
 use serde_json::{json, Map};
 use sqlx::{PgPool, Row};
@@ -1698,23 +1699,15 @@ async fn status_callbacks_are_judged_by_the_servers_own_checks_in_live_pg() -> T
 /// (#14868, the Node release's `recordDelivery` in its callbacks): an SMS that
 /// never arrived, on the project's own account its callback's address names,
 /// with Twilio's code, once however often Twilio says it; a call answered, on
-/// the server's own. Keys of this test's own in the Valkey every test shares,
-/// taken out after.
+/// the server's own.
 #[tokio::test]
 async fn what_the_providers_report_later_is_counted_once() -> TestResult {
-    use ou_cache::{CacheBackend, ValkeyCacheBackend};
-    use ou_delivery_ledger::{install, DeliveryConfig, DeliveryLedger, LedgerRead};
-
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    let Some(url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
+    let Some(ledger) = OwnLedger::install().await? else {
         return Ok(());
     };
-    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
-    let prefix = format!("ou-notifications-test:{}:", Uuid::new_v4());
-    let ledger = DeliveryLedger::new(Arc::clone(&valkey)).with_prefix(&prefix);
-    install(ledger.clone());
     let project_id = Uuid::new_v4();
     seed_project(&pool, project_id, "Reports Project").await?;
     let (sms_log_id, sms_token) = (Uuid::new_v4(), "sms-report-token-0123456789abcdef");
@@ -1765,51 +1758,17 @@ async fn what_the_providers_report_later_is_counted_once() -> TestResult {
     let completed = send(&app, twilio_callback(&call_path, "CallStatus=completed")?).await?;
     assert_eq!(completed.status, StatusCode::OK);
 
-    let mut read = LedgerRead::default();
-    for _ in 0..50 {
-        read = ledger.read(Utc::now()).await?;
-        if read.hours.iter().map(|count| count.count).sum::<u64>() >= 2 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    // Counted without being waited for: a second report would have come by now.
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    let read_again = ledger.read(Utc::now()).await?;
-    let hour_ms = Utc::now().timestamp_millis().div_euclid(3_600_000) * 3_600_000;
-    for hour in [hour_ms - 3_600_000, hour_ms] {
-        valkey.delete(&ledger.minutes_key(hour)).await?;
-        valkey.delete(&ledger.hours_key(hour)).await?;
-    }
-    for channel in ou_delivery_ledger::NOTIFICATION_DELIVERY_CHANNELS {
-        for config in DeliveryConfig::ALL {
-            valkey
-                .delete(&ledger.failed_projects_key(channel, config))
-                .await?;
-        }
-    }
-    let fields = |read: &LedgerRead| -> Vec<(String, u64)> {
-        read.hours
-            .iter()
-            .map(|count| (count.key.to_field(), count.count))
-            .collect()
-    };
+    // Counted once, however often Twilio said it.
+    let read = ledger.counted(2).await?;
     assert_eq!(
-        fields(&read_again),
+        counted_fields(&read),
         vec![
             ("call|server|0|answered|".to_string(), 1),
             ("sms|project|0|undelivered|twilio:30003".to_string(), 1),
         ],
         "{read:?}"
     );
-    let projects = read_again
-        .projects
-        .iter()
-        .find(|projects| {
-            projects.channel == ou_delivery_ledger::DeliveryChannel::Sms
-                && projects.config == DeliveryConfig::Project
-        })
-        .ok_or("no projects read for SMS")?;
-    assert_eq!(projects.last_day, 1);
+    let failed = failed_projects(&read, DeliveryChannel::Sms, DeliveryConfig::Project);
+    assert_eq!(failed, 1);
     Ok(())
 }
