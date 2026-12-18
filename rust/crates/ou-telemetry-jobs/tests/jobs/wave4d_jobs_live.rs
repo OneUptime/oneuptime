@@ -193,13 +193,13 @@ async fn apps_that_sent_nothing_for_a_month_go(pool: &PgPool, pid: Uuid) -> Test
     Ok(())
 }
 
-/// A database's feed lines: their kind, and what they say.
+/// A database's feed lines: their kind, what they say, and what they say beside.
 async fn database_feed(
     pool: &PgPool,
     database_id: Uuid,
-) -> Result<Vec<(String, String)>, sqlx::Error> {
+) -> Result<Vec<(String, String, String)>, sqlx::Error> {
     sqlx::query_as(
-        r#"SELECT "databaseServerFeedEventType", "feedInfoInMarkdown" FROM "DatabaseServerFeed" WHERE "databaseServerId" = $1 ORDER BY "createdAt""#,
+        r#"SELECT "databaseServerFeedEventType", "feedInfoInMarkdown", COALESCE("moreInformationInMarkdown", '') FROM "DatabaseServerFeed" WHERE "databaseServerId" = $1 ORDER BY "createdAt""#,
     )
     .bind(database_id)
     .fetch_all(pool)
@@ -614,13 +614,13 @@ async fn live_liveness_sweeps_container_db_discovery_and_receiving_coverage() ->
     let told = database_feed(&pool, db_id).await?;
     let first = told
         .first()
-        .map(|(kind, line)| (kind.as_str(), line.as_str()));
+        .map(|(kind, line, more)| (kind.as_str(), line.as_str(), more.as_str()));
     assert!(
         told.len() == 1
-            && first.is_some_and(|(kind, line)| kind == "DatabaseServerCreated"
+            && first.is_some_and(|(kind, line, more)| kind == "DatabaseServerCreated"
                 && line.starts_with("🤖 [Database ")
                 && line.contains(&format!("/databases/{db_id}) was created automatically: detected from the pods of StatefulSet data/pg-primary on Kubernetes cluster prod-k8s"))
-                && line.contains("**Discovered from**: Kubernetes")),
+                && more.contains("**Discovered from**: Kubernetes")),
         "{told:?}"
     );
     // The container a Docker host runs is filed under Docker, and its line names the host.
@@ -635,9 +635,9 @@ async fn live_liveness_sweeps_container_db_discovery_and_receiving_coverage() ->
     let told = database_feed(&pool, docker_db).await?;
     assert!(
         told.len() == 1
-            && told.first().is_some_and(|(_, line)| line
+            && told.first().is_some_and(|(_, line, more)| line
                 .contains("was created automatically: detected from container cache-redis on Docker host docker-db-host")
-                && line.contains("**Discovered from**: Docker")),
+                && more.contains("**Discovered from**: Docker")),
         "{told:?}"
     );
 
