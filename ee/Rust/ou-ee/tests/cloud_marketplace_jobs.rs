@@ -2434,3 +2434,40 @@ async fn a_purchase_ended_while_the_delete_waited_is_reported_for_nothing() -> T
     assert!(marketplaces.aws.seen().is_empty());
     Ok(())
 }
+
+/// Valkey not reached for the purchase's report lock when its project is deleted: what the
+/// project used since its last report cannot be billed, which is said, and the project is
+/// deleted and its purchase freed all the same.
+#[tokio::test]
+async fn a_report_lock_valkey_cannot_give_never_stops_the_delete() -> TestResult {
+    let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") else {
+        return Ok(());
+    };
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    ou_testkit::trace_everything();
+    let client = fred::types::Builder::from_config(fred::types::config::Config::from_url(&url)?)
+        .with_performance_config(|performance| {
+            performance.default_command_timeout = std::time::Duration::from_millis(300);
+        })
+        .build()?;
+    client.init().await?;
+    client.quit().await?;
+    let project = seed_project(&pool, "AWS", 1, Some(1)).await?;
+    let purchase = seed_purchase(&pool, aws_purchase(project)).await?;
+    let mut marketplaces = marketplaces().await?;
+    let service = billing_service(
+        &pool,
+        marketplaces.adapters.take().ok_or("adapters")?,
+        Arc::new(Semaphore::new(client)),
+    )?;
+    delete_project(&service, &pool, project).await?;
+    assert!(reports(&pool, purchase).await?.is_empty());
+    assert_eq!(
+        purchase_link(&pool, purchase).await?,
+        (None, "Active".to_string())
+    );
+    assert!(marketplaces.aws.seen().is_empty());
+    Ok(())
+}
