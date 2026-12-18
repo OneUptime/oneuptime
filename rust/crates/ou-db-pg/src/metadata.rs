@@ -11,7 +11,8 @@
 
 use crate::props::{DatabaseRequestType, PlanType};
 use ou_schema_ir::{
-    find_pg_table, pg_tables, PgColumnDescriptor, PgRelationDescriptor, PgTableDescriptor,
+    find_pg_table, is_after_create_column_kept_from_updates, pg_tables, PgColumnDescriptor,
+    PgRelationDescriptor, PgTableDescriptor,
 };
 use std::collections::HashMap;
 
@@ -1905,15 +1906,21 @@ pub fn is_replaced_on_create(table_name: &str, col: &PgColumnDescriptor) -> bool
         || COLUMNS_DEFAULTED_ON_EVERY_CREATE.contains(&(table_name, col.name))
 }
 
-/// Returns `true` if `col` is server-owned on Update (refused with `400 BadData`).
+/// Returns `true` if `col` of `table` is server-owned on Update (refused with `400 BadData`).
 ///
 /// Matches Node's `ColumnsOnlyOneUptimeWrites` and `ColumnPermission`: a `computed`
 /// column that declares `update` permissions (such as `IncidentTemplate.isScopedToStatusPages`,
 /// which the service's `onBeforeUpdate` derives into the caller's update) is checked against
 /// those permissions rather than refused as server-owned.
-pub fn is_server_owned_on_update(col: &PgColumnDescriptor) -> bool {
+///
+/// A column OneUptime keeps once the record exists (`ServerOwned.AfterCreate`), which Node's
+/// API took on an update and its service then moved the record for, is checked against its
+/// update permissions once the record's update hooks move the record as Node's service did
+/// (`ou_schema_ir::AFTER_CREATE_COLUMNS_AN_UPDATE_SETS`), and refused until then (#14949).
+pub fn is_server_owned_on_update(table: &PgTableDescriptor, col: &PgColumnDescriptor) -> bool {
     (col.computed && col.update_permissions().is_empty())
-        || matches!(col.server_owned, Some("always" | "after-create"))
+        || col.server_owned == Some("always")
+        || is_after_create_column_kept_from_updates(table.table_name, col)
         || SYSTEM_SERVER_OWNED_COLUMNS.contains(&col.name)
 }
 
@@ -2198,13 +2205,24 @@ mod tests {
             .ok_or("missing currentIncidentStateId")?;
         assert!(is_count_by_group_column(state_col));
         assert!(!is_server_owned_on_create(state_col));
-        assert!(is_server_owned_on_update(state_col));
+        // Kept from updates until the incident's update hooks move it as Node's did (#14949).
+        assert!(is_server_owned_on_update(incident, state_col));
+
+        // A monitor's status an update writes is a status event, so its update permissions say
+        // who may write it.
+        let monitor = find_pg_table("Monitor").ok_or("missing Monitor")?;
+        let status_col = monitor
+            .find_column("currentMonitorStatusId")
+            .ok_or("missing currentMonitorStatusId")?;
+        assert!(!is_server_owned_on_create(status_col));
+        assert!(!is_server_owned_on_update(monitor, status_col));
+        assert!(!status_col.update_permissions().is_empty());
 
         let created_at = incident
             .find_column("createdAt")
             .ok_or("missing createdAt")?;
         assert!(is_server_owned_on_create(created_at));
-        assert!(is_server_owned_on_update(created_at));
+        assert!(is_server_owned_on_update(incident, created_at));
 
         // Computed columns with empty update permissions stay server-owned on update,
         // while computed columns that grant update permissions (for hook-derived writes)
@@ -2213,14 +2231,14 @@ mod tests {
             .find_column("incidentNumber")
             .ok_or("missing incidentNumber")?;
         assert!(is_server_owned_on_create(incident_number));
-        assert!(is_server_owned_on_update(incident_number));
+        assert!(is_server_owned_on_update(incident, incident_number));
 
         let template = find_table("IncidentTemplate").ok_or("missing IncidentTemplate")?;
         let is_scoped = template
             .find_column("isScopedToStatusPages")
             .ok_or("missing isScopedToStatusPages")?;
         assert!(is_server_owned_on_create(is_scoped));
-        assert!(!is_server_owned_on_update(is_scoped));
+        assert!(!is_server_owned_on_update(template, is_scoped));
 
         // List order registry (5 numbered + 40 @ListOrderColumn = 45)
         assert_eq!(LIST_ORDER_SPECS.len(), 45);
