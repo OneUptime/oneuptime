@@ -1334,6 +1334,7 @@ fn register_model_hooks_inner(
         registry,
         &deps.access_changes,
     )?;
+    ou_auth::session_audit::register_session_audit_hooks(registry)?;
     register_telemetry_validation_hooks(registry, deps.postgres.clone())?;
     // Collector Configs: checked before they can reach a host, and versioned.
     ou_ingest::host_collector::register_model_hooks(registry)?;

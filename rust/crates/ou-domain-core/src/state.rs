@@ -3461,7 +3461,9 @@ pub trait NetworkInventoryStore: Send + Sync {
     ) -> Result<HashMap<String, String>, DomainError> {
         Ok(HashMap::new())
     }
-    /// Matches a host to its 1-to-1 `CloudResource` VM (`#14156`).
+    /// The cloud VM a host is (`CloudHostMachineJSON`, `#14156`): Postgres links them as Node's
+    /// `CloudHostLinks` does (`cloud_host_links`); a store without the cloud inventory knows only
+    /// the resource a host record names.
     async fn get_host_cloud_machine(
         &self,
         project_id: &str,
@@ -3472,9 +3474,9 @@ pub trait NetworkInventoryStore: Send + Sync {
         };
         Ok(host
             .cloud_resource_id
-            .map(|cid| json!({ "_id": cid, "cloudResourceId": cid })))
+            .map(|cid| json!({ "cloudResourceId": cid })))
     }
-    /// Matches a `CloudResource` VM to its 1-to-1 `Host` (`#14156`).
+    /// The host a cloud VM is (`CloudVmHostJSON`, `#14156`), as for `get_host_cloud_machine`.
     async fn get_host_of_cloud_resource(
         &self,
         project_id: &str,
@@ -3487,9 +3489,9 @@ pub trait NetworkInventoryStore: Send + Sync {
         });
         Ok(host.map(|h| {
             json!({
-                "id": h.id,
-                "hostname": h.hostname,
-                "cloudResourceId": h.cloud_resource_id,
+                "hostId": h.id,
+                "name": h.hostname,
+                "hostIdentifier": h.hostname,
             })
         }))
     }

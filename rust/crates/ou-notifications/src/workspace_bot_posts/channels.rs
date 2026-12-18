@@ -37,6 +37,9 @@ pub struct NewChannel {
 pub struct ChannelRefused {
     /// Whether only its name stands in the way: a channel has it, maybe an archived one.
     pub is_name_taken: bool,
+    /// Whether OneUptime is not added to the Slack workspace of an Enterprise organization it
+    /// was to go in (`SlackWorkspaceNotAddedException`): `reason` says so as it is.
+    pub is_workspace_not_added: bool,
     /// Why, in words a person can act on.
     pub reason: String,
 }
@@ -45,7 +48,15 @@ impl ChannelRefused {
     fn because(reason: impl Into<String>) -> Self {
         Self {
             is_name_taken: false,
+            is_workspace_not_added: false,
             reason: reason.into(),
+        }
+    }
+
+    fn workspace_not_added(reason: impl Into<String>) -> Self {
+        Self {
+            is_workspace_not_added: true,
+            ..Self::because(reason)
         }
     }
 }
@@ -158,10 +169,10 @@ impl WorkspaceBotPosts {
                 } else {
                     &organization.enterprise_name
                 };
-                return Err(ChannelRefused::because(format!("OneUptime is installed for the {name} organization but has not been added to any of its workspaces yet. Add it to a workspace in Slack's organization settings, then try again.")));
+                return Err(ChannelRefused::workspace_not_added(format!("OneUptime is installed for the {name} organization but has not been added to any of its workspaces yet. Add it to a workspace in Slack's organization settings, then try again.")));
             };
             if let Some(reason) = slack_workspace_not_added(auth, Some(team_id)) {
-                return Err(ChannelRefused::because(reason));
+                return Err(ChannelRefused::workspace_not_added(reason));
             }
             payload["team_id"] = json!(team_id);
             created_in = Some(team_id.to_string());
@@ -177,6 +188,7 @@ impl WorkspaceBotPosts {
                     .and_then(|team_id| organization_not_added_message(auth, team_id));
                 ChannelRefused {
                     is_name_taken: is_slack_code(&error, &["name_taken"]),
+                    is_workspace_not_added: not_added.is_some(),
                     reason: not_added.unwrap_or_else(|| describe_slack_error(&error)),
                 }
             })?;
@@ -234,6 +246,7 @@ impl WorkspaceBotPosts {
             return Err(ChannelRefused {
                 is_name_taken: matches!(status.as_u16(), 400 | 409)
                     && (said.contains("namealreadyexists") || said.contains("name already exist")),
+                is_workspace_not_added: false,
                 reason: describe_teams_error(&TeamsError::Api {
                     status_code: status.as_u16(),
                     code: answer
@@ -315,6 +328,7 @@ impl WorkspaceBotPosts {
             Err(error) => Err(ChannelRefused {
                 is_name_taken: error.status == Some(400)
                     && error.code.ends_with(".exists.app_error"),
+                is_workspace_not_added: false,
                 reason: error.message,
             }),
         }
@@ -342,6 +356,7 @@ impl WorkspaceBotPosts {
             .await
             .map_err(|error| ChannelRefused {
                 is_name_taken: error.code == "M_ROOM_IN_USE",
+                is_workspace_not_added: false,
                 reason: error.message,
             })?;
         let id = text(&created, "/room_id");

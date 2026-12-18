@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey پاسخ نمی‌دهد
 
-Valkey صف‌های کارهای پس‌زمینه و به‌روزرسانی‌های زنده را نگه می‌دارد. تا وقتی پاسخ نمی‌دهد، کارهای پس‌زمینه و به‌روزرسانی‌های زنده متوقف می‌شوند. وقتی صف‌ها روی Valkey جداگانهٔ خودشان اجرا می‌شوند (`VALKEY_QUEUE_HOST`، یا `valkey.queue.enabled` در مقادیر Helm)، یافته **Valkey صف‌ها** را نام می‌برد، و دریافت تله‌متری و به‌روزرسانی پراب‌ها هم متوقف می‌شوند. علت‌های معمول: کانتینر یا پادش متوقف شده، حافظه‌اش تمام شده، یا رمز عبوری که OneUptime با آن وصل می‌شود رمز عبور Valkey نیست.
+Valkey کش OneUptime، شمارنده‌های محدودیت نرخ و قفل‌های آن را نگه می‌دارد و به‌روزرسانی‌های زنده را منتقل می‌کند. تا وقتی پاسخ ندهد، به‌روزرسانی‌های زنده و هر چیزی که به شمارنده یا قفل نیاز دارد متوقف می‌شود. علت‌های معمول: کانتینر یا پادش متوقف شده، حافظه‌اش تمام شده، یا رمز عبوری که OneUptime با آن وصل می‌شود رمز عبور Valkey نیست.
 
 :::tabs
 @tab Docker Compose
@@ -122,15 +122,15 @@ npm run logs -- valkey
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli PING'
 ```
 
-وقتی Valkey کار می‌کند، فرمان آخر `PONG` پاسخ می‌دهد. `npm start` را اجرا کنید تا دوباره راه‌اندازی شود. با Valkey خودتان، بررسی کنید که `VALKEY_HOST` و `VALKEY_QUEUE_HOST` در `config.env` آن را نام ببرند، و سرور به آن دسترسی داشته باشد.
+وقتی Valkey کار می‌کند، فرمان آخر `PONG` پاسخ می‌دهد. `npm start` را اجرا کنید تا دوباره راه‌اندازی شود. اگر Valkey خودتان را دارید، بررسی کنید که `VALKEY_HOST` در `config.env` به آن اشاره کند و سرور بتواند به آن برسد.
 @tab Kubernetes
 ```bash
-kubectl get pods my-oneuptime-valkey-0 my-oneuptime-valkey-queue-0
+kubectl get pods my-oneuptime-valkey-0
 kubectl logs my-oneuptime-valkey-0 -c valkey --previous --tail=200
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli PING
 ```
 
-پاد `my-oneuptime-valkey-queue-0` فقط با `valkey.queue.enabled` وجود دارد. اگر `kubectl describe pod` می‌گوید `OOMKilled`: `valkey.master.resources.limits.memory` را بالا ببرید (`valkey.queue.master.resources.limits.memory` برای Valkey صف‌ها)، سپس `helm upgrade` را اجرا کنید.
+اگر `kubectl describe pod` می‌گوید `OOMKilled`: `valkey.master.resources.limits.memory` را بالا ببرید، سپس `helm upgrade` را اجرا کنید.
 :::
 
 ## سلامت PostgreSQL
@@ -497,7 +497,7 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-`valkey.master.resources.limits.memory` را بالا ببرید (`maxmemory` در Valkey سهمی از آن است)، یا `valkey.maxmemory` را تنظیم کنید. برای جدا نگه داشتن صف‌ها از کش، `valkey.queue.enabled: true` را تنظیم کنید. سپس `helm upgrade` را اجرا کنید.
+`valkey.master.resources.limits.memory` را بالا ببرید (`maxmemory` در Valkey سهمی از آن است)، یا `valkey.maxmemory` را تنظیم کنید. سپس `helm upgrade` را اجرا کنید.
 :::
 
 ### حذف کلیدهای Valkey
@@ -564,13 +564,9 @@ kubectl logs my-oneuptime-valkey-0 -c valkey --tail=200
 
 ### Valkey دوباره راه‌اندازی شد
 
-Valkeyای که صف‌های OneUptime را نگه می‌دارد در روز گذشته دوباره راه‌اندازی شد: کانتینر یا پادش دوباره راه‌اندازی شد، به خاطر حافظه‌اش به‌اجبار متوقف شد یا به گره دیگری منتقل شد، یا سرورش دوباره راه‌اندازی شد. Valkey به‌طور پیش‌فرض چیزی روی دیسک نگه نمی‌دارد، پس خالی برمی‌گردد، و هر کاری که در آن منتظر بود از دست می‌رود: اعلان‌هایی که هنوز فرستاده نشده‌اند، مانند ایمیل‌ها، پیامک‌ها و تماس‌های حادثه‌ای که تازه باز شده، اجراهای گردش کار، تلاش‌های دوباره‌ای که منتظر نوبتشان هستند، و نتیجه‌های مانیتورها و تله‌متری‌ای که هنوز پردازش نشده‌اند. کارهای زمان‌بندی‌شده از دست نمی‌روند: هر سرور OneUptime وقتی Valkey برگردد آن‌ها را دوباره اضافه می‌کند.
+Valkey در یک روز گذشته دوباره راه‌اندازی شده است: کانتینر یا پاد آن دوباره راه‌اندازی شده، به‌دلیل حافظه‌اش متوقف شده یا به گرهٔ دیگری منتقل شده، یا سرور آن دوباره راه‌اندازی شده است. Valkey به‌طور پیش‌فرض چیزی روی دیسک نگه نمی‌دارد، پس خالی برمی‌گردد. هیچ کار در صفی از بین نمی‌رود، چون صف‌های OneUptime در PostgreSQL قرار دارند. کش‌ها، شمارنده‌های محدودیت نرخ و قفل‌هایی را که Valkey نگه می‌داشت، OneUptime به‌مرور دوباره می‌سازد، پس راه‌حل این است که پیدا کنید چرا دوباره راه‌اندازی شد.
 
-یافته تا یک روز پس از آن می‌گوید Valkey کی دوباره راه‌اندازی شد. وقتی Valkey یک فایل append-only نگه می‌دارد، یافته می‌گوید کارهای صف نگه داشته شدند. وقتی Valkey در حالی که OneUptime اجرا می‌شود آنچه را نگه می‌داشت از دست بدهد، OneUptime این را هم ثبت می‌کند که کدام صف‌ها کار داشتند و چند تا، و یافتهٔ «تله‌متری از دست‌رفته» و کارت «زمان از کار افتادگی و تله‌متری از دست‌رفته» آن‌ها را نام می‌برند.
-
-وقتی صف‌ها Valkey خودشان را دارند (`VALKEY_QUEUE_HOST`، یا `valkey.queue.enabled` در Kubernetes)، هر Valkey با یافته‌ای جداگانه بررسی می‌شود: `valkey-restarted` برای Valkey اصلی، و `valkey-restarted-queue` برای Valkey صف‌ها. آنگاه Valkey اصلی هیچ کار صفی نگه نمی‌دارد، پس وقتی خالی برمی‌گردد، یافته‌اش به جای آن می‌گوید چه از دست رفت: اعلان‌های پوشی که OneUptime هنوز تحویلشان را بررسی نکرده بود، قفل‌هایی که نمی‌گذارند دو سرور هم‌زمان یک کار را انجام دهند، شمارش‌هایی مانند شمار کدهای نادرست احراز هویت دو مرحله‌ای، و حافظه‌های نهان. OneUptime این‌ها را در حین کار دوباره می‌سازد، پس راه‌حل این است که بفهمید چرا دوباره راه‌اندازی شد. Valkey صف‌ها کارهایش را فقط با فایل append-only خودش نگه می‌دارد، همان‌طور که در ادامه آمده است.
-
-نگه داشتن کارها هزینه دارد: Valkey هر تغییری را روی دیسک می‌نویسد، در یک فایل append-only که هر ثانیه همگام می‌شود، که فضای دیسک می‌گیرد و روی دیسک کند کمی تأخیر اضافه می‌کند. در Kubernetes سقف حافظهٔ آن هم پایین‌تر تنظیم می‌شود، تا برای بازنویسی فایل جا بماند.
+Valkey می‌تواند آنچه را نگه می‌دارد پس از راه‌اندازی دوباره حفظ کند، اما هزینه دارد: هر تغییر را روی دیسک می‌نویسد، در یک فایل فقط‌افزودنی که هر ثانیه همگام می‌شود، و این فضای دیسک می‌گیرد و روی دیسک کند کمی تأخیر اضافه می‌کند. در Kubernetes سقف حافظهٔ آن نیز پایین‌تر تنظیم می‌شود تا برای بازنویسی فایل جا بماند.
 
 :::tabs
 @tab Docker Compose
@@ -580,21 +576,15 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- valkey
 ```
 
-برای اینکه کارهای صف پس از راه‌اندازی دوباره نگه داشته شوند، `VALKEY_APPEND_ONLY=yes` را در `config.env` تنظیم کنید، سپس `npm start` را اجرا کنید. Valkey یک بار دوباره راه‌اندازی می‌شود تا آن را روشن کند، و همین راه‌اندازی دوباره آنچه را در خود داشت نگه نمی‌دارد.
-
-برای Valkey صف‌های خودتان (`VALKEY_QUEUE_HOST`)، به جای آن `appendonly yes` را در پیکربندی آن تنظیم کنید: `VALKEY_APPEND_ONLY` فقط برای همان Valkey است که Docker Compose اجرا می‌کند.
+برای آنکه آنچه Valkey نگه می‌دارد پس از راه‌اندازی دوباره باقی بماند، `VALKEY_APPEND_ONLY=yes` را در `config.env` تنظیم کنید و سپس `npm start` را اجرا کنید. Valkey برای روشن کردن آن یک بار دوباره راه‌اندازی می‌شود و آن راه‌اندازی آنچه را نگه می‌داشت حفظ نمی‌کند.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 kubectl describe pod my-oneuptime-valkey-0
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO server | grep uptime_in_seconds
-kubectl exec my-oneuptime-valkey-queue-0 -c valkey -- valkey-cli INFO persistence | grep aof_enabled
 ```
 
-برای اینکه کارهای صف پس از راه‌اندازی دوباره نگه داشته شوند، صف‌ها را روی Valkey جداگانه‌ای اجرا کنید که روی دیسک نگه داشته می‌شود (`valkey.queue.enabled: true`)، یا `valkey.master.persistence.enabled: true` را تنظیم کنید، روی یک دیسک سریع، سپس `helm upgrade` را اجرا کنید. Kubernetes اجازه نمی‌دهد یک ارتقا ولومی به StatefulSet مربوط به Valkey اضافه کند، پس پیش از آن StatefulSet را حذف کنید و پادش را در حال اجرا رها کنید: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
-
-Valkey صف‌ها (`valkey.queue.enabled`) یک فایل append-only نگه می‌دارد، مگر اینکه `valkey.queue.master.persistence.enabled` برابر `false` باشد: آن را روی `true` بگذارید و پس از اینکه StatefulSet آن را به همان روش حذف کردید (`kubectl delete statefulset my-oneuptime-valkey-queue --cascade=orphan`)، `helm upgrade` را اجرا کنید. برای Valkey صف‌های خودتان (`externalValkey.queue`)، `appendonly yes` را در پیکربندی آن تنظیم کنید.
+برای آنکه آنچه Valkey نگه می‌دارد پس از راه‌اندازی دوباره باقی بماند، `valkey.master.persistence.enabled: true` را روی یک دیسک سریع تنظیم کنید و سپس `helm upgrade` را اجرا کنید. Kubernetes اجازه نمی‌دهد یک ارتقا ولومی به StatefulSet مربوط به Valkey اضافه کند، پس پیش از آن StatefulSet را حذف کنید و پادش را در حال اجرا رها کنید: `kubectl delete statefulset my-oneuptime-valkey --cascade=orphan`.
 :::
 
 ## سلامت ClickHouse
@@ -743,7 +733,7 @@ helm test my-oneuptime --logs
 
 ### تله‌متری رد شد
 
-OneUptime تله‌متری‌ای را که از پس آن برنمی‌آید رد می‌کند، و به فرستنده‌ها می‌گوید بعداً دوباره تلاش کنند. تله‌متری همهٔ پروژه‌ها را تا وقتی رد می‌کند که Valkey صف‌هایش بیش از `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` از حافظه‌اش را مصرف می‌کند، و یک نوع تله‌متری یک پروژه را تا وقتی که بیش از `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` دسته از آن منتظرند. مانیتورها در هر دو حالت به بررسی ادامه می‌دهند.
+OneUptime تله‌متری‌ای را که از پس آن برنمی‌آید رد می‌کند، و به فرستنده‌ها می‌گوید بعداً دوباره تلاش کنند. تله‌متری همهٔ پروژه‌ها را تا وقتی رد می‌کند که Valkey بیش از `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` از حافظه‌اش را مصرف می‌کند، و یک نوع تله‌متری یک پروژه را تا وقتی که بیش از `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` دسته از آن منتظرند. مانیتورها در هر دو حالت به بررسی ادامه می‌دهند.
 
 :::tabs
 @tab Docker Compose
@@ -759,7 +749,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-برای همهٔ پروژه‌ها: `valkey.master.resources.limits.memory` را بالا ببرید (`valkey.queue.master.resources.limits.memory` اگر صف‌ها Valkey جداگانهٔ خودشان را دارند)، سپس پیدا کنید چرا صف این‌قدر پر است: کارگرهایی که عقب افتاده‌اند، یا ClickHouse که آنچه را آن‌ها ذخیره می‌کنند رد می‌کند. برای یک پروژه: بودجه‌هایش را در صفحهٔ **بودجه‌های دریافت داده** آن تعیین کنید، یا `telemetry.projectQueueLimit` را بالا ببرید. سپس `helm upgrade` را اجرا کنید.
+برای همهٔ پروژه‌ها: `valkey.master.resources.limits.memory` را بالا ببرید، سپس پیدا کنید چرا صف این‌قدر پر است: کارگرهایی که عقب افتاده‌اند، یا ClickHouse که آنچه را آن‌ها ذخیره می‌کنند رد می‌کند. برای یک پروژه: بودجه‌هایش را در صفحهٔ **بودجه‌های دریافت داده** آن تعیین کنید، یا `telemetry.projectQueueLimit` را بالا ببرید. سپس `helm upgrade` را اجرا کنید.
 :::
 
 ### ساعت‌ها هم‌خوان نیستند

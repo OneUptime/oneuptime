@@ -86,7 +86,7 @@ Ge diagrammet de lösenord och nycklar det behöver som Secret-objekt i Kubernet
 Var och en av de här inställningarna kan i stället komma från en fil. Sätt `NAME_FILE` till filens sökväg, till exempel `ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret`, så läser OneUptime `NAME` från filen, utan blanksteg och radbrytningar runt värdet:
 
 - `ENCRYPTION_SECRET`, `ENCRYPTION_SECRET_PREVIOUS`, `ONEUPTIME_SECRET` och `REGISTER_PROBE_KEY`
-- `CLICKHOUSE_PASSWORD`, och Valkeys lösenord: `VALKEY_PASSWORD`, `VALKEY_SENTINEL_PASSWORD`, `VALKEY_QUEUE_PASSWORD` och `VALKEY_QUEUE_SENTINEL_PASSWORD`
+- `CLICKHOUSE_PASSWORD`, och Valkeys lösenord: `VALKEY_PASSWORD` och `VALKEY_SENTINEL_PASSWORD`
 - Serverns e-posthemligheter: `GLOBAL_EMAIL_SMTP_PASSWORD`, `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET`, `GLOBAL_EMAIL_SENDGRID_API_KEY`, `GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY`, `GLOBAL_EMAIL_MAILGUN_API_KEY`, `GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN` och `GLOBAL_EMAIL_RESEND_API_KEY`
 - `GLOBAL_TWILIO_AUTH_TOKEN`, `VAPID_PRIVATE_KEY` och `LETS_ENCRYPT_ACCOUNT_KEY`
 - `DATABASE_PASSWORD`, som tidigare

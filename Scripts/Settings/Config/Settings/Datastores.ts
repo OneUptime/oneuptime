@@ -816,6 +816,10 @@ const DatastoresSettings: SettingGroupDefinition = {
       type: SettingType.String,
     },
     {
+      name: "DATABASE_SERVER_MIN_CALLS",
+      type: SettingType.String,
+    },
+    {
       name: "DATABASE_SLOW_QUERY_LOG_THRESHOLD_MS",
       type: SettingType.Duration,
       description:
@@ -862,44 +866,6 @@ const DatastoresSettings: SettingGroupDefinition = {
       name: "REDIS_PORT",
       type: SettingType.String,
       replacedBy: "VALKEY_PORT",
-    },
-    {
-      name: "REDIS_QUEUE_DB",
-      type: SettingType.String,
-    },
-    {
-      name: "REDIS_QUEUE_HOST",
-      type: SettingType.String,
-    },
-    {
-      name: "REDIS_QUEUE_PASSWORD",
-      type: SettingType.Secret,
-    },
-    {
-      name: "REDIS_QUEUE_PORT",
-      type: SettingType.String,
-    },
-    {
-      name: "REDIS_QUEUE_SENTINELS",
-      type: SettingType.String,
-    },
-    {
-      name: "REDIS_QUEUE_SENTINEL_NAME",
-      type: SettingType.String,
-    },
-    {
-      name: "REDIS_QUEUE_SENTINEL_PASSWORD",
-      type: SettingType.Secret,
-    },
-    {
-      name: "REDIS_QUEUE_SENTINEL_USERNAME",
-      type: SettingType.String,
-      isSecret: true,
-    },
-    {
-      name: "REDIS_QUEUE_USERNAME",
-      type: SettingType.String,
-      isSecret: true,
     },
     {
       name: "REDIS_SENTINELS",
@@ -961,58 +927,9 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "VALKEY_CONNECT_TIMEOUT_MS",
       type: SettingType.Duration,
-      description:
-        "How long a connection to Valkey may take to open.",
+      description: "How long a connection to Valkey may take to open.",
       defaultValue: "10000",
       min: 1,
-    },
-    {
-      name: "VALKEY_QUEUE_DB",
-      type: SettingType.String,
-    },
-    {
-      name: "VALKEY_QUEUE_HOST",
-      type: SettingType.String,
-    },
-    {
-      name: "VALKEY_QUEUE_PASSWORD",
-      type: SettingType.Secret,
-    },
-    {
-      name: "VALKEY_QUEUE_PASSWORD_FILE",
-      type: SettingType.String,
-      isSecret: false,
-    },
-    {
-      name: "VALKEY_QUEUE_PORT",
-      type: SettingType.String,
-    },
-    {
-      name: "VALKEY_QUEUE_SENTINELS",
-      type: SettingType.String,
-    },
-    {
-      name: "VALKEY_QUEUE_SENTINEL_NAME",
-      type: SettingType.String,
-    },
-    {
-      name: "VALKEY_QUEUE_SENTINEL_PASSWORD",
-      type: SettingType.Secret,
-    },
-    {
-      name: "VALKEY_QUEUE_SENTINEL_PASSWORD_FILE",
-      type: SettingType.String,
-      isSecret: false,
-    },
-    {
-      name: "VALKEY_QUEUE_SENTINEL_USERNAME",
-      type: SettingType.String,
-      isSecret: true,
-    },
-    {
-      name: "VALKEY_QUEUE_USERNAME",
-      type: SettingType.String,
-      isSecret: true,
     },
     {
       name: "VALKEY_SENTINELS",
