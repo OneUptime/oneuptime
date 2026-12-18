@@ -67,6 +67,7 @@ pub mod insights_api;
 pub mod investigation;
 pub mod investigation_card;
 pub(crate) mod investigation_engine;
+pub mod investigation_fix;
 pub mod investigation_impact;
 pub mod investigation_references;
 pub mod investigation_report;
