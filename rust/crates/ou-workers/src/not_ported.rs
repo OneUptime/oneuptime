@@ -168,15 +168,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14516,
         "Recounts each store's watched tables, but reports nothing to billing as Node did with billing on.",
     ),
-    not_run(
+    partial(
         "DataObservability:DiscoverTableUsage",
         14516,
-        "Read a warehouse's query history to record which tables are used; nothing here does.",
-    ),
-    not_run(
-        "DataObservability:DiscoverTableUsageForProjects",
-        14516,
-        "Queued the table usage read per project; nothing here reads it.",
+        "Reads which services read and write each table from their database spans; Node also read the jobs that ran - Kubernetes Jobs and functions on a timer - from their traces, with the tables each touched.",
     ),
     not_run(
         "DataObservability:SyncBiDashboards",
@@ -278,11 +273,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14516,
         "Had OneUptime AI propose scan tuning for a project; nothing here does.",
     ),
-    partial(
-        "DatabaseServer:CleanupStaleResources",
-        14440,
-        "Disconnects and archives stale database servers, without Node's guards for untouched rows and quiet parents, and keeps client-socket servers Node deleted.",
-    ),
     not_run(
         "DatabaseServer:DiscoverContainerDatabases",
         14440,
@@ -314,24 +304,9 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Emails the week's findings, scores and a newer release when there is something to say; Node also said what runs out within 30 days at its rate.",
     ),
     partial(
-        "Llm:EvaluateLlmCostBudgets",
-        14466,
-        "Evaluates the budgets that count the AI calls and usage metrics; a budget that counts the connected provider accounts is not evaluated, as no provider account is read here.",
-    ),
-    partial(
         "LlmObservability:PullConnection",
         14466,
-        "Reads no LLM provider: it records a failed read saying the provider cannot be read here, where Node pulled the connection's usage and conversations into telemetry.",
-    ),
-    partial(
-        "LlmObservability:PullDueConnections",
-        14466,
-        "Reads no LLM provider: each due connection records a failed read saying the provider cannot be read here, where Node pulled its usage.",
-    ),
-    partial(
-        "MessageQueue:CleanupStaleResources",
-        14440,
-        "Archives quiet queues without Node's guards for untouched and restored rows or its 500-row cap.",
+        "Reads OpenAI and Anthropic accounts' usage and cost into telemetry; an Azure OpenAI and Microsoft Foundry, Amazon Bedrock, Google Vertex AI, Cursor, Claude Enterprise or Microsoft 365 Copilot connection records a failed read saying nothing was imported, where Node pulled its usage and conversations.",
     ),
     partial(
         "Monitor:KeepCurrentStateConsistent",
@@ -491,7 +466,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityPlaybooks:RunPlaybook",
         14511,
-        "Takes the steps that change the case (assign, priority, status, note, labels, tasks) and Stop, with approvals, conditions and continue-on-failure, but fails every other step saying it does not take it yet: containment and its undo in Okta, CrowdStrike, Defender, NeuVector, Entra ID, Google Workspace and cloud data stores, address blocks, paging (and OneUptime AI's hold of a page), incidents, email, data store owners, Slack, Microsoft Teams, status page announcements, webhooks, workflows, runbooks, threat intel, entity activity, evidence and Fix with AI.",
+        "Takes the steps that change the case (assign, priority, status, note, labels, tasks), email people, post to Slack or Microsoft Teams, send a webhook, run a workflow, and Stop, with approvals, conditions and continue-on-failure, but fails every other step saying it does not take it yet: containment and its undo in Okta, CrowdStrike, Defender, NeuVector, Entra ID, Google Workspace and cloud data stores, address blocks, paging (and OneUptime AI's hold of a page), incidents, data store owners, status page announcements, runbooks, threat intel, entity activity, evidence and Fix with AI.",
     ),
     partial(
         "SecurityWatchlists:ReadListsFromUrls",
@@ -506,7 +481,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ServerAlerts:TellMasterAdmins",
         14998,
-        "Tells master admins and each alert destination when the server's email, SMS, calls, push, WhatsApp or Telegram, its custom channels, its global probes, one of them falling behind or stopping, its global Runners, its background work, Valkey, PostgreSQL's connections, ClickHouse's inserts or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of the Slack and Teams apps, App replicas refusing probe work and backups.",
+        "Tells master admins and each alert destination when the server's email, SMS, calls, push, WhatsApp or Telegram, its custom channels, its Microsoft Teams app, its global probes, one of them falling behind or stopping, its global Runners, its background work, Valkey, PostgreSQL's connections, ClickHouse's inserts or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of the Slack app, of the Teams bot refused by the Bot Framework or refusing what Teams sends it, of App replicas refusing probe work and of backups.",
     ),
     partial(
         "TelemetryEntity:ComputeServiceDependencies",

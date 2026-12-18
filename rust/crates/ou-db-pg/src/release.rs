@@ -1,5 +1,8 @@
-//! This release's own PostgreSQL schema migrations, and what brings a database any release this
-//! one upgrades from left to them: `oneuptime migrate`, and a restored backup.
+//! This release's own PostgreSQL schema migrations, applied after the frozen
+//! baseline (`baseline/`): what `oneuptime migrate` applies, what every test
+//! database holds ([`crate::testing`]), so a column a migration adds is there
+//! for the tests that read it, and what brings a database any release this one
+//! upgrades from left to them - a restored backup's ([`run_release_migrations`]).
 
 use crate::baseline::{
     apply_bridge_migrations, inspect_database, pending_bridge_migrations, Baseline,
@@ -13,7 +16,7 @@ use sqlx::{Connection, PgConnection, PgPool};
 use std::collections::BTreeSet;
 
 /// Ordered registry of PostgreSQL schema migrations owned by the Rust server
-/// and applied after the frozen baseline (`baseline/`).
+/// and applied after the frozen baseline (`rust/crates/ou-db-pg/baseline/`).
 ///
 /// Each migration is recorded in `ou_schema_migrations`, checked against
 /// [`crate::validate_online_ddl`], and applied under the PostgreSQL schema
@@ -136,6 +139,7 @@ pub fn run_release_migrations(pool: &PgPool) -> SendFuture<'_, Result<Vec<String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     #[test]
     fn rust_schema_migrations_are_ordered_unique_and_online_ddl_safe() {
@@ -166,5 +170,32 @@ mod tests {
                 migration.name
             );
         }
+    }
+
+    /// Every SQL file in `migrations/` is applied: by the baseline, as one
+    /// of the Node release's last migrations it holds, or by this registry.
+    #[test]
+    fn every_migration_file_is_applied() -> Result<(), Box<dyn std::error::Error>> {
+        let registered: BTreeSet<String> = rust_schema_migrations()
+            .iter()
+            .map(|migration| format!("{}-{}.sql", migration.timestamp, migration.name))
+            .collect();
+        let bridged: BTreeSet<String> = crate::baseline::BRIDGE_TYPEORM_MIGRATIONS
+            .iter()
+            .map(|bridge| {
+                let name = bridge.name.trim_end_matches(|c: char| c.is_ascii_digit());
+                format!("{}-{name}.sql", bridge.timestamp)
+            })
+            .collect();
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+        let mut unapplied = Vec::new();
+        for file in std::fs::read_dir(folder)? {
+            let name = file?.file_name().to_string_lossy().into_owned();
+            if !registered.contains(&name) && !bridged.contains(&name) {
+                unapplied.push(name);
+            }
+        }
+        assert_eq!(unapplied, Vec::<String>::new());
+        Ok(())
     }
 }

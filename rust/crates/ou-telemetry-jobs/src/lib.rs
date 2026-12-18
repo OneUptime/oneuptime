@@ -11,12 +11,15 @@
 //!   `TelemetryEntity:PruneStaleEntities` (`#14440` Finding 3), with
 //!   [`database_discovery`][]: the databases services call, from their spans.
 //! - [`liveness_sweeps`][]: downtime-aware liveness, auto-archive, and container
-//!   database discovery sweeps (`#14440` Finding 4).
+//!   database discovery sweeps (`#14440` Finding 4), with [`database_cleanup`][]: the
+//!   databases' and queues' own (`DatabaseServer:CleanupStaleResources`,
+//!   `MessageQueue:CleanupStaleResources`).
 //! - [`measurement_backfill`][]: `Measurement:Backfill` (`#14438` Finding 2) and
 //!   post-cutover `TelemetryException` backfill helper (`#14436`).
 //! - [`rum`][]: session replay's erasure (`Jobs/Rum`).
 
 pub mod clock;
+pub mod database_cleanup;
 pub mod database_discovery;
 pub mod entity_jobs;
 pub mod liveness_sweeps;

@@ -76,6 +76,19 @@ pub fn run_llm_provider_id(picked: &str) -> Option<Uuid> {
     Uuid::parse_str(picked.trim()).ok()
 }
 
+/// Whether the project has AI on (`AIService.isProjectAIEnabled`): a project that is gone does
+/// not.
+pub async fn is_ai_enabled(pool: &PgPool, project_id: Uuid) -> Result<bool, DbError> {
+    let on: Option<bool> = sqlx::query_scalar(
+        r#"SELECT COALESCE("enableAi", TRUE) FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(failed)?;
+    Ok(on == Some(true))
+}
+
 /// Whether the project has a repository the agent can clone and push to
 /// (`hasConnectedRepository`): one connected through the GitHub App, or one whose connection to
 /// its Git server is the project's and was not refused. For a run the AI rules opened, only one

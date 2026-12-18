@@ -257,49 +257,85 @@ pub async fn insert_network_flows_clickhouse(
     Ok(rows.len())
 }
 
-/// Maps RFC 5424 / RFC 3164 syslog severity code (0..=7) to `(severityName, otelSeverityText, otelSeverityNumber)`.
-pub fn map_syslog_severity(code: u8) -> (&'static str, &'static str, i32) {
-    match code {
-        0 => ("Emergency", "FATAL", 21),
-        1 => ("Alert", "FATAL", 21),
-        2 => ("Critical", "ERROR", 17),
-        3 => ("Error", "ERROR", 17),
-        4 => ("Warning", "WARN", 13),
-        5 => ("Notice", "INFO", 9),
-        6 => ("Informational", "INFO", 9),
-        _ => ("Debug", "DEBUG", 5),
-    }
+/// Each syslog severity's name, 0 (emergency) to 7 (debug), as a log's `syslog.severity.name`
+/// says it (Node's `SYSLOG_SEVERITY_LABELS`).
+pub const SYSLOG_SEVERITY_LABELS: [&str; 8] = [
+    "emergency",
+    "alert",
+    "critical",
+    "error",
+    "warning",
+    "notice",
+    "informational",
+    "debug",
+];
+
+/// Each syslog facility's name, 0 to 23, as a log's `syslog.facility.name` says it (Node's
+/// `SYSLOG_FACILITY_LABELS`).
+pub const SYSLOG_FACILITY_LABELS: [&str; 24] = [
+    "kernel",
+    "user",
+    "mail",
+    "system",
+    "security",
+    "syslogd",
+    "line_printer",
+    "network_news",
+    "uucp",
+    "clock",
+    "security2",
+    "ftp",
+    "ntp",
+    "log_audit",
+    "log_alert",
+    "clock2",
+    "local0",
+    "local1",
+    "local2",
+    "local3",
+    "local4",
+    "local5",
+    "local6",
+    "local7",
+];
+
+/// A syslog severity's name (`getSyslogSeverityLabel`): `unknown` for none of 0 to 7.
+pub fn syslog_severity_label(code: u16) -> &'static str {
+    SYSLOG_SEVERITY_LABELS
+        .get(usize::from(code))
+        .copied()
+        .unwrap_or("unknown")
 }
 
-/// Maps RFC 5424 syslog facility code (0..=23) to its standard name.
+/// A syslog facility's name (`getSyslogFacilityLabel`): `unknown` for none of 0 to 23.
+pub fn syslog_facility_label(code: u16) -> &'static str {
+    SYSLOG_FACILITY_LABELS
+        .get(usize::from(code))
+        .copied()
+        .unwrap_or("unknown")
+}
+
+/// A syslog severity (0..=7) as `(name, log severity, log severity number)`, as Node stores it
+/// (`SYSLOG_TO_OTEL_SEVERITY`): each severity's keyword (`emerg` to `debug`) read as a level
+/// word, so 0 is Fatal (21), 1 to 3 Error (19, 18, 17), 4 Warning (13), 5 and 6 Information
+/// (10, 9) and 7 Debug (5). Alert asks for action; it is no crash.
+pub fn map_syslog_severity(code: u8) -> (&'static str, &'static str, i32) {
+    let (text, number) = match code {
+        0 => ("Fatal", 21),
+        1 => ("Error", 19),
+        2 => ("Error", 18),
+        3 => ("Error", 17),
+        4 => ("Warning", 13),
+        5 => ("Information", 10),
+        6 => ("Information", 9),
+        _ => ("Debug", 5),
+    };
+    (syslog_severity_label(u16::from(code.min(7))), text, number)
+}
+
+/// A syslog facility's name (0..=23), `unknown` past them.
 pub fn map_syslog_facility(code: u8) -> &'static str {
-    match code {
-        0 => "kern",
-        1 => "user",
-        2 => "mail",
-        3 => "daemon",
-        4 => "auth",
-        5 => "syslog",
-        6 => "lpr",
-        7 => "news",
-        8 => "uucp",
-        9 => "cron",
-        10 => "authpriv",
-        11 => "ftp",
-        12 => "ntp",
-        13 => "audit",
-        14 => "alert",
-        15 => "clock",
-        16 => "local0",
-        17 => "local1",
-        18 => "local2",
-        19 => "local3",
-        20 => "local4",
-        21 => "local5",
-        22 => "local6",
-        23 => "local7",
-        _ => "unknown",
-    }
+    syslog_facility_label(u16::from(code))
 }
 
 /// Builds a valid 26-column ClickHouse `LogItemV3` JSON row from a raw syslog message
@@ -487,8 +523,8 @@ pub async fn build_probe_syslog_log_item_v3_rows(
         for (src_key, attr_key) in [
             ("hostname", "syslog.hostname"),
             ("appName", "syslog.appName"),
-            ("procId", "syslog.procId"),
-            ("msgId", "syslog.msgId"),
+            ("procId", "syslog.processId"),
+            ("msgId", "syslog.messageId"),
         ] {
             if let Some(s) = obj
                 .get(src_key)

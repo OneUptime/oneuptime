@@ -83,7 +83,7 @@ use ou_db_ch::{
     wire_value_to_f64, ChParamType, ClickHouseClient, QuerySettings, Statement, StatementGenerator,
     TimeoutOverflowMode,
 };
-use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps};
+use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::{js, state_order, DashboardUrl};
 use ou_monitor::probe_store::ACTIVE_SUBSCRIPTION_STATUSES;
@@ -1083,7 +1083,14 @@ impl SloGuard<'_> {
             return Ok(());
         }
         save_slo_guard_metrics(self.deps, self.metric_subject, Some(self.target_percentage)).await;
-        resolve_open_burn_rate_records_for_slo(self.deps, self.project_id, self.slo_id).await?;
+        resolve_open_records_of_slo_sources(
+            SloRecordsDb::of(self.deps),
+            SourceKind::BurnRateRule,
+            self.project_id,
+            self.slo_id,
+            SLO_DISABLED_OR_DELETED_ROOT_CAUSE,
+        )
+        .await?;
         sqlx::query(
             r#"UPDATE "ServiceLevelObjective" SET "sloStatus" = $2, "updatedAt" = NOW()
                WHERE "_id" = $1"#,
@@ -1116,76 +1123,134 @@ impl SloGuard<'_> {
     }
 }
 
-/// What a guard's resolve says closed the records (`SLO_DISABLED_OR_DELETED_ROOT_CAUSE`, the
-/// service's own wording, which the guard path never overrides).
-const SLO_DISABLED_OR_DELETED_ROOT_CAUSE: &str =
+/// What a resolve of an SLO's records says closed them when the SLO was disabled or deleted,
+/// and a guard's (`SLO_DISABLED_OR_DELETED_ROOT_CAUSE`, the service's own wording, which the
+/// guard path never overrides).
+pub(crate) const SLO_DISABLED_OR_DELETED_ROOT_CAUSE: &str =
     "Auto-resolved because the Service Level Objective was disabled or deleted.";
 
-/// Resolves what every burn rate rule of the SLO has open, alerts and then incidents
-/// (`resolveOpenBurnRateAlertsAndIncidentsForSlo`), and forgets that the rule had them open
-/// without stamping a resolve (`clearOpenOutputStateForRule`): nothing just recovered, and a
-/// resolve stamp would hold the rule back by its re-fire suppression once the SLO is
-/// measured again. Each rule is tried, and the first failure is the answer.
-async fn resolve_open_burn_rate_records_for_slo(
-    deps: &ExecutorDeps,
+/// What a resolve of an SLO's records says closed them when the SLO was archived
+/// (`SLO_ARCHIVED_ROOT_CAUSE`).
+pub(crate) const SLO_ARCHIVED_ROOT_CAUSE: &str =
+    "Auto-resolved because the Service Level Objective was archived.";
+
+/// Resolves what every source of `kind` of the SLO has open, alerts and then incidents, each
+/// saying `root_cause`, and forgets that the source had them open without stamping a resolve
+/// (`resolveOpenBurnRateAlertsAndIncidentsForSlo`, `resolveOpenPolicyTierAlertsAndIncidentsForSlo`,
+/// each with its `clearOpenOutputStateFor...`): nothing just recovered, and a resolve stamp
+/// would hold a rule back by its re-fire suppression once the SLO is measured again. Each
+/// source is tried, and the first failure is the answer.
+pub(crate) async fn resolve_open_records_of_slo_sources(
+    db: SloRecordsDb<'_>,
+    kind: SourceKind,
     project_id: Uuid,
     slo_id: Uuid,
+    root_cause: &str,
 ) -> Result<(), String> {
-    let rule_ids: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "ServiceLevelObjectiveBurnRateRule"
+    let sql = format!(
+        r#"SELECT "_id" FROM "{}"
            WHERE "serviceLevelObjectiveId" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(slo_id)
-    .bind(project_id)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to load the burn rate rules of SLO {slo_id}: {err}"))?;
+        kind.table()
+    );
+    let source_ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(slo_id)
+        .bind(project_id)
+        .fetch_all(db.pool)
+        .await
+        .map_err(|err| format!("Failed to load the {}s of SLO {slo_id}: {err}", kind.noun()))?;
+    let both = [
+        (SloOutput::Alert, root_cause),
+        (SloOutput::Incident, root_cause),
+    ];
     let mut first_error = None;
-    for rule_id in rule_ids {
-        let fingerprint = burn_rate_fingerprint(slo_id, rule_id);
-        let source = format!("SLO burn rate rule {rule_id}");
-        let resolve = |output| {
-            resolve_open_slo_records(
-                deps,
-                output,
-                project_id,
-                &fingerprint,
-                SLO_DISABLED_OR_DELETED_ROOT_CAUSE,
-                &source,
-            )
-        };
-        let resolved = match (
-            resolve(SloOutput::Alert).await,
-            resolve(SloOutput::Incident).await,
-        ) {
-            (Ok(_), Ok(_)) => Ok(()),
-            (Err(err), _) | (_, Err(err)) => Err(err),
-        };
-        let cleared = match resolved {
-            Ok(()) => sqlx::query(
-                r#"UPDATE "ServiceLevelObjectiveBurnRateRule"
-                   SET "lastAlertCreatedAt" = NULL, "lastIncidentCreatedAt" = NULL
-                   WHERE "_id" = $1"#,
-            )
-            .bind(rule_id)
-            .execute(&deps.pool)
+    for source_id in source_ids {
+        let resolved = resolve_open_source_records(db, kind, project_id, slo_id, source_id, &both)
             .await
-            .map(|_| ())
-            .map_err(|err| {
-                format!("Failed to clear the open outputs of burn rate rule {rule_id}: {err}")
-            }),
-            Err(err) => Err(err),
+            .first_error;
+        let cleared = match resolved {
+            None => clear_open_output_state(db, kind, source_id, &SloOutput::BOTH).await,
+            Some(err) => Err(err),
         };
         if let Err(err) = cleared {
             tracing::error!(
                 slo_id = %slo_id,
                 project_id = %project_id,
-                "Error resolving open alerts and incidents for burn rate rule {rule_id} of SLO {slo_id}: {err}"
+                "Error resolving open alerts and incidents for {} {source_id} of SLO {slo_id}: {err}",
+                kind.noun()
             );
             first_error.get_or_insert(err);
         }
     }
     first_error.map_or(Ok(()), Err)
+}
+
+/// What [`resolve_open_source_records`] closed, and the first failure.
+#[derive(Debug, Default)]
+pub(crate) struct SourceRecordsResolved {
+    /// The outputs whose open records are all resolved now.
+    pub(crate) closed: Vec<SloOutput>,
+    /// The first output's failure, if one failed.
+    pub(crate) first_error: Option<String>,
+}
+
+/// Resolves what the source `source_id` of `kind` has open of each output in `outputs`, each
+/// saying its own root cause (`resolveOpenAlertsFor...`, `resolveOpenIncidentsFor...`). The
+/// outputs are resolved independently: one that fails costs the other nothing.
+pub(crate) async fn resolve_open_source_records(
+    db: SloRecordsDb<'_>,
+    kind: SourceKind,
+    project_id: Uuid,
+    slo_id: Uuid,
+    source_id: Uuid,
+    outputs: &[(SloOutput, &str)],
+) -> SourceRecordsResolved {
+    let fingerprint = kind.fingerprint(slo_id, source_id);
+    let source = format!("SLO {} {source_id}", kind.noun());
+    let mut resolved = SourceRecordsResolved::default();
+    for (output, root_cause) in outputs {
+        match resolve_open_slo_records(db, *output, project_id, &fingerprint, root_cause, &source)
+            .await
+        {
+            Ok(()) => resolved.closed.push(*output),
+            Err(err) => {
+                resolved.first_error.get_or_insert(err);
+            }
+        }
+    }
+    resolved
+}
+
+/// Forgets that the source `source_id` of `kind` has `outputs` open, without stamping a
+/// resolve and without hooks (`clearOpenOutputState`).
+pub(crate) async fn clear_open_output_state(
+    db: SloRecordsDb<'_>,
+    kind: SourceKind,
+    source_id: Uuid,
+    outputs: &[SloOutput],
+) -> Result<(), String> {
+    if outputs.is_empty() {
+        return Ok(());
+    }
+    let columns = outputs
+        .iter()
+        .map(|output| format!(r#""{}" = NULL"#, output.created_column()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        r#"UPDATE "{}" SET {columns} WHERE "_id" = $1"#,
+        kind.table()
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(source_id)
+        .execute(db.pool)
+        .await
+        .map(|_| ())
+        .map_err(|err| {
+            format!(
+                "Failed to clear the open outputs of {} {source_id}: {err}",
+                kind.noun()
+            )
+        })
 }
 
 /// `getBurnRateFingerprint`: the series a burn rate rule's records carry.
@@ -1354,14 +1419,14 @@ impl RecordContext<'_> {
 
 /// One of the two records a rule or a tier raises (`SloRecordOutputKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SloOutput {
+pub(crate) enum SloOutput {
     Alert,
     Incident,
 }
 
 impl SloOutput {
     /// Both, the alert first, as Node handles them.
-    const BOTH: [Self; 2] = [Self::Alert, Self::Incident];
+    pub(crate) const BOTH: [Self; 2] = [Self::Alert, Self::Incident];
 
     const fn kind(self) -> RecordKind {
         match self {
@@ -1370,7 +1435,7 @@ impl SloOutput {
         }
     }
 
-    const fn noun(self) -> &'static str {
+    pub(crate) const fn noun(self) -> &'static str {
         match self {
             Self::Alert => "alert",
             Self::Incident => "incident",
@@ -1433,7 +1498,7 @@ impl SloOutput {
 
 /// A burn rate rule or a tier of the error budget policy, and where its outputs' lists are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SourceKind {
+pub(crate) enum SourceKind {
     BurnRateRule,
     PolicyTier,
 }
@@ -1448,6 +1513,30 @@ struct OutputListTables {
 }
 
 impl SourceKind {
+    /// The source's table.
+    pub(crate) const fn table(self) -> &'static str {
+        match self {
+            Self::BurnRateRule => "ServiceLevelObjectiveBurnRateRule",
+            Self::PolicyTier => "ServiceLevelObjectiveErrorBudgetPolicyTier",
+        }
+    }
+
+    /// What the logs call the source, after "SLO".
+    pub(crate) const fn noun(self) -> &'static str {
+        match self {
+            Self::BurnRateRule => "burn rate rule",
+            Self::PolicyTier => "error budget policy tier",
+        }
+    }
+
+    /// The series the source `id` of SLO `slo_id` gives its records.
+    pub(crate) fn fingerprint(self, slo_id: Uuid, id: Uuid) -> String {
+        match self {
+            Self::BurnRateRule => burn_rate_fingerprint(slo_id, id),
+            Self::PolicyTier => policy_tier_fingerprint(slo_id, &id.to_string()),
+        }
+    }
+
     /// The column of the join tables that names the source.
     const fn source_column(self) -> &'static str {
         match self {
@@ -2061,14 +2150,18 @@ async fn close_output(
     honour_auto_resolve: bool,
 ) -> Result<Option<bool>, String> {
     if honour_auto_resolve && !source.auto_resolves(output) {
-        let still_open =
-            find_open_slo_record(ctx.deps, output, ctx.project_id, &source.fingerprint)
-                .await?
-                .is_some();
+        let still_open = find_open_slo_record(
+            SloRecordsDb::of(ctx.deps),
+            output,
+            ctx.project_id,
+            &source.fingerprint,
+        )
+        .await?
+        .is_some();
         return Ok((!still_open).then_some(true));
     }
     resolve_open_slo_records(
-        ctx.deps,
+        SloRecordsDb::of(ctx.deps),
         output,
         ctx.project_id,
         &source.fingerprint,
@@ -2175,9 +2268,14 @@ async fn open_slo_record(
     let noun = output.noun();
     let label = source.label();
     let is_alert = output == SloOutput::Alert;
-    if find_open_slo_record(deps, output, ctx.project_id, &source.fingerprint)
-        .await?
-        .is_some()
+    if find_open_slo_record(
+        SloRecordsDb::of(deps),
+        output,
+        ctx.project_id,
+        &source.fingerprint,
+    )
+    .await?
+    .is_some()
     {
         tracing::debug!(
             slo_id = %ctx.slo_id,
@@ -2547,6 +2645,27 @@ fn record_table(name: &str) -> Result<&'static PgTableDescriptor, String> {
     find_table(name).ok_or_else(|| format!("No table is named {name}."))
 }
 
+/// Where an SLO's alerts and incidents are found and resolved: the records' service, whose
+/// hooks move a record when its state timeline grows, and the pool reads go through. The
+/// evaluation's, and the SLO, burn rate rule and policy tier hooks' (`SloRecordSourceSettings`).
+#[derive(Clone, Copy)]
+pub(crate) struct SloRecordsDb<'a> {
+    /// The records' service, hooks and all.
+    pub(crate) service: &'a PgService,
+    /// The primary database.
+    pub(crate) pool: &'a PgPool,
+}
+
+impl<'a> SloRecordsDb<'a> {
+    /// The evaluation's.
+    fn of(deps: &'a ExecutorDeps) -> Self {
+        Self {
+            service: &deps.service,
+            pool: &deps.pool,
+        }
+    }
+}
+
 /// The project's states of `output`'s records, as Node's `ResolvedStateUtil` tells them
 /// apart: the resolved state is the first state from the top flagged resolved, and every
 /// state at or below it is resolved.
@@ -2557,7 +2676,7 @@ struct RecordStates {
 }
 
 async fn record_states(
-    deps: &ExecutorDeps,
+    db: SloRecordsDb<'_>,
     output: SloOutput,
     project_id: Uuid,
 ) -> Result<RecordStates, String> {
@@ -2575,7 +2694,7 @@ async fn record_states(
     .into_iter()
     .map(|column| (column.to_string(), Value::Bool(true)))
     .collect();
-    let found = deps
+    let found = db
         .service
         .find_by(
             record_table(state_table)?,
@@ -2613,7 +2732,7 @@ async fn record_states(
 /// The open records of `output` with `fingerprint`: those in a state above the project's
 /// resolved one.
 async fn open_slo_records(
-    deps: &ExecutorDeps,
+    db: SloRecordsDb<'_>,
     output: SloOutput,
     project_id: Uuid,
     fingerprint: &str,
@@ -2635,7 +2754,7 @@ async fn open_slo_records(
         .bind(project_id)
         .bind(fingerprint)
         .bind(unresolved)
-        .fetch_all(&deps.pool)
+        .fetch_all(db.pool)
         .await
         .map_err(|err| format!("Failed to read the open SLO {}s: {err}", output.noun()))
 }
@@ -2643,14 +2762,14 @@ async fn open_slo_records(
 /// The one open record of `output` a source may have, found by its fingerprint
 /// (`findOpenSloRecordAlert`, `findOpenSloRecordIncident`).
 async fn find_open_slo_record(
-    deps: &ExecutorDeps,
+    db: SloRecordsDb<'_>,
     output: SloOutput,
     project_id: Uuid,
     fingerprint: &str,
 ) -> Result<Option<Uuid>, String> {
-    let states = record_states(deps, output, project_id).await?;
+    let states = record_states(db, output, project_id).await?;
     Ok(
-        open_slo_records(deps, output, project_id, fingerprint, &states.unresolved)
+        open_slo_records(db, output, project_id, fingerprint, &states.unresolved)
             .await?
             .into_iter()
             .next(),
@@ -2662,16 +2781,16 @@ async fn find_open_slo_record(
 /// row into the project's resolved state, through its service, whose hooks move the record.
 /// One that is resolved already - a race with a hook resolving it too - is left alone; one
 /// that fails costs the others nothing, and the first failure is the answer.
-async fn resolve_open_slo_records(
-    deps: &ExecutorDeps,
+pub(crate) async fn resolve_open_slo_records(
+    db: SloRecordsDb<'_>,
     output: SloOutput,
     project_id: Uuid,
     fingerprint: &str,
     root_cause: &str,
     source_description: &str,
 ) -> Result<(), String> {
-    let states = record_states(deps, output, project_id).await?;
-    let open = open_slo_records(deps, output, project_id, fingerprint, &states.unresolved).await?;
+    let states = record_states(db, output, project_id).await?;
+    let open = open_slo_records(db, output, project_id, fingerprint, &states.unresolved).await?;
     if open.is_empty() {
         return Ok(());
     }
@@ -2694,7 +2813,7 @@ async fn resolve_open_slo_records(
         );
         data.insert("projectId".to_string(), json!(project_id.to_string()));
         data.insert("rootCause".to_string(), json!(root_cause));
-        match deps
+        match db
             .service
             .create(timeline, data, &InteractionProps::root(), Vec::new())
             .await

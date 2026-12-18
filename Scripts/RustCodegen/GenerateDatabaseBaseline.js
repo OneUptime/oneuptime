@@ -12,8 +12,8 @@
  *
  * The baseline is frozen at the final Node/TypeORM release (#13843). All new
  * schema changes are authored as Rust `SqlMigration` entries registered in
- * `rust/crates/ou-db-pg/src/release.rs` (`rust_schema_migrations()`) and tracked
- * in `ou_schema_migrations`. See `Docs/migrations/README.md`.
+ * `rust/crates/ou-db-pg/src/release.rs` (`rust_schema_migrations()`) and
+ * tracked in `ou_schema_migrations`. See `Docs/migrations/README.md`.
  */
 
 const fs = require("fs");
