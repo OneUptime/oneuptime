@@ -2679,6 +2679,23 @@ async fn a_blocklist_feed_answers_through_a_store_that_fails() -> TestResult {
     let served = send(&router, Method::GET, &uri, &[], None).await?;
     assert_eq!(served.status, StatusCode::OK);
     assert!(served.text()?.contains("203.0.113.7"));
+    // What the project protects is read only once a fetch is let in: a wrong secret is turned
+    // away without it, and the right one waits on it.
+    store.heal();
+    store.fail("hold_blocklist_feed_to_protections");
+    let wrong_secret = format!("{}{}", "feed-", Uuid::new_v4().simple());
+    let turned_away = send(
+        &router,
+        Method::GET,
+        &format!("/api/blocklist-feed/{feed_id}/{wrong_secret}/blocklist.txt"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(turned_away.status, StatusCode::NOT_FOUND);
+    let unchecked = send(&router, Method::GET, &uri, &[], None).await?;
+    assert_eq!(unchecked.status, StatusCode::SERVICE_UNAVAILABLE);
+    store.heal();
     store.fail("get_blocklist_feed");
     let unavailable = send(&router, Method::GET, &uri, &[], None).await?;
     assert_eq!(unavailable.status, StatusCode::SERVICE_UNAVAILABLE);
