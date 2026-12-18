@@ -2060,7 +2060,11 @@ version = "18.8.0"
 dependencies = [
  "axum",
  "clap",
+ "futures",
+ "http",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "ou-app",
  "ou-cache",
  "ou-codegen",
@@ -2277,6 +2281,7 @@ dependencies = [
  "ou-log-redaction",
  "ou-markdown",
  "ou-model-hooks",
+ "ou-resource-policy",
  "ou-runbook",
  "ou-runtime",
  "ou-schema-ir",
@@ -2810,6 +2815,7 @@ dependencies = [
  "ou-markdown",
  "ou-model-hooks",
  "ou-notifications",
+ "ou-openstack",
  "ou-schema-ir",
  "ou-security",
  "ou-telemetry",
@@ -2916,6 +2922,8 @@ dependencies = [
  "ou-database-agent",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-delivery-ledger",
+ "ou-domain-core",
  "ou-domain-incidents",
  "ou-domain-platform",
  "ou-http-kit",
@@ -3414,6 +3422,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-domain-core",
  "ou-http-kit",
  "ou-jobs",
@@ -3518,6 +3527,17 @@ dependencies = [
  "url",
  "uuid",
  "webpki-roots 0.26.11",
+]
+
+[[package]]
+name = "ou-openstack"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "flate2",
+ "ou-kubernetes",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

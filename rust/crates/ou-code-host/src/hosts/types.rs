@@ -128,9 +128,31 @@ pub struct CodeHostPullRequestStatus {
     pub ci: Option<CodeHostCiSummary>,
 }
 
-/// A pull (or merge) request, as a command on it is carried out
-/// (`CodeHostPullRequestDetails`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The three commits of a merge request's diff, as GitLab answers them (`CodeHostDiffRefs`):
+/// what a comment on one of its lines is placed by.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodeHostDiffRefs {
+    pub base_sha: String,
+    pub start_sha: String,
+    pub head_sha: String,
+}
+
+/// A comment on one line a pull request changes (`CodeHostLineComment`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodeHostLineComment {
+    /// The file, as the pull request leaves it.
+    pub path: String,
+    /// Its name before the pull request renamed it.
+    pub old_path: Option<String>,
+    /// The line, in the file as the pull request leaves it.
+    pub line: u64,
+    /// What is said of it.
+    pub body: String,
+}
+
+/// A pull (or merge) request, as a command on it is carried out and a production review reads
+/// it (`CodeHostPullRequestDetails`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CodeHostPullRequestDetails {
     /// Its number in the repository (GitLab's `iid`).
     pub number: i64,
@@ -157,6 +179,18 @@ pub struct CodeHostPullRequestDetails {
     /// Whether its branch is in another repository, or is no branch at all: nothing can be
     /// pushed to it.
     pub is_from_fork: bool,
+    /// How many files it changes, as the server counts them (GitLab's `1000+` as 1000).
+    pub changed_files_count: u64,
+    /// The lines it adds and removes, where the server says (Forgejo's and Gitea's).
+    pub changed_line_count: u64,
+    /// When it last changed, as the server wrote it.
+    pub updated_at: String,
+    /// Its labels' names, where the server says them with it (GitHub's).
+    pub labels: Vec<String>,
+    /// What it says, where the server says it with it (GitHub's).
+    pub body: Option<String>,
+    /// GitLab's: the version of its diff a comment on a line is placed on.
+    pub diff_refs: Option<CodeHostDiffRefs>,
 }
 
 /// A file a pull request changes (`CodeHostChangedFile`).
