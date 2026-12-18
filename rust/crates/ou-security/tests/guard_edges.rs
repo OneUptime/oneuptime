@@ -15,6 +15,7 @@ use ou_security::*;
 use sha2::{Digest as _, Sha256};
 use std::io::Write as _;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -249,6 +250,93 @@ async fn a_body_sent_with_no_length_is_read_no_further_than_its_routes_limit() -
         .ok_or("the server waited for more of the body than its route takes")?;
 
     assert_eq!(status, 413, "{body}");
+    Ok(())
+}
+
+/// A JSON array of `inner` empty arrays: `inner + 1` JSON values, every one an array.
+fn arrays(inner: usize) -> String {
+    format!("[{}]", vec!["[]"; inner].join(","))
+}
+
+/// A JSON body that is not compressed is counted before its route reads it, as Node's JSON
+/// parser counted every body it read before routing: one holding more values than the route
+/// reads is refused with 413 in Node's words and the route never runs; one within the count
+/// reaches the route as it was sent. A body that is not JSON is held to the route's bytes
+/// alone, as Node's JSON parser never read it.
+#[tokio::test]
+async fn an_uncompressed_json_body_is_counted_before_its_route_reads_it() -> TestResult {
+    let guard = GzipRequestBody::new(RequestBodyLimit {
+        bytes: 64 * 1024,
+        values: 1_000,
+        objects_arrays_and_strings: 1_000,
+    });
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&reads);
+    let app = Router::new()
+        .route(
+            "/api/monitor",
+            post(move |body: Bytes| {
+                let counted = Arc::clone(&counted);
+                async move {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    body
+                }
+            }),
+        )
+        .layer(from_fn(move |req, next| guard.handle(req, next)));
+    let send = |content_type: &'static str, body: String| {
+        app.clone().oneshot(
+            Request::post("/api/monitor")
+                .header(header::CONTENT_TYPE, content_type)
+                .body(Body::from(body))
+                .unwrap_or_default(),
+        )
+    };
+
+    // A thousand values, the most the route reads: read, and handed on as sent.
+    let within = send("application/json", arrays(999)).await?;
+    assert_eq!(within.status(), StatusCode::OK);
+    assert_eq!(to_bytes(within.into_body(), 64 * 1024).await?, arrays(999));
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+
+    // One more, and the route never sees it.
+    for content_type in [
+        "application/json",
+        "application/json; charset=utf-8",
+        "application/scim+json",
+    ] {
+        let refused = send(content_type, arrays(1_000)).await?;
+        assert_eq!(
+            refused.status(),
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "{content_type}"
+        );
+        assert_eq!(
+            refused.headers().get(header::CONNECTION),
+            Some(&HeaderValue::from_static("close"))
+        );
+        let answer: serde_json::Value =
+            serde_json::from_slice(&to_bytes(refused.into_body(), 64 * 1024).await?)?;
+        assert_eq!(
+            answer["error"],
+            "The request body holds more than 1,000 JSON values (objects, arrays, strings and numbers), the most OneUptime reads in one request to this address, so this did not finish. Send less in each request."
+        );
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+
+    // Past the route's bytes, refused for its size, unread by the route.
+    let too_large = send(
+        "application/json",
+        format!("[\"{}\"]", "x".repeat(64 * 1024)),
+    )
+    .await?;
+    assert_eq!(too_large.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+
+    // Text is not counted: the route reads it.
+    let text = send("text/plain", arrays(1_000)).await?;
+    assert_eq!(text.status(), StatusCode::OK);
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
     Ok(())
 }
 

@@ -62,7 +62,7 @@ fn push_once(list: &mut Vec<String>, value: String) {
 }
 
 /// The addresses of a probe's network interfaces, as it reported them: "10.0.0.5/24, fd00::5".
-fn interface_addresses(text: &str) -> Vec<String> {
+pub(crate) fn interface_addresses(text: &str) -> Vec<String> {
     let mut read: Vec<String> = Vec::new();
     for entry in text.split(',').map(str::trim) {
         let address = entry.split_once('/').map_or(entry, |(address, _)| address);

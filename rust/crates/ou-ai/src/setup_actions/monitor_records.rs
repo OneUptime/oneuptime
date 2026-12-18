@@ -361,6 +361,18 @@ impl RecordWords {
         self.of_monitor_with(template, monitor_name, &[])
     }
 
+    /// `template` with `values` filled in, in the person's language.
+    pub fn of_template(&self, template: &str, values: &[(&str, &str)]) -> String {
+        match &self.translator {
+            Some(translator) => translator.translate_template(template, values),
+            None => values
+                .iter()
+                .fold(template.to_string(), |text, (name, value)| {
+                    text.replace(&format!("{{{{{name}}}}}"), value)
+                }),
+        }
+    }
+
     /// `template` with the monitor's name and `values` filled in.
     fn of_monitor_with(
         &self,

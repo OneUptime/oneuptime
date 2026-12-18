@@ -4,10 +4,12 @@
 //! task numbers and the records a turn carries, the Runner that takes a turn
 //! (`claim_next_code_fix_run`), and what that Runner is told of it
 //! (`/api/ai-agent-data/get-code-task-details`). And the refusals: the gate, a busy task, a
-//! turn that cannot be tried again, Code switched off, and too many Try again presses. And
-//! what this server does not do yet, which says so past Node's checks: production reviews of
-//! pull requests (`review-pull-request`, `review-again`) and a merged fix's follow-ups
-//! (`/api/ai-agent-task-pull-request/revert-pull-request`, `retry-regressed-fix`).
+//! turn that cannot be tried again, Code switched off, and too many Try again presses. A merged
+//! fix production showed made things worse, reverted by a task its Runner takes
+//! (`/api/ai-agent-task-pull-request/revert-pull-request`). And what this server does not do
+//! yet, which says so past Node's checks: production reviews of pull requests
+//! (`review-pull-request`, `review-again`) and a regressed fix's second round
+//! (`retry-regressed-fix`).
 
 use std::sync::Arc;
 
@@ -1482,10 +1484,19 @@ async fn production_reviews_and_a_merged_fixs_follow_ups_say_this_server_does_no
     // Nothing was queued.
     assert_eq!(h.count_runs().await?, 2);
 
-    // A merged fix production showed did not work: reverted, or fixed again.
-    for path in [
-        "/ai-agent-task-pull-request/revert-pull-request",
-        "/ai-agent-task-pull-request/retry-regressed-fix",
+    // A merged fix production showed did not work: reverted - one there is not - or fixed again.
+    for (path, unknown) in [
+        (
+            "/ai-agent-task-pull-request/revert-pull-request",
+            refusal(
+                StatusCode::NOT_FOUND,
+                "Pull request not found, or you do not have access to it.",
+            ),
+        ),
+        (
+            "/ai-agent-task-pull-request/retry-regressed-fix",
+            refusal(StatusCode::BAD_REQUEST, FIX_FOLLOW_UPS_NOT_SERVED_MESSAGE),
+        ),
     ] {
         let (status, body) = h.post(path, &h.owner, json!({})).await?;
         assert_eq!(
@@ -1497,12 +1508,180 @@ async fn production_reviews_and_a_merged_fixs_follow_ups_say_this_server_does_no
         );
         let named = json!({ "pullRequestId": Uuid::new_v4().to_string() });
         let (status, body) = h.post(path, &h.owner, named).await?;
-        assert_eq!(
-            (status, body["error"].clone()),
-            refusal(StatusCode::BAD_REQUEST, FIX_FOLLOW_UPS_NOT_SERVED_MESSAGE)
-        );
+        assert_eq!((status, body["error"].clone()), unknown);
     }
     assert_eq!(h.count_runs().await?, 2);
+    Ok(())
+}
+
+/// A merged fix production showed made things worse, reverted: a Code task its repository's
+/// Runner takes, told which commit to revert and where, carrying what the fix carried - made once,
+/// and again only once that task failed.
+#[tokio::test]
+async fn a_regressed_fix_is_reverted_by_a_task_its_runner_takes_and_only_once() -> TestResult {
+    const PULL_REQUEST: &str = "c0de1000-0000-4000-8000-0000000000c5";
+    const FIX_RUN: &str = "c0de1000-0000-4000-8000-0000000000c6";
+    const MERGE_SHA: &str = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
+    const BRANCH: &str = "oneuptime-revert-pr-42-1a2b3c4";
+    let h = ou_testkit::or_skip!(harness().await?);
+    let refusal = |status: StatusCode, words: &str| (status, json!(words));
+    sqlx::query(
+        r#"INSERT INTO "AIAgentTaskPullRequest" ("_id", "version", "projectId", "codeRepositoryId",
+               "title", "pullRequestUrl", "pullRequestNumber", "pullRequestState", "mergeCommitSha",
+               "baseRefName", "productionCheck", "productionStatus", "productionSummary",
+               "productionBaseline")
+           VALUES ($1::uuid, 1, $2::uuid, $3::uuid, 'Fix the checkout crash',
+               'https://github.com/acme/web/pull/42', 42, 'merged', $4, 'main', 'Exception',
+               'Verified', 'It happened 18 times since the deploy; token glpat-secret1234567890 leaked',
+               '{"exception": {"baselineOccurrences": 40}}')"#,
+    )
+    .bind(PULL_REQUEST)
+    .bind(PROJ)
+    .bind(REPO_WEB)
+    .bind(MERGE_SHA)
+    .execute(&h.pool)
+    .await?;
+    let path = "/ai-agent-task-pull-request/revert-pull-request";
+    let asked = json!({ "pullRequestId": PULL_REQUEST });
+    let runs_before = h.count_runs().await?;
+
+    // Production showed it worked: there is nothing to revert.
+    let (status, body) = h.post(path, &h.owner, asked.clone()).await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        refusal(
+            StatusCode::BAD_REQUEST,
+            "A Git revert pull request can only be opened for a fix marked as regressed in production."
+        )
+    );
+    sqlx::query(
+        r#"UPDATE "AIAgentTaskPullRequest" SET "productionStatus" = 'Regressed' WHERE "_id" = $1::uuid"#,
+    )
+    .bind(PULL_REQUEST)
+    .execute(&h.pool)
+    .await?;
+
+    // A person who may not ask AI in the repository makes no revert.
+    let (status, body) = h.post(path, &h.viewer, asked.clone()).await?;
+    assert_eq!(
+        (status, body["error"].clone()),
+        refusal(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            CODE_TASK_ASK_REFUSED_MESSAGE
+        )
+    );
+    assert_eq!(h.count_runs().await?, runs_before);
+
+    // Reverted by a task the repository's Runner takes.
+    let (status, body) = h.post(path, &h.owner, asked.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let first = body["runId"].as_str().ok_or("runId")?.to_string();
+    assert_eq!(
+        body,
+        json!({ "mode": "Queued", "alreadyExisted": false, "branchName": BRANCH, "runId": first })
+    );
+    let run = h.run(&first).await?;
+    assert_eq!(
+        text(&run, "codeFixTaskType").as_deref(),
+        Some("CodeRequest")
+    );
+    assert_eq!(text(&run, "status").as_deref(), Some("Queued"));
+    assert_eq!(text(&run, "userId").as_deref(), Some(OWNER));
+    assert_eq!(text(&run, "codeRepositoryId").as_deref(), Some(REPO_WEB));
+    let context = json_at(&run, "taskContext");
+    let message = context["request"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.starts_with(&format!(
+            "Revert the regressed fix pull request #42 (\"Fix the checkout crash\") by reverting commit `{MERGE_SHA}` on branch `{BRANCH}` targeting `main`, and open a revert pull request."
+        )),
+        "{message}"
+    );
+    assert!(message.contains(&format!("git revert -m 1 {MERGE_SHA}")));
+    assert!(
+        message.contains("It happened 18 times since the deploy"),
+        "{message}"
+    );
+    assert!(!message.contains("glpat-secret1234567890"), "{message}");
+    assert_eq!(context["request"]["baseBranch"], json!("main"));
+    assert_eq!(
+        context["request"]["context"],
+        json!([{
+            "type": "Note",
+            "label": "Regressed fix revert details",
+            "text": format!(
+                "Original pull request ID: {PULL_REQUEST}\nOriginal pull request number: 42\nOriginal pull request URL: https://github.com/acme/web/pull/42\nMerge commit SHA to revert: {MERGE_SHA}\nTarget base branch: main\nSuggested revert branch: {BRANCH}"
+            ),
+        }])
+    );
+    assert_eq!(
+        context["gitRevert"],
+        json!({
+            "originalPullRequestId": PULL_REQUEST,
+            "originalPullRequestNumber": 42,
+            "originalMergeCommitSha": MERGE_SHA,
+            "revertBranchName": BRANCH,
+            "baseBranchName": "main",
+        })
+    );
+    assert_eq!(json_at(&run, "carriedIncidentIds"), Value::Null);
+    // The fix keeps what was made, beside what its checks measured.
+    let baseline: Value = sqlx::query_scalar(
+        r#"SELECT "productionBaseline" FROM "AIAgentTaskPullRequest" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(PULL_REQUEST)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(baseline["exception"], json!({ "baselineOccurrences": 40 }));
+    assert_eq!(baseline["revert"]["mode"], json!("Queued"));
+    assert_eq!(baseline["revert"]["branchName"], json!(BRANCH));
+    assert_eq!(baseline["revert"]["aiRunId"], json!(first));
+    assert_eq!(baseline["revert"]["triggeredByUserId"], json!(OWNER));
+    assert!(baseline["revert"]["createdAt"]
+        .as_str()
+        .is_some_and(|at| at.ends_with('Z')));
+    assert_eq!(h.claim().await?.as_deref(), Some(first.as_str()));
+
+    // Clicked again while it works: the same task, and nothing new.
+    let (status, body) = h.post(path, &h.owner, asked.clone()).await?;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::OK,
+            json!({ "mode": "Queued", "alreadyExisted": true, "branchName": BRANCH, "runId": first })
+        )
+    );
+    assert_eq!(h.count_runs().await?, runs_before + 1);
+
+    // A revert task that failed is made again: now that the fix's run carries an incident and
+    // names another in its request, the revert carries both, and is told nothing of production.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "AIRun" ("_id", "projectId", "runType", "codeFixTaskType", "status", "codeRepositoryId", "title", "carriedIncidentIds", "taskContext", "createdAt", "updatedAt", "version")
+           VALUES ('{FIX_RUN}', '{PROJ}', 'CodeFix', 'FixException', 'Completed', '{REPO_WEB}', 'Fix the checkout crash',
+                   '["{INCIDENT_ONE}"]', '{{"request": {{"message": "Fix it", "context": [{{"type": "Incident", "label": "Login is slow", "recordId": "{INCIDENT_TWO}"}}]}}}}',
+                   now() - interval '2 days', now(), 1);
+           UPDATE "AIAgentTaskPullRequest" SET "aiRunId" = '{FIX_RUN}' WHERE "_id" = '{PULL_REQUEST}';"#
+    )))
+    .execute(&h.pool)
+    .await?;
+    h.set_status(&first, "Error").await?;
+    let (status, body) = h.post(path, &h.owner, asked).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["alreadyExisted"], json!(false));
+    let second = body["runId"].as_str().ok_or("runId")?.to_string();
+    assert_ne!(second, first);
+    let run = h.run(&second).await?;
+    assert_eq!(
+        json_at(&run, "carriedIncidentIds"),
+        json!([INCIDENT_ONE, INCIDENT_TWO])
+    );
+    let message = json_at(&run, "taskContext")["request"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(!message.contains("It happened 18 times"), "{message}");
+    assert!(message.contains(&format!("Target commit to revert: {MERGE_SHA}")));
+    // Two reverts, and the fix's own run.
+    assert_eq!(h.count_runs().await?, runs_before + 3);
     Ok(())
 }
 
