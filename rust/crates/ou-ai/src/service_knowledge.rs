@@ -651,6 +651,15 @@ async fn read_alerts(
     Ok(facts)
 }
 
+/// The project's resolved incident states (`IncidentStateService.getResolvedIncidentStateIds`),
+/// read as OneUptime: what the production review of a pull request tells an open incident by.
+pub(crate) async fn resolved_incident_state_ids(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Vec<Uuid>, DbError> {
+    resolved_state_ids(pool, "IncidentState", project_id).await
+}
+
 /// The project's resolved states of `table` (`getResolvedIncidentStateIds`,
 /// `getResolvedAlertStateIds`), read as OneUptime: the state flagged resolved, and any placed at
 /// or after the first one flagged.

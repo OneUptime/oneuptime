@@ -22,13 +22,14 @@ use crate::state::{
     PlatformDomainState, SloStatus,
 };
 use crate::status_pages_forms::{
-    llms_txt_ok_response, status_page_llms_not_found_response, status_page_llms_txt_response,
+    is_status_page_llms_txt_served, llms_txt_ok_response, status_page_llms_not_found_response,
+    status_page_llms_txt_response,
 };
 use crate::unserved::{Check, Envelope, Permissions, TableRead, Unserved};
 use crate::video_call_oauth;
 use crate::{
-    assert_authenticated_project_principal, extract_principal, ip_allowlist_allows,
-    limit_password_attempts, limit_public_dashboard, PlatformError, RequestHeaders,
+    assert_authenticated_project_principal, ip_allowlist_allows, limit_password_attempts,
+    limit_public_dashboard, PlatformError, RequestHeaders,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -59,6 +60,8 @@ use ou_model_hooks::state_order;
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
 use ou_notifications::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
+use ou_notifications::workspace_app_health::{is_slack_client_error, SlackExchangeOutcome};
+use ou_notifications::workspace_app_outcomes;
 use ou_security::{PublicDashboardRateLimit, PublicDashboardRateLimitBucket};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -126,13 +129,13 @@ async fn root_llms_txt(
         .unwrap_or("");
     if !host.is_empty() {
         if let Some(page) = state.store.find_status_page(host).await? {
-            if page.is_public && !page.is_archived {
+            if is_status_page_llms_txt_served(&page) {
                 return Ok(status_page_llms_txt_response(&page, &headers, false));
             }
             return Ok(status_page_llms_not_found_response());
         }
         if let Some(dash) = state.store.find_dashboard(host).await? {
-            if dash.is_public && !dash.is_archived {
+            if is_dashboard_open_to_everyone(&dash) {
                 return Ok(llms_txt_ok_response(
                     render_public_dashboard_llms_txt(&dash),
                     true,
@@ -157,7 +160,7 @@ async fn public_dashboard_llms_by_id(
     )
     .await?;
     Ok(match state.store.find_dashboard(&dashboard_id).await? {
-        Some(dash) if dash.is_public && !dash.is_archived => {
+        Some(dash) if is_dashboard_open_to_everyone(&dash) => {
             llms_txt_ok_response(render_public_dashboard_llms_txt(&dash), true)
         }
         _ => public_not_found_noindex(),
@@ -412,54 +415,57 @@ const DASHBOARD_PRIVATE_USER_SESSION_PURPOSE: &str = "dashboard-private-user-ses
 const DASHBOARD_MASTER_PASSWORD_COOKIE_MAX_AGE_SECS: i64 = 7 * 24 * 60 * 60;
 /// `DASHBOARD_MASTER_PASSWORD_REQUIRED_MESSAGE`.
 const DASHBOARD_MASTER_PASSWORD_REQUIRED: &str = "Master password required";
+/// `DASHBOARD_MASTER_PASSWORD_INVALID_MESSAGE`.
+const DASHBOARD_MASTER_PASSWORD_INVALID: &str = "Invalid master password. Please try again.";
 /// `DASHBOARD_SIGN_IN_REQUIRED_MESSAGE`.
 const DASHBOARD_SIGN_IN_REQUIRED: &str = "Sign in to view this dashboard.";
 /// `PUBLIC_DASHBOARD_NOT_AVAILABLE_MESSAGE`.
 const PUBLIC_DASHBOARD_NOT_AVAILABLE: &str = "This dashboard is not available.";
+/// What a list widget other than the SLOs' is answered on a public dashboard.
+const PUBLIC_DASHBOARD_LISTS_NOT_SERVED: &str =
+    "A list widget of a public dashboard is not served by this OneUptime server yet.";
+/// `PUBLIC_DASHBOARD_DEFAULT_DESCRIPTION`.
+const PUBLIC_DASHBOARD_DEFAULT_DESCRIPTION: &str = "View dashboard metrics and insights.";
 /// Public image `Cache-Control` (`DASHBOARD_IMAGE_MAX_AGE_SECONDS = 300`).
 const PUBLIC_DASHBOARD_IMAGE_CACHE_CONTROL: &str = "public, max-age=300";
 /// Private image `Cache-Control` for password/sign-in/project-scoped dashboards.
 const PRIVATE_DASHBOARD_IMAGE_CACHE_CONTROL: &str = "private, max-age=300";
 
-/// Checks for a verified live `DashboardPrivateUserSession` cookie on `headers`
-/// and returns the signed-in private user's email when valid.
+/// The address of the private user signed in to this dashboard on this request
+/// (`DashboardPrivateUserSessionService.findSignedInSessionOnRequest`), `None` when no one is:
+/// the dashboard's own cookie, and the session it names read live - neither ended nor expired,
+/// its user still the dashboard's, and its sign-in still counting (`addSignInRule`): one by a
+/// single sign-on provider while that provider is on and vouches for it, one by a password
+/// while the dashboard does not require single sign-on.
 async fn find_signed_in_dashboard_private_user_email(
     state: &PlatformDomainState,
     headers: &HeaderMap,
-    dashboard_id: &str,
+    dash: &DashboardRecord,
 ) -> Result<Option<String>, PlatformError> {
-    let cookie_name = format!("{DASHBOARD_PRIVATE_USER_TOKEN_COOKIE_PREFIX}{dashboard_id}");
+    let cookie_name = format!("{DASHBOARD_PRIVATE_USER_TOKEN_COOKIE_PREFIX}{}", dash.id);
     let Some(token) = extract_cookie_value(headers, &cookie_name) else {
         return Ok(None);
     };
     let Ok(claims) = verify_hs256_jwt::<Value>(&token, &state.config.token_signing_key) else {
         return Ok(None);
     };
-    if claims.get("purpose").and_then(Value::as_str) != Some(DASHBOARD_PRIVATE_USER_SESSION_PURPOSE)
+    let claim = |name: &str| claims.get(name).and_then(Value::as_str);
+    let now = state.config.now();
+    let is_live = claims
+        .get("exp")
+        .and_then(Value::as_i64)
+        .is_some_and(|exp| exp > now.timestamp());
+    if claim("purpose") != Some(DASHBOARD_PRIVATE_USER_SESSION_PURPOSE)
+        || !is_live
+        || !claim("dashboardId").is_some_and(|id| id.eq_ignore_ascii_case(&dash.id))
     {
         return Ok(None);
     }
-    let now = state.config.now();
-    let Some(exp) = claims.get("exp").and_then(Value::as_i64) else {
-        return Ok(None);
-    };
-    if exp <= now.timestamp() {
-        return Ok(None);
-    }
-    let (Some(claim_dash_id), Some(user_id), Some(session_id)) = (
-        claims.get("dashboardId").and_then(Value::as_str),
-        claims.get("userId").and_then(Value::as_str),
-        claims.get("sessionId").and_then(Value::as_str),
-    ) else {
-        return Ok(None);
-    };
-    if !claim_dash_id.eq_ignore_ascii_case(dashboard_id) {
-        return Ok(None);
-    }
-    let (Ok(dash_uuid), Ok(user_uuid), Ok(session_uuid)) = (
-        Uuid::parse_str(claim_dash_id),
-        Uuid::parse_str(user_id),
-        Uuid::parse_str(session_id),
+    let id = |text: Option<&str>| text.and_then(|text| Uuid::parse_str(text).ok());
+    let (Some(dash_uuid), Some(user_uuid), Some(session_uuid)) = (
+        id(Some(&dash.id)),
+        id(claim("userId")),
+        id(claim("sessionId")),
     ) else {
         return Ok(None);
     };
@@ -468,37 +474,141 @@ async fn find_signed_in_dashboard_private_user_email(
             r#"SELECT LOWER(TRIM(u."email"))
                FROM "DashboardPrivateUserSession" s
                INNER JOIN "DashboardPrivateUser" u
-                 ON u."_id" = s."dashboardPrivateUserId" AND u."deletedAt" IS NULL
+                 ON u."_id" = s."dashboardPrivateUserId"
+               LEFT JOIN "DashboardSSO" sso
+                 ON sso."_id" = s."dashboardSsoId"
+               LEFT JOIN "DashboardOIDC" oidc
+                 ON oidc."_id" = s."dashboardOidcId"
                WHERE s."_id" = $1
                  AND s."dashboardId" = $2
                  AND s."dashboardPrivateUserId" = $3
                  AND s."deletedAt" IS NULL
-                 AND COALESCE(s."isRevoked", FALSE) = FALSE
+                 AND u."dashboardId" = $2
+                 AND u."deletedAt" IS NULL
+                 AND s."isRevoked" = false
                  AND s."refreshTokenExpiresAt" > $4
+                 AND COALESCE(s."additionalInfo"->>'oneuptimePrivateUserSessionPurpose', '') <> 'login-code'
+                 AND (
+                     (NOT $5 AND s."dashboardSsoId" IS NULL AND s."dashboardOidcId" IS NULL)
+                     OR (
+                         sso."dashboardId" = s."dashboardId"
+                         AND sso."isEnabled" = true
+                         AND sso."deletedAt" IS NULL
+                         AND (sso."signInsEndedAt" IS NULL OR sso."signInsEndedAt" < s."createdAt")
+                     )
+                     OR (
+                         oidc."dashboardId" = s."dashboardId"
+                         AND oidc."isEnabled" = true
+                         AND oidc."deletedAt" IS NULL
+                         AND (oidc."signInsEndedAt" IS NULL OR oidc."signInsEndedAt" < s."createdAt")
+                     )
+                 )
                LIMIT 1"#,
         )
         .bind(session_uuid)
         .bind(dash_uuid)
         .bind(user_uuid)
         .bind(now)
+        .bind(dash.require_sso_for_login)
         .fetch_optional(pool)
         .await
         .map_err(|err| PlatformError::Internal(err.to_string()))?;
         return Ok(email);
     }
-    Ok(claims
-        .get("email")
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty()))
+    Ok(claim("email")
+        .map(|email| email.trim().to_ascii_lowercase())
+        .filter(|email| !email.is_empty()))
 }
 
+/// What a dashboard's public link answers one visitor (`PublicDashboardAccess`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PublicDashboardAccess {
+    /// Nobody: the dashboard is shared only with its project, archived, of a blocked
+    /// project, or not there. All four read the same, a member of the project included.
+    NotFound,
+    /// Public, but its IP allow list does not name the visitor's address.
+    Forbidden(String),
+    /// Only people who sign in, and the visitor holds no live session on it.
+    SignInRequired,
+    /// Behind a password the visitor has not entered, or that was never set.
+    PasswordRequired,
+    /// The visitor may view it.
+    Granted,
+}
+
+/// Whether the link asks its visitors for the master password
+/// (`isDashboardMasterPasswordRequired`): one that asks them to sign in never does.
+fn is_dashboard_master_password_required(dash: &DashboardRecord) -> bool {
+    dash.enable_master_password && !dash.require_sign_in
+}
+
+/// Decides what the public link answers (`PublicDashboardAccessPolicy.decide`): the visitor's
+/// address, whether they are signed in, and whether they have entered the password are asked
+/// for only where the dashboard asks for them.
+fn decide_public_access(
+    dash: Option<&DashboardRecord>,
+    client_ip: Option<&str>,
+    is_signed_in: bool,
+    holds_password: impl FnOnce() -> bool,
+) -> PublicDashboardAccess {
+    let Some(dash) =
+        dash.filter(|dash| dash.is_public && !dash.is_archived && !dash.is_project_blocked)
+    else {
+        return PublicDashboardAccess::NotFound;
+    };
+    if !ip_allowlist_allows(&dash.ip_whitelist, client_ip) {
+        return PublicDashboardAccess::Forbidden(match client_ip {
+            Some(ip) => {
+                format!("Your IP address {ip} is blocked from accessing this dashboard.")
+            }
+            None => "Unable to verify IP address for dashboard access.".to_string(),
+        });
+    }
+    if dash.require_sign_in {
+        return if is_signed_in {
+            PublicDashboardAccess::Granted
+        } else {
+            PublicDashboardAccess::SignInRequired
+        };
+    }
+    if is_dashboard_master_password_required(dash)
+        && (dash.master_password.is_none() || !holds_password())
+    {
+        return PublicDashboardAccess::PasswordRequired;
+    }
+    PublicDashboardAccess::Granted
+}
+
+/// What the public link answers the visitor making this request (`getPublicAccess`), and the
+/// address they are signed in with, if they are.
+async fn public_dashboard_access(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    dash: Option<&DashboardRecord>,
+) -> Result<(PublicDashboardAccess, Option<String>), PlatformError> {
+    let signed_in_as = match dash {
+        Some(dash) if dash.require_sign_in && dash.is_public && !dash.is_archived => {
+            find_signed_in_dashboard_private_user_email(state, headers, dash).await?
+        }
+        _ => None,
+    };
+    let access = decide_public_access(dash, headers.client_ip(), signed_in_as.is_some(), || {
+        dash.is_some_and(|dash| {
+            has_valid_dashboard_master_password_cookie(state, headers, &dash.id)
+        })
+    });
+    Ok((access, signed_in_as))
+}
+
+/// What the public link shows every visitor (`getPublicAccessForEveryone`): decided for one
+/// nothing is known about.
+fn public_dashboard_access_for_everyone(dash: Option<&DashboardRecord>) -> PublicDashboardAccess {
+    decide_public_access(dash, None, false, || false)
+}
+
+/// Whether any cache may keep what the dashboard shows: every visitor sees it.
 fn is_dashboard_open_to_everyone(dash: &DashboardRecord) -> bool {
-    dash.is_public
-        && !dash.is_archived
-        && dash.ip_whitelist.is_empty()
-        && !dash.require_sign_in
-        && !(dash.enable_master_password && dash.master_password.is_some())
+    public_dashboard_access_for_everyone(Some(dash)) == PublicDashboardAccess::Granted
 }
 
 #[derive(Serialize, Deserialize)]
@@ -534,110 +644,46 @@ fn has_valid_dashboard_master_password_cookie(
     })
 }
 
-fn check_dashboard_ip_allowlist(
-    dash: &DashboardRecord,
-    headers: &RequestHeaders,
-) -> Result<(), PlatformError> {
-    if dash.ip_whitelist.is_empty() {
-        return Ok(());
-    }
-    let client_ip = headers.client_ip();
-    if !ip_allowlist_allows(&dash.ip_whitelist, client_ip) {
-        let message = match client_ip {
-            Some(ip) => format!("IP address {ip} is not allowed to access this dashboard."),
-            None => "IP address not found in request.".to_string(),
-        };
-        return Err(PlatformError::Forbidden(message));
-    }
-    Ok(())
+fn dashboard_not_found() -> PlatformError {
+    PlatformError::NotFound("Dashboard not found".to_string())
 }
 
-/// Resolves a dashboard for discovery / metadata / SEO routes (`/seo`, `/domain`,
-/// `/metadata`, `/favicon`), returning `404` when missing, archived, or private
-/// without matching project credentials.
-async fn resolve_accessible_dashboard(
+/// The dashboard a public route names by its ID or its custom domain, `None` for an ID no
+/// dashboard has: the link's decision answers that one as it answers a private dashboard's.
+/// A domain that is no dashboard's, and what is no ID at all, are not found.
+async fn dashboard_of_link(
     state: &PlatformDomainState,
     id_or_domain: &str,
-    headers: &RequestHeaders,
-) -> Result<DashboardRecord, PlatformError> {
-    let dash = state
-        .store
-        .find_dashboard(id_or_domain)
-        .await?
-        .ok_or_else(|| PlatformError::NotFound("Dashboard not found".to_string()))?;
-    if dash.is_archived {
-        return Err(PlatformError::NotFound("Dashboard not found".to_string()));
+) -> Result<Option<DashboardRecord>, PlatformError> {
+    let dash = state.store.find_dashboard(id_or_domain).await?;
+    if dash.is_none() && Uuid::parse_str(id_or_domain.trim()).is_err() {
+        return Err(dashboard_not_found());
     }
-    if !dash.is_public {
-        let principal = extract_principal(headers)
-            .ok_or_else(|| PlatformError::NotFound("Dashboard not found".to_string()))?;
-        if !principal.is_master_admin
-            && principal.project_id.as_deref() != Some(dash.project_id.as_str())
-        {
-            return Err(PlatformError::NotFound("Dashboard not found".to_string()));
-        }
-        return Ok(dash);
-    }
-    check_dashboard_ip_allowlist(&dash, headers)?;
     Ok(dash)
 }
 
-/// Resolves read access for public dashboard content & widget routes
-/// (`DashboardService.hasReadAccess`: `/overview`, `/view-config`,
-/// `/resource-list`, `/slo-history-aggregate`, `/attribute-values`,
-/// `/metric-types`, `/metrics-aggregate`, `/promql-query`, `/logo`,
-/// `/dark-theme-logo`):
-/// - Missing or archived -> `404 NotFound("Dashboard not found")`.
-/// - Existing but `!dash.is_public`: allows matching authenticated project
-///   caller; otherwise returns `401 NotAuthenticated("This dashboard is not available.")`.
-/// - Public: enforces IP allowlist (`403`) and master-password unlock cookie (`401`)
-///   when `enable_master_password` is enabled.
+/// Resolves a dashboard for the visitor its content is sent to (`DashboardService.hasReadAccess`:
+/// `/overview`, `/view-config`, `/resource-list`, `/slo-history-aggregate`,
+/// `/attribute-values`, `/metric-types`, `/metrics-aggregate`, `/promql-query`, `/logo` and
+/// `/dark-theme-logo`): only one the link lets in, and refused with the link's reason. No
+/// OneUptime account is asked about: a dashboard that is not shared has no public link.
 async fn resolve_dashboard_read_access(
     state: &PlatformDomainState,
     id_or_domain: &str,
     headers: &RequestHeaders,
 ) -> Result<DashboardRecord, PlatformError> {
-    let dash = state
-        .store
-        .find_dashboard(id_or_domain)
-        .await?
-        .ok_or_else(|| PlatformError::NotFound("Dashboard not found".to_string()))?;
-    if dash.is_archived {
-        return Err(PlatformError::NotFound("Dashboard not found".to_string()));
-    }
-    if !dash.is_public {
-        let has_project_access = extract_principal(headers).is_some_and(|principal| {
-            principal.is_master_admin
-                || principal.project_id.as_deref() == Some(dash.project_id.as_str())
-        });
-        if !has_project_access {
-            return Err(PlatformError::NotAuthenticated(
-                PUBLIC_DASHBOARD_NOT_AVAILABLE.to_string(),
-            ));
-        }
-        return Ok(dash);
-    }
-    check_dashboard_ip_allowlist(&dash, headers)?;
-    if dash.require_sign_in {
-        let signed_in =
-            find_signed_in_dashboard_private_user_email(state, headers, &dash.id).await?;
-        if signed_in.is_none() {
-            return Err(PlatformError::NotAuthenticated(
-                DASHBOARD_SIGN_IN_REQUIRED.to_string(),
-            ));
-        }
-        return Ok(dash);
-    }
-    if dash.enable_master_password {
-        let unlocked = dash.master_password.is_some()
-            && has_valid_dashboard_master_password_cookie(state, headers, &dash.id);
-        if !unlocked {
-            return Err(PlatformError::NotAuthenticated(
-                DASHBOARD_MASTER_PASSWORD_REQUIRED.to_string(),
-            ));
+    let dash = dashboard_of_link(state, id_or_domain).await?;
+    let (access, _) = public_dashboard_access(state, headers, dash.as_ref()).await?;
+    let refused = |message: &str| Err(PlatformError::NotAuthenticated(message.to_string()));
+    match (access, dash) {
+        (PublicDashboardAccess::Granted, Some(dash)) => Ok(dash),
+        (PublicDashboardAccess::Forbidden(message), _) => Err(PlatformError::Forbidden(message)),
+        (PublicDashboardAccess::SignInRequired, _) => refused(DASHBOARD_SIGN_IN_REQUIRED),
+        (PublicDashboardAccess::PasswordRequired, _) => refused(DASHBOARD_MASTER_PASSWORD_REQUIRED),
+        (PublicDashboardAccess::NotFound | PublicDashboardAccess::Granted, _) => {
+            refused(PUBLIC_DASHBOARD_NOT_AVAILABLE)
         }
     }
-    Ok(dash)
 }
 
 fn parse_optional_json_object(body: &Bytes) -> Result<Map<String, Value>, PlatformError> {
@@ -686,27 +732,45 @@ async fn dashboard_seo(
         &PublicDashboardRateLimit::resolve_dashboard_key(Some(&id_or_domain)),
     )
     .await?;
-    let dash = resolve_accessible_dashboard(&state, &id_or_domain, &headers).await?;
-    let title = if !dash.page_title.trim().is_empty() {
-        dash.page_title.as_str()
-    } else if !dash.name.trim().is_empty() {
-        dash.name.as_str()
-    } else {
-        "Dashboard"
-    };
-    let description = if !dash.page_description.trim().is_empty() {
-        dash.page_description.as_str()
-    } else {
-        dash.description.as_str()
-    };
-    Ok(Json(json!({
-        "_id": dash.id,
-        "id": dash.id,
-        "title": title,
-        "description": description,
-        "theme": parse_dashboard_theme(dash.theme.as_deref()),
-        "isPublic": dash.is_public,
-    })))
+    let dash = dashboard_of_link(&state, &id_or_domain).await?;
+    let access = public_dashboard_access_for_everyone(dash.as_ref());
+    let dash = dash
+        .filter(|_| access != PublicDashboardAccess::NotFound)
+        .ok_or_else(dashboard_not_found)?;
+    let mut seo = Map::from_iter([
+        ("_id".to_string(), json!(dash.id)),
+        ("id".to_string(), json!(dash.id)),
+        ("isPublic".to_string(), json!(dash.is_public)),
+        ("title".to_string(), json!("Dashboard")),
+        (
+            "description".to_string(),
+            json!(PUBLIC_DASHBOARD_DEFAULT_DESCRIPTION),
+        ),
+    ]);
+    // The page's head is rendered once for whoever loads it, so it says only what the link
+    // shows every visitor: behind an IP allow list nothing of the dashboard, behind a password
+    // or a sign-in what those pages show.
+    if !matches!(access, PublicDashboardAccess::Forbidden(_)) {
+        let title = [&dash.page_title, &dash.name]
+            .into_iter()
+            .find(|title| !title.trim().is_empty());
+        if let Some(title) = title {
+            seo.insert("title".to_string(), json!(title));
+        }
+        seo.insert(
+            "theme".to_string(),
+            json!(parse_dashboard_theme(dash.theme.as_deref())),
+        );
+    }
+    if access == PublicDashboardAccess::Granted {
+        let description = [&dash.page_description, &dash.description]
+            .into_iter()
+            .find(|description| !description.trim().is_empty());
+        if let Some(description) = description {
+            seo.insert("description".to_string(), json!(description));
+        }
+    }
+    Ok(Json(Value::Object(seo)))
 }
 
 async fn dashboard_asset_inner(
@@ -727,7 +791,7 @@ async fn dashboard_asset_inner(
     let dash = if require_read_access {
         resolve_dashboard_read_access(state, id_or_domain, headers).await?
     } else {
-        resolve_accessible_dashboard(state, id_or_domain, headers).await?
+        resolve_dashboard_favicon_access(state, id_or_domain, headers).await?
     };
     let bytes = dash
         .assets
@@ -746,6 +810,28 @@ async fn dashboard_asset_inner(
         cache_control,
         headers,
     ))
+}
+
+/// The dashboard whose favicon the visitor may have (`checkFaviconAccess`): its password
+/// prompt and its sign-in page show it too, but not to an address the IP allow list refuses.
+async fn resolve_dashboard_favicon_access(
+    state: &PlatformDomainState,
+    id_or_domain: &str,
+    headers: &RequestHeaders,
+) -> Result<DashboardRecord, PlatformError> {
+    let dash = dashboard_of_link(state, id_or_domain).await?;
+    match (
+        public_dashboard_access(state, headers, dash.as_ref())
+            .await?
+            .0,
+        dash,
+    ) {
+        (PublicDashboardAccess::Forbidden(message), _) => Err(PlatformError::Forbidden(message)),
+        (PublicDashboardAccess::NotFound, _) | (_, None) => Err(PlatformError::NotAuthenticated(
+            PUBLIC_DASHBOARD_NOT_AVAILABLE.to_string(),
+        )),
+        (_, Some(dash)) => Ok(dash),
+    }
 }
 
 async fn dashboard_favicon(
@@ -839,7 +925,12 @@ async fn dashboard_domain_lookup(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| PlatformError::BadData("domain is required.".to_string()))?;
-    let dash = resolve_accessible_dashboard(&state, domain, &headers).await?;
+    let dash = dashboard_of_link(&state, domain)
+        .await?
+        .filter(|dash| {
+            public_dashboard_access_for_everyone(Some(dash)) != PublicDashboardAccess::NotFound
+        })
+        .ok_or_else(dashboard_not_found)?;
     Ok(Json(json!({ "dashboardId": dash.id, "domain": domain })))
 }
 
@@ -857,19 +948,16 @@ async fn dashboard_metadata(
     )
     .await?;
     let req_body = parse_optional_json_object(&body)?;
-    let dash = resolve_accessible_dashboard(&state, &dashboard_id, &headers).await?;
-    let signed_in_as = if dash.require_sign_in {
-        find_signed_in_dashboard_private_user_email(&state, &headers, &dash.id).await?
-    } else {
-        None
+    let dash = dashboard_of_link(&state, &dashboard_id).await?;
+    let (access, signed_in_as) = public_dashboard_access(&state, &headers, dash.as_ref()).await?;
+    let dash = match (&access, dash) {
+        (PublicDashboardAccess::Forbidden(message), _) => {
+            return Err(PlatformError::Forbidden(message.clone()))
+        }
+        (PublicDashboardAccess::NotFound, _) | (_, None) => return Err(dashboard_not_found()),
+        (_, Some(dash)) => dash,
     };
-    let is_unlocked = if dash.require_sign_in {
-        signed_in_as.is_some()
-    } else {
-        !dash.enable_master_password
-            || (dash.master_password.is_some()
-                && has_valid_dashboard_master_password_cookie(&state, &headers, &dash.id))
-    };
+    let is_unlocked = access == PublicDashboardAccess::Granted;
     let is_images_by_route = is_images_by_route_request(&req_body);
     let name = if dash.name.is_empty() {
         "Dashboard"
@@ -883,7 +971,7 @@ async fn dashboard_metadata(
     out.insert("isPublicDashboard".to_string(), Value::Bool(dash.is_public));
     out.insert(
         "enableMasterPassword".to_string(),
-        Value::Bool(dash.enable_master_password && !dash.require_sign_in),
+        Value::Bool(is_dashboard_master_password_required(&dash)),
     );
     out.insert(
         "requireSignIn".to_string(),
@@ -1644,20 +1732,35 @@ async fn dashboard_master_password(
         &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
     )
     .await?;
-    let dash = state
-        .store
-        .find_dashboard(&dashboard_id)
-        .await?
-        .filter(|d| !d.is_archived)
-        .ok_or_else(|| PlatformError::NotFound("Dashboard not found".to_string()))?;
-    let stored = dash.master_password.as_ref().ok_or_else(|| {
-        PlatformError::BadData("Master password is not enabled on this dashboard.".to_string())
-    })?;
-    let supplied = body.get("password").and_then(Value::as_str).unwrap_or("");
+    let supplied = body
+        .get("password")
+        .and_then(Value::as_str)
+        .filter(|password| !password.is_empty())
+        .ok_or_else(|| PlatformError::BadData("Master password is required.".to_string()))?;
+    // The public link's answer comes first: a dashboard it answers nobody for has nothing to
+    // unlock, and a visitor its IP allow list refuses tries no password.
+    let dash = dashboard_of_link(&state, &dashboard_id).await?;
+    let (access, _) = public_dashboard_access(&state, &headers, dash.as_ref()).await?;
+    let dash = match (access, dash) {
+        (PublicDashboardAccess::Forbidden(message), _) => {
+            return Err(PlatformError::Forbidden(message))
+        }
+        (PublicDashboardAccess::NotFound, _) | (_, None) => return Err(dashboard_not_found()),
+        (_, Some(dash)) => dash,
+    };
+    let stored = dash
+        .master_password
+        .as_ref()
+        .filter(|_| is_dashboard_master_password_required(&dash))
+        .ok_or_else(|| {
+            PlatformError::BadData(
+                "Master password has not been configured for this dashboard.".to_string(),
+            )
+        })?;
     let Some(maybe_upgraded) = verify_and_upgrade_master_password(supplied, stored, &state.config)
     else {
-        return Err(PlatformError::NotAuthenticated(
-            "Invalid master password.".to_string(),
+        return Err(PlatformError::BadData(
+            DASHBOARD_MASTER_PASSWORD_INVALID.to_string(),
         ));
     };
     if let Some(upgraded) = maybe_upgraded {
@@ -1954,57 +2057,12 @@ async fn dashboard_resource_list(
         return serve_public_slo_resource_list(&state, &dash, &resource_type, &req_body).await;
     }
 
-    let mut rows: Vec<Value> = Vec::new();
-    let mut total_count: i64 = 0;
-
-    if let (Some(pool), Ok(project_uuid)) =
-        (state.store.pg_pool(), Uuid::parse_str(&dash.project_id))
-    {
-        let count_sql = format!(
-            r#"SELECT COUNT(*)::bigint FROM "{table_name}"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL"#
-        );
-        total_count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql.as_str()))
-            .bind(project_uuid)
-            .fetch_one(pool)
-            .await
-            .map_err(|err| PlatformError::Internal(format!("Database query failed: {err}")))?;
-
-        let rows_sql = format!(
-            r#"SELECT row_to_json(t)::jsonb
-               FROM (
-                   SELECT "_id", "projectId", "createdAt", "updatedAt"
-                   FROM "{table_name}"
-                   WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                   ORDER BY "createdAt" DESC
-                   LIMIT 100
-               ) t"#
-        );
-        rows = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(rows_sql.as_str()))
-            .bind(project_uuid)
-            .fetch_all(pool)
-            .await
-            .map_err(|err| PlatformError::Internal(format!("Database query failed: {err}")))?;
-    } else if table_name == "ScheduledMaintenance" {
-        let items = state
-            .store
-            .list_scheduled_maintenances(&dash.project_id)
-            .await?;
-        total_count = items.len() as i64;
-        rows = items
-            .into_iter()
-            .take(100)
-            .map(|m| json!({ "_id": m.id, "title": m.title, "projectId": m.project_id }))
-            .collect();
-    }
-
-    Ok(Json(json!({
-        "dashboardId": dash.id,
-        "resourceType": resource_type,
-        "data": rows,
-        "count": total_count,
-        "items": rows,
-    })))
+    // What such a widget shows is read through its own settings
+    // (`PublicDashboardResourceListPolicy`), which this server does not do yet: it answers so,
+    // and never with records of the project the widget may not show.
+    Err(PlatformError::BadData(
+        PUBLIC_DASHBOARD_LISTS_NOT_SERVED.to_string(),
+    ))
 }
 
 // ============================================================================
@@ -5028,8 +5086,18 @@ async fn exchange_slack_oauth_code(code: &str, redirect_uri: &str) -> Result<Val
             .get("error")
             .and_then(Value::as_str)
             .unwrap_or("oauth_exchange_failed");
+        // A client ID or secret Slack does not take is the app's, not this
+        // person's: no project can connect Slack until it is fixed, and
+        // OneUptime Health says so (#12944, `SlackAPI.getTokenResponseBody`).
+        if status.is_success() && is_slack_client_error(err) {
+            let _ = workspace_app_outcomes::slack_exchange(SlackExchangeOutcome::Refused(
+                err.to_owned(),
+            ));
+        }
         return Err(format!("Slack oauth.v2.access failed: {err}"));
     }
+    // Slack took the app's client ID and secret (#12944).
+    let _ = workspace_app_outcomes::slack_exchange(SlackExchangeOutcome::Exchanged);
     Ok(json_val)
 }
 

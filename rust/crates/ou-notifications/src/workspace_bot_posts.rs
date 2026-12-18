@@ -29,6 +29,7 @@ pub use channels::{ChannelRefused, ChannelTopic, MessageNotUpdated, MessagePlace
 use chrono::Utc;
 use ou_db_pg::workspace_messaging::{WorkspaceMention, WorkspaceType};
 use ou_db_pg::PgService;
+use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryDispatch, DeliveryOutcome};
 use ou_http_kit::{trusting_process_roots, SsrfPolicy};
 use ou_markdown::{
     fit_text_to_length, is_teams_inline_image_supported, neutralize_chat_control_sequences,
@@ -56,6 +57,8 @@ use crate::slack::{
 use crate::teams::{
     validate_graph_next_link, MicrosoftTeamsClient, MicrosoftTeamsCloud, TeamsError,
 };
+use crate::workspace_app_health::MicrosoftTeamsPostOutcome;
+use crate::workspace_app_outcomes;
 use crate::workspace_connection::{read_project_auth, ProjectAuth};
 use crate::workspace_refusal::{
     channel_not_found_reason, describe_matrix_refusal, describe_mattermost_refusal,
@@ -204,6 +207,46 @@ impl<'a> BotPost<'a> {
     fn goes_to(&self, channel: &Channel) -> bool {
         !self.except_channel_ids.contains(&channel.id)
     }
+
+    /// The channels it names, as the workspace's posting tries them (`countDestinations`):
+    /// each name, each id but those it is not for, and - on Microsoft Teams, the one
+    /// workspace that posts in chats - each chat.
+    fn destination_count(&self) -> usize {
+        let channel_ids = self
+            .channel_ids
+            .iter()
+            .filter(|id| !self.except_channel_ids.contains(id))
+            .count();
+        let chat_ids = if self.workspace_type == WorkspaceType::MicrosoftTeams {
+            self.chat_ids.len()
+        } else {
+            0
+        };
+        self.channel_names.len() + channel_ids + chat_ids
+    }
+}
+
+/// The channel a post into a channel of `workspace_type` is counted on for OneUptime Health >
+/// Delivery (`getDeliveryChannelOfWorkspace`).
+fn delivery_channel_of(workspace_type: WorkspaceType) -> DeliveryChannel {
+    match workspace_type {
+        WorkspaceType::Slack => DeliveryChannel::Slack,
+        WorkspaceType::MicrosoftTeams => DeliveryChannel::MicrosoftTeams,
+        WorkspaceType::Mattermost => DeliveryChannel::Mattermost,
+        WorkspaceType::Matrix => DeliveryChannel::Matrix,
+    }
+}
+
+/// Counts `count` posts into channels of `workspace_type` for OneUptime Health > Delivery, each
+/// `outcome`, as the Node release's `WorkspaceChannelPosts` counted them: posted as the
+/// project's own bot, through its workspace connection, and never an on-call page (a page
+/// reaches a person in a direct message).
+fn count_channel_posts(workspace_type: WorkspaceType, count: usize, outcome: DeliveryOutcome) {
+    for _ in 0..count {
+        DeliveryDispatch::start(delivery_channel_of(workspace_type))
+            .on_settings(DeliveryConfig::Project)
+            .end(outcome);
+    }
 }
 
 /// A message posted in a channel (`WorkspaceThread`).
@@ -322,6 +365,55 @@ impl PostedParts {
             self.first = Some(message_id.clone());
         }
         self.last = message_id;
+    }
+}
+
+/// The longest Bot Framework answer a refusal of the bot keeps (`MAX_CODE_LENGTH`).
+const MAX_BOT_REFUSAL_LENGTH: usize = 200;
+
+/// The Bot Framework refusing the server's own Teams bot itself - a 401,
+/// `BotNotRegistered`: an app ID that is not the Azure Bot's, an Azure Bot
+/// deleted or of another type - whichever project's post found it out
+/// (#13054, `WorkspacePostRefusalUtil.ofMicrosoftTeams` with the `App`
+/// scope): its status and code, `403 BotNotRegistered`. Microsoft Entra ID
+/// refusing the app's credentials is the token request's to tell, and any
+/// other refusal is a project's connection's or a channel's.
+fn teams_bot_refusal(error: &TeamsError) -> Option<String> {
+    let TeamsError::Api {
+        status_code,
+        code,
+        message,
+    } = error
+    else {
+        return None;
+    };
+    if message.contains("AADSTS") {
+        return None;
+    }
+    let code = code.as_deref().unwrap_or_default().trim();
+    let family = microsoft_teams_family(Some(*status_code), code, message)?;
+    if !family.codes.contains(&"BotNotRegistered") {
+        return None;
+    }
+    let answer = [status_code.to_string(), code.to_string()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(answer.chars().take(MAX_BOT_REFUSAL_LENGTH).collect())
+}
+
+/// How the bot's posts of a message to one conversation went, told to
+/// OneUptime Health (#13054): a post that went out says the Bot Framework
+/// takes the bot, and clears a refusal; a refusal of the bot itself says it
+/// does not, for every project. Told, never waited for.
+fn tell_teams_post(is_posted: bool, error: Option<&TeamsError>) {
+    if is_posted {
+        let _ = workspace_app_outcomes::microsoft_teams_post(MicrosoftTeamsPostOutcome::Posted);
+    } else if let Some(refusal) = error.and_then(teams_bot_refusal) {
+        let _ = workspace_app_outcomes::microsoft_teams_post(MicrosoftTeamsPostOutcome::Refused(
+            refusal,
+        ));
     }
 }
 
@@ -834,6 +926,13 @@ impl WorkspaceBotPosts {
     /// connection that cannot be read among them - is its first destination's error.
     pub async fn post(&self, project_id: Uuid, post: &BotPost<'_>) -> BotPostResponse {
         if self.is_project_blocked(project_id).await {
+            // Posted in none of the channels it names: each is not sent
+            // (`recordChannelPostsNotSent`).
+            count_channel_posts(
+                post.workspace_type,
+                post.destination_count(),
+                DeliveryOutcome::NotSent,
+            );
             return BotPostResponse::not_sent(not_sent_reason("Workspace message"));
         }
         let auth = match self.project_auth(project_id, post.workspace_type).await {
@@ -871,7 +970,32 @@ impl WorkspaceBotPosts {
             WorkspaceType::Mattermost => self.post_in_mattermost(auth, post).await,
             WorkspaceType::Matrix => self.post_in_matrix(auth, post).await,
         };
-        posted.unwrap_or_else(|error| BotPostResponse::failed(post, error))
+        // One post a channel, however many messages a long one is split into: each channel
+        // posted in went, each not posted in failed, and a message that failed as a whole
+        // failed in every channel it names (`recordRestAsFailed`).
+        match posted {
+            Ok(response) => {
+                count_channel_posts(
+                    post.workspace_type,
+                    response.threads.len(),
+                    DeliveryOutcome::Sent,
+                );
+                count_channel_posts(
+                    post.workspace_type,
+                    response.errors.len(),
+                    DeliveryOutcome::Failed,
+                );
+                response
+            }
+            Err(error) => {
+                count_channel_posts(
+                    post.workspace_type,
+                    post.destination_count(),
+                    DeliveryOutcome::Failed,
+                );
+                BotPostResponse::failed(post, error)
+            }
+        }
     }
 
     /// Whether a channel of that name is there for the project's bot (`doesChannelExist`), or
@@ -1680,16 +1804,23 @@ impl WorkspaceBotPosts {
                 self.teams
                     .send_card(&service_url, conversation_id, &token, card, text)
             };
-            let activity = match send(&card.shown).await {
+            let sent = match send(&card.shown).await {
                 Err(err)
                     if card.shown != card.without_images && err.may_be_refused_for_images() =>
                 {
-                    send(&card.without_images).await?
+                    send(&card.without_images).await
                 }
-                sent => sent?,
+                sent => sent,
             };
-            parts.add(activity);
+            match sent {
+                Ok(activity) => parts.add(activity),
+                Err(err) => {
+                    tell_teams_post(parts.first.is_some(), Some(&err));
+                    return Err(err);
+                }
+            }
         }
+        tell_teams_post(parts.first.is_some(), None);
         Ok(parts)
     }
 
@@ -2453,6 +2584,52 @@ pub(crate) fn matrix_server(auth: &ProjectAuth) -> Result<(String, String), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bot_framework_refusing_the_bot_is_the_servers_app_and_nothing_else_is() {
+        let api = |status_code: u16, code: Option<&str>, message: &str| TeamsError::Api {
+            status_code,
+            code: code.map(str::to_string),
+            message: message.to_string(),
+        };
+        assert_eq!(
+            teams_bot_refusal(&api(401, None, "{}")),
+            Some("401".to_string())
+        );
+        assert_eq!(
+            teams_bot_refusal(&api(
+                403,
+                Some("BotNotRegistered"),
+                r#"{"error":{"code":"BotNotRegistered","message":"Bot is not registered"}}"#
+            )),
+            Some("403 BotNotRegistered".to_string())
+        );
+        assert_eq!(
+            teams_bot_refusal(&api(401, Some("Unauthorized"), "")),
+            Some("401 Unauthorized".to_string())
+        );
+        // A team the app is not in, an admin's switch, Entra's refusal: not the bot's.
+        assert_eq!(
+            teams_bot_refusal(&api(403, Some("BotDisabledByAdmin"), "")),
+            None
+        );
+        assert_eq!(
+            teams_bot_refusal(&api(
+                403,
+                None,
+                "The bot is not part of the conversation roster."
+            )),
+            None
+        );
+        assert_eq!(
+            teams_bot_refusal(&api(401, None, "AADSTS7000222: secret expired")),
+            None
+        );
+        assert_eq!(
+            teams_bot_refusal(&TeamsError::Transport("reset".to_string())),
+            None
+        );
+    }
 
     #[test]
     fn a_card_draws_titles_and_markdown_and_no_divider() {

@@ -522,3 +522,43 @@ async fn an_slos_older_label_list_becomes_a_rule() -> TestResult {
     );
     Ok(())
 }
+
+/// A monitor added with no labels of its own, given one by a monitor label rule, still goes on
+/// the status page and into the SLO whose monitor rules ask for that label: its label rules run
+/// before they place it, as `MonitorService.onCreateSuccess` ran them (#14664).
+#[tokio::test]
+async fn a_label_a_monitor_rule_gives_places_the_new_monitor() -> TestResult {
+    let site = ou_testkit::or_skip!(Site::start().await?);
+    let (api, production) = (&site.api, site.production);
+    let label_rule = json!({
+        "name": "API monitors", "isEnabled": true, "monitorNamePattern": "^api-",
+        "labelsToAdd": ids(&[production]),
+    });
+    api.added("monitor-label-rule", label_rule).await?;
+    let page_rule = json!({
+        "name": "Production", "statusPageId": site.page, "isEnabled": true,
+        "monitorLabels": ids(&[production]),
+    });
+    api.added(PAGE_RULE, page_rule).await?;
+    let slo = slo(&site, json!({})).await?;
+    let slo_rule = json!({
+        "name": "Production", "serviceLevelObjectiveId": slo, "isEnabled": true,
+        "monitorLabels": ids(&[production]),
+    });
+    api.added(SLO_RULE, slo_rule).await?;
+
+    let payments = site.monitor("api-payments", &[]).await?;
+
+    let labelled: Vec<Uuid> =
+        sqlx::query_scalar(r#"SELECT "labelId" FROM "MonitorLabel" WHERE "monitorId" = $1"#)
+            .bind(payments)
+            .fetch_all(&api.pool)
+            .await?;
+    assert_eq!(labelled, vec![production]);
+    assert_eq!(site.by_rule().await?, ["api-payments"]);
+    assert_eq!(
+        measured(&site, slo).await?,
+        [("api-payments".to_string(), true)]
+    );
+    Ok(())
+}

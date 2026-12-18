@@ -24,8 +24,8 @@ pub use client::{
 };
 pub use cluster_key::{
     encode_cluster_key_header_value, is_shipped_secret_value, post_internal_with_cluster_key,
-    post_internal_with_cluster_key_for_answer, ClusterKeyError, CLUSTER_KEY_HEADER,
-    SHIPPED_SECRET_FALLBACK, SHIPPED_SECRET_PLACEHOLDER_MARK,
+    post_internal_with_cluster_key_for_answer, ClusterKeyError, InternalServiceClient,
+    CLUSTER_KEY_HEADER, SHIPPED_SECRET_FALLBACK, SHIPPED_SECRET_PLACEHOLDER_MARK,
 };
 pub use guarded::{GuardedClient, NoAnswer};
 pub use proxy::{format_proxy_tunnel_refusal, ProxyConfig};

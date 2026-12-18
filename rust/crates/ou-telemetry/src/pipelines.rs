@@ -19,12 +19,16 @@ use ou_cache::{CacheBackend, PubSubBackend};
 use ou_data_classifier::data_type_catalog::built_in_data_type;
 use ou_data_classifier::detector::digits_only;
 use ou_data_classifier::digit_readings::fold_digits;
+use ou_data_classifier::digit_readings::has_digit_beyond_ascii;
 use ou_data_classifier::field_name_hints::{hinted_data_type_ids, MAX_FIELD_PATH_LENGTH};
 use ou_data_classifier::fullwidth_forms::{fold_fullwidth_forms, fold_fullwidth_letters};
+use ou_data_classifier::fullwidth_forms::{
+    holds_fullwidth_form_of_a_number, holds_fullwidth_letters_of_a_value,
+};
 use ou_data_classifier::js::JsString;
 use ou_data_classifier::percent_decoded_text::PercentDecodedText;
 use ou_data_classifier::plus_as_space_text::PlusAsSpaceText;
-use ou_data_classifier::text_readings::merge_ranges;
+use ou_data_classifier::text_readings::{merge_ranges, ReadingNeeds, TextReadings};
 use ou_data_classifier::text_scanner::{find_sensitive_values_with, TextScanOptions};
 use ou_data_classifier::{classify_field, FieldValue, Scanner};
 use parking_lot::Mutex;
@@ -1474,6 +1478,9 @@ fn scrub_ranges(input: &str, compiled: &CompiledScrubRule) -> Vec<(usize, usize)
     if compiled.hides_whole_values {
         return whole_value_range(input);
     }
+    if compiled.rule.pattern_type == ScrubPatternType::Custom {
+        return custom_ranges(input, compiled);
+    }
     match compiled.look_around.as_ref() {
         Some(pattern) => pattern.ranges(input),
         None => compiled
@@ -1482,6 +1489,154 @@ fn scrub_ranges(input: &str, compiled: &CompiledScrubRule) -> Vec<(usize, usize)
             .flat_map(|re| js_global_matches(re, input))
             .map(|m| (m.start(), m.end()))
             .collect(),
+    }
+}
+
+/// What a custom rule's pattern finds in a text as it is written: its look-around matcher's
+/// matches, or its linear-time one's.
+fn custom_matches_in(compiled: &CompiledScrubRule, text: &str) -> Vec<(usize, usize)> {
+    match (compiled.look_around.as_ref(), compiled.regex.as_ref()) {
+        (Some(pattern), _) => pattern.ranges(text),
+        (None, Some(re)) => js_global_matches(re, text)
+            .map(|m| (m.start(), m.end()))
+            .collect(),
+        (None, None) => Vec::new(),
+    }
+}
+
+/// Whether a text may read otherwise than as written, in a way a custom pattern reads it
+/// (`mayReadOtherwise`): an escape, a "+", a digit beyond ASCII, a number's fullwidth sign or
+/// separator or another dash between two digits, or some of a value typed in fullwidth letters.
+/// Nearly no text does, and is read as written alone.
+fn may_read_otherwise(text: &str) -> bool {
+    if text.as_bytes().contains(&b'%') || text.as_bytes().contains(&b'+') {
+        return true;
+    }
+    if !text.chars().any(|character| u32::from(character) >= 0x0660) {
+        return false;
+    }
+    let units: Vec<u16> = text.encode_utf16().collect();
+    has_digit_beyond_ascii(&units)
+        || holds_fullwidth_form_of_a_number(&units)
+        || holds_fullwidth_letters_of_a_value(&units)
+}
+
+/// Byte ranges of `text` as ranges of its UTF-16 code units.
+fn byte_ranges_to_utf16(text: &str, ranges: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let unit_at = |byte: usize| text.get(..byte).map(|before| before.encode_utf16().count());
+    ranges
+        .iter()
+        .filter_map(|&(start, end)| Some((unit_at(start)?, unit_at(end)?)))
+        .collect()
+}
+
+/// Where a custom pattern finds its matches in `input`, as byte ranges, left to right
+/// (`ReadingsScrubRegExp.matchRanges`, #11031, #11033, #11199, #11115, #11385): as written, and in
+/// every reading Data Security's detectors read a value in - with its percent-escapes read, as a
+/// URL's query string reads it, with every script's digits read by their values, with its
+/// fullwidth forms and letters read - each match placed on the characters the text writes it with,
+/// escapes and "+"s and fullwidth forms and all; what two readings share is one match. A text that
+/// reads only as written is read as before, an empty match kept; in another reading a match of no
+/// text hides nothing.
+fn custom_ranges(input: &str, compiled: &CompiledScrubRule) -> Vec<(usize, usize)> {
+    if !may_read_otherwise(input) {
+        return custom_matches_in(compiled, input);
+    }
+    let units = JsString::from(input);
+    let readings = TextReadings::new(units.as_js());
+    let every = readings.readings_for(ReadingNeeds::EVERY);
+    if every.len() <= 1 {
+        return custom_matches_in(compiled, input);
+    }
+    let mut found = Vec::new();
+    for reading in every {
+        let text = reading.text().to_string();
+        let matches: Vec<(usize, usize)> = custom_matches_in(compiled, &text)
+            .into_iter()
+            .filter(|(start, end)| end > start)
+            .collect();
+        for (start, end) in byte_ranges_to_utf16(&text, &matches) {
+            found.push((reading.to_written(start), reading.to_written(end)));
+        }
+    }
+    utf16_ranges_to_bytes(input, &merge_ranges(found))
+}
+
+/// Whether a custom pattern, as written, finds the whole of a text as one match.
+fn custom_matches_whole(compiled: &CompiledScrubRule, text: &str) -> bool {
+    custom_matches_in(compiled, text)
+        .iter()
+        .any(|&(start, end)| start == 0 && end == text.len())
+}
+
+/// A custom pattern's match as the reading it was found in reads it, for Mask and Hash
+/// (`ReadingsScrubRegExp.readMatch`, #11199): as written - Mask and Hash read its escapes and
+/// every script's digits, as they always have - unless the pattern finds it whole only with its
+/// "+"s read as the spaces a query string writes them for: then as it reads so, `DE44+5001+0517`
+/// as `DE44 5001 0517`, so its mask is the value's and its token the one the value written
+/// plainly has. A "+" the pattern matches as written - a base64 key's, `jane+news@example.com`'s -
+/// is the value's own, and stays.
+fn custom_read_match(compiled: &CompiledScrubRule, matched: &str) -> String {
+    let units = JsString::from(matched);
+    let decoded = PercentDecodedText::readable_of(units.as_js()).to_string();
+    if !decoded.contains('+') {
+        return matched.to_string();
+    }
+    let folded = |text: &str| JsString::from(fold_digits(JsString::from(text).units())).to_string();
+    let forms = |text: &str| {
+        JsString::from(fold_fullwidth_forms(&fold_digits(
+            JsString::from(text).units(),
+        )))
+        .to_string()
+    };
+    let as_written = [
+        matched.to_string(),
+        decoded.clone(),
+        folded(matched),
+        folded(&decoded),
+        forms(matched),
+        forms(&decoded),
+    ];
+    if as_written
+        .iter()
+        .any(|reading| custom_matches_whole(compiled, reading))
+    {
+        return matched.to_string();
+    }
+    let spaced = PlusAsSpaceText::readable_of(units.as_js()).to_string();
+    if spaced == decoded {
+        return matched.to_string();
+    }
+    if [spaced.clone(), folded(&spaced), forms(&spaced)]
+        .iter()
+        .any(|reading| custom_matches_whole(compiled, reading))
+    {
+        return spaced;
+    }
+    matched.to_string()
+}
+
+/// What a rule leaves in place of a match it found: its action on the match as the match reads - a
+/// custom pattern's as the reading it was found in reads it ([`custom_read_match`]).
+fn apply_rule_action(
+    matched: &str,
+    compiled: &CompiledScrubRule,
+    project_id: &str,
+    secret: &str,
+) -> String {
+    let reads_as = matches!(
+        compiled.rule.scrub_action,
+        ScrubActionType::Mask | ScrubActionType::Hash
+    ) && compiled.rule.pattern_type == ScrubPatternType::Custom;
+    if reads_as {
+        apply_scrub_action(
+            &custom_read_match(compiled, matched),
+            &compiled.rule,
+            project_id,
+            secret,
+        )
+    } else {
+        apply_scrub_action(matched, &compiled.rule, project_id, secret)
     }
 }
 
@@ -1666,6 +1821,7 @@ fn found_under_key(
 ) -> FoundUnderKey {
     let finder =
         built_in_finder(compiled.rule.pattern_type).filter(|finder| finder.reads_under_key());
+    let is_custom = compiled.rule.pattern_type == ScrubPatternType::Custom;
     let hinted = finder
         .zip(key)
         .is_some_and(|(finder, key)| does_key_name(key, finder.data_type_id()));
@@ -1675,7 +1831,18 @@ fn found_under_key(
         None => scrub_ranges(text, compiled),
     };
     match (held, finder) {
-        (HeldValue::Number, None) => return FoundUnderKey::default(),
+        // A custom pattern reads a number under an attribute it names as its text
+        // (`readsNumbersOfNamed`); no other rule without a finder reads a number.
+        (HeldValue::Number, None) => {
+            return FoundUnderKey {
+                ranges: if is_custom {
+                    scrub_ranges(input, compiled)
+                } else {
+                    Vec::new()
+                },
+                numbers: Vec::new(),
+            };
+        }
         (HeldValue::Number, Some(finder)) => {
             return FoundUnderKey {
                 ranges: if hinted {
@@ -1686,7 +1853,7 @@ fn found_under_key(
                 numbers: Vec::new(),
             };
         }
-        (HeldValue::Text, None) => {
+        (HeldValue::Text, None) if !is_custom => {
             return FoundUnderKey {
                 ranges: scrub_ranges(input, compiled),
                 numbers: Vec::new(),
@@ -1704,9 +1871,13 @@ fn found_under_key(
         };
     };
     // What the type's detectors find in the whole JSON text, by its own words and the key's name.
-    let found = finder
-        .map(|finder| finder.find_by_detectors(input, hinted))
-        .unwrap_or_default();
+    // A custom pattern's matches in the whole JSON text, which Data Security reads, placed on the
+    // texts and numbers that hold them as the type's detectors' are (`underKey`, #11502).
+    let found = match finder {
+        Some(finder) => finder.find_by_detectors(input, hinted),
+        None if is_custom => scrub_ranges(input, compiled),
+        None => Vec::new(),
+    };
     let mut placed = FoundUnderKey::default();
     for part in parts {
         match part.kind {
@@ -1770,9 +1941,9 @@ fn scrub_value_under_key(
             .filter(|(&(start, _), _)| start < number_start)
         {
             out.push_str(&input[last..start]);
-            out.push_str(&apply_scrub_action(
+            out.push_str(&apply_rule_action(
                 &input[start..end],
-                &compiled.rule,
+                compiled,
                 project_id,
                 secret,
             ));
@@ -1787,9 +1958,9 @@ fn scrub_value_under_key(
             .filter(|(&(start, _), _)| start < number_end)
         {
             text.push_str(&input[in_number..start]);
-            text.push_str(&apply_scrub_action(
+            text.push_str(&apply_rule_action(
                 &input[start..end],
-                &compiled.rule,
+                compiled,
                 project_id,
                 secret,
             ));
@@ -1804,9 +1975,9 @@ fn scrub_value_under_key(
     }
     for &(start, end) in pending {
         out.push_str(&input[last..start]);
-        out.push_str(&apply_scrub_action(
+        out.push_str(&apply_rule_action(
             &input[start..end],
-            &compiled.rule,
+            compiled,
             project_id,
             secret,
         ));
@@ -1846,7 +2017,7 @@ fn scrub_string_with_rule(
             continue;
         }
         out.push_str(&input[last..start]);
-        let rep = apply_scrub_action(&input[start..end], &compiled.rule, project_id, secret);
+        let rep = apply_rule_action(&input[start..end], compiled, project_id, secret);
         out.push_str(&rep);
         last = end;
         count += 1;
@@ -2325,7 +2496,11 @@ impl TraceScrubRuleService {
                     }
                     let (mut owned, held) = match val {
                         serde_json::Value::String(text) => (text.clone(), HeldValue::Text),
-                        serde_json::Value::Number(number) if reads_under_key => {
+                        serde_json::Value::Number(number)
+                            if reads_under_key
+                                || (compiled.rule.pattern_type == ScrubPatternType::Custom
+                                    && compiled.keys.matches(k)) =>
+                        {
                             (number.to_string(), HeldValue::Number)
                         }
                         serde_json::Value::Array(_) | serde_json::Value::Object(_)

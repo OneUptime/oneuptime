@@ -32,7 +32,6 @@ use crate::enterprise;
 use crate::features::{Context, WiredParts};
 use crate::import_query::LiveImportQueryConverter;
 use crate::keys;
-use crate::licensing::LicensedFeatures;
 
 /// Builds [`CoreDomainConfig`] from `config` and `env` as Node's core APIs
 /// read their environment ([`CoreDomainConfig::for_server`]), with the
@@ -201,12 +200,11 @@ where
     core.mail = Some(mail);
     // Which Enterprise features work now (Node's `isFeatureActive`): by the
     // license once the Enterprise module hands it over; none without one.
-    if edition.is_enterprise() {
-        core.enterprise_features = Arc::new(LicensedFeatures::new(
-            crate::billing_enabled(env),
-            database.licensing(),
-        ));
-    }
+    core.enterprise_features = crate::licensing::server_features(
+        edition.is_enterprise(),
+        crate::billing_enabled(env),
+        database.licensing(),
+    );
     core.account_mailer =
         crate::mail::account_mailer(app, env, database, Some(Arc::clone(&cache_backend)));
     core.server_alert_tests =
@@ -243,6 +241,11 @@ fn server_alert_tests(
             .with_env(env.clone())
             .with_billing_enabled(crate::billing_enabled(env))
             .with_enterprise_edition(edition.is_enterprise())
+            .with_enterprise_features(crate::licensing::server_features(
+                edition.is_enterprise(),
+                crate::billing_enabled(env),
+                database.licensing(),
+            ))
             .with_mail_service(mail_service)
             .with_trial_gate(database.trial_gate());
     Arc::new(ou_workers::executors::server_alert_test::LiveServerAlertTests::new(deps))

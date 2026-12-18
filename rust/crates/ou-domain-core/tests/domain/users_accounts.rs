@@ -234,52 +234,85 @@ async fn a_profile_update_changes_only_what_it_names() -> TestResult {
 }
 
 #[tokio::test]
-async fn a_profile_picture_is_public_and_cached_for_five_minutes() -> TestResult {
+async fn a_profile_picture_is_shown_to_those_who_know_the_person() -> TestResult {
     let fx = Fixture::new()?;
     let mut with_jpeg = UserRecord::new(OWNER, "owner@acme.test", "Olive Owner");
     with_jpeg.profile_picture_bytes = Some(vec![0xff, 0xd8, 0xff]);
     with_jpeg.profile_picture_mime = Some("image/jpeg".to_string());
     fx.store.insert_user(with_jpeg);
-    let mut no_mime = UserRecord::new(MEMBER, "member@acme.test", "Milo Member");
-    no_mime.profile_picture_bytes = Some(vec![0x89, b'P']);
-    fx.store.insert_user(no_mime);
+    let uri = format!("/api/user/profile-picture/{OWNER}");
+    let is_blank = |reply: &Reply| {
+        reply.assert_ok();
+        assert_eq!(
+            reply.header("cache-control"),
+            Some("no-store, no-cache, must-revalidate")
+        );
+        let is_blank = reply.header("content-type") == Some("image/svg+xml");
+        assert_eq!(is_blank, reply.bytes.starts_with(b"<?xml"));
+        is_blank
+    };
 
-    let reply = fx
-        .get(&format!("/api/user/profile-picture/{OWNER}"))
-        .send()
-        .await?;
-    reply.assert_ok();
-    assert_eq!(reply.bytes.as_ref(), &[0xff, 0xd8, 0xff]);
-    assert_eq!(reply.header("content-type"), Some("image/jpeg"));
-    assert_eq!(reply.header("cache-control"), Some("public, max-age=300"));
+    // Themselves, a colleague and a master admin.
+    for reply in [
+        fx.get(&uri).by_owner().send().await?,
+        fx.get(&uri).by_member().send().await?,
+        fx.get(&uri).by_master().send().await?,
+    ] {
+        assert!(!is_blank(&reply));
+        assert_eq!(reply.bytes.as_ref(), &[0xff, 0xd8, 0xff]);
+        assert_eq!(reply.header("content-type"), Some("image/jpeg"));
+        assert_eq!(reply.header("x-content-type-options"), Some("nosniff"));
+    }
+    // Nobody who is not signed in, or who shares no project with them.
+    assert!(is_blank(&fx.get(&uri).send().await?));
+    assert!(is_blank(&fx.get(&uri).by_outsider().send().await?));
+    // Nor a project they are only invited to.
+    let mut invited = membership(
+        "0e000000-0000-4000-8000-0000000000f1",
+        OWNERS_TEAM,
+        OUTSIDER,
+        "outsider@elsewhere.test",
+    );
+    invited.has_accepted_invitation = false;
+    fx.store.insert_team_member(invited);
+    let mut stranger = UserRecord::new(OUTSIDER, "outsider@elsewhere.test", "Otto");
+    stranger.profile_picture_bytes = Some(vec![0x89, b'P']);
+    fx.store.insert_user(stranger);
+    let uri = format!("/api/user/profile-picture/{OUTSIDER}");
+    assert!(is_blank(&fx.get(&uri).by_owner().send().await?));
+    let own = fx.get(&uri).by_outsider().send().await?;
+    assert!(!is_blank(&own));
+    assert_eq!(own.header("content-type"), Some("image/png"));
 
-    let reply = fx
-        .get(&format!("/api/user/profile-picture/{MEMBER}"))
-        .send()
-        .await?;
-    assert_eq!(reply.header("content-type"), Some("image/png"));
-
-    // A stored type that is no header value is never written into one.
+    // A stored type that is no header value is never written into one, and a file that is no
+    // picture is downloaded, not shown.
     let mut forged = UserRecord::new(MEMBER, "member@acme.test", "Milo Member");
     forged.profile_picture_bytes = Some(vec![1]);
-    forged.profile_picture_mime = Some("image/png\r\nset-cookie: a=b".to_string());
-    fx.store.insert_user(forged);
-    let reply = fx
-        .get(&format!("/api/user/profile-picture/{MEMBER}"))
-        .send()
-        .await?;
-    reply.assert_ok();
-    assert_eq!(
-        reply.header("content-type"),
-        Some("application/octet-stream")
-    );
-    assert_eq!(reply.header("set-cookie"), None);
-
-    for id in [MASTER, NOBODY, "not-a-user"] {
-        fx.get(&format!("/api/user/profile-picture/{id}"))
+    for stored in ["image/png\r\nset-cookie: a=b", "text/html"] {
+        forged.profile_picture_mime = Some(stored.to_string());
+        fx.store.insert_user(forged.clone());
+        let reply = fx
+            .get(&format!("/api/user/profile-picture/{MEMBER}"))
+            .by_member()
             .send()
-            .await?
-            .assert_error(StatusCode::NOT_FOUND, "Profile picture not found.");
+            .await?;
+        assert_eq!(
+            reply.header("content-type"),
+            Some("application/octet-stream")
+        );
+        assert_eq!(reply.header("set-cookie"), None);
+        assert!(reply
+            .header("content-disposition")
+            .unwrap_or_default()
+            .starts_with("attachment"));
+    }
+    for id in [MASTER, NOBODY, "not-a-user"] {
+        let reply = fx
+            .get(&format!("/api/user/profile-picture/{id}"))
+            .by_master()
+            .send()
+            .await?;
+        assert!(is_blank(&reply), "{id}");
     }
     Ok(())
 }

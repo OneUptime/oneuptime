@@ -15,6 +15,7 @@ use crate::wire::{gunzip_bounded, is_gzip_magic, ProtoReader, WireCodecError};
 use chrono::{DateTime, Utc};
 use ou_db_ch::generate_time_ordered_id;
 use ou_model_hooks::resource_feeds::write_discovered_line_in;
+use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use ou_telemetry::otlp_codec::{
     canonical_severity_text_for_number, decode_metrics_protobuf, log_severity_number_from_text,
     AnyValue, InstrumentationScope, KeyValue, NumberDataPoint, NumberValue, OtlpLogRecord,
@@ -1131,8 +1132,11 @@ pub async fn resolve_kubernetes_cluster_id(
         match inserted {
             Ok(done) if done.rows_affected() > 0 => {
                 let id = new_id.to_string();
-                // Its feed says how it came, as `KubernetesClusterService` wrote it.
+                // Its feed says how it came, as `KubernetesClusterService` wrote it, and its
+                // project's label and owner rules are applied (`onCreateSuccess`).
                 write_discovered_line_in(pool, "KubernetesCluster", &id).await;
+                apply_rules_to_discovered_resource(pool, "KubernetesCluster", project_id, &id)
+                    .await;
                 return id;
             }
             // Another request added it first: its row is the cluster.

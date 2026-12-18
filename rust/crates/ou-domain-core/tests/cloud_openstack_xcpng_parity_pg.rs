@@ -41,6 +41,7 @@ use ou_domain_core::infra_jobs::xcp_ng_token_expiry::{
 use ou_domain_core::live_clients::WORKER_QUEUE_NAME;
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState, CoreStore};
+use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use ou_testkit::or_skip;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
@@ -772,6 +773,30 @@ async fn finding1_5_6_7_and_14407_jobs_openstack_routes_xcpng_and_inventory() ->
 
     // Sanity check SendProjectNotices runs cleanly with 0 pending deliveries.
     let _ = run_openstack_send_project_notices(&deps, now).await?;
+
+    // The status page the plan makes takes its project's label and owner rules, as the page
+    // Node made through `StatusPageService.create` took them (#14664).
+    let rules = rules_for_every_new(&pool, &project_id.to_string(), "StatusPage").await?;
+    let (st, plan_res) = post_json(
+        &app,
+        &format!("/api/openstack-project-notice/status-page-plan/{cloud_id}"),
+        &jwt,
+        project_id,
+        json!({}),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{plan_res}");
+    let (st, made) = post_json(
+        &app,
+        &format!("/api/openstack-project-notice/make-status-page/{cloud_id}"),
+        &jwt,
+        project_id,
+        json!({ "planKey": plan_res["planKey"] }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{made}");
+    let page = made["statusPageId"].as_str().ok_or("no statusPageId")?;
+    assert_eq!(ruled(&pool, "StatusPage", page).await?, took(&rules));
 
     Ok(())
 }

@@ -13,6 +13,11 @@ use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use axum::Router;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use http_body_util::BodyExt as _;
+use ou_ai::billing::{AiBilling, RechargeGuard};
+use ou_ai::code_task::CodeTaskApiState;
+use ou_ai::daily_usage::AiDailyUsageCounter;
+use ou_ai::store::pg::PgAiStore;
+use ou_ai::usage::AiUsage;
 use ou_analytics_api::caller::AuthenticatedCallers;
 use ou_analytics_api::read_scope::PgResourceScopeStore;
 use ou_analytics_api::{analytics_router, AnalyticsApiState};
@@ -31,7 +36,7 @@ use ou_mcp::catalog::McpToolFailure;
 use ou_mcp::closed_loop_tools::{
     CONFIRM_OR_DISMISS_INSIGHT_TOOL_NAME, LIST_AI_INSIGHTS_TOOL_NAME,
     LIST_AUTO_REMEDIATION_SUGGESTIONS_TOOL_NAME, LIST_CODE_TASKS_TOOL_NAME,
-    READ_ONLY_CONNECTION_REFUSAL, RECORD_DEPLOYMENT_TOOL_NAME,
+    READ_ONLY_CONNECTION_REFUSAL, RECORD_DEPLOYMENT_TOOL_NAME, START_CODE_TASK_TOOL_NAME,
 };
 use ou_mcp::telemetry_tools::suggestion_for_status;
 use ou_mcp::*;
@@ -358,9 +363,29 @@ fn mcp(pool: &PgPool, client: ClickHouseClient) -> Result<Mcp, Box<dyn std::erro
             ..PgServiceConfig::default()
         },
     ));
+    // Code, as its own routes run it: start_code_task asks AI through it.
+    let store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&service)));
+    let usage = AiUsage::new(
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        AiDailyUsageCounter::without_valkey(),
+        false,
+    );
+    let billing = AiBilling::new(store.clone(), RechargeGuard::without_valkey(), false, None);
+    let code_tasks = Arc::new(CodeTaskApiState::new(
+        Arc::clone(&auth),
+        Arc::clone(&service),
+        pool.clone(),
+        store.clone(),
+        store,
+        usage,
+        billing,
+    ));
     let backend = PgMcpBackend::with_auth_resolver(service, Arc::clone(&auth))
         .with_api_client(Arc::new(Routes(routes)))
-        .with_dashboard_base_url(DASHBOARD);
+        .with_dashboard_base_url(DASHBOARD)
+        .with_code_tasks(code_tasks);
 
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1000));
     let oauth = Arc::new(McpOAuthServer::new(
@@ -2032,5 +2057,251 @@ async fn code_tasks_are_listed_of_the_repositories_the_caller_may_read() -> Test
         assert!(failed, "{answer}");
         assert!(answer.get("tasks").is_none(), "{answer}");
     }
+    Ok(())
+}
+
+// ============================================================================
+// `start_code_task`
+// ============================================================================
+
+const RUNNER: &str = "c0de0000-0000-4000-8000-0000000000f9";
+const CHECKOUT_INCIDENT: &str = "c0de0000-0000-4000-8000-0000000000a5";
+
+/// Makes AI able to work in `web` for project A, as Code's gate asks: AI switched on, the
+/// GitHub App installed for the project and the repository, an LLM provider, and a Runner online
+/// that the repository picks. And an incident of project A, #12, for a task's context.
+async fn seed_code_gate(pool: &PgPool) -> TestResult {
+    let runner_key = ou_crypto::encrypt("closed-loop-runner-key-0123456789", "runner-key-secret");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE "Project" SET "gitHubAppInstallationId" = '4242', "enableAi" = true WHERE "_id" = '{PROJECT_A}';
+           INSERT INTO "LlmProvider" ("_id", "version", "projectId", "name", "slug", "llmType", "modelName", "isDefault")
+           VALUES (gen_random_uuid(), 1, '{PROJECT_A}', 'Own model', 'own-model', 'OpenAI', 'gpt-4o-mini', true);
+           INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key", "isGlobalRunner", "isProjectDefault", "canRunCodeFixes", "takesCodeFixes", "lastAlive")
+           VALUES ('{RUNNER}', 1, '{PROJECT_A}', 'CI Runner', 'ci-runner', '{runner_key}', false, false, true, true, now());
+           UPDATE "CodeRepository" SET "gitHubAppInstallationId" = '4242', "runnerId" = '{RUNNER}' WHERE "_id" = '{REPO_WEB}';
+           INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isResolvedState")
+           VALUES ('c0de0000-0000-4000-8000-0000000000a6', 1, '{PROJECT_A}', 'Created', 'created', '#ef4444', 1, true, false);
+           INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ('c0de0000-0000-4000-8000-0000000000a7', 1, '{PROJECT_A}', 'Sev1', 'sev1', '#ef4444', 1);
+           INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "incidentNumber")
+           VALUES ('{CHECKOUT_INCIDENT}', 1, '{PROJECT_A}', 'Checkout is down', 'checkout-down', 'c0de0000-0000-4000-8000-0000000000a6', 'c0de0000-0000-4000-8000-0000000000a7', 12);"#
+    )))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Calls `start_code_task` over `/mcp` as `api_key`.
+async fn start_code_task(
+    app: &Router,
+    api_key: &str,
+    arguments: Value,
+) -> Result<(bool, Value), Box<dyn std::error::Error>> {
+    call_tool(app, api_key, START_CODE_TASK_TOOL_NAME, arguments).await
+}
+
+/// The task `id` as it was written: what it asks and how, in which repository, and what it
+/// carries.
+async fn task_row(pool: &PgPool, id: &str) -> Result<Value, Box<dyn std::error::Error>> {
+    let row: Value = sqlx::query_scalar(
+        r#"SELECT jsonb_build_object(
+               'runType', "runType", 'codeFixTaskType', "codeFixTaskType", 'status', "status",
+               'userId', "userId", 'codeRepositoryId', "codeRepositoryId", 'title', "title",
+               'request', "taskContext"->'request', 'carriedIncidentIds', "carriedIncidentIds",
+               'triggeredByAiInsightId', "triggeredByAiInsightId", 'hasNumber', "taskNumber" IS NOT NULL)
+           FROM "AIRun" WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(id)?)
+    .fetch_one(pool)
+    .await?;
+    Ok(row)
+}
+
+/// How many code tasks project A has.
+async fn code_task_count(pool: &PgPool) -> Result<i64, Box<dyn std::error::Error>> {
+    Ok(sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "AIRun" WHERE "projectId" = $1 AND "runType" = 'CodeFix'"#,
+    )
+    .bind(Uuid::parse_str(PROJECT_A)?)
+    .fetch_one(pool)
+    .await?)
+}
+
+#[tokio::test]
+async fn a_code_task_is_started_where_the_caller_may_ask_ai_and_ai_can_work() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    seed(&pool).await?;
+    member(&pool).await?;
+    seed_code_tasks(&pool).await?;
+    seed_code_gate(&pool).await?;
+    let Mcp { app, keys, backend } = mcp(&pool, client)?;
+
+    // A member's key asks AI in `web`, about incident #12, from a branch of its own: a queued
+    // request, its title its first line, the incident read into its context and carried.
+    let (failed, answer) = start_code_task(
+        &app,
+        &keys.writer_a,
+        json!({
+            "repositoryId": REPO_WEB,
+            "message": "Fix the checkout timeout\nIt started after the 14:02 release.",
+            "incidentId": CHECKOUT_INCIDENT,
+            "baseBranch": "release/2",
+        }),
+    )
+    .await?;
+    assert!(!failed, "{answer}");
+    let task = answer["taskId"].as_str().unwrap_or_default().to_owned();
+    assert_eq!(
+        answer,
+        json!({
+            "success": true, "tool": START_CODE_TASK_TOOL_NAME, "taskId": task,
+            "repositoryId": REPO_WEB, "repositoryName": "web", "status": "Queued",
+            "title": "Fix the checkout timeout", "baseBranch": "release/2", "redactionCount": 0,
+            "citation": {
+                "label": "Code Task started: Fix the checkout timeout",
+                "url": format!("{DASHBOARD}/{PROJECT_A}/code/task/{task}"),
+            },
+        })
+    );
+    let row = task_row(&pool, &task).await?;
+    assert_eq!(row["runType"], json!("CodeFix"));
+    assert_eq!(row["codeFixTaskType"], json!("CodeRequest"));
+    assert_eq!(row["status"], json!("Queued"));
+    assert_eq!(row["codeRepositoryId"], json!(REPO_WEB));
+    assert_eq!(row["title"], json!("Fix the checkout timeout"));
+    // An API key names no one.
+    assert_eq!(row["userId"], Value::Null);
+    assert_eq!(row["hasNumber"], json!(true));
+    assert_eq!(
+        row["request"]["message"],
+        json!("Fix the checkout timeout\nIt started after the 14:02 release.")
+    );
+    assert_eq!(row["request"]["baseBranch"], json!("release/2"));
+    assert_eq!(row["request"]["context"][0]["type"], json!("Incident"));
+    assert_eq!(
+        row["request"]["context"][0]["recordId"],
+        json!(CHECKOUT_INCIDENT)
+    );
+    assert_eq!(row["carriedIncidentIds"], json!([CHECKOUT_INCIDENT]));
+    assert_eq!(row["triggeredByAiInsightId"], Value::Null);
+
+    // The main branch is no branch of the task's own; a person signed in is named on theirs;
+    // an insight the caller may read is what the task was asked from.
+    let insight_id = insight(&pool, PROJECT_A, "Checkout exceptions spiked", 1, json!({})).await?;
+    let (failed, answer) = start_code_task(
+        &app,
+        &keys.writer_a,
+        json!({ "repositoryId": REPO_WEB, "message": "Fix it", "baseBranch": "main", "aiInsightId": insight_id }),
+    )
+    .await?;
+    assert!(!failed, "{answer}");
+    assert!(answer.get("baseBranch").is_none(), "{answer}");
+    assert_eq!(answer["aiInsightId"], json!(insight_id));
+    let row = task_row(&pool, answer["taskId"].as_str().unwrap_or_default()).await?;
+    assert!(row["request"].get("baseBranch").is_none(), "{row}");
+    assert_eq!(row["triggeredByAiInsightId"], json!(insight_id));
+    let signed_in = call_signed_in(
+        &backend,
+        START_CODE_TASK_TOOL_NAME,
+        (WRITER_TOKEN, true, USER),
+        json!({ "repositoryId": REPO_WEB, "message": "Explain the retry policy" }),
+    )
+    .await?
+    .map_err(|failure| format!("{failure:?}"))?;
+    let row = task_row(&pool, signed_in["taskId"].as_str().unwrap_or_default()).await?;
+    assert_eq!(row["userId"], json!(USER));
+
+    // Nothing is started for what Node refused: each says why, in Node's words where it gave
+    // them, and no task is written.
+    let started = code_task_count(&pool).await?;
+    let theirs = insight(&pool, PROJECT_B, "Their spike", 1, json!({})).await?;
+    for (key, arguments, status, error) in [
+        (
+            &keys.writer_a,
+            json!({ "repositoryId": REPO_WEB, "message": "Fix it", "aiInsightId": theirs }),
+            404,
+            "AI Insight not found (or you do not have access to it).",
+        ),
+        (
+            &keys.writer_a,
+            json!({ "repositoryId": REPO_THEIRS, "message": "Fix it" }),
+            404,
+            "Repository not found, or you do not have access to it.",
+        ),
+        (
+            &keys.viewer_a,
+            json!({ "repositoryId": REPO_WEB, "message": "Fix it" }),
+            403,
+            "You can read this repository's tasks. Asking AI to work in it takes permission to edit the repository - ask a Project Admin for it.",
+        ),
+        (
+            &keys.writer_a,
+            json!({ "repositoryId": REPO_WEB, "message": "   " }),
+            400,
+            "Write what you want AI to do.",
+        ),
+        (
+            &keys.writer_a,
+            json!({ "repositoryId": REPO_WEB }),
+            400,
+            "Write what you want AI to do.",
+        ),
+        (
+            &keys.writer_a,
+            json!({ "repositoryId": REPO_WEB, "message": "Fix it", "branch": "main" }),
+            400,
+            "Unexpected argument(s) for 'start_code_task': branch.",
+        ),
+    ] {
+        let (failed, answer) = start_code_task(&app, key, arguments.clone()).await?;
+        assert!(failed, "{arguments}: {answer}");
+        assert_eq!(answer["statusCode"], json!(status), "{arguments}: {answer}");
+        assert_eq!(answer["error"], json!(error), "{arguments}: {answer}");
+    }
+    // A repository AI cannot reach is refused as Code refuses it; so are a read-only key, the
+    // Master API Key and a blocked project.
+    for (key, repository) in [
+        (&keys.writer_a, REPO_API),
+        (&keys.read_only_a, REPO_WEB),
+        (&keys.master, REPO_WEB),
+        (&keys.blocked_project, REPO_WEB),
+    ] {
+        let (failed, answer) = start_code_task(
+            &app,
+            key,
+            json!({ "repositoryId": repository, "message": "Fix it" }),
+        )
+        .await?;
+        assert!(failed, "{repository}: {answer}");
+        assert!(answer.get("taskId").is_none(), "{answer}");
+    }
+    // While Code is switched off on this server, nobody starts one.
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let off =
+        backend
+            .clone()
+            .with_server_products(ServerProducts::new(service, "Incidents", false));
+    let refused = call_signed_in(
+        &off,
+        START_CODE_TASK_TOOL_NAME,
+        (WRITER_TOKEN, true, USER),
+        json!({ "repositoryId": REPO_WEB, "message": "Fix it" }),
+    )
+    .await?
+    .err()
+    .ok_or("a task was started while Code is off")?;
+    assert_eq!(refused.status_code, Some(403), "{refused:?}");
+    assert!(
+        refused
+            .message
+            .starts_with("Code is switched off on this server."),
+        "{}",
+        refused.message
+    );
+    assert_eq!(code_task_count(&pool).await?, started);
     Ok(())
 }

@@ -142,6 +142,29 @@ async fn seed_rule(pool: &PgPool, table: &str, rule: &str, rule_column: &str) ->
     Ok(())
 }
 
+/// The stack these tests run on: a record a rule puts in an episode runs the episode's hooks
+/// inside its own create, and the episode's members, owners and state timeline run theirs
+/// inside those, so an unoptimized build's frames outgrow a test thread's 2 MiB (#15108). A
+/// release build's are a fraction of theirs.
+const DEEP_HOOKS_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+/// Runs `test` to its end on a runtime of its own, on a thread of [`DEEP_HOOKS_STACK_BYTES`].
+fn on_a_deep_stack<F>(test: fn() -> F) -> TestResult
+where
+    F: std::future::Future<Output = TestResult> + 'static,
+{
+    let joined = std::thread::Builder::new()
+        .stack_size(DEEP_HOOKS_STACK_BYTES)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(test())
+        })?
+        .join();
+    joined.map_err(|_| "the test's thread panicked")?
+}
+
 fn service(
     pool: &PgPool,
     workflows: &Arc<RecordingWorkflowEmitter>,
@@ -238,8 +261,12 @@ async fn follow_up_jobs(pool: &PgPool) -> TestResult<Vec<(String, Value)>> {
         .collect())
 }
 
-#[tokio::test]
-async fn an_episode_a_rule_opens_is_created_as_node_created_it() -> TestResult {
+#[test]
+fn an_episode_a_rule_opens_is_created_as_node_created_it() -> TestResult {
+    on_a_deep_stack(an_incident_episode_a_rule_opens)
+}
+
+async fn an_incident_episode_a_rule_opens() -> TestResult {
     let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -450,8 +477,12 @@ async fn an_episode_a_rule_opens_is_created_as_node_created_it() -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn an_alert_episode_a_rule_opens_is_created_as_node_created_it() -> TestResult {
+#[test]
+fn an_alert_episode_a_rule_opens_is_created_as_node_created_it() -> TestResult {
+    on_a_deep_stack(an_alert_episode_a_rule_opens)
+}
+
+async fn an_alert_episode_a_rule_opens() -> TestResult {
     let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -586,8 +617,12 @@ const REOPENED_BY_INCIDENT: &str =
     "Reopened because a new incident joined it within its reopen window.";
 const REOPENED_BY_ALERT: &str = "Reopened because a new alert joined it within its reopen window.";
 
-#[tokio::test]
-async fn an_episode_a_rule_reopens_is_reopened_through_its_state_timeline() -> TestResult {
+#[test]
+fn an_episode_a_rule_reopens_is_reopened_through_its_state_timeline() -> TestResult {
+    on_a_deep_stack(an_incident_episode_a_rule_reopens)
+}
+
+async fn an_incident_episode_a_rule_reopens() -> TestResult {
     let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -765,9 +800,12 @@ async fn an_episode_a_rule_reopens_is_reopened_through_its_state_timeline() -> T
     Ok(())
 }
 
-#[tokio::test]
-async fn an_alert_episode_a_rule_reopens_counts_it_and_tells_its_owners_until_it_flaps(
-) -> TestResult {
+#[test]
+fn an_alert_episode_a_rule_reopens_counts_it_and_tells_its_owners_until_it_flaps() -> TestResult {
+    on_a_deep_stack(an_alert_episode_a_rule_reopens)
+}
+
+async fn an_alert_episode_a_rule_reopens() -> TestResult {
     let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
