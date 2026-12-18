@@ -20,6 +20,7 @@ use ou_network_events::syslog::normalizer::{
 use ou_network_events::syslog::vendor::SyslogParseInput;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -498,9 +499,8 @@ pub async fn build_probe_syslog_log_item_v3_rows(
         let mut projects: Vec<Uuid> = source_devices.iter().map(|d| d.project_id).collect();
         projects.extend(probe_project_id);
         for project_id in projects {
-            if !indexes.contains_key(&project_id) {
-                let index = project_device_index(pool, project_id).await.ok();
-                indexes.insert(project_id, index);
+            if let Entry::Vacant(slot) = indexes.entry(project_id) {
+                slot.insert(project_device_index(pool, project_id).await.ok());
             }
         }
         let attribution = attribute_from_source(
