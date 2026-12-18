@@ -620,14 +620,25 @@ pub async fn start_with_auth(
     workflow_executor.register_on(&runtime);
     runbook_executor.register_on(&runtime);
     register_queue_consumers(&runtime, &deps);
+    let ai_clickhouse = crate::features::ai_clickhouse_query_client(
+        env,
+        composition.datastores.clickhouse.database(),
+    );
+    // What a run that works out a fix settles it through: the fix, the feed and channels of its
+    // incident or alert, the runbook it starts.
+    let remediation = ou_ai::auto_remediation::RemediationServices::new(
+        pool.clone(),
+        Arc::clone(&deps.service),
+        Arc::clone(&deps.workspace_messaging),
+    )
+    .with_product_name(deps.branding.product_name().await)
+    .with_clickhouse(ai_clickhouse.clone())
+    .with_server_products(server_products.clone());
     register_live_ai_investigation_consumer(
         &runtime,
         QueuedRunServices {
             pool: pool.clone(),
-            clickhouse: crate::features::ai_clickhouse_query_client(
-                env,
-                composition.datastores.clickhouse.database(),
-            ),
+            clickhouse: ai_clickhouse,
             project_llm: ai_service as Arc<dyn ProjectLlm>,
             run_limits: Arc::new(
                 ou_ai::PgAiRunLimitsReader::new(pool.clone()).with_dashboard_url(Some(format!(
@@ -643,6 +654,7 @@ pub async fn start_with_auth(
             // An investigation that blames the code queues its fix pull request through the
             // model service, where the project lets OneUptime AI open it on its own.
             model_service: Some(composition.database.service()),
+            remediation: Some(remediation),
         },
         Some(server_products),
     );
@@ -1423,7 +1435,11 @@ fn pull_request_sync(
             composition.datastores.postgres.clone(),
             composition.database.service(),
         )
-        .with_github_app(github_app.clone()),
+        .with_github_app(github_app.clone())
+        .with_code_hosts(Some(CodeHosts::guarded(
+            composition.database.service(),
+            block_private,
+        ))),
     );
     if let Some(github_app) = github_app {
         sync = sync.with_github_app(github_app);
