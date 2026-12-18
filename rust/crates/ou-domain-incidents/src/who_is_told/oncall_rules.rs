@@ -244,6 +244,11 @@ fn test(pattern: &str, value: &str) -> bool {
     !value.is_empty() && test_regex(pattern, value).unwrap_or(false)
 }
 
+/// A pattern a rule sets: one empty is no criterion (`if (rule.monitorNamePattern)`).
+fn set(pattern: &Option<String>) -> Option<&str> {
+    pattern.as_deref().filter(|pattern| !pattern.is_empty())
+}
+
 fn any_of(rule: &[String], record: &[String]) -> bool {
     rule.iter().any(|id| record.contains(id))
 }
@@ -251,7 +256,6 @@ fn any_of(rule: &[String], record: &[String]) -> bool {
 /// Whether a rule's columns match the record (`doesIncidentMatchLegacyRule`,
 /// `doesAlertMatchLegacyRule`).
 pub fn matches_columns(columns: &RuleColumns, record: &DraftRecord<'_>) -> bool {
-    let set = |pattern: &Option<String>| pattern.as_deref().filter(|pattern| !pattern.is_empty());
     if !columns.monitors.is_empty() && !columns.monitors.contains(&record.monitor.id) {
         return false;
     }

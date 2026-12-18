@@ -689,9 +689,10 @@ fn monitor_steps(
     })
 }
 
+/// A monitor of `project`, in status `status`.
 async fn add_monitor(
     pool: &PgPool,
-    project: Uuid,
+    (project, status): (Uuid, Uuid),
     name: &str,
     monitor_type: &str,
     is_turned_off: bool,
@@ -700,8 +701,8 @@ async fn add_monitor(
     let id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType", "disableActiveMonitoring",
-               "monitorSteps", "version", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, $4, $5, $6, $7, 1, NOW(), NOW())"#,
+               "monitorSteps", "currentMonitorStatusId", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, NOW(), NOW())"#,
     )
     .bind(id)
     .bind(project)
@@ -710,6 +711,7 @@ async fn add_monitor(
     .bind(monitor_type)
     .bind(is_turned_off)
     .bind(steps)
+    .bind(status)
     .execute(pool)
     .await?;
     Ok(id)
@@ -823,7 +825,7 @@ async fn a_monitor_s_criteria_open_what_pages_the_policies_named_and_those_its_r
         json!({ "id": "alert-1", "title": "Slow", "alertSeverityId": object_id(Uuid::new_v4()) });
     let checkout = add_monitor(
         &pool,
-        project,
+        (project, offline),
         "Checkout",
         "Website",
         false,
@@ -832,7 +834,7 @@ async fn a_monitor_s_criteria_open_what_pages_the_policies_named_and_those_its_r
     .await?;
     add_monitor(
         &pool,
-        project,
+        (project, offline),
         "By hand",
         "Manual",
         false,
@@ -841,7 +843,7 @@ async fn a_monitor_s_criteria_open_what_pages_the_policies_named_and_those_its_r
     .await?;
     add_monitor(
         &pool,
-        project,
+        (project, offline),
         "Off",
         "Website",
         true,
