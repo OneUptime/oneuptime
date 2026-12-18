@@ -406,3 +406,67 @@ async fn a_forwarded_line_is_stored_under_node_keys() -> TestResult {
     assert_eq!(row["severityNumber"], 10);
     Ok(())
 }
+
+/// A line from an address two devices of the probe share is stored once for each of them, as
+/// Node stored it; one from an address no device has is kept, unmatched, for the probe's project.
+#[tokio::test]
+async fn a_line_is_stored_for_each_device_at_its_address_and_kept_when_none_is() -> TestResult {
+    let Some((_guard, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let env = project_with_a_probe(&pool).await?;
+    let first = device(&pool, &env, "10.15.84.1", None, None, None).await?;
+    let second = device(&pool, &env, "10.15.84.1", None, None, None).await?;
+    let line = |address: &str| {
+        json!({
+            "sourceIpAddress": address,
+            "facility": 1,
+            "severity": 6,
+            "hostname": "shared-host",
+            "message": "link up",
+            "raw": "<14>Dec 11 22:00:01 shared-host link up",
+            "receivedAt": Utc::now().to_rfc3339(),
+        })
+    };
+    let rows = build_probe_syslog_log_item_v3_rows(
+        &pool,
+        env.probe_id,
+        Some(env.project_id),
+        &[line("10.15.84.1"), line("10.15.84.99")],
+        Utc::now(),
+        15,
+    )
+    .await;
+    let mut entities: Vec<(String, String)> = rows
+        .iter()
+        .map(|row| {
+            (
+                row["primaryEntityType"].as_str().unwrap_or("").to_string(),
+                row["primaryEntityId"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    entities.sort();
+    let mut expected = vec![
+        ("NetworkDevice".to_string(), first.to_string()),
+        ("NetworkDevice".to_string(), second.to_string()),
+        ("Project".to_string(), env.project_id.to_string()),
+    ];
+    expected.sort();
+    assert_eq!(entities, expected);
+    for row in &rows {
+        let attributes = row["attributes"]
+            .as_object()
+            .ok_or("the row has attributes")?;
+        let unmatched = row["primaryEntityType"] == "Project";
+        assert_eq!(
+            attributes.get("syslog.unmatched").is_some(),
+            unmatched,
+            "{attributes:#?}"
+        );
+        // Found by the address it came from: no syslog.matchedBy, no relay.
+        assert_eq!(attributes.get("syslog.matchedBy"), None);
+        assert_eq!(attributes.get("syslog.relay.id"), None);
+    }
+    Ok(())
+}
