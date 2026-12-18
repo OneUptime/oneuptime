@@ -4829,3 +4829,129 @@ fn a_sensitive_keys_rule_hides_a_number_under_a_secret_key_only_where_its_digits
         })
     );
 }
+
+// ------------------------------------------------------------------------------------------------
+// A Sensitive Attribute Keys rule reads the keys inside a JSON text a value holds or a log body is
+// (Node's `ScrubJsonKeys`, #8993, #6513): every text under a key that looks secret is hidden, the
+// rest of the text kept as it was written (#15187).
+// ------------------------------------------------------------------------------------------------
+
+#[test]
+fn a_sensitive_keys_rule_hides_the_secrets_inside_a_json_text_an_attribute_holds() {
+    let mut sidecars = ScrubSidecars::default();
+    for action in SCRUB_ACTIONS {
+        let rules = compile_scrub_rules(vec![scrub_rule_of(
+            ScrubPatternType::SensitiveKeys,
+            action,
+            ScrubFieldsTarget::Both,
+            &[],
+        )]);
+        let mut log = make_log(
+            "signed in",
+            "INFO",
+            9,
+            &[
+                (
+                    "http.request.body",
+                    r#"{"user":"ada","password":"hunter2","n":1.50}"#,
+                ),
+                (
+                    "otel.attributes",
+                    r#"[{"key":"db.password","value":{"stringValue":"pw"}},{"key":"db.user","value":"u"}]"#,
+                ),
+                ("note", "password=hunter2"),
+            ],
+        );
+        LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sidecars);
+        let hidden = |value: &str| match action {
+            ScrubActionType::Redact => SCRUB_REDACTED_TEXT.to_string(),
+            ScrubActionType::Mask => scrub_mask_value(value, ScrubPatternType::SensitiveKeys),
+            ScrubActionType::Hash => scrub_hash_token("sec", "proj-1", value),
+        };
+        assert_eq!(
+            log_value(&log, "http.request.body"),
+            format!(
+                r#"{{"user":"ada","password":{},"n":1.50}}"#,
+                json!(hidden("hunter2"))
+            ),
+            "{action:?}"
+        );
+        assert_eq!(
+            log_value(&log, "otel.attributes"),
+            format!(
+                r#"[{{"key":"db.password","value":{{"stringValue":{}}}}},{{"key":"db.user","value":"u"}}]"#,
+                json!(hidden("pw"))
+            ),
+            "{action:?}"
+        );
+        // Free text is no JSON text: a pattern rule reads it, this rule does not.
+        assert_eq!(log_value(&log, "note"), "password=hunter2");
+        assert_eq!(log.body.as_deref(), Some("signed in"));
+    }
+}
+
+#[test]
+fn a_sensitive_keys_rule_reads_a_json_body_before_any_rule_changes_it() {
+    // A rule of attributes alone still reads the keys of a structured body (#6513).
+    let rules = compile_scrub_rules(vec![
+        redacting(
+            ScrubPatternType::SensitiveKeys,
+            ScrubFieldsTarget::Attributes,
+            &[],
+        ),
+        redacting(ScrubPatternType::Email, ScrubFieldsTarget::Both, &[]),
+    ]);
+    let mut sidecars = ScrubSidecars::default();
+    let body = serde_json::json!({
+        "msg": "login for ada@acmecorp.io",
+        "credentials": {"api_key": "k-123", "retries": 3},
+        "log": r#"{"token":"t-456","level":"info"}"#,
+    })
+    .to_string();
+    let mut log = make_log(&body, "INFO", 9, &[]);
+    LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sidecars);
+    let scrubbed: serde_json::Value =
+        serde_json::from_str(log.body.as_deref().unwrap_or_default()).unwrap_or_default();
+    assert_eq!(
+        scrubbed,
+        json!({
+            "msg": "login for [REDACTED]",
+            "credentials": {"api_key": SCRUB_REDACTED_TEXT, "retries": 3},
+            "log": r#"{"token":"[REDACTED]","level":"info"}"#,
+        })
+    );
+}
+
+#[test]
+fn a_sensitive_keys_rule_hides_the_secrets_inside_a_spans_json_texts_lists_and_maps() {
+    let rules = compile_scrub_rules(vec![redacting(
+        ScrubPatternType::SensitiveKeys,
+        ScrubFieldsTarget::All,
+        &[],
+    )]);
+    let mut sidecars = ScrubSidecars::default();
+    let mut span = make_span(
+        "POST /login",
+        "SPAN_KIND_SERVER",
+        &[("http.request.body", r#"{"password":"hunter2"}"#)],
+    );
+    span.events = vec![json!({
+        "name": "request",
+        "attributes": {
+            "headers": {"authorization": "Bearer x", "accept": "*/*", "count": 2},
+            "payload": r#"{"client_secret":"s","scope":"read"}"#,
+        },
+    })];
+    TraceScrubRuleService::scrub_span(&mut span, &rules, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(
+        span.attributes.get("http.request.body").map(String::as_str),
+        Some(r#"{"password":"[REDACTED]"}"#)
+    );
+    assert_eq!(
+        span.events[0]["attributes"],
+        json!({
+            "headers": {"authorization": SCRUB_REDACTED_TEXT, "accept": "*/*", "count": 2},
+            "payload": r#"{"client_secret":"[REDACTED]","scope":"read"}"#,
+        })
+    );
+}
