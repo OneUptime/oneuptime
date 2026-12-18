@@ -169,17 +169,39 @@ pub struct CloudPart {
     pub open_stack_cloud_id: Option<Uuid>,
     /// The hypervisor's name, or the instance's hypervisor's.
     pub hypervisor_name: Option<String>,
+    /// [`kind::INSTANCE`] or [`kind::HYPERVISOR`].
+    pub kind: String,
+    /// What OpenStack calls it: an instance's UUID, a hypervisor's region and name.
+    pub external_id: Option<String>,
+    /// Its name.
+    pub name: Option<String>,
 }
 
-/// The columns a [`CloudPart`] is read from.
-type CloudPartRow = (Uuid, Option<Uuid>, Option<String>);
+/// The columns a [`CloudPart`] is read from, in this order.
+const CLOUD_PART_COLUMNS: &str =
+    r#""_id", "openStackCloudId", "hypervisorName", "kind", "externalId", "name""#;
+
+/// A row of [`CLOUD_PART_COLUMNS`].
+type CloudPartRow = (
+    Uuid,
+    Option<Uuid>,
+    Option<String>,
+    String,
+    Option<String>,
+    Option<String>,
+);
 
 impl From<CloudPartRow> for CloudPart {
-    fn from((id, open_stack_cloud_id, hypervisor_name): CloudPartRow) -> Self {
+    fn from(
+        (id, open_stack_cloud_id, hypervisor_name, kind, external_id, name): CloudPartRow,
+    ) -> Self {
         Self {
             id,
             open_stack_cloud_id,
             hypervisor_name,
+            kind,
+            external_id,
+            name,
         }
     }
 }
@@ -241,13 +263,13 @@ async fn instances_by_id(
     if clouds.is_empty() {
         return Ok(Vec::new());
     }
-    let rows: Vec<CloudPartRow> = sqlx::query_as(
-        r#"SELECT "_id", "openStackCloudId", "hypervisorName" FROM "OpenStackResource"
+    let rows: Vec<CloudPartRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"SELECT {CLOUD_PART_COLUMNS} FROM "OpenStackResource"
            WHERE "projectId" = $1 AND "openStackCloudId" = ANY($2) AND "kind" = $3
              AND "externalId" = $4 AND "deletedAt" IS NULL
            ORDER BY "createdAt" DESC
-           LIMIT 2"#,
-    )
+           LIMIT 2"#
+    )))
     .bind(project_id)
     .bind(&clouds)
     .bind(kind::INSTANCE)
@@ -297,13 +319,13 @@ async fn hypervisors_by_host_name(
     if clouds.is_empty() {
         return Ok(Vec::new());
     }
-    let rows: Vec<CloudPartRow> = sqlx::query_as(
-        r#"SELECT "_id", "openStackCloudId", "hypervisorName" FROM "OpenStackResource"
+    let rows: Vec<CloudPartRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"SELECT {CLOUD_PART_COLUMNS} FROM "OpenStackResource"
            WHERE "projectId" = $1 AND "kind" = $2 AND "deletedAt" IS NULL
              AND "openStackCloudId" = ANY($3)
              AND (LOWER("hypervisorName") = ANY($4) OR LOWER("hypervisorName") LIKE $5)
-           LIMIT $6"#,
-    )
+           LIMIT $6"#
+    )))
     .bind(project_id)
     .bind(kind::HYPERVISOR)
     .bind(&clouds)
@@ -489,6 +511,139 @@ pub async fn find_cloud_of_host(
     )
 }
 
+/// `OpenStackPlacement`, as much of it as Topology draws: where a host is in its cloud.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placement {
+    /// The cloud's name: every part's identity starts with it.
+    pub cloud_name: Option<String>,
+    /// Whether the host is an instance, not a hypervisor.
+    pub is_instance: bool,
+    /// The part's own id: an instance's UUID.
+    pub external_id: String,
+    /// The part's name.
+    pub name: Option<String>,
+    /// The hypervisor's name, or the instance's hypervisor's.
+    pub hypervisor_name: Option<String>,
+}
+
+/// `getPlacementOfHost` and `toPlacement`: the part of its cloud a linked host is, looked
+/// for in that cloud alone. `None` for a host that is gone, not linked, or no part found.
+pub async fn placement_of_host(
+    pool: &PgPool,
+    project_id: Uuid,
+    host_id: Uuid,
+) -> Result<Option<Placement>, sqlx::Error> {
+    let host: Option<(Option<String>, Option<String>, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT "hostId", "hostIdentifier", "openStackCloudId" FROM "Host"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(host_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((said, host_identifier, Some(cloud))) = host else {
+        return Ok(None);
+    };
+    let Some(part) = find_part_of_host(
+        pool,
+        project_id,
+        said.as_deref(),
+        host_identifier.as_deref(),
+        Some(cloud),
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    let cloud_name: Option<Option<String>> = sqlx::query_scalar(
+        r#"SELECT "name" FROM "OpenStackCloud" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(part.open_stack_cloud_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(Some(Placement {
+        cloud_name: cloud_name.flatten(),
+        is_instance: part.kind != kind::HYPERVISOR,
+        external_id: part.external_id.unwrap_or_default(),
+        name: part.name,
+        hypervisor_name: part.hypervisor_name,
+    }))
+}
+
+/// `getPlacementEntities`' attributes: the cloud, the hypervisor, the instance and the
+/// service (`service`, with its namespace) Topology draws under them. `None` without a
+/// cloud's name, without which each part would be another part.
+pub fn placement_attributes(
+    placement: &Placement,
+    service: Option<(&str, Option<&str>)>,
+) -> Option<BTreeMap<String, String>> {
+    let cloud_name = placement
+        .cloud_name
+        .as_deref()
+        .filter(|name| !name.is_empty())?;
+    let mut attributes = BTreeMap::new();
+    attributes.insert("openstack.cloud.name".to_string(), cloud_name.to_string());
+    if let Some(hypervisor) = placement
+        .hypervisor_name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+    {
+        attributes.insert(
+            "openstack.hypervisor.name".to_string(),
+            hypervisor.to_string(),
+        );
+    }
+    if placement.is_instance {
+        attributes.insert(
+            "openstack.instance.id".to_string(),
+            placement.external_id.clone(),
+        );
+        if let Some(name) = placement.name.as_deref().filter(|name| !name.is_empty()) {
+            attributes.insert("openstack.instance.name".to_string(), name.to_string());
+        }
+    }
+    if let Some((service_name, namespace)) = service.filter(|(name, _)| !name.is_empty()) {
+        attributes.insert("service.name".to_string(), service_name.to_string());
+        // A namespace is part of a service's identity: leaving it out would draw another.
+        if let Some(namespace) = namespace.filter(|namespace| !namespace.is_empty()) {
+            attributes.insert("service.namespace".to_string(), namespace.to_string());
+        }
+    }
+    Some(attributes)
+}
+
+/// `SERVICE_PLACEMENT_FRESH_DAYS`: a service is on a host for a day after it last said so.
+const SERVICE_PLACEMENT_FRESH_DAYS: i32 = 1;
+
+/// `readServiceEntitiesOnHosts`: the services the entity graph says ran on the host of
+/// `host_key` within the last day, by name and namespace.
+pub async fn services_on_host(
+    pool: &PgPool,
+    project_id: Uuid,
+    host_key: &str,
+) -> Result<Vec<(Option<String>, Option<String>)>, sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT DISTINCT service."identifyingAttributes"->>'service.name',
+                  service."identifyingAttributes"->>'service.namespace'
+           FROM "InventoryItemRelationship" AS rel
+           JOIN "InventoryItem" AS service
+             ON service."projectId" = rel."projectId"
+            AND service."entityKey" = rel."fromEntityKey"
+            AND service."entityType" = 'service'
+            AND service."deletedAt" IS NULL
+           WHERE rel."projectId" = $1
+             AND rel."relationshipType" = 'hosted-on'
+             AND rel."toEntityKey" = $2
+             AND rel."lastSeenAt" >= NOW() - make_interval(days => $3)
+             AND rel."deletedAt" IS NULL
+           LIMIT 500"#,
+    )
+    .bind(project_id)
+    .bind(host_key)
+    .bind(SERVICE_PLACEMENT_FRESH_DAYS)
+    .fetch_all(pool)
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -573,6 +728,60 @@ mod tests {
         assert_eq!(only_match(Vec::<u8>::new()), None);
         assert_eq!(only_match(vec![7]), Some(7));
         assert_eq!(only_match(vec![7, 8]), None);
+    }
+
+    #[test]
+    fn a_placement_draws_its_cloud_hypervisor_instance_and_service() {
+        let instance = Placement {
+            cloud_name: Some("lab".into()),
+            is_instance: true,
+            external_id: "3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b".into(),
+            name: Some("web-1".into()),
+            hypervisor_name: Some("compute1".into()),
+        };
+        let attributes = placement_attributes(&instance, Some(("checkout", Some("shop"))));
+        assert_eq!(
+            attributes,
+            Some(BTreeMap::from([
+                ("openstack.cloud.name".to_string(), "lab".to_string()),
+                (
+                    "openstack.hypervisor.name".to_string(),
+                    "compute1".to_string()
+                ),
+                (
+                    "openstack.instance.id".to_string(),
+                    "3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b".to_string()
+                ),
+                ("openstack.instance.name".to_string(), "web-1".to_string()),
+                ("service.name".to_string(), "checkout".to_string()),
+                ("service.namespace".to_string(), "shop".to_string()),
+            ]))
+        );
+        // A hypervisor is no instance; no service, no service; no cloud's name, nothing.
+        let hypervisor = Placement {
+            is_instance: false,
+            external_id: "RegionOne/compute1".into(),
+            name: Some("compute1".into()),
+            ..instance.clone()
+        };
+        assert_eq!(
+            placement_attributes(&hypervisor, None),
+            Some(BTreeMap::from([
+                ("openstack.cloud.name".to_string(), "lab".to_string()),
+                (
+                    "openstack.hypervisor.name".to_string(),
+                    "compute1".to_string()
+                ),
+            ]))
+        );
+        let nameless = Placement {
+            cloud_name: None,
+            ..instance
+        };
+        assert_eq!(
+            placement_attributes(&nameless, Some(("checkout", None))),
+            None
+        );
     }
 
     #[test]

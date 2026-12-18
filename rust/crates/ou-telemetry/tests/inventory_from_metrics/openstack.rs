@@ -735,3 +735,51 @@ async fn a_host_is_never_linked_to_a_cloud_on_a_guess() -> TestResult {
     );
     Ok(())
 }
+
+/// The edges Topology draws to a cloud's parts: (from, to, how).
+const OPENSTACK_EDGES: &str = r#"SELECT f."entityType" AS "from", t."entityType" AS "to",
+        r."relationshipType" AS "how"
+    FROM "InventoryItemRelationship" AS r
+    JOIN "InventoryItem" AS f ON f."projectId" = r."projectId" AND f."entityKey" = r."fromEntityKey"
+    JOIN "InventoryItem" AS t ON t."projectId" = r."projectId" AND t."entityKey" = r."toEntityKey"
+    WHERE r."projectId" = $1 AND t."entityType" LIKE 'openstack.%' AND r."deletedAt" IS NULL
+    ORDER BY 1, 2, 3"#;
+
+#[tokio::test]
+async fn a_linked_host_s_services_are_drawn_under_its_instance() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    h.cloud_of("lab", &["compute1"], &[INSTANCE_ID]).await?;
+
+    // The guest's own agent: linked, and its instance drawn in its cloud.
+    h.scrape(
+        &[("host.name", "web-1"), ("host.id", INSTANCE_ID)],
+        &HOST_CPU,
+    )
+    .await?;
+    assert_eq!(
+        h.rows(OPENSTACK_EDGES).await?,
+        vec![json!({"from": "openstack.instance", "to": "openstack.cloud", "how": "member-of"})]
+    );
+
+    // A service that runs on it, as its own telemetry says: on the host's next window, the
+    // service is drawn on the instance too.
+    h.scrape(
+        &[("service.name", "checkout"), ("host.name", "web-1")],
+        &HOST_CPU,
+    )
+    .await?;
+    let host = h
+        .row(r#"SELECT "_id"::text AS "id" FROM "Host" WHERE "projectId" = $1"#)
+        .await?;
+    PgTelemetryServiceStore::new(h.pool.clone())
+        .place_host_in_topology(&h.project_id, text(&host, "id"), "web-1")
+        .await?;
+    assert_eq!(
+        h.rows(OPENSTACK_EDGES).await?,
+        vec![
+            json!({"from": "openstack.instance", "to": "openstack.cloud", "how": "member-of"}),
+            json!({"from": "service", "to": "openstack.instance", "how": "hosted-on"}),
+        ]
+    );
+    Ok(())
+}

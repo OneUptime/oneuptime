@@ -19,7 +19,9 @@
 //!    project as `Unknown`.
 
 use crate::auth::{TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType};
+use crate::correlation::{entity_key, EntityType};
 use crate::discovery::{self, cloud_platform, Batch, DiscoveredResource, Heartbeat};
+use crate::entity_registry::{extract_registry_entities, reconcile_entities_in_pg};
 use crate::inventory::openstack::links as openstack_links;
 use crate::inventory::xcp_ng;
 use crate::metric_catalog::{index_metric_name_service_name_map, MetricTypeEntry};
@@ -669,6 +671,20 @@ pub trait TelemetryServiceStore: Send + Sync {
         Ok(false)
     }
 
+    /// The rest of `tryLinkHostToOpenStack`: Topology's Infrastructure view draws each
+    /// service the entity graph says ran on the host `host_id` (called `host_name`) in the
+    /// last day under the instance or hypervisor of its cloud the host is
+    /// (`getPlacementOfHost`, `reconcilePlacementInTopology`). Nothing for a host that is not
+    /// linked to a cloud, or is no part of it found.
+    async fn place_host_in_topology(
+        &self,
+        _project_id: &str,
+        _host_id: &str,
+        _host_name: &str,
+    ) -> Result<(), ServiceResolutionError> {
+        Ok(())
+    }
+
     /// Best-effort: puts labels, by name, on a resource's row.
     async fn attach_resource_labels(
         &self,
@@ -1207,6 +1223,50 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
         .await
         .map_err(store_error)?;
         Ok(true)
+    }
+
+    async fn place_host_in_topology(
+        &self,
+        project_id: &str,
+        host_id: &str,
+        host_name: &str,
+    ) -> Result<(), ServiceResolutionError> {
+        let (Ok(project), Ok(host)) = (
+            uuid::Uuid::parse_str(project_id),
+            uuid::Uuid::parse_str(host_id),
+        ) else {
+            return Ok(());
+        };
+        let Some(placement) = openstack_links::placement_of_host(&self.pool, project, host)
+            .await
+            .map_err(store_error)?
+        else {
+            return Ok(());
+        };
+        let host_key = entity_key(
+            project_id,
+            EntityType::Host,
+            &BTreeMap::from([("host.name".to_string(), host_name.to_string())]),
+        );
+        let mut services = openstack_links::services_on_host(&self.pool, project, &host_key)
+            .await
+            .map_err(store_error)?;
+        // With no service on it, the cloud's parts are still drawn.
+        if services.is_empty() {
+            services.push((None, None));
+        }
+        for (name, namespace) in &services {
+            let service = name.as_deref().map(|name| (name, namespace.as_deref()));
+            let Some(attributes) = openstack_links::placement_attributes(&placement, service)
+            else {
+                continue;
+            };
+            let entities =
+                extract_registry_entities(project_id, &attributes, &[], "", "", &BTreeMap::new());
+            reconcile_entities_in_pg(&self.pool, project_id, &entities, &[], chrono::Utc::now())
+                .await;
+        }
+        Ok(())
     }
 
     async fn attach_resource_labels(
@@ -1892,10 +1952,11 @@ impl TelemetryServiceResolver {
         }
     }
 
-    /// `tryLinkHostToOpenStack`'s link: a host that is a part of an OpenStack cloud, the
-    /// instance its `host.id` names or a hypervisor its name matches, is linked to that cloud.
-    /// On the host's maintenance fence; a link made, or found, is remembered for a day, a miss
-    /// not at all. Best effort: finding a host never waits on the OpenStack inventory.
+    /// `tryLinkHostToOpenStack`: a host that is a part of an OpenStack cloud, the instance its
+    /// `host.id` names or a hypervisor its name matches, is linked to that cloud, and its
+    /// services are drawn under that part in Topology. On the host's maintenance fence; a link
+    /// made, or found, is remembered for a day, a miss not at all. Best effort: finding a host
+    /// never waits on the OpenStack inventory.
     async fn link_host_to_openstack(
         &self,
         project_id: &str,
@@ -1904,24 +1965,35 @@ impl TelemetryServiceResolver {
         host_id_attribute: Option<&str>,
     ) {
         let cache_key = format!("{HOST_OPENSTACK_LINK_CACHE_NAMESPACE}:{project_id}:{host_id}");
-        if self.shared.get(&cache_key).await.ok().flatten().is_some() {
-            return;
+        let is_linked = self.shared.get(&cache_key).await.ok().flatten().is_some();
+        if !is_linked {
+            match self
+                .store
+                .link_host_to_openstack(project_id, host_id, host_name, host_id_attribute)
+                .await
+            {
+                Ok(true) => {
+                    let _ = self
+                        .shared
+                        .set(&cache_key, "1".to_string(), HOST_OPENSTACK_LINK_CACHE_TTL)
+                        .await;
+                }
+                // Nothing matches, or two parts do: the next window looks again.
+                Ok(false) => return,
+                Err(err) => {
+                    tracing::warn!("Host -> OpenStack link failed for host {host_id}: {err}");
+                    return;
+                }
+            }
         }
-        match self
+        // Every window, not once a day: a map leaves out what has not reported inside its
+        // time range, and an instance can move.
+        if let Err(err) = self
             .store
-            .link_host_to_openstack(project_id, host_id, host_name, host_id_attribute)
+            .place_host_in_topology(project_id, host_id, host_name)
             .await
         {
-            Ok(true) => {
-                let _ = self
-                    .shared
-                    .set(&cache_key, "1".to_string(), HOST_OPENSTACK_LINK_CACHE_TTL)
-                    .await;
-            }
-            Ok(false) => {}
-            Err(err) => {
-                tracing::warn!("Host -> OpenStack link failed for host {host_id}: {err}");
-            }
+            tracing::warn!("Host -> OpenStack link failed for host {host_id}: {err}");
         }
     }
 
