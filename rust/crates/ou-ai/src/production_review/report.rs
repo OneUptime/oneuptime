@@ -349,6 +349,154 @@ pub struct ProductionReviewSloBudgetJson {
     pub escalates_check: Option<bool>,
 }
 
+/// What a pull request's comment shows, a repository's choice
+/// (`CodeRepository.productionReviewPullRequestContent`, `ProductionReviewPullRequestContent`).
+/// Unset is [`Self::Review`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ProductionReviewPullRequestContent {
+    /// The review, in the pull request - on a public repository, only a link to it.
+    #[default]
+    Review,
+    /// Only a link to the review in OneUptime, whatever the repository.
+    Link,
+    /// The review in the pull request, even on a public repository.
+    ReviewEvenIfPublic,
+}
+
+impl ProductionReviewPullRequestContent {
+    /// As Node spells it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Review => "Review",
+            Self::Link => "Link",
+            Self::ReviewEvenIfPublic => "ReviewEvenIfPublic",
+        }
+    }
+
+    /// A stored choice, read (`ProductionReviewUtil.readContent`): unset or unknown is the
+    /// default.
+    pub fn read(value: Option<&str>) -> Self {
+        match value {
+            Some("Link") => Self::Link,
+            Some("ReviewEvenIfPublic") => Self::ReviewEvenIfPublic,
+            _ => Self::Review,
+        }
+    }
+}
+
+/// What one review's comment on the pull request shows (`ProductionReviewPosting`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ProductionReviewPosting {
+    /// The review itself.
+    Review,
+    /// A link to the review in OneUptime, and nothing of production.
+    Link,
+    /// Nothing: a review OneUptime started on its own found nothing in production that runs
+    /// through the change, and had posted nothing before.
+    None,
+}
+
+impl ProductionReviewPosting {
+    /// As Node spells it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Review => "Review",
+            Self::Link => "Link",
+            Self::None => "None",
+        }
+    }
+
+    /// The posting `value` names exactly.
+    pub fn read(value: &str) -> Option<Self> {
+        [Self::Review, Self::Link, Self::None]
+            .into_iter()
+            .find(|posting| posting.as_str() == value)
+    }
+}
+
+/// What started a review (`ProductionReviewTrigger`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ProductionReviewTrigger {
+    /// The pull request was opened, reopened, pushed to or marked ready for review, in a
+    /// repository with Production Review on, by someone who can write to it.
+    PullRequestChanged,
+    /// "@oneuptime production review", from someone who can write to it.
+    GitHubCommand,
+    /// Review again, on the pull request's page in Code.
+    OneUptime,
+}
+
+impl ProductionReviewTrigger {
+    /// As Node spells it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PullRequestChanged => "PullRequestChanged",
+            Self::GitHubCommand => "GitHubCommand",
+            Self::OneUptime => "OneUptime",
+        }
+    }
+
+    /// The trigger `value` names exactly.
+    pub fn read(value: &str) -> Option<Self> {
+        [
+            Self::PullRequestChanged,
+            Self::GitHubCommand,
+            Self::OneUptime,
+        ]
+        .into_iter()
+        .find(|trigger| trigger.as_str() == value)
+    }
+}
+
+/// What a pull request's comment shows of its Sensitive data section (`SensitiveDataPosting`):
+/// everything, in a private repository; only what the diff shows, in a public one (or one
+/// whose visibility is not known); nothing, when the repository posts only a link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SensitiveDataPosting {
+    Full,
+    DiffOnly,
+    None,
+}
+
+/// What the pull request shows of a review, by the repository's choice and whether the
+/// repository is public (`ProductionReviewUtil.getPosting`): a repository whose visibility is
+/// not known is taken for public, the safe reading.
+pub fn posting(
+    content: ProductionReviewPullRequestContent,
+    is_public: Option<bool>,
+) -> ProductionReviewPosting {
+    match content {
+        ProductionReviewPullRequestContent::Link => ProductionReviewPosting::Link,
+        ProductionReviewPullRequestContent::ReviewEvenIfPublic => ProductionReviewPosting::Review,
+        ProductionReviewPullRequestContent::Review => {
+            if is_public == Some(false) {
+                ProductionReviewPosting::Review
+            } else {
+                ProductionReviewPosting::Link
+            }
+        }
+    }
+}
+
+/// What the pull request shows of a review's Sensitive data section
+/// (`ProductionReviewUtil.getSensitiveDataPosting`): its points are about the diff, which
+/// everyone who reads the pull request sees, so they are posted even where the rest is only a
+/// link - but on a public repository, or one whose visibility is not known, only what the diff
+/// shows. A repository that posts only a link posts none of them.
+pub fn sensitive_data_posting(
+    content: ProductionReviewPullRequestContent,
+    is_public: Option<bool>,
+) -> SensitiveDataPosting {
+    if content == ProductionReviewPullRequestContent::Link {
+        return SensitiveDataPosting::None;
+    }
+    if is_public == Some(false) {
+        SensitiveDataPosting::Full
+    } else {
+        SensitiveDataPosting::DiffOnly
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -499,6 +647,117 @@ mod tests {
             assert_eq!(
                 serde_json::to_value(section).ok(),
                 Some(serde_json::json!(section.as_str()))
+            );
+        }
+    }
+
+    #[test]
+    fn a_review_posts_a_link_on_a_public_repository_unless_the_repository_chose_otherwise() {
+        use ProductionReviewPullRequestContent as Content;
+        for (content, is_public, expected, sensitive) in [
+            (
+                Content::Review,
+                Some(false),
+                ProductionReviewPosting::Review,
+                SensitiveDataPosting::Full,
+            ),
+            (
+                Content::Review,
+                Some(true),
+                ProductionReviewPosting::Link,
+                SensitiveDataPosting::DiffOnly,
+            ),
+            // A repository whose visibility is not known is taken for public.
+            (
+                Content::Review,
+                None,
+                ProductionReviewPosting::Link,
+                SensitiveDataPosting::DiffOnly,
+            ),
+            (
+                Content::Link,
+                Some(false),
+                ProductionReviewPosting::Link,
+                SensitiveDataPosting::None,
+            ),
+            (
+                Content::Link,
+                None,
+                ProductionReviewPosting::Link,
+                SensitiveDataPosting::None,
+            ),
+            (
+                Content::ReviewEvenIfPublic,
+                Some(true),
+                ProductionReviewPosting::Review,
+                SensitiveDataPosting::DiffOnly,
+            ),
+            (
+                Content::ReviewEvenIfPublic,
+                Some(false),
+                ProductionReviewPosting::Review,
+                SensitiveDataPosting::Full,
+            ),
+        ] {
+            assert_eq!(
+                posting(content, is_public),
+                expected,
+                "{content:?} {is_public:?}"
+            );
+            assert_eq!(
+                sensitive_data_posting(content, is_public),
+                sensitive,
+                "{content:?} {is_public:?}"
+            );
+        }
+        assert_eq!(Content::read(Some("Link")), Content::Link);
+        assert_eq!(
+            Content::read(Some("ReviewEvenIfPublic")),
+            Content::ReviewEvenIfPublic
+        );
+        assert_eq!(Content::read(Some("link")), Content::Review);
+        assert_eq!(Content::read(None), Content::Review);
+    }
+
+    #[test]
+    fn a_posting_and_a_trigger_are_written_as_node_spells_them() {
+        for posting in [
+            ProductionReviewPosting::Review,
+            ProductionReviewPosting::Link,
+            ProductionReviewPosting::None,
+        ] {
+            assert_eq!(
+                serde_json::to_value(posting).ok(),
+                Some(json!(posting.as_str()))
+            );
+            assert_eq!(
+                ProductionReviewPosting::read(posting.as_str()),
+                Some(posting)
+            );
+        }
+        for trigger in [
+            ProductionReviewTrigger::PullRequestChanged,
+            ProductionReviewTrigger::GitHubCommand,
+            ProductionReviewTrigger::OneUptime,
+        ] {
+            assert_eq!(
+                serde_json::to_value(trigger).ok(),
+                Some(json!(trigger.as_str()))
+            );
+            assert_eq!(
+                ProductionReviewTrigger::read(trigger.as_str()),
+                Some(trigger)
+            );
+        }
+        assert_eq!(ProductionReviewTrigger::read("Push"), None);
+        for content in [
+            ProductionReviewPullRequestContent::Review,
+            ProductionReviewPullRequestContent::Link,
+            ProductionReviewPullRequestContent::ReviewEvenIfPublic,
+        ] {
+            assert_eq!(
+                serde_json::to_value(content).ok(),
+                Some(json!(content.as_str()))
             );
         }
     }

@@ -14,6 +14,7 @@ use ou_db_pg::{AccessChangeRelay, PermissionRefreshRelay};
 use sqlx::PgPool;
 
 use crate::js;
+use ou_db_pg::private_user_invitations::PrivateUserInvitationsRelay;
 
 /// The cache a hook keeps what it shares with the other servers in: the app's Valkey
 /// (`ValkeyCacheBackend`), or in a test ou-cache's in-process `LocalCacheBackend`. Its keys,
@@ -58,6 +59,9 @@ pub struct ModelHookDeps {
     /// What switches products off on the server beside what an admin saved (`SERVER_PRODUCTS`,
     /// `DISABLE_TELEMETRY_INGESTION`): a write a hook refuses while its product is off asks it.
     pub server_products: ServerProductsSource,
+    /// What counts and sends the invitation a new private user of a status page, a dashboard
+    /// or a form is emailed: the app fills it once it has its mail service.
+    pub private_user_invitations: PrivateUserInvitationsRelay,
 }
 
 impl fmt::Debug for ModelHookDeps {
@@ -146,6 +150,15 @@ impl ModelHookDeps {
     /// The same, with products switched off as `server_products` and what an admin saved say.
     pub fn with_server_products(mut self, server_products: ServerProductsSource) -> Self {
         self.server_products = server_products;
+        self
+    }
+
+    /// The same, the private users' invitations counted and sent through `invitations`.
+    pub fn with_private_user_invitations(
+        mut self,
+        invitations: PrivateUserInvitationsRelay,
+    ) -> Self {
+        self.private_user_invitations = invitations;
         self
     }
 }
