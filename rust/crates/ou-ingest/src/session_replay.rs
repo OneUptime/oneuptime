@@ -1560,7 +1560,7 @@ impl SessionReplayChunkStorage {
             100.0,
             "",
             "",
-            &[],
+            &Arc::new(Vec::new()),
             frame,
         )
         .await?
@@ -1587,7 +1587,7 @@ impl SessionReplayChunkStorage {
             policy,
             encryption_secret,
             country_code,
-            &[],
+            &Arc::new(Vec::new()),
             frame,
         )
         .await?
@@ -1606,7 +1606,7 @@ impl SessionReplayChunkStorage {
         policy: &SessionReplayGatePolicy,
         encryption_secret: &str,
         country_code: &str,
-        rules: &[CompiledScrubRule],
+        rules: &Arc<Vec<CompiledScrubRule>>,
         frame: &ParsedSessionReplayFrame,
     ) -> Result<Option<StoredChunkRecord>, String> {
         let country_code = if policy.capture_geo { country_code } else { "" };
@@ -1636,13 +1636,13 @@ impl SessionReplayChunkStorage {
         sample_percentage: f64,
         encryption_secret: &str,
         country_code: &str,
-        rules: &[CompiledScrubRule],
+        rules: &Arc<Vec<CompiledScrubRule>>,
         frame: &ParsedSessionReplayFrame,
     ) -> Result<Option<StoredChunkRecord>, String> {
         let env = &frame.envelope;
         let now = Utc::now();
         let scrub = ReplayScrubRules {
-            rules,
+            rules: rules.as_slice(),
             project_id,
             rum_application_id,
             secret: encryption_secret,
@@ -1669,7 +1669,10 @@ impl SessionReplayChunkStorage {
                     let sensitive = guard.form_fields.entry(form_key.clone()).or_default();
                     scrub_rrweb_events(&mut events, masking_mode, sensitive);
                 }
-                if !rules.is_empty() && !self.scrub_with_rules(&mut events, scrub, &form_key).await
+                if !rules.is_empty()
+                    && !self
+                        .scrub_with_rules(&mut events, rules, scrub, &form_key)
+                        .await
                 {
                     tracing::warn!(
                         project_id,
@@ -1904,6 +1907,7 @@ impl SessionReplayChunkStorage {
     async fn scrub_with_rules(
         &self,
         events: &mut Vec<Value>,
+        rules: &Arc<Vec<CompiledScrubRule>>,
         scrub: ReplayScrubRules<'_>,
         form_key: &str,
     ) -> bool {
@@ -1913,7 +1917,7 @@ impl SessionReplayChunkStorage {
             .rule_form_fields
             .remove(form_key)
             .unwrap_or_default();
-        let rules: Vec<CompiledScrubRule> = scrub.rules.to_vec();
+        let rules = Arc::clone(rules);
         let project_id = scrub.project_id.to_string();
         let rum_application_id = scrub.rum_application_id.to_string();
         let secret = scrub.secret.to_string();
@@ -2551,7 +2555,17 @@ pub struct SessionReplayState {
     pub rum_metrics: Arc<RumMetrics>,
     /// Where the projects' log scrub rules are read, which every recording is run through
     /// before it is kept (`SessionReplayScrubService`). None: no rules are read.
-    pub scrub_rules: Option<Arc<dyn ScrubRuleStore>>,
+    pub scrub_rules: Option<ReplayScrubRuleSource>,
+}
+
+/// Where the projects' log scrub rules are read for the recordings.
+#[derive(Clone)]
+pub struct ReplayScrubRuleSource(pub Arc<dyn ScrubRuleStore>);
+
+impl std::fmt::Debug for ReplayScrubRuleSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReplayScrubRuleSource")
+    }
 }
 
 impl SessionReplayState {
@@ -2593,7 +2607,7 @@ impl SessionReplayState {
     /// `scrub_rules` before it is kept.
     pub fn with_scrub_rules(self, scrub_rules: Arc<dyn ScrubRuleStore>) -> Self {
         Self {
-            scrub_rules: Some(scrub_rules),
+            scrub_rules: Some(ReplayScrubRuleSource(scrub_rules)),
             ..self
         }
     }
@@ -2606,12 +2620,12 @@ impl SessionReplayState {
         &self,
         project_id: &str,
         rum_application_id: &str,
-    ) -> Result<Vec<CompiledScrubRule>, ScrubRulesUnreadableError> {
-        let Some(store) = self.scrub_rules.as_deref() else {
-            return Ok(Vec::new());
+    ) -> Result<Arc<Vec<CompiledScrubRule>>, ScrubRulesUnreadableError> {
+        let Some(ReplayScrubRuleSource(store)) = self.scrub_rules.as_ref() else {
+            return Ok(Arc::new(Vec::new()));
         };
-        let rules = LogScrubRuleService::load_compiled(store, project_id).await?;
-        Ok(replay_scrub_rules(&rules, rum_application_id))
+        let rules = LogScrubRuleService::load_compiled(store.as_ref(), project_id).await?;
+        Ok(Arc::new(replay_scrub_rules(rules, rum_application_id)))
     }
 
     /// The same routes, the applications' metrics written through

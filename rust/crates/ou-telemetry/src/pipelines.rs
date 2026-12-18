@@ -2034,11 +2034,11 @@ pub struct ReplayValueScrub {
 /// application, and the application's own - a rule that names another service scrubs that
 /// service's logs alone, and a replay is no service's.
 pub fn replay_scrub_rules(
-    rules: &[CompiledScrubRule],
+    rules: Vec<CompiledScrubRule>,
     rum_application_id: &str,
 ) -> Vec<CompiledScrubRule> {
     rules
-        .iter()
+        .into_iter()
         .filter(|compiled| {
             compiled
                 .rule
@@ -2047,7 +2047,6 @@ pub fn replay_scrub_rules(
                 .map(trim_js)
                 .is_none_or(|service| service.is_empty() || service == rum_application_id)
         })
-        .cloned()
         .collect()
 }
 
