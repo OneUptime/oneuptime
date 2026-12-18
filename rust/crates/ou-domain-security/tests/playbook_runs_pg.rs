@@ -1271,7 +1271,10 @@ impl World {
         row.insert("workspaceType".into(), json!("Slack"));
         row.insert("workspaceProjectId".into(), json!("T0ACME"));
         row.insert("authToken".into(), json!("xoxb-playbook-token"));
-        row.insert("miscData".into(), json!({ "botUserId": "U_BOT", "teamName": "Acme" }));
+        row.insert(
+            "miscData".into(),
+            json!({ "botUserId": "U_BOT", "teamName": "Acme" }),
+        );
         self.service
             .create(
                 find_table("WorkspaceProjectAuthToken").ok_or("WorkspaceProjectAuthToken")?,
@@ -1392,7 +1395,11 @@ async fn the_steps_that_tell_people_email_them_and_post_in_their_channel() -> Te
     mail.sort();
     let to: Vec<&str> = mail.iter().map(|(to, _)| to.as_str()).collect();
     assert_eq!(to, [email_of("ana"), email_of("ben")]);
-    assert!(mail[0].1.contains("Please look at SEC-1 (Medium)."), "{}", mail[0].1);
+    assert!(
+        mail[0].1.contains("Please look at SEC-1 (Medium)."),
+        "{}",
+        mail[0].1
+    );
 
     // The post, in #secops, as the project's bot.
     let posted = calls.of("/api/chat.postMessage");
@@ -1485,7 +1492,11 @@ async fn the_steps_that_hand_the_case_on_send_it_and_start_the_workflow() -> Tes
         json!({ "url": format!("{base}/hooks/gone") }),
     );
     gone["continueOnFailure"] = json!(true);
-    let mut old = step("old", "Run Workflow", json!({ "workflowId": off.to_string() }));
+    let mut old = step(
+        "old",
+        "Run Workflow",
+        json!({ "workflowId": off.to_string() }),
+    );
     old["continueOnFailure"] = json!(true);
     let playbook = w
         .playbook(
@@ -1496,7 +1507,11 @@ async fn the_steps_that_hand_the_case_on_send_it_and_start_the_workflow() -> Tes
                     "Send Webhook",
                     json!({ "url": format!("{base}/hooks/case") }),
                 ),
-                step("flow", "Run Workflow", json!({ "workflowId": workflow.to_string() })),
+                step(
+                    "flow",
+                    "Run Workflow",
+                    json!({ "workflowId": workflow.to_string() })
+                ),
                 gone,
                 old,
             ]),
@@ -1526,7 +1541,9 @@ async fn the_steps_that_hand_the_case_on_send_it_and_start_the_workflow() -> Tes
     assert_eq!(hooks.len(), 1);
     let (headers, payload) = &hooks[0];
     assert_eq!(
-        headers.get("x-oneuptime-event").and_then(|v| v.to_str().ok()),
+        headers
+            .get("x-oneuptime-event")
+            .and_then(|v| v.to_str().ok()),
         Some("security.case.playbook")
     );
     assert_eq!(payload["case"]["id"], json!(w.case.to_string()));

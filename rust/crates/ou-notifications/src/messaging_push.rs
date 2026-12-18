@@ -20,8 +20,7 @@ use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_http_kit::{
     sign_oneuptime_webhook, trusting_only, trusting_process_roots, verify_sha256_signature,
-    PinnedDnsResolver,
-    SsrfPolicy,
+    PinnedDnsResolver, SsrfPolicy,
 };
 use ou_markdown::{
     fit_push_texts, fit_telegram_message, fit_text_to_length, fit_whatsapp_template_variables,

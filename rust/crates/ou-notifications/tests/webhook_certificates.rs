@@ -25,7 +25,9 @@ const QUICK: [Duration; 2] = [Duration::from_millis(1), Duration::from_millis(1)
 
 /// Where `bytes` holds `needle` first.
 fn find(bytes: &[u8], needle: &[u8]) -> Option<usize> {
-    bytes.windows(needle.len()).position(|window| window == needle)
+    bytes
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
 /// An HTTPS receiver on 127.0.0.1 presenting a certificate `ca` signed for `names`, answering

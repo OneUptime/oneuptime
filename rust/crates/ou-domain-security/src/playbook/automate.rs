@@ -12,13 +12,13 @@
 use super::actions::{said, Outcome, StepContext};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_domain_platform::security_case_values::StateRow;
+use ou_http_kit::tls::is_certificate_pem;
 use ou_notifications::blocked_projects::not_sent_reason;
 use ou_notifications::custom_channel::ssrf_policy_from_webhook_env;
 use ou_notifications::messaging_push::{
     is_retryable_webhook_status, send_signed_webhook_checked, CertificateRefusal,
     CheckedWebhookDelivery, WebhookCertificateCheck,
 };
-use ou_http_kit::tls::is_certificate_pem;
 use ou_notifications::webhook_address::{mask_webhook_address, mask_webhook_address_in};
 use ou_workers::user_notifications::resolve_url_ips;
 use serde_json::{json, Value};
@@ -233,8 +233,10 @@ impl StepContext<'_> {
             (Ok(ips), None) => {
                 let env = &self.deps.env;
                 let policy = ssrf_policy_from_webhook_env(
-                    env.get_non_empty("ALLOW_PRIVATE_NETWORK_WEBHOOKS").as_deref(),
-                    env.get_non_empty("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST").as_deref(),
+                    env.get_non_empty("ALLOW_PRIVATE_NETWORK_WEBHOOKS")
+                        .as_deref(),
+                    env.get_non_empty("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST")
+                        .as_deref(),
                 );
                 send_signed_webhook_checked(
                     &policy,
@@ -253,19 +255,21 @@ impl StepContext<'_> {
         let reason = match &sent {
             Err(error) => Some(error.clone()),
             Ok(checked) if checked.delivery.delivered => None,
-            Ok(checked) => Some(match (&checked.certificate_refusal, checked.delivery.status_code) {
-                (Some(refusal), _) => certificate_refusal_message(
-                    refusal.clone(),
-                    host.as_deref().unwrap_or(&url),
-                    has_ca_certificate,
-                ),
-                (None, Some(code)) if is_retryable_webhook_status(code) => format!(
-                    "Webhook endpoint returned status {code} after {} attempts.",
-                    checked.delivery.attempts
-                ),
-                (None, Some(code)) => format!("Webhook endpoint returned status {code}."),
-                (None, None) => checked.delivery.error.clone().unwrap_or_default(),
-            }),
+            Ok(checked) => Some(
+                match (&checked.certificate_refusal, checked.delivery.status_code) {
+                    (Some(refusal), _) => certificate_refusal_message(
+                        refusal.clone(),
+                        host.as_deref().unwrap_or(&url),
+                        has_ca_certificate,
+                    ),
+                    (None, Some(code)) if is_retryable_webhook_status(code) => format!(
+                        "Webhook endpoint returned status {code} after {} attempts.",
+                        checked.delivery.attempts
+                    ),
+                    (None, Some(code)) => format!("Webhook endpoint returned status {code}."),
+                    (None, None) => checked.delivery.error.clone().unwrap_or_default(),
+                },
+            ),
         };
         self.log_webhook(&url, &payload, sent.as_ref().ok(), reason.as_deref())
             .await;
@@ -382,16 +386,19 @@ impl StepContext<'_> {
             .send()
             .await
             .map_err(|error| {
-                format!("The workflow \"{name}\" could not be started: {}", without_key(&error.to_string(), &key))
+                format!(
+                    "The workflow \"{name}\" could not be started: {}",
+                    without_key(&error.to_string(), &key)
+                )
             })?;
         // Node took any answer as started; a trigger that refused the case started nothing.
         if !answer.status().is_success() {
             let status = answer.status().as_u16();
             let body: Value = answer.json().await.unwrap_or(Value::Null);
-            let why = body
-                .get("message")
-                .and_then(Value::as_str)
-                .map_or_else(|| format!("the workflow service answered {status}."), str::to_string);
+            let why = body.get("message").and_then(Value::as_str).map_or_else(
+                || format!("the workflow service answered {status}."),
+                str::to_string,
+            );
             return Ok(Outcome::failed(format!(
                 "The workflow \"{name}\" could not be started: {why}"
             )));
@@ -461,21 +468,27 @@ mod tests {
             ca.pem()
         ))
         .is_some_and(|why| why.contains("holds a private key")));
-        assert!(ca_certificate_refusal(&"x".repeat(CA_CERTIFICATE_MAX_LENGTH + 1))
-            .is_some_and(|why| why.contains("longer than 64 KB")));
+        assert!(
+            ca_certificate_refusal(&"x".repeat(CA_CERTIFICATE_MAX_LENGTH + 1))
+                .is_some_and(|why| why.contains("longer than 64 KB"))
+        );
         Ok(())
     }
 
     #[test]
     fn a_refused_certificate_says_which_setting_lets_it_through() {
-        assert!(
-            certificate_refusal_message(CertificateRefusal::Untrusted, "hooks.example.com", false)
-                .contains("turn on Allow self-signed certificates")
-        );
-        assert!(
-            certificate_refusal_message(CertificateRefusal::Untrusted, "hooks.example.com", true)
-                .starts_with("The server's certificate is not signed by the step's CA certificate")
-        );
+        assert!(certificate_refusal_message(
+            CertificateRefusal::Untrusted,
+            "hooks.example.com",
+            false
+        )
+        .contains("turn on Allow self-signed certificates"));
+        assert!(certificate_refusal_message(
+            CertificateRefusal::Untrusted,
+            "hooks.example.com",
+            true
+        )
+        .starts_with("The server's certificate is not signed by the step's CA certificate"));
         assert!(certificate_refusal_message(
             CertificateRefusal::ForAnotherHost,
             "hooks.example.com",

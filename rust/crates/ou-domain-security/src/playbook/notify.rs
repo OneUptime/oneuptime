@@ -36,7 +36,13 @@ pub const ADDRESS_LEFT_OUT: &str = "[address]";
 pub fn without_addresses(reason: &str) -> String {
     reason
         .split_whitespace()
-        .map(|word| if word.contains('@') { ADDRESS_LEFT_OUT } else { word })
+        .map(|word| {
+            if word.contains('@') {
+                ADDRESS_LEFT_OUT
+            } else {
+                word
+            }
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -87,8 +93,8 @@ impl StepContext<'_> {
         if !template.trim().is_empty() {
             return values.render(template);
         }
-        let assignee = (values.assignee != super::actions::UNASSIGNED)
-            .then_some(values.assignee.as_str());
+        let assignee =
+            (values.assignee != super::actions::UNASSIGNED).then_some(values.assignee.as_str());
         security_case_summary_markdown(&CaseSummary {
             number: &values.number,
             title: &values.title,
@@ -105,7 +111,10 @@ impl StepContext<'_> {
     /// The users of `ids` who are members of the project, an invitation still pending included,
     /// with an address (`findNamed(User)`).
     async fn members_named(&self, ids: &[String]) -> Result<Vec<Person>, String> {
-        let ids: Vec<Uuid> = ids.iter().filter_map(|id| Uuid::try_parse(id).ok()).collect();
+        let ids: Vec<Uuid> = ids
+            .iter()
+            .filter_map(|id| Uuid::try_parse(id).ok())
+            .collect();
         if ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -128,7 +137,10 @@ impl StepContext<'_> {
     /// The people who accepted their invitation to a team of `ids` the project has, each once
     /// (`findNamed(Team)`, `getUsersInTeams` with `acceptedOnly`).
     async fn accepted_members_of_teams(&self, ids: &[String]) -> Result<Vec<Person>, String> {
-        let ids: Vec<Uuid> = ids.iter().filter_map(|id| Uuid::try_parse(id).ok()).collect();
+        let ids: Vec<Uuid> = ids
+            .iter()
+            .filter_map(|id| Uuid::try_parse(id).ok())
+            .collect();
         if ids.is_empty() {
             return Ok(Vec::new());
         }
