@@ -1336,22 +1336,36 @@ pub async fn enqueue_kubectl_job(
     })
 }
 
+/// A resource command as it is queued: the policy's tier, and the argv the agent runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct JudgedResourceCommand {
+    tier: String,
+    /// The policy's program and arguments, the form its own grammar writes (a cloud command's
+    /// canonical words): what the job carries, so the agent reads exactly what was judged.
+    argv: Option<(String, Vec<String>, String)>,
+}
+
 /// The tier a resource command is queued with, judged as the resource's agent will judge it
 /// (Node's chokepoint: `InfrastructureInvestigationToolkit` and `ResourceCommandJobRunner` asked
 /// `ResourceCommandPolicy` before a job was queued, and the agent asks it again): a command its
 /// policy denies, or one that would change something when the request may only read, is never
 /// queued, and the tier is the policy's, never the caller's. A type whose policy the agent alone
-/// carries (`has_tool_policy` false) is left to the agent.
-fn resource_command_tier(
+/// carries (`has_tool_policy` false) is left to the agent. Like Node's job payload
+/// (`RunnerJobService`: `program: policy.program, args: policy.args`), the job carries the argv
+/// as the policy read it.
+fn judge_resource_command(
     resource_type: &str,
     command: &str,
     requested_tier: &str,
     allow_writes: bool,
-) -> Result<String, String> {
+) -> Result<JudgedResourceCommand, String> {
     let Some(resource_type) = ou_resource_policy::AiResourceType::parse(resource_type)
         .filter(|resource_type| ou_resource_policy::has_tool_policy(*resource_type))
     else {
-        return Ok(requested_tier.to_string());
+        return Ok(JudgedResourceCommand {
+            tier: requested_tier.to_string(),
+            argv: None,
+        });
     };
     let policy = ou_resource_policy::evaluate_command(resource_type, command);
     let noun = resource_type.info().sentence_name;
@@ -1368,7 +1382,10 @@ fn resource_command_tier(
             policy.tier.as_str()
         ));
     }
-    Ok(policy.tier.as_str().to_string())
+    Ok(JudgedResourceCommand {
+        tier: policy.tier.as_str().to_string(),
+        argv: Some((policy.program, policy.args, policy.display_command)),
+    })
 }
 
 /// Enqueues a real `"RunnerJob"` in PostgreSQL targeting a connected `"ResourceAiAgent"`,
@@ -1428,7 +1445,11 @@ pub async fn enqueue_resource_command_job(
         switch,
     )
     .await?;
-    let tier = resource_command_tier(&resolved_type, &req.command, &req.tier, req.allow_writes)?;
+    let judged = judge_resource_command(&resolved_type, &req.command, &req.tier, req.allow_writes)?;
+    let tier = judged.tier;
+    let (program, args, command) = judged
+        .argv
+        .unwrap_or_else(|| (program, args, req.command.clone()));
 
     let job_id = Uuid::new_v4();
     let claim_deadline_at = now + ChronoDuration::seconds(AI_RUNNER_JOB_CLAIM_DEADLINE_SECS);
@@ -1442,7 +1463,7 @@ pub async fn enqueue_resource_command_job(
         "resourceIdentifier": resource_identifier.unwrap_or_default(),
         "program": program,
         "args": args,
-        "command": req.command,
+        "command": command,
         "tier": tier,
     });
 
