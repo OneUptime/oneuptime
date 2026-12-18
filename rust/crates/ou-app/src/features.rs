@@ -42,6 +42,7 @@ use ou_ai::external_mcp::check::ExternalMcpSettings;
 use ou_ai::external_mcp::store::PgExternalMcpServerStore;
 use ou_ai::external_mcp::toolkit::ExternalMcpAccess;
 use ou_analytics_api::caller::AuthenticatedCallers;
+use ou_analytics_api::compatible_query_limit::CompatibleQueryRateLimit;
 use ou_analytics_api::read_scope::PgResourceScopeStore;
 use ou_analytics_api::scope::SnappedWindowCache;
 use ou_analytics_api::telemetry_exception_ai::{
@@ -1659,7 +1660,7 @@ const INCIDENTS_ROUTER: &str = "ou_domain_incidents::build_router (incidents, al
 const PLATFORM_ROUTER: &str = "ou_domain_platform::build_api_router (status pages, dashboards, forms, workspaces, security and data; under /api, the feeds left to the frontends) on PgPlatformStore and CacheRateLimitStore, telling callers apart with the shared PgAuthResolver";
 
 /// The analytics API's name in the report.
-const ANALYTICS_ROUTER: &str = "ou_analytics_api::analytics_router (the ClickHouse models' API, telemetry, PromQL and LogQL, and OneUptime AI's checks of an exception; under /api) on ClickHouse, SnappedWindowCache, the project's AiService and ServerProducts, telling callers apart with the shared PgAuthResolver";
+const ANALYTICS_ROUTER: &str = "ou_analytics_api::analytics_router (the ClickHouse models' API, telemetry, PromQL and LogQL with each project's queries a minute counted in Valkey, and OneUptime AI's checks of an exception; under /api) on ClickHouse, SnappedWindowCache, the project's AiService and ServerProducts, telling callers apart with the shared PgAuthResolver";
 
 /// Shared AI stores & LLM service wired into both `ou_ai` and `ou_domain_incidents`.
 struct AiCore {
@@ -2384,12 +2385,24 @@ fn analytics_state(
 ) -> Arc<AnalyticsApiState> {
     let scopes = PgResourceScopeStore::new(context.datastores.postgres.clone());
     let callers = AuthenticatedCallers::new(resolver, Arc::new(scopes));
+    // Each project's Prometheus- and Loki-compatible queries a minute, counted in Valkey,
+    // which every server shares (`COMPATIBLE_QUERY_RATE_LIMIT_PER_MINUTE`).
+    let mut warnings = Vec::new();
+    let query_limit = CompatibleQueryRateLimit::from_env(
+        Arc::new(CacheRateLimitStore::new(context.datastores.app_cache())),
+        context.env,
+        &mut warnings,
+    );
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
     Arc::new(
         AnalyticsApiState::new(context.datastores.clickhouse.clone(), Arc::new(callers))
             .with_cache(SnappedWindowCache::new(context.datastores.cache_backend()))
             .with_pg_pool(context.datastores.postgres.clone())
             .with_encryption_secret(keys::encryption_secret(context.env))
-            .with_previous_encryption_secret(context.env.previous_encryption_secret()),
+            .with_previous_encryption_secret(context.env.previous_encryption_secret())
+            .with_compatible_query_limit(Arc::new(query_limit)),
     )
 }
 
@@ -2403,6 +2416,10 @@ fn analytics(
 ) {
     let feature_set = Some(FeatureSet::BaseApi);
     let state = analytics_state(context, resolver);
+    let wiring = vec![(
+        "limits_compatible_queries",
+        state.compatible_query_limit().is_some(),
+    )];
     let mut warnings = Vec::new();
     let products = ServerProducts::from_env(context.database.service(), context.env, &mut warnings);
     for warning in &warnings {
@@ -2430,6 +2447,7 @@ fn analytics(
         ANALYTICS_ROUTER,
         not_served_yet(Router::new().nest("/api", router)),
     );
+    builder.wired(ANALYTICS_ROUTER, wiring);
 }
 
 /// The cost report routes' name in the report.
