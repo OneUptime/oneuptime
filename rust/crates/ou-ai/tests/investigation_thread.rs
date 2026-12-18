@@ -22,7 +22,8 @@ use ou_ai::store::{
 use ou_ai::*;
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_db_pg::{
-    DbError, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
+    DbError, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
+    UserTenantAccessPermission,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -37,6 +38,8 @@ const SEND: &str = "/api/ai-investigation/conversation/send-message";
 const DECIDE: &str = "/api/ai-investigation/conversation/respond-to-approval";
 const STOP: &str = "/api/ai-investigation/conversation/cancel-run";
 const VIEW: &str = "/api/ai-investigation/conversation";
+/// What a scripted answer begins with to call a tool: "CALL:<tool> <arguments>".
+const CALL: &str = "CALL:";
 
 /// The project's AI service: records every call, calls a tool when the script says so, and
 /// answers the rest in turn; with a gate, each call waits for a permit first.
@@ -74,6 +77,24 @@ impl ProjectLlm for ScriptedProjectLlm {
                     arguments_parse_error: None,
                 }]),
             ),
+            // "CALL:<tool> <arguments>" calls that tool with those arguments.
+            Some(Some(answer)) if answer.starts_with(CALL) => {
+                let (tool, arguments) = answer[CALL.len()..]
+                    .split_once(' ')
+                    .unwrap_or((&answer[CALL.len()..], "{}"));
+                (
+                    "",
+                    Some(vec![LLMToolCall {
+                        id: format!("call-{tool}"),
+                        name: tool.to_string(),
+                        arguments: serde_json::from_str::<Value>(arguments)
+                            .ok()
+                            .and_then(|value| value.as_object().cloned())
+                            .unwrap_or_default(),
+                        arguments_parse_error: None,
+                    }]),
+                )
+            }
             Some(Some(answer)) => (answer, None),
             None => ("Nothing more to add.", None),
         };
@@ -158,6 +179,17 @@ async fn fixture(
     answers: Vec<Option<&'static str>>,
     gate: Option<Arc<tokio::sync::Semaphore>>,
     has_provider: bool,
+) -> Result<Fixture, Failure> {
+    fixture_with(pool, answers, gate, has_provider, false).await
+}
+
+/// The same, its records made through a service with the models' own hooks, as a server's.
+async fn fixture_with(
+    pool: PgPool,
+    answers: Vec<Option<&'static str>>,
+    gate: Option<Arc<tokio::sync::Semaphore>>,
+    has_provider: bool,
+    hooked: bool,
 ) -> Result<Fixture, Failure> {
     let project = seed_project(&pool, "Shop", "Payments run on pg-main.").await?;
     let other_project = seed_project(&pool, "Other", "").await?;
@@ -245,9 +277,19 @@ async fn fixture(
         answers: Mutex::new(answers.into()),
         gate,
     });
+    let mut hooks = PgHookRegistry::new();
+    if hooked {
+        ou_model_hooks::register_model_hooks(
+            &mut hooks,
+            &ou_model_hooks::ModelHookDeps::new().with_postgres(pool.clone()),
+        )?;
+    }
     let service = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
     ));
     let providers = Arc::new(InMemoryAiStore::new());
     if has_provider {
@@ -733,10 +775,6 @@ async fn questions_and_decisions_are_refused_in_nodes_words() -> TestResult {
             decide(message, false),
             "Provide either a `decisions` array or an `approved` boolean.",
         ),
-        (
-            decide(message, true),
-            "Approving or denying an action Ask AI proposed is not served by this OneUptime server yet.",
-        ),
     ] {
         assert_eq!(
             f.refusal(f.sam, DECIDE, data).await?,
@@ -771,6 +809,103 @@ async fn questions_and_decisions_are_refused_in_nodes_words() -> TestResult {
     assert_eq!(
         f.refusal(f.priya, SEND, question).await?.1,
         "No AI model is set up for this project yet. Add one in Project Settings → AI → LLM Providers, then ask again."
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_responder_approves_an_action_and_it_runs_as_them() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture_with(
+        pool.clone(),
+        vec![
+            Some("CALL:set_up_website_monitoring {\"address\":\"status.example.com\"}"),
+            Some("status.example.com is monitored now."),
+        ],
+        None,
+        true,
+        true,
+    )
+    .await?;
+    for (name, operational, offline, priority) in
+        [("Operational", true, false, 1), ("Offline", false, true, 2)]
+    {
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus" (version, "projectId", name, slug, color, "isOperationalState", "isOfflineState", priority)
+               VALUES (1, $1, $2, $3, '#22c55e', $4, $5, $6)"#,
+        )
+        .bind(f.project)
+        .bind(name)
+        .bind(format!("{name}-{}", Uuid::new_v4().simple()))
+        .bind(operational)
+        .bind(offline)
+        .bind(priority)
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "AlertSeverity" (version, "projectId", name, slug, color, "order")
+           VALUES (1, $1, 'High', $2, '#f97316', 1)"#,
+    )
+    .bind(f.project)
+    .bind(format!("high-{}", Uuid::new_v4().simple()))
+    .execute(&pool)
+    .await?;
+
+    // Asked in Auto-run, the thread's default: a setup action still waits for a responder.
+    f.ask(f.priya, "Monitor status.example.com too.").await?;
+    let mut view = Value::Null;
+    for _ in 0..400 {
+        let (status, seen) = f.post(f.priya, VIEW, json!({})).await?;
+        assert_eq!(status, StatusCode::OK, "{seen}");
+        view = seen;
+        if view["messages"][1]["status"] == json!("WaitingForApproval") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(view["isBusy"], json!(true), "{view}");
+    let answer = &view["messages"][1];
+    assert_eq!(answer["status"], json!("WaitingForApproval"), "{view}");
+    assert_eq!(answer["toolActions"][0]["status"], json!("Pending"));
+    assert_eq!(
+        answer["toolActions"][0]["title"],
+        json!("Set up monitoring for status.example.com")
+    );
+    let message = answer["_id"].as_str().unwrap_or_default().to_string();
+
+    // Another responder decides: the monitor is made as them.
+    let (status, decided) = f
+        .post(
+            f.sam,
+            DECIDE,
+            json!({ "assistantMessageId": message, "approved": true, "language": "en" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{decided}");
+    assert_eq!(decided["assistantMessageId"], json!(message));
+    let mut created_by = None;
+    for _ in 0..400 {
+        created_by = sqlx::query_scalar::<_, Option<Uuid>>(
+            r#"SELECT "createdByUserId" FROM "Monitor" WHERE "projectId" = $1 AND "name" = 'status.example.com'"#,
+        )
+        .bind(f.project)
+        .fetch_optional(&pool)
+        .await?
+        .flatten();
+        if created_by.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(created_by, Some(f.sam.id));
+    let view = f.settled(f.sam).await?;
+    let answer = &view["messages"][1];
+    assert_eq!(answer["status"], json!("Completed"), "{view}");
+    assert_eq!(answer["toolActions"][0]["status"], json!("Executed"));
+    assert_eq!(
+        answer["contentInMarkdown"],
+        json!("status.example.com is monitored now.")
     );
     Ok(())
 }

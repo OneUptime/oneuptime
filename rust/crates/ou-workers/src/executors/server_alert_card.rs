@@ -9,9 +9,7 @@
 //!   server's email stops working;
 //! - what each subject last told, and where a message about it goes now
 //!   ([`told`], Node's `ServerAlertsAnswerUtil.getTold`, read as
-//!   `ServerAlertToldReader` read it). A subject this release does not tell
-//!   yet (`ServerAlerts:TellMasterAdmins` in `not_ported.rs`) goes nowhere:
-//!   its row says what was last told of it, and that nothing carries it now;
+//!   `ServerAlertToldReader` read it);
 //! - a destination a master admin adds, read from what the card sends and
 //!   checked before it is kept, refused in the card's words
 //!   ([`destination_from_input`], [`destination_problem`] and
@@ -33,7 +31,6 @@ use crate::executors::server_alert_destinations::{
     reach_of, read_stored_destinations, DestinationKind, DestinationRegion, ServerAlertDestination,
     MAX_SERVER_ALERT_DESTINATIONS,
 };
-use crate::executors::server_alert_subjects::SUBJECTS_TOLD;
 use crate::executors::server_sending_states::{
     read_server_sending_states, ServerSendingChannel, ServerSendingStates,
 };
@@ -144,16 +141,10 @@ fn last_told_of(entry: Option<&Value>) -> Option<(ServerAlertCondition, String)>
     Some((told, told_at.to_string()))
 }
 
-/// Whether this release tells of `subject`: the subjects told here, and
-/// OneUptime Health's findings.
-pub fn is_told_by_this_release(subject: ServerAlertSubject) -> bool {
-    subject == ServerAlertSubject::HealthFindings || SUBJECTS_TOLD.contains(&subject)
-}
-
 /// What each subject last told, and where a message about it goes now
 /// (`ServerAlertsAnswerUtil.getTold`): every subject, in Node's order.
 /// OneUptime Health's findings are told finding by finding: theirs is the
-/// last told of any. A subject this release does not tell goes nowhere.
+/// last told of any.
 pub fn told(
     state: Option<&Value>,
     sending: &ServerSendingStates,
@@ -188,15 +179,11 @@ pub fn told(
             } else {
                 last_told_of(entries.and_then(|entries| entries.get(subject.name())))
             };
-            let channels: Vec<&'static str> = if is_told_by_this_release(*subject) {
-                settings
-                    .channels_for(*subject, sending)
-                    .into_iter()
-                    .map(ServerAlertChannel::name)
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let channels: Vec<&'static str> = settings
+                .channels_for(*subject, sending)
+                .into_iter()
+                .map(ServerAlertChannel::name)
+                .collect();
             json!({
                 "subject": subject.name(),
                 "told": last.as_ref().map(|(told, _)| told.name()),
@@ -596,7 +583,7 @@ mod tests {
     }
 
     #[test]
-    fn every_subject_is_listed_and_one_not_told_here_goes_nowhere() -> Result<(), String> {
+    fn every_subject_is_listed_with_the_channels_that_carry_it() -> Result<(), String> {
         let state = json!({
             "email": { "told": "failing", "toldAt": "2026-12-01T10:00:00.000Z" },
             "backups": { "told": "failing", "toldAt": "2026-11-01T10:00:00.000Z" },
@@ -636,9 +623,12 @@ mod tests {
         // Told nothing yet: nothing kept reads.
         assert_eq!(row("sms")["told"], Value::Null);
         assert_eq!(row("sms")["toldAt"], Value::Null);
-        // Kept from before, but this release does not tell it: nothing carries it now.
+        // Every subject is told here: every channel master admins chose carries it.
         assert_eq!(row("backups")["told"], "failing");
-        assert_eq!(row("backups")["channels"], json!([]));
+        assert_eq!(
+            row("backups")["channels"],
+            json!(["push", "sms", "email", "masterAdmins"])
+        );
         assert_ne!(row("slackApp")["channels"], json!([]));
         assert_ne!(row("probeWorkRefused")["channels"], json!([]));
         // Told here: every channel master admins chose carries it.

@@ -221,6 +221,10 @@ pub async fn server_email(pool: &PgPool) -> TestResult {
 pub struct EveryFeature;
 
 impl EnterpriseFeatures for EveryFeature {
+    fn is_enterprise_edition(&self) -> bool {
+        true
+    }
+
     fn is_feature_active(&self, _feature: &str) -> bool {
         true
     }

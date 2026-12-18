@@ -2269,6 +2269,7 @@ dependencies = [
  "ou-db-ch",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-i18n",
  "ou-jobs",
  "ou-kubectl-policy",
  "ou-log-redaction",
@@ -3309,6 +3310,7 @@ dependencies = [
  "ou-http-kit",
  "ou-model-hooks",
  "ou-monitor",
+ "ou-runbook",
  "ou-runtime",
  "ou-sandbox",
  "ou-schema-ir",
@@ -4074,6 +4076,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "unicode-normalization",
  "url",
  "uuid",
 ]
