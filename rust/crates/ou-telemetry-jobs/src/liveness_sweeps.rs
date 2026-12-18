@@ -13,6 +13,7 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Timelike as _, Utc};
+use ou_model_hooks::resource_feeds::write_discovered_line_in;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::support::failed;
@@ -516,7 +517,8 @@ async fn upsert_discovered_database_workload(
     let slug = format!("{}-{}", slugify(&display), &id.simple().to_string()[..8]);
     let port = default_port_for_db_system(w.db_system);
 
-    let inserted = sqlx::query(
+    // The row's id: the new one when it was added, the one already there when not.
+    let written: Option<Uuid> = sqlx::query_scalar(
         r#"INSERT INTO "DatabaseServer" (
                "_id", "createdAt", "updatedAt", "version", "projectId",
                "name", "slug", "databaseIdentifier", "workloadIdentifier",
@@ -544,7 +546,8 @@ async fn upsert_discovered_database_workload(
                "lastSeenAt" = GREATEST(COALESCE("DatabaseServer"."lastSeenAt", EXCLUDED."lastSeenAt"), EXCLUDED."lastSeenAt"),
                "instanceCount" = EXCLUDED."instanceCount",
                "memberEntityKeys" = EXCLUDED."memberEntityKeys",
-               "updatedAt" = EXCLUDED."updatedAt""#,
+               "updatedAt" = EXCLUDED."updatedAt"
+           RETURNING "_id""#,
     )
     .bind(id)
     .bind(project_id)
@@ -565,11 +568,15 @@ async fn upsert_discovered_database_workload(
     .bind(now)
     .bind(w.instance_count)
     .bind(w.latest_seen_at)
-    .execute(pool)
+    .fetch_optional(pool)
     .await
     .map_err(failed)?;
 
-    Ok(inserted.rows_affected())
+    if written == Some(id) {
+        // Its feed says what found it, as `DatabaseServerService` wrote it for one discovered.
+        write_discovered_line_in(pool, "DatabaseServer", &id.to_string()).await;
+    }
+    Ok(u64::from(written.is_some()))
 }
 
 /// Real `DatabaseServer:DiscoverContainerDatabases` (`#14440` Finding 4):
