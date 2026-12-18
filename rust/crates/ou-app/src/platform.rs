@@ -40,7 +40,7 @@ use crate::rule_runs::RecordRuleRuns;
 /// What keeps the on-call user groups in step for the schedule page's card:
 /// the records' service with every table's hooks, Slack, the server's
 /// Microsoft Teams app, the groups' locks in Valkey, and the product's name.
-fn workspace_user_groups(context: &Context<'_>) -> WorkspaceUserGroupSync {
+pub(crate) fn workspace_user_groups(context: &Context<'_>) -> WorkspaceUserGroupSync {
     let branding: Arc<dyn BrandingSource> = match context.edition.module() {
         Some(module) => Arc::new(EnterpriseBranding(Arc::clone(module))),
         None => Arc::new(OneUptimeBranding),
