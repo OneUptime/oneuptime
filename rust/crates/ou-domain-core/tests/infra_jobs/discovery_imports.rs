@@ -43,7 +43,6 @@ struct Fleet {
     pool: PgPool,
     service: PgService,
     plans: MonitorPlanCheck,
-    person: PgPersonProps,
     props: InteractionProps,
     project: Uuid,
     user: Uuid,
@@ -59,6 +58,12 @@ async fn insert_id(
     project: Uuid,
 ) -> Result<Uuid, sqlx::Error> {
     sqlx::query_scalar(sql).bind(project).fetch_one(conn).await
+}
+
+/// The people who asked for imports, as one run of the job reads them: afresh, so that a
+/// permission taken away before the run is not served from what an earlier read kept.
+fn person_reader(pool: &PgPool) -> PgPersonProps {
+    PgPersonProps::new(pool.clone(), &EnvSource::default(), false)
 }
 
 async fn fleet(db: &TestPgDatabase, pool: &PgPool) -> Result<Fleet, AnyError> {
@@ -149,8 +154,7 @@ async fn fleet(db: &TestPgDatabase, pool: &PgPool) -> Result<Fleet, AnyError> {
     ]))
     .fetch_one(&mut conn)
     .await?;
-    let person = PgPersonProps::new(pool.clone(), &EnvSource::default(), false);
-    let props = person
+    let props = person_reader(pool)
         .props(&user.to_string(), project)
         .await?
         .map_err(|refusal| refusal.message().to_string())?;
@@ -158,7 +162,6 @@ async fn fleet(db: &TestPgDatabase, pool: &PgPool) -> Result<Fleet, AnyError> {
         service: service(pool)?,
         plans: MonitorPlanCheck::off(),
         pool: pool.clone(),
-        person,
         props,
         project,
         user,
@@ -180,12 +183,13 @@ impl Fleet {
         }
     }
 
-    fn runner(&self) -> ImportRunner<'_> {
+    /// A runner reading the person through `person`.
+    fn runner<'a>(&'a self, person: &'a PgPersonProps) -> ImportRunner<'a> {
         ImportRunner {
             service: &self.service,
             pool: &self.pool,
             plans: &self.plans,
-            person: &self.person,
+            person,
             timing: RunnerTiming {
                 flush_every: Duration::ZERO,
                 read_person_every: Duration::ZERO,
@@ -207,9 +211,11 @@ impl Fleet {
         Ok(body.as_object().cloned().ok_or("a body is an object")?)
     }
 
+    /// One run of the project's import job, which reads the people who asked afresh.
     async fn run(&self) -> Result<u64, AnyError> {
+        let person = person_reader(&self.pool);
         Ok(self
-            .runner()
+            .runner(&person)
             .run_project(self.project, &JobDeadline::none())
             .await?)
     }
@@ -393,8 +399,9 @@ async fn an_import_goes_on_where_it_stopped_hands_over_and_is_stopped_at_its_nex
     // Out of time after the first host: what came of it is kept, and the next job goes on.
     let looks = std::sync::atomic::AtomicU32::new(0);
     let after_one = || looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0;
+    let person = person_reader(&pool);
     assert_eq!(
-        fleet.runner().run_import(id, &after_one).await?,
+        fleet.runner(&person).run_import(id, &after_one).await?,
         Finish::Handover
     );
     let view = fleet.view(id).await?;
