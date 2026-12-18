@@ -252,7 +252,7 @@ Jobbens feil står i loggene til tjenesten som kjører den.
 
 ### OneUptimeQueueBacklogGrowing
 
-Mer enn 1 000 jobber venter i en kø, og flere enn for 30 minutter siden: Workerne tar dem saktere enn de kommer. Varselet utløses etter 15 minutter. This release does not record `queue.size` yet.
+Mer enn 1 000 jobber venter i en kø, og flere enn for 30 minutter siden: Workerne tar dem saktere enn de kommer. Varselet utløses etter 15 minutter.
 
 ```text title="PromQL"
 max by (namespace, messaging_destination_name) (
@@ -352,7 +352,7 @@ Hver forespørsel en OneUptime-server svarer på, og hver forespørsel den sende
 
 ### Bakgrunnsjobber og køer
 
-Jobbene OneUptime legger i kø i Valkey og kjører i bakgrunnen: telemetriinntak, varslinger, vakttilkallinger, resultatene fra monitorene og resten. `messaging.destination.name` er køen, og `messaging.operation.name` jobben. This release records the jobs the workers run, and not yet the jobs queued and the queues' sizes: `queue.enqueue.count` and `queue.size`.
+Jobbene OneUptime legger i kø i PostgreSQL og kjører i bakgrunnen: telemetriinntak, varslinger, vakttilkallinger, resultatene fra monitorene og resten. `messaging.destination.name` er køen, og `messaging.operation.name` jobben. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
 
 | Måling | Type | Enhet | Attributter | Hva den måler |
 | --- | --- | --- | --- | --- |
@@ -362,7 +362,7 @@ Jobbene OneUptime legger i kø i Valkey og kjører i bakgrunnen: telemetriinntak
 | `worker.job.wait.duration` | Histogram | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Hvor lenge hver jobb ventet i køen før en worker startet den |
 | `worker.job.retry.count` | Teller | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Jobber som ble startet på nytt etter et mislykket forsøk |
 | `worker.job.stalled.count` | Teller | `1` | `messaging.system`, `messaging.destination.name` | Jobber der workeren sluttet å fornye låsen deres før de var ferdige |
-| `worker.error.count` | Teller | `1` | `messaging.system`, `messaging.destination.name` | Feil i selve workeren til en kø, for eksempel en mistet tilkobling til Valkey |
+| `worker.error.count` | Teller | `1` | `messaging.system`, `messaging.destination.name` | Feil i selve workeren til en kø, for eksempel en mistet tilkobling til PostgreSQL |
 | `queue.enqueue.count` | Teller | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Jobber lagt i en kø, etter `outcome`: `enqueued`, `deduplicated`, eller `error` for en som ikke kunne legges til, for eksempel en som ble avvist mens kø-Valkey er borte |
 | `queue.size` | Måler | `1` | `messaging.system`, `messaging.destination.name`, `state` | Jobber i hver kø nå, etter `state`: `waiting`, `active`, `delayed`, `failed` og resten |
 

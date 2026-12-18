@@ -252,7 +252,7 @@ sum by (namespace, job, cron_job) (
 
 ### OneUptimeQueueBacklogGrowing
 
-某个队列中有超过 1,000 个任务在等待，而且比 30 分钟前更多：worker 处理它们的速度慢于它们到来的速度。它在持续 15 分钟后触发。 This release does not record `queue.size` yet.
+某个队列中有超过 1,000 个任务在等待，而且比 30 分钟前更多：worker 处理它们的速度慢于它们到来的速度。它在持续 15 分钟后触发。
 
 ```text title="PromQL"
 max by (namespace, messaging_destination_name) (
@@ -352,7 +352,7 @@ OneUptime 服务器应答的每个请求，以及它向其他服务器发出的�
 
 ### 后台任务和队列
 
-OneUptime 在 Valkey 中排队并在后台运行的任务：遥测摄取、通知、值班呼叫、监视器的结果等。`messaging.destination.name` 是队列，`messaging.operation.name` 是任务。 This release records the jobs the workers run, and not yet the jobs queued and the queues' sizes: `queue.enqueue.count` and `queue.size`.
+OneUptime 在 PostgreSQL 中排队并在后台运行的任务：遥测摄取、通知、值班呼叫、监视器的结果等。`messaging.destination.name` 是队列，`messaging.operation.name` 是任务。 This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
 
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
@@ -362,7 +362,7 @@ OneUptime 在 Valkey 中排队并在后台运行的任务：遥测摄取、通�
 | `worker.job.wait.duration` | 直方图 | `ms` | `messaging.system`、`messaging.destination.name`、`messaging.operation.name` | 每个任务在 worker 开始处理之前在队列中等待的时间 |
 | `worker.job.retry.count` | 计数器 | `1` | `messaging.system`、`messaging.destination.name`、`messaging.operation.name` | 一次尝试失败后重新开始的任务 |
 | `worker.job.stalled.count` | 计数器 | `1` | `messaging.system`、`messaging.destination.name` | 在完成之前其 worker 停止续期锁的任务 |
-| `worker.error.count` | 计数器 | `1` | `messaging.system`、`messaging.destination.name` | 队列的 worker 自身的错误，例如与 Valkey 的连接断开 |
+| `worker.error.count` | 计数器 | `1` | `messaging.system`、`messaging.destination.name` | 队列的 worker 自身的错误，例如与 PostgreSQL 的连接断开 |
 | `queue.enqueue.count` | 计数器 | `1` | `messaging.system`、`messaging.destination.name`、`outcome` | 添加到队列的任务，按 `outcome` 区分：`enqueued`、`deduplicated`，或者对于无法添加的任务为 `error`，例如在队列所用的 Valkey 不可用时被拒绝的任务 |
 | `queue.size` | 仪表 | `1` | `messaging.system`、`messaging.destination.name`、`state` | 当前每个队列中的任务，按 `state` 区分：`waiting`、`active`、`delayed`、`failed` 等 |
 

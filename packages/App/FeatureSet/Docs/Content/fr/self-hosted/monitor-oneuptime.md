@@ -252,7 +252,7 @@ Les erreurs de la tâche se trouvent dans le journal du service qui l'exécute.
 
 ### OneUptimeQueueBacklogGrowing
 
-Plus de 1 000 tâches attendent dans une file, et davantage qu'il y a 30 minutes : les workers les prennent moins vite qu'elles n'arrivent. Elle se déclenche au bout de 15 minutes. This release does not record `queue.size` yet.
+Plus de 1 000 tâches attendent dans une file, et davantage qu'il y a 30 minutes : les workers les prennent moins vite qu'elles n'arrivent. Elle se déclenche au bout de 15 minutes.
 
 ```text title="PromQL"
 max by (namespace, messaging_destination_name) (
@@ -352,7 +352,7 @@ Chaque requête à laquelle répond un serveur OneUptime, et chaque requête qu'
 
 ### Tâches en arrière-plan et files d'attente
 
-Les tâches que OneUptime met en file d'attente dans Valkey et exécute en arrière-plan : ingestion de télémétrie, notifications, alertes d'astreinte, résultats des moniteurs et le reste. `messaging.destination.name` est la file, et `messaging.operation.name` la tâche. This release records the jobs the workers run, and not yet the jobs queued and the queues' sizes: `queue.enqueue.count` and `queue.size`.
+Les tâches que OneUptime met en file d'attente dans PostgreSQL et exécute en arrière-plan : ingestion de télémétrie, notifications, alertes d'astreinte, résultats des moniteurs et le reste. `messaging.destination.name` est la file, et `messaging.operation.name` la tâche. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
 
 | Métrique | Type | Unité | Attributs | Ce qu'elle mesure |
 | --- | --- | --- | --- | --- |
@@ -362,7 +362,7 @@ Les tâches que OneUptime met en file d'attente dans Valkey et exécute en arri�
 | `worker.job.wait.duration` | Histogramme | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Le temps que chaque tâche a attendu dans sa file avant qu'un worker la démarre |
 | `worker.job.retry.count` | Compteur | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Tâches relancées après une tentative en échec |
 | `worker.job.stalled.count` | Compteur | `1` | `messaging.system`, `messaging.destination.name` | Tâches dont le worker a cessé de renouveler le verrou avant qu'elles se terminent |
-| `worker.error.count` | Compteur | `1` | `messaging.system`, `messaging.destination.name` | Erreurs du worker d'une file lui-même, comme une connexion perdue à Valkey |
+| `worker.error.count` | Compteur | `1` | `messaging.system`, `messaging.destination.name` | Erreurs du worker d'une file lui-même, comme une connexion perdue à PostgreSQL |
 | `queue.enqueue.count` | Compteur | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Tâches ajoutées à une file, par `outcome` : `enqueued`, `deduplicated`, ou `error` pour une tâche qui n'a pas pu être ajoutée, comme une tâche refusée pendant que le Valkey des files d'attente est indisponible |
 | `queue.size` | Jauge | `1` | `messaging.system`, `messaging.destination.name`, `state` | Tâches dans chaque file en ce moment, par `state` : `waiting`, `active`, `delayed`, `failed` et les autres |
 

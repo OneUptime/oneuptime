@@ -252,7 +252,7 @@ sum by (namespace, job, cron_job) (
 
 ### OneUptimeQueueBacklogGrowing
 
-キューで 1,000 件を超えるジョブが、30 分以上前から待っています。ワーカーがジョブを処理する速さが、ジョブが来る速さに追いついていません。15 分後に発火します。 This release does not record `queue.size` yet.
+キューで 1,000 件を超えるジョブが、30 分以上前から待っています。ワーカーがジョブを処理する速さが、ジョブが来る速さに追いついていません。15 分後に発火します。
 
 ```text title="PromQL"
 max by (namespace, messaging_destination_name) (
@@ -352,7 +352,7 @@ OneUptime のサーバーが応答するすべてのリクエストと、ほか�
 
 ### バックグラウンドジョブとキュー
 
-OneUptime が Valkey のキューに入れ、バックグラウンドで実行するジョブ。テレメトリの取り込み、通知、オンコールの呼び出し、モニターの結果などです。`messaging.destination.name` はキュー、`messaging.operation.name` はジョブです。 This release records the jobs the workers run, and not yet the jobs queued and the queues' sizes: `queue.enqueue.count` and `queue.size`.
+OneUptime が PostgreSQL のキューに入れ、バックグラウンドで実行するジョブ。テレメトリの取り込み、通知、オンコールの呼び出し、モニターの結果などです。`messaging.destination.name` はキュー、`messaging.operation.name` はジョブです。 This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
@@ -362,7 +362,7 @@ OneUptime が Valkey のキューに入れ、バックグラウンドで実行�
 | `worker.job.wait.duration` | ヒストグラム | `ms` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | 各ジョブがワーカーに開始されるまでキューで待った時間 |
 | `worker.job.retry.count` | カウンター | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | 失敗した試行の後に再び開始されたジョブ |
 | `worker.job.stalled.count` | カウンター | `1` | `messaging.system`, `messaging.destination.name` | 終わる前にワーカーがロックの更新をやめたジョブ |
-| `worker.error.count` | カウンター | `1` | `messaging.system`, `messaging.destination.name` | Valkey への接続が切れたなど、キューのワーカー自体のエラー |
+| `worker.error.count` | カウンター | `1` | `messaging.system`, `messaging.destination.name` | PostgreSQL への接続が切れたなど、キューのワーカー自体のエラー |
 | `queue.enqueue.count` | カウンター | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | キューに追加されたジョブ。`outcome` は `enqueued`、`deduplicated`、または追加できなかったジョブ (キュー用 Valkey がない間に拒否されたものなど) の `error` |
 | `queue.size` | ゲージ | `1` | `messaging.system`, `messaging.destination.name`, `state` | 現在各キューにあるジョブ。`state` は `waiting`、`active`、`delayed`、`failed` など |
 
