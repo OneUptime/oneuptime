@@ -101,7 +101,7 @@ use crate::toolbox::{
 use crate::AiError;
 use async_trait::async_trait;
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{FromRequestParts, Path, State};
 use axum::http::{HeaderMap, HeaderName};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
@@ -119,6 +119,7 @@ use ou_db_pg::trial_features::{
 };
 use ou_db_pg::{InteractionProps, UserType};
 use ou_http_kit::PinnedDnsResolver;
+use ou_security::{ClientIpResolver, ComponentKeyKind, WrongComponentKeyLimit, WrongKeyRefusal};
 use ou_telemetry::exception::sha256_hex;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -637,6 +638,12 @@ pub struct AiState {
     /// What a trial without a card is held back from (`ou_db_pg::trial_features`): testing a
     /// provider the project added. Nothing where no server composed it.
     trial_gate: Arc<dyn TrialFeatureGate>,
+    /// The different wrong keys each client sent for an AI agent or a Runner on the code-fix
+    /// routes (`WrongComponentKeyLimit`): in the counter every server shares, in production,
+    /// with the Runner routes' count.
+    wrong_keys: Arc<WrongComponentKeyLimit>,
+    /// Who a wrong agent key is counted for (`TRUSTED_PROXY_HOPS`).
+    agent_client_ip: ClientIpResolver,
 }
 
 impl std::fmt::Debug for AiState {
@@ -773,7 +780,23 @@ impl AiState {
             external_mcp_settings: ExternalMcpSettings::default(),
             suggested_fixes: None,
             trial_gate: Arc::new(NothingHeldBack),
+            wrong_keys: Arc::new(WrongComponentKeyLimit::in_memory()),
+            agent_client_ip: ClientIpResolver::default(),
         }
+    }
+
+    /// Counts the different wrong keys each client sends for an AI agent or a Runner on the
+    /// code-fix routes in `limit` (the counter every server shares, in production), for the
+    /// address `client_ip` attributes the request to.
+    #[must_use]
+    pub fn with_wrong_component_keys(
+        mut self,
+        limit: Arc<WrongComponentKeyLimit>,
+        client_ip: ClientIpResolver,
+    ) -> Self {
+        self.wrong_keys = limit;
+        self.agent_client_ip = client_ip;
+        self
     }
 
     /// Holds a trial without a card back from testing a provider the project added, as
@@ -1715,12 +1738,54 @@ fn extract_agent_field(
     None
 }
 
+/// The address a code-fix request is attributed to (`WrongKeyLimit.getClientIp`): the one the
+/// proxies `TRUSTED_PROXY_HOPS` counts wrote, else the connection's, else "unknown", which every
+/// caller that cannot be placed shares.
+pub(crate) struct AgentClient(String);
+
+impl FromRequestParts<Arc<AiState>> for AgentClient {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &Arc<AiState>,
+    ) -> Result<Self, Self::Rejection> {
+        let peer = parts
+            .extensions
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|info| info.0.ip());
+        Ok(Self(
+            state
+                .agent_client_ip
+                .resolve(&parts.headers, peer)
+                .unwrap_or_else(|| "unknown".to_string()),
+        ))
+    }
+}
+
+/// A client refused for the different wrong keys it sent for one AI agent or Runner: 429,
+/// when it may try again in `Retry-After`, and what to do (`WrongComponentKeyLimit.answerRefusal`).
+fn wrong_agent_keys_refusal(refusal: &WrongKeyRefusal) -> AiError {
+    AiError::TooManyRequestsRetryAfter {
+        message: ComponentKeyKind::Agent.refusal_message().to_string(),
+        retry_after_seconds: refusal.retry_after_seconds,
+    }
+}
+
 /// Authenticates `/api/ai-agent*` callers with constant-time key verification
 /// against `"AIAgent"` (project-scoped legacy agents) and `"Runner"` (project
 /// or global Runners), rejecting shipped default keys and retired global
 /// `"AIAgent"` rows (`CodeFixAgentAuth.ts`, `#14097`).
+///
+/// A client may present only so many different wrong keys for one agent or Runner
+/// (`WrongComponentKeyLimit`, counted with the Runner routes' count): after that, its requests
+/// for it are refused until its window ends, whichever key they carry, before either registry
+/// is read. A wrong key is counted only for an AI agent, or a Runner that may take code-fix
+/// work: one that may not proves nothing here, whatever key it sends, so these routes answer
+/// every key of it alike.
 async fn authenticate_ai_agent(
     state: &AiState,
+    client: &AgentClient,
     headers: &HeaderMap,
     body: Option<&Map<String, Value>>,
 ) -> Result<Option<AiAgentRecord>, AiError> {
@@ -1750,24 +1815,47 @@ async fn authenticate_ai_agent(
                 .to_string(),
         ));
     }
-    if let Some(agent) = state.pipeline_store.get_ai_agent(&agent_id).await? {
-        if verify_ai_agent_key(&agent_key, &agent.key) {
-            if agent.project_id.is_none() {
-                return Err(AiError::Unauthorized(
-                    "Global AI agents are retired; configure a global Runner instead.".to_string(),
-                ));
-            }
-            return Ok(Some(agent));
-        }
-    }
-    if let Some(runner) = state
-        .pipeline_store
-        .get_runner_for_code_fix(&agent_id)
-        .await?
+    let check = state
+        .wrong_keys
+        .check_before_lookup(ComponentKeyKind::Agent, &client.0, &agent_id)
+        .await
+        .map_err(|refusal| wrong_agent_keys_refusal(&refusal))?;
+    let agent = state.pipeline_store.get_ai_agent(&agent_id).await?;
+    let agent_exists = agent.is_some();
+    let right_agent = agent.filter(|agent| verify_ai_agent_key(&agent_key, &agent.key));
+    let runner = if right_agent.is_some() {
+        None
+    } else {
+        state
+            .pipeline_store
+            .get_runner_for_code_fix(&agent_id)
+            .await?
+    };
+    let exists = agent_exists || runner.is_some();
+    let right_runner = runner.filter(|runner| verify_ai_agent_key(&agent_key, &runner.key));
+    let is_key_right = right_agent.is_some() || right_runner.is_some();
+    if let Some(refusal) = state
+        .wrong_keys
+        .check_component_key(
+            &check,
+            Some(&agent_key),
+            is_key_right,
+            || async move { exists },
+        )
+        .await
     {
-        if verify_ai_agent_key(&agent_key, &runner.key) {
-            return Ok(Some(runner));
+        return Err(wrong_agent_keys_refusal(&refusal));
+    }
+    if let Some(agent) = right_agent {
+        if agent.project_id.is_none() {
+            return Err(AiError::Unauthorized(
+                "Global AI agents are retired; configure a global Runner instead.".to_string(),
+            ));
         }
+        return Ok(Some(agent));
+    }
+    if let Some(runner) = right_runner {
+        return Ok(Some(runner));
     }
     Err(AiError::Unauthorized(
         "Invalid aiAgentId or aiAgentKey.".to_string(),
@@ -3889,9 +3977,10 @@ async fn load_authorized_run(
 async fn code_fix_alive(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
+    client: AgentClient,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
     let now = Utc::now();
     let agent_id = match agent.as_ref() {
         Some(identity) => {
@@ -4002,9 +4091,10 @@ fn code_fix_claimer(
 async fn code_fix_get_pending_count(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
+    client: AgentClient,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
     let scoped_project = authorize_agent_project(agent.as_ref(), opt_str(&body, "projectId"))?;
     // The runs this worker may take, by the same rule as the claim: a project's Runner
     // autoscales on its own queue, never on another tenant's or another Runner's.
@@ -4031,9 +4121,10 @@ async fn code_fix_get_pending_count(
 async fn code_fix_get_pending(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
+    client: AgentClient,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
     let scoped_project = authorize_agent_project(agent.as_ref(), opt_str(&body, "projectId"))?;
     // Within the worker's project, each repository's Runner setting decides who takes its
     // runs; a Runner that names no recipes is handed only those every Runner has.
@@ -4082,10 +4173,11 @@ async fn code_fix_get_pending(
 async fn code_fix_update_status(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
+    client: AgentClient,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     const VALID_STATUSES: [&str; 4] = ["InProgress", "Completed", "NoFixFound", "Error"];
-    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
     let task_id = opt_str(&body, "taskId")
         .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
     let status = opt_str(&body, "status")
@@ -4241,9 +4333,10 @@ async fn code_fix_update_status(
 async fn code_fix_create_log(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
+    client: AgentClient,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
     let task_id = opt_str(&body, "taskId")
         .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
     let severity = opt_str(&body, "severity")
@@ -4319,9 +4412,10 @@ async fn code_fix_create_log(
 async fn code_fix_get_exception_details(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
+    client: AgentClient,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
     let run = if let Some(tid) = opt_str(&body, "taskId") {
         Some(load_authorized_run(&state, agent.as_ref(), tid, CodeFixRunAccess::Work).await?)
     } else {
@@ -4422,9 +4516,10 @@ async fn code_fix_get_exception_details(
 async fn code_fix_get_code_repositories(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
+    client: AgentClient,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
     let run = if let Some(tid) = opt_str(&body, "taskId") {
         Some(load_authorized_run(&state, agent.as_ref(), tid, CodeFixRunAccess::Work).await?)
     } else {
@@ -4458,9 +4553,10 @@ async fn code_fix_get_code_repositories(
 async fn code_fix_get_instrumentation_task_details(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
+    client: AgentClient,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
     let task_id = opt_str(&body, "taskId")
         .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
     let run = load_authorized_run(&state, agent.as_ref(), task_id, CodeFixRunAccess::Work).await?;
@@ -4707,9 +4803,10 @@ async fn service_task_details(
 async fn code_fix_get_github_task_details(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
+    client: AgentClient,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
     let task_id = opt_str(&body, "taskId")
         .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
     let run = load_authorized_run(&state, agent.as_ref(), task_id, CodeFixRunAccess::Work).await?;
@@ -4978,9 +5075,10 @@ fn ci_repair_json(repair: &CiRepairTaskContext) -> Value {
 async fn code_fix_get_code_task_details(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
+    client: AgentClient,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
     let task_id = opt_str(&body, "taskId")
         .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
     let run = load_authorized_run(&state, agent.as_ref(), task_id, CodeFixRunAccess::Work).await?;
@@ -5068,9 +5166,10 @@ async fn code_fix_get_code_task_details(
 async fn code_fix_get_repository_token(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
+    client: AgentClient,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
     let task_id = opt_str(&body, "taskId")
         .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
     let code_repository_id = opt_str(&body, "codeRepositoryId")
@@ -5327,9 +5426,10 @@ async fn is_cap_exempt(
 async fn code_fix_open_pr(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
+    client: AgentClient,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
     let task_id = opt_str(&body, "taskId")
         .map(str::trim)
         .filter(|id| !id.is_empty())
@@ -5502,9 +5602,10 @@ async fn code_fix_open_pr(
 async fn code_fix_record_pr(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
+    client: AgentClient,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
     let task_id = opt_str(&body, "taskId")
         .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
     let fields = ReportedPullRequest::read(&body)?;
@@ -5547,9 +5648,10 @@ async fn code_fix_record_pr(
 async fn code_fix_post_github_review(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
+    client: AgentClient,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
     let task_id = opt_str(&body, "taskId")
         .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
     let run = load_authorized_run(&state, agent.as_ref(), task_id, CodeFixRunAccess::Work).await?;
@@ -5747,9 +5849,10 @@ fn parse_runner_llm_tools(
 async fn code_fix_llm_completion(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
+    client: AgentClient,
     Json(body): Json<Map<String, Value>>,
 ) -> Response {
-    match code_fix_llm_answer(state, headers, body).await {
+    match code_fix_llm_answer(state, headers, client, body).await {
         Ok(answer) => answer.into_response(),
         Err(refusal) => model_call_refusal(&refusal),
     }
@@ -5773,15 +5876,27 @@ fn model_call_refusal(refusal: &AiError) -> Response {
     );
     let status = axum::http::StatusCode::from_u16(envelope.status)
         .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
-    (status, Json(Value::Object(envelope.body))).into_response()
+    let mut response = (status, Json(Value::Object(envelope.body))).into_response();
+    if let AiError::TooManyRequestsRetryAfter {
+        retry_after_seconds,
+        ..
+    } = refusal
+    {
+        response.headers_mut().insert(
+            axum::http::header::RETRY_AFTER,
+            axum::http::HeaderValue::from((*retry_after_seconds).max(1)),
+        );
+    }
+    response
 }
 
 async fn code_fix_llm_answer(
     state: Arc<AiState>,
     headers: HeaderMap,
+    client: AgentClient,
     body: Map<String, Value>,
 ) -> Result<Json<Value>, AiError> {
-    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
     let run = if let Some(tid) = opt_str(&body, "taskId") {
         Some(load_authorized_run(&state, agent.as_ref(), tid, CodeFixRunAccess::Work).await?)
     } else {
@@ -6175,13 +6290,14 @@ fn code_fix_completion_answer(
 async fn code_fix_telemetry_tools(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
+    client: AgentClient,
     raw: Bytes,
 ) -> Result<Json<Value>, AiError> {
     let body_map = match serde_json::from_slice::<Value>(&raw) {
         Ok(Value::Object(map)) => Some(map),
         _ => None,
     };
-    let agent = authenticate_ai_agent(&state, &headers, body_map.as_ref()).await?;
+    let agent = authenticate_ai_agent(&state, &client, &headers, body_map.as_ref()).await?;
     if let Some(tid) = body_map.as_ref().and_then(|b| opt_str(b, "taskId")) {
         let _ = load_authorized_run(&state, agent.as_ref(), tid, CodeFixRunAccess::Work).await?;
     }
@@ -6192,9 +6308,10 @@ async fn code_fix_telemetry_tools(
 async fn code_fix_run_telemetry_tool(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
+    client: AgentClient,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
-    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    let agent = authenticate_ai_agent(&state, &client, &headers, Some(&body)).await?;
     let run = if let Some(tid) = opt_str(&body, "taskId") {
         Some(load_authorized_run(&state, agent.as_ref(), tid, CodeFixRunAccess::Work).await?)
     } else {

@@ -24,10 +24,10 @@ use crate::secondary::{
 };
 use crate::secondary_decoders::build_network_flow_rows;
 use crate::wire::{
-    capture_request_id, ct_eq_bytes, current_request_id, decode_http_body, header_str, json_error,
-    json_error_with_retry_after, json_refusal, parse_multipart_form, sha256_hex,
-    to_error_reference, unexplained_server_error_parts, write_ch_rows, wrong_key_client,
-    ClientPeer, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    capture_request_id, client_address, ct_eq_bytes, current_request_id, decode_http_body,
+    header_str, json_error, json_error_with_retry_after, json_refusal, parse_multipart_form,
+    to_error_reference, unexplained_server_error_parts, write_ch_rows, ClientPeer, WireCodecError,
+    UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
@@ -57,12 +57,12 @@ use ou_monitor::probe_store::{
     GlobalProbeRegistration, PgProbeStore, ProbeHeartbeat, ProbeStoreError, StoredProbe,
 };
 use ou_monitor::telemetry_monitor::extra_ingest_jobs;
-use ou_security::ClientIpResolver;
+use ou_security::{ClientIpResolver, ComponentKeyKind, WrongComponentKeyLimit, WrongKeyRefusal};
 use ou_telemetry::auth::IngestionBudgetGate;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -85,10 +85,11 @@ pub const WRONG_PROBE_ID_OR_KEY_MESSAGE: &str = "No probe has this ID and key. O
 pub const MISSING_PROBE_ID_OR_KEY_MESSAGE: &str = "The request did not carry a probe ID and key. Open the probe under Monitors > Settings > Probes, copy its Probe ID and Probe Key, and set them as PROBE_ID and PROBE_KEY where the probe runs.";
 /// Node's answer to an address that sent too many different wrong keys for a
 /// probe (`WRONG_PROBE_KEYS_MESSAGE`).
-pub const WRONG_PROBE_KEYS_MESSAGE: &str = "This address has sent too many different wrong keys for this probe, so its requests for this probe are refused for now. Wait for the time in the Retry-After header, then send the key the probe has in OneUptime.";
+pub const WRONG_PROBE_KEYS_MESSAGE: &str = ou_security::WRONG_PROBE_KEYS_MESSAGE;
 /// Node's answer to an address that sent too many different wrong
 /// registration keys (`WRONG_PROBE_REGISTRATION_KEYS_MESSAGE`).
-pub const WRONG_PROBE_REGISTRATION_KEYS_MESSAGE: &str = "This address has sent too many different wrong probe registration keys, so its registrations are refused for now. Wait for the time in the Retry-After header, then register with the REGISTER_PROBE_KEY the OneUptime server is set to.";
+pub const WRONG_PROBE_REGISTRATION_KEYS_MESSAGE: &str =
+    ou_security::WRONG_PROBE_REGISTRATION_KEYS_MESSAGE;
 /// `POST /register` while `REGISTER_PROBE_KEY` is unset or shipped (`REGISTRATION_DISABLED_MESSAGE`).
 pub const REGISTRATION_DISABLED_MESSAGE: &str = "Global probe registration is turned off on this installation because REGISTER_PROBE_KEY is unset or still a value shipped in the OneUptime repository. Set REGISTER_PROBE_KEY to a long random value on the OneUptime server, and give each global probe the same value, to register one.";
 /// `POST /register` with a missing, shipped or wrong `registerProbeKey`
@@ -276,70 +277,6 @@ pub fn read_probe_key_headers(headers: &HeaderMap) -> Option<(Option<String>, Op
 }
 
 // ============================================================================
-// 2. Wrong-Key Brute-Force Rate Limiter (the ProbeSchedulingLimiter is `probe_scheduling`'s)
-// ============================================================================
-
-/// Tracks distinct wrong keys per `(client_ip, component_id)` within a window
-/// so brute-forcing triggers `429 + Retry-After` while a misconfigured probe
-/// repeating a single stale key is never locked out.
-#[derive(Debug)]
-pub struct WrongKeyLimiter {
-    max_distinct_wrong_keys: usize,
-    window: Duration,
-    buckets: Mutex<HashMap<String, (Instant, HashSet<String>)>>,
-}
-
-impl WrongKeyLimiter {
-    /// Creates a limiter triggering `429` once `max_distinct_wrong_keys` distinct
-    /// wrong secrets are seen within `window`.
-    pub fn new(max_distinct_wrong_keys: usize, window: Duration) -> Self {
-        Self {
-            max_distinct_wrong_keys: max_distinct_wrong_keys.max(1),
-            window,
-            buckets: Mutex::new(HashMap::new()),
-        }
-    }
-
-    /// Checks whether `bucket_key` is already locked out before doing any lookup.
-    pub fn check_blocked(&self, bucket_key: &str) -> Option<u64> {
-        let now = Instant::now();
-        let mut guard = self.buckets.lock();
-        if let Some((start, hashes)) = guard.get(bucket_key) {
-            if now.duration_since(*start) >= self.window {
-                guard.remove(bucket_key);
-                return None;
-            }
-            if hashes.len() >= self.max_distinct_wrong_keys {
-                let remaining = self.window.saturating_sub(now.duration_since(*start));
-                return Some(remaining.as_secs().max(1));
-            }
-        }
-        None
-    }
-
-    /// Records a wrong presented secret and returns `Some(retry_after_secs)` if
-    /// the brute-force ceiling is reached.
-    pub fn record_wrong_key(&self, bucket_key: &str, presented_secret: &str) -> Option<u64> {
-        let now = Instant::now();
-        let hash = sha256_hex(presented_secret.as_bytes());
-        let mut guard = self.buckets.lock();
-        let entry = guard
-            .entry(bucket_key.to_string())
-            .or_insert_with(|| (now, HashSet::new()));
-        if now.duration_since(entry.0) >= self.window {
-            entry.0 = now;
-            entry.1.clear();
-        }
-        entry.1.insert(hash);
-        if entry.1.len() >= self.max_distinct_wrong_keys {
-            let remaining = self.window.saturating_sub(now.duration_since(entry.0));
-            return Some(remaining.as_secs().max(1));
-        }
-        None
-    }
-}
-
-// ============================================================================
 // 3. Probe Registry, Inbound Email Config & ProbeIngestState
 // ============================================================================
 
@@ -412,8 +349,9 @@ pub struct ProbeIngestState {
     pub scheduling_limiter: Arc<ProbeSchedulingLimiter>,
     /// When the answer to a scheduling request asks the probe's connection to reconnect.
     pub scheduling_reconnect: Arc<ProbeSchedulingReconnect>,
-    /// Wrong-key brute-force limiter.
-    pub wrong_key_limiter: Arc<WrongKeyLimiter>,
+    /// The different wrong probe keys and registration keys each client sent
+    /// (`WrongComponentKeyLimit`): in the counter every server shares, in production.
+    pub wrong_keys: Arc<WrongComponentKeyLimit>,
     /// Who a wrong key is counted for (`TRUSTED_PROXY_HOPS`).
     pub client_ip: ClientIpResolver,
     /// Last-alive throttle tracker (`probe_id -> Instant` of last stamp).
@@ -537,7 +475,7 @@ impl ProbeIngestState {
             ingest_buffer,
             scheduling_limiter,
             scheduling_reconnect: Arc::new(ProbeSchedulingReconnect::default()),
-            wrong_key_limiter: Arc::new(WrongKeyLimiter::new(5, Duration::from_secs(60))),
+            wrong_keys: Arc::new(WrongComponentKeyLimit::in_memory()),
             client_ip: ClientIpResolver::default(),
             last_alive_stamps: Arc::new(Mutex::new(HashMap::new())),
             last_alive_write_count: Arc::new(Mutex::new(HashMap::new())),
@@ -576,6 +514,13 @@ impl ProbeIngestState {
                 })
                 .unwrap_or_default()
         }));
+        self
+    }
+
+    /// Counts the different wrong probe keys and registration keys each client sends in
+    /// `limit` (the counter every server shares, in production).
+    pub fn with_wrong_component_keys(mut self, limit: Arc<WrongComponentKeyLimit>) -> Self {
+        self.wrong_keys = limit;
         self
     }
 
@@ -752,19 +697,14 @@ impl ProbeIngestState {
         }
 
         let probe_id_norm = id_raw.to_ascii_lowercase();
-        let bucket = wrong_key_client(headers, peer, &self.client_ip)
-            .map(|client| format!("probe:{client}:{probe_id_norm}"));
-
-        if let Some(retry_after) = bucket
-            .as_deref()
-            .and_then(|bucket| self.wrong_key_limiter.check_blocked(bucket))
-        {
-            return Err(json_error_with_retry_after(
-                StatusCode::TOO_MANY_REQUESTS,
-                WRONG_PROBE_KEYS_MESSAGE,
-                retry_after,
-            ));
-        }
+        // A client that sent too many different wrong keys for this probe is refused
+        // before its key is looked up (`WrongComponentKeyLimit.checkBeforeLookup`).
+        let client = client_address(headers, peer, &self.client_ip);
+        let check = self
+            .wrong_keys
+            .check_before_lookup(ComponentKeyKind::Probe, &client, &probe_id_norm)
+            .await
+            .map_err(|refusal| wrong_probe_keys_refusal(&refusal))?;
 
         // Shipped/placeholder keys and mismatched keys all share the exact same
         // anti-enumeration refusal and brute-force accounting path.
@@ -785,17 +725,19 @@ impl ProbeIngestState {
             })
         };
 
+        // Too many different wrong keys for this probe from this client: refused, whichever
+        // key this request carries. A wrong key is counted only for a probe there is, and a
+        // probe that still holds an old key sends that one key, so it is never refused for it.
+        let refusal = self
+            .wrong_keys
+            .check_component_key(&check, probe_key, found.is_some(), || {
+                self.has_probe_with_id(&probe_id_norm)
+            })
+            .await;
+        if let Some(refusal) = refusal {
+            return Err(wrong_probe_keys_refusal(&refusal));
+        }
         let Some(probe) = found else {
-            if let Some(retry_after) = bucket
-                .as_deref()
-                .and_then(|bucket| self.wrong_key_limiter.record_wrong_key(bucket, key_raw))
-            {
-                return Err(json_error_with_retry_after(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    WRONG_PROBE_KEYS_MESSAGE,
-                    retry_after,
-                ));
-            }
             return Err(json_error(
                 StatusCode::BAD_REQUEST,
                 WRONG_PROBE_ID_OR_KEY_MESSAGE,
@@ -810,6 +752,15 @@ impl ProbeIngestState {
             },
         );
         Ok(probe)
+    }
+
+    /// Whether a probe of this id exists (`ProbeService.hasProbeWithId`); a probe that
+    /// cannot be looked up is counted as one, as its key could be right.
+    async fn has_probe_with_id(&self, probe_id: &str) -> bool {
+        match &self.probe_store {
+            Some(store) => store.has_probe_with_id(probe_id).await.unwrap_or(true),
+            None => self.probes.read().contains_key(probe_id),
+        }
     }
 
     /// Authorizes standard JSON probe routes (Mode 2 header OR Mode 1 body).
@@ -1280,6 +1231,16 @@ fn store_failure(err: &ProbeStoreError) -> Response {
     response
 }
 
+/// A client refused for the different wrong keys it sent for one probe: 429, when it may try
+/// again in `Retry-After`, and what to do (`WrongComponentKeyLimit.answerRefusal`).
+fn wrong_probe_keys_refusal(refusal: &WrongKeyRefusal) -> Response {
+    json_error_with_retry_after(
+        StatusCode::TOO_MANY_REQUESTS,
+        WRONG_PROBE_KEYS_MESSAGE,
+        refusal.retry_after_seconds,
+    )
+}
+
 /// The probe a key check found in Node's tables, holding the key it presented.
 fn probe_record(stored: StoredProbe, presented_key: &str) -> ProbeRecord {
     ProbeRecord {
@@ -1320,31 +1281,23 @@ async fn probe_register(
         return json_error(StatusCode::BAD_REQUEST, INVALID_REGISTER_PROBE_KEY_MESSAGE);
     }
 
-    let reg_bucket = wrong_key_client(&headers, peer, &state.client_ip)
-        .map(|client| format!("probe-reg:{client}"));
-    if let Some(retry) = reg_bucket
-        .as_deref()
-        .and_then(|bucket| state.wrong_key_limiter.check_blocked(bucket))
+    // Nor one guess after another: a client may present only so many different wrong
+    // registration keys, and once it has, every registration it sends is refused until its
+    // window ends, the right key too (`WrongComponentKeyLimit.checkRegistrationKey`).
+    let is_right = ct_eq_bytes(presented_reg.as_bytes(), expected_reg_key.as_bytes());
+    let client = client_address(&headers, peer, &state.client_ip);
+    if let Some(refusal) = state
+        .wrong_keys
+        .check_registration_key(&client, Some(presented_reg), is_right)
+        .await
     {
         return json_error_with_retry_after(
             StatusCode::TOO_MANY_REQUESTS,
             WRONG_PROBE_REGISTRATION_KEYS_MESSAGE,
-            retry,
+            refusal.retry_after_seconds,
         );
     }
-
-    if !ct_eq_bytes(presented_reg.as_bytes(), expected_reg_key.as_bytes()) {
-        if let Some(retry) = reg_bucket.as_deref().and_then(|bucket| {
-            state
-                .wrong_key_limiter
-                .record_wrong_key(bucket, presented_reg)
-        }) {
-            return json_error_with_retry_after(
-                StatusCode::TOO_MANY_REQUESTS,
-                WRONG_PROBE_REGISTRATION_KEYS_MESSAGE,
-                retry,
-            );
-        }
+    if !is_right {
         return json_error(StatusCode::BAD_REQUEST, INVALID_REGISTER_PROBE_KEY_MESSAGE);
     }
 

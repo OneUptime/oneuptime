@@ -108,7 +108,7 @@ use ou_runtime::log_level::services_of;
 use ou_runtime::{GracefulShutdownBudget, StartupGate};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, McpOAuthRateLimitConfig,
-    RateLimitStore, RequestBodyLimit, WrongClusterKeyLimit,
+    RateLimitStore, RequestBodyLimit, WrongClusterKeyLimit, WrongComponentKeyLimit,
 };
 use ou_telemetry::{OtlpIngestService, ProductionOtlpRuntime};
 use ou_workers::{
@@ -2965,7 +2965,12 @@ fn telemetry(context: &Context<'_>, builder: &mut Builder) {
     builder.mount(
         feature_set,
         "ou_ingest::probe_ingest::router (/probe-ingest, /ingestor and the root: probes register, stay alive and take their monitors from Node's tables)",
-        probes::router(context.env, context.datastores, context.database),
+        probes::router(
+            context.env,
+            context.datastores,
+            context.database,
+            context.signing_key.active_key(),
+        ),
     );
     builder.mount(
         feature_set,
@@ -3332,10 +3337,18 @@ fn runbook(context: &Context<'_>, builder: &mut Builder) {
         step_executor,
         security,
         Some(context.auth.clone()),
-        Some(limits),
+        Some(Arc::clone(&limits)),
         "runbook:",
         context.datastores.cache_backend(),
     );
+    // The different wrong Runner keys each client sends, counted in Valkey with every other
+    // route that takes a Runner's or an AI agent's key.
+    pg_runbook
+        .server_state()
+        .set_wrong_component_keys(Arc::new(WrongComponentKeyLimit::new(
+            limits,
+            context.signing_key.active_key(),
+        )));
     // A Database Agent's databases, handed out and their collections recorded (#11148).
     pg_runbook.server_state().set_data_observability(Arc::new(
         crate::data_observability_desk::DataObservabilityDesk::new(

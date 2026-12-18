@@ -9,6 +9,9 @@ use axum::{
 };
 use http_body_util::BodyExt as _;
 use ou_http_kit::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
+use ou_security::{
+    ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
+};
 use ou_workflow::WorkflowStore as _;
 use ou_workflow::{
     build_router, AuthenticatedMember, HuntressDeliveryStore, InMemoryBaseModelStore,
@@ -749,6 +752,7 @@ fn state_with_deliveries(
         huntress_deliveries,
         member_tokens: parking_lot::Mutex::new(Default::default()),
         auth_resolver: None,
+        cluster_key_authorization: None,
     })
 }
 
@@ -1184,6 +1188,93 @@ async fn the_cluster_key_is_checked_as_node_checks_it() -> TestResult {
     .await?;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST);
     assert_eq!(refused.message()?, invalid);
+    Ok(())
+}
+
+// Server/Utils/RateLimit/WrongClusterKeyLimit.ts, which ClusterKeyAuthorization keeps on every
+// route that takes the cluster key, the workflow routes among them: one address may present ten
+// different wrong keys in a quarter of an hour; the eleventh is refused 429 with Retry-After,
+// and so is every request that address sends until the window ends, its right key too. The
+// same wrong key sent again is one key, and a private network address is never counted.
+#[tokio::test]
+async fn too_many_different_wrong_cluster_keys_are_refused_on_the_workflow_routes() -> TestResult {
+    let store = Arc::new(InMemoryWorkflowStore::default());
+    store.upsert_workflow(make_wf("wf", "webhook"));
+    let mut state = WorkflowState::in_memory(
+        TEST_CLUSTER_KEY,
+        store,
+        Arc::new(InMemoryWorkflowQueue::default()),
+        Arc::new(InMemoryBaseModelStore::default()),
+    );
+    state.cluster_key_authorization = Some(Arc::new(ClusterKeyAuthorization::new(
+        Some(TEST_CLUSTER_KEY.to_string()),
+        "workflow-test-signing-key",
+        Arc::new(WrongClusterKeyLimit::new(Arc::new(
+            InMemoryRateLimitStore::new(),
+        ))),
+        ClientIpResolver::default(),
+    )));
+    let app = build_router(Arc::new(state));
+    let key = cluster_key()?;
+    let invalid = "Invalid cluster key provided";
+    // Each of the three routes that take the cluster key, from `client` with `presented`.
+    let routes = [
+        "/workflow/update/wf",
+        "/workflow/incoming-email/deliver",
+        "/workflow/model/proj-1/incident/on-create",
+    ];
+    let from = |client: &str, presented: &str, n: usize| {
+        post(routes[n % routes.len()])
+            .header("x-forwarded-for", client)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(CLUSTER_KEY_HEADER, presented)
+            .body(Body::from("{}"))
+    };
+
+    // A private network address is compared as it always was, however many keys it tries.
+    for n in 0..15 {
+        let answer = send(&app, from("10.0.0.9", &format!("wrong-{n}"), n)?).await?;
+        assert_eq!(
+            (answer.status, answer.message()?),
+            (StatusCode::BAD_REQUEST, invalid.to_string())
+        );
+    }
+    // A service that still holds an old key sends that one key: refused as a wrong key, never
+    // more.
+    for n in 0..12 {
+        let answer = send(&app, from("203.0.113.70", "an-old-key", n)?).await?;
+        assert_eq!(
+            (answer.status, answer.message()?),
+            (StatusCode::BAD_REQUEST, invalid.to_string())
+        );
+    }
+    // Nine more different wrong keys make ten: still answered as wrong keys.
+    for n in 0..9 {
+        let answer = send(&app, from("203.0.113.70", &format!("guess-{n}"), n)?).await?;
+        assert_eq!(
+            (answer.status, answer.message()?),
+            (StatusCode::BAD_REQUEST, invalid.to_string()),
+            "guess {n}"
+        );
+    }
+    // The eleventh is refused, and so is the right key on every route, until the window ends.
+    let refused = |answer: &Answer| -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(answer.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(answer.message()?, WrongClusterKeyLimit::REFUSAL_MESSAGE);
+        let retry_after: u64 = answer
+            .header("retry-after")
+            .ok_or("no Retry-After")?
+            .parse()?;
+        assert!((1..=15 * 60).contains(&retry_after));
+        Ok(())
+    };
+    refused(&send(&app, from("203.0.113.70", "guess-9", 0)?).await?)?;
+    for n in 0..routes.len() {
+        refused(&send(&app, from("203.0.113.70", &key, n)?).await?)?;
+    }
+    // Another address with the right key goes on.
+    let answer = send(&app, from("198.51.100.70", &key, 0)?).await?;
+    assert_eq!(answer.status, StatusCode::OK);
     Ok(())
 }
 

@@ -236,10 +236,15 @@ async fn the_composed_server_holds_the_real_part_of_every_feature() -> TestResul
             .and_then(|wired| wired.has(part))
     };
 
-    // An OAuth 2.0 workflow variable's token is asked of its identity provider, and the
+    // An OAuth 2.0 workflow variable's token is asked of its identity provider, the
     // workflow routes read the server's product switches for each request, so they are
-    // refused while Workflows is switched off.
-    for part in ["refreshes_oauth_tokens", "refuses_while_workflows_off"] {
+    // refused while Workflows is switched off, and the routes that take the cluster key
+    // keep its wrong-key limit.
+    for part in [
+        "refreshes_oauth_tokens",
+        "refuses_while_workflows_off",
+        "limits_wrong_cluster_keys",
+    ] {
         assert_eq!(
             has("ou_workflow::api::build_router", part),
             Some(true),

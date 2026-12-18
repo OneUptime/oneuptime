@@ -973,10 +973,22 @@ pub fn wrong_key_client(
     peer: Option<IpAddr>,
     resolver: &ClientIpResolver,
 ) -> Option<String> {
-    let client = resolver
-        .resolve(headers, peer)
-        .unwrap_or_else(|| "unknown".to_string());
+    let client = client_address(headers, peer, resolver);
     (!is_private_network_address(&client)).then_some(client)
+}
+
+/// The address a request is attributed to (`WrongKeyLimit.getClientIp`): the one `resolver`
+/// reads through the proxies `TRUSTED_PROXY_HOPS` counts, else the transport `peer`, else
+/// "unknown", which every caller that cannot be placed shares. A private network address is
+/// kept: the limit it is handed to never counts one.
+pub fn client_address(
+    headers: &HeaderMap,
+    peer: Option<IpAddr>,
+    resolver: &ClientIpResolver,
+) -> String {
+    resolver
+        .resolve(headers, peer)
+        .unwrap_or_else(|| "unknown".to_string())
 }
 
 // ============================================================================
