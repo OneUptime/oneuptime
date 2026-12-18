@@ -1426,20 +1426,30 @@ fn privacy_rule_feed_markdown(spec: &PrivacyRuleTableSpec, rule_names: &[String]
     )
 }
 
-/// Node's `*PrivacyRuleEngineService.applyRulesTo*`, run first when an incident, alert or episode
-/// is created, before anything is posted or sent about it: the project's enabled privacy rules are
-/// matched against the record as label rules are, and when one matches the record is marked
-/// private - read only by its owners, Project Admins and Project Owners. A rule that cannot be
-/// checked in full counts as matching, as Node's do: a record is hidden rather than shown when
-/// its rules cannot be read.
-pub async fn apply_privacy_rules(
+/// Which privacy rules make a record private (Node's `*PrivacyRuleEngineService.planRules`):
+/// read, never written.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PrivacyRulePlan {
+    /// Whether the record is private already.
+    pub(crate) is_private: bool,
+    /// The names of the rules that match it, in the order they were saved: a rule that cannot
+    /// be checked in full counts as matching.
+    pub(crate) matched: Vec<String>,
+}
+
+/// Plans the project's enabled privacy rules of `kind` - only the rule `only`, when it is set
+/// (Run now) - for the record `record_id`: `None` when the project has no such rule or the
+/// record is gone. A record already private is planned only when `plans_private` is set: a
+/// create asks no rule then, a run reports the rule as applied already.
+pub(crate) async fn plan_privacy_rules(
     pool: &PgPool,
     kind: RuleRecordKind,
-    project_id: Uuid,
-    record_id: Uuid,
-) -> Result<PrivacyRulesApplied, DomainError> {
+    (project_id, record_id): (Uuid, Uuid),
+    only: Option<Uuid>,
+    plans_private: bool,
+) -> Result<Option<PrivacyRulePlan>, DomainError> {
     let Some(spec) = PrivacyRuleTableSpec::for_kind(kind) else {
-        return Ok(PrivacyRulesApplied::default());
+        return Ok(None);
     };
     let monitor_cols = if spec.monitor_join.is_some() {
         r#", "monitorNamePattern", "monitorDescriptionPattern""#
@@ -1456,6 +1466,7 @@ pub async fn apply_privacy_rules(
            WHERE "projectId" = $1
              AND "deletedAt" IS NULL
              AND "isEnabled" = TRUE
+             AND ($2::uuid IS NULL OR "_id" = $2)
            ORDER BY "createdAt" ASC, "_id" ASC"#,
         title = spec.title_col,
         desc = spec.desc_col,
@@ -1463,11 +1474,12 @@ pub async fn apply_privacy_rules(
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(project_id)
+        .bind(only)
         .fetch_all(pool)
         .await
         .map_err(|e| pg_failed(spec.rule_table, e))?;
     if rows.is_empty() {
-        return Ok(PrivacyRulesApplied::default());
+        return Ok(None);
     }
 
     let is_private: Option<Option<bool>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -1480,20 +1492,26 @@ pub async fn apply_privacy_rules(
     .fetch_optional(pool)
     .await
     .map_err(|e| pg_failed(spec.record_table, e))?;
-    match is_private {
-        None | Some(Some(true)) => return Ok(PrivacyRulesApplied::default()),
-        Some(_) => {}
+    let is_private = match is_private {
+        None => return Ok(None),
+        Some(is_private) => is_private == Some(true),
+    };
+    if is_private && !plans_private {
+        return Ok(Some(PrivacyRulePlan {
+            is_private,
+            matched: Vec::new(),
+        }));
     }
 
     let Some(subject) = load_rule_subject(pool, kind, project_id, record_id).await? else {
-        return Ok(PrivacyRulesApplied::default());
+        return Ok(None);
     };
 
     let mut rule_ids = Vec::with_capacity(rows.len());
     for row in &rows {
         rule_ids.push(
             row.try_get::<Uuid, _>("_id")
-                .map_err(|e| pg_failed("apply_privacy_rules._id", e))?,
+                .map_err(|e| pg_failed("plan_privacy_rules._id", e))?,
         );
     }
     let (severity_table, severity_col) = spec.severity_join;
@@ -1526,7 +1544,7 @@ pub async fn apply_privacy_rules(
     for row in &rows {
         let rule_id: Uuid = row
             .try_get("_id")
-            .map_err(|e| pg_failed("apply_privacy_rules.rule_id", e))?;
+            .map_err(|e| pg_failed("plan_privacy_rules.rule_id", e))?;
         let filter = LegacyRuleFilter {
             criteria: row.try_get("criteria").ok().flatten(),
             severity_ids: sevs_by_rule.get(&rule_id).cloned().unwrap_or_default(),
@@ -1560,6 +1578,48 @@ pub async fn apply_privacy_rules(
             matched.push(text(row, "name").unwrap_or_else(|| "Unnamed Rule".to_string()));
         }
     }
+    Ok(Some(PrivacyRulePlan {
+        is_private,
+        matched,
+    }))
+}
+
+/// The table of the records a family's privacy rules make private, and the feed line of one
+/// that `rule_names` made private.
+pub(crate) fn privacy_rule_record(
+    kind: RuleRecordKind,
+    rule_names: &[String],
+) -> Option<(&'static str, String)> {
+    let spec = PrivacyRuleTableSpec::for_kind(kind)?;
+    Some((
+        spec.record_table,
+        privacy_rule_feed_markdown(&spec, rule_names),
+    ))
+}
+
+/// Node's `*PrivacyRuleEngineService.applyRulesTo*`, run first when an incident, alert or episode
+/// is created, before anything is posted or sent about it: the project's enabled privacy rules are
+/// matched against the record as label rules are, and when one matches the record is marked
+/// private - read only by its owners, Project Admins and Project Owners. A rule that cannot be
+/// checked in full counts as matching, as Node's do: a record is hidden rather than shown when
+/// its rules cannot be read.
+pub async fn apply_privacy_rules(
+    pool: &PgPool,
+    kind: RuleRecordKind,
+    project_id: Uuid,
+    record_id: Uuid,
+) -> Result<PrivacyRulesApplied, DomainError> {
+    let Some(spec) = PrivacyRuleTableSpec::for_kind(kind) else {
+        return Ok(PrivacyRulesApplied::default());
+    };
+    let plan = plan_privacy_rules(pool, kind, (project_id, record_id), None, false).await?;
+    let Some(PrivacyRulePlan {
+        is_private: false,
+        matched,
+    }) = plan
+    else {
+        return Ok(PrivacyRulesApplied::default());
+    };
     if matched.is_empty() {
         return Ok(PrivacyRulesApplied::default());
     }

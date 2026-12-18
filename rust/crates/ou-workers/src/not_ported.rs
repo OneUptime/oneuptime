@@ -309,11 +309,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Has EvaluateDetectionRules's gaps: the records its alerts and incidents name, automatic response policies and AI triage.",
     ),
     partial(
-        "DeviceManagementConnection:Read",
-        14515,
-        "Makes one call to Esper, Intune, Workspace ONE or SOTI and records a device count; Node read the fleet's devices, groups, apps and check-ins.",
-    ),
-    partial(
         "IncidentOwner:SendUnresolvedReminderNotification",
         14950,
         "Reminds the owners and the incident's channels as each rule asks; in Microsoft Teams the card has no Add Note button, as no press of one is answered there yet.",
@@ -367,26 +362,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "MonitorTemplate:SweepTemplateChanges",
         14514,
         "Re-queues waiting template changes, but fails running ones after 30 minutes where Node resumed them.",
-    ),
-    partial(
-        "NetworkControllerConnection:Read",
-        14515,
-        "Makes one Meraki call and records counts and status; Node read traffic, devices, topology and clients.",
-    ),
-    partial(
-        "NetworkDeviceDiscovery:ProcessAutoImportRules",
-        14515,
-        "Imports the hosts the rules take as Node did, but makes their devices and monitors past their create hooks and per-sweep caps, and neither renames devices nor records what the scan read about those at its addresses.",
-    ),
-    partial(
-        "NetworkDeviceDiscovery:SweepDiscoveryImports",
-        14515,
-        "Picks up and fails stalled imports as Node did, but an import picked up again goes over its hosts from the first, and keeps no per-host results for the import dialog to list.",
-    ),
-    partial(
-        "NetworkDeviceDiscovery:SyncDiscoveredDeviceInventory",
-        14515,
-        "Copies the list's maker and client name onto monitored devices' discovered details, but does not work each device's manufacturer out again from them, as Node did.",
     ),
     partial(
         "OpenStack:RefreshCapacity",
@@ -506,7 +481,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEvents:RunSecurityEventConnection",
         14511,
-        "What a preview, import or poll stores is neither stamped with threat intel nor screened by the real-time rules.",
+        "What an import or a poll stores is not stamped with threat intel.",
     ),
     partial(
         "SecurityEvents:ScanLogsForSecurityEvents",
@@ -546,7 +521,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ServerAlerts:TellMasterAdmins",
         14998,
-        "Tells master admins and each alert destination when the server's email, SMS, calls, push, WhatsApp or Telegram, its custom channels, its global probes, its global Runners, its background work, PostgreSQL's connections or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of the Slack and Teams apps, global probes behind or stopped, App replicas refusing probe work, Valkey, ClickHouse's insert backpressure and backups.",
+        "Tells master admins and each alert destination when the server's email, SMS, calls, push, WhatsApp or Telegram, its custom channels, its global probes, one of them stopping, its global Runners, its background work, Valkey, PostgreSQL's connections, ClickHouse's inserts or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of the Slack and Teams apps, global probes behind, App replicas refusing probe work and backups.",
     ),
     partial(
         "Slo:EvaluateSlos",

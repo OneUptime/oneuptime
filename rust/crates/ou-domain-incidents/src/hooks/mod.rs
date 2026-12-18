@@ -34,7 +34,10 @@ pub use episode_roles::{
     MOVE_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE, REASSIGN_ONE_EPISODE_ROLE_AT_A_TIME_MESSAGE,
 };
 pub use external_calendars::EXTERNAL_CALENDAR_LIMIT_MESSAGE;
-pub(crate) use feeds::{enqueue_episode_members_added_post, sync_episode_after_member_change};
+pub(crate) use feeds::{
+    enqueue_episode_members_added_post, sync_episode_after_member_change, write_feed_entry,
+    FeedRecordKind,
+};
 pub use incident_roles::{
     ALREADY_HOLDS_INCIDENT_ROLE_MESSAGE, ALREADY_HOLDS_TARGET_ROLE_MESSAGE,
     MOVE_ONE_ROLE_AT_A_TIME_MESSAGE, NOT_A_PROJECT_MEMBER_ROLE_MESSAGE,

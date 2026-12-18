@@ -14,7 +14,8 @@ use crate::labelled_references::LabelJoin;
 use crate::metadata::{
     find_column, find_link_table_relation, find_relation, find_table, is_replaced_on_create,
     is_server_owned_on_create, is_server_owned_on_update, join_table_columns, list_order_spec,
-    list_relation_columns, operational_wildcard_for, target_table_of, OwnerTableRegistry,
+    list_relation_columns, operational_wildcard_for, target_table_of, ListOrderSpec,
+    OwnerTableRegistry,
 };
 use crate::project_references::{self, refusal_message};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
@@ -704,6 +705,39 @@ impl MoveInListResult {
             .collect();
         json!({ "changedRows": rows })
     }
+}
+
+/// The rows a move of `row` to `place_of`'s place gives another number, worked out from its list as
+/// the move's lock hands it over (Node's `ContiguousOrder.moveWithinTransaction`): refused when the
+/// row left the list since it was read, or the place is in another list.
+fn move_of_held_list(
+    places: &[ListPlace],
+    table: &PgTableDescriptor,
+    spec: ListOrderSpec,
+    (row, place_of): (Uuid, Uuid),
+) -> Result<Vec<MovedRow>, DbError> {
+    let name = table.singular_name.to_lowercase();
+    let in_list = |id: Uuid| {
+        let id = id.to_string();
+        places.iter().any(|place| place.0.eq_ignore_ascii_case(&id))
+    };
+    if !in_list(row) {
+        return Err(DbError::NotFound(format!(
+            "This {name} is no longer in its list. Reload to see the list as it is now."
+        )));
+    }
+    if !in_list(place_of) {
+        return Err(DbError::BadData(format!(
+            "The {name} to move it to is not in the same list. Reload to see the list as it is now, and move it to the place of a {name} in its list."
+        )));
+    }
+    compute_move_in_list(
+        places,
+        &row.to_string(),
+        &place_of.to_string(),
+        spec.descending,
+        !spec.is_numbered_list,
+    )
 }
 
 /// Computes `MoveInList` renumbering (`1..=n` ascending or `n..=1` descending).
@@ -1518,17 +1552,131 @@ pub struct DeleteExecRequest {
     pub props: InteractionProps,
 }
 
-/// Transactional order renumbering request for `MoveInList`.
+/// The list [`PgExecutor::lock_list`] holds for a move: the rows of `table`, not deleted, that hold
+/// `list`'s values in its columns (Node's `ListColumnValue`s: the columns naming the list, its project
+/// among them; `Value::Null` for a column its rows leave empty), numbered by `column`.
 #[derive(Debug, Clone)]
-pub struct MoveInListExecRequest {
+pub struct LockListExecRequest {
     /// Target table descriptor.
     pub table: &'static PgTableDescriptor,
     /// Order column name.
     pub column: String,
-    /// Parameterized `UPDATE` statements executed inside one transaction.
-    pub compiled_updates: Vec<CompiledSql>,
-    /// `(record_id, new_order)` pairs.
-    pub updates: Vec<(String, i64)>,
+    /// The columns naming the list, each with the value its rows hold.
+    pub list: Vec<(String, Value)>,
+}
+
+/// A row of a list as a move reads it: its id, its number (`None` when it has none), and when it
+/// was created, which puts the older of two rows at one number first in a drag-ordered list.
+pub type ListPlace = (String, Option<i64>, Option<String>);
+
+/// A list held for a move ([`PgExecutor::lock_list`]). Dropped without [`LockedList::write`], it
+/// writes nothing and lets the rows go.
+#[async_trait]
+pub trait LockedList: Send {
+    /// Every row of the list, as read once the lock was had.
+    fn places(&self) -> &[ListPlace];
+    /// Gives each of `changed` its number, in one statement of the transaction that holds the list,
+    /// and lets the list go.
+    async fn write(self: Box<Self>, changed: &[MovedRow]) -> Result<(), DbError>;
+}
+
+/// The conditions holding a statement to one list (Node's `ContiguousOrder.getListConditions`):
+/// each column naming it equal to the value its rows hold - an id compared as a uuid, a kind (a
+/// public note approval step's event type) as text - or empty where they leave it empty.
+fn list_conditions(
+    req: &LockListExecRequest,
+    alias: &str,
+    binder: &mut ParamBinder,
+) -> Result<Vec<String>, DbError> {
+    req.list
+        .iter()
+        .map(|(name, value)| {
+            let column = find_column(req.table, name).ok_or_else(|| {
+                DbError::BadData(format!("\"{name}\" is not a column of a list."))
+            })?;
+            let quoted = format!("{alias}.{}", quote_ident(column.name)?);
+            let text = match value {
+                Value::Null => return Ok(format!("{quoted} IS NULL")),
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            let param = if column.sql_type == "uuid" {
+                SqlParam::Uuid(validate_uuid(&text)?)
+            } else {
+                SqlParam::Text(text)
+            };
+            Ok(format!("{quoted} = {}", binder.push(param)))
+        })
+        .collect()
+}
+
+/// Node's `ContiguousOrder.moveWithinTransaction` read: every row of the list not deleted - its id,
+/// its number and when it was created - locked in id order, as a schedule's save of its layers
+/// locks them, so the two never wait for each other in a circle.
+pub fn compile_list_lock(req: &LockListExecRequest) -> Result<CompiledSql, DbError> {
+    let q_table = quote_table_ident(req.table.table_name)?;
+    let q_col = quote_ident(&req.column)?;
+    let mut binder = ParamBinder::new();
+    let mut conditions = list_conditions(req, "t0", &mut binder)?;
+    if find_column(req.table, "deletedAt").is_some() {
+        conditions.push("t0.\"deletedAt\" IS NULL".to_string());
+    }
+    let created = if find_column(req.table, "createdAt").is_some() {
+        "t0.\"createdAt\""
+    } else {
+        "NULL::timestamptz"
+    };
+    let where_sql = if conditions.is_empty() {
+        "TRUE".to_string()
+    } else {
+        conditions.join(" AND ")
+    };
+    Ok(CompiledSql {
+        sql: format!(
+            "SELECT t0.\"_id\" AS \"_id\", t0.{q_col}::bigint AS \"order\", {created} AS \"createdAt\" FROM {q_table} t0 WHERE {where_sql} ORDER BY t0.\"_id\" ASC FOR UPDATE"
+        ),
+        params: binder.into_params(),
+    })
+}
+
+/// Node's write of a move: the rows given another number, in one statement held to their list, each
+/// with `updatedAt` and its `version` stamped as Node's move stamped them.
+pub fn compile_list_write(
+    req: &LockListExecRequest,
+    changed: &[MovedRow],
+) -> Result<CompiledSql, DbError> {
+    if changed.is_empty() {
+        return Err(DbError::BadData(
+            "A move that gives no row another number writes nothing.".to_string(),
+        ));
+    }
+    let q_table = quote_table_ident(req.table.table_name)?;
+    let q_col = quote_ident(&req.column)?;
+    let mut binder = ParamBinder::new();
+    let mut values = Vec::with_capacity(changed.len());
+    for row in changed {
+        let id = binder.push(SqlParam::Uuid(validate_uuid(&row.id)?));
+        let order = binder.push(SqlParam::I64(row.order));
+        values.push(format!("({id}::uuid, {order}::integer)"));
+    }
+    let mut sets = vec![format!("{q_col} = \"moved\".\"order\"")];
+    if find_column(req.table, "updatedAt").is_some() {
+        sets.push("\"updatedAt\" = now()".to_string());
+    }
+    if find_column(req.table, "version").is_some() {
+        sets.push("\"version\" = \"row\".\"version\" + 1".to_string());
+    }
+    let mut conditions = vec!["\"row\".\"_id\" = \"moved\".\"_id\"".to_string()];
+    conditions.extend(list_conditions(req, "\"row\"", &mut binder)?);
+    Ok(CompiledSql {
+        sql: format!(
+            "UPDATE {q_table} AS \"row\" SET {} FROM (VALUES {}) AS \"moved\"(\"_id\", \"order\") WHERE {}",
+            sets.join(", "),
+            values.join(", "),
+            conditions.join(" AND ")
+        ),
+        params: binder.into_params(),
+    })
 }
 
 /// Pluggable PostgreSQL execution backend implemented for both real `sqlx::PgPool` and in-memory testing.
@@ -1549,8 +1697,15 @@ pub trait PgExecutor: Send + Sync {
     async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError>;
     /// Executes a soft-delete or hard-delete, returning affected count.
     async fn delete(&self, req: &DeleteExecRequest) -> Result<u64, DbError>;
-    /// Executes transactional `MoveInList` renumbering updates.
-    async fn move_in_list(&self, req: &MoveInListExecRequest) -> Result<(), DbError>;
+    /// Holds every row of one list for a move (Node's `ContiguousOrder.moveWithinTransaction`): in
+    /// one transaction, the rows locked in id order and read as they are once the lock is had,
+    /// until the move is written ([`LockedList::write`]) or the guard is dropped. Two moves of one
+    /// list run one after the other, each on the list as the other left it, and a write of one of
+    /// its rows waits for the move holding it.
+    async fn lock_list<'a>(
+        &'a self,
+        req: &LockListExecRequest,
+    ) -> Result<Box<dyn LockedList + 'a>, DbError>;
     /// Batch-reads M2M join pairs `(src_id, dst_id)` for hydration and withholding checks.
     async fn read_m2m_pairs(
         &self,
@@ -1804,6 +1959,34 @@ fn compiled_sql(sql: &str) -> sqlx::AssertSqlSafe<&str> {
     sqlx::AssertSqlSafe(sql)
 }
 
+/// A list a move holds on PostgreSQL: the transaction whose `FOR UPDATE` read locked its rows.
+struct SqlxLockedList {
+    tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    req: LockListExecRequest,
+    places: Vec<ListPlace>,
+}
+
+#[async_trait]
+impl LockedList for SqlxLockedList {
+    fn places(&self) -> &[ListPlace] {
+        &self.places
+    }
+
+    async fn write(self: Box<Self>, changed: &[MovedRow]) -> Result<(), DbError> {
+        let SqlxLockedList { mut tx, req, .. } = *self;
+        if !changed.is_empty() {
+            let compiled = compile_list_write(&req, changed)?;
+            bind_sqlx_params(sqlx::query(compiled_sql(&compiled.sql)), &compiled.params)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| {
+                    PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name))
+                })?;
+        }
+        tx.commit().await.map_err(database_error)
+    }
+}
+
 #[async_trait]
 impl PgExecutor for SqlxPgExecutor {
     async fn find(&self, req: &FindExecRequest) -> Result<Vec<PgRow>, DbError> {
@@ -1995,18 +2178,30 @@ impl PgExecutor for SqlxPgExecutor {
         Ok(res.rows_affected())
     }
 
-    async fn move_in_list(&self, req: &MoveInListExecRequest) -> Result<(), DbError> {
+    async fn lock_list<'a>(
+        &'a self,
+        req: &LockListExecRequest,
+    ) -> Result<Box<dyn LockedList + 'a>, DbError> {
+        let compiled = compile_list_lock(req)?;
         let mut tx = self.primary.begin().await.map_err(database_error)?;
-        for stmt in &req.compiled_updates {
-            bind_sqlx_params(sqlx::query(compiled_sql(&stmt.sql)), &stmt.params)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| {
-                    PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name))
-                })?;
+        let rows = bind_sqlx_params(sqlx::query(compiled_sql(&compiled.sql)), &compiled.params)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
+        let mut places = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id: Uuid = row.try_get("_id").map_err(database_error)?;
+            let order: Option<i64> = row.try_get("order").map_err(database_error)?;
+            let created: Option<DateTime<Utc>> =
+                row.try_get("createdAt").map_err(database_error)?;
+            let created = created.map(|at| at.to_rfc3339_opts(SecondsFormat::Micros, true));
+            places.push((id.to_string(), order, created));
         }
-        tx.commit().await.map_err(database_error)?;
-        Ok(())
+        Ok(Box::new(SqlxLockedList {
+            tx,
+            req: req.clone(),
+            places,
+        }))
     }
 
     async fn read_m2m_pairs(
@@ -3209,6 +3404,43 @@ fn compare_rows(a: &PgRow, b: &PgRow, sort_items: &[SortItem]) -> std::cmp::Orde
     std::cmp::Ordering::Equal
 }
 
+/// A list a move holds in memory: its rows as read, the numbers written back to the executor.
+struct InMemoryLockedList<'a> {
+    executor: &'a InMemoryPgExecutor,
+    req: LockListExecRequest,
+    places: Vec<ListPlace>,
+}
+
+#[async_trait]
+impl LockedList for InMemoryLockedList<'_> {
+    fn places(&self) -> &[ListPlace] {
+        &self.places
+    }
+
+    async fn write(self: Box<Self>, changed: &[MovedRow]) -> Result<(), DbError> {
+        if changed.is_empty() {
+            return Ok(());
+        }
+        let compiled = compile_list_write(&self.req, changed)?;
+        let mut state = self.executor.state.lock();
+        state.executed_sql.push(compiled);
+        InMemoryPgExecutor::take_injected_error(&mut state, self.req.table.table_name)?;
+        if let Some(rows) = state.tables.get_mut(self.req.table.table_name) {
+            for moved in changed {
+                let row = rows.iter_mut().find(|row| {
+                    row.get("_id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| id.eq_ignore_ascii_case(&moved.id))
+                });
+                if let Some(row) = row {
+                    row.insert(self.req.column.clone(), json!(moved.order));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl PgExecutor for InMemoryPgExecutor {
     async fn find(&self, req: &FindExecRequest) -> Result<Vec<PgRow>, DbError> {
@@ -3492,28 +3724,45 @@ impl PgExecutor for InMemoryPgExecutor {
         Ok(count)
     }
 
-    async fn move_in_list(&self, req: &MoveInListExecRequest) -> Result<(), DbError> {
+    async fn lock_list<'a>(
+        &'a self,
+        req: &LockListExecRequest,
+    ) -> Result<Box<dyn LockedList + 'a>, DbError> {
+        let compiled = compile_list_lock(req)?;
         let mut state = self.state.lock();
-        for stmt in &req.compiled_updates {
-            state.executed_sql.push(stmt.clone());
-        }
-        Self::take_injected_error(&mut state, req.table.table_name)?;
-
-        if let Some(rows) = state.tables.get_mut(req.table.table_name) {
-            for (id, new_order) in &req.updates {
-                let norm = id.to_ascii_lowercase();
-                if let Some(row) = rows.iter_mut().find(|r| {
-                    r.get("_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_ascii_lowercase)
-                        .as_deref()
-                        == Some(norm.as_str())
-                }) {
-                    row.insert(req.column.clone(), json!(new_order));
-                }
-            }
-        }
-        Ok(())
+        state.executed_sql.push(compiled);
+        let holds = |row: &PgRow, column: &str, value: &Value| match (row.get(column), value) {
+            (None | Some(Value::Null), Value::Null) => true,
+            (Some(Value::String(held)), Value::String(wanted)) => held.eq_ignore_ascii_case(wanted),
+            (Some(held), wanted) => held == wanted,
+            (None, _) => false,
+        };
+        let places = state
+            .tables
+            .get(req.table.table_name)
+            .into_iter()
+            .flatten()
+            .filter(|row| row.get("deletedAt").is_none_or(Value::is_null))
+            .filter(|row| {
+                req.list
+                    .iter()
+                    .all(|(column, value)| holds(row, column, value))
+            })
+            .filter_map(|row| {
+                let id = row.get("_id").and_then(Value::as_str)?.to_string();
+                let order = row.get(&req.column).and_then(Value::as_i64);
+                let created = row
+                    .get("createdAt")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string);
+                Some((id, order, created))
+            })
+            .collect();
+        Ok(Box::new(InMemoryLockedList {
+            executor: self,
+            req: req.clone(),
+            places,
+        }))
     }
 
     async fn read_m2m_pairs(
@@ -6511,7 +6760,9 @@ impl PgService {
             .await
     }
 
-    /// Transactionally moves row `id` into `place_of_id`'s position and renumbers the sibling list.
+    /// Moves row `id` to the place of `place_of_id` in its list and numbers the list again (Node's
+    /// `ContiguousOrder.move`), in one transaction that holds every row of the list from before it is
+    /// read until it is written.
     pub async fn move_in_list(
         &self,
         table: &'static PgTableDescriptor,
@@ -6537,12 +6788,12 @@ impl PgService {
                 .check_update_permission(table, &id_query(id), &check_patch, props)?;
         let narrowing = privacy_narrowing(table, props, ServiceRequest::Update);
 
-        let held = std::iter::once("createdAt")
+        let naming = std::iter::once("createdAt")
             .chain(table.tenant_column)
             .chain(spec.scope_columns.iter().copied())
             .filter(|column| find_column(table, column).is_some());
         let mut scope_sel = Map::new();
-        for column in ["_id", spec.column].into_iter().chain(held) {
+        for column in ["_id", spec.column].into_iter().chain(naming) {
             scope_sel.insert(column.to_string(), Value::Bool(true));
         }
 
@@ -6564,62 +6815,34 @@ impl PgService {
                 .await);
         };
 
-        // Every row of its list, in its project: the rows that step aside are the move's own
-        // bookkeeping, read as OneUptime, so a row the caller does not see keeps its place too.
-        let mut sibling_query = Map::new();
-        let scope_values = table
+        // Every row of its list, in its project, held until the move is written: the rows that
+        // step aside are the move's own bookkeeping, read as OneUptime, so a row the caller does
+        // not see keeps its place too, and two moves of one list run one after the other, each on
+        // the list as the other left it.
+        let mut list: Vec<(String, Value)> = Vec::new();
+        for column in table
             .tenant_column
             .into_iter()
             .chain(spec.scope_columns.iter().copied())
-            .filter_map(|column| Some((column, target_row.get(column)?)));
-        for (column, value) in scope_values {
-            let cond = if value.is_null() {
-                json!({ "_type": "IsNull" })
-            } else {
-                value.clone()
-            };
-            sibling_query.insert(column.to_string(), cond);
+        {
+            if let Some(value) = target_row.get(column) {
+                if !list.iter().any(|(named, _)| named == column) {
+                    list.push((column.to_string(), value.clone()));
+                }
+            }
         }
-
-        let (siblings, _) = self
-            .read_rows(
+        let held = self
+            .executor
+            .lock_list(&LockListExecRequest {
                 table,
-                vec![ScopedQueryBranch {
-                    query: sibling_query,
-                    scope_predicates: Vec::new(),
-                }],
-                Some(&scope_sel),
-                None,
-                (0, 10_000),
-                &InteractionProps::root(),
-                false,
-                false,
-            )
-            .await?;
-
-        let places: Vec<(String, Option<i64>, Option<String>)> = siblings
-            .iter()
-            .filter_map(|r| {
-                let rid = r.get("_id").and_then(Value::as_str)?.to_string();
-                let ord = r.get(spec.column).and_then(Value::as_i64);
-                let created = r
-                    .get("createdAt")
-                    .and_then(Value::as_str)
-                    .map(ToString::to_string);
-                Some((rid, ord, created))
+                column: spec.column.to_string(),
+                list,
             })
-            .collect();
+            .await?;
+        let changed = move_of_held_list(held.places(), table, spec, (id, place_of_id))?;
 
-        let changed = compute_move_in_list(
-            &places,
-            &id.to_string(),
-            &place_of_id.to_string(),
-            spec.descending,
-            !spec.is_numbered_list,
-        )?;
-
-        // Node's onBeforeMoveInList and onMoveInListSuccess: run for a move that changes the
-        // order, whatever the props say.
+        // Node's onBeforeMoveInList - inside the move's transaction, the list held - and
+        // onMoveInListSuccess: run for a move that changes the order, whatever the props say.
         let hooks = self.hooks_for(table.table_name);
         let ctx = HookContext {
             service: self,
@@ -6631,33 +6854,10 @@ impl PgService {
                     .on_before_move_in_list(ctx, id, &changed, props)
                     .await?;
             }
-            let q_table = quote_table_ident(table.table_name)?;
-            let q_col = quote_ident(spec.column)?;
-            let mut compiled_updates = Vec::with_capacity(changed.len());
-            let mut pairs = Vec::with_capacity(changed.len());
-            for row in &changed {
-                let uid = validate_uuid(&row.id)?;
-                let mut binder = ParamBinder::new();
-                let p_ord = binder.push(SqlParam::I64(row.order));
-                let p_id = binder.push(SqlParam::Uuid(uid));
-                let sql = format!("UPDATE {q_table} SET {q_col} = {p_ord} WHERE \"_id\" = {p_id}");
-                compiled_updates.push(CompiledSql {
-                    sql,
-                    params: binder.into_params(),
-                });
-                pairs.push((row.id.clone(), row.order));
-            }
             self.config
                 .replica_router
                 .mark_write(props, table.table_name);
-            self.executor
-                .move_in_list(&MoveInListExecRequest {
-                    table,
-                    column: spec.column.to_string(),
-                    compiled_updates,
-                    updates: pairs,
-                })
-                .await?;
+            held.write(&changed).await?;
             self.config
                 .replica_router
                 .mark_write(props, table.table_name);
@@ -11580,7 +11780,7 @@ mod tests {
         assert!(fast_sqlx
             .delete(&DeleteExecRequest {
                 table: incident,
-                compiled: dummy_compiled.clone(),
+                compiled: dummy_compiled,
                 branches: vec![],
                 hard_delete: false,
                 props: root.clone(),
@@ -11588,11 +11788,10 @@ mod tests {
             .await
             .is_err());
         assert!(fast_sqlx
-            .move_in_list(&MoveInListExecRequest {
+            .lock_list(&LockListExecRequest {
                 table: incident,
                 column: "order".into(),
-                compiled_updates: vec![dummy_compiled],
-                updates: vec![],
+                list: vec![],
             })
             .await
             .is_err());
@@ -11969,6 +12168,101 @@ mod tests {
             exec.state.lock().m2m.get("MonitorLabel"),
             Some(&vec![(id, label)])
         );
+        Ok(())
+    }
+
+    /// A move's statements, as Node's `ContiguousOrder` wrote them: the list's rows locked in id
+    /// order - each column naming the list compared as the column holds it, an empty one as
+    /// empty, deleted rows left out - and the rows given another number written in one statement
+    /// held to the same list, their `updatedAt` and `version` stamped.
+    #[test]
+    fn a_move_locks_its_list_in_id_order_and_writes_it_in_one_statement(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let page = "6f1b1a4e-3a43-4c58-9a1e-2b8f3f6c1d10";
+        let resources = LockListExecRequest {
+            table: find_pg_table("StatusPageResource").ok_or("StatusPageResource")?,
+            column: "order".to_string(),
+            list: vec![
+                ("projectId".to_string(), json!(P1)),
+                ("statusPageId".to_string(), json!(page)),
+                ("statusPageGroupId".to_string(), Value::Null),
+            ],
+        };
+        let lock = compile_list_lock(&resources)?;
+        assert_eq!(
+            lock.sql,
+            "SELECT t0.\"_id\" AS \"_id\", t0.\"order\"::bigint AS \"order\", t0.\"createdAt\" AS \"createdAt\" FROM \"StatusPageResource\" t0 WHERE t0.\"projectId\" = $1 AND t0.\"statusPageId\" = $2 AND t0.\"statusPageGroupId\" IS NULL AND t0.\"deletedAt\" IS NULL ORDER BY t0.\"_id\" ASC FOR UPDATE"
+        );
+        assert_eq!(
+            lock.params,
+            vec![
+                SqlParam::Uuid(Uuid::parse_str(P1)?),
+                SqlParam::Uuid(Uuid::parse_str(page)?)
+            ]
+        );
+
+        let first = "0a7e3c1e-5b8d-4f0e-9c2a-6d4b8e1f2a30";
+        let second = "1b8f4d2f-6c9e-4a1f-8d3b-7e5c9f2a3b41";
+        let write = compile_list_write(
+            &resources,
+            &[
+                MovedRow {
+                    id: second.to_string(),
+                    order: 1,
+                },
+                MovedRow {
+                    id: first.to_string(),
+                    order: 2,
+                },
+            ],
+        )?;
+        assert_eq!(
+            write.sql,
+            "UPDATE \"StatusPageResource\" AS \"row\" SET \"order\" = \"moved\".\"order\", \"updatedAt\" = now(), \"version\" = \"row\".\"version\" + 1 FROM (VALUES ($1::uuid, $2::integer), ($3::uuid, $4::integer)) AS \"moved\"(\"_id\", \"order\") WHERE \"row\".\"_id\" = \"moved\".\"_id\" AND \"row\".\"projectId\" = $5 AND \"row\".\"statusPageId\" = $6 AND \"row\".\"statusPageGroupId\" IS NULL"
+        );
+        assert_eq!(
+            write.params,
+            vec![
+                SqlParam::Uuid(Uuid::parse_str(second)?),
+                SqlParam::I64(1),
+                SqlParam::Uuid(Uuid::parse_str(first)?),
+                SqlParam::I64(2),
+                SqlParam::Uuid(Uuid::parse_str(P1)?),
+                SqlParam::Uuid(Uuid::parse_str(page)?)
+            ]
+        );
+        // A move that changes nothing writes nothing.
+        assert!(compile_list_write(&resources, &[]).is_err());
+
+        // A kind naming a list is compared as text: a public note approval step's event type.
+        let steps = LockListExecRequest {
+            table: find_pg_table("PublicNoteApprovalStep").ok_or("PublicNoteApprovalStep")?,
+            column: "order".to_string(),
+            list: vec![
+                ("projectId".to_string(), json!(P1)),
+                ("eventType".to_string(), json!("Incident")),
+            ],
+        };
+        let lock = compile_list_lock(&steps)?;
+        assert!(lock
+            .sql
+            .contains("t0.\"projectId\" = $1 AND t0.\"eventType\" = $2 AND"));
+        assert_eq!(lock.params[1], SqlParam::Text("Incident".to_string()));
+
+        // A column that names no list, or an id that is none, is refused before any statement.
+        let unknown = LockListExecRequest {
+            list: vec![("noSuchColumn".to_string(), json!(P1))],
+            ..resources.clone()
+        };
+        assert_eq!(
+            compile_list_lock(&unknown).err().map(|e| e.http_status()),
+            Some(400)
+        );
+        let not_an_id = LockListExecRequest {
+            list: vec![("statusPageId".to_string(), json!("page one"))],
+            ..resources
+        };
+        assert!(compile_list_lock(&not_an_id).is_err());
         Ok(())
     }
 
