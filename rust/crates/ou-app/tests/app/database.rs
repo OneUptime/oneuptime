@@ -18,7 +18,7 @@ use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::{
     find_table, AccessChange, AccessChangeAnnouncer, AccessChangeRelay, DbError, HookRegistryError,
-    InteractionProps, PgHookRegistry,
+    InteractionProps, NotPortedWorkspaceMessaging, PgHookRegistry,
 };
 use ou_model_hooks::ModelHookDeps;
 use ou_telemetry::{shared_generation_key, shared_verdict_key};
@@ -67,6 +67,12 @@ async fn the_registry_holds_every_crates_hooks_once() -> TestResult {
     ou_domain_platform::security_data_hooks::register_model_hooks(
         &mut each_crates,
         &ou_domain_platform::security_data_hooks::SecurityDataHookDeps::default(),
+    )?;
+    // A security playbook run's own hooks (#15147).
+    ou_domain_security::register_model_hooks(
+        &mut each_crates,
+        None,
+        Arc::new(NotPortedWorkspaceMessaging),
     )?;
     ou_auth::sso_hooks::register_sso_model_hooks(&mut each_crates)?;
     ou_auth::sso_provider_writes::register_sign_in_rule_announcements(

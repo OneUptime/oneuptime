@@ -541,8 +541,9 @@ impl DomainJobExecutor for NoRustExecutor {
 /// `ou_domain_incidents`' reminders follow the reminder rules it matches, and its incidents'
 /// call transcripts are got from the providers, read by OneUptime AI and posted, and taken back
 /// with the sign-in they were read through (`ou_app::call_transcripts`),
-/// `ou_domain_platform` evaluates SLOs and polls the security products a project is connected
-/// to, `ou_domain_security` takes a security playbook run's steps on its case and queues again
+/// `ou_domain_platform` evaluates SLOs, polls the security products a project is connected
+/// to, and finds a project's data stores, evaluates them, groups their issues and tells their
+/// owners (Data Security), `ou_domain_security` takes a security playbook run's steps on its case and queues again
 /// or fails the runs their queue or worker lost, `ou_telemetry_jobs` meters telemetry usage and
 /// publishes it as metrics, erases the session recordings people ask to have erased, publishes
 /// the session replay budgets and works out the values of the measurements projects define, and
@@ -576,6 +577,12 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "DashboardCerts:OrderSSL",
     "DashboardCerts:RenewCerts",
     "DashboardCerts:VerifyCnameWhoseCnameisNotVerified",
+    "DataSecurity:Discover",
+    "DataSecurity:DiscoverProject",
+    "DataSecurity:EvaluateAll",
+    "DataSecurity:EvaluateProject",
+    "DataSecurity:GroupIssues",
+    "DataSecurity:NotifyOwners",
     "DeviceManagementConnection:Read",
     "DeviceManagementConnection:ReadDueConnections",
     "FormCerts:CheckOrderStatus",
