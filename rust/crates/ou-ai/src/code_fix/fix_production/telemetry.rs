@@ -13,12 +13,19 @@ use ou_db_ch::{ClickHouseClient, QuerySettings, TimeoutOverflowMode};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use super::log_verdict::LogMeasure;
 use super::telemetry_verdict::{
     TelemetryArrival, TelemetryArrivalKind, TelemetryFixSignal, TelemetrySignalCounts,
 };
 
 use super::performance_verdict::PerformanceMeasure;
 use super::verdict::{MissingStackTraceMeasure, OperationFailureMeasure};
+use crate::insight_scan::log_insight::{
+    LOG_INSIGHT_ERROR_SEVERITIES, LOG_INSIGHT_FAILED_SAMPLE_SIZE, LOG_INSIGHT_NOISY_PATTERN_ROWS,
+    LOG_INSIGHT_NOISY_SAMPLE_SIZE,
+};
+use crate::insight_scan::log_pattern::push_pattern_expression;
+use crate::insight_scan::logs::sanitize_pattern;
 
 /// The resource attribute a service's telemetry names its version in
 /// (`SERVICE_VERSION_ATTRIBUTE`).
@@ -50,6 +57,12 @@ struct TelemetryTable {
     name: &'static str,
     time_column: &'static str,
 }
+
+/// A failed span's status (`SpanStatus.Error`).
+const SPAN_STATUS_ERROR: i32 = 2;
+
+/// The most traces one count of their logs names (`TRACE_LOG_COUNT_MAX_TRACES`).
+const TRACE_LOG_COUNT_MAX_TRACES: usize = 100;
 
 /// The most texts one search reads back (`MAX_TEXTS_READ`).
 const MAX_TEXTS_READ: u64 = 500;
@@ -230,6 +243,218 @@ impl FixProductionTelemetry {
             .push_sql(" GROUP BY text LIMIT ")
             .push_param(ChParamType::UInt64, MAX_TEXTS_READ.to_string());
         Ok(statement)
+    }
+
+    /// The Error and Fatal logs of the window - those holding `search_text`, else those of
+    /// `pattern`, else all of them (`measureErrorLogs`).
+    pub async fn measure_error_logs(
+        &self,
+        window: &FixTelemetryWindow,
+        search_text: Option<&str>,
+        pattern: Option<&str>,
+    ) -> Result<LogMeasure, String> {
+        let mut statement =
+            Statement::from_sql(format!("SELECT count() AS cnt FROM {}", LOG_TABLE.name));
+        Self::push_window(&mut statement, LOG_TABLE, window)?;
+        statement.push_sql(" AND severityText IN (");
+        for (index, severity) in LOG_INSIGHT_ERROR_SEVERITIES.iter().enumerate() {
+            if index > 0 {
+                statement.push_sql(", ");
+            }
+            statement.push_param(ChParamType::String, *severity);
+        }
+        statement.push_sql(")");
+        if let Some(text) = search_text.filter(|text| !text.is_empty()) {
+            statement
+                .push_sql(" AND position(ifNull(body, ''), ")
+                .push_text_param(text, ParamOptions::plain())
+                .push_sql(") > 0");
+        } else if let Some(pattern) = pattern.filter(|pattern| !pattern.is_empty()) {
+            statement.push_sql(" AND ");
+            push_pattern_expression(&mut statement);
+            statement
+                .push_sql(" = ")
+                .push_text_param(pattern, ParamOptions::plain());
+        }
+        let rows = self.rows(&statement).await?;
+        let matched = rows.first().map_or(0, |row| count(row, "cnt")) as f64;
+        Ok(LogMeasure {
+            matched_count: matched,
+            total_count: matched,
+        })
+    }
+
+    /// A noisy log's lines and all of the service's in the window (`measureNoisyLog`): in one
+    /// scan when its search text is known - which a version narrows - else over a sample of the
+    /// service's lines grouped by their message.
+    pub async fn measure_noisy_log(
+        &self,
+        window: &FixTelemetryWindow,
+        service_id: Uuid,
+        search_text: Option<&str>,
+        pattern: Option<&str>,
+    ) -> Result<LogMeasure, String> {
+        if let Some(text) = search_text.filter(|text| !text.is_empty()) {
+            let mut statement = Statement::from_sql(
+                "SELECT count() AS totalCnt, countIf(position(ifNull(body, ''), ",
+            );
+            statement
+                .push_text_param(text, ParamOptions::plain())
+                .push_sql(&format!(") > 0) AS matchedCnt FROM {}", LOG_TABLE.name));
+            Self::push_window(&mut statement, LOG_TABLE, window)?;
+            let rows = self.rows(&statement).await?;
+            let row = rows.first();
+            return Ok(LogMeasure {
+                matched_count: row.map_or(0.0, |row| number(row, "matchedCnt")),
+                total_count: row.map_or(0.0, |row| number(row, "totalCnt")),
+            });
+        }
+        // `getServiceLogPatterns`, over a sample of the service's lines.
+        let mut statement =
+            Statement::from_sql("SELECT pattern, cnt, sum(cnt) OVER () AS sampled FROM (SELECT ");
+        push_pattern_expression(&mut statement);
+        statement
+            .push_sql(&format!(
+                " AS pattern, count() AS cnt FROM (SELECT body, time FROM {} WHERE projectId = ",
+                LOG_TABLE.name
+            ))
+            .push_param(ChParamType::String, window.project_id.to_string())
+            .push_sql(" AND time >= ")
+            .push_param(ChParamType::DateTime64, clickhouse_time(window.from))
+            .push_sql(" AND time < ")
+            .push_param(ChParamType::DateTime64, clickhouse_time(window.to))
+            .push_sql(" AND primaryEntityId = ")
+            .push_param(ChParamType::String, service_id.to_string())
+            .push_sql(" AND retentionDate >= now() AND notEmpty(trimBoth(ifNull(body, ''))) LIMIT ")
+            .push_param(
+                ChParamType::UInt64,
+                LOG_INSIGHT_NOISY_SAMPLE_SIZE.to_string(),
+            )
+            .push_sql(
+                ") GROUP BY pattern) WHERE pattern != '' ORDER BY cnt DESC, pattern ASC LIMIT ",
+            )
+            .push_param(
+                ChParamType::UInt64,
+                LOG_INSIGHT_NOISY_PATTERN_ROWS.max(50).to_string(),
+            );
+        let rows = self.rows(&statement).await?;
+        let sampled = rows
+            .iter()
+            .map(|row| number(row, "sampled"))
+            .fold(0.0, f64::max);
+        let matched = match pattern.filter(|pattern| !pattern.is_empty()) {
+            Some(pattern) => rows
+                .iter()
+                .filter(|row| {
+                    row.get("pattern")
+                        .and_then(Value::as_str)
+                        .is_some_and(|found| sanitize_pattern(found) == pattern)
+                })
+                .map(|row| number(row, "cnt"))
+                .sum(),
+            None => 0.0,
+        };
+        Ok(LogMeasure {
+            matched_count: matched,
+            total_count: sampled,
+        })
+    }
+
+    /// The service's logs in the window, and those carrying a trace ID
+    /// (`measureLogTraceContext`).
+    pub async fn measure_log_trace_context(
+        &self,
+        window: &FixTelemetryWindow,
+    ) -> Result<LogMeasure, String> {
+        let mut statement = Statement::from_sql(format!(
+            "SELECT count() AS totalCnt, countIf(ifNull(traceId, '') != '') AS tracedCnt FROM {}",
+            LOG_TABLE.name
+        ));
+        Self::push_window(&mut statement, LOG_TABLE, window)?;
+        let rows = self.rows(&statement).await?;
+        let row = rows.first();
+        Ok(LogMeasure {
+            matched_count: row.map_or(0.0, |row| number(row, "tracedCnt")),
+            total_count: row.map_or(0.0, |row| number(row, "totalCnt")),
+        })
+    }
+
+    /// A sample of the operation's failed requests (the traces of its failed spans), and how
+    /// many of them carry a log line of the service (`measureSilentFailures`).
+    pub async fn measure_silent_failures(
+        &self,
+        window: &FixTelemetryWindow,
+        service_id: Uuid,
+        operation_name: &str,
+    ) -> Result<LogMeasure, String> {
+        let mut statement =
+            Statement::from_sql(format!("SELECT DISTINCT traceId FROM {}", SPAN_TABLE.name));
+        Self::push_window(&mut statement, SPAN_TABLE, window)?;
+        statement
+            .push_sql(" AND name = ")
+            .push_text_param(operation_name, ParamOptions::plain())
+            .push_sql(" AND statusCode = ")
+            .push_param(ChParamType::Int32, SPAN_STATUS_ERROR.to_string())
+            .push_sql(" AND ifNull(traceId, '') != '' LIMIT ")
+            .push_param(
+                ChParamType::UInt64,
+                LOG_INSIGHT_FAILED_SAMPLE_SIZE.to_string(),
+            );
+        let trace_ids: Vec<String> = self
+            .rows(&statement)
+            .await?
+            .iter()
+            .filter_map(|row| row.get("traceId").and_then(Value::as_str))
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty())
+            .collect();
+        if trace_ids.is_empty() {
+            return Ok(LogMeasure::default());
+        }
+        // `getServiceLogCountsByTrace`: the lines the service logged in each trace.
+        let mut ids: Vec<&str> = Vec::new();
+        for id in &trace_ids {
+            if !ids.contains(&id.as_str()) {
+                ids.push(id);
+            }
+        }
+        ids.truncate(TRACE_LOG_COUNT_MAX_TRACES);
+        let mut counts = Statement::from_sql(format!(
+            "SELECT traceId, count() AS cnt FROM {} WHERE projectId = ",
+            LOG_TABLE.name
+        ));
+        counts
+            .push_param(ChParamType::String, window.project_id.to_string())
+            .push_sql(" AND time >= ")
+            .push_param(ChParamType::DateTime64, clickhouse_time(window.from))
+            .push_sql(" AND time < ")
+            .push_param(ChParamType::DateTime64, clickhouse_time(window.to))
+            .push_sql(" AND primaryEntityId = ")
+            .push_param(ChParamType::String, service_id.to_string())
+            .push_sql(" AND traceId IN (");
+        for (index, id) in ids.iter().enumerate() {
+            if index > 0 {
+                counts.push_sql(", ");
+            }
+            counts.push_text_param(id, ParamOptions::plain());
+        }
+        counts.push_sql(") AND retentionDate >= now() GROUP BY traceId");
+        let logged: Vec<String> = self
+            .rows(&counts)
+            .await?
+            .iter()
+            .filter(|row| number(row, "cnt") > 0.0)
+            .filter_map(|row| row.get("traceId").and_then(Value::as_str))
+            .map(|id| id.trim().to_lowercase())
+            .collect();
+        let matched = trace_ids
+            .iter()
+            .filter(|id| logged.contains(&id.to_lowercase()))
+            .count();
+        Ok(LogMeasure {
+            matched_count: matched as f64,
+            total_count: trace_ids.len() as f64,
+        })
     }
 
     /// The spans and logs sent in the window - only the signals asked for (`countSignals`).

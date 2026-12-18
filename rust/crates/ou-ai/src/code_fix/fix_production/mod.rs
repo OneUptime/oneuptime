@@ -8,6 +8,7 @@
 //! - [`performance_verdict`]: the Performance check's decisions (`PerformanceFixVerdict`).
 //! - [`recurrence_verdict`]: the Recurrence check's decisions (`RecurrenceFixVerdict`).
 //! - [`profile_verdict`]: the Profile check's decisions (`ProfileFixVerdict`).
+//! - [`log_verdict`]: the LogPattern check's decisions (`LogFixVerdict`).
 //! - [`feed`]: what a decided check says on an incident's or an alert's feed
 //!   (`FixProductionFeed`).
 //! - [`telemetry`]: what the checks read of a service's telemetry (`FixProductionTelemetry`).
@@ -19,6 +20,7 @@
 
 pub mod check;
 pub mod feed;
+pub mod log_verdict;
 pub mod performance_verdict;
 pub mod picker;
 pub mod profile_verdict;

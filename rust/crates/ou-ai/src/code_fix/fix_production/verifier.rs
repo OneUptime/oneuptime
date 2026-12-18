@@ -16,8 +16,9 @@
 //!    a stack trace; a slow operation's p99 ([`performance`]); the incidents or alerts the
 //!    monitors of an investigated incident or alert raise ([`recurrence`]); a slow function's
 //!    own-code share of its service's profiles ([`profile`]); whether what a telemetry
-//!    improvement adds arrives ([`telemetry_fix`]). A fix whose target passed while the service
-//!    got worse is regressed ([`super::side_effect_guard`]).
+//!    improvement adds arrives ([`telemetry_fix`]); a log problem's lines ([`log_fix`]). A fix
+//!    whose target passed while the service got worse is regressed
+//!    ([`super::side_effect_guard`]).
 //! 3. Verified, regressed or unverifiable is final. A verified exception fix resolves the
 //!    exception and a regressed one reopens it, and the insight that asked for the fix is
 //!    resolved or put back in front of people. A regressed fix teaches its repository not to
@@ -27,9 +28,9 @@
 //! that could not be checked, or that a run had no time left for, is checked again next time.
 //!
 //! Not ported yet (the job's entry in `ou_workers::not_ported`): the checks of the other
-//! recipes (a log pattern, a metric, a frontend's UX, a cost right-sizing, an AI app's LLM
-//! quality, a telemetry leak and a store's configuration) - a fix Node watched with one of them is
-//! left as it is, never decided here; the pull requests people
+//! recipes (a metric, a frontend's UX, a cost right-sizing, an AI app's LLM quality, a telemetry
+//! leak and a store's configuration) - a fix Node watched with one of them is left as it is,
+//! never decided here; the pull requests people
 //! link to Data Security issues as their fixes; and what follows a decided fix in Node - the
 //! comment on its pull request and the second-round fix of a regressed one
 //! (`FixRegressionFollowUp`), and the autonomy a regressed fix costs
@@ -81,11 +82,13 @@ use crate::recent_changes::{
 };
 use crate::AiError;
 
+mod log_fix;
 mod performance;
 mod profile;
 mod recurrence;
 mod telemetry_fix;
 
+pub use log_fix::LogPatternFixBaseline;
 pub use performance::PerformanceFixBaseline;
 pub use profile::ProfileFixBaseline;
 pub use recurrence::RecurrenceFixBaseline;
@@ -362,6 +365,13 @@ pub struct ExternalWatch {
     pub target_file_name: Option<String>,
     #[serde(default)]
     pub target_profile_type: Option<String>,
+    /// The log problem a log fix it watches is for (`LogPatternFixKind`).
+    #[serde(default)]
+    pub target_log_kind: Option<String>,
+    #[serde(default)]
+    pub target_log_pattern: Option<String>,
+    #[serde(default)]
+    pub target_log_search_text: Option<String>,
     /// `Spans`, `Logs`: what a telemetry improvement it watches adds to.
     #[serde(default)]
     pub target_telemetry_signals: Option<Vec<Value>>,
@@ -809,6 +819,10 @@ impl FixProductionVerifier {
             }
             Some(FixProductionCheck::Telemetry) => {
                 self.verify_telemetry_fix(fix, run).await?;
+                Ok(Checked::Checked)
+            }
+            Some(FixProductionCheck::LogPattern) => {
+                self.verify_log_fix(fix, run).await?;
                 Ok(Checked::Checked)
             }
             Some(check) => {
