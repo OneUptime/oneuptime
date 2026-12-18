@@ -19,9 +19,12 @@ use ou_domain_incidents::who_is_told::model::{
 };
 use ou_domain_incidents::who_is_told::paging::{Paging, PagingRule};
 use ou_domain_incidents::who_is_told::record_rules::{
-    rule_matches, DraftRecord, RecordRule, RuleColumns, RuleMonitor,
+    rule_matches, DraftRecord, InheritSource, RecordRule, RuleColumns, RuleMonitor,
 };
 use ou_domain_incidents::who_is_told::resolve::{read_chain_monitors, resolve_project};
+use ou_domain_incidents::who_is_told::resources::{
+    configured_resources, linked_resources, ResourcesRead,
+};
 use serde_json::json;
 use sqlx::PgPool;
 use std::collections::HashSet;
@@ -1141,7 +1144,6 @@ async fn what_opens_is_made_private_labelled_and_owned_by_its_rules_as_its_creat
     let monitors = read_chain_monitors(&pool, project).await?;
     assert_eq!(monitors[0].label_ids, vec![prod.to_string()]);
     let resolved = resolve_project(&pool, &state, &server, project, &monitors, None).await?;
-    assert!(!resolved.leaves_out_resources);
     let events = &resolved.chains[0].criteria[0].events;
     let (incident, alert) = (&events[0], &events[1]);
     assert!(
@@ -1217,7 +1219,8 @@ async fn what_opens_is_made_private_labelled_and_owned_by_its_rules_as_its_creat
         vec!["Owned"]
     );
 
-    // An owner rule inheriting from hosts is left out, and said to be.
+    // An owner rule inheriting from hosts adds nobody to what a website monitor opens: it is
+    // about no host.
     add_record_rule(
         &pool,
         "AlertOwnerRule",
@@ -1227,7 +1230,8 @@ async fn what_opens_is_made_private_labelled_and_owned_by_its_rules_as_its_creat
     )
     .await?;
     let resolved = resolve_project(&pool, &state, &server, project, &monitors, None).await?;
-    assert!(resolved.leaves_out_resources);
+    let alert = &resolved.chains[0].criteria[0].events[1];
+    assert_eq!(alert.owner_ids.user_ids, vec![ana.to_string()]);
     Ok(())
 }
 
@@ -1650,6 +1654,515 @@ async fn an_alert_grouping_rule_s_monitor_type_holds_in_the_chains_as_in_its_eng
         let in_engine = matches_rule(&pool, &filter, &subject).await?;
         let in_chains = rule_matches(&pool, &rule, &record).await?;
         assert_eq!((in_chains, in_engine), (holds, holds), "column {column:?}");
+    }
+    Ok(())
+}
+
+/// A resource of `table` of `project` named `name`, with the value its telemetry is matched on
+/// (`hostIdentifier`, `clusterIdentifier`) when it has one.
+async fn add_resource(
+    pool: &PgPool,
+    table: &str,
+    project: Uuid,
+    name: &str,
+    identifier: Option<(&str, &str)>,
+) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    let (column, placeholder) = match identifier {
+        Some((column, _)) => (format!(r#", "{column}""#), ", $5"),
+        None => (String::new(), ""),
+    };
+    let insert = format!(
+        r#"INSERT INTO "{table}" ("_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt"{column})
+           VALUES ($1, $2, $3, $4, 1, NOW(), NOW(){placeholder})"#
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(insert))
+        .bind(id)
+        .bind(project)
+        .bind(name)
+        .bind(format!("{}-{}", table.to_lowercase(), id.simple()));
+    if let Some((_, value)) = identifier {
+        query = query.bind(value);
+    }
+    query.execute(pool).await?;
+    Ok(id)
+}
+
+/// A project named `name`.
+async fn add_project(pool: &PgPool, name: &str) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, NOW(), NOW(), 1)"#,
+    )
+    .bind(id)
+    .bind(name)
+    .bind(format!("project-{}", id.simple()))
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// Steps of one step holding `data`, as the Dashboard saves them.
+fn steps_of(data: serde_json::Value) -> serde_json::Value {
+    json!({
+        "_type": "MonitorSteps",
+        "value": { "monitorStepsInstanceArray": [{ "_type": "MonitorStep", "value": data }] }
+    })
+}
+
+/// A metric view of one query filtered by `attributes`.
+fn metric_view(attributes: serde_json::Value) -> serde_json::Value {
+    json!({
+        "queryConfigs": [{
+            "metricQueryData": { "filterData": { "metricName": "cpu", "attributes": attributes } }
+        }]
+    })
+}
+
+#[tokio::test]
+async fn what_a_monitor_names_or_is_linked_to_is_its_project_s_rows_a_name_in_any_case(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = add_project(&pool, "Acme").await?;
+    let other_project = add_project(&pool, "Other").await?;
+    let offline = Uuid::new_v4();
+    exec(
+        &pool,
+        r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Offline', 'offline-' || $1::text, '#dc2626', 3, 1, NOW(), NOW())"#,
+        &[offline, project],
+    )
+    .await?;
+    let web = add_resource(
+        &pool,
+        "Host",
+        project,
+        "Web",
+        Some(("hostIdentifier", "web-01")),
+    )
+    .await?;
+    add_resource(
+        &pool,
+        "Host",
+        other_project,
+        "Web",
+        Some(("hostIdentifier", "web-01")),
+    )
+    .await?;
+    let box_host = add_resource(
+        &pool,
+        "Host",
+        project,
+        "Box",
+        Some(("hostIdentifier", "box-01")),
+    )
+    .await?;
+    let docker_box = add_resource(
+        &pool,
+        "DockerHost",
+        project,
+        "Box",
+        Some(("hostIdentifier", "box-01")),
+    )
+    .await?;
+    let cluster = add_resource(
+        &pool,
+        "KubernetesCluster",
+        project,
+        "East",
+        Some(("clusterIdentifier", "prod-east")),
+    )
+    .await?;
+    let checkout = add_resource(&pool, "Service", project, "Checkout-API", None).await?;
+    add_resource(&pool, "Service", other_project, "checkout-api", None).await?;
+    let payments = add_resource(&pool, "Service", project, "Payments", None).await?;
+    let monitor = add_monitor(
+        &pool,
+        (project, offline),
+        "Checkout",
+        "Website",
+        false,
+        steps_of(json!({ "id": "step-1" })),
+    )
+    .await?
+    .to_string();
+    let resolve = |monitor_type: &'static str, data: serde_json::Value| {
+        let (pool, monitor) = (pool.clone(), monitor.clone());
+        async move {
+            let steps = steps_of(data);
+            configured_resources(&pool, project, &monitor, monitor_type, Some(&steps)).await
+        }
+    };
+
+    // A host monitor's host, named in another case: the project's, not the other one's.
+    let about = resolve(
+        "Host",
+        json!({ "hostMonitor": { "hostIdentifier": " Web-01 " } }),
+    )
+    .await;
+    assert_eq!(about.ids(InheritSource::Hosts), [web.to_string()]);
+    // A Docker monitor's host filter names its Docker host, never the Host of that name.
+    let about = resolve(
+        "Docker",
+        json!({ "dockerMonitor": {
+            "hostIdentifier": "box-01",
+            "metricViewConfig": metric_view(json!({ "resource.host.name": "box-01" }))
+        } }),
+    )
+    .await;
+    assert_eq!(
+        about.ids(InheritSource::DockerHosts),
+        [docker_box.to_string()]
+    );
+    assert!(about.ids(InheritSource::Hosts).is_empty());
+    assert_ne!(box_host, docker_box);
+    // A step bound to a cluster renamed since names it by its name now; unbound, the old name
+    // names nothing.
+    let bound = json!({ "kubernetesMonitor": {
+        "clusterIdentifier": "prod-old",
+        "resourceId": cluster.to_string()
+    } });
+    let about = resolve("Kubernetes", bound).await;
+    assert_eq!(
+        about.ids(InheritSource::KubernetesClusters),
+        [cluster.to_string()]
+    );
+    let unbound = json!({ "kubernetesMonitor": { "clusterIdentifier": "prod-old" } });
+    assert!(resolve("Kubernetes", unbound).await.is_empty());
+    // A metric filter's service, by name in any case and by id.
+    let about = resolve(
+        "Metrics",
+        json!({ "metricMonitor": {
+            "metricViewConfig": metric_view(json!({ "oneuptime.service.name": "checkout-api" })),
+            "telemetryServiceIds": [object_id(payments)]
+        } }),
+    )
+    .await;
+    let mut services = about.ids(InheritSource::Services).to_vec();
+    services.sort();
+    let mut expected = vec![checkout.to_string(), payments.to_string()];
+    expected.sort();
+    assert_eq!(services, expected);
+    // An id Postgres cannot read as one fails the lookup: nothing is linked, as in Node.
+    let about = resolve(
+        "Metrics",
+        json!({ "metricMonitor": { "metricViewConfig": metric_view(json!({
+            "oneuptime.service.name": "checkout-api",
+            "oneuptime.host.id": "not-an-id"
+        })) } }),
+    )
+    .await;
+    assert!(about.is_empty());
+
+    // What the monitor was linked to by hand, of the kinds a rule inherits from; and both
+    // together, each once.
+    let monitor_id = Uuid::parse_str(&monitor)?;
+    link(
+        &pool,
+        "MonitorService",
+        ("monitorId", "serviceId"),
+        (monitor_id, payments),
+    )
+    .await?;
+    link(
+        &pool,
+        "MonitorHost",
+        ("monitorId", "hostId"),
+        (monitor_id, web),
+    )
+    .await?;
+    let linked = linked_resources(&pool, project, &monitor).await;
+    assert_eq!(linked.ids(InheritSource::Services), [payments.to_string()]);
+    assert_eq!(linked.ids(InheritSource::Hosts), [web.to_string()]);
+    let host_steps = steps_of(json!({ "hostMonitor": { "hostIdentifier": "web-01" } }));
+    let mut read = ResourcesRead::default();
+    let about = read
+        .of(&pool, project, &monitor, "Host", Some(&host_steps))
+        .await;
+    assert_eq!(about.ids(InheritSource::Hosts), [web.to_string()]);
+    assert_eq!(about.ids(InheritSource::Services), [payments.to_string()]);
+    // Read once per monitor.
+    exec(&pool, r#"DELETE FROM "MonitorService""#, &[]).await?;
+    let again = read
+        .of(&pool, project, &monitor, "Host", Some(&host_steps))
+        .await;
+    assert_eq!(again, about);
+    Ok(())
+}
+
+#[tokio::test]
+async fn owner_and_label_rules_inherit_from_the_hosts_and_services_what_opens_is_about(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = add_project(&pool, "Acme").await?;
+    let other_project = add_project(&pool, "Other").await?;
+    let (critical, minor, offline, pci) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    exec(
+        &pool,
+        r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Critical', 'critical-' || $1::text, '#dc2626', 1, 1, NOW(), NOW())"#,
+        &[critical, project],
+    )
+    .await?;
+    exec(
+        &pool,
+        r#"INSERT INTO "AlertSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Minor', 'minor-' || $1::text, '#f59e0b', 1, 1, NOW(), NOW())"#,
+        &[minor, project],
+    )
+    .await?;
+    exec(
+        &pool,
+        r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Offline', 'offline-' || $1::text, '#dc2626', 3, 1, NOW(), NOW())"#,
+        &[offline, project],
+    )
+    .await?;
+    exec(
+        &pool,
+        r#"INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'pci', 'pci-' || $1::text, '#000000', 1, NOW(), NOW())"#,
+        &[pci, project],
+    )
+    .await?;
+    // Bob owns host web-01 and the Infra team does; Ana owns the payments service, which the
+    // monitor was linked to by hand and is labelled pci. Zed owns another project's web-01.
+    let (ana, bob, zed) = (
+        add_user(&pool, "Ana").await?,
+        add_user(&pool, "Bob").await?,
+        add_user(&pool, "Zed").await?,
+    );
+    let infra = add_team(&pool, project, "Infra").await?;
+    add_member(&pool, project, infra, ana, true).await?;
+    add_member(&pool, project, infra, bob, true).await?;
+    let web = add_resource(
+        &pool,
+        "Host",
+        project,
+        "Web",
+        Some(("hostIdentifier", "web-01")),
+    )
+    .await?;
+    let elsewhere = add_resource(
+        &pool,
+        "Host",
+        other_project,
+        "Web",
+        Some(("hostIdentifier", "web-01")),
+    )
+    .await?;
+    let payments = add_resource(&pool, "Service", project, "Payments", None).await?;
+    for (table, column, resource, owner_column, owner) in [
+        ("HostOwnerUser", "hostId", web, "userId", bob),
+        ("HostOwnerTeam", "hostId", web, "teamId", infra),
+        ("HostOwnerUser", "hostId", elsewhere, "userId", zed),
+        ("ServiceOwnerUser", "serviceId", payments, "userId", ana),
+    ] {
+        let resource_project = if resource == elsewhere {
+            other_project
+        } else {
+            project
+        };
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "{table}" ("_id", "projectId", "{column}", "{owner_column}", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, 1, NOW(), NOW())"#
+        )))
+        .bind(Uuid::new_v4())
+        .bind(resource_project)
+        .bind(resource)
+        .bind(owner)
+        .execute(&pool)
+        .await?;
+    }
+    link(
+        &pool,
+        "ServiceLabel",
+        ("serviceId", "labelId"),
+        (payments, pci),
+    )
+    .await?;
+    let (pci_policy, ana_policy) = (
+        add_policy(&pool, project, "PCI").await?,
+        add_policy(&pool, project, "Ana's alerts").await?,
+    );
+
+    // An incident owner rule inherits the hosts' owners and a label rule the services' labels;
+    // an on-call rule pages incidents labelled pci. An alert owner rule inherits the services'
+    // owners, and an alert on-call rule pages the alerts Ana owns.
+    add_record_rule(
+        &pool,
+        "IncidentOwnerRule",
+        project,
+        "Host owners",
+        &[("inheritOwnersFromHosts", "TRUE")],
+    )
+    .await?;
+    add_record_rule(
+        &pool,
+        "IncidentLabelRule",
+        project,
+        "Service labels",
+        &[("inheritLabelsFromServices", "TRUE")],
+    )
+    .await?;
+    let by_label = add_record_rule(&pool, "IncidentOnCallRule", project, "PCI", &[]).await?;
+    link(
+        &pool,
+        "IncidentOnCallRuleIncidentLabel",
+        ("incidentOnCallRuleId", "labelId"),
+        (by_label, pci),
+    )
+    .await?;
+    link(
+        &pool,
+        "IncidentOnCallRuleOnCallDutyPolicy",
+        ("incidentOnCallRuleId", "onCallDutyPolicyId"),
+        (by_label, pci_policy),
+    )
+    .await?;
+    add_record_rule(
+        &pool,
+        "AlertOwnerRule",
+        project,
+        "Service owners",
+        &[("inheritOwnersFromServices", "TRUE")],
+    )
+    .await?;
+    let by_owner = add_record_rule(
+        &pool,
+        "AlertOnCallRule",
+        project,
+        "Ana's alerts",
+        &[(
+            "criteria",
+            &format!(
+                "'{}'::jsonb",
+                json!({ "schemaVersion": 1, "filterCondition": "All", "filters": [
+                    { "field": "alertOwners", "operator": "HasAnyOf", "value": [ana.to_string()] }
+                ] })
+            ),
+        )],
+    )
+    .await?;
+    link(
+        &pool,
+        "AlertOnCallRuleOnCallDutyPolicy",
+        ("alertOnCallRuleId", "onCallDutyPolicyId"),
+        (by_owner, ana_policy),
+    )
+    .await?;
+
+    // A host monitor of web-01, named in another case, linked by hand to the payments service.
+    let incident = json!({
+        "id": "incident-1",
+        "title": "{{monitorName}} is offline",
+        "incidentSeverityId": object_id(critical)
+    });
+    let alert = json!({ "id": "alert-1", "title": "Slow", "alertSeverityId": object_id(minor) });
+    let mut steps = monitor_steps(offline, Some(incident), Some(alert));
+    steps["value"]["monitorStepsInstanceArray"][0]["value"]["hostMonitor"] =
+        json!({ "hostIdentifier": "Web-01" });
+    let monitor = add_monitor(&pool, (project, offline), "Web", "Host", false, steps).await?;
+    link(
+        &pool,
+        "MonitorService",
+        ("monitorId", "serviceId"),
+        (monitor, payments),
+    )
+    .await?;
+
+    let state = state_of(&pool, Arc::new(ManualClock::new(Utc::now())));
+    let server = ServerSettings {
+        is_billing_enabled: true,
+        ..ServerSettings::default()
+    };
+    let monitors = read_chain_monitors(&pool, project).await?;
+    let resolved = resolve_project(&pool, &state, &server, project, &monitors, None).await?;
+    let events = &resolved.chains[0].criteria[0].events;
+    let (incident, alert) = (&events[0], &events[1]);
+    // The incident is owned by the host's owners - never another project's host's - and the
+    // label it takes from the service makes the PCI rule page it.
+    assert_eq!(incident.owner_ids.user_ids, vec![bob.to_string()]);
+    assert_eq!(incident.owner_ids.team_ids, vec![infra.to_string()]);
+    assert!(incident.owners_not_reached.is_empty());
+    assert_eq!(policy_names(&incident.policies), vec!["PCI"]);
+    // The alert is owned by the service's owner, before its on-call rules match on who owns it.
+    assert_eq!(alert.owner_ids.user_ids, vec![ana.to_string()]);
+    assert_eq!(policy_names(&alert.policies), vec!["Ana's alerts"]);
+    Ok(())
+}
+
+/// A custom channel is somebody's way to be reached only while custom channels are active, as
+/// a page reaches one only then (#15354, #15174): neither the channel paging everyone that the
+/// fallback picks for somebody with no rule (Node's `getChannelsPagingEveryone`), nor one a
+/// rule of theirs names.
+#[tokio::test]
+async fn a_custom_channel_is_told_only_while_custom_channels_are_active() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = add_project(&pool, "Acme").await?;
+    let severity = Uuid::new_v4();
+    exec(
+        &pool,
+        r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Critical', 'critical-' || $1::text, '#dc2626', 1, 1, NOW(), NOW())"#,
+        &[severity, project],
+    )
+    .await?;
+    let team = add_team(&pool, project, "Responders").await?;
+    let (ana, bob) = (add_user(&pool, "Ana").await?, add_user(&pool, "Bob").await?);
+    for person in [ana, bob] {
+        add_member(&pool, project, team, person, true).await?;
+    }
+    let channel = Uuid::new_v4();
+    exec(
+        &pool,
+        r#"INSERT INTO "CustomNotificationChannel" ("_id", "name", "transport", "webhookUrl", "secret",
+               "isEnabled", "pageEveryoneByDefault", "version", "createdAt", "updatedAt")
+           VALUES ($1, 'Ops Relay', 'http', 'https://relay.acme.test/page', 'relay-secret', TRUE, TRUE,
+                   1, NOW(), NOW())"#,
+        &[channel],
+    )
+    .await?;
+    // Bob's rule pages him through the channel; Ana has none, so the fallback picks for her.
+    exec(
+        &pool,
+        r#"INSERT INTO "UserNotificationRule" ("_id", "projectId", "userId", "ruleType",
+               "incidentSeverityId", "customNotificationChannelId", "notifyAfterMinutes", "version",
+               "createdAt", "updatedAt")
+           VALUES (gen_random_uuid(), $1, $2, 'When incident on-call policy is executed', $3, $4, 0, 1,
+                   NOW(), NOW())"#,
+        &[project, bob, severity, channel],
+    )
+    .await?;
+
+    let now = Utc::now();
+    let state = state_of(&pool, Arc::new(ManualClock::new(now)));
+    for is_active in [true, false] {
+        let server = ServerSettings {
+            custom_channels_are_active: is_active,
+            ..ServerSettings::default()
+        };
+        let context = read_project_context(&pool, &state, &server, project).await?;
+        let mut paging = Paging::new(&pool, &state, &server, &context, now);
+        for (person, is_fallback) in [(ana, true), (bob, false)] {
+            let told = paging
+                .resolve_person(&person.to_string(), RecordKind::Incident, severity, false)
+                .await?;
+            assert_eq!(
+                told.channels.contains(&Channel::CustomChannel),
+                is_active,
+                "custom channels active: {is_active}, {told:?}"
+            );
+            if is_active {
+                assert_eq!(told.is_fallback, is_fallback, "{told:?}");
+            }
+        }
     }
     Ok(())
 }

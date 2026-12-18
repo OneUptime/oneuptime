@@ -428,6 +428,7 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
             "StatusPageSubscriber",
             Arc::new(resource_defaults::StatusPageSubscriberHooks::new(
                 deps.billing_enabled,
+                deps.postgres.clone(),
             )),
         ),
         (

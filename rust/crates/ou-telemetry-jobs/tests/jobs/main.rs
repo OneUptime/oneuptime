@@ -4,6 +4,7 @@
 mod common;
 mod database_cleanup;
 mod database_discovery;
+mod exception_source_billing;
 mod measurement_backfill;
 mod merge_back_splits;
 mod message_queue_discovery;

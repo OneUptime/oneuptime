@@ -8,10 +8,7 @@
 //!
 //! A project's findings are worked out from its records ([`facts`]) and its monitors' chains
 //! ([`crate::who_is_told`]) by Node's rules ([`model`]), kept a minute and shared by whoever
-//! asks meanwhile ([`service`]). What an owner or label rule inherits from a host, a cluster or
-//! a service is not worked out here yet: in a project with such a rule, an answer the chains
-//! would change is refused ([`NOT_SERVED_INHERITED_RESOURCES`]) rather than given without it,
-//! which could say that nothing is wrong where something is.
+//! asks meanwhile ([`service`]).
 
 mod facts;
 pub mod model;
@@ -34,15 +31,11 @@ use axum::Router;
 use model::{RecordKind, RECORD_KINDS_WITH_A_PAGE};
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
+use ou_db_pg::enterprise_features::{custom_channels_are_active, EnterpriseFeatures};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 use uuid::Uuid;
-
-/// What an answer the chains would change is refused with while an owner or label rule
-/// inherits from a resource other than the monitor: what it inherits is not worked out here
-/// yet.
-pub const NOT_SERVED_INHERITED_RESOURCES: &str = "Checking whom your monitors' incidents and alerts would page, while an owner or label rule inherits from hosts, clusters or services, is not served by this OneUptime server yet. Setup Health answers nothing rather than leave those checks out.";
 
 /// What Setup Health reads of the server it runs on, set when the server starts
 /// ([`SetupHealthHub::configure`]).
@@ -60,6 +53,18 @@ pub struct SetupHealthSettings {
     pub env: EnvSource,
     /// The cache failed certificate orders are kept in.
     pub cache: Option<Arc<dyn CacheBackend>>,
+    /// Which Enterprise features work now, asked each time a check runs, as the license may
+    /// change: none (the Community Edition's answer) when unset.
+    pub enterprise_features: Option<Arc<dyn EnterpriseFeatures>>,
+}
+
+impl SetupHealthSettings {
+    /// Whether a page reaches a custom channel now (`CustomChannelEdition.isActive`).
+    pub fn custom_channels_are_active(&self) -> bool {
+        self.enterprise_features
+            .as_deref()
+            .is_some_and(custom_channels_are_active)
+    }
 }
 
 impl fmt::Debug for SetupHealthSettings {

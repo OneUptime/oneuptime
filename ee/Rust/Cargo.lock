@@ -2042,6 +2042,9 @@ version = "18.8.0"
 dependencies = [
  "axum",
  "clap",
+ "http",
+ "hyper",
+ "hyper-util",
  "ou-app",
  "ou-cache",
  "ou-codegen",
@@ -2059,6 +2062,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "tokio",
+ "tower",
  "tracing",
 ]
 
@@ -2150,6 +2154,7 @@ dependencies = [
  "ou-log-redaction",
  "ou-markdown",
  "ou-model-hooks",
+ "ou-resource-policy",
  "ou-runtime",
  "ou-schema-ir",
  "ou-security",
@@ -2600,6 +2605,7 @@ dependencies = [
  "ou-markdown",
  "ou-model-hooks",
  "ou-notifications",
+ "ou-openstack",
  "ou-schema-ir",
  "ou-security",
  "ou-telemetry",
@@ -2696,6 +2702,8 @@ dependencies = [
  "ou-database-agent",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-delivery-ledger",
+ "ou-domain-core",
  "ou-http-kit",
  "ou-i18n",
  "ou-jobs",
@@ -2783,6 +2791,7 @@ dependencies = [
  "ou-db-ch",
  "ou-db-pg",
  "ou-domain-core",
+ "ou-domain-platform",
  "ou-frontend-host",
  "ou-http-kit",
  "ou-jobs",
@@ -3138,6 +3147,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-domain-core",
  "ou-http-kit",
  "ou-jobs",
@@ -3231,6 +3241,16 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "ou-openstack"
+version = "18.8.0"
+dependencies = [
+ "chrono",
+ "ou-kubernetes",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3570,6 +3590,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "ou-admin",
  "ou-billing",
  "ou-cache",
  "ou-config",

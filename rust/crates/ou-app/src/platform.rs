@@ -86,7 +86,16 @@ where
     for warning in &warnings {
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
-    let store = PgPlatformStore::new(context.datastores.postgres.clone(), &config);
+    // A blocklist feed holds its entries to everything the project protects, OneUptime Cloud's
+    // probes (`IP_WHITELIST`) among it.
+    let store = PgPlatformStore::new(context.datastores.postgres.clone(), &config)
+        .with_protected_addresses(Arc::new(
+            ou_domain_platform::security_protected_addresses::ProtectedAddresses::new(
+                context.datastores.postgres.clone(),
+                env.get_non_empty("IP_WHITELIST").unwrap_or_default(),
+                ou_http_kit::ssrf::SsrfPolicy::default(),
+            ),
+        ));
     let workspace_cache = Arc::clone(&cache);
     // A connection's test asks its product, the worker queue and ClickHouse from here, and a run
     // it queues is one a worker carries out: both with what the workers' own runs have.

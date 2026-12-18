@@ -17,6 +17,7 @@ use crate::cloud_reads::aws_read::{
     read_aws, AwsReadAsk, CloudReadResult, CLOUD_READ_MAX_DURATION, CLOUD_READ_MAX_REQUESTS,
 };
 use crate::cloud_reads::azure_read::{load_known, read_subscriptions, AzureReadAsk};
+use crate::cloud_reads::gcp_read::{read_projects, GcpReadAsk};
 use crate::cloud_reads::resource_sync::{self, load_held, resource_budget_warning, SyncResult};
 use crate::cloud_savings::cloud::{CloudError, ConnectionSettings, FailureKind};
 use crate::cloud_savings::clouds::Clouds;
@@ -42,6 +43,7 @@ use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_telemetry::cloud_connection_service::ensure_cloud_connection_service;
+use ou_telemetry::discovery::cloud_app_resource::link_platform_resources_safely;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::finding_alerts::server_url;
@@ -396,11 +398,11 @@ pub async fn read_single_cloud_connection(
     let previous: Option<Value> = row.try_get("lastPullResult").unwrap_or(None);
     let interval_min = configured_read_interval_minutes(&provider, config.as_ref(), 10);
 
-    // An AWS account's resources and metrics are read from CloudWatch, and handed to the
-    // metrics ingest, and an Azure connection's resources from Resource Manager, as Node's read
-    // did (#14927).
+    // An AWS account's resources and metrics are read from CloudWatch, an Azure connection's
+    // from Resource Manager and Azure Monitor, and a Google Cloud connection's from Cloud
+    // Monitoring, and handed to the metrics ingest, as Node's read did (#14927).
     if let Some(reading) = costs {
-        if let (Some("aws" | "azure"), Ok(clouds), Some(importer)) = (
+        if let (Some("aws" | "azure" | "gcp"), Ok(clouds), Some(importer)) = (
             normalize_cloud_provider(&provider),
             &reading.clouds,
             reading.deps.telemetry_importer.as_ref(),
@@ -515,6 +517,9 @@ pub async fn read_single_cloud_connection(
     let next_pull = next_pull_after_outcome(now, interval_min, &status, failure_kind.as_deref());
 
     if matches!(status.as_str(), "pass" | "warn") {
+        // The project's apps tied to the cloud resources they run as again, as after every read
+        // (#10407). Never fails the read.
+        link_platform_resources_safely(pool, project_id, None).await;
         warnings.truncate(SUMMARY_WARNINGS);
         let summary = json!({
             "status": if status == "warn" { "partial" } else { "success" },
@@ -714,7 +719,19 @@ async fn run_aws_read(
         .map_err(|error| store_failure("The connection's resources could not be read", error))?;
     let budget = ReadBudget::new(CLOUD_READ_MAX_REQUESTS, CLOUD_READ_MAX_DURATION);
     let state = pull_state_of(connection.row);
-    let read = if normalize_cloud_provider(connection.provider) == Some("azure") {
+    let provider = normalize_cloud_provider(connection.provider);
+    let read = if provider == Some("gcp") {
+        read_projects(GcpReadAsk {
+            clouds,
+            settings,
+            state: &state,
+            service_name: &service_name,
+            connection_id: &connection_key,
+            now,
+            budget: &budget,
+        })
+        .await?
+    } else if provider == Some("azure") {
         let known = load_known(pool, connection.project_id, connection.connection_id)
             .await
             .map_err(|error| {
@@ -764,10 +781,11 @@ async fn run_aws_read(
     Ok(AwsRead { read, synced })
 }
 
-/// Reads one AWS or Azure connection (Node's `CloudConnectionPullRunner.run`): an AWS account's
-/// resources and key metrics from CloudWatch, kept and handed to the metrics ingest, or an
-/// Azure connection's resources from Resource Manager; then its costs; and records the outcome
-/// - when it read, what it found, the error, where it got to and when it reads next.
+/// Reads one AWS, Azure or Google Cloud connection (Node's `CloudConnectionPullRunner.run`): an
+/// AWS account's resources and key metrics from CloudWatch, an Azure connection's from
+/// Resource Manager and Azure Monitor, or a Google Cloud connection's from Cloud Monitoring,
+/// kept and handed to the metrics ingest; then its costs; and records the outcome - when it
+/// read, what it found, the error, where it got to and when it reads next.
 async fn read_resources_connection(
     pool: &PgPool,
     reading: &CloudReading,
@@ -853,6 +871,12 @@ async fn read_resources_connection(
             return Ok(());
         }
     };
+
+    // The project's apps tied to the cloud resources they run as again (#10407): an App Service
+    // site or slot or a Container App an Azure read listed, an App Runner or ECS service an AWS
+    // one did, is matched, and one it archived - gone from its account, or moved - lets its app
+    // go. Never fails the read: the hourly sweep links again.
+    link_platform_resources_safely(pool, connection.project_id, None).await;
 
     let status = if read.complete && !synced.has_more {
         "success"

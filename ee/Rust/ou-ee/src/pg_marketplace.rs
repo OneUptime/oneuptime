@@ -12,6 +12,7 @@ use crate::cloud_marketplace_usage::{
     effective_status, purchase_of, report_unreleased, select_purchases,
     set_marketplace_billing_status,
 };
+use crate::marketplace::vercel_sign_in_not_served;
 use crate::marketplace::{
     claim_key, constant_time_secret_eq, is_azure_webhook_call, is_foreign_page_request,
     posted_token, redirect_with_claim_cookie, refused_arrival, CloudMarketplaceKind,
@@ -19,8 +20,7 @@ use crate::marketplace::{
     ResolvedMarketplacePurchase, SelfHostedUsageState, SelfHostedUsageStore,
     StoredSelfHostedBilling, AWS_EVENTS_SECRET_HEADER, CHOOSE_A_PROJECT, MARKETPLACE_CLAIM_COOKIE,
     MARKETPLACE_PURCHASE_TTL_HOURS, NOT_FROM_ONEUPTIME, NO_PURCHASE_WAITING, PLEASE_SIGN_IN,
-    PROJECT_USAGE_READ_PERMISSIONS, USAGE_NOT_YOURS, VERCEL_SIGN_IN_EXPIRED,
-    VERCEL_SIGN_IN_UNCHECKED,
+    PROJECT_USAGE_READ_PERMISSIONS, USAGE_NOT_YOURS,
 };
 use crate::marketplace_clients::{
     confirm_azure_webhook_operation, parse_aws_marketplace_event, parse_gcp_pubsub_event,
@@ -871,15 +871,14 @@ impl PgMarketplaceStore {
         Ok(row.get("_id"))
     }
 
-    /// Unlinks a deleted project's marketplace subscription so the purchase is closed/unlinked
-    /// cleanly (`#14480` Finding 5, Node `EnterpriseServerModule.afterProjectsDelete`).
+    /// A deleted project's purchases stop being billed against it
+    /// (`MarketplacePurchases.unlinkProject`): they stay on record, as the marketplace still
+    /// has them, so the buyer can link the same purchase to another project from the
+    /// marketplace's link, or cancel it there. How many were unlinked.
     pub async fn unlink_project_subscription(&self, project_id: Uuid) -> Result<u64, String> {
         let res = sqlx::query(
             r#"UPDATE "MarketplaceSubscription"
-               SET "projectId" = NULL,
-                   "status" = 'Cancelled',
-                   "externalState" = 'project-deleted',
-                   "updatedAt" = NOW()
+               SET "projectId" = NULL, "updatedAt" = NOW()
                WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(project_id)
@@ -2185,14 +2184,8 @@ async fn pg_vercel_sso_handler(
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        format!(
-            "<html><body><h1>{VERCEL_SIGN_IN_EXPIRED}</h1><p>{VERCEL_SIGN_IN_UNCHECKED}</p></body></html>"
-        ),
-    )
-        .into_response()
+    // Not ported (#15042): nobody is signed in, and is told so.
+    vercel_sign_in_not_served()
 }
 
 /// A project billed through a marketplace, as it is made (`MarketplacePurchaseClaim.createProject`).

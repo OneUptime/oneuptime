@@ -14,20 +14,28 @@
 //! answer OneUptime Health > Capacity reads (`readForecasts`,
 //! `ou_admin::instance_capacity_read`).
 //!
-//! Not ported: the answer Node kept for the Admin Dashboard to serve for 5
-//! minutes (`storeInstallationHealthAnswer`; the page here makes the checks
-//! when it is loaded), and the upgrade reports Node wrote after a version
-//! change settled (`RecordUpgradeReports`).
+//! Each check's answer is kept too, first, for the Admin Dashboard to serve
+//! while it is younger than 5 minutes (`storeInstallationHealthAnswer`,
+//! `ou_admin::stored_answer`), so loading OneUptime Health does not ask every
+//! datastore again, and for the banner's counts.
+//!
+//! Then, from the record it just wrote, the report of each upgrade whose
+//! new release has run for 15 minutes (`RecordUpgradeReports`, #12894,
+//! [`crate::executors::upgrade_reports`]): one that cannot be written is
+//! tried again at the next check.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Datelike as _, Duration, Utc, Weekday};
-use ou_admin::health_history::{self, DayScore, HistoryPeriod};
+use ou_admin::admin_health::{answer_of_report, AnswerFacts};
+use ou_admin::health_findings::InstallationHealthReport;
+use ou_admin::health_history::{self, DayScore, HealthCheck, HistoryPeriod};
 use ou_admin::instance_capacity::{forecast_days, CapacityCheck, CapacityResult, CapacityValkey};
 use ou_admin::instance_capacity_read::{read_capacity_answer_from, CapacitySources};
 use ou_admin::status_health::InstallationHealthLevel;
+use ou_admin::stored_answer::store_answer;
 use ou_admin::HealthSettings;
 use ou_cache::AtomicCacheBackend as _;
 use serde_json::Value;
@@ -41,6 +49,7 @@ use crate::executors::finding_alerts::{
     HEALTH_OVERVIEW_PATH,
 };
 use crate::executors::support::{failed, ExecutorDeps};
+use crate::executors::upgrade_reports::record_upgrade_reports;
 
 /// The row of the server's settings.
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
@@ -134,8 +143,19 @@ pub async fn record_health_findings(
         return Ok(0);
     };
     let recorded = run_with_instance_health_lease(deps, RECORD_FINDINGS_LEASE, || async {
-        let report = source.evaluate().await;
-        let recorded = health_history::record_check(&deps.pool, &report)
+        let check = match source.evaluate_report().await {
+            Some(report) => {
+                let check = HealthCheck::of_report(&report);
+                // Kept first: the page is served it even if the record
+                // cannot be written.
+                if let Some(answer) = health_answer(deps, report).await {
+                    store_answer(deps.cache.as_ref(), &answer).await;
+                }
+                check
+            }
+            None => source.evaluate().await,
+        };
+        let recorded = health_history::record_check(&deps.pool, &check)
             .await
             .map_err(failed)?;
         if let Err(err) = health_history::prune(&deps.pool).await {
@@ -143,10 +163,36 @@ pub async fn record_health_findings(
                 "{RECORD_FINDINGS_JOB_NAME}: could not drop the record's oldest rows: {err}"
             );
         }
+        if let Err(err) = record_upgrade_reports(deps, Utc::now()).await {
+            tracing::error!("{RECORD_FINDINGS_JOB_NAME}: could not write an upgrade report: {err}");
+        }
         Ok(recorded)
     })
     .await?;
     Ok(u64::from(recorded.is_some()))
+}
+
+/// OneUptime Health's answer of `report`, as `GET /api/admin/health/doctor`
+/// serves it (`InstallationHealthUtil.getAnswer`, with no address proof).
+async fn health_answer(deps: &ExecutorDeps, report: InstallationHealthReport) -> Option<Value> {
+    let settings = HealthSettings::from_env(&deps.env, deps.is_enterprise_edition);
+    let app_version = deps.env.app_version();
+    let answer = answer_of_report(
+        report,
+        AnswerFacts {
+            pool: Some(&deps.pool),
+            settings: &settings,
+            app_version: &app_version,
+        },
+        None,
+        None,
+    )
+    .await;
+    serde_json::to_value(&answer)
+        .map_err(|err| {
+            tracing::warn!(error = %err, "{RECORD_FINDINGS_JOB_NAME}: could not write the answer down to keep it.");
+        })
+        .ok()
 }
 
 /// The week summed up: the seven whole days before the digest is sent

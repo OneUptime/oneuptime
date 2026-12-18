@@ -15,9 +15,9 @@ use ou_app::database::AppDatabase;
 use ou_app::datastores::{clickhouse_client, Datastores, PostgresTlsInfo};
 use ou_app::edition::{decide, Edition};
 use ou_app::enterprise::{
-    audit_log_recorder, init, init_within, licensing, register_model_hooks, register_worker_jobs,
-    session_lengths, EnterpriseBranding, EnterpriseContext, EnterpriseError, EnterpriseModule,
-    EnterpriseMount, EnterpriseRouter, INIT_FAILED, INIT_TIMEOUT,
+    audit_log_recorder, init, init_within, licensing, project_billing_hooks, register_model_hooks,
+    register_worker_jobs, session_lengths, EnterpriseBranding, EnterpriseContext, EnterpriseError,
+    EnterpriseModule, EnterpriseMount, EnterpriseRouter, INIT_FAILED, INIT_TIMEOUT,
 };
 use ou_app::features::{mount, Composition, Context, FeatureMounts, Started};
 use ou_app::licensing::{
@@ -40,8 +40,8 @@ use ou_workers::ExecutorDeps;
 use serde_json::json;
 
 use crate::support::{
-    closed_port, get as get_answer, image, logged, request, send, signing_key, unreachable_pool,
-    Services, TestResult, LIMIT,
+    closed_port, get as get_answer, image, logged, master_admin_cookie, request, send, signing_key,
+    unreachable_pool, Services, TestResult, LIMIT,
 };
 
 /// A model's hooks that change nothing.
@@ -624,6 +624,9 @@ async fn community_code_asks_the_module_what_it_asks_nodes() -> TestResult {
     );
     assert_eq!(bare.product_branding_logo(), None);
     assert!(bare.billing_provider(&context).is_none());
+    // Nor is a marketplace-billed project's plan change told to it.
+    assert!(project_billing_hooks(Some(&bare)).is_none());
+    assert!(project_billing_hooks(None).is_none());
     assert_eq!(bare.help_and_support_settings().await, Ok(None));
     bare.forget_help_and_support_settings();
     assert!(session_lengths(Some(&bare), &context).is_none());
@@ -716,9 +719,15 @@ async fn the_composed_server_runs_the_modules_init_and_serves_its_routers() -> T
     assert_eq!(license["edition"], "enterprise");
     assert_eq!(license["status"], "missing");
     assert_eq!(license["licenseValid"], false);
-    let info = get_answer(&server.router, "/api/runtime-info", &[])
-        .await?
-        .json()?;
+    // What the server runs, told to a master admin.
+    let admin = master_admin_cookie(&services.db.connect().await?, &env).await?;
+    let info = get_answer(
+        &server.router,
+        "/api/runtime-info",
+        &[("cookie", admin.as_str())],
+    )
+    .await?
+    .json()?;
     assert!(info["notMounted"]
         .as_array()
         .ok_or("no notMounted")?

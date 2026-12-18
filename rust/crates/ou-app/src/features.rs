@@ -24,8 +24,8 @@ use std::time::Duration;
 
 use axum::extract::{ConnectInfo, Request};
 use axum::http::uri::PathAndQuery;
-use axum::http::Uri;
-use axum::response::Response;
+use axum::http::{HeaderMap, Uri};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, get_service};
 use axum::{Json, Router};
 use ou_admin::admin_configuration::AdminConfigSnapshot;
@@ -54,7 +54,7 @@ use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_base_api::{
     attach_permission_hash_headers, permission_snapshot_router, AuthResolver, BaseApiConfig,
-    BaseApiRouter, PgAuthResolver,
+    BaseApiRouter, NotificationMethodAddLimit, PgAuthResolver,
 };
 use ou_cache::CacheBackend;
 use ou_codegen::openapi::{OpenApiHttpState, OpenApiVersion};
@@ -110,7 +110,8 @@ use ou_runtime::{GracefulShutdownBudget, StartupGate};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, McpOAuthRateLimitConfig,
     OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig, RateLimitStore,
-    RequestBodyLimit, WrongClusterKeyLimit, WrongComponentKeyLimit,
+    RequestBodyLimit, VerificationCodeRateLimit, VerificationCodeRateLimitConfig,
+    WrongClusterKeyLimit, WrongComponentKeyLimit,
 };
 use ou_telemetry::{OtlpIngestService, ProductionOtlpRuntime};
 use ou_workers::{
@@ -640,6 +641,7 @@ pub struct Routes {
     otlp_service: watch::Sender<Option<Arc<OtlpIngestService>>>,
     mqtt_broker: watch::Sender<Option<Arc<ingest::MqttBroker>>>,
     background: Arc<Mutex<BackgroundHandles>>,
+    master_admins: watch::Sender<Option<MasterAdmins>>,
 }
 
 impl Default for Routes {
@@ -649,7 +651,29 @@ impl Default for Routes {
             otlp_service: watch::Sender::new(None),
             mqtt_broker: watch::Sender::new(None),
             background: Arc::new(Mutex::new(BackgroundHandles::default())),
+            master_admins: watch::Sender::new(None),
         }
+    }
+}
+
+/// Who may read `/api/runtime-info`: the master admins the resolver signs in, whether one still
+/// is read again on `pool`, as the Admin Dashboard's health API asks.
+#[derive(Clone)]
+pub struct MasterAdmins {
+    resolver: Arc<dyn AuthResolver>,
+    pool: sqlx::PgPool,
+}
+
+impl std::fmt::Debug for MasterAdmins {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MasterAdmins").finish_non_exhaustive()
+    }
+}
+
+impl MasterAdmins {
+    /// Master admins as `resolver` signs them in, read again on `pool`.
+    pub fn new(resolver: Arc<dyn AuthResolver>, pool: sqlx::PgPool) -> Self {
+        Self { resolver, pool }
     }
 }
 
@@ -663,7 +687,18 @@ impl Routes {
             let routes = routes.clone();
             let composition = Arc::clone(&composition);
             async move {
-                let (router, mounts) = composition.mount().await?;
+                let mounted = composition.mount().await;
+                // Who may read the runtime info, as soon as the boot made the resolver that
+                // signs them in: a boot that fails after it still tells a master admin what it
+                // mounted.
+                if let Some(resolver) = composition.started.auth.get() {
+                    let resolver: Arc<dyn AuthResolver> = resolver.clone();
+                    routes.answer_master_admins(MasterAdmins::new(
+                        resolver,
+                        composition.datastores.postgres.clone(),
+                    ));
+                }
+                let (router, mounts) = mounted?;
                 mounts.log();
                 let report = format!(
                     "{} routers mounted, {} not yet",
@@ -722,6 +757,12 @@ impl Routes {
     /// Subscribes to the shared production [`ingest::MqttBroker`] as it mounts (`#14435`).
     pub fn subscribe_mqtt_broker(&self) -> watch::Receiver<Option<Arc<ingest::MqttBroker>>> {
         self.mqtt_broker.subscribe()
+    }
+
+    /// Lets `master_admins` read `/api/runtime-info`, which answers nobody until then (the boot
+    /// does it once it made the resolver that signs them in).
+    pub fn answer_master_admins(&self, master_admins: MasterAdmins) {
+        self.master_admins.send_replace(Some(master_admins));
     }
 
     /// What was mounted, and what was not, once the boot has mounted them.
@@ -897,6 +938,20 @@ async fn drain_handles(
         report.otlp_finished = all_finished;
         if all_finished {
             tracing::info!("graceful shutdown: OTLP telemetry WAL flusher and shedder stopped");
+        }
+    }
+
+    // The refusals of known keys counted since the last write
+    // (`TelemetryIngestRefusalRecorder.flushAll`).
+    if let Some(recorder) = ou_telemetry::key_refusals::installed() {
+        let remaining = shutdown_budget.remaining();
+        if tokio::time::timeout(remaining, recorder.flush_all())
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                "graceful shutdown: the counts of refused telemetry were not written within budget"
+            );
         }
     }
 
@@ -1287,19 +1342,41 @@ pub fn mount(context: &Context<'_>) -> (Router, FeatureMounts) {
 /// (empty lists, and `mounted: false`, until the boot has mounted them),
 /// and what this server does less of than Node did (`notPorted`, with the
 /// issue that tracks each gap).
+///
+/// Answered to master admins only, with the check the Admin Dashboard's health
+/// API makes (a master admin's session or the Master API key), as Node told
+/// this only in that answer; until the boot made the resolver that signs them
+/// in, it answers that the app is starting.
 pub fn runtime_info(routes: Routes, config: &AppConfig) -> Router {
     let role = config.role.as_str();
     let features: Vec<&'static str> = config.enabled_features.iter().map(|f| f.as_str()).collect();
     Router::new().route(
         "/api/runtime-info",
-        get(move || {
+        get(move |headers: HeaderMap| {
+            let master_admins = routes.master_admins.borrow().clone();
             let mounts = routes.mounts();
-            let mut body = mounts.as_deref().cloned().unwrap_or_default().to_json();
-            body["routesMounted"] = json!(mounts.is_some());
-            body["role"] = json!(role);
-            body["features"] = json!(features);
-            body["notPorted"] = crate::not_ported::to_json();
-            async move { Json(body) }
+            let features = features.clone();
+            async move {
+                let Some(master_admins) = master_admins else {
+                    return http::not_ready();
+                };
+                if let Err(refusal) = ou_admin::master_admin_auth::master_admin_of(
+                    master_admins.resolver.as_ref(),
+                    Some(&master_admins.pool),
+                    &headers,
+                    true,
+                )
+                .await
+                {
+                    return refusal;
+                }
+                let mut body = mounts.as_deref().cloned().unwrap_or_default().to_json();
+                body["routesMounted"] = json!(mounts.is_some());
+                body["role"] = json!(role);
+                body["features"] = json!(features);
+                body["notPorted"] = crate::not_ported::to_json();
+                Json(body).into_response()
+            }
         }),
     )
 }
@@ -1796,10 +1873,27 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         ))),
         mount_prefix: prefix.to_string(),
     };
+    // Each add of an email address or a number, which sends its first code at once, counted
+    // in Valkey with the codes tried and asked for.
+    let method_adds = NotificationMethodAddLimit::new(
+        Arc::new(VerificationCodeRateLimit::new(
+            Arc::new(CacheRateLimitStore::new(context.datastores.app_cache())),
+            VerificationCodeRateLimitConfig::from_env(context.env),
+        )),
+        ClientIpResolver::from_env(context.env),
+    );
     builder.mount(
         feature_set,
         BASE_API_ROUTER,
-        not_served::refuse(BaseApiRouter::build(crud), prefix, NOT_SERVED),
+        not_served::refuse(
+            BaseApiRouter::build_with_create_gate(crud, Arc::new(method_adds)),
+            prefix,
+            NOT_SERVED,
+        ),
+    );
+    builder.wired(
+        BASE_API_ROUTER,
+        vec![("limits_notification_method_adds", true)],
     );
     builder.mount(
         feature_set,
@@ -2055,9 +2149,18 @@ fn ai(
         context,
         Arc::clone(&resolver),
     ));
+    // Fix with AI on an exception finding starts the exception's own AI task, as its page
+    // starts it (#15135).
+    let exception_fixes = ou_ai::code_fix::exception_fix::ExceptionFixes::new(
+        context.database.service(),
+        context.datastores.postgres.clone(),
+        Arc::clone(&ai_core.ai_service) as Arc<dyn ou_ai::ProjectLlm>,
+        Arc::clone(&code_fix_readiness),
+    );
     code_state = code_state
         .with_live(live.clone())
-        .with_telemetry(Arc::new(telemetry));
+        .with_telemetry(Arc::new(telemetry))
+        .with_exception_fixes(exception_fixes);
     let code_state = Arc::new(code_state);
     // A saving's pull request starts its task through Code's own state (#14929).
     let for_savings = Arc::clone(&code_state);
@@ -2656,6 +2759,14 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
     if let Some(ai_outcomes) = builder.ai_outcomes.clone() {
         backend = backend.with_ai_outcomes(ai_outcomes);
     }
+    // trigger_workflow starts a run by hand as Run Workflow does, on the workflow tables and
+    // queue the workflow routes write.
+    backend =
+        backend.with_workflow_runs(Arc::new(crate::workflow::McpWorkflowRunsOnTheQueue::new(
+            context.datastores,
+            context.database,
+            Arc::clone(&resolver),
+        )));
     // search_docs and read_docs read the docs /docs serves; without them, they say so.
     match McpDocs::from_app_files(&context.files.app()) {
         Some(docs) => backend = backend.with_docs_reader(Arc::new(docs)),

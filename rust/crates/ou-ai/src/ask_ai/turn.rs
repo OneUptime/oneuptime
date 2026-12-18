@@ -131,6 +131,8 @@ pub struct ActionDeps {
     pub billing_enabled: bool,
     /// The products the server switched off.
     pub products: Option<ServerProducts>,
+    /// Where the server is reached (`<protocol>://<host>`).
+    pub public_origin: Option<String>,
 }
 
 impl std::fmt::Debug for ActionDeps {
@@ -350,6 +352,7 @@ impl Turn {
             planned,
             billing_enabled: deps.billing_enabled,
             products: deps.products.clone(),
+            public_origin: deps.public_origin.clone(),
         })
     }
 }
