@@ -354,7 +354,7 @@ Cada solicitud que responde un servidor de OneUptime, y cada solicitud que hace 
 
 ### Trabajos en segundo plano y colas
 
-Los trabajos que OneUptime encola en PostgreSQL y ejecuta en segundo plano: la ingesta de telemetría, las notificaciones, los avisos de guardia, los resultados de los monitores y el resto. `messaging.destination.name` es la cola, y `messaging.operation.name`, el trabajo. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
+Los trabajos que OneUptime encola en PostgreSQL y ejecuta en segundo plano: la ingesta de telemetría, las notificaciones, los avisos de guardia, los resultados de los monitores y el resto. `messaging.destination.name` es la cola, y `messaging.operation.name`, el trabajo.
 
 | Métrica | Tipo | Unidad | Atributos | Qué mide |
 | --- | --- | --- | --- | --- |

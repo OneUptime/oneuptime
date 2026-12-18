@@ -354,7 +354,7 @@ Cada requisição que um servidor do OneUptime responde, e cada requisição que
 
 ### Tarefas em segundo plano e filas
 
-As tarefas que o OneUptime enfileira no PostgreSQL e roda em segundo plano: ingestão de telemetria, notificações, acionamentos de plantão, resultados de monitores e o resto. `messaging.destination.name` é a fila, e `messaging.operation.name` a tarefa. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
+As tarefas que o OneUptime enfileira no PostgreSQL e roda em segundo plano: ingestão de telemetria, notificações, acionamentos de plantão, resultados de monitores e o resto. `messaging.destination.name` é a fila, e `messaging.operation.name` a tarefa.
 
 | Métrica | Tipo | Unidade | Atributos | O que mede |
 | --- | --- | --- | --- | --- |

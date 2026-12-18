@@ -354,7 +354,7 @@ Every request a OneUptime server answers, and every request it makes to another 
 
 ### Background jobs and queues
 
-The jobs OneUptime queues in PostgreSQL and runs in the background: telemetry ingestion, notifications, on-call paging, monitors' results and the rest. `messaging.destination.name` is the queue, and `messaging.operation.name` the job. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
+The jobs OneUptime queues in PostgreSQL and runs in the background: telemetry ingestion, notifications, on-call paging, monitors' results and the rest. `messaging.destination.name` is the queue, and `messaging.operation.name` the job.
 
 | Metric | Type | Unit | Attributes | What it measures |
 | --- | --- | --- | --- | --- |

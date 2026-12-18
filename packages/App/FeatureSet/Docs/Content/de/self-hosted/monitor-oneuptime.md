@@ -354,7 +354,7 @@ Jede Anfrage, die ein OneUptime-Server beantwortet, und jede Anfrage, die er an 
 
 ### Hintergrundjobs und Warteschlangen
 
-Die Jobs, die OneUptime in PostgreSQL in Warteschlangen stellt und im Hintergrund ausführt: Telemetrie-Aufnahme, Benachrichtigungen, Bereitschaftsalarmierung, die Ergebnisse von Monitoren und die übrigen. `messaging.destination.name` ist die Warteschlange und `messaging.operation.name` der Job. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
+Die Jobs, die OneUptime in PostgreSQL in Warteschlangen stellt und im Hintergrund ausführt: Telemetrie-Aufnahme, Benachrichtigungen, Bereitschaftsalarmierung, die Ergebnisse von Monitoren und die übrigen. `messaging.destination.name` ist die Warteschlange und `messaging.operation.name` der Job.
 
 | Metrik | Typ | Einheit | Attribute | Was sie misst |
 | --- | --- | --- | --- | --- |

@@ -354,7 +354,7 @@ Ogni richiesta a cui risponde un server OneUptime, e ogni richiesta che fa a un 
 
 ### Job in background e code
 
-I job che OneUptime mette in coda in PostgreSQL ed esegue in background: acquisizione della telemetria, notifiche, avvisi di reperibilità, risultati dei monitor e il resto. `messaging.destination.name` è la coda, e `messaging.operation.name` il job. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
+I job che OneUptime mette in coda in PostgreSQL ed esegue in background: acquisizione della telemetria, notifiche, avvisi di reperibilità, risultati dei monitor e il resto. `messaging.destination.name` è la coda, e `messaging.operation.name` il job.
 
 | Metrica | Tipo | Unità | Attributi | Che cosa misura |
 | --- | --- | --- | --- | --- |

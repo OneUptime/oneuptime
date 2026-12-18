@@ -354,7 +354,7 @@ OneUptime 서버가 응답하는 모든 요청과, 다른 서버로 보내는 �
 
 ### 백그라운드 작업과 큐
 
-OneUptime이 PostgreSQL의 큐에 넣고 백그라운드에서 실행하는 작업입니다. 텔레메트리 수집, 알림, 온콜 호출, 모니터 결과 등입니다. `messaging.destination.name`은 큐이고, `messaging.operation.name`은 작업입니다. This release records the jobs the workers run and the queues' sizes, and not yet the jobs queued: `queue.enqueue.count`.
+OneUptime이 PostgreSQL의 큐에 넣고 백그라운드에서 실행하는 작업입니다. 텔레메트리 수집, 알림, 온콜 호출, 모니터 결과 등입니다. `messaging.destination.name`은 큐이고, `messaging.operation.name`은 작업입니다.
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |

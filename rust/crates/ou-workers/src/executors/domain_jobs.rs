@@ -12,6 +12,7 @@ use crate::executors::support::{failed, ExecutorDeps};
 use crate::user_notifications::{ChannelDispatcher, NotificationAbout};
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, Utc};
 use ou_notifications::email_templates::EmailEnvelope;
+use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -45,6 +46,10 @@ async fn enqueue_named_one_off(
     .bind(idempotency_key)
     .execute(pool)
     .await;
+    count_enqueue(
+        queue,
+        Enqueued::of_insert(&res.as_ref().map(|done| done.rows_affected())),
+    );
     match res {
         Ok(r) => r.rows_affected() > 0,
         Err(err) => {
