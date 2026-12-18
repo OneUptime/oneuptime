@@ -52,6 +52,11 @@ async fn every_internal_send_route_counts_what_it_sends() -> TestResult {
     )
     .await?;
     let teams = FakeProvider::start(StatusCode::CREATED, r#"{"id":"activity-1"}"#).await?;
+    let refusing_teams = FakeProvider::start(
+        StatusCode::FORBIDDEN,
+        r#"{"error":{"code":"BotNotInConversationRoster","message":"The bot is not part of the conversation roster."}}"#,
+    )
+    .await?;
     let mut policy = SsrfPolicy::default();
     policy
         .allowlist
@@ -159,12 +164,27 @@ async fn every_internal_send_route_counts_what_it_sends() -> TestResult {
     )
     .await?;
     assert_eq!(teamed.status, StatusCode::OK, "{}", teamed.text());
+    // Teams refusing a card: failed, with the HTTP status it answered.
+    let teams_refused = post_json(
+        &app,
+        "/api/microsoft-teams/send",
+        &json!({
+            "service_url": refusing_teams.base_url,
+            "conversation_id": "19:incident-room@thread.tacv2",
+            "title": "Incident #7",
+            "markdown": "Down",
+            "projectId": PROJECT_ID
+        }),
+    )
+    .await?;
+    assert_eq!(teams_refused.status, StatusCode::INTERNAL_SERVER_ERROR);
 
-    let read = ledger.counted(8).await?;
+    let read = ledger.counted(9).await?;
     assert_eq!(
         counted_fields(&read),
         vec![
             ("call|server|0|sent|".to_string(), 1),
+            ("microsoft_teams|project|0|failed|http:403".to_string(), 1),
             ("microsoft_teams|project|0|sent|".to_string(), 1),
             ("slack|project|0|sent|".to_string(), 1),
             ("sms|project|1|failed|twilio:21610".to_string(), 1),

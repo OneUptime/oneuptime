@@ -1510,10 +1510,6 @@ async fn handle_email_events(
 // Voice, SMS, Gateway, Incoming Call, Keypad Handlers
 // ============================================================================
 
-/// `POST /sms/send` (`Notification/API/SMS.ts`): accepts Node's camelCase body
-/// (`{ to, message, projectId, isSensitive, customTwilioConfig, ... }`) as well as
-/// `body`/`status_callback_url` aliases, writes `SmsLog` when `data_store` is configured,
-/// and returns `{}` (or `400 BadDataException` if unconfigured or missing fields).
 /// What OneUptime Health > Delivery is told of one message an internal send route sends,
 /// as each of the Node release's services told it (`NotificationDeliveryMetrics.measureDispatch`
 /// in `SmsService`, `CallService`, `WhatsAppService`, `TelegramService`, `WebhookService` and
@@ -1545,6 +1541,10 @@ fn account_of(on_project_account: bool) -> DeliveryConfig {
     }
 }
 
+/// `POST /sms/send` (`Notification/API/SMS.ts`): accepts Node's camelCase body
+/// (`{ to, message, projectId, isSensitive, customTwilioConfig, ... }`) as well as
+/// `body`/`status_callback_url` aliases, writes `SmsLog` when `data_store` is configured,
+/// and returns `{}` (or `400 BadDataException` if unconfigured or missing fields).
 async fn handle_sms_send(
     State(state): State<Arc<NotificationRouterState>>,
     headers: HeaderMap,
@@ -4487,6 +4487,11 @@ async fn handle_teams_send(
             (StatusCode::OK, Json(res)).into_response()
         }
         Err(e) => {
+            // The HTTP status Teams answered with (`NotificationDeliveryReason.fromError`).
+            if let crate::teams::TeamsError::Api { status_code, .. } = &e {
+                delivery
+                    .set_failure_reason(ou_delivery_ledger::reason::of_http_status(*status_code));
+            }
             delivery.end_as_sent(false);
             provider_failure(&headers, &e)
         }
