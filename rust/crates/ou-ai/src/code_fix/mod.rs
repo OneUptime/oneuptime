@@ -104,4 +104,5 @@ pub mod suggested_fixes;
 pub mod suggestion;
 pub(crate) mod task_number;
 pub mod telemetry_improvement;
+pub mod telemetry_scope;
 pub mod types;

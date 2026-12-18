@@ -119,6 +119,7 @@ use ou_db_pg::trial_features::{
 };
 use ou_db_pg::{InteractionProps, UserType};
 use ou_http_kit::PinnedDnsResolver;
+use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use ou_telemetry::exception::sha256_hex;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -3223,7 +3224,11 @@ async fn auto_remediation_save_as_runbook(
         .execute(pool)
         .await
         .map_err(|e| AiError::Internal(format!("failed to create Runbook: {e}")))?;
-        rb_id.to_string()
+        // Made through `RunbookService.create`, it took its project's label and owner rules
+        // (`onCreateSuccess`).
+        let record = rb_id.to_string();
+        apply_rules_to_discovered_resource(pool, "Runbook", &project_id, &record).await;
+        record
     } else {
         Uuid::new_v4().to_string()
     };

@@ -36,6 +36,7 @@ use ou_jobs::PgJobQueue;
 use ou_monitor::criteria_types::monitor_type;
 use ou_monitor::evaluator::{CoreStatusWriter, PgMonitorEvaluator, EVALUATION_LOCK_TTL};
 use ou_monitor::grouping::compute_series_fingerprint;
+use ou_monitor::incoming_email_sweep::IncomingEmailOnlineStatusExecutor;
 use ou_monitor::incoming_request::INCOMING_REQUEST;
 use ou_monitor::lock_renewal::{
     EvaluationLockGuard, ValkeyLockRenewer, MONITOR_EVALUATION_LOCK_LOST_MESSAGE,
@@ -49,6 +50,8 @@ use ou_monitor::telemetry_monitor::{
     register_telemetry_monitor_evaluation, telemetry_evaluation_job, ProbeStatusMonitorEvaluator,
     TelemetryMonitorEvaluator, TELEMETRY_EVALUATION_QUEUE, TELEMETRY_MONITOR_EVALUATION_JOB,
 };
+use ou_workers::catalog::{find_job_spec, DomainJobExecutor};
+use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::{
     CronRunReport, InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder,
     NoopBootMigrationHooks,
@@ -2358,5 +2361,106 @@ async fn a_probe_status_monitor_judges_each_step_on_its_own_probes() -> TestResu
         current_status(&store, monitor).await?,
         seeded.offline_status_id.to_string()
     );
+    Ok(())
+}
+
+// ============================================================================
+// IncomingEmailMonitor:CheckOnlineStatus (#14514)
+// ============================================================================
+
+/// `IncomingEmailMonitor:CheckOnlineStatus`: an Incoming Email monitor whose criteria ask
+/// when an email was last received is judged on its latest email as of now, so a mailbox
+/// gone silent goes Offline; one whose criteria ask only about an email's content is
+/// judged as its emails arrive, not here. Both have their status check time written.
+#[tokio::test]
+async fn an_incoming_email_monitor_gone_silent_changes_status_on_the_sweep() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let seeded = seed_project_fixture(&pool).await?;
+    let (evaluator, store) =
+        build_evaluator_and_store(&pool, Arc::new(LocalCacheBackend::new(100)))?;
+    let silent_steps = single_criteria_steps(
+        "step-mail",
+        "crit-mail",
+        &seeded,
+        json!([{ "checkOn": "Email Received", "filterType": "Not Recieved In Minutes", "value": 5 }]),
+        None,
+    );
+    let silent = seed_monitor(
+        &pool,
+        &store,
+        &seeded,
+        monitor_type::INCOMING_EMAIL,
+        silent_steps,
+        None,
+        true,
+    )
+    .await?;
+    // Its latest email, half an hour ago, as the ingest keeps it on the monitor.
+    sqlx::query(r#"UPDATE "Monitor" SET "incomingEmailMonitorRequest" = $2 WHERE _id = $1"#)
+        .bind(silent)
+        .bind(json!({
+            "emailReceivedAt": (Utc::now() - ChronoDuration::minutes(30)).to_rfc3339(),
+            "emailFrom": "backups@example.com",
+            "emailSubject": "Nightly backup finished",
+        }))
+        .execute(&pool)
+        .await?;
+    let subject_steps = single_criteria_steps(
+        "step-subject",
+        "crit-subject",
+        &seeded,
+        json!([{ "checkOn": "Email Subject", "filterType": "Contains", "value": "failed" }]),
+        None,
+    );
+    let by_subject = seed_monitor(
+        &pool,
+        &store,
+        &seeded,
+        monitor_type::INCOMING_EMAIL,
+        subject_steps,
+        None,
+        true,
+    )
+    .await?;
+
+    let spec = find_job_spec("IncomingEmailMonitor:CheckOnlineStatus", false)
+        .ok_or("the catalog has the job")?;
+    let ctx = WorkerJobContext::new(
+        spec.name,
+        spec.queue,
+        json!({}),
+        ou_workers::execution::JobDeadline::none(),
+    );
+    let result = IncomingEmailOnlineStatusExecutor::new(pool.clone(), evaluator)
+        .execute(spec, &ctx)
+        .await?;
+    assert_eq!(result.records_processed, 1, "{}", result.summary);
+    assert!(ctx.report.into_failure().is_none());
+    let status_of = |monitor: Uuid| {
+        let store = Arc::clone(&store);
+        async move {
+            store
+                .get_monitor(&monitor.to_string())
+                .await
+                .map(|record| record.map(|record| record.current_monitor_status_id))
+        }
+    };
+    assert_eq!(
+        status_of(silent).await?,
+        Some(seeded.offline_status_id.to_string())
+    );
+    assert_eq!(
+        status_of(by_subject).await?,
+        Some(seeded.online_status_id.to_string())
+    );
+    let stamped: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "Monitor"
+           WHERE "incomingEmailMonitorHeartbeatCheckedAt" IS NOT NULL"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(stamped, 2);
     Ok(())
 }

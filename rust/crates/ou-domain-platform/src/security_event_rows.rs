@@ -9,6 +9,7 @@ use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient};
 use ou_db_pg::Slug;
 use ou_model_hooks::resource_feeds::write_discovered_line_in;
+use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use ou_security::log_parsers::helpers::{fold_resource_id_observables, get_resource_id_match_key};
 use ou_security::log_parsers::log_line::SECURITY_LOG_CLOUD_RESOURCE_ATTRIBUTE;
 use serde_json::{json, Map, Value};
@@ -137,8 +138,17 @@ pub async fn telemetry_service_from_name(
             .await
             .map_err(|e| format!("The service {name} could not be made: {e}"))?;
             if let Ok(id) = made.try_get::<Uuid, _>("_id") {
-                // Its feed says how it came, as `ServiceService` wrote it for ingest.
-                write_discovered_line_in(pool, "Service", &id.to_string()).await;
+                // Its feed says how it came, as `ServiceService` wrote it for ingest, and its
+                // project's label and owner rules are applied (`onCreateSuccess`).
+                let record = id.to_string();
+                write_discovered_line_in(pool, "Service", &record).await;
+                apply_rules_to_discovered_resource(
+                    pool,
+                    "Service",
+                    &project_id.to_string(),
+                    &record,
+                )
+                .await;
             }
             made
         }

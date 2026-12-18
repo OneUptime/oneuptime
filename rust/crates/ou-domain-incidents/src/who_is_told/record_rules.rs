@@ -1,12 +1,13 @@
-//! Which incident and alert on-call rules match what a criteria would open
-//! (`IncidentOnCallRuleEngineService.getMatchingRules`, `AlertOnCallRuleEngineService
-//! .getMatchingRules`): the project's enabled rules, read once (`readEnabledRules`), each that
-//! pages a policy matched by its conditions when it has any - each condition asked of the one
-//! column it names, all or any of them (`RuleCriteriaMatcher.matchesWithLegacy`) - else by its
-//! columns, on the record held in memory.
+//! The rules an incident or alert a criteria would open is told by, read once per project and
+//! matched on the record held in memory: on-call rules (`getMatchingRules`), privacy rules
+//! (`planRules`), label rules and owner rules - each kind's enabled rules (`getEnabledRules`,
+//! `readEnabledRules`), each matched by its conditions when it has any - each condition asked
+//! of the one column it names, all or any of them (`RuleCriteriaMatcher.matchesWithLegacy`) -
+//! else by its columns (`doesIncidentMatchLegacyRule`, `doesAlertMatchLegacyRule`, the same in
+//! every engine).
 //!
 //! What opens has the one monitor it is opened on, so a condition on the monitor's labels, name
-//! or description asked of each of the record's monitors on its own (the incident engine's
+//! or description asked of each of the record's monitors on its own (the incident engines'
 //! correlation) is asked of that monitor, as it is when asked of the record.
 
 use super::model::RecordKind;
@@ -22,38 +23,82 @@ use uuid::Uuid;
 /// How many rules of a kind are read for a project (`MAX_RULES_EVALUATED_PER_PROJECT`).
 const MAX_RULES_EVALUATED_PER_PROJECT: i64 = 10_000;
 
-/// The tables of one kind of on-call rule.
-struct RuleTables {
-    rule: &'static str,
-    fk: &'static str,
-    severities: (&'static str, &'static str),
-    labels: &'static str,
-    title_pattern: &'static str,
-    description_pattern: &'static str,
+/// Which engine's rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleEngine {
+    /// On-call rules: the policies they run.
+    OnCall,
+    /// Privacy rules: what they make private.
+    Privacy,
+    /// Label rules: the labels they add.
+    Label,
+    /// Owner rules: the owners they add.
+    Owner,
+    /// Grouping rules: the episode they open, by priority.
+    Grouping,
+    /// Alert incident rules: the incident they declare from an alert, top of the list first.
+    AlertIncident,
 }
 
-const INCIDENT_RULES: RuleTables = RuleTables {
-    rule: "IncidentOnCallRule",
-    fk: "incidentOnCallRuleId",
-    severities: ("IncidentOnCallRuleIncidentSeverity", "incidentSeverityId"),
-    labels: "IncidentOnCallRuleIncidentLabel",
-    title_pattern: "incidentTitlePattern",
-    description_pattern: "incidentDescriptionPattern",
-};
+impl RuleEngine {
+    fn table_word(self) -> &'static str {
+        match self {
+            Self::OnCall => "OnCall",
+            Self::Privacy => "Privacy",
+            Self::Label => "Label",
+            Self::Owner => "Owner",
+            Self::Grouping => "Grouping",
+            Self::AlertIncident => "Incident",
+        }
+    }
 
-const ALERT_RULES: RuleTables = RuleTables {
-    rule: "AlertOnCallRule",
-    fk: "alertOnCallRuleId",
-    severities: ("AlertOnCallRuleAlertSeverity", "alertSeverityId"),
-    labels: "AlertOnCallRuleAlertLabel",
-    title_pattern: "alertTitlePattern",
-    description_pattern: "alertDescriptionPattern",
-};
+    /// The order the engine reads its rules in (`DatabaseService.getReadSort`): a grouping rule
+    /// by priority, the older first at one (`GROUPING_RULE_SORT`, its list order), an alert
+    /// incident rule by its place then the older first (`RULE_SORT`); any other asks for no
+    /// order, so is read as a list with no order of its own is - the newest first - and every
+    /// tie by id.
+    fn order_by(self) -> &'static str {
+        match self {
+            Self::Grouping => r#""priority" ASC, "createdAt" ASC, "_id" ASC"#,
+            Self::AlertIncident => r#""order" ASC, "createdAt" ASC, "_id" ASC"#,
+            _ => r#""createdAt" DESC, "_id" ASC"#,
+        }
+    }
+}
 
-fn tables(kind: RecordKind) -> &'static RuleTables {
-    match kind {
-        RecordKind::Incident => &INCIDENT_RULES,
-        RecordKind::Alert => &ALERT_RULES,
+/// The resources a label or owner rule can inherit from, one switch each, in the form's order
+/// (`LabelRuleInheritSource`, `OwnerRuleInheritSource`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum InheritSource {
+    Monitors,
+    Hosts,
+    KubernetesClusters,
+    DockerHosts,
+    PodmanHosts,
+    Services,
+}
+
+impl InheritSource {
+    /// Every source, in the form's order.
+    pub const ALL: [InheritSource; 6] = [
+        Self::Monitors,
+        Self::Hosts,
+        Self::KubernetesClusters,
+        Self::DockerHosts,
+        Self::PodmanHosts,
+        Self::Services,
+    ];
+
+    /// The switch's column, after `inheritLabelsFrom` or `inheritOwnersFrom`.
+    fn column_suffix(self) -> &'static str {
+        match self {
+            Self::Monitors => "Monitors",
+            Self::Hosts => "Hosts",
+            Self::KubernetesClusters => "KubernetesClusters",
+            Self::DockerHosts => "DockerHosts",
+            Self::PodmanHosts => "PodmanHosts",
+            Self::Services => "Services",
+        }
     }
 }
 
@@ -69,11 +114,13 @@ pub struct RuleColumns {
     pub description_pattern: Option<String>,
     pub monitor_name_pattern: Option<String>,
     pub monitor_description_pattern: Option<String>,
+    /// An alert grouping rule's monitor type.
+    pub monitor_type: Option<String>,
 }
 
-/// An on-call rule as matching reads it (`ruleSelect`).
+/// An incident or alert rule as its engine reads it (`ruleSelect`).
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct OnCallRule {
+pub struct RecordRule {
     /// Its id.
     pub id: String,
     /// Its name.
@@ -82,8 +129,28 @@ pub struct OnCallRule {
     pub criteria: Option<Value>,
     /// Its columns.
     pub columns: RuleColumns,
-    /// The policies it runs.
+    /// An on-call rule's policies.
     pub policy_ids: Vec<String>,
+    /// A label rule's labels to add.
+    pub labels_to_add: Vec<String>,
+    /// An owner rule's people and teams to add, and the teams it lists for the creator's team.
+    pub owner_user_ids: Vec<String>,
+    pub owner_team_ids: Vec<String>,
+    pub creator_team_ids: Vec<String>,
+    /// Whether an owner rule tells the owners it adds (`notifyOwners`, on unless set off).
+    pub notify_owners: Option<bool>,
+    /// The resources a label or owner rule inherits from, in the form's order.
+    pub inherits_from: Vec<InheritSource>,
+    /// A grouping rule's episode: its title and description templates and its labels; the
+    /// policies it pages are its `policy_ids`.
+    pub episode_title_template: Option<String>,
+    pub episode_description_template: Option<String>,
+    pub episode_label_ids: Vec<String>,
+    /// An alert incident rule's incident severity.
+    pub incident_severity_id: Option<String>,
+    /// Whether its engine matches on the monitor's type (`legacyFields`): an alert grouping
+    /// rule's.
+    pub reads_monitor_type: bool,
 }
 
 fn failed(what: &'static str) -> impl FnOnce(sqlx::Error) -> DomainError {
@@ -98,6 +165,9 @@ async fn link_ids(
     column: &str,
     rules: &[Uuid],
 ) -> Result<HashMap<String, Vec<String>>, DomainError> {
+    if rules.is_empty() {
+        return Ok(HashMap::new());
+    }
     let pairs: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         r#"SELECT "{fk}"::text, "{column}"::text FROM "{table}"
            WHERE "{fk}" = ANY($1) AND "{column}" IS NOT NULL
@@ -106,7 +176,7 @@ async fn link_ids(
     .bind(rules)
     .fetch_all(pool)
     .await
-    .map_err(failed("the on-call rules"))?;
+    .map_err(failed("the rules"))?;
     let mut by_rule: HashMap<String, Vec<String>> = HashMap::new();
     for (rule, id) in pairs {
         let ids = by_rule.entry(rule).or_default();
@@ -117,31 +187,59 @@ async fn link_ids(
     Ok(by_rule)
 }
 
-/// The project's enabled on-call rules of a kind, with what matching them needs
-/// (`readEnabledRules`).
+/// The project's enabled rules of an engine for incidents or alerts, with what matching and
+/// applying them reads (`getEnabledRules`, `readEnabledRules`), in the order the engine reads
+/// them.
 pub async fn read_enabled_rules(
     pool: &PgPool,
     project: Uuid,
     kind: RecordKind,
-) -> Result<Vec<OnCallRule>, DomainError> {
-    let tables = tables(kind);
+    engine: RuleEngine,
+) -> Result<Vec<RecordRule>, DomainError> {
+    let kind_word = kind.as_str();
+    let lower = match kind {
+        RecordKind::Incident => "incident",
+        RecordKind::Alert => "alert",
+    };
+    let table = format!("{kind_word}{}Rule", engine.table_word());
+    let fk = format!("{lower}{}RuleId", engine.table_word());
+    let inherit_prefix = match engine {
+        RuleEngine::Label => Some("inheritLabelsFrom"),
+        RuleEngine::Owner => Some("inheritOwnersFrom"),
+        _ => None,
+    };
+    let extra: String = match inherit_prefix {
+        Some(prefix) => InheritSource::ALL
+            .iter()
+            .map(|source| format!(r#", "{prefix}{}""#, source.column_suffix()))
+            .collect(),
+        None => String::new(),
+    };
+    let engine_columns = match engine {
+        RuleEngine::Owner => r#", "notifyOwners""#,
+        RuleEngine::Grouping if kind == RecordKind::Alert => {
+            r#", "monitorType", "episodeTitleTemplate", "episodeDescriptionTemplate""#
+        }
+        RuleEngine::Grouping => r#", "episodeTitleTemplate", "episodeDescriptionTemplate""#,
+        RuleEngine::AlertIncident => r#", "incidentSeverityId"::text AS "incidentSeverityId""#,
+        _ => "",
+    };
+    let order_by = engine.order_by();
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT "_id"::text AS "id", "name", "criteria",
-                  "{title}" AS "titlePattern", "{description}" AS "descriptionPattern",
-                  "monitorNamePattern", "monitorDescriptionPattern"
-           FROM "{rule}"
+                  "{lower}TitlePattern" AS "titlePattern",
+                  "{lower}DescriptionPattern" AS "descriptionPattern",
+                  "monitorNamePattern", "monitorDescriptionPattern"{extra}{engine_columns}
+           FROM "{table}"
            WHERE "projectId" = $1 AND "isEnabled" = true AND "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC, "_id" ASC
-           LIMIT $2"#,
-        title = tables.title_pattern,
-        description = tables.description_pattern,
-        rule = tables.rule,
+           ORDER BY {order_by}
+           LIMIT $2"#
     )))
     .bind(project)
     .bind(MAX_RULES_EVALUATED_PER_PROJECT)
     .fetch_all(pool)
     .await
-    .map_err(failed("the on-call rules"))?;
+    .map_err(failed("the rules"))?;
     let text = |row: &sqlx::postgres::PgRow, column: &str| {
         row.try_get::<Option<String>, _>(column).ok().flatten()
     };
@@ -150,45 +248,65 @@ pub async fn read_enabled_rules(
         .filter_map(|row| text(row, "id"))
         .filter_map(|id| Uuid::parse_str(&id).ok())
         .collect();
-    let monitors = link_ids(
-        pool,
-        &format!("{}Monitor", tables.rule),
-        tables.fk,
-        "monitorId",
-        &ids,
+    let links = |suffix: &str, column: &str| {
+        let table = format!("{table}{suffix}");
+        let fk = fk.clone();
+        let column = column.to_string();
+        let ids = ids.clone();
+        async move { link_ids(pool, &table, &fk, &column, &ids).await }
+    };
+    let monitors = links("Monitor", "monitorId").await?;
+    let severities = links(
+        &format!("{kind_word}Severity"),
+        &format!("{lower}SeverityId"),
     )
     .await?;
-    let severities = link_ids(
-        pool,
-        tables.severities.0,
-        tables.fk,
-        tables.severities.1,
-        &ids,
-    )
-    .await?;
-    let labels = link_ids(pool, tables.labels, tables.fk, "labelId", &ids).await?;
-    let monitor_labels = link_ids(
-        pool,
-        &format!("{}MonitorLabel", tables.rule),
-        tables.fk,
-        "labelId",
-        &ids,
-    )
-    .await?;
-    let policies = link_ids(
-        pool,
-        &format!("{}OnCallDutyPolicy", tables.rule),
-        tables.fk,
-        "onCallDutyPolicyId",
-        &ids,
-    )
-    .await?;
+    let labels = links(&format!("{kind_word}Label"), "labelId").await?;
+    let monitor_labels = links("MonitorLabel", "labelId").await?;
+    let empty = HashMap::new;
+    let policies = match engine {
+        RuleEngine::OnCall | RuleEngine::Grouping => {
+            links("OnCallDutyPolicy", "onCallDutyPolicyId").await?
+        }
+        _ => empty(),
+    };
+    let episode_labels = match engine {
+        RuleEngine::Grouping => links("EpisodeLabel", "labelId").await?,
+        _ => empty(),
+    };
+    let labels_to_add = match engine {
+        RuleEngine::Label => links("LabelToAdd", "labelId").await?,
+        _ => empty(),
+    };
+    let (owner_users, owner_teams, creator_teams) = match engine {
+        RuleEngine::Owner => (
+            links("OwnerUser", "userId").await?,
+            links("OwnerTeam", "teamId").await?,
+            links("CreatorTeam", "teamId").await?,
+        ),
+        _ => (empty(), empty(), empty()),
+    };
     Ok(rows
         .iter()
         .filter_map(|row| {
             let id = text(row, "id")?;
             let of = |map: &HashMap<String, Vec<String>>| map.get(&id).cloned().unwrap_or_default();
-            Some(OnCallRule {
+            let inherits_from = match inherit_prefix {
+                Some(prefix) => InheritSource::ALL
+                    .iter()
+                    .copied()
+                    .filter(|source| {
+                        row.try_get::<Option<bool>, _>(
+                            format!("{prefix}{}", source.column_suffix()).as_str(),
+                        )
+                        .ok()
+                        .flatten()
+                            == Some(true)
+                    })
+                    .collect(),
+                None => Vec::new(),
+            };
+            Some(RecordRule {
                 name: text(row, "name").unwrap_or_default(),
                 criteria: row
                     .try_get::<Option<Value>, _>("criteria")
@@ -204,8 +322,26 @@ pub async fn read_enabled_rules(
                     description_pattern: text(row, "descriptionPattern"),
                     monitor_name_pattern: text(row, "monitorNamePattern"),
                     monitor_description_pattern: text(row, "monitorDescriptionPattern"),
+                    monitor_type: text(row, "monitorType"),
                 },
+                reads_monitor_type: engine == RuleEngine::Grouping && kind == RecordKind::Alert,
                 policy_ids: of(&policies),
+                labels_to_add: of(&labels_to_add),
+                owner_user_ids: of(&owner_users),
+                owner_team_ids: of(&owner_teams),
+                creator_team_ids: of(&creator_teams),
+                notify_owners: if engine == RuleEngine::Owner {
+                    row.try_get::<Option<bool>, _>("notifyOwners")
+                        .ok()
+                        .flatten()
+                } else {
+                    None
+                },
+                inherits_from,
+                episode_title_template: text(row, "episodeTitleTemplate"),
+                episode_description_template: text(row, "episodeDescriptionTemplate"),
+                episode_label_ids: of(&episode_labels),
+                incident_severity_id: text(row, "incidentSeverityId"),
                 id,
             })
         })
@@ -218,6 +354,7 @@ pub struct RuleMonitor {
     pub id: String,
     pub name: String,
     pub description: String,
+    pub monitor_type: String,
     pub label_ids: Vec<String>,
 }
 
@@ -233,9 +370,9 @@ pub struct DraftRecord<'a> {
     pub label_ids: &'a [String],
     /// The monitor it is opened on.
     pub monitor: &'a RuleMonitor,
-    /// Who will own an alert, people and teams alike, by id: what an Alert Owner condition
-    /// reads.
-    pub owner_ids: &'a [String],
+    /// Who will own an alert, people and teams alike, by id, when its on-call rules are matched:
+    /// what an Alert Owner condition reads. No other rules ask it (`recordFields`).
+    pub owner_ids: Option<&'a [String]>,
 }
 
 /// Whether `value` matches `pattern` as a rule's regular expression (`testRegex`): one that
@@ -270,10 +407,15 @@ pub fn matches_columns(columns: &RuleColumns, record: &DraftRecord<'_>) -> bool 
     }
     let has_monitor_criteria = !columns.monitor_labels.is_empty()
         || set(&columns.monitor_name_pattern).is_some()
-        || set(&columns.monitor_description_pattern).is_some();
+        || set(&columns.monitor_description_pattern).is_some()
+        || set(&columns.monitor_type).is_some();
     if has_monitor_criteria {
         let monitor = record.monitor;
         if monitor.id.is_empty() {
+            return false;
+        }
+        // An alert grouping rule's monitor type, compared as written.
+        if set(&columns.monitor_type).is_some_and(|wanted| wanted != monitor.monitor_type) {
             return false;
         }
         if !columns.monitor_labels.is_empty()
@@ -311,8 +453,9 @@ enum Column {
     Pattern(fn(&mut RuleColumns) -> &mut Option<String>),
 }
 
-/// The column a condition on `field` names, for a rule of `kind` (`legacyFields`).
-fn column_of(kind: RecordKind, field: &str) -> Option<Column> {
+/// The column a condition on `field` names, for a rule of `kind` (`legacyFields`): the
+/// monitor's type only for a rule whose engine reads it.
+fn column_of(kind: RecordKind, field: &str, reads_monitor_type: bool) -> Option<Column> {
     let (severities, labels, title, description) = match kind {
         RecordKind::Incident => (
             "incidentSeverities",
@@ -332,6 +475,7 @@ fn column_of(kind: RecordKind, field: &str) -> Option<Column> {
         "monitorLabels" => Column::Ids(|c| &mut c.monitor_labels),
         "monitorNamePattern" => Column::Pattern(|c| &mut c.monitor_name_pattern),
         "monitorDescriptionPattern" => Column::Pattern(|c| &mut c.monitor_description_pattern),
+        "monitorType" if reads_monitor_type => Column::Pattern(|c| &mut c.monitor_type),
         f if f == severities => Column::Ids(|c| &mut c.severities),
         f if f == labels => Column::Ids(|c| &mut c.labels),
         f if f == title => Column::Pattern(|c| &mut c.title_pattern),
@@ -380,14 +524,19 @@ pub fn matches_owner_condition(operator: &str, value: &Value, owner_ids: &[Strin
 /// holds that no column does - who owns an alert - asked of the record; one on a column the
 /// rules do not have never holds; a list asked by a rule with its values, all of them or each
 /// alone; a text by a rule with the pattern it stands for, turned round for a negated one.
-fn condition_holds(kind: RecordKind, filter: &Value, record: &DraftRecord<'_>) -> bool {
+fn condition_holds(
+    kind: RecordKind,
+    filter: &Value,
+    record: &DraftRecord<'_>,
+    reads_monitor_type: bool,
+) -> bool {
     let part = |name: &str| filter.get(name).and_then(Value::as_str).unwrap_or_default();
     let (field, operator) = (part("field"), part("operator"));
     let value = filter.get("value").unwrap_or(&Value::Null);
-    if kind == RecordKind::Alert && field == "alertOwners" {
-        return matches_owner_condition(operator, value, record.owner_ids);
+    if let (RecordKind::Alert, "alertOwners", Some(owner_ids)) = (kind, field, record.owner_ids) {
+        return matches_owner_condition(operator, value, owner_ids);
     }
-    let Some(column) = column_of(kind, field) else {
+    let Some(column) = column_of(kind, field, reads_monitor_type) else {
         return false;
     };
     // A list set on a text column is no pattern a text matches.
@@ -431,7 +580,7 @@ fn condition_holds(kind: RecordKind, filter: &Value, record: &DraftRecord<'_>) -
 /// Whether a rule matches the record (`doesIncidentMatchRule`, `doesAlertMatchRule`): by its
 /// conditions when it has any - valid ones, all or any of them as it says, every record when
 /// they are an empty list - else by its columns.
-pub fn rule_matches(rule: &OnCallRule, record: &DraftRecord<'_>) -> bool {
+pub fn rule_matches(rule: &RecordRule, record: &DraftRecord<'_>) -> bool {
     let Some(criteria) = rule.criteria.as_ref() else {
         return matches_columns(&rule.columns, record);
     };
@@ -446,7 +595,8 @@ pub fn rule_matches(rule: &OnCallRule, record: &DraftRecord<'_>) -> bool {
     if filters.is_empty() {
         return true;
     }
-    let holds = |filter: &Value| condition_holds(record.kind, filter, record);
+    let holds =
+        |filter: &Value| condition_holds(record.kind, filter, record, rule.reads_monitor_type);
     if criteria.get("filterCondition").and_then(Value::as_str) == Some("All") {
         filters.iter().all(holds)
     } else {
@@ -454,15 +604,35 @@ pub fn rule_matches(rule: &OnCallRule, record: &DraftRecord<'_>) -> bool {
     }
 }
 
-/// The rules that match the record and page a policy, in the order they were read
+/// The on-call rules that match the record and page a policy, in the order they were read
 /// (`getMatchingRules`).
-pub fn matching_rules<'a>(
-    rules: &'a [OnCallRule],
+pub fn matching_on_call_rules<'a>(
+    rules: &'a [RecordRule],
     record: &DraftRecord<'_>,
-) -> Vec<&'a OnCallRule> {
+) -> Vec<&'a RecordRule> {
     rules
         .iter()
         .filter(|rule| !rule.policy_ids.is_empty())
+        .filter(|rule| rule_matches(rule, record))
+        .collect()
+}
+
+/// The first rule that matches the record, in the order they were read: the one that groups
+/// it (`findMatchingRule`) or declares an incident from it (`findFirstMatchingRule`).
+pub fn first_matching_rule<'a>(
+    rules: &'a [RecordRule],
+    record: &DraftRecord<'_>,
+) -> Option<&'a RecordRule> {
+    rules.iter().find(|rule| rule_matches(rule, record))
+}
+
+/// The rules that match the record, in the order they were read (`planRules`).
+pub fn matching_rules<'a>(
+    rules: &'a [RecordRule],
+    record: &DraftRecord<'_>,
+) -> Vec<&'a RecordRule> {
+    rules
+        .iter()
         .filter(|rule| rule_matches(rule, record))
         .collect()
 }
@@ -477,17 +647,19 @@ mod tests {
             id: "m1".to_string(),
             name: "Checkout API".to_string(),
             description: "Payments".to_string(),
+            monitor_type: "API".to_string(),
             label_ids: vec!["prod".to_string()],
         }
     }
 
-    fn rule(criteria: Option<Value>, columns: RuleColumns) -> OnCallRule {
-        OnCallRule {
+    fn rule(criteria: Option<Value>, columns: RuleColumns) -> RecordRule {
+        RecordRule {
             id: "r".to_string(),
             name: "Rule".to_string(),
             criteria,
             columns,
             policy_ids: vec!["p".to_string()],
+            ..RecordRule::default()
         }
     }
 
@@ -503,7 +675,7 @@ mod tests {
             severity_id: "critical",
             label_ids: labels,
             monitor,
-            owner_ids: &[],
+            owner_ids: None,
         }
     }
 
@@ -598,7 +770,7 @@ mod tests {
         let owners = ["ANA".to_string(), "team-1".to_string()];
         let record = DraftRecord {
             kind: RecordKind::Alert,
-            owner_ids: &owners,
+            owner_ids: Some(&owners),
             ..incident(&monitor, &[])
         };
         let owned = |operator: &str, values: Value| {
@@ -618,18 +790,92 @@ mod tests {
         assert!(owned("HasAllOf", json!(["ana", "TEAM-1"])));
         assert!(owned("HasNoneOf", json!(["bob"])));
         assert!(!owned("HasNoneOf", json!(["ana"])));
+        // Only an alert's on-call rules ask who owns it.
+        let unasked = DraftRecord {
+            owner_ids: None,
+            ..record
+        };
+        assert!(!rule_matches(
+            &rule(
+                Some(criteria(
+                    "All",
+                    json!([{ "field": "alertOwners", "operator": "HasNoneOf", "value": ["bob"] }]),
+                )),
+                RuleColumns::default(),
+            ),
+            &unasked,
+        ));
+    }
+
+    #[test]
+    fn an_alert_grouping_rule_asks_the_monitor_s_type_as_its_engine_compares_it() {
+        let monitor = monitor();
+        let record = DraftRecord {
+            kind: RecordKind::Alert,
+            ..incident(&monitor, &[])
+        };
+        let grouping = |criteria: Option<Value>, monitor_type: Option<&str>| RecordRule {
+            reads_monitor_type: true,
+            columns: RuleColumns {
+                monitor_type: monitor_type.map(str::to_string),
+                ..RuleColumns::default()
+            },
+            ..rule(criteria, RuleColumns::default())
+        };
+        assert!(rule_matches(&grouping(None, Some("API")), &record));
+        assert!(!rule_matches(&grouping(None, Some("Website")), &record));
+        // A condition on it is the pattern its operator stands for, which the engine compares
+        // with the type as written: "is" never holds, "is not" always does.
+        let condition = |operator: &str| {
+            Some(criteria(
+                "All",
+                json!([{ "field": "monitorType", "operator": operator, "value": "API" }]),
+            ))
+        };
+        assert!(!rule_matches(&grouping(condition("Equals"), None), &record));
+        assert!(rule_matches(
+            &grouping(condition("NotEquals"), None),
+            &record
+        ));
+        // Any other engine has no such column.
+        let other = RecordRule {
+            reads_monitor_type: false,
+            ..grouping(condition("NotEquals"), None)
+        };
+        assert!(!rule_matches(&other, &record));
+        // The first rule that matches is the one that groups it.
+        let rules = [
+            grouping(None, Some("Website")),
+            RecordRule {
+                id: "second".to_string(),
+                ..grouping(None, Some("API"))
+            },
+            RecordRule {
+                id: "third".to_string(),
+                ..grouping(None, None)
+            },
+        ];
+        assert_eq!(
+            first_matching_rule(&rules, &record).map(|rule| rule.id.as_str()),
+            Some("second")
+        );
     }
 
     #[test]
     fn only_a_rule_that_pages_a_policy_is_matched() {
         let monitor = monitor();
         let record = incident(&monitor, &[]);
-        let silent = OnCallRule {
+        let silent = RecordRule {
             policy_ids: Vec::new(),
             ..rule(None, RuleColumns::default())
         };
         let paging = rule(None, RuleColumns::default());
         let rules = [silent, paging.clone()];
-        assert_eq!(matching_rules(&rules, &record), vec![&paging]);
+        assert_eq!(matching_on_call_rules(&rules, &record), vec![&paging]);
+        assert_eq!(
+            matching_rules(&rules, &record).len(),
+            2,
+            "other engines match any rule"
+        );
     }
 }

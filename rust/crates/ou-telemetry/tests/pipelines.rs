@@ -5105,3 +5105,165 @@ fn a_look_around_search_that_cannot_finish_hides_the_value_whole() {
     );
     assert!(started.elapsed() < Duration::from_secs(20));
 }
+
+// ------------------------------------------------------------------------------------------------
+// A Custom Regex rule reads a value in every reading Data Security's detectors read it in, reads a
+// match as the reading it was found in reads it, and reads a list's or a map's JSON text (Node's
+// `ReadingsScrubRegExp`, `ScrubRuleCustomReadings`, #15187).
+// ------------------------------------------------------------------------------------------------
+
+/// A custom rule of `pattern` hiding with `action` what it finds in `fields`, naming `keys`.
+fn custom_rule(
+    pattern: &str,
+    action: ScrubActionType,
+    fields: ScrubFieldsTarget,
+    keys: &[&str],
+) -> Vec<ou_telemetry::pipelines::CompiledScrubRule> {
+    let mut rule = scrub_rule_of(ScrubPatternType::Custom, action, fields, keys);
+    rule.custom_regex = Some(pattern.to_string());
+    compile_scrub_rules(vec![rule])
+}
+
+/// A log's body as a custom Redact rule of `pattern` leaves it.
+fn custom_redacted_body(pattern: &str, text: &str) -> String {
+    let rules = custom_rule(
+        pattern,
+        ScrubActionType::Redact,
+        ScrubFieldsTarget::Both,
+        &[],
+    );
+    let mut log = make_log(text, "INFO", 9, &[]);
+    LogScrubRuleService::scrub_log(
+        &mut log,
+        &rules,
+        "sec",
+        Utc::now(),
+        &mut ScrubSidecars::default(),
+    );
+    log.body.unwrap_or_default()
+}
+
+#[test]
+fn a_custom_rule_reads_a_value_with_its_escapes_read_and_in_every_scripts_digits() {
+    let token = ["ghp", "Zx8Kq2Lm9Pw4Rt6Hy3Nc8Vb5Jm1Df7Gs0AeQ"].join("_");
+    let escaped = token.replace('_', "%5F");
+    // A match whose own characters are escaped is hidden whole, escapes and all.
+    assert_eq!(
+        custom_redacted_body("ghp_[A-Za-z0-9]{36}", &format!("state={escaped}&y=2")),
+        "state=[REDACTED]&y=2"
+    );
+    // One as written and one only a reading holds are both hidden, each once.
+    assert_eq!(
+        custom_redacted_body("ghp_[A-Za-z0-9]{36}", &format!("a={token} b={escaped}")),
+        "a=[REDACTED] b=[REDACTED]"
+    );
+    // A pattern with a look-behind, as Scrub It writes one, reads every reading too.
+    assert_eq!(
+        custom_redacted_body(
+            "(?<![A-Za-z0-9_])ghp_[A-Za-z0-9]{36}(?![A-Za-z0-9])",
+            &format!("state={escaped}&y=2")
+        ),
+        "state=[REDACTED]&y=2"
+    );
+    // A character escaped in UTF-8 is read as it is.
+    assert_eq!(
+        custom_redacted_body("José", "name=Jos%C3%A9&x=1"),
+        "name=[REDACTED]&x=1"
+    );
+    // An IBAN in Arabic-Indic, Persian or fullwidth digits is hidden as written.
+    let iban = r"\b[A-Z]{2}[0-9]{2}(?: ?[0-9]{4}){4} ?[0-9]{2}\b";
+    for written in [
+        "DE٨٩ ٣٧٠٤ ٠٠٤٤ ٠٥٣٢ ٠١٣٠ ٠٠",
+        "DE۸۹۳۷۰۴۰۰۴۴۰۵۳۲۰۱۳۰۰۰",
+        "DE８９ ３７０４ ００４４ ０５３２ ０１３０ ００",
+    ] {
+        assert_eq!(
+            custom_redacted_body(iban, &format!("iban {written} on file")),
+            "iban [REDACTED] on file",
+            "{written}"
+        );
+    }
+    // A text with nothing to read otherwise is read as before.
+    assert_eq!(
+        custom_redacted_body("EMP-[0-9]{6}", "C++ and a+b and EMP-004211"),
+        "C++ and a+b and [REDACTED]"
+    );
+    assert_eq!(custom_redacted_body("%40", "a%40b"), "a[REDACTED]b");
+}
+
+#[test]
+fn a_custom_rule_reads_a_value_as_a_query_string_writes_it_and_hashes_it_as_it_reads() {
+    let iban = r"\b[A-Z]{2}[0-9]{2}(?: ?[0-9]{4}){4} ?[0-9]{2}\b";
+    for written in [
+        "DE89+3704+0044+0532+0130+00",
+        "DE89%203704%200044%200532%200130%2000",
+        "DE89+3704%200044+0532%200130+00",
+    ] {
+        assert_eq!(
+            custom_redacted_body(iban, &format!("GET /pay?iban={written}&step=2")),
+            "GET /pay?iban=[REDACTED]&step=2",
+            "{written}"
+        );
+    }
+    // Found only with its "+"s read as spaces, a match is hashed and masked as it reads so.
+    let mut sidecars = ScrubSidecars::default();
+    let hash = custom_rule(iban, ScrubActionType::Hash, ScrubFieldsTarget::Both, &[]);
+    let mut log = make_log("iban=DE89+3704+0044+0532+0130+00&x=1", "INFO", 9, &[]);
+    LogScrubRuleService::scrub_log(&mut log, &hash, "sec", Utc::now(), &mut sidecars);
+    let token = scrub_hash_token("sec", "proj-1", "DE89 3704 0044 0532 0130 00");
+    assert_eq!(
+        log.body.as_deref(),
+        Some(format!("iban={token}&x=1").as_str())
+    );
+    // A "+" the pattern matches as written is the value's own, and stays in what is hashed.
+    let key = custom_rule(
+        "[A-Za-z0-9+/]{12}",
+        ScrubActionType::Hash,
+        ScrubFieldsTarget::Both,
+        &[],
+    );
+    let mut log = make_log("key=ab+cd/ef+gh1&x=1", "INFO", 9, &[]);
+    LogScrubRuleService::scrub_log(&mut log, &key, "sec", Utc::now(), &mut sidecars);
+    let token = scrub_hash_token("sec", "proj-1", "ab+cd/ef+gh1");
+    assert_eq!(
+        log.body.as_deref(),
+        Some(format!("key={token}&x=1").as_str())
+    );
+}
+
+/// A custom pattern over a list or a map reads its JSON text, which Data Security reads, as well
+/// as each text alone: a match that reaches from a key into its value hides the value, never the
+/// key (#11502). A custom rule that names an attribute reads a number there as its text.
+#[test]
+fn a_custom_rule_reads_a_lists_or_a_maps_json_text_and_a_number_it_names() {
+    let rules = custom_rule(
+        r#"cvv"?\s*[:=]\s*"?[0-9]{3,4}"#,
+        ScrubActionType::Redact,
+        ScrubFieldsTarget::Both,
+        &[],
+    );
+    let mut sidecars = ScrubSidecars::default();
+    let mut log = make_log("", "INFO", 9, &[("payment", r#"{"cvv":"123","amount":5}"#)]);
+    LogScrubRuleService::scrub_log(&mut log, &rules, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(
+        log_value(&log, "payment"),
+        r#"{"cvv":"[REDACTED]","amount":5}"#
+    );
+
+    let named = custom_rule(
+        "[0-9]{4}",
+        ScrubActionType::Redact,
+        ScrubFieldsTarget::All,
+        &["employee"],
+    );
+    let mut span = make_span("badge", "SPAN_KIND_SERVER", &[]);
+    span.events = vec![json!({
+        "name": "scanned",
+        "attributes": {"employee.id": 4711, "door": 4712},
+    })];
+    TraceScrubRuleService::scrub_span(&mut span, &named, "sec", Utc::now(), &mut sidecars);
+    assert_eq!(
+        span.events[0]["attributes"],
+        json!({"employee.id": SCRUB_REDACTED_TEXT, "door": 4712})
+    );
+}

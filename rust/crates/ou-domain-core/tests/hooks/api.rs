@@ -1,6 +1,6 @@
 //! The generic CRUD API over a fresh database with Node's schema, as the server mounts it, with
 //! the model hooks a test registers: one project, its owner, and requests in the owner's
-//! session as the Dashboard sends them.
+//! session as the Dashboard sends them, or in a master admin's.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -34,6 +34,7 @@ pub struct Api {
     pub pool: PgPool,
     pub project: Uuid,
     owner_jwt: String,
+    master_admin_jwt: String,
     _db: TestPgDatabase,
 }
 
@@ -169,6 +170,19 @@ impl Api {
             session_id: None,
             exp: None,
         })?;
+        let master_admin = Uuid::new_v4();
+        sqlx::query(r#"INSERT INTO "User" ("_id", "email", "name", "slug", "isMasterAdmin", "version") VALUES ($1, $2, 'Admin', $3, TRUE, 1)"#)
+            .bind(master_admin)
+            .bind(format!("admin-{master_admin}@example.com"))
+            .bind(format!("admin-{master_admin}"))
+            .execute(&pool)
+            .await?;
+        let master_admin_jwt = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: master_admin.to_string(),
+            is_master_admin: true,
+            session_id: None,
+            exp: None,
+        })?;
         let mut hooks = PgHookRegistry::new();
         ou_model_hooks::register_model_hooks(&mut hooks, &ou_model_hooks::ModelHookDeps::new())?;
         register(&mut hooks)?;
@@ -188,6 +202,7 @@ impl Api {
             pool,
             project,
             owner_jwt,
+            master_admin_jwt,
             _db: db,
         }))
     }
@@ -199,10 +214,21 @@ impl Api {
         uri: &str,
         body: Option<Value>,
     ) -> Res<(StatusCode, Value)> {
+        self.ask_in(&self.owner_jwt, method, uri, body).await
+    }
+
+    /// A request in the session `jwt` signs, and the API's answer: its status and body.
+    async fn ask_in(
+        &self,
+        jwt: &str,
+        method: Method,
+        uri: &str,
+        body: Option<Value>,
+    ) -> Res<(StatusCode, Value)> {
         let mut builder = Request::builder()
             .method(method)
             .uri(uri)
-            .header("cookie", format!("user-token={}", self.owner_jwt))
+            .header("cookie", format!("user-token={jwt}"))
             .header(HEADER_PROJECT_ID, self.project.to_string());
         let body = match body {
             Some(body) => {
@@ -235,6 +261,22 @@ impl Api {
     /// `PUT /api/<path>/<id>` with `{ "data": data }`: an update.
     pub async fn update(&self, path: &str, id: &str, data: Value) -> Res<(StatusCode, Value)> {
         self.ask(
+            Method::PUT,
+            &format!("/api/{path}/{id}"),
+            Some(serde_json::json!({ "data": data })),
+        )
+        .await
+    }
+
+    /// `PUT /api/<path>/<id>` with `{ "data": data }` in a master admin's session.
+    pub async fn update_as_master_admin(
+        &self,
+        path: &str,
+        id: &str,
+        data: Value,
+    ) -> Res<(StatusCode, Value)> {
+        self.ask_in(
+            &self.master_admin_jwt,
             Method::PUT,
             &format!("/api/{path}/{id}"),
             Some(serde_json::json!({ "data": data })),

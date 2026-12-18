@@ -13,7 +13,8 @@ use ou_domain_incidents::state::{
 use ou_domain_incidents::who_is_told::context::{read_project_context, ServerSettings};
 use ou_domain_incidents::who_is_told::model::{
     get_breaks, BreakChannel, BreakKind, Channel, Channels, Criteria, EscalationLevel, Event,
-    NotPagedCode, Person, PersonProblem, ProjectFacts, RecordKind, RepeatPolicy, ServerChannel,
+    NotPagedCode, OwnerAddedBy, OwnerProblem, Person, PersonProblem, ProjectFacts, RecordKind,
+    RepeatPolicy, ServerChannel,
 };
 use ou_domain_incidents::who_is_told::paging::{Paging, PagingRule};
 use ou_domain_incidents::who_is_told::resolve::{read_chain_monitors, resolve_project};
@@ -865,9 +866,9 @@ async fn a_monitor_s_criteria_open_what_pages_the_policies_named_and_those_its_r
         vec![checkout.to_string()],
         "a Manual monitor and one turned off have no chain"
     );
-    let chains = resolve_project(&pool, &state, &server, project, &monitors, None).await?;
-    assert_eq!(chains.len(), 1);
-    let chain = &chains[0];
+    let resolved = resolve_project(&pool, &state, &server, project, &monitors, None).await?;
+    assert_eq!(resolved.chains.len(), 1);
+    let chain = &resolved.chains[0];
     assert_eq!(chain.monitor_name, "Checkout");
     assert_eq!(chain.criteria.len(), 1);
     let criteria = &chain.criteria[0];
@@ -898,5 +899,646 @@ async fn a_monitor_s_criteria_open_what_pages_the_policies_named_and_those_its_r
             (BreakKind::OnlyIncidentsHaveRules, None),
         ]
     );
+    Ok(())
+}
+
+/// A rule of `table` of `project`, named `name`, with its columns as `columns` sets them.
+async fn add_record_rule(
+    pool: &PgPool,
+    table: &str,
+    project: Uuid,
+    name: &str,
+    columns: &[(&str, &str)],
+) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    let names: String = columns
+        .iter()
+        .map(|(column, _)| format!(r#", "{column}""#))
+        .collect();
+    let values: String = columns
+        .iter()
+        .map(|(_, value)| format!(", {value}"))
+        .collect();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "{table}" ("_id", "projectId", "name", "isEnabled", "version", "createdAt", "updatedAt"{names})
+           VALUES ($1, $2, $3, TRUE, 1, NOW(), NOW(){values})"#
+    )))
+    .bind(id)
+    .bind(project)
+    .bind(name)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// A row of a rule's link table.
+async fn link(pool: &PgPool, table: &str, columns: (&str, &str), ids: (Uuid, Uuid)) -> TestResult {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "{table}" ("{}", "{}") VALUES ($1, $2)"#,
+        columns.0, columns.1
+    )))
+    .bind(ids.0)
+    .bind(ids.1)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn what_opens_is_made_private_labelled_and_owned_by_its_rules_as_its_create_would(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Uuid::new_v4();
+    let other_project = Uuid::new_v4();
+    for (id, name) in [(project, "Acme"), (other_project, "Other")] {
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, $3, NOW(), NOW(), 1)"#,
+        )
+        .bind(id)
+        .bind(name)
+        .bind(format!("project-{}", id.simple()))
+        .execute(&pool)
+        .await?;
+    }
+    let (critical, minor, offline, prod) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    exec(
+        &pool,
+        r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Critical', 'critical-' || $1::text, '#dc2626', 1, 1, NOW(), NOW())"#,
+        &[critical, project],
+    )
+    .await?;
+    exec(
+        &pool,
+        r#"INSERT INTO "AlertSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Minor', 'minor-' || $1::text, '#f59e0b', 1, 1, NOW(), NOW())"#,
+        &[minor, project],
+    )
+    .await?;
+    exec(
+        &pool,
+        r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Offline', 'offline-' || $1::text, '#dc2626', 3, 1, NOW(), NOW())"#,
+        &[offline, project],
+    )
+    .await?;
+    exec(
+        &pool,
+        r#"INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'prod', 'prod-' || $1::text, '#000000', 1, NOW(), NOW())"#,
+        &[prod, project],
+    )
+    .await?;
+
+    // Ana is a member; Eve and Zed are not; team Ghost has only a pending invitation; team
+    // Elsewhere is another project's.
+    let (ana, eve, zed, pat) = (
+        add_user(&pool, "Ana").await?,
+        add_user(&pool, "Eve").await?,
+        add_user(&pool, "Zed").await?,
+        add_user(&pool, "Pat").await?,
+    );
+    let platform = add_team(&pool, project, "Platform").await?;
+    add_member(&pool, project, platform, ana, true).await?;
+    let ghost = add_team(&pool, project, "Ghost").await?;
+    add_member(&pool, project, ghost, pat, false).await?;
+    let elsewhere = add_team(&pool, other_project, "Elsewhere").await?;
+    let (labelled, owned) = (Uuid::new_v4(), Uuid::new_v4());
+    for (policy, name) in [(labelled, "Labelled"), (owned, "Owned")] {
+        sqlx::query(
+            r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, 1, NOW(), NOW())"#,
+        )
+        .bind(policy)
+        .bind(project)
+        .bind(name)
+        .bind(format!("policy-{}", policy.simple()))
+        .execute(&pool)
+        .await?;
+    }
+
+    // A privacy rule on the incident's title; a label rule that gives it its monitor's labels,
+    // and an on-call rule for incidents labelled prod; an owner rule adding Zed and another
+    // project's team; an alert on-call rule for alerts Ana owns.
+    add_record_rule(
+        &pool,
+        "IncidentPrivacyRule",
+        project,
+        "Private",
+        &[("incidentTitlePattern", "'^Checkout'")],
+    )
+    .await?;
+    add_record_rule(
+        &pool,
+        "IncidentLabelRule",
+        project,
+        "Inherit",
+        &[("inheritLabelsFromMonitors", "TRUE")],
+    )
+    .await?;
+    let by_label =
+        add_record_rule(&pool, "IncidentOnCallRule", project, "Prod incidents", &[]).await?;
+    link(
+        &pool,
+        "IncidentOnCallRuleIncidentLabel",
+        ("incidentOnCallRuleId", "labelId"),
+        (by_label, prod),
+    )
+    .await?;
+    link(
+        &pool,
+        "IncidentOnCallRuleOnCallDutyPolicy",
+        ("incidentOnCallRuleId", "onCallDutyPolicyId"),
+        (by_label, labelled),
+    )
+    .await?;
+    let owner_rule =
+        add_record_rule(&pool, "IncidentOwnerRule", project, "Payments owners", &[]).await?;
+    link(
+        &pool,
+        "IncidentOwnerRuleOwnerUser",
+        ("incidentOwnerRuleId", "userId"),
+        (owner_rule, zed),
+    )
+    .await?;
+    link(
+        &pool,
+        "IncidentOwnerRuleOwnerTeam",
+        ("incidentOwnerRuleId", "teamId"),
+        (owner_rule, elsewhere),
+    )
+    .await?;
+    let by_owner = add_record_rule(
+        &pool,
+        "AlertOnCallRule",
+        project,
+        "Ana's alerts",
+        &[(
+            "criteria",
+            &format!(
+                "'{}'::jsonb",
+                json!({ "schemaVersion": 1, "filterCondition": "All", "filters": [
+                    { "field": "alertOwners", "operator": "HasAnyOf", "value": [ana.to_string()] }
+                ] })
+            ),
+        )],
+    )
+    .await?;
+    link(
+        &pool,
+        "AlertOnCallRuleOnCallDutyPolicy",
+        ("alertOnCallRuleId", "onCallDutyPolicyId"),
+        (by_owner, owned),
+    )
+    .await?;
+
+    let incident = json!({
+        "id": "incident-1",
+        "title": "{{monitorName}} is offline",
+        "incidentSeverityId": object_id(critical),
+        "ownerUserIds": [object_id(eve)],
+        "ownerTeamIds": [object_id(ghost)]
+    });
+    let alert = json!({
+        "id": "alert-1",
+        "title": "Slow",
+        "alertSeverityId": object_id(minor),
+        "ownerUserIds": [object_id(ana)]
+    });
+    let checkout = add_monitor(
+        &pool,
+        (project, offline),
+        "Checkout",
+        "Website",
+        false,
+        monitor_steps(offline, Some(incident), Some(alert)),
+    )
+    .await?;
+    link(
+        &pool,
+        "MonitorLabel",
+        ("monitorId", "labelId"),
+        (checkout, prod),
+    )
+    .await?;
+
+    let state = state_of(&pool, Arc::new(ManualClock::new(Utc::now())));
+    let server = ServerSettings {
+        is_billing_enabled: true,
+        ..ServerSettings::default()
+    };
+    let monitors = read_chain_monitors(&pool, project).await?;
+    assert_eq!(monitors[0].label_ids, vec![prod.to_string()]);
+    let resolved = resolve_project(&pool, &state, &server, project, &monitors, None).await?;
+    assert!(!resolved.leaves_out_resources);
+    let events = &resolved.chains[0].criteria[0].events;
+    let (incident, alert) = (&events[0], &events[1]);
+    assert!(
+        incident.is_private,
+        "the privacy rule on its title makes it private"
+    );
+    assert!(!alert.is_private);
+    assert_eq!(
+        incident
+            .policies
+            .iter()
+            .map(|policy| policy.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Labelled"],
+        "the label its label rule adds makes the on-call rule match"
+    );
+    assert_eq!(
+        incident
+            .owners_not_reached
+            .iter()
+            .map(|owner| (
+                owner.id.clone(),
+                owner.problem,
+                owner.added_by,
+                owner.name.clone()
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                eve.to_string(),
+                OwnerProblem::NotInProject,
+                OwnerAddedBy::Criteria,
+                String::new()
+            ),
+            (
+                ghost.to_string(),
+                OwnerProblem::TeamHasNobodyInProject,
+                OwnerAddedBy::Criteria,
+                "Ghost".to_string()
+            ),
+            (
+                zed.to_string(),
+                OwnerProblem::NotInProject,
+                OwnerAddedBy::OwnerRule,
+                String::new()
+            ),
+            (
+                elsewhere.to_string(),
+                OwnerProblem::TeamOfAnotherProject,
+                OwnerAddedBy::OwnerRule,
+                String::new()
+            ),
+        ]
+    );
+    assert_eq!(
+        incident.owners_not_reached[2]
+            .rule
+            .as_ref()
+            .map(|rule| rule.name.as_str()),
+        Some("Payments owners")
+    );
+    // Whoever may read it once it is private: the project's team named, emailed or not.
+    assert_eq!(incident.owner_ids.user_ids, Vec::<String>::new());
+    assert_eq!(incident.owner_ids.team_ids, vec![ghost.to_string()]);
+    // The alert's owner, named by its criteria, makes its on-call rule match.
+    assert_eq!(alert.owner_ids.user_ids, vec![ana.to_string()]);
+    assert_eq!(
+        alert
+            .policies
+            .iter()
+            .map(|policy| policy.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Owned"]
+    );
+
+    // An owner rule inheriting from hosts is left out, and said to be.
+    add_record_rule(
+        &pool,
+        "AlertOwnerRule",
+        project,
+        "Host owners",
+        &[("inheritOwnersFromHosts", "TRUE")],
+    )
+    .await?;
+    let resolved = resolve_project(&pool, &state, &server, project, &monitors, None).await?;
+    assert!(resolved.leaves_out_resources);
+    Ok(())
+}
+
+/// A policy of `project` named `name`, with no levels.
+async fn add_policy(pool: &PgPool, project: Uuid, name: &str) -> TestResult<Uuid> {
+    let policy = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, $4, 1, NOW(), NOW())"#,
+    )
+    .bind(policy)
+    .bind(project)
+    .bind(name)
+    .bind(format!("policy-{}", policy.simple()))
+    .execute(pool)
+    .await?;
+    Ok(policy)
+}
+
+/// The names of the policies, in the order they are paged.
+fn policy_names(policies: &[ou_domain_incidents::who_is_told::model::Policy]) -> Vec<&str> {
+    policies.iter().map(|policy| policy.name.as_str()).collect()
+}
+
+#[tokio::test]
+async fn an_alert_s_episode_and_the_incident_it_declares_page_as_their_creates_would() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Uuid::new_v4();
+    exec(
+        &pool,
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+           VALUES ($1, 'Acme', 'acme-' || $1::text, NOW(), NOW(), 1)"#,
+        &[project],
+    )
+    .await?;
+    let (critical, incident_minor, alert_minor, offline, episode_label, prod) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    for (id, name, order) in [(critical, "Critical", 1), (incident_minor, "Minor", 2)] {
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, '#dc2626', $5, 1, NOW(), NOW())"#,
+        )
+        .bind(id)
+        .bind(project)
+        .bind(name)
+        .bind(format!("severity-{}", id.simple()))
+        .bind(order)
+        .execute(&pool)
+        .await?;
+    }
+    exec(
+        &pool,
+        r#"INSERT INTO "AlertSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'minor', 'minor-' || $1::text, '#f59e0b', 1, 1, NOW(), NOW())"#,
+        &[alert_minor, project],
+    )
+    .await?;
+    exec(
+        &pool,
+        r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Offline', 'offline-' || $1::text, '#dc2626', 3, 1, NOW(), NOW())"#,
+        &[offline, project],
+    )
+    .await?;
+    for (label, name) in [(episode_label, "episode"), (prod, "prod")] {
+        sqlx::query(
+            r#"INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, '#000000', 1, NOW(), NOW())"#,
+        )
+        .bind(label)
+        .bind(project)
+        .bind(name)
+        .bind(format!("label-{}", label.simple()))
+        .execute(&pool)
+        .await?;
+    }
+    let late = add_policy(&pool, project, "Late").await?;
+    let grouped = add_policy(&pool, project, "Grouped").await?;
+    let episodes = add_policy(&pool, project, "Episodes").await?;
+    let declared = add_policy(&pool, project, "Declared").await?;
+    let incident_episodes = add_policy(&pool, project, "Incident episodes").await?;
+    let slow_episodes = add_policy(&pool, project, "Slow episodes").await?;
+
+    // Two alert grouping rules: the older is second by priority, so the newer groups first.
+    let everything = add_record_rule(
+        &pool,
+        "AlertGroupingRule",
+        project,
+        "Everything else",
+        &[("priority", "2")],
+    )
+    .await?;
+    link(
+        &pool,
+        "AlertGroupingRuleOnCallDutyPolicy",
+        ("alertGroupingRuleId", "onCallDutyPolicyId"),
+        (everything, late),
+    )
+    .await?;
+    let checkout_alerts = add_record_rule(
+        &pool,
+        "AlertGroupingRule",
+        project,
+        "Checkout alerts",
+        &[
+            ("priority", "1"),
+            ("monitorType", "'Website'"),
+            (
+                "episodeTitleTemplate",
+                "'{{monitorName}}: {{alertTitle}}{{alertSeverity}}'",
+            ),
+        ],
+    )
+    .await?;
+    link(
+        &pool,
+        "AlertGroupingRuleOnCallDutyPolicy",
+        ("alertGroupingRuleId", "onCallDutyPolicyId"),
+        (checkout_alerts, grouped),
+    )
+    .await?;
+    link(
+        &pool,
+        "AlertGroupingRuleEpisodeLabel",
+        ("alertGroupingRuleId", "labelId"),
+        (checkout_alerts, episode_label),
+    )
+    .await?;
+    // Its episode's label rule adds prod, and an episode on-call rule pages prod episodes
+    // titled after the monitor and the alert - the alert's severity is no name in memory.
+    let labelling = add_record_rule(&pool, "AlertEpisodeLabelRule", project, "Prod", &[]).await?;
+    link(
+        &pool,
+        "AlertEpisodeLabelRuleEpisodeLabel",
+        ("alertEpisodeLabelRuleId", "labelId"),
+        (labelling, episode_label),
+    )
+    .await?;
+    link(
+        &pool,
+        "AlertEpisodeLabelRuleLabelToAdd",
+        ("alertEpisodeLabelRuleId", "labelId"),
+        (labelling, prod),
+    )
+    .await?;
+    let prod_episodes = add_record_rule(
+        &pool,
+        "AlertEpisodeOnCallRule",
+        project,
+        "Prod episodes",
+        &[(
+            "criteria",
+            &format!(
+                "'{}'::jsonb",
+                json!({ "schemaVersion": 1, "filterCondition": "All", "filters": [
+                    { "field": "episodeLabels", "operator": "HasAnyOf", "value": [prod.to_string()] },
+                    { "field": "episodeTitlePattern", "operator": "Equals", "value": "Checkout: Slow" }
+                ] })
+            ),
+        )],
+    )
+    .await?;
+    link(
+        &pool,
+        "AlertEpisodeOnCallRuleOnCallDutyPolicy",
+        ("alertEpisodeOnCallRuleId", "onCallDutyPolicyId"),
+        (prod_episodes, episodes),
+    )
+    .await?;
+
+    // An alert incident rule declares an incident from slow alerts, at the incident severity
+    // named as the alert's; an incident on-call rule pages minor incidents titled "Slow".
+    add_record_rule(
+        &pool,
+        "AlertIncidentRule",
+        project,
+        "Declare slow",
+        &[("alertTitlePattern", "'^Slow'")],
+    )
+    .await?;
+    let minor_slow = add_record_rule(
+        &pool,
+        "IncidentOnCallRule",
+        project,
+        "Minor slow",
+        &[("incidentTitlePattern", "'^Slow$'")],
+    )
+    .await?;
+    link(
+        &pool,
+        "IncidentOnCallRuleIncidentSeverity",
+        ("incidentOnCallRuleId", "incidentSeverityId"),
+        (minor_slow, incident_minor),
+    )
+    .await?;
+    link(
+        &pool,
+        "IncidentOnCallRuleOnCallDutyPolicy",
+        ("incidentOnCallRuleId", "onCallDutyPolicyId"),
+        (minor_slow, declared),
+    )
+    .await?;
+    // The declared incident's episode: named after the incident, as it holds its monitor by
+    // id only.
+    let incident_grouping = add_record_rule(
+        &pool,
+        "IncidentGroupingRule",
+        project,
+        "Incidents",
+        &[("incidentTitlePattern", "'^Slow'")],
+    )
+    .await?;
+    link(
+        &pool,
+        "IncidentGroupingRuleOnCallDutyPolicy",
+        ("incidentGroupingRuleId", "onCallDutyPolicyId"),
+        (incident_grouping, incident_episodes),
+    )
+    .await?;
+    let slow_titled = add_record_rule(
+        &pool,
+        "IncidentEpisodeOnCallRule",
+        project,
+        "Slow titled",
+        &[("episodeTitlePattern", "'^Slow$'")],
+    )
+    .await?;
+    link(
+        &pool,
+        "IncidentEpisodeOnCallRuleOnCallDutyPolicy",
+        ("incidentEpisodeOnCallRuleId", "onCallDutyPolicyId"),
+        (slow_titled, slow_episodes),
+    )
+    .await?;
+
+    let alert =
+        json!({ "id": "alert-1", "title": "Slow", "alertSeverityId": object_id(alert_minor) });
+    add_monitor(
+        &pool,
+        (project, offline),
+        "Checkout",
+        "Website",
+        false,
+        monitor_steps(offline, None, Some(alert)),
+    )
+    .await?;
+
+    let state = state_of(&pool, Arc::new(ManualClock::new(Utc::now())));
+    let server = ServerSettings {
+        is_billing_enabled: true,
+        ..ServerSettings::default()
+    };
+    let monitors = read_chain_monitors(&pool, project).await?;
+    let resolved = resolve_project(&pool, &state, &server, project, &monitors, None).await?;
+    let events = &resolved.chains[0].criteria[0].events;
+    assert_eq!(events.len(), 1);
+    let alert = &events[0];
+    assert_eq!(alert.policies, Vec::new());
+    // The rule first by priority groups it; its episode pages the rule's policy, then the one
+    // its on-call rule matches once its label rule added prod.
+    let grouping = alert.grouping_rule.as_ref().ok_or("the alert is grouped")?;
+    assert_eq!(grouping.id, checkout_alerts.to_string());
+    assert_eq!(
+        policy_names(alert.episode_policies()),
+        vec!["Grouped", "Episodes"]
+    );
+    assert!(alert
+        .episode_policies()
+        .iter()
+        .all(|policy| !policy.is_named_by_criteria));
+    // The incident it declares, at the severity named as the alert's, paged by its own rules
+    // and grouped into an episode of its own.
+    let declaration = alert
+        .declares
+        .as_ref()
+        .ok_or("the alert declares an incident")?;
+    assert_eq!(declaration.rule.name, "Declare slow");
+    let incident = &declaration.incident;
+    assert_eq!(incident.kind, RecordKind::Incident);
+    assert!(!incident.is_private);
+    assert_eq!(policy_names(&incident.policies), vec!["Declared"]);
+    let incident_grouping_rule = incident
+        .grouping_rule
+        .as_ref()
+        .ok_or("the declared incident is grouped")?;
+    assert_eq!(incident_grouping_rule.id, incident_grouping.to_string());
+    assert_eq!(
+        policy_names(incident.episode_policies()),
+        vec!["Incident episodes", "Slow episodes"]
+    );
+    // Every policy they page has no levels, each said once.
+    let mut paged: Vec<String> = resolved.chains[0]
+        .breaks
+        .iter()
+        .filter(|brk| brk.kind == BreakKind::PolicyHasNoLevels)
+        .filter_map(|brk| brk.policy_id.clone())
+        .collect();
+    paged.sort();
+    let mut expected: Vec<String> = [
+        grouped,
+        episodes,
+        declared,
+        incident_episodes,
+        slow_episodes,
+    ]
+    .iter()
+    .map(Uuid::to_string)
+    .collect();
+    expected.sort();
+    assert_eq!(paged, expected);
     Ok(())
 }

@@ -801,6 +801,7 @@ impl PgIdentityStore {
             config: config.clone(),
             is_archived: false,
             has_master_password: false,
+            ip_allowlist: Vec::new(),
             logo_url: None,
             smtp_config_id: None,
         })
@@ -820,6 +821,8 @@ impl PgIdentityStore {
         let require = config.require_sign_in;
         let sso_only = !config.allow_password_sign_in;
         let name = &config.name;
+        let ip_whitelist =
+            (!details.ip_allowlist.is_empty()).then(|| details.ip_allowlist.join("\n"));
         let master_password = details
             .has_master_password
             .then_some("seeded-master-password");
@@ -900,27 +903,30 @@ impl PgIdentityStore {
                     r#"INSERT INTO "Dashboard" ("_id", "projectId", "name", "slug",
                        "dashboardViewConfig", "isPublicDashboard", "requireSignIn",
                        "requireSsoForLogin", "isArchived", "enableMasterPassword",
-                       "masterPassword", "version", "createdAt", "updatedAt")
-                       VALUES ($1, $11, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1, now(), now())
+                       "masterPassword", "ipWhitelist", "version", "createdAt", "updatedAt")
+                       VALUES ($1, $11, $2, $3, $4, $5, $6, $7, $8, $9, $10, $12, 1, now(), now())
                        ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
                        "isPublicDashboard" = EXCLUDED."isPublicDashboard",
                        "requireSignIn" = EXCLUDED."requireSignIn",
                        "requireSsoForLogin" = EXCLUDED."requireSsoForLogin",
                        "isArchived" = EXCLUDED."isArchived",
                        "enableMasterPassword" = EXCLUDED."enableMasterPassword",
-                       "masterPassword" = EXCLUDED."masterPassword""#,
+                       "masterPassword" = EXCLUDED."masterPassword",
+                       "ipWhitelist" = EXCLUDED."ipWhitelist""#,
                 )
                 .bind(id)
                 .bind(name)
                 .bind(Slug::get_slug(name, Some(100)))
                 .bind(json!({ "_type": "DashboardViewConfig", "components": [] }))
-                .bind(!require)
+                // Its private users sign in on its public link.
+                .bind(true)
                 .bind(require)
                 .bind(sso_only)
                 .bind(details.is_archived)
                 .bind(details.has_master_password)
                 .bind(master_password)
                 .bind(project)
+                .bind(ip_whitelist)
                 .execute(&self.pool)
                 .await
                 .map_err(failed)?;
@@ -928,12 +934,14 @@ impl PgIdentityStore {
             PrivateResourceKind::Form => {
                 sqlx::query(
                     r#"INSERT INTO "Form" ("_id", "projectId", "name", "shareKey", "requireSignIn",
-                       "requireSsoForLogin", "isEnabled", "version", "createdAt", "updatedAt")
-                       VALUES ($1, $7, $2, $3, $4, $5, $6, 1, now(), now())
+                       "requireSsoForLogin", "isEnabled", "ipWhitelist", "version", "createdAt",
+                       "updatedAt")
+                       VALUES ($1, $7, $2, $3, $4, $5, $6, $8, 1, now(), now())
                        ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
                        "requireSignIn" = EXCLUDED."requireSignIn",
                        "requireSsoForLogin" = EXCLUDED."requireSsoForLogin",
-                       "isEnabled" = EXCLUDED."isEnabled""#,
+                       "isEnabled" = EXCLUDED."isEnabled",
+                       "ipWhitelist" = EXCLUDED."ipWhitelist""#,
                 )
                 .bind(id)
                 .bind(name)
@@ -942,6 +950,7 @@ impl PgIdentityStore {
                 .bind(sso_only)
                 .bind(!details.is_archived)
                 .bind(project)
+                .bind(ip_whitelist)
                 .execute(&self.pool)
                 .await
                 .map_err(failed)?;
