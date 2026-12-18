@@ -62,6 +62,9 @@ use crate::postgres_health::{
     postgres_health_findings, read_postgres_health, PostgresHealthSettings, PostgresHealthSnapshot,
     POSTGRES_HEALTH_CHECK, POSTGRES_HEALTH_FINDINGS,
 };
+use crate::probe_fleet::{
+    probe_fleet_findings, read_probe_fleet, FleetProbe, PROBE_FLEET_CHECK, PROBE_FLEET_FINDINGS,
+};
 use crate::process_health::{process_findings, ProcessFleet, PROCESSES_CHECK, PROCESS_FINDINGS};
 use crate::process_registry::{read_fleet, ProcessRegistryKeys};
 use crate::receiving_history::{
@@ -75,6 +78,10 @@ use crate::runtime_config::{
 use crate::scheduled_jobs::{
     scheduled_job_findings, ScheduledJobsRead, ScheduledJobsSource, ScheduledJobsUnread,
     SCHEDULED_JOBS_CHECK, SCHEDULED_JOBS_FINDINGS,
+};
+use crate::shared_visitor_addresses::{
+    read_shared_visitor_addresses, shared_visitor_address_findings, SharedVisitorAddress,
+    SHARED_VISITOR_ADDRESSES, SHARED_VISITOR_ADDRESSES_CHECK,
 };
 use crate::status_health::{
     judge_status_health, InstallationHealthFinding, InstallationHealthFindings,
@@ -136,6 +143,8 @@ pub const CHECKS_MADE: &[&str] = &[
     PROCESSES_CHECK,
     ENTERPRISE_LICENSE_CHECK,
     NOTIFICATION_DELIVERY_CHECK,
+    PROBE_FLEET_CHECK,
+    SHARED_VISITOR_ADDRESSES_CHECK,
     "runtime-config",
     "tls-certificates",
     "version",
@@ -172,6 +181,7 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("global-runner-silent", GLOBAL_RUNNERS_CHECK),
     (ENTERPRISE_LICENSE_FINDING, ENTERPRISE_LICENSE_CHECK),
     (ON_CALL_PAGES_FAILING, NOTIFICATION_DELIVERY_CHECK),
+    (SHARED_VISITOR_ADDRESSES, SHARED_VISITOR_ADDRESSES_CHECK),
     ("self-heartbeat-not-taken", "self-heartbeat"),
     ("clock-skew", CLOCKS_CHECK),
     ("clock-skew-unchecked", CLOCKS_CHECK),
@@ -216,6 +226,9 @@ pub fn check_of_finding(kind: &str) -> Option<&'static str> {
     }
     if SCHEDULED_JOBS_FINDINGS.contains(&kind) {
         return Some(SCHEDULED_JOBS_CHECK);
+    }
+    if PROBE_FLEET_FINDINGS.contains(&kind) {
+        return Some(PROBE_FLEET_CHECK);
     }
     CHECK_OF_FINDING
         .iter()
@@ -898,6 +911,8 @@ impl PgInstallationHealthFindings {
             scheduled_jobs,
             clocks,
             delivery,
+            probe_fleet,
+            shared_addresses,
             processes,
         ) = tokio::join!(
             Box::pin(async {
@@ -969,6 +984,23 @@ impl PgInstallationHealthFindings {
             }),
             Box::pin(async {
                 let backend = self.cache.as_deref()?.as_valkey()?;
+                if !postgres.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("postgres")));
+                }
+                if !valkey.reachable {
+                    return Some(Err(UncheckedReason::DatastoreDown("valkey")));
+                }
+                let read = read_probe_fleet(&self.pool, backend, Utc::now());
+                Some(within_deadline(read).await)
+            }),
+            Box::pin(async {
+                if !postgres.reachable {
+                    return Err(UncheckedReason::DatastoreDown("postgres"));
+                }
+                within_deadline(read_shared_visitor_addresses(&self.pool, Utc::now())).await
+            }),
+            Box::pin(async {
+                let backend = self.cache.as_deref()?.as_valkey()?;
                 if !valkey.reachable {
                     return Some(Err(UncheckedReason::DatastoreDown("valkey")));
                 }
@@ -1016,6 +1048,8 @@ impl PgInstallationHealthFindings {
         }
         self.judge_processes(&mut checks, processes);
         self.judge_delivery(&mut checks, delivery);
+        self.judge_probe_fleet(&mut checks, probe_fleet);
+        self.judge_shared_addresses(&mut checks, shared_addresses);
         match own_checks {
             Some(Ok(Ok(runs))) => {
                 let late =
@@ -1789,6 +1823,45 @@ impl PgInstallationHealthFindings {
                 NOTIFICATION_DELIVERY_CHECK,
                 "Valkey is not set up on this server",
             ),
+        }
+    }
+
+    /// Where people sign in from (`shared-visitor-addresses`, the Node
+    /// release's `SharedVisitorAddresses`): a private address several of
+    /// them share.
+    fn judge_shared_addresses(
+        &self,
+        checks: &mut Checks,
+        shared: Result<Result<Vec<SharedVisitorAddress>, String>, UncheckedReason>,
+    ) {
+        match shared {
+            Ok(Ok(addresses)) => {
+                for found in shared_visitor_address_findings(&addresses, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Ok(Err(err)) => checks.failed(SHARED_VISITOR_ADDRESSES_CHECK, err),
+            Err(reason) => checks.not_run(SHARED_VISITOR_ADDRESSES_CHECK, reason),
+        }
+    }
+
+    /// The global probes' copies (`probe-fleet`, the Node release's
+    /// `probeFleetFindings`): what each reported in Valkey. Not made where
+    /// the server has no Valkey.
+    fn judge_probe_fleet(
+        &self,
+        checks: &mut Checks,
+        fleet: Option<Result<Result<Vec<FleetProbe>, String>, UncheckedReason>>,
+    ) {
+        match fleet {
+            Some(Ok(Ok(fleet))) => {
+                for found in probe_fleet_findings(&fleet, self.install_kind) {
+                    checks.push(found);
+                }
+            }
+            Some(Ok(Err(err))) => checks.failed(PROBE_FLEET_CHECK, err),
+            Some(Err(reason)) => checks.not_run(PROBE_FLEET_CHECK, reason),
+            None => checks.not_made(PROBE_FLEET_CHECK, "Valkey is not set up on this server"),
         }
     }
 
@@ -2876,7 +2949,8 @@ mod tests {
                 CLICKHOUSE_HEALTH_CHECK,
             ))
             .chain(of_check(&RECEIVING_FINDINGS, RECEIVING_CHECK))
-            .chain(of_check(&SCHEDULED_JOBS_FINDINGS, SCHEDULED_JOBS_CHECK));
+            .chain(of_check(&SCHEDULED_JOBS_FINDINGS, SCHEDULED_JOBS_CHECK))
+            .chain(of_check(&PROBE_FLEET_FINDINGS, PROBE_FLEET_CHECK));
         for (kind, check) in kinds {
             assert!(
                 catalogue.findings.contains_key(kind),

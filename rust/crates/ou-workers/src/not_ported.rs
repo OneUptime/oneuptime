@@ -439,11 +439,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Copies the list's maker and client name onto monitored devices' discovered details, but does not work each device's manufacturer out again from them, as Node did.",
     ),
     partial(
-        "OnCallDutyPolicy:WeeklyReadinessDigest",
-        14513,
-        "Tells owners only about responders with no verified contact method; Node also reported partly ready responders, non-members and undelivered methods.",
-    ),
-    partial(
         "OnCallDutySchedule:RefreshHandoffTime",
         14513,
         "Tells each person of their shifts, each policy's feed and its channels; the Slack user groups that follow the schedule wait for their own job's next round.",
@@ -647,11 +642,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "ThreatIntel:PollThreatIntelFeeds",
         14511,
         "Polled TAXII with sign-in, cursor and pages, plain lists, Google SecOps and CrowdSec; the job here wrote indicator types Node never reads and duplicated indicators.",
-    ),
-    partial(
-        "UserOnCallLogTimeline:SettleStuckNotifications",
-        14513,
-        "Settles stuck notifications and tells the record's feed and the run's message; Node also moved the run on at once when a whole level went undelivered.",
     ),
     partial(
         "VideoCall:DeleteTranscriptsOfRemovedSignIns",

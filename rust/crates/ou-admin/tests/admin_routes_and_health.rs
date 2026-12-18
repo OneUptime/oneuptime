@@ -612,7 +612,7 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
     let unchecked = ah_body["unchecked"]
         .as_array()
         .ok_or("expected unchecked")?;
-    assert!(unchecked.iter().any(|u| u["check"] == "probe-fleet"
+    assert!(unchecked.iter().any(|u| u["check"] == "host-checks"
         && u["words"] == "Could not be checked: {{error}}"
         && u["sentence"]
             == "Could not be checked: this OneUptime release does not make this check yet"

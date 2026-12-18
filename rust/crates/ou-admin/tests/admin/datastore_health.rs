@@ -752,3 +752,171 @@ async fn on_call_pages_that_fail_are_found_from_their_counts() -> TestResult {
     );
     Ok(())
 }
+
+/// A global probe's copies in trouble are found from what they reported
+/// (#14998, the Node release's `probeFleetFindings`): one copy stalls and
+/// its clock is six minutes ahead. A custom probe's copies, and a global
+/// probe's not connected, are not read. Keys of this test's own, taken out
+/// after.
+#[tokio::test]
+async fn a_global_probe_s_copies_in_trouble_are_found_from_their_reports() -> TestResult {
+    use ou_admin::probe_fleet::PROBE_FLEET_CHECK;
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let url = std::env::var("OU_TEST_VALKEY_URL").unwrap_or_default();
+    if url.is_empty() {
+        return Ok(());
+    }
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let (global, custom, gone) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "createdAt", "updatedAt", "version", "key", "name", "slug",
+                                "probeVersion", "isGlobalProbe", "connectionStatus", "lastAlive")
+           VALUES ($1, NOW(), NOW(), 1, 'k1', 'US-East', 'us-east', '18.7.0', TRUE, 'connected', NOW()),
+                  ($2, NOW(), NOW(), 1, 'k2', 'Own', 'own', '18.7.0', FALSE, 'connected', NOW()),
+                  ($3, NOW(), NOW(), 1, 'k3', 'Gone', 'gone', '18.7.0', TRUE, 'disconnected', NOW())"#,
+    )
+    .bind(global)
+    .bind(custom)
+    .bind(gone)
+    .execute(&pool)
+    .await?;
+    let now = Utc::now();
+    let stalled = json!({
+        "instanceId": "copy-1",
+        "hostname": "us-east-7f9c",
+        "reportedAt": (now + chrono::Duration::minutes(6)).to_rfc3339(),
+        "receivedAt": now.to_rfc3339(),
+        "clockSkewMs": -360_000,
+        "monitoringWorkers": 5,
+        "monitorFetchLimit": 50,
+        "eventLoopMaxDriftMs": 4200,
+    })
+    .to_string();
+    let keys: Vec<String> = [global, custom, gone]
+        .iter()
+        .map(|id| format!("probe-replica-diagnostics:{id}"))
+        .collect();
+    for key in &keys {
+        valkey
+            .hash_set_with_expiry(key, "copy-1", &stalled, std::time::Duration::from_secs(300))
+            .await?;
+    }
+
+    let report = PgInstallationHealthFindings::new(pool)
+        .with_cache(Arc::clone(&valkey) as Arc<dyn CacheBackend>)
+        .evaluate_detailed()
+        .await;
+    for key in &keys {
+        valkey.delete(key).await?;
+    }
+    assert!(
+        report
+            .checked
+            .iter()
+            .any(|checked| checked == PROBE_FLEET_CHECK),
+        "{:?}",
+        report.unchecked
+    );
+    let probe_findings: Vec<&str> = report
+        .findings
+        .iter()
+        .map(|finding| finding.id.as_str())
+        .filter(|id| id.starts_with("probe-"))
+        .collect();
+    assert_eq!(
+        probe_findings,
+        [
+            format!("probe-replica-degraded-stalls-{global}"),
+            format!("probe-clock-skew-{global}"),
+        ]
+    );
+    let clock = report
+        .findings
+        .iter()
+        .find(|finding| finding.id.starts_with("probe-clock-skew"))
+        .ok_or("no clock finding")?;
+    assert_eq!(clock.level, InstallationHealthLevel::Fix);
+    assert_eq!(
+        clock.sentence,
+        "Probe US-East's clock is 6 minutes ahead of OneUptime's. One-time codes it makes for monitors that sign in with them can fail, and the times it stamps on its checks are off by as much."
+    );
+    Ok(())
+}
+
+/// Several people signing in from one private address are found from their
+/// sessions (#14998, the Node release's `SharedVisitorAddresses`): three of
+/// them at 172.18.0.1, two at a public address (an office), and one alone at
+/// a private one, in the last 30 days, and some at 172.18.0.1 before then.
+#[tokio::test]
+async fn many_people_at_one_private_address_are_found_from_their_sessions() -> TestResult {
+    use ou_admin::shared_visitor_addresses::SHARED_VISITOR_ADDRESSES_CHECK;
+
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let people: Vec<Uuid> = (0..6).map(|_| Uuid::new_v4()).collect();
+    for (at, person) in people.iter().enumerate() {
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "createdAt", "updatedAt", "version", "email", "slug", "isMasterAdmin")
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, false)"#,
+        )
+        .bind(person)
+        .bind(format!("person-{at}@example.com"))
+        .bind(format!("person-{at}"))
+        .execute(&pool)
+        .await?;
+    }
+    let sessions = [
+        (0, "172.18.0.1", 1),
+        (0, "172.18.0.1", 2),
+        (1, "172.18.0.1", 3),
+        (2, "172.18.0.1", 4),
+        (3, "203.0.113.7", 1),
+        (4, "203.0.113.7", 2),
+        (5, "10.0.0.9", 1),
+        // Before the window: not counted.
+        (3, "10.0.0.9", 40),
+        (4, "10.0.0.9", 41),
+    ];
+    for (person, address, days_ago) in sessions {
+        sqlx::query(
+            r#"INSERT INTO "UserSession" (version, "userId", "refreshToken", "refreshTokenExpiresAt",
+                                          "ipAddress", "createdAt", "lastActiveAt")
+               VALUES (1, $1, $2, NOW() + INTERVAL '10 days', $3,
+                       NOW() - make_interval(days => $4), NOW() - make_interval(days => $4))"#,
+        )
+        .bind(people[person])
+        .bind(Uuid::new_v4().to_string())
+        .bind(address)
+        .bind(days_ago)
+        .execute(&pool)
+        .await?;
+    }
+
+    let report = PgInstallationHealthFindings::new(pool)
+        .with_install_kind(InstallKind::DockerCompose)
+        .evaluate_detailed()
+        .await;
+    assert!(
+        report
+            .checked
+            .iter()
+            .any(|checked| checked == SHARED_VISITOR_ADDRESSES_CHECK),
+        "{:?}",
+        report.unchecked
+    );
+    let shared: Vec<&str> = report
+        .findings
+        .iter()
+        .filter(|finding| finding.id == "shared-visitor-addresses")
+        .map(|finding| finding.sentence.as_str())
+        .collect();
+    assert_eq!(
+        shared,
+        ["Multiple users are signing in from the same private proxy address (172.18.0.1), which breaks per-client rate limits and IP allowlists."]
+    );
+    Ok(())
+}

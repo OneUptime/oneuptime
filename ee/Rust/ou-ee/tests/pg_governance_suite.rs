@@ -31,7 +31,7 @@ use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::{EnvSource, PostgresSettings};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
-use ou_db_pg::{find_table, AuditEmitter, AuditEvent};
+use ou_db_pg::{find_table, AuditEmitter, AuditEvent, SignInSettingsClearedAudit};
 use ou_ee::audit_export::SessionAuditDetails;
 use ou_ee::backup_scheduler::BackupScheduler;
 use ou_ee::governance::{
@@ -2477,6 +2477,168 @@ async fn send_raw(
     Ok((status, val))
 }
 
+/// People's saved sign-in settings, cleared (Node's `recordSignInSettingsCleared`, #9762): an
+/// Update of each person by whoever cleared it, in every project they are a member of that
+/// records audit logs - and in no other, nor for a clear that removed nothing.
+#[tokio::test]
+async fn sign_in_settings_cleared_are_recorded_in_each_of_the_persons_projects() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, ch)) = clickhouse::fresh_audit_clickhouse().await? else {
+        return Ok(());
+    };
+    let project = |name: &'static str, records: bool| {
+        let pool = pool.clone();
+        async move {
+            let (project, team) = (Uuid::new_v4(), Uuid::new_v4());
+            sqlx::query(
+                r#"INSERT INTO "Project" (_id, version, name, slug, "enableAuditLogs", "auditLogsRetentionInDays")
+                   VALUES ($1, 1, $2, $2, $3, 30)"#,
+            )
+            .bind(project)
+            .bind(name)
+            .bind(records)
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "Team" (_id, version, "projectId", name, slug)
+                   VALUES ($1, 1, $2, 'Members', $3)"#,
+            )
+            .bind(team)
+            .bind(project)
+            .bind(format!("team-{name}"))
+            .execute(&pool)
+            .await?;
+            Ok::<(Uuid, Uuid), sqlx::Error>((project, team))
+        }
+    };
+    let alpha = project("alpha", true).await?;
+    let beta = project("beta", true).await?;
+    let quiet = project("quiet", false).await?;
+    let person = |name: Option<&'static str>, email: &'static str| {
+        let pool = pool.clone();
+        async move {
+            let id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "User" (_id, version, name, email, slug) VALUES ($1, 1, $2, $3, $3)"#,
+            )
+            .bind(id)
+            .bind(name)
+            .bind(email)
+            .execute(&pool)
+            .await?;
+            Ok::<Uuid, sqlx::Error>(id)
+        }
+    };
+    let admin = person(Some("Ada Admin"), "ada@acme.test").await?;
+    let olive = person(Some("Olive Operator"), "olive@acme.test").await?;
+    let nameless = person(None, "nameless@acme.test").await?;
+    let outsider = person(Some("Otto"), "otto@acme.test").await?;
+    for ((project, team), user, has_joined) in [
+        (alpha, olive, true),
+        (beta, olive, true),
+        (quiet, olive, true),
+        (alpha, nameless, true),
+        // Invited, and not a member yet.
+        (beta, nameless, false),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+               VALUES ($1, 1, $2, $3, $4, $5)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(team)
+        .bind(user)
+        .bind(has_joined)
+        .execute(&pool)
+        .await?;
+    }
+    let removed = json!([
+        { "field": "password", "oldValue": "[REDACTED]", "newValue": null },
+        { "field": "backupCodes", "oldValue": 8, "newValue": 0 },
+    ]);
+    let cleared = |user_id: Uuid, changes: &Value| SignInSettingsClearedAudit {
+        user_id,
+        cleared_by_user_id: admin,
+        changes: changes.as_array().cloned().unwrap_or_default(),
+    };
+    let events = [
+        cleared(olive, &removed),
+        cleared(nameless, &removed),
+        cleared(outsider, &removed),
+        cleared(olive, &json!([])),
+    ];
+
+    let license = make_license_provider(true, false)?;
+    let recorder = PgAuditLogRecorder::new(pool.clone(), ch.clone(), license, false);
+    let emitter: &dyn AuditEmitter = &recorder;
+    emitter.record_sign_in_settings_cleared(&events).await;
+
+    let rows: Vec<Value> = ch
+        .query_json_rows(
+            "SELECT toString(projectId) AS projectId, resourceType, toString(resourceId) AS resourceId, \
+             resourceName, rootResourceType, toString(rootResourceId) AS rootResourceId, action, \
+             toString(userId) AS userId, userName, userEmail, userType, changes \
+             FROM AuditLogV2 ORDER BY resourceName, projectId",
+        )
+        .await?;
+    let mut recorded: Vec<(String, String)> = Vec::new();
+    for row in &rows {
+        recorded.push((
+            row["resourceName"].as_str().unwrap_or_default().to_string(),
+            row["projectId"].as_str().unwrap_or_default().to_string(),
+        ));
+        assert_eq!(
+            (
+                &row["resourceType"],
+                &row["rootResourceType"],
+                &row["action"]
+            ),
+            (&json!("User"), &json!("User"), &json!("Update"))
+        );
+        assert_eq!(row["resourceId"], row["rootResourceId"]);
+        assert_eq!(row["userId"], admin.to_string());
+        assert_eq!(row["userName"], "Ada Admin");
+        assert_eq!(row["userEmail"], "ada@acme.test");
+        let changes: Value = match &row["changes"] {
+            Value::String(text) => serde_json::from_str(text)?,
+            other => other.clone(),
+        };
+        assert_eq!(changes, removed);
+    }
+    let mut olives = [alpha.0.to_string(), beta.0.to_string()];
+    olives.sort();
+    assert_eq!(
+        recorded,
+        [
+            ("Olive Operator".to_string(), olives[0].clone()),
+            ("Olive Operator".to_string(), olives[1].clone()),
+            ("nameless@acme.test".to_string(), alpha.0.to_string()),
+        ]
+    );
+
+    // Clears that leave nobody to record - somebody in no project that records audit logs, and
+    // a clear that removed nothing - write no entry.
+    let nobody = [cleared(outsider, &removed), cleared(olive, &json!([]))];
+    assert_eq!(
+        recorder
+            .record_people_s_sign_in_settings_cleared(&nobody, Utc::now())
+            .await?,
+        0
+    );
+    let after: Vec<Value> = ch
+        .query_json_rows("SELECT toString(resourceId) AS resourceId FROM AuditLogV2")
+        .await?;
+    assert_eq!(after.len(), rows.len());
+
+    // A database that cannot be read costs the clear nothing: it is logged.
+    pool.close().await;
+    emitter.record_sign_in_settings_cleared(&events).await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
@@ -2565,7 +2727,8 @@ async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
     .await?;
 
     // 3. PgAuditLogRecorder edge paths:
-    //    - record_user_session_event with 0 eligible projects -> hits write_audit_rows(&[]) (829)!
+    //    - record_user_session_event with 0 eligible projects -> 0, before any row is built (the
+    //      empty write is sign_in_settings_cleared_are_recorded_in_each_of_the_persons_projects')
     //    - exempt table (881), excluded op (885), empty update changes (916)
     //    - dead ClickHouse -> durable PgJobQueue AuditLogWrite fallback (845-856)
     let license = make_license_provider(true, false)?;
