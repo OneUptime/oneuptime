@@ -188,10 +188,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14516,
         "Pulled Power BI datasets and their refresh history; nothing here calls Power BI.",
     ),
-    not_run(
+    partial(
         "DataSecurity:AiEvaluateIssue",
         14516,
-        "Had OneUptime AI evaluate one Data Security issue; nothing here does.",
+        "Analyzes each new or reopened issue and records what each kind of work did, but proposes no owners for a store with none and no scrub rules for a telemetry issue, and the analysis names no code that declares the store, all of which Node did.",
     ),
     not_run(
         "DataSecurity:AssessExposure",
@@ -227,11 +227,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "DataSecurity:JudgeFindings",
         14516,
         "Had OneUptime AI judge a store's findings; nothing here does.",
-    ),
-    partial(
-        "DataSecurity:NotifyOwners",
-        14516,
-        "Emails a store's owners about their issues still open; Node waited for OneUptime AI's analysis of them first and wrote it in the email.",
     ),
     not_run(
         "DataSecurity:ProposeOwnerRules",
