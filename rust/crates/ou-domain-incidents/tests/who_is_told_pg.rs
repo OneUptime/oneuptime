@@ -1225,3 +1225,320 @@ async fn what_opens_is_made_private_labelled_and_owned_by_its_rules_as_its_creat
     assert!(resolved.leaves_out_resources);
     Ok(())
 }
+
+/// A policy of `project` named `name`, with no levels.
+async fn add_policy(pool: &PgPool, project: Uuid, name: &str) -> TestResult<Uuid> {
+    let policy = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, $4, 1, NOW(), NOW())"#,
+    )
+    .bind(policy)
+    .bind(project)
+    .bind(name)
+    .bind(format!("policy-{}", policy.simple()))
+    .execute(pool)
+    .await?;
+    Ok(policy)
+}
+
+/// The names of the policies, in the order they are paged.
+fn policy_names(policies: &[ou_domain_incidents::who_is_told::model::Policy]) -> Vec<&str> {
+    policies.iter().map(|policy| policy.name.as_str()).collect()
+}
+
+#[tokio::test]
+async fn an_alert_s_episode_and_the_incident_it_declares_page_as_their_creates_would() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = Uuid::new_v4();
+    exec(
+        &pool,
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
+           VALUES ($1, 'Acme', 'acme-' || $1::text, NOW(), NOW(), 1)"#,
+        &[project],
+    )
+    .await?;
+    let (critical, incident_minor, alert_minor, offline, episode_label, prod) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    for (id, name, order) in [(critical, "Critical", 1), (incident_minor, "Minor", 2)] {
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, '#dc2626', $5, 1, NOW(), NOW())"#,
+        )
+        .bind(id)
+        .bind(project)
+        .bind(name)
+        .bind(format!("severity-{}", id.simple()))
+        .bind(order)
+        .execute(&pool)
+        .await?;
+    }
+    exec(
+        &pool,
+        r#"INSERT INTO "AlertSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'minor', 'minor-' || $1::text, '#f59e0b', 1, 1, NOW(), NOW())"#,
+        &[alert_minor, project],
+    )
+    .await?;
+    exec(
+        &pool,
+        r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Offline', 'offline-' || $1::text, '#dc2626', 3, 1, NOW(), NOW())"#,
+        &[offline, project],
+    )
+    .await?;
+    for (label, name) in [(episode_label, "episode"), (prod, "prod")] {
+        sqlx::query(
+            r#"INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, '#000000', 1, NOW(), NOW())"#,
+        )
+        .bind(label)
+        .bind(project)
+        .bind(name)
+        .bind(format!("label-{}", label.simple()))
+        .execute(&pool)
+        .await?;
+    }
+    let late = add_policy(&pool, project, "Late").await?;
+    let grouped = add_policy(&pool, project, "Grouped").await?;
+    let episodes = add_policy(&pool, project, "Episodes").await?;
+    let declared = add_policy(&pool, project, "Declared").await?;
+    let incident_episodes = add_policy(&pool, project, "Incident episodes").await?;
+    let slow_episodes = add_policy(&pool, project, "Slow episodes").await?;
+
+    // Two alert grouping rules: the older is second by priority, so the newer groups first.
+    let everything = add_record_rule(
+        &pool,
+        "AlertGroupingRule",
+        project,
+        "Everything else",
+        &[("priority", "2")],
+    )
+    .await?;
+    link(
+        &pool,
+        "AlertGroupingRuleOnCallDutyPolicy",
+        ("alertGroupingRuleId", "onCallDutyPolicyId"),
+        (everything, late),
+    )
+    .await?;
+    let checkout_alerts = add_record_rule(
+        &pool,
+        "AlertGroupingRule",
+        project,
+        "Checkout alerts",
+        &[
+            ("priority", "1"),
+            ("monitorType", "'Website'"),
+            (
+                "episodeTitleTemplate",
+                "'{{monitorName}}: {{alertTitle}}{{alertSeverity}}'",
+            ),
+        ],
+    )
+    .await?;
+    link(
+        &pool,
+        "AlertGroupingRuleOnCallDutyPolicy",
+        ("alertGroupingRuleId", "onCallDutyPolicyId"),
+        (checkout_alerts, grouped),
+    )
+    .await?;
+    link(
+        &pool,
+        "AlertGroupingRuleEpisodeLabel",
+        ("alertGroupingRuleId", "labelId"),
+        (checkout_alerts, episode_label),
+    )
+    .await?;
+    // Its episode's label rule adds prod, and an episode on-call rule pages prod episodes
+    // titled after the monitor and the alert - the alert's severity is no name in memory.
+    let labelling = add_record_rule(&pool, "AlertEpisodeLabelRule", project, "Prod", &[]).await?;
+    link(
+        &pool,
+        "AlertEpisodeLabelRuleEpisodeLabel",
+        ("alertEpisodeLabelRuleId", "labelId"),
+        (labelling, episode_label),
+    )
+    .await?;
+    link(
+        &pool,
+        "AlertEpisodeLabelRuleLabelToAdd",
+        ("alertEpisodeLabelRuleId", "labelId"),
+        (labelling, prod),
+    )
+    .await?;
+    let prod_episodes = add_record_rule(
+        &pool,
+        "AlertEpisodeOnCallRule",
+        project,
+        "Prod episodes",
+        &[(
+            "criteria",
+            &format!(
+                "'{}'::jsonb",
+                json!({ "schemaVersion": 1, "filterCondition": "All", "filters": [
+                    { "field": "episodeLabels", "operator": "HasAnyOf", "value": [prod.to_string()] },
+                    { "field": "episodeTitlePattern", "operator": "Equals", "value": "Checkout: Slow" }
+                ] })
+            ),
+        )],
+    )
+    .await?;
+    link(
+        &pool,
+        "AlertEpisodeOnCallRuleOnCallDutyPolicy",
+        ("alertEpisodeOnCallRuleId", "onCallDutyPolicyId"),
+        (prod_episodes, episodes),
+    )
+    .await?;
+
+    // An alert incident rule declares an incident from slow alerts, at the incident severity
+    // named as the alert's; an incident on-call rule pages minor incidents titled "Slow".
+    add_record_rule(
+        &pool,
+        "AlertIncidentRule",
+        project,
+        "Declare slow",
+        &[("alertTitlePattern", "'^Slow'")],
+    )
+    .await?;
+    let minor_slow = add_record_rule(
+        &pool,
+        "IncidentOnCallRule",
+        project,
+        "Minor slow",
+        &[("incidentTitlePattern", "'^Slow$'")],
+    )
+    .await?;
+    link(
+        &pool,
+        "IncidentOnCallRuleIncidentSeverity",
+        ("incidentOnCallRuleId", "incidentSeverityId"),
+        (minor_slow, incident_minor),
+    )
+    .await?;
+    link(
+        &pool,
+        "IncidentOnCallRuleOnCallDutyPolicy",
+        ("incidentOnCallRuleId", "onCallDutyPolicyId"),
+        (minor_slow, declared),
+    )
+    .await?;
+    // The declared incident's episode: named after the incident, as it holds its monitor by
+    // id only.
+    let incident_grouping = add_record_rule(
+        &pool,
+        "IncidentGroupingRule",
+        project,
+        "Incidents",
+        &[("incidentTitlePattern", "'^Slow'")],
+    )
+    .await?;
+    link(
+        &pool,
+        "IncidentGroupingRuleOnCallDutyPolicy",
+        ("incidentGroupingRuleId", "onCallDutyPolicyId"),
+        (incident_grouping, incident_episodes),
+    )
+    .await?;
+    let slow_titled = add_record_rule(
+        &pool,
+        "IncidentEpisodeOnCallRule",
+        project,
+        "Slow titled",
+        &[("episodeTitlePattern", "'^Slow$'")],
+    )
+    .await?;
+    link(
+        &pool,
+        "IncidentEpisodeOnCallRuleOnCallDutyPolicy",
+        ("incidentEpisodeOnCallRuleId", "onCallDutyPolicyId"),
+        (slow_titled, slow_episodes),
+    )
+    .await?;
+
+    let alert =
+        json!({ "id": "alert-1", "title": "Slow", "alertSeverityId": object_id(alert_minor) });
+    add_monitor(
+        &pool,
+        (project, offline),
+        "Checkout",
+        "Website",
+        false,
+        monitor_steps(offline, None, Some(alert)),
+    )
+    .await?;
+
+    let state = state_of(&pool, Arc::new(ManualClock::new(Utc::now())));
+    let server = ServerSettings {
+        is_billing_enabled: true,
+        ..ServerSettings::default()
+    };
+    let monitors = read_chain_monitors(&pool, project).await?;
+    let resolved = resolve_project(&pool, &state, &server, project, &monitors, None).await?;
+    let events = &resolved.chains[0].criteria[0].events;
+    assert_eq!(events.len(), 1);
+    let alert = &events[0];
+    assert_eq!(alert.policies, Vec::new());
+    // The rule first by priority groups it; its episode pages the rule's policy, then the one
+    // its on-call rule matches once its label rule added prod.
+    let grouping = alert.grouping_rule.as_ref().ok_or("the alert is grouped")?;
+    assert_eq!(grouping.id, checkout_alerts.to_string());
+    assert_eq!(
+        policy_names(alert.episode_policies()),
+        vec!["Grouped", "Episodes"]
+    );
+    assert!(alert
+        .episode_policies()
+        .iter()
+        .all(|policy| !policy.is_named_by_criteria));
+    // The incident it declares, at the severity named as the alert's, paged by its own rules
+    // and grouped into an episode of its own.
+    let declaration = alert
+        .declares
+        .as_ref()
+        .ok_or("the alert declares an incident")?;
+    assert_eq!(declaration.rule.name, "Declare slow");
+    let incident = &declaration.incident;
+    assert_eq!(incident.kind, RecordKind::Incident);
+    assert!(!incident.is_private);
+    assert_eq!(policy_names(&incident.policies), vec!["Declared"]);
+    let incident_grouping_rule = incident
+        .grouping_rule
+        .as_ref()
+        .ok_or("the declared incident is grouped")?;
+    assert_eq!(incident_grouping_rule.id, incident_grouping.to_string());
+    assert_eq!(
+        policy_names(incident.episode_policies()),
+        vec!["Incident episodes", "Slow episodes"]
+    );
+    // Every policy they page has no levels, each said once.
+    let mut paged: Vec<String> = resolved.chains[0]
+        .breaks
+        .iter()
+        .filter(|brk| brk.kind == BreakKind::PolicyHasNoLevels)
+        .filter_map(|brk| brk.policy_id.clone())
+        .collect();
+    paged.sort();
+    let mut expected: Vec<String> = [
+        grouped,
+        episodes,
+        declared,
+        incident_episodes,
+        slow_episodes,
+    ]
+    .iter()
+    .map(Uuid::to_string)
+    .collect();
+    expected.sort();
+    assert_eq!(paged, expected);
+    Ok(())
+}
