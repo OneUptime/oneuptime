@@ -9,10 +9,11 @@ use logged::Logged;
 use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, IngestBuffer, WalConfig};
 use ou_runtime::app_metrics::telemetry_ingest::{
-    FANIN_ACTIVE_INSERTS, FANIN_BUFFERED_ROWS, FANIN_PENDING_BYTES,
+    FANIN_ACTIVE_INSERTS, FANIN_BUFFERED_ROWS, FANIN_PENDING_BYTES, REJECTED_COUNT,
 };
 use ou_telemetry::auth::{BudgetSignal, QueueShedder};
 use ou_telemetry::valkey_gates::{QueueShedderSettings, ValkeyQueueShedder};
+use ou_telemetry::wal_writer::IngestLossSink;
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig, WalWriterError};
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -731,6 +732,123 @@ async fn the_writer_reports_the_rows_and_bytes_it_holds_and_the_batches_it_write
     // A writer that is gone reads nothing.
     drop(writer);
     assert!(gauge(FANIN_PENDING_BYTES.read_now()).is_empty());
+    let _ = shutdown_tx.send(());
+    Ok(())
+}
+
+/// What the sink was handed as lost.
+#[derive(Default)]
+struct Lost(Mutex<Vec<(chrono::DateTime<chrono::Utc>, usize)>>);
+
+impl IngestLossSink for Lost {
+    fn record_storage_refused(&self, received_at: chrono::DateTime<chrono::Utc>, batches: usize) {
+        self.0.lock().push((received_at, batches));
+    }
+}
+
+/// A ClickHouse that refuses for good any body holding `POISON`, and takes the rest.
+async fn start_refusing_clickhouse(
+) -> Result<(String, tokio::sync::oneshot::Sender<()>), Box<dyn std::error::Error>> {
+    let app = Router::new().route(
+        "/",
+        post(|headers: http::HeaderMap, body: Bytes| async move {
+            let payload = if headers
+                .get("content-encoding")
+                .and_then(|value| value.to_str().ok())
+                == Some("gzip")
+            {
+                let mut text = String::new();
+                let _ = GzDecoder::new(body.as_ref()).read_to_string(&mut text);
+                text
+            } else {
+                String::from_utf8_lossy(&body).to_string()
+            };
+            if payload.contains("POISON") {
+                (
+                    http::StatusCode::BAD_REQUEST,
+                    "Code: 27. DB::Exception: Cannot parse input (CANNOT_PARSE_INPUT_ASSERTION_FAILED)",
+                )
+            } else {
+                (http::StatusCode::OK, "")
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = rx.await;
+            })
+            .await;
+    });
+    Ok((format!("http://{addr}"), tx))
+}
+
+/// Telemetry the log took and ClickHouse then refused for good is counted as refused once taken
+/// in (`storage_refused`, as Node's fan-in counted it) and handed to the sink as lost, from about
+/// when it was received (Node's `TelemetryIngestLoss`). What ClickHouse takes is neither. The
+/// counters are this process's, and nextest runs each test in a process of its own.
+#[tokio::test]
+async fn telemetry_clickhouse_refuses_for_good_is_counted_and_recorded_as_lost() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut cfg = WalBatcherConfig::new(WalConfig::new(dir.path().join("wal")));
+    cfg.max_batch_rows = 1;
+    let writer = WalBatchWriter::open(cfg)?;
+    let lost = Arc::new(Lost::default());
+    writer.set_loss_sink(lost.clone());
+    let before = chrono::Utc::now() - chrono::Duration::seconds(5);
+
+    writer
+        .enqueue_row(
+            "LogItemV3",
+            &TestRow {
+                id: 1,
+                msg: "POISON".into(),
+            },
+        )
+        .await?;
+    writer
+        .enqueue_row(
+            "SpanItemV3",
+            &TestRow {
+                id: 2,
+                msg: "fine".into(),
+            },
+        )
+        .await?;
+    let (ch_url, shutdown_tx) = start_refusing_clickhouse().await?;
+    let ch = ClickHouseClient::new(ClickHouseConfig::new(ch_url))?;
+    writer.drain_wal_to_clickhouse(&ch).await?;
+
+    let refused = [
+        ("telemetry.signal", "unknown"),
+        ("telemetry.surface", "fan-in"),
+        ("reason", "storage_refused"),
+    ];
+    assert_eq!(REJECTED_COUNT.sum_of(&refused), 1.0);
+    {
+        let lost = lost.0.lock();
+        assert_eq!(lost.len(), 1);
+        let (received_at, batches) = lost[0];
+        assert_eq!(batches, 1);
+        assert!(received_at >= before && received_at <= chrono::Utc::now());
+    }
+
+    // Nothing more is lost when ClickHouse takes it all.
+    writer
+        .enqueue_row(
+            "LogItemV3",
+            &TestRow {
+                id: 3,
+                msg: "fine too".into(),
+            },
+        )
+        .await?;
+    writer.drain_wal_to_clickhouse(&ch).await?;
+    assert_eq!(REJECTED_COUNT.sum_of(&refused), 1.0);
+    assert_eq!(lost.0.lock().len(), 1);
     let _ = shutdown_tx.send(());
     Ok(())
 }
