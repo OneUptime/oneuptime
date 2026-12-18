@@ -1105,52 +1105,98 @@ fn hmac_sha256_bytes(key: &[u8], data: &[u8]) -> Vec<u8> {
     hmac::sign(&k, data).as_ref().to_vec()
 }
 
-/// Resolves AWS SigV4 authorization headers (`x-amz-date`, `x-amz-content-sha256`, `Authorization`)
-/// for an S3 HTTP request (`PUT` / `GET` / `DELETE`).
-#[allow(clippy::too_many_arguments)]
-pub fn sign_s3_request_headers(
-    method: &str,
-    canonical_uri: &str,
-    canonical_query: &str,
-    host: &str,
-    region: &str,
-    access_key_id: &str,
-    secret_access_key: &str,
-    payload_sha256_hex: &str,
-    now: DateTime<Utc>,
-) -> Vec<(String, String)> {
-    let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
-    let date_stamp = now.format("%Y%m%d").to_string();
-    let canonical_headers =
-        format!("host:{host}\nx-amz-content-sha256:{payload_sha256_hex}\nx-amz-date:{amz_date}\n");
-    let signed_headers = "host;x-amz-content-sha256;x-amz-date";
-    let canonical_request = format!(
-        "{method}\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\n{signed_headers}\n{payload_sha256_hex}"
-    );
-    let scope = format!("{date_stamp}/{region}/s3/aws4_request");
-    let canonical_hash = hex::encode(Sha256::digest(canonical_request.as_bytes()));
-    let string_to_sign = format!("AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{canonical_hash}");
+/// Whose request to an S3 API it is, and where.
+#[derive(Clone, Copy)]
+pub struct S3SigningKey<'a> {
+    /// The bucket's region.
+    pub region: &'a str,
+    /// The access key's ID.
+    pub access_key_id: &'a str,
+    /// The access key's secret.
+    pub secret_access_key: &'a str,
+}
 
-    let k_date = hmac_sha256_bytes(
-        format!("AWS4{secret_access_key}").as_bytes(),
-        date_stamp.as_bytes(),
-    );
-    let k_region = hmac_sha256_bytes(&k_date, region.as_bytes());
-    let k_service = hmac_sha256_bytes(&k_region, b"s3");
-    let k_signing = hmac_sha256_bytes(&k_service, b"aws4_request");
-    let signature = hex::encode(hmac_sha256_bytes(&k_signing, string_to_sign.as_bytes()));
+/// Never prints the secret.
+impl fmt::Debug for S3SigningKey<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("S3SigningKey")
+            .field("region", &self.region)
+            .finish_non_exhaustive()
+    }
+}
 
-    let authorization = format!(
-        "AWS4-HMAC-SHA256 Credential={access_key_id}/{scope}, SignedHeaders={signed_headers}, Signature={signature}"
-    );
-    vec![
-        ("x-amz-date".to_string(), amz_date),
-        (
-            "x-amz-content-sha256".to_string(),
-            payload_sha256_hex.to_string(),
-        ),
-        ("Authorization".to_string(), authorization),
-    ]
+/// A request to an S3 API, as its signature covers it.
+#[derive(Debug, Clone, Copy)]
+pub struct S3Request<'a> {
+    /// Its HTTP method.
+    pub method: &'a str,
+    /// Its path, encoded.
+    pub path: &'a str,
+    /// Its query, encoded and in order.
+    pub query: &'a str,
+    /// Its `Host` header.
+    pub host: &'a str,
+    /// Its own `x-amz-*` headers, beside the ones the signature adds.
+    pub headers: &'a [(&'a str, &'a str)],
+    /// The SHA-256 of its body, in hexadecimal.
+    pub payload_sha256: &'a str,
+}
+
+impl S3SigningKey<'_> {
+    /// The headers that sign a request (AWS Signature Version 4): `x-amz-date`,
+    /// `x-amz-content-sha256` and `Authorization`.
+    pub fn sign(&self, request: &S3Request<'_>, now: DateTime<Utc>) -> Vec<(String, String)> {
+        let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
+        let date_stamp = now.format("%Y%m%d").to_string();
+        let mut headers = vec![
+            ("host", request.host),
+            ("x-amz-content-sha256", request.payload_sha256),
+            ("x-amz-date", &amz_date),
+        ];
+        headers.extend_from_slice(request.headers);
+        headers.sort_unstable();
+        let canonical_headers: String = headers
+            .iter()
+            .map(|(name, value)| format!("{name}:{value}\n"))
+            .collect();
+        let names: Vec<&str> = headers.iter().map(|(name, _)| *name).collect();
+        let signed_headers = names.join(";");
+        let S3Request {
+            method,
+            path,
+            query,
+            payload_sha256,
+            ..
+        } = request;
+        let canonical_request = format!(
+            "{method}\n{path}\n{query}\n{canonical_headers}\n{signed_headers}\n{payload_sha256}"
+        );
+        let scope = format!("{date_stamp}/{}/s3/aws4_request", self.region);
+        let canonical_hash = hex::encode(Sha256::digest(canonical_request.as_bytes()));
+        let string_to_sign = format!("AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{canonical_hash}");
+
+        let k_date = hmac_sha256_bytes(
+            format!("AWS4{}", self.secret_access_key).as_bytes(),
+            date_stamp.as_bytes(),
+        );
+        let k_region = hmac_sha256_bytes(&k_date, self.region.as_bytes());
+        let k_service = hmac_sha256_bytes(&k_region, b"s3");
+        let k_signing = hmac_sha256_bytes(&k_service, b"aws4_request");
+        let signature = hex::encode(hmac_sha256_bytes(&k_signing, string_to_sign.as_bytes()));
+
+        let authorization = format!(
+            "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed_headers}, Signature={signature}",
+            self.access_key_id
+        );
+        vec![
+            ("x-amz-date".to_string(), amz_date),
+            (
+                "x-amz-content-sha256".to_string(),
+                payload_sha256.to_string(),
+            ),
+            ("Authorization".to_string(), authorization),
+        ]
+    }
 }
 
 /// Resolves the Azure Blob Storage host for `account_name` and `cloud` (`public`/`usgov`/`china`).
@@ -1692,15 +1738,20 @@ async fn deliver_s3_batch(
 
     let body = records_to_ndjson(records);
     let payload_sha256 = hex::encode(Sha256::digest(body.as_bytes()));
-    let signed = sign_s3_request_headers(
-        "PUT",
-        &canonical_uri,
-        "",
-        &host,
+    let key_of_bucket = S3SigningKey {
         region,
-        access_key,
-        secret_key,
-        &payload_sha256,
+        access_key_id: access_key,
+        secret_access_key: secret_key,
+    };
+    let signed = key_of_bucket.sign(
+        &S3Request {
+            method: "PUT",
+            path: &canonical_uri,
+            query: "",
+            host: &host,
+            headers: &[],
+            payload_sha256: &payload_sha256,
+        },
         now,
     );
     let mut headers = HeaderMap::new();
@@ -1968,6 +2019,18 @@ mod tests {
                 .collect(),
             ..SsrfPolicy::default()
         }
+    }
+
+    #[test]
+    fn an_s3_signing_key_prints_its_region_and_never_its_secret() {
+        let key = S3SigningKey {
+            region: "eu-west-1",
+            access_key_id: "AKIATEST",
+            secret_access_key: "the-secret-key",
+        };
+        let printed = format!("{key:?}");
+        assert!(printed.contains("eu-west-1"), "{printed}");
+        assert!(!printed.contains("the-secret-key"), "{printed}");
     }
 
     #[test]

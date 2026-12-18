@@ -39,6 +39,7 @@ use ou_telemetry::validation::{
     validate_metric_pipeline_rule, validate_metric_recording_rule_output_name,
     validate_telemetry_retention_days, DropFilterValidationCandidate,
     MetricPipelineRuleValidationCandidate, ScrubRuleValidationCandidate,
+    CUSTOM_SCRUB_REGEX_BACK_REFERENCE_MESSAGE,
 };
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
 use serde_json::{json, Value};
@@ -617,6 +618,38 @@ fn save_time_validators_refuse_invalid_rules_filters_grok_reserved_metrics_and_r
     assert!(validate_telemetry_retention_days(0, None, Some(30)).is_err());
     assert!(validate_telemetry_retention_days(31, None, Some(30)).is_err());
     assert!(validate_telemetry_retention_days(15, None, Some(30)).is_ok());
+}
+
+#[test]
+fn a_custom_pattern_with_a_look_around_is_saved_and_one_that_refers_back_is_refused() {
+    let check = |pattern: &str| {
+        validate_log_scrub_rule(&ScrubRuleValidationCandidate {
+            pattern_type: "custom",
+            custom_regex: Some(pattern),
+            fields_to_scrub: Some("both"),
+            attribute_keys: &[],
+            scrub_action: Some("redact"),
+        })
+        .map_err(|refusal| refusal.0)
+    };
+    // Look-aheads and look-behinds, which Node's matcher ran and ingest runs again.
+    assert_eq!(check(r"(?<=password=)\S+"), Ok(()));
+    assert_eq!(check(r"\w+(?=@example\.com)"), Ok(()));
+    assert_eq!(check(r"(?<!pk_)key_[0-9]+"), Ok(()));
+    // A back-reference, refused in Node's words.
+    assert_eq!(
+        check(r"(\w)\1"),
+        Err(CUSTOM_SCRUB_REGEX_BACK_REFERENCE_MESSAGE.to_string())
+    );
+    assert_eq!(
+        check(r"(?<k>\w)\k<k>"),
+        Err(CUSTOM_SCRUB_REGEX_BACK_REFERENCE_MESSAGE.to_string())
+    );
+    // One that matches only a position in a record matches empty text.
+    assert!(check(r"(?<=:)\s*").is_err());
+    assert!(check("(?=@)").is_err());
+    // Not a regular expression.
+    assert!(check("(?<=a").is_err());
 }
 
 #[tokio::test]

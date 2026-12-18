@@ -12,7 +12,9 @@ use http_body_util::BodyExt as _;
 use ou_runbook::{
     build_router, generate_webhook_secret_key, Runbook, RunbookExecutionEngine, RunbookServerState,
     RunbookStep, RunbookStepType, ServerSecurityConfig,
+    RUNBOOK_WEBHOOK_COUNTER_UNAVAILABLE_MESSAGE,
 };
+use ou_security::{DistinctRefusal, InMemoryRateLimitStore, RateLimitStore, RateLimitStoreError};
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -55,6 +57,16 @@ impl Webhook {
     }
 
     fn with_steps(security: ServerSecurityConfig, steps: Vec<RunbookStep>) -> Self {
+        Self::counted_by(security, steps, None)
+    }
+
+    /// A webhook whose calls are counted in `counter`, the counter every replica shares, when
+    /// one is given.
+    fn counted_by(
+        security: ServerSecurityConfig,
+        steps: Vec<RunbookStep>,
+        counter: Option<Arc<dyn RateLimitStore>>,
+    ) -> Self {
         let (engine, _queue) = RunbookExecutionEngine::in_memory();
         let engine = Arc::new(engine);
         let key = generate_webhook_secret_key();
@@ -71,10 +83,11 @@ impl Webhook {
         };
         let url = format!("/runbook/webhook/{}/{key}", runbook.id);
         engine.upsert_runbook(runbook);
-        let app = build_router(Arc::new(RunbookServerState::with_security(
-            engine.clone(),
-            security,
-        )));
+        let mut state = RunbookServerState::with_security(engine.clone(), security);
+        if let Some(counter) = counter {
+            state = state.with_rate_limit_store(counter);
+        }
+        let app = build_router(Arc::new(state));
         Self { app, engine, url }
     }
 
@@ -296,5 +309,92 @@ async fn a_call_leaves_the_rate_window_a_minute_after_it_came() -> TestResult {
     assert_eq!(limiter.try_consume(key, 2, at(62)), Err(18));
     // Another key is counted apart.
     assert_eq!(limiter.try_consume("ip:198.51.100.4", 2, at(62)), Ok(()));
+    Ok(())
+}
+
+/// A shared counter that cannot be reached: Valkey is away.
+#[derive(Debug)]
+struct AwayCounter;
+
+#[async_trait::async_trait]
+impl RateLimitStore for AwayCounter {
+    fn now_ms(&self) -> u64 {
+        u64::try_from(Utc::now().timestamp_millis()).unwrap_or_default()
+    }
+
+    async fn get_count(&self, _key: &str) -> Result<u64, RateLimitStoreError> {
+        Err(away())
+    }
+
+    async fn increment_by(&self, _: &str, _: u64, _: u64) -> Result<u64, RateLimitStoreError> {
+        Err(away())
+    }
+
+    async fn decrement_by(&self, _: &str, _: u64, _: u64) -> Result<u64, RateLimitStoreError> {
+        Err(away())
+    }
+
+    async fn check_and_add_distinct(
+        &self,
+        _: &str,
+        _: Option<&str>,
+        _: Option<&str>,
+        _: u64,
+        _: u64,
+        _: u64,
+    ) -> Result<DistinctRefusal, RateLimitStoreError> {
+        Err(away())
+    }
+
+    async fn claim_once(&self, _: &str, _: &str, _: u64) -> Result<bool, RateLimitStoreError> {
+        Err(away())
+    }
+}
+
+fn away() -> RateLimitStoreError {
+    RateLimitStoreError::Unavailable("connection refused".to_string())
+}
+
+/// While the counter every replica shares cannot be reached, a call is refused with 503 in
+/// Node's words and starts nothing, rather than counted by one process alone, which would let a
+/// caller past the limit once per replica (`RunbookWebhookRateLimitOutcome.CounterUnavailable`).
+/// With the counter there, the limits are counted in it.
+#[tokio::test]
+async fn while_the_shared_counter_is_away_a_call_starts_nothing() -> TestResult {
+    let away = Webhook::counted_by(
+        ServerSecurityConfig::default(),
+        vec![manual_step()],
+        Some(Arc::new(AwayCounter)),
+    );
+    for _ in 0..2 {
+        let (status, headers, body) = away.call(&["203.0.113.9"], None).await?;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body,
+            json!({ "message": RUNBOOK_WEBHOOK_COUNTER_UNAVAILABLE_MESSAGE })
+        );
+        assert!(!headers.contains_key(header::RETRY_AFTER));
+    }
+    assert_eq!(
+        RUNBOOK_WEBHOOK_COUNTER_UNAVAILABLE_MESSAGE,
+        "Runbook webhooks cannot start runs right now. Try again in a minute."
+    );
+
+    let shared: Arc<dyn RateLimitStore> = Arc::new(InMemoryRateLimitStore::new());
+    let counted = Webhook::counted_by(
+        one_call_per_address(1),
+        vec![manual_step()],
+        Some(Arc::clone(&shared)),
+    );
+    let (status, _, body) = counted.call(&["203.0.113.9"], None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(counted.caller_of(&body)?.is_some());
+    let (status, headers, body) = counted.call(&["203.0.113.9"], None).await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        body["message"],
+        "Too many calls to runbook webhooks from your network. Try again in a minute."
+    );
+    assert!(headers.contains_key(header::RETRY_AFTER));
     Ok(())
 }
