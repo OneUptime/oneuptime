@@ -930,10 +930,18 @@ pub async fn resolve_exception_items_with(
     let mut payloads = Vec::with_capacity(items.len());
     let mut to_hold = Vec::new();
     for (((row, _), resolution), candidate) in items.iter_mut().zip(resolutions).zip(candidates) {
+        // The second report of one iOS crash (#9923) is filed where its first report's exception
+        // is, and counted nowhere: no exception is seen again for it.
+        let is_repeat = !row.duplicate_of.is_empty();
         match resolution {
             GroupResolution::Chosen(fingerprint) => {
                 row.fingerprint = fingerprint;
-                payloads.push(TelemetryExceptionPayload::from_exception_item(row));
+                if !is_repeat {
+                    payloads.push(TelemetryExceptionPayload::from_exception_item(row));
+                }
+            }
+            GroupResolution::Unknown if is_repeat => {
+                row.fingerprint = candidate.fingerprints.primary_fingerprint.clone();
             }
             GroupResolution::Unknown => {
                 // Stored at once, under the fingerprint a new exception would be made under,

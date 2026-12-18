@@ -111,6 +111,9 @@ const TOOLS = [
   {
     name: "database",
     types: ["DatabaseServer"],
+    more: () => {
+      return databaseCases();
+    },
     tests: [
       "DatabaseCommandPolicy.test.ts",
       "DatabaseDiagnosticCatalog.test.ts",
@@ -169,6 +172,9 @@ const TOOLS = [
   {
     name: "xcp_ng",
     types: ["XcpNgPool"],
+    more: () => {
+      return xcpNgCases();
+    },
     tests: ["XcpNgCommandPolicy.test.ts"],
   },
 ];
@@ -597,6 +603,660 @@ function cloudCases(provider) {
   return { commands, argvs };
 }
 
+/*
+ * The db grammar, tried on every operation of the catalog with each of its
+ * flags and arguments at and past their bounds, every spelling a model
+ * reaches for instead, connection flags, and words that are not words.
+ */
+function databaseCases() {
+  const commands = [];
+  const argvs = [];
+  const db = (...words) => {
+    return ["db", ...words];
+  };
+  const operations = [
+    "ping",
+    "version",
+    "sessions",
+    "current-ops",
+    "long-queries",
+    "blocking",
+    "locks",
+    "replication",
+    "connections",
+    "database-sizes",
+    "table-sizes",
+    "top-statements",
+    "settings",
+    "slowlog",
+    "info",
+    "innodb-status",
+    "memory",
+    "keyspace",
+    "cancel-query",
+    "terminate-session",
+  ];
+  const values = [
+    "0",
+    "1",
+    "5",
+    "20",
+    "50",
+    "200",
+    "201",
+    "86400",
+    "86401",
+    "999999999",
+    "1000000000",
+    "01",
+    "-1",
+    "1.5",
+    "abc",
+    "active",
+    "idle",
+    "idle-in-transaction",
+    "Active",
+    "IDLE",
+    "postgres",
+    "my_db.$1",
+    "-x",
+    "a b",
+    "",
+    "x".repeat(128),
+    "x".repeat(129),
+    "session:42",
+    "42",
+    "123456789012345",
+    "1234567890123456",
+    "0042",
+    "work_mem",
+    "requirepass",
+    "masterauth",
+    "primaryauth",
+    "db_password",
+    "ssl_key_file",
+    "api-key",
+    "private.key",
+    "oauth",
+    "AUTH",
+    "server",
+    "memory",
+    "wiredTiger",
+    "connections",
+    "everything",
+    "Server",
+    "max_connections",
+    "*",
+    "work_mem%",
+    ".hidden",
+    "é",
+  ];
+  for (const operation of operations) {
+    argvs.push(db(operation));
+    for (const value of values) {
+      argvs.push(db(operation, value));
+    }
+    // Each flag's values on the operations that take it; one value where it does not.
+    const takes = {
+      limit: [
+        "sessions",
+        "current-ops",
+        "long-queries",
+        "blocking",
+        "locks",
+        "table-sizes",
+        "top-statements",
+        "slowlog",
+      ],
+      state: ["sessions"],
+      user: ["sessions"],
+      database: ["sessions", "table-sizes"],
+      "min-seconds": ["long-queries"],
+    };
+    for (const [flag, operationsTakingIt] of Object.entries(takes)) {
+      const tried = operationsTakingIt.includes(operation) ? values : ["5"];
+      for (const value of tried) {
+        argvs.push(db(operation, `--${flag}`, value));
+        argvs.push(db(operation, `--${flag}=${value}`));
+      }
+      argvs.push(db(operation, `--${flag}`));
+      argvs.push(db(operation, `--${flag}=`));
+      argvs.push(db(operation, `--${flag}`, "--limit", "5"));
+      argvs.push(db(operation, `--${flag}`, "1", `--${flag}`, "2"));
+    }
+    for (const words of [
+      ["42", "43"],
+      ["--", "42"],
+      ["--", "--limit"],
+      ["-", "x"],
+      ["-l", "5"],
+      ["--Limit", "5"],
+      ["--min_seconds", "5"],
+      ["--LIMIT=5"],
+      ["--host", "x"],
+      ["--password=x"],
+      ["--uri", "x"],
+      ["--unknown", "x"],
+      ["--a--b", "1"],
+      ["--=x"],
+      ["--limit", "5", "extra"],
+      ["42", "--limit", "5"],
+      ["--limit", "5", "42"],
+      [
+        "--state",
+        "idle",
+        "--limit",
+        "10",
+        "--user",
+        "app",
+        "--database",
+        "shop",
+      ],
+    ]) {
+      argvs.push(db(operation, ...words));
+    }
+  }
+  for (const word of [
+    "Ping",
+    "long_queries",
+    "LONG-QUERIES",
+    "kill",
+    "cancel",
+    "terminate_backend",
+    "kill-op",
+    "sql",
+    "select",
+    "eval",
+    "redis-cli",
+    "find",
+    "config",
+    "flushall",
+    "vacuum",
+    "ANALYZE",
+    "client",
+    "explain",
+    "unknown",
+    "status",
+    "slow_queries",
+    "-limit",
+    "--limit",
+    "",
+    "x".repeat(70),
+    "\u{1F600}".repeat(40),
+    "__proto__",
+    "constructor",
+    "toString",
+  ]) {
+    argvs.push(db(word));
+  }
+  for (const program of ["", "DB", "psql", "mysql", "redis-cli", "mongosh"]) {
+    argvs.push([program, "ping"]);
+  }
+  argvs.push([]);
+  argvs.push(["db"]);
+  for (const command of [
+    "db sessions --limit 20 --state active",
+    "db settings work_mem",
+    "db info memory",
+    "db cancel-query 4242",
+    "db terminate-session 4242",
+    "db long-queries --min-seconds=30",
+    "db 'select 1'",
+    "db sessions; rm -rf /",
+    "db sessions | head",
+    "db sessions $(id)",
+  ]) {
+    commands.push(command);
+  }
+  return { commands, argvs };
+}
+
+/*
+ * xo-cli's REST grammar, tried on every collection, object and sub-path the
+ * policy reads, every action it takes or refuses, each parameter's edge
+ * values and filters on harmless and on secret properties, and paths that
+ * try to climb out of what they name.
+ */
+function xcpNgCases() {
+  const commands = [];
+  const argvs = [];
+  const VM = "e8a5b2c1-3d4e-4f5a-8b6c-7d8e9f0a1b2c";
+  const HOST = "0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e";
+  const UPPER = VM.toUpperCase();
+  const pool = [
+    "pools",
+    "hosts",
+    "vms",
+    "vm-controllers",
+    "vm-snapshots",
+    "vm-templates",
+    "srs",
+    "pbds",
+    "vdis",
+    "vdi-snapshots",
+    "vbds",
+    "vifs",
+    "pifs",
+    "networks",
+    "alarms",
+    "messages",
+  ];
+  const own = [
+    "tasks",
+    "backup-jobs",
+    "backup-logs",
+    "restore-logs",
+    "schedules",
+  ];
+  const forbidden = [
+    "users",
+    "groups",
+    "acl-roles",
+    "acl-privileges",
+    "servers",
+    "plugins",
+    "proxies",
+    "backup-repositories",
+    "remotes",
+    "events",
+    "browser-media",
+    "v2v",
+    "mcp",
+    "docs",
+    "gui-routes",
+    "dashboard",
+    "ping",
+    "sms",
+    "pcis",
+    "pgpus",
+    "backup-archives",
+    "backup",
+    "unknown",
+  ];
+  const ids = [VM, UPPER, "0mdd1basu", "1753776067468", "web-01", "..", "x"];
+  const subs = [
+    "alarms",
+    "messages",
+    "tasks",
+    "vdis",
+    "backup-jobs",
+    "stats",
+    "dashboard",
+    "missing_patches",
+    "actions",
+    "logs.tgz",
+    "audit.txt",
+    "other",
+  ];
+  const rest = (verb, ...words) => {
+    return commandOf(["xo-cli", "rest", verb, ...words]);
+  };
+  for (const collection of [...pool, ...own]) {
+    commands.push(rest("get", collection));
+    commands.push(rest("post", collection));
+    for (const id of ids) {
+      commands.push(rest("get", `${collection}/${id}`));
+      for (const sub of subs) {
+        commands.push(rest("get", `${collection}/${id}/${sub}`));
+      }
+    }
+    commands.push(rest("get", `${collection}/${VM}.xva`));
+  }
+  // A forbidden root is refused whatever follows it.
+  for (const collection of forbidden) {
+    commands.push(rest("get", collection));
+    commands.push(rest("post", collection));
+    commands.push(rest("get", `${collection}/${VM}`));
+    commands.push(rest("post", `${collection}/${VM}/actions/x`));
+  }
+  for (const path of [
+    "/vms",
+    "/rest/v0/vms",
+    "rest/v0/vms",
+    "rest/v0",
+    "/rest/v0",
+    "/rest/v0/",
+    "vms/",
+    "vms//x",
+    `vms/${VM}/../users`,
+    `vms/./${VM}`,
+    "vms/%2e%2e",
+    "vms?fields=a",
+    "vms#x",
+    "vms&x",
+    "rest/v0x/vms",
+    "/",
+    "",
+    "vms\\x",
+    "vms x",
+    "ʋms",
+    `${"a".repeat(301)}`,
+  ]) {
+    commands.push(rest("get", path));
+    commands.push(rest("post", path));
+  }
+  const filters = [
+    "power_state:Halted",
+    "!attached?",
+    "|(status:failure status:interrupted)",
+    "name_label:/^web/i",
+    "name_label:/(a+)+/",
+    "name_label:/(/",
+    'name_label:"web',
+    "hunter2",
+    '"secret"',
+    "/x/",
+    ">5",
+    "size:>5",
+    "size:>abc",
+    "size:>1e3",
+    "size:<=0x10",
+    "password:x",
+    "PassWord?",
+    "device_config:(password:/^h/)",
+    "other_config:x",
+    "tags:prod name_label:web*",
+    "(a:b) |(c:d e:f)",
+    "!name_label:web",
+    "name_label:web name_label:/\\d+/",
+    "licence_key:x",
+    "api-token:x",
+    "xenStoreData:x",
+    "  ",
+    "(((((((((((((a:b)))))))))))))",
+    "name_label:/a{2,1}/",
+    "name_label:/\\1/",
+    "name_label:/(?<n>a)/",
+    "name_label:/[z-a]/",
+    '"name label":web',
+    'a:"b\\"c"',
+    "|(a)",
+    "(a",
+    "a:",
+    "a:!b",
+    "<=",
+    "a:<=5",
+  ];
+  for (const filter of filters) {
+    commands.push(rest("get", "vms", `filter=${filter}`));
+  }
+  for (const fields of [
+    "name_label",
+    "*",
+    "name_label,power_state",
+    "",
+    "a,,b",
+    "__proto__",
+    "a.prototype",
+    "memory.size",
+    "$container",
+    "1a",
+    "a b",
+    `${"f".repeat(65)}`,
+    Array(41).fill("a").join(","),
+  ]) {
+    commands.push(rest("get", "vms", `fields=${fields}`));
+  }
+  for (const limit of ["0", "1", "5000", "5001", "01", "abc", "-1"]) {
+    commands.push(rest("get", "vms", `limit=${limit}`));
+  }
+  for (const granularity of ["seconds", "days", "weeks", "Seconds"]) {
+    commands.push(rest("get", `vms/${VM}/stats`, `granularity=${granularity}`));
+    commands.push(
+      rest("get", `hosts/${VM}/stats`, `granularity=${granularity}`),
+    );
+  }
+  for (const words of [
+    ["vms", "fields=a", "fields=b"],
+    ["vms", "a.b=c"],
+    ["vms", "x=json:{}"],
+    ["vms", "x="],
+    ["vms", "wait"],
+    ["vms", "other"],
+    ["vms", "--output", "f"],
+    ["vms", "--json"],
+    ["vms", "-u", "x"],
+    ["vms", "--url=x"],
+    ["vms", "--input", "f"],
+    ["vms", "-o", "f"],
+    ["fields=a", "vms"],
+    ["vms", "ndjson=true"],
+    ["vms", "markdown=true"],
+    ["vms", "sync=true"],
+    ["vms", "watch=true"],
+    ["vms", "unknown=1"],
+    ["vms", "vms"],
+    [`vms/${VM}`, "fields=a"],
+    ["vms", "1=x"],
+  ]) {
+    commands.push(rest("get", ...words));
+  }
+  const vmActions = [
+    "start",
+    "resume",
+    "unpause",
+    "clean_reboot",
+    "hard_reboot",
+    "clean_shutdown",
+    "hard_shutdown",
+    "suspend",
+    "pause",
+    "snapshot",
+    "migrate",
+    "revert_snapshot",
+    "clone",
+    "insert_browser_iso",
+    "destroy",
+    "other",
+  ];
+  const hostActions = [
+    "enable",
+    "restart_toolstack",
+    "disable",
+    "evacuate",
+    "clean_shutdown",
+    "emergency_shutdown",
+    "clean_reboot",
+    "smart_reboot",
+    "start",
+    "detach",
+    "forget",
+    "management_reconfigure",
+    "move_management_ip",
+    "scan_pifs",
+    "probe_nfs",
+    "other",
+  ];
+  const actionsOf = {
+    vms: vmActions,
+    hosts: hostActions,
+    pbds: ["plug", "unplug", "other"],
+    schedules: ["run", "other"],
+    srs: ["scan"],
+    vdis: ["migrate"],
+    vbds: ["connect"],
+    networks: ["x"],
+    tasks: ["abort"],
+    "backup-jobs": ["run"],
+    "vm-templates": ["x"],
+    pools: ["rolling_reboot"],
+  };
+  for (const [collection, actions] of Object.entries(actionsOf)) {
+    for (const action of actions) {
+      for (const id of [VM, UPPER, "web"]) {
+        commands.push(rest("post", `${collection}/${id}/actions/${action}`));
+      }
+    }
+    commands.push(rest("post", `${collection}/${VM}`));
+    commands.push(rest("post", `${collection}/${VM}/actions`));
+  }
+  commands.push(rest("post", `pools/${VM}/vms`));
+  for (const words of [
+    [`vms/${VM}/actions/start`, `hostId=${HOST}`],
+    [`vms/${VM}/actions/start`, `hostId=${HOST.toUpperCase()}`],
+    [`vms/${VM}/actions/start`, "hostId=web"],
+    [`vms/${VM}/actions/start`, "force=true"],
+    [`vms/${VM}/actions/snapshot`, "name_label=before fix"],
+    [`vms/${VM}/actions/snapshot`, `name_label=${"n".repeat(129)}`],
+    [`vms/${VM}/actions/snapshot`, "name_label=a\tb"],
+    [`vms/${VM}/actions/migrate`],
+    [`vms/${VM}/actions/migrate`, `hostId=${HOST}`],
+    [`vms/${VM}/actions/migrate`, `hostId=${HOST}`, `srId=${HOST}`],
+    [`vms/${VM}/actions/migrate`, `hostId=${HOST}`, "bypassCpuCheck=true"],
+    [`vms/${VM}/actions/migrate`, `hostId=${HOST}`, `srIdByVdiId_x=${HOST}`],
+    [`hosts/${VM}/actions/restart_toolstack`, "bypassBackupCheck=true"],
+    [`pbds/${VM}/actions/plug`, "x=1"],
+    [`vms/${VM}/actions/start`, "sync=true"],
+  ]) {
+    commands.push(rest("post", ...words));
+  }
+  for (const words of [
+    ["xo-cli"],
+    ["xo-cli", "register"],
+    ["xo-cli", "vm.start", `id=${VM}`],
+    ["xo-cli", "--url", "x"],
+    ["xo-cli", "-u", "x"],
+    ["xo-cli", "--allowUnauthorized"],
+    ["xo-cli", "--au"],
+    ["xo-cli", "--json"],
+    ["xo-cli", "--other"],
+    ["xo-cli", "list-objects"],
+    ["xo-cli", "other"],
+    ["xo-cli", "rest"],
+    ["xo-cli", "rest", "patch", `vms/${VM}`],
+    ["xo-cli", "rest", "put", "x"],
+    ["xo-cli", "rest", "del", `vms/${VM}`],
+    ["xo-cli", "rest", "delete", "x"],
+    ["xo-cli", "rest", "--json", "get"],
+    ["xo-cli", "rest", "--x"],
+    ["xo-cli", "rest", "GET", "vms"],
+    ["xo-cli", "rest", "get"],
+    ["xo-cli", "rest", "post"],
+    ["xo-cli", "rest", "get", "--output", "f"],
+  ]) {
+    commands.push(commandOf(words));
+  }
+  for (const word of [
+    "a b",
+    "\u0000",
+    "vms\u2028",
+    `vms/${"\u{1F600}".repeat(50)}`,
+    "x".repeat(2100),
+  ]) {
+    argvs.push(["xo-cli", "rest", "get", word]);
+    argvs.push(["xo-cli", "rest", "get", "vms", `filter=${word}`]);
+  }
+  /*
+   * Regular expressions and filters made of the characters their grammars
+   * turn on, from a fixed seed: whatever JavaScript's RegExp and
+   * complex-matcher make of them, the Rust port must make the same.
+   */
+  let seed = 14394;
+  const random = (below) => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed % below;
+  };
+  const wordOf = (alphabet, longest) => {
+    const length = 1 + random(longest);
+    let word = "";
+    for (let i = 0; i < length; i++) {
+      word += alphabet[random(alphabet.length)];
+    }
+    return word;
+  };
+  const REGEX_ALPHABET = [..."()[]{}|*+?^$\\.-,0123abcdkxuims:=!<>_"];
+  const CLASS_ALPHABET = [..."[]{}^\\-0127aAzZbcdswxu,"];
+  for (let i = 0; i < 700; i++) {
+    const pattern =
+      i % 2 === 0 ? wordOf(REGEX_ALPHABET, 10) : wordOf(CLASS_ALPHABET, 8);
+    argvs.push([
+      "xo-cli",
+      "rest",
+      "get",
+      "vms",
+      `filter=name_label:/${pattern}/${i % 3 === 0 ? "i" : ""}`,
+    ]);
+  }
+  // Built from the grammar's pieces, so groups, quantifiers and their nesting meet.
+  const ATOMS = [
+    "a",
+    "\\d",
+    "[a-z]",
+    ".",
+    "\\w",
+    "[^/]",
+    "\\1",
+    "\\k<n>",
+    "\\\\",
+    "x",
+  ];
+  const QUANTIFIERS = [
+    "",
+    "",
+    "*",
+    "+",
+    "?",
+    "{2}",
+    "{1,}",
+    "{1,3}",
+    "*?",
+    "+?",
+    "??",
+  ];
+  const GROUPS = ["(", "(?:", "(?=", "(?!", "(?<=", "(?<n>", "(?i:"];
+  const pieceOf = (depth) => {
+    if (depth > 0 && random(3) === 0) {
+      let inner = "";
+      const count = 1 + random(3);
+      for (let i = 0; i < count; i++) {
+        inner += pieceOf(depth - 1);
+      }
+      if (random(4) === 0) {
+        inner += `|${pieceOf(depth - 1)}`;
+      }
+      return `${GROUPS[random(GROUPS.length)]}${inner})${QUANTIFIERS[random(QUANTIFIERS.length)]}`;
+    }
+    return `${ATOMS[random(ATOMS.length)]}${QUANTIFIERS[random(QUANTIFIERS.length)]}`;
+  };
+  for (let i = 0; i < 400; i++) {
+    let pattern = "";
+    const count = 1 + random(3);
+    for (let j = 0; j < count; j++) {
+      pattern += pieceOf(3);
+    }
+    argvs.push([
+      "xo-cli",
+      "rest",
+      "get",
+      "vms",
+      `filter=name_label:/${pattern}/`,
+    ]);
+  }
+  const FILTER_ALPHABET = [
+    ...'()|!:?"/<>=* ab_-.$1\\',
+    "é",
+    "ß",
+    "ǅ",
+    "ª",
+    "ʰ",
+    "ſ",
+    "\u{10400}",
+    "name",
+    "power_state",
+    "key",
+  ];
+  for (let i = 0; i < 500; i++) {
+    argvs.push([
+      "xo-cli",
+      "rest",
+      "get",
+      "vms",
+      `filter=${wordOf(FILTER_ALPHABET, 9)}`,
+    ]);
+  }
+  return { commands, argvs };
+}
+
 // Words that have broken parsers before: each is tried after every program.
 const ODD_WORDS = [
   "",
@@ -799,11 +1459,18 @@ for (const tool of TOOLS) {
     }
   }
 
-  // One case a line: the fixture stays small, and a change to one verdict is one line of a diff.
+  /*
+   * One case a line: the fixture stays small, and a change to one verdict is
+   * one line of a diff. A reason that cuts a long word may cut it between the
+   * two halves of a character; on the wire, as UTF-8, that half is U+FFFD, and
+   * so it is here (a lone half is not JSON a Rust string can hold).
+   */
   const lines = (items) => {
     return items
       .map((item) => {
-        return JSON.stringify(item);
+        return JSON.stringify(item, (_key, value) => {
+          return typeof value === "string" ? value.toWellFormed() : value;
+        });
       })
       .join(",\n");
   };

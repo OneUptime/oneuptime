@@ -2233,6 +2233,8 @@ dependencies = [
  "hmac 0.12.1",
  "http",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "ou-command-redaction",
  "ou-config",
  "ou-database-agent",
@@ -2242,6 +2244,7 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",
+ "rcgen",
  "regex-automata",
  "reqwest",
  "rustix",
@@ -2259,6 +2262,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "x509-parser",
 ]
 
 [[package]]
@@ -3551,6 +3555,7 @@ dependencies = [
  "chrono",
  "flate2",
  "ou-kubernetes",
+ "ou-markdown",
  "serde",
  "serde_json",
 ]
@@ -4139,6 +4144,7 @@ dependencies = [
  "ou-config",
  "ou-crypto",
  "ou-db-pg",
+ "ou-delivery-ledger",
  "ou-http-kit",
  "ou-jobs",
  "ou-markdown",
