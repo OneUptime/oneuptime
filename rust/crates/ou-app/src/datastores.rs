@@ -29,6 +29,7 @@ use ou_config::{
     PostgresSettings,
 };
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseInsertSettings};
+use ou_db_pg::{ReadReplicaStats, ReplicaReads};
 use ou_http_kit::process_extra_certificates_pem;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::PgPool;
@@ -236,6 +237,10 @@ pub struct Datastores {
     pub postgres: PgPool,
     /// PostgreSQL TLS settings for explaining certificate verification errors.
     pub postgres_tls: PostgresTlsInfo,
+    /// The PostgreSQL read replica the API's reads may go to, when
+    /// `DATABASE_READ_REPLICA_HOST` names one (#14692): its pool is the
+    /// primary's in size and session settings, and connects as it is first used.
+    pub read_replica: Option<ReplicaReads>,
     /// Node's ClickHouse database.
     pub clickhouse: ClickHouseClient,
     /// Valkey, when the environment names one (`VALKEY_HOST` or `REDIS_HOST`);
@@ -261,13 +266,25 @@ impl Datastores {
         // The session settings and timings of Node's pool, and how long
         // Valkey may take, when they are set (#14400).
         let session = PostgresSessionSettings::from_env(env, &mut settings.warnings);
+        let replica = settings.postgres.read_replica(env, &mut settings.warnings);
         let valkey_timeouts = ValkeyTimeouts::from_env(env, &mut settings.warnings);
         for warning in &settings.warnings {
             tracing::warn!(key = %warning.key, "{}", warning.message);
         }
         let postgres_tls = PostgresTlsInfo::from_settings(&settings.postgres);
-        let postgres = server_pool_options(pool_size, &settings.postgres, &session)
-            .connect_lazy_with(server_postgres_options(&settings.postgres, &session));
+        let pool_of = |settings: &PostgresSettings| {
+            server_pool_options(pool_size, settings, &session)
+                .connect_lazy_with(server_postgres_options(settings, &session))
+        };
+        let postgres = pool_of(&settings.postgres);
+        let read_replica = replica.map(|replica| {
+            tracing::info!(
+                host = %replica.host,
+                port = replica.port,
+                "The API's counts, and the pages of timelines, feeds and logs, are read from PostgreSQL's read replica (DATABASE_READ_REPLICA_HOST) while it keeps up with the primary."
+            );
+            ReplicaReads::new(pool_of(&replica), Arc::new(ReadReplicaStats::default()))
+        });
         // The limits of each read tier, for every query of the process: its
         // statements carry them (#14400).
         for warning in ou_db_ch::configure_query_guardrail_tiers(env) {
@@ -295,6 +312,7 @@ impl Datastores {
         Ok(Self {
             postgres,
             postgres_tls,
+            read_replica,
             clickhouse,
             cache,
             blob,

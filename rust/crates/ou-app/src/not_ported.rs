@@ -98,28 +98,11 @@ pub struct NotPortedHook {
 /// answer; each entry's routes sorted.
 pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
     NotPortedRoute {
-        // Every list widget whose records PostgreSQL keeps is served; the trace and log
-        // lists read the telemetry store.
-        answer: "A public dashboard's trace and log lists are not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/dashboard/resource-list/:dashboardId/:resourceType",
-        ],
-        issue: 15351,
-    },
-    NotPortedRoute {
         answer: "Approving OneUptime AI case actions is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-response/actions/:actionId/approve",
         ],
         issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Approving or denying an action Ask AI proposed is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/ai-chat/respond-to-approval",
-            "POST /api/ai-investigation/conversation/respond-to-approval",
-        ],
-        issue: 14462,
     },
     NotPortedRoute {
         answer: "Attack campaigns are not served by this OneUptime server yet.",
@@ -487,13 +470,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14853,
         missing: "Wrote a new monitor's first status in its feed in Node's words, and posted it in the Slack, Microsoft Teams, Mattermost and Matrix channels its notification rules open, right after its \"Monitor Created\" message.",
-    },
-    NotPortedHook {
-        table: "OnCallDutyPolicy",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14853,
-        missing: "Said in Node's words, and posted in the Slack, Microsoft Teams, Mattermost and Matrix channels its rules opened, who was added to or removed from its escalation rules.",
     },
     NotPortedHook {
         table: "OpenStackCloud",

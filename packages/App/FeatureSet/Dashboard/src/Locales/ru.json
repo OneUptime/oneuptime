@@ -70256,7 +70256,6 @@
   "So far this server looks only for new and rising exceptions and error log spikes, not yet for slowdowns, regressions, drift or other problems.": "Пока этот сервер ищет только новые и растущие исключения и всплески журналов ошибок, но ещё не замедления, регрессии, дрейф и другие проблемы.",
   "This server does not check logs for repeated errors, unlogged failures or noisy lines yet.": "Этот сервер пока не проверяет журналы на повторяющиеся ошибки, незаписанные сбои и шумные строки.",
   "This server does not look for metrics to improve or missing metrics yet.": "Этот сервер пока не ищет метрики, которые стоит улучшить, и недостающие метрики.",
-  "This server does not look through traces for slow and failing operations or missing tracing yet.": "Этот сервер пока не ищет в трассировках медленные и сбойные операции и недостающую трассировку.",
   "Blocked Email Domains": "Заблокированные почтовые домены",
   "What each account used and what it cost, by day, model, project, key and person.": "Что использовал каждый аккаунт и сколько это стоило, по дням, моделям, проектам, ключам и людям."
 }

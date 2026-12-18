@@ -9,14 +9,21 @@
 //! the trial is not known (an unknown license state counts as licensed), and
 //! otherwise while the license is usable and covers it. The Community Edition
 //! runs no Enterprise feature (`ou_domain_core::CommunityEditionFeatures`).
+//!
+//! Whether a feature may be used as its configuration is (Node's
+//! `isFeatureAvailable`, a custom channel's test send) fails closed instead:
+//! with billing on, or while the license is read, usable and covers it
+//! ([`super::license_entitles`]).
 
 use std::sync::Arc;
 
 use chrono::Utc;
+use ou_db_pg::enterprise_features::FeatureUnavailable;
 use ou_domain_core::{CommunityEditionFeatures, EnterpriseFeatures};
 
 use crate::licensing::{
-    EnterpriseLicenseFeatures, EnterpriseLicenseSnapshot, EnterpriseLicenseStatus, LicensingRelay,
+    license_entitles, EnterpriseLicenseFeatures, EnterpriseLicenseSnapshot,
+    EnterpriseLicenseStatus, LicensingRelay,
 };
 
 /// An Enterprise server's features, by its license.
@@ -90,6 +97,22 @@ impl EnterpriseFeatures for LicensedFeatures {
             .get()
             .and_then(|licensing| licensing.cached_snapshot());
         is_feature_active(self.billing_enabled, snapshot.as_ref(), feature)
+    }
+
+    fn feature_availability(&self, feature: &str) -> Result<(), FeatureUnavailable> {
+        // OneUptime Cloud: plans gate the features there.
+        if self.billing_enabled {
+            return Ok(());
+        }
+        let snapshot = self
+            .licensing
+            .get()
+            .and_then(|licensing| licensing.cached_snapshot());
+        if license_entitles(snapshot.as_ref(), feature) {
+            Ok(())
+        } else {
+            Err(FeatureUnavailable::LicenseRequired)
+        }
     }
 
     /// Made only where the Enterprise Edition is loaded ([`server_features`]).
@@ -205,5 +228,115 @@ mod tests {
         // Whether the Enterprise Edition is loaded, whatever its license covers.
         assert!(server_features(true, false, LicensingRelay::new()).is_enterprise_edition());
         assert!(!server_features(false, false, LicensingRelay::new()).is_enterprise_edition());
+    }
+
+    /// A license provider whose last read license is `0`.
+    #[derive(Debug)]
+    struct Holding(Option<EnterpriseLicenseSnapshot>);
+
+    #[async_trait::async_trait]
+    impl crate::licensing::EnterpriseLicensing for Holding {
+        async fn snapshot(&self) -> Result<EnterpriseLicenseSnapshot, ou_db_pg::DbError> {
+            Ok(self
+                .0
+                .clone()
+                .unwrap_or_else(|| EnterpriseLicenseSnapshot::missing(None)))
+        }
+        fn cached_snapshot(&self) -> Option<EnterpriseLicenseSnapshot> {
+            self.0.clone()
+        }
+        async fn seat_usage(
+            &self,
+        ) -> Result<Option<crate::licensing::SeatUsage>, ou_db_pg::DbError> {
+            Ok(None)
+        }
+        async fn assert_seat_available_for_new_user(&self) -> Result<(), ou_db_pg::DbError> {
+            Ok(())
+        }
+    }
+
+    fn holding(license: Option<EnterpriseLicenseSnapshot>) -> LicensingRelay {
+        let relay = LicensingRelay::new();
+        relay.set(Arc::new(Holding(license)));
+        relay
+    }
+
+    /// Node's `isFeatureAvailable`: the Community Edition never; OneUptime Cloud always; an
+    /// Enterprise server only while the license it has read is usable and covers the feature -
+    /// not while it is not read yet, nor while the trial's start is unknown, though the
+    /// feature runs then.
+    #[test]
+    fn a_feature_is_available_as_its_configuration_only_where_the_license_covers_it() {
+        let custom_channels = ou_db_pg::enterprise_features::CUSTOM_NOTIFICATION_CHANNELS_FEATURE;
+        let expired = snapshot(
+            EnterpriseLicenseStatus::Expired,
+            EnterpriseLicenseFeatures::All,
+        );
+        let without_channels = snapshot(
+            EnterpriseLicenseStatus::Valid,
+            EnterpriseLicenseFeatures::Listed(vec!["scim".to_string()]),
+        );
+        let mut grace_over = snapshot(
+            EnterpriseLicenseStatus::Grace,
+            EnterpriseLicenseFeatures::All,
+        );
+        grace_over.grace_ends_at = Some(Utc::now() - Duration::seconds(1));
+        for billing_enabled in [false, true] {
+            assert_eq!(
+                server_features(false, billing_enabled, holding(Some(expired.clone())))
+                    .feature_availability(custom_channels),
+                Err(FeatureUnavailable::CommunityEdition)
+            );
+        }
+        assert_eq!(
+            server_features(true, true, holding(Some(expired.clone())))
+                .feature_availability(custom_channels),
+            Ok(())
+        );
+        assert_eq!(
+            server_features(true, true, LicensingRelay::new())
+                .feature_availability(custom_channels),
+            Ok(())
+        );
+        for (license, available) in [
+            (None, false),
+            (Some(EnterpriseLicenseSnapshot::missing(None)), false),
+            (Some(expired), false),
+            (Some(without_channels), false),
+            (Some(grace_over), false),
+            (
+                Some(snapshot(
+                    EnterpriseLicenseStatus::Valid,
+                    EnterpriseLicenseFeatures::Listed(vec![custom_channels.to_string()]),
+                )),
+                true,
+            ),
+            (
+                Some(snapshot(
+                    EnterpriseLicenseStatus::Grace,
+                    EnterpriseLicenseFeatures::All,
+                )),
+                true,
+            ),
+        ] {
+            let features = server_features(true, false, holding(license.clone()));
+            let expected = if available {
+                Ok(())
+            } else {
+                Err(FeatureUnavailable::LicenseRequired)
+            };
+            assert_eq!(
+                features.feature_availability(custom_channels),
+                expected,
+                "{license:?}"
+            );
+        }
+        // Not read yet: the feature runs, and is not available to be configured or tried.
+        let unread = server_features(true, false, LicensingRelay::new());
+        assert!(unread.is_feature_active(custom_channels));
+        assert_eq!(
+            unread.feature_availability(custom_channels),
+            Err(FeatureUnavailable::LicenseRequired)
+        );
     }
 }
