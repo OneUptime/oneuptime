@@ -1964,6 +1964,13 @@ async fn vercel_not_reached_fails_the_run_and_says_so_on_the_team() -> TestResul
 /// What OneUptime Cloud's billing hooks run with, calling Vercel at `vercel_at`.
 fn hook_runtime(cloud: &Cloud, vercel_at: &str) -> Arc<BillingHookRuntimeCell> {
     let env = EnvSource::from_pairs(settings());
+    let access = VercelHookAccess {
+        api: VercelMarketplaceApi::new(marketplace_http_client(MARKETPLACE_HTTP_TIMEOUT))
+            .with_base_url(vercel_at),
+        encryption_secret: SECRET.to_string(),
+        previous_encryption_secret: None,
+    };
+    assert!(!format!("{access:?}").contains(SECRET));
     Arc::new(BillingHookRuntimeCell::new(BillingHookRuntime {
         is_billing_enabled: true,
         pool: Some(cloud.pool.clone()),
@@ -1972,12 +1979,7 @@ fn hook_runtime(cloud: &Cloud, vercel_at: &str) -> Arc<BillingHookRuntimeCell> {
         semaphore: Arc::clone(&cloud.semaphore),
         plans: subscription_plans_from_env(&env),
         marketplace_adapters: Arc::default(),
-        vercel: Some(Arc::new(VercelHookAccess {
-            api: VercelMarketplaceApi::new(marketplace_http_client(MARKETPLACE_HTTP_TIMEOUT))
-                .with_base_url(vercel_at),
-            encryption_secret: SECRET.to_string(),
-            previous_encryption_secret: None,
-        })),
+        vercel: Some(Arc::new(access)),
     }))
 }
 
@@ -2134,12 +2136,13 @@ async fn a_resource_whose_project_is_deleted_is_deleted_on_vercel() -> TestResul
     );
     delete_project_of(&service, &unforgotten_purchase).await?;
     assert!(cloud.asked().is_empty());
-    let deleted: bool =
-        sqlx::query_scalar(r#"SELECT "deletedAt" IS NOT NULL FROM "Project" WHERE _id = $1::uuid"#)
-            .bind(unforgotten_purchase["projectId"].as_str())
-            .fetch_one(&pool)
-            .await?;
-    assert!(deleted);
+    let left: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "Project" WHERE _id = $1::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(unforgotten_purchase["projectId"].as_str())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(left, 0, "the project is deleted");
 
     // An installation without a token it can be called with: nothing is sent.
     let tokenless = cloud.add("Docs", "key-tokenless").await?;
