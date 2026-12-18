@@ -811,11 +811,19 @@ async fn status_page_llms_by_id(
     Path(status_page_id): Path<String>,
 ) -> Result<Response, PlatformError> {
     Ok(match state.store.find_status_page(&status_page_id).await? {
-        Some(page) if is_status_page_record_open_to_everyone(&page) => {
+        Some(page) if is_status_page_llms_txt_served(&page) => {
             status_page_llms_txt_response(&page, &headers, true)
         }
         _ => status_page_llms_not_found_response(),
     })
+}
+
+/// Whether a status page's `llms.txt` is served: for a public page that is there - not
+/// archived, not of a blocked project, which read as no page at all. It names only the page's
+/// title and the addresses of its feed and API (Node's `handleLlmsTxt`), which say nothing the
+/// page's own access does not decide.
+pub(crate) fn is_status_page_llms_txt_served(page: &StatusPageRecord) -> bool {
+    page.is_public && !page.is_archived && !page.is_project_blocked
 }
 
 /// Shared response builder for `/llms.txt`.

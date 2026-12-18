@@ -22,8 +22,8 @@ use crate::state::{
     PlatformDomainState, SloStatus,
 };
 use crate::status_pages_forms::{
-    is_status_page_record_open_to_everyone, llms_txt_ok_response,
-    status_page_llms_not_found_response, status_page_llms_txt_response,
+    is_status_page_llms_txt_served, llms_txt_ok_response, status_page_llms_not_found_response,
+    status_page_llms_txt_response,
 };
 use crate::unserved::{Check, Envelope, Permissions, TableRead, Unserved};
 use crate::video_call_oauth;
@@ -127,7 +127,7 @@ async fn root_llms_txt(
         .unwrap_or("");
     if !host.is_empty() {
         if let Some(page) = state.store.find_status_page(host).await? {
-            if is_status_page_record_open_to_everyone(&page) {
+            if is_status_page_llms_txt_served(&page) {
                 return Ok(status_page_llms_txt_response(&page, &headers, false));
             }
             return Ok(status_page_llms_not_found_response());
