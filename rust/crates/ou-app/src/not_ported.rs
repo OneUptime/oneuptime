@@ -530,20 +530,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
     },
     NotPortedHook {
-        table: "DashboardOIDC",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Filled a new OIDC provider's defaults (discovery address, scopes, claims) and, when it was switched off, ended its dashboard sign-ins.",
-    },
-    NotPortedHook {
-        table: "DashboardSSO",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Filled a new SAML provider's defaults (signature and digest methods) and, when it was switched off, ended its dashboard sign-ins.",
-    },
-    NotPortedHook {
         table: "DataSecurityIssuePullRequest",
         when: &[When::Create, When::Delete],
         gap: Gap::NotRun,
@@ -570,20 +556,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 15134,
         missing: "Refused an AI allowlist entry its AI agent never runs as a change.",
-    },
-    NotPortedHook {
-        table: "FormOIDC",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Filled a new OIDC provider's defaults and, when it was switched off, stamped when its form sign-ins ended, so sessions from before stopped counting.",
-    },
-    NotPortedHook {
-        table: "FormSSO",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14521,
-        missing: "Filled a new SAML provider's defaults and, when it was switched off, stamped when its form sign-ins ended.",
     },
     NotPortedHook {
         table: "Host",

@@ -34,6 +34,7 @@ pub mod server_sending;
 pub mod session_length;
 pub mod sign_up_attempt;
 pub mod sso_hooks;
+pub mod sso_provider_writes;
 pub mod store;
 #[cfg(feature = "testing")]
 pub mod testing;
